@@ -235,18 +235,18 @@ function CommandsPane(p: { handle: SessionHandle; rows: WorkRow[] }) {
 /** The Simulator pane is loaded when it's first shown: only a Mac with Xcode, or a server lent one's, ever shows it. */
 const SimulatorPane = lazy(() => import("./SimulatorPane").then((m) => ({ default: m.SimulatorPane })));
 
+const [lentReady, setLentReady] = createSignal(false);
+const ensureLent = () => (lentReady() ? Promise.resolve() : import("../lib/lent").then(() => void setLentReady(true)));
+
 /** What the panel's views hold, for its rail and its panes: the folder's changes, the agents and the commands. */
 function usePanelWork(handle: () => SessionHandle) {
     const changes = useFolderChanges(handle);
     const tasks = createMemo(() => backgroundOf(handle().view.state));
     const agents = createMemo(() => uncleared(handle().id, agentRows(tasks(), handle().view.agents)));
     const commands = createMemo(() => uncleared(handle().id, commandRows(tasks())));
-    // What the agent does in the browser is told even while the pane isn't showing (a dot on its icon).
-    // Asked again once the session is open again on its machine (its connection came back).
-    createEffect(on([() => handle().id, () => handle().ready()], ([id, ready]) => void (ready && loadBrowserState(id).catch(() => undefined))));
-    // And on the simulator, whose view shows only on a Mac with Xcode.
-    // Another machine's session: what this computer lends it is asked of first (lib/lent.ts).
-    createEffect(on([() => handle().id, () => handle().ready()], ([id, ready]) => void (ready && (awayMachine(id) === undefined ? Promise.resolve() : import("../lib/lent")).then(() => loadSimulatorState(id)).catch(() => undefined))));
+    // What the agent does in the browser and simulator is told even while the pane isn't showing (a dot on its icon).
+    // Another machine's session: what this computer lends it is loaded first (lib/lent.ts).
+    createEffect(on([() => handle().id, () => handle().ready()], ([id, ready]) => void (ready && (awayMachine(id) === undefined ? Promise.resolve() : ensureLent()).then(() => (void loadBrowserState(id).catch(() => undefined), void loadSimulatorState(id).catch(() => undefined))))));
     return { changes, agents, commands };
 }
 
@@ -415,7 +415,9 @@ export function RightPanel(p: { handle: SessionHandle }) {
                     </Match>
                     <Match when={inspectorPane() === "browser"}>
                         <div class="pane">
-                            <BrowserPane handle={p.handle} />
+                            <Show when={awayMachine(p.handle.id) === undefined || lentReady()}>
+                                <BrowserPane handle={p.handle} />
+                            </Show>
                         </div>
                     </Match>
                     <Match when={inspectorPane() === "simulator"}>

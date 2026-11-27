@@ -135,7 +135,7 @@ const INSPECTOR_KEY = "cavvy.inspectorWidth";
  * of them): loaded only there, as the app starts, well before anything can open a tab.
  */
 const [HostLayer, setHostLayer] = createSignal<() => JSX.Element>();
-if (isElectron && !machine) void import("./components/BrowserHostLayer").then((m) => setHostLayer(() => m.BrowserHostLayer), reportError);
+if (isElectron) void import("./components/BrowserHostLayer").then((m) => setHostLayer(() => m.BrowserHostLayer), reportError);
 
 /** The transitions running on these elements (the first found for each selector) of the properties `moves` says. */
 function moving(selectors: string[], moves: (property: string) => boolean): Animation[] {
@@ -728,7 +728,7 @@ export function App() {
             <RunSheet />
             <Show when={commitShown()}><CommitDialog /></Show>
             <Show when={imageShown()}><ImageViewer /></Show>
-            <Show when={isElectron && !machine && HostLayer()} keyed>
+            <Show when={isElectron && HostLayer()} keyed>
                 {(Layer) => <Layer />}
             </Show>
             {/* Errors' last resort: shows only when none of the places above is on screen (ErrorCards.tsx). */}

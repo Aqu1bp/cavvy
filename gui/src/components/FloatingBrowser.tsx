@@ -11,14 +11,14 @@
 import { batch, createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
 import { Maximize2, X } from "lucide-solid";
 import type { SessionHandle } from "../state/app";
-import { browserActivityAt, browserPaneShown, browserState, showBrowser } from "../state/browser";
+import { br, browserActivityAt, browserPaneShown, browserState, showBrowser } from "../state/browser";
 import { setShownBrowser, unshowBrowser } from "../state/browser-host";
 import { followBox } from "../lib/follow-box";
 import { frameDrag } from "../lib/drag";
 import { dockHeight, settingsTab } from "../state/ui";
 import { currentTab, tabLabel } from "../lib/browser";
 import { clampFloat, dragWidth, floatHost, floatMax, floatShown, keyWidth, FLOAT_DEFAULT, type FloatEdge, type FloatRoom } from "../lib/browser-float";
-import { electron, machine } from "../lib/platform";
+import { electron } from "../lib/platform";
 
 /** It stays this long after the agent's turn ends, so its last page can be seen. */
 const LINGER_MS = 4000;
@@ -52,7 +52,7 @@ function saveWidth(w: number | undefined) {
 }
 
 export function FloatingBrowser(p: { handle: SessionHandle }) {
-    if (!electron || machine) return null;
+    if (!electron) return null;
     const id = () => p.handle.id;
     const busy = () => p.handle.view.state.busy;
     const tab = () => currentTab(browserState(id()));
@@ -88,7 +88,7 @@ export function FloatingBrowser(p: { handle: SessionHandle }) {
     const elsewhere = () => browserPaneShown(id()) || Boolean(settingsTab());
     const visible = () =>
         floatShown({
-            agentTab: Boolean(tab()?.targetId) && tab()!.owner === "agent",
+            agentTab: br.native(id()) && Boolean(tab()?.targetId) && tab()!.owner === "agent",
             closed: dismissed(),
             elsewhere: elsewhere(),
             kept: kept().has(id()),

@@ -6,11 +6,14 @@ import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { BrowserState, ServerEvent } from "@shared/protocol";
 import { agentOpened } from "../lib/browser";
-import { app, rpc, rpcFor, toast } from "./app";
+import { electron, machine } from "../lib/platform";
+import type { Rpc } from "../lib/rpc";
+import { app, awayMachine, rpc, rpcFor, toast } from "./app";
 import { setPrefs } from "./prefs";
 import { setInspectorPane } from "./ui";
 
 export type BrowserFrame = Extract<ServerEvent, { type: "browser.frame" }>;
+export type BrStream = Pick<Rpc, "state" | "connect" | "close" | "onState" | "onEvent" | "onFrame" | "notify" | "call">;
 
 const [states, setStates] = createStore<Record<string, BrowserState | undefined>>({});
 /** Sessions whose agent opened a page while the pane wasn't showing, until it's looked at. */
@@ -46,14 +49,28 @@ export function onBrowserFrame(id: string, fn: (frame: BrowserFrame) => void): (
     };
 }
 
-/** What a reply says of where the session's browser stands (the events keep it current after that). */
-export function adoptBrowserState(id: string, state: BrowserState) {
-    setStates(id, reconcile(state));
+/** What a reply (or live lent event) says of where the session's browser stands. */
+export function adoptBrowserState(id: string, state: BrowserState, live = false) {
+    if (live) changed(id, state);
+    else setStates(id, reconcile(state));
 }
+
+/**
+ * Where a session's browser is asked of and shown from. For a server's session on this Mac,
+ * lib/lent.ts routes it to this Mac's own Cavvy and its desktop browser.
+ */
+export const br = {
+    state: (id: string): Promise<BrowserState> => rpcFor(id).call("browser.state", { id }),
+    stream: (id: () => string): BrStream => rpcFor(id()).browserStream(),
+    native: (id: string): boolean => electron !== undefined && !machine && awayMachine(id) === undefined,
+    onServerState: (id: string, state: BrowserState) => changed(id, state),
+    canMove: undefined as ((id: string) => boolean) | undefined,
+    move: undefined as ((id: string) => Promise<void>) | undefined,
+};
 
 /** Reads where the session's browser stands. */
 export async function loadBrowserState(id: string): Promise<void> {
-    adoptBrowserState(id, await rpcFor(id).call("browser.state", { id }));
+    adoptBrowserState(id, await br.state(id));
 }
 
 /** Shows the Browser pane: the panel open, on its tab. */
@@ -81,7 +98,7 @@ function changed(id: string, state: BrowserState) {
 }
 
 rpc.onEvent((e) => {
-    if (e.type === "browser.state") changed(e.sessionId, e.state);
+    if (e.type === "browser.state") br.onServerState(e.sessionId, e.state);
     else if (e.type === "browser.frame") frameListeners.get(e.sessionId)?.(e);
 });
 

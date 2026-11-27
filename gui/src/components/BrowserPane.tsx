@@ -6,10 +6,9 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Sh
 import { ArrowLeft, ArrowRight, Globe, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { awayMachine, connOn, reportError, rpcFor } from "../state/app";
-import { adoptBrowserState, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
+import { awayMachine, connOn, reportError } from "../state/app";
+import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
 import { panelHold, settingsTab } from "../state/ui";
-import { electron, machine } from "../lib/platform";
 import type { Follow } from "../lib/follow-box";
 import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
 import type { BrowserImageFrame } from "@shared/browser-wire";
@@ -35,9 +34,9 @@ function decode(data: string | Uint8Array<ArrayBuffer>): Promise<ImageBitmap> {
 export function BrowserPane(p: { handle: SessionHandle }) {
     const id = () => p.handle.id;
     const its = awayMachine(p.handle.id);
-    // The desktop app shows this computer's pages in views of its own; a server's are pictures sent from there, as in a browser.
-    const native = electron !== undefined && !machine && its === undefined;
-    const stream = rpcFor(p.handle.id).browserStream();
+    // Real Chromium view on this Mac (local session, or a server session lent this Mac's browser); else streamed pictures.
+    const native = () => br.native(id());
+    const stream = br.stream(id);
     const [connected, setConnected] = createSignal(stream.state === "open");
     const state = () => browserState(id());
     const tab = () => currentTab(state());
@@ -126,10 +125,10 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     // Watching: the server sizes the page to the pane and streams it while the pane shows.
 
     // Once the session is open on its machine again after a reconnect: watched before, it's refused there.
-    const watching = () => visible() && !settingsTab() && connOn(its) === "open" && connected() && p.handle.ready();
+    const watching = () => visible() && !settingsTab() && connOn(its) === "open" && (native() || connected()) && p.handle.ready();
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const watch = () => {
-        if (native) return;
+        if (native()) return;
         const size = paneSize(boxSize());
         if (size.width < 1 || size.height < 1) return;
         sized = size;
@@ -182,10 +181,15 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         bitmap = undefined;
     });
 
-    // Watched again after a reconnect (the server lets go of a window that went away), and not while hidden or covered.
+    // Watched again after a reconnect (the server lets go of a window that went away), and not while hidden, covered, or native.
     createEffect(
-        on(watching, (on) => {
-            if (native) return;
+        on([watching, native], ([on, isNative]) => {
+            if (isNative) {
+                generation++;
+                cancelInput();
+                void stream.call("browser.unwatch", { id: id() }).catch(() => undefined);
+                return;
+            }
             if (on) {
                 sized = undefined;
                 watch();
@@ -198,18 +202,20 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     );
 
     // The tab's own page (BrowserHostLayer) is kept over the page box (lib/page-follow.ts, loaded here: only the
-    // desktop app has such a page). What moves or hides it besides the box itself: a panel's slide beginning or
-    // ending, another tab, the pane covered or uncovered.
-    if (native) {
-        onMount(() => {
-            let follow: Follow | undefined;
-            void import("../lib/page-follow").then((m) => {
-                if (!disposed) follow = m.followPage(box!, () => (watching() ? tab()?.targetId : undefined), () => !!panelHold()?.slide);
-            }, reportError);
-            createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching], () => follow?.kick()));
-            onCleanup(() => follow?.stop());
+    // desktop app has such a page). Reactive on `native()` so moving a session to this Mac switches seamlessly.
+    createEffect(() => {
+        if (!native()) return;
+        let follow: Follow | undefined;
+        let gone = false;
+        void import("../lib/page-follow").then((m) => {
+            if (!gone && !disposed) follow = m.followPage(box!, () => (watching() ? tab()?.targetId : undefined), () => !!panelHold()?.slide);
+        }, reportError);
+        createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching], () => follow?.kick()));
+        onCleanup(() => {
+            gone = true;
+            follow?.stop();
         });
-    }
+    });
 
     // The tab changed: what was drawn belongs to the one before. Its id alone, kept: `on` runs again whenever what it
     // read changes, and finding the tab reads the whole list, so another tab opening or closing would clear this one's
@@ -415,7 +421,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                 </Show>
             </div>
             <div class="br-view" ref={box}>
-                <Show when={!native}>
+                <Show when={!native()}>
                     <canvas
                         ref={canvas}
                         class="br-canvas"
@@ -453,7 +459,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                         }}
                     />
                 </Show>
-                <Show when={!native && tab() && (!connected() || !hasPicture())}>
+                <Show when={!native() && tab() && (!connected() || !hasPicture())}>
                     <div class="br-connection" role="status"><Spinner size={14} />{connected() ? "Loading page…" : "Reconnecting browser…"}</div>
                 </Show>
                 <Show when={!tab()}>
