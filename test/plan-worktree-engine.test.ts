@@ -116,7 +116,7 @@ describe("archive worktree RPCs without sockets", () => {
                 other.release();
             }
             expect(s.engine.listSessions(1000).some((x) => x.id === old.meta.id)).toBe(false);
-            expect(await s.call<ArchiveOffer>("session.archiveOffer")).toMatchObject({ removable: false, reason: "“Old shared work” also works in this worktree, so it stays." });
+            expect(await s.call<ArchiveOffer>("session.archiveOffer")).toMatchObject({ removable: false, reason: "“Old shared work” also works in this worktree, so it stays.", code: "shared" });
         } finally { await s.engine.stop(); }
     });
 
@@ -142,7 +142,7 @@ describe("archive worktree RPCs without sockets", () => {
         try {
             const window = { subs: new Set([s.id]), send: () => {} };
             s.engine.clients.add(window);
-            expect(await s.call<ArchiveOffer>("session.archiveOffer")).toMatchObject({ removable: false, reason: expect.stringContaining("another window") });
+            expect(await s.call<ArchiveOffer>("session.archiveOffer")).toMatchObject({ removable: false, reason: expect.stringContaining("another window"), code: "open_elsewhere" });
             s.engine.clients.delete(window);
             s.rt.busy = true;
             expect(await s.call("session.archive", { archived: true, removeWorktree: true })).toMatchObject({ removed: false, code: "running" });

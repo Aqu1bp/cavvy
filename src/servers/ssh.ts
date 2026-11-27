@@ -118,6 +118,21 @@ export function sshTunnelArgv(e: ServerEntry, local: number, remote: number): st
     return [sshBin(), ...baseOptions(e, { forwardings: true }), "-o", "Compression=yes", "-N", "-T", "-L", `127.0.0.1:${local}:127.0.0.1:${remote}`, "--", e.destination];
 }
 
+/**
+ * argv for a reverse tunnel and nothing else: a port ssh picks on the server's own loopback, reaching this machine's
+ * `local`. ssh says which port it got on stderr ("Allocated port N for remote forward…"), at its INFO level.
+ */
+export function sshReverseArgv(e: ServerEntry, local: number): string[] {
+    return [sshBin(), "-o", "LogLevel=INFO", ...baseOptions(e, { forwardings: true }), "-N", "-T", "-R", `127.0.0.1:0:127.0.0.1:${local}`, "--", e.destination];
+}
+
+/** The port a reverse tunnel got on the server, from what ssh said. */
+export function allocatedPort(stderr: string): number | undefined {
+    const m = /Allocated port (\d+) for remote forward/.exec(stderr);
+    const n = m ? Number(m[1]) : NaN;
+    return Number.isInteger(n) && n > 0 && n < 65536 ? n : undefined;
+}
+
 const lines = (text: string) =>
     text
         .split("\n")

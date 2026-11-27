@@ -13,7 +13,7 @@
 import { randomBytes, timingSafeEqual } from "crypto";
 import { existsSync, statSync } from "fs";
 import { extname, join, normalize, resolve, sep } from "path";
-import type { ServerWebSocket } from "bun";
+import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { Engine, RpcError, type EngineClient, type EngineOptions } from "./engine";
 import { parseInput } from "../browser/interact";
 import type { BrowserInput, ClientMessage, Method, ServerEvent, ServerMessage } from "./protocol";
@@ -22,6 +22,7 @@ import { encodeBrowserFrame, encodeSimulatorFrame } from "./browser-wire";
 import { attachDesktopHost, detachDesktopHost, type DesktopHost } from "../browser/host";
 import { wireReplacer } from "./timeline";
 import { orderedSender, streamCoalescer, type OrderedSender } from "./ws-send";
+import { PhoneLink, type PhoneListener } from "./phone-link";
 
 export interface ServeOptions extends EngineOptions {
     host?: string;
@@ -43,6 +44,13 @@ export interface ServeOptions extends EngineOptions {
      * tunnel learns from it that the server restarted behind the tunnel, and that it has to sign in again.
      */
     run?: string;
+    /**
+     * Phones (src/server/phone-link.ts): listened for on the local network once one is paired. Only on the user's
+     * own computer, never a server's Cavvy (`signIns`). `false`: not at all. `phoneHost`, `phonePort`: for tests.
+     */
+    phones?: boolean;
+    phoneHost?: string;
+    phonePort?: number;
     log?: (msg: string) => void;
 }
 
@@ -64,6 +72,8 @@ export interface RunningServer {
     dropMachine(id: string, client?: string): number;
     /** Connections open now, by machine (with `signIns`). */
     machines(): Map<string, number>;
+    /** Phones, on the user's own computer. */
+    phones?: PhoneLink;
     stop(): Promise<void>;
 }
 
@@ -118,6 +128,8 @@ interface Conn {
     compress?: boolean;
     /** What's held of a stream for it (compress): sent before anything else is. */
     flushHeld?: () => void;
+    /** A phone, signed in with its own token on the phone listener (phone-link.ts). */
+    phone?: string;
 }
 
 export async function startServer(o: ServeOptions = {}): Promise<RunningServer> {
@@ -200,6 +212,170 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
 
     // CAVVY_GUI_DEBUG=1: say why requests are turned away (never logs tokens).
     const debug = process.env.CAVVY_GUI_DEBUG ? log : () => {};
+    const websocket: WebSocketHandler<Conn> = {
+        maxPayloadLength: 48 * 1024 * 1024,
+        // Offered only to windows on another machine (Conn.compress; fetch above). A context of its own per connection
+        // (64 KB): each message's frame and keys are then nearly free (a shared one: 4.2 bytes a character).
+        perMessageDeflate: { compress: "64KB", decompress: false },
+        idleTimeout: 120,
+        sendPings: true,
+        open(ws: ServerWebSocket<Conn>) {
+            sockets.add(ws);
+            const out = (ws.data.out = orderedSender(ws, undefined, ws.data.compress));
+            if (ws.data.desktop) {
+                ws.data.desktop.host = attachDesktopHost({ send: (t) => out.send(t), close: (code, reason) => ws.close(code, reason) });
+                log("the desktop app's browser connected");
+                return;
+            }
+            const c = ws.data.client;
+            const sendNow = (ev: ServerEvent) => {
+                if (ws.readyState !== 1) return;
+                // A stalled transport is disconnected, never allowed to queue megabytes of pictures.
+                if ((ev.type === "browser.frame" || ev.type === "simulator.frame") && ws.getBufferedAmount() + out.queued > 1024 * 1024) {
+                    ws.close(1013, "Browser viewer is too slow; reconnect");
+                    return;
+                }
+                if (ws.data.browser && ev.type === "browser.frame") {
+                    const { sessionId, frameId, tab, width, height, data } = ev;
+                    out.send(encodeBrowserFrame({ sessionId, frameId, tab, width, height }, Buffer.from(data, "base64")));
+                } else if (ws.data.browser && ev.type === "simulator.frame") {
+                    // Binary as the helper made it: no base64 on the way.
+                    const { sessionId, frameId, width, height, data } = ev;
+                    out.send(encodeSimulatorFrame({ sessionId, frameId, width, height }, typeof data === "string" ? Buffer.from(data, "base64") : data));
+                } else if (ev.type === "simulator.frame" && typeof ev.data !== "string") out.send(JSON.stringify({ event: { ...ev, data: Buffer.from(ev.data).toString("base64") } } satisfies ServerMessage, wireReplacer));
+                else out.send(JSON.stringify({ event: ev } satisfies ServerMessage, wireReplacer));
+            };
+            if (ws.data.compress) {
+                const held = streamCoalescer((ev) => sendNow(ev as ServerEvent), STREAM_HOLD_MS, STREAM_HOLD_CHARS);
+                ws.data.flushHeld = held.flush;
+                c.send = (ev) => held.send(ev);
+            } else c.send = sendNow;
+            engine.clients.add(c);
+            if (ws.data.phone) phones?.changed();
+        },
+        async message(ws: ServerWebSocket<Conn>, raw) {
+            if (ws.data.desktop) {
+                ws.data.desktop.host?.receive(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf-8"));
+                return;
+            }
+            let msg: ClientMessage;
+            try {
+                msg = JSON.parse(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf-8"));
+            } catch {
+                return;
+            }
+            if (typeof msg?.method !== "string") return;
+            if (ws.data.browser && !msg.method.startsWith("browser.") && !msg.method.startsWith("simulator.")) { ws.close(1008, "Browser methods only"); return; }
+            // High-rate inputs and acknowledgements don't need a response or pending-RPC bookkeeping.
+            const notification = ws.data.browser && msg.id === undefined && (msg.method === "browser.input" || msg.method === "browser.ack" || msg.method === "simulator.input" || msg.method === "simulator.ack");
+            if (!notification && typeof msg.id !== "number") return;
+            if (ws.data.browser && msg.method === "browser.input") {
+                const p = msg.params as { id?: unknown; tab?: unknown; input?: unknown };
+                const input = parseInput(p?.input);
+                if (typeof p?.id === "string" && input && (input.kind === "key" || input.kind === "mouse")) {
+                    const tab = typeof p.tab === "number" ? p.tab : undefined;
+                    const key = `${p.id}:${tab}:${input.kind}:${input.kind === "key" ? input.code || input.key : input.button}`;
+                    if (input.type === "up") ws.data.held.delete(key);
+                    else if (input.type === "down" && ws.data.held.size < 128) ws.data.held.set(key, {
+                        id: p.id, tab, input: { ...input, type: "up", ...(input.kind === "mouse" ? { buttons: 0 } : { modifiers: 0 }) },
+                    });
+                }
+            }
+            let reply: ServerMessage;
+            try {
+                const result = await engine.handle(ws.data.client, msg.method as Method, msg.params);
+                reply = { id: msg.id, result: result ?? null };
+            } catch (e) {
+                const err = e as Error;
+                if (!(e instanceof RpcError)) log(`error in ${msg.method}: ${redact(err?.stack ?? String(e))}`);
+                reply = { id: msg.id, error: { message: redact(err?.message ?? String(e)), code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined } };
+            }
+            if (!notification && ws.readyState === 1) {
+                ws.data.flushHeld?.();
+                ws.data.out!.send(JSON.stringify(reply, wireReplacer));
+            }
+        },
+        drain(ws: ServerWebSocket<Conn>) {
+            ws.data.out?.drain();
+        },
+        close(ws: ServerWebSocket<Conn>) {
+            sockets.delete(ws);
+            if (ws.data.desktop) {
+                if (ws.data.desktop.host) detachDesktopHost(ws.data.desktop.host);
+                return;
+            }
+            // A connection can disappear while a key/button is down. Release only its held inputs.
+            for (const held of ws.data.held.values()) void engine.handle(ws.data.client, "browser.input", held).catch(() => undefined);
+            ws.data.held.clear();
+            engine.dropClient(ws.data.client);
+            if (ws.data.phone) phones?.changed();
+        },
+    };
+
+    // Phones, on the user's own computer: a listener of their own on the local network (phone-link.ts), serving
+    // only a pairing and their WebSocket, with the same handlers as a window's.
+    let phones: PhoneLink | undefined;
+    let phoneServer: Server<Conn> | undefined;
+    const phoneFetch = async (req: Request, srv: Server<Conn>): Promise<Response | undefined> => {
+        // A browser always says which page it's from. A phone's socket says it's from the address it dialled (React
+        // Native does that): the phone's own end of its link, over http. No page has that origin: this listener
+        // serves no pages, and only over TLS.
+        const origin = req.headers.get("origin");
+        const via = req.headers.get("host")?.toLowerCase();
+        if (origin !== null && !(via && LOOPBACK.test(via) && origin === `http://${via}`)) return new Response("Forbidden origin", { status: 403, headers: securityHeaders });
+        const url = new URL(req.url);
+        if (url.pathname === "/phone/pair") {
+            if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: securityHeaders });
+            let body: unknown;
+            try {
+                body = await req.json();
+            } catch {
+                return Response.json({ error: "Bad request" }, { status: 400, headers: securityHeaders });
+            }
+            const a = await phones!.redeem(body);
+            return Response.json(a.body, { status: a.status, headers: { ...securityHeaders, "Cache-Control": "no-store" } });
+        }
+        if (url.pathname === "/ws") {
+            const protocols = (req.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
+            const auth = protocols.find((p) => p.startsWith("auth."))?.slice(5) ?? "";
+            const phone = protocols.includes(SUBPROTOCOL) ? phones!.check(auth) : undefined;
+            if (!phone) {
+                debug("refused a phone's WebSocket without its token");
+                return new Response("Unauthorized", { status: 401, headers: securityHeaders });
+            }
+            const window = protocols.find((p) => p.startsWith("window."))?.slice(7);
+            if (window !== undefined && !/^[0-9a-f]{32}$/.test(window)) return new Response("Bad window key", { status: 400, headers: securityHeaders });
+            const conn: Conn = { browser: false, phone: phone.id, held: new Map(), client: { subs: new Set(), send: () => {}, window, phone: phone.id }, compress: true };
+            if (srv.upgrade(req, { data: conn, headers: { "Sec-WebSocket-Protocol": SUBPROTOCOL } })) return undefined;
+            return new Response("Upgrade failed", { status: 400, headers: securityHeaders });
+        }
+        return new Response("Not found", { status: 404, headers: securityHeaders });
+    };
+    const phoneListener: PhoneListener = {
+        start(p, tls) {
+            const s = Bun.serve<Conn>({ hostname: o.phoneHost ?? "0.0.0.0", port: p, tls: { cert: tls.cert, key: tls.key }, idleTimeout: 60, maxRequestBodySize: 64 * 1024, fetch: phoneFetch, websocket });
+            phoneServer = s;
+            return s.port ?? p;
+        },
+        stop() {
+            phoneServer?.stop(true);
+            phoneServer = undefined;
+        },
+        connections(id) {
+            let n = 0;
+            for (const ws of sockets) if (ws.data.phone === id) n++;
+            return n;
+        },
+        drop(id) {
+            for (const ws of [...sockets]) if (ws.data.phone === id) ws.close(4001, "Signed out");
+        },
+    };
+    if (!signIns && !o.away && o.phones !== false) {
+        phones = new PhoneLink({ listener: phoneListener, clients: () => engine.clients, log, ...(o.phonePort !== undefined ? { port: o.phonePort } : {}) });
+        engine.phones = phones;
+        phones.boot();
+    }
+
     const server = Bun.serve<Conn>({
         hostname: host,
         port: o.port ?? 0,
@@ -275,103 +451,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
             if (req.method !== "GET" && req.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
             return serveFile(url.pathname);
         },
-        websocket: {
-            maxPayloadLength: 48 * 1024 * 1024,
-            // Offered only to windows on another machine (Conn.compress; fetch above). A context of its own per connection
-            // (64 KB): each message's frame and keys are then nearly free (a shared one: 4.2 bytes a character).
-            perMessageDeflate: { compress: "64KB", decompress: false },
-            idleTimeout: 120,
-            sendPings: true,
-            open(ws: ServerWebSocket<Conn>) {
-                sockets.add(ws);
-                const out = (ws.data.out = orderedSender(ws, undefined, ws.data.compress));
-                if (ws.data.desktop) {
-                    ws.data.desktop.host = attachDesktopHost({ send: (t) => out.send(t), close: (code, reason) => ws.close(code, reason) });
-                    log("the desktop app's browser connected");
-                    return;
-                }
-                const c = ws.data.client;
-                const sendNow = (ev: ServerEvent) => {
-                    if (ws.readyState !== 1) return;
-                    // A stalled transport is disconnected, never allowed to queue megabytes of pictures.
-                    if ((ev.type === "browser.frame" || ev.type === "simulator.frame") && ws.getBufferedAmount() + out.queued > 1024 * 1024) {
-                        ws.close(1013, "Browser viewer is too slow; reconnect");
-                        return;
-                    }
-                    if (ws.data.browser && ev.type === "browser.frame") {
-                        const { sessionId, frameId, tab, width, height, data } = ev;
-                        out.send(encodeBrowserFrame({ sessionId, frameId, tab, width, height }, Buffer.from(data, "base64")));
-                    } else if (ws.data.browser && ev.type === "simulator.frame") {
-                        // Binary as the helper made it: no base64 on the way.
-                        const { sessionId, frameId, width, height, data } = ev;
-                        out.send(encodeSimulatorFrame({ sessionId, frameId, width, height }, typeof data === "string" ? Buffer.from(data, "base64") : data));
-                    } else if (ev.type === "simulator.frame" && typeof ev.data !== "string") out.send(JSON.stringify({ event: { ...ev, data: Buffer.from(ev.data).toString("base64") } } satisfies ServerMessage, wireReplacer));
-                    else out.send(JSON.stringify({ event: ev } satisfies ServerMessage, wireReplacer));
-                };
-                if (ws.data.compress) {
-                    const held = streamCoalescer((ev) => sendNow(ev as ServerEvent), STREAM_HOLD_MS, STREAM_HOLD_CHARS);
-                    ws.data.flushHeld = held.flush;
-                    c.send = (ev) => held.send(ev);
-                } else c.send = sendNow;
-                engine.clients.add(c);
-            },
-            async message(ws: ServerWebSocket<Conn>, raw) {
-                if (ws.data.desktop) {
-                    ws.data.desktop.host?.receive(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf-8"));
-                    return;
-                }
-                let msg: ClientMessage;
-                try {
-                    msg = JSON.parse(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf-8"));
-                } catch {
-                    return;
-                }
-                if (typeof msg?.method !== "string") return;
-                if (ws.data.browser && !msg.method.startsWith("browser.") && !msg.method.startsWith("simulator.")) { ws.close(1008, "Browser methods only"); return; }
-                // High-rate inputs and acknowledgements don't need a response or pending-RPC bookkeeping.
-                const notification = ws.data.browser && msg.id === undefined && (msg.method === "browser.input" || msg.method === "browser.ack" || msg.method === "simulator.input" || msg.method === "simulator.ack");
-                if (!notification && typeof msg.id !== "number") return;
-                if (ws.data.browser && msg.method === "browser.input") {
-                    const p = msg.params as { id?: unknown; tab?: unknown; input?: unknown };
-                    const input = parseInput(p?.input);
-                    if (typeof p?.id === "string" && input && (input.kind === "key" || input.kind === "mouse")) {
-                        const tab = typeof p.tab === "number" ? p.tab : undefined;
-                        const key = `${p.id}:${tab}:${input.kind}:${input.kind === "key" ? input.code || input.key : input.button}`;
-                        if (input.type === "up") ws.data.held.delete(key);
-                        else if (input.type === "down" && ws.data.held.size < 128) ws.data.held.set(key, {
-                            id: p.id, tab, input: { ...input, type: "up", ...(input.kind === "mouse" ? { buttons: 0 } : { modifiers: 0 }) },
-                        });
-                    }
-                }
-                let reply: ServerMessage;
-                try {
-                    const result = await engine.handle(ws.data.client, msg.method as Method, msg.params);
-                    reply = { id: msg.id, result: result ?? null };
-                } catch (e) {
-                    const err = e as Error;
-                    if (!(e instanceof RpcError)) log(`error in ${msg.method}: ${redact(err?.stack ?? String(e))}`);
-                    reply = { id: msg.id, error: { message: redact(err?.message ?? String(e)), code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined } };
-                }
-                if (!notification && ws.readyState === 1) {
-                    ws.data.flushHeld?.();
-                    ws.data.out!.send(JSON.stringify(reply, wireReplacer));
-                }
-            },
-            drain(ws: ServerWebSocket<Conn>) {
-                ws.data.out?.drain();
-            },
-            close(ws: ServerWebSocket<Conn>) {
-                sockets.delete(ws);
-                if (ws.data.desktop) {
-                    if (ws.data.desktop.host) detachDesktopHost(ws.data.desktop.host);
-                    return;
-                }
-                // A connection can disappear while a key/button is down. Release only its held inputs.
-                for (const held of ws.data.held.values()) void engine.handle(ws.data.client, "browser.input", held).catch(() => undefined);
-                ws.data.held.clear();
-                engine.dropClient(ws.data.client);
-            },
-        },
+        websocket,
     });
     port = server.port ?? 0;
     const shownHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
@@ -402,7 +482,9 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
             for (const ws of sockets) if (ws.data.machine !== undefined) out.set(ws.data.machine, (out.get(ws.data.machine) ?? 0) + 1);
             return out;
         },
+        phones,
         async stop() {
+            phones?.stop();
             await engine.stop();
             server.stop(true);
         },

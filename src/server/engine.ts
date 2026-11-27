@@ -245,6 +245,8 @@ export interface EngineClient {
     lentShown?: Set<string>;
     /** It shows the other machines' sessions (servers.overview): it's told how they change, and what they have to say. */
     watching?: boolean;
+    /** A phone's connection (src/server/phone-link.ts): which phone. */
+    phone?: string;
 }
 
 
@@ -670,8 +672,9 @@ export class Engine {
      * This machine's windows: the ones that show a theme. A window on a server is one too, by its own connection here
      * (gui/src/lib/machines.ts home): it shows this machine's themes, whichever machine its sessions are on.
      */
+    /** Windows that show themes: not a phone, which keeps a window key for its terminals but draws no theme. */
     private themeWindowClients() {
-        return [...this.clients].filter((c) => c.window !== undefined);
+        return [...this.clients].filter((c) => c.window !== undefined && c.phone === undefined);
     }
 
     themeWindows(): number {
@@ -974,7 +977,7 @@ export class Engine {
         let trusted = isTrusted(p);
         const found = projectConfigSummary(p);
         if (!trusted && found.length && !this.declined.has(p)) {
-            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
+            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust", p);
         }
         if (!trusted && !found.length) {
             // Nothing to protect yet; rules the user adds later this run come from them.
@@ -1130,12 +1133,13 @@ export class Engine {
         // On the user's own computer, for its windows: the servers it's connected to are searched at the same time.
         // For a window that's on one of them (`others`, its name): the rest of them, that one searching itself.
         // Asked once for a search: the window asking for the rest of it (`rest`, after an answer the servers' weren't
-        // in yet) waits on the same asking. Any other asking is a search of its own.
+        // in yet) waits on the same asking. Any other asking is a search of its own. Not for a phone: it reaches the
+        // servers itself and asks each of them.
         const key = JSON.stringify([query, most, archived, others]);
         let far = rest ? this.farSearches.get(client) : undefined;
         const again = far?.key === key;
         if (!far || !again) {
-            far = { key, there: !this.o.away && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
+            far = { key, there: !this.o.away && client.phone === undefined && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
             this.farSearches.set(client, far);
         }
         const arch = new Set(readStore().archived ?? []);
@@ -1914,7 +1918,7 @@ export class Engine {
         if (!found) return { removable: false };
         const worktree = { path: found.worktree.path, branch: found.worktree.branch, main: found.main };
         const keep = await this.keepReason(client, id, file, cwd, found.worktree);
-        return keep ? { worktree, removable: false, reason: keep.reason } : { worktree, removable: true };
+        return keep ? { worktree, removable: false, reason: keep.reason, code: keep.code } : { worktree, removable: true };
     }
 
     /**
@@ -2538,6 +2542,13 @@ export class Engine {
     }
 
     private serverLinks?: import("../servers/manager").ServerLinks;
+    /** Phones, on the user's own computer (src/server/phone-link.ts): set by the server that listens for them. */
+    phones?: import("./phone-link").PhoneHub;
+
+    private phoneHub(): import("./phone-link").PhoneHub {
+        if (!this.phones) throw new RpcError("Phones pair with Cavvy on your own computer.", "unsupported");
+        return this.phones;
+    }
     /** The window a server's progress is told to: the one that last asked for something slow of it. */
     private serverAskers = new Map<string, EngineClient>();
 
@@ -2608,6 +2619,7 @@ export class Engine {
     private async serversChanged() {
         const count = await import("../servers/store").then((m) => m.listServers().length, () => 0);
         for (const c of this.clients) if (!c.machine) c.send({ type: "servers.changed", count });
+        this.phones?.serversChanged();
     }
 
     /** The window that says what another machine's session has to tell: one on this computer if there is one, else the first that shows them. */
@@ -3711,6 +3723,21 @@ export class Engine {
                 call.done({ content: typeof p.text === "string" ? p.text : "", ...(p.isError === true ? { isError: true } : {}), ...(images.length ? { images } : {}) });
                 return null;
             }
+            case "phones.pair":
+                try {
+                    return await this.phoneHub().pair();
+                } catch (e) {
+                    if (e instanceof RpcError) throw e;
+                    throw new RpcError((e as Error).message, "failed");
+                }
+            case "phones.list":
+                return this.phoneHub().list();
+            case "phones.remove":
+                this.phoneHub().remove(str(p.id, "id"));
+                return null;
+            case "phone.servers":
+                if (!client.phone) throw new RpcError("Only a phone asks this.", "unsupported");
+                return await this.phoneHub().servers(client.phone);
             case "servers.list":
                 return { servers: (await this.servers(client)).list() };
             case "servers.relay": {
@@ -3735,7 +3762,10 @@ export class Engine {
                 const name = str(p.name, "name");
                 const draft = { name, destination: str(p.destination, "destination"), ...(typeof p.port === "number" ? { port: p.port } : {}), ...(typeof p.identityFile === "string" && p.identityFile ? { identityFile: p.identityFile } : {}) };
                 const trust = fingerprints(p.trust);
-                return await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                const added = await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                // Each paired phone gets its key there too.
+                if (added.status === "added") this.phones?.serverAdded(added.name);
+                return added;
             }
             case "servers.copy":
                 return await (await this.servers(client, str(p.name, "name"))).copy(str(p.name, "name"));
@@ -3764,10 +3794,17 @@ export class Engine {
             case "servers.stop":
                 await (await this.servers(client)).stop(str(p.name, "name"));
                 return null;
-            case "servers.remove":
-                return await (await this.servers(client)).remove(str(p.name, "name"));
+            case "servers.remove": {
+                const name = str(p.name, "name");
+                const entry = (await import("../servers/store")).getServer(name);
+                const r = await (await this.servers(client)).remove(name);
+                // The phones' keys go from it too: they were put there for reaching it from here.
+                if (entry) this.phones?.serverRemoved(entry);
+                return r;
+            }
             case "servers.restore":
                 (await this.servers(client)).restore(str(p.name, "name"));
+                this.phones?.serverAdded(str(p.name, "name"));
                 return null;
             case "mcp.callback": {
                 // Whole or not at all: a cut one would be another answer.
