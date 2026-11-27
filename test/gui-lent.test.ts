@@ -152,3 +152,19 @@ test("lentBrowserStream sends commands to this Mac's guest session when native w
     expect(serverConnected).toBe(1);
     expect(serverSent).toEqual([["call", "browser.command", { id: "there", command: "reload" }]]);
 });
+
+test("a command sent before it's known whether this Mac lends the browser waits for the answer, and goes to the Mac", async () => {
+    const sent: string[] = [];
+    let isNative = false;
+    const side = (name: string) => ({ state: "open", connect: async () => {}, close: () => {}, onState: () => () => {}, onEvent: () => () => {}, onFrame: () => () => {}, notify: () => {}, call: async (m: string) => (sent.push(`${name} ${m}`), { status: "ready", tabs: [] }) }) as never;
+    const stream = lentBrowserStream(side("server"), side("mac"), {
+        session: () => "there",
+        native: () => isNative,
+        guest: () => "mac-guest",
+        open: async () => "mac-guest",
+        none: () => {},
+        known: async () => void (isNative = true),
+    });
+    await stream.call("browser.command", { id: "there", command: "goto", url: "http://localhost:3000" });
+    expect(sent).toEqual(["mac browser.command"]);
+});

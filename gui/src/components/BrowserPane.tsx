@@ -192,7 +192,10 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                 return;
             }
             // Its pages went back to the server's browser while the pane was up: their pictures, from now on.
-            if (was?.[1]) void stream.connect();
+            if (was?.[1] && stream.state !== "open") {
+                setConnected(false);
+                return void stream.connect();
+            }
             if (on) {
                 sized = undefined;
                 watch();

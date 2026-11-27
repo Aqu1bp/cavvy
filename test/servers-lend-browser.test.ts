@@ -567,6 +567,13 @@ test("Case J & L: server reports onMac: true to other viewers while Mac has tabs
         // And the agent's next call is told its page is gone, not handed a blank one.
         const told = await BROWSER_TOOLS.find((t) => t.name === "BrowserSnapshot")!.run({}, { state: toolState, settings: {}, signal: new AbortController().signal, lentAs: "default" } as any);
         expect(told).toEqual({ content: macBrowserGoneMessage(), isError: true });
+        // A session that isn't open on the server when that Mac leaves is told when it's next opened.
+        const again = { subs: new Set<string>(), send: () => {} };
+        engine.clients.add(again as never);
+        await engine.handle(again as never, "offers.set", { kinds: ["browser"], mode: "default" });
+        await engine.handle(again as never, "offers.browsing", { sessionId: "not-open-1", open: true });
+        engine.dropClient(again as never);
+        expect([engine.takeMacBrowserLost("not-open-1"), engine.takeMacBrowserLost("not-open-1")]).toEqual([true, false]);
     } finally {
         await engine.stop();
     }

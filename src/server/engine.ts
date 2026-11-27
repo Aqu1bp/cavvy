@@ -705,6 +705,14 @@ export class Engine {
     /** On a server: sessions whose pages a connected Mac currently has open, by lender client. */
     private macBrowsing = new Map<EngineClient, Set<string>>();
 
+    /** On a server: sessions not open here whose pages were on a Mac that went away, until their agent is told (takeMacBrowserLost). */
+    private macBrowserLost = new Set<string>();
+
+    /** Whether this session's pages were on a Mac that has gone since: said once. */
+    takeMacBrowserLost(sessionId: string): boolean {
+        return this.macBrowserLost.delete(sessionId);
+    }
+
     private isBrowsingOnMac(sessionId: string): boolean {
         for (const set of this.macBrowsing.values()) if (set.has(sessionId)) return true;
         return false;
@@ -2416,7 +2424,13 @@ export class Engine {
                 this.macBrowsing.delete(client);
                 for (const id of had) {
                     const rt = this.runtimes.get(id);
-                    if (rt) this.sendBrowser(id, rt.browser.state());
+                    if (rt) {
+                        // Its pages were there, whoever opened them: its agent's next call is told (browser-tools.ts).
+                        rt.toolState.lentBrowser ??= { active: true };
+                        this.sendBrowser(id, rt.browser.state());
+                    }
+                    // Let go of here meanwhile (nobody had it open): it's told when it's next opened (Runtime).
+                    else this.macBrowserLost.add(id);
                 }
             }
         }

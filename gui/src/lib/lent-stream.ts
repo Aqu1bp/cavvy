@@ -77,6 +77,8 @@ export function lentBrowserStream(
         guest: () => string | undefined;
         open: (session: string) => Promise<string | undefined>;
         none: (session: string, state: BrowserState) => void;
+        /** Settles once it's known whether this computer lends the session its browser. */
+        known?: (session: string) => Promise<void> | undefined;
     },
 ): BrStream {
     let connectedServer = false;
@@ -107,6 +109,8 @@ export function lentBrowserStream(
         },
         call: (async (method: string, params: object) => {
             if (method === "browser.unwatch") return connectedServer ? (server.call as (m: string, p: object) => Promise<unknown>)(method, params) : null;
+            // An address typed before it's known where the session's pages go would open on the server, and they'd stay there.
+            if (method === "browser.command") await o.known?.(o.session());
             if (!o.native()) {
                 if (!connectedServer) {
                     connectedServer = true;

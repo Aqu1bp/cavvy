@@ -87,6 +87,7 @@ function wireBrowser(macRpc: Rpc) {
             guest: () => lent[session()]?.id,
             open: async (at) => (await ask(macRpc, at, "browser", serverOf(at)!)).id,
             none: (at, st) => adoptBrowserState(at, st),
+            known: (at) => (lent[at] ? undefined : ask(macRpc, at, false, serverOf(at)!).then(() => undefined, () => undefined)),
         });
     };
     br.onServerState = (id, state) => {
@@ -117,7 +118,9 @@ function wireBrowser(macRpc: Rpc) {
             await serverRpc.call("browser.command", { id, command: "close_tab", tab: t.id }).catch(() => undefined);
         }
         // What's left there is asked, not assumed: a tab that wouldn't close keeps the session's pages on the server.
-        setServerTabs(id, (await serverRpc.call("browser.state", { id })).tabs.length);
+        const left = await serverRpc.call("browser.state", { id });
+        setServerTabs(id, left.tabs.length);
+        if (left.tabs.length) return adoptBrowserState(id, left);
         took(id, { ...(lent[id] ?? { offered: false, asks: [] }), browserOffered: true, id: moved.id, browserState: moved.state });
         adoptBrowserState(id, moved.state);
     };

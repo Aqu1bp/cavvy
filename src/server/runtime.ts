@@ -736,6 +736,8 @@ export class Runtime {
             this.lentTo = opts.guestOf;
             this.toolState.forAnother = true;
         }
+        // Its pages were on the user's Mac, which went away while it wasn't open here: its agent's next call is told (browser-tools.ts).
+        if (engine.takeMacBrowserLost(this.id)) this.toolState.lentBrowserLost = "";
         // The browser exists from the start, so the window hears of the first page the agent opens (it makes no process until then).
         // For a guest session lending this Mac's browser to a server: no file: URLs, a profile derived from the server's name,
         // and all traffic proxied through the server's SOCKS5 forward.
