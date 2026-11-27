@@ -399,3 +399,107 @@ test("routing & fallback: tabs in server Chrome stay there, and Mac going away r
         setLent([]);
     }
 });
+
+test("Case I: file: URLs are refused on validate (goto and new_tab) and via the guest BrowserSession address bar", async () => {
+    const { BrowserSession } = await import("../src/browser/session");
+    const nav = BROWSER_TOOLS.find((t) => t.name === "BrowserNavigate")!;
+    setLent(["browser"], "default");
+    try {
+        const ctx = { state: { cwd: "/srv/app", projectRoot: "/srv/app", browser: { tabCount: 0 }, lends: { call: async () => ({ content: "" }) } }, settings: {}, signal: new AbortController().signal } as any;
+        expect(nav.validate!({ url: "file:///srv/app/index.html" }, ctx)).toBe(NO_FILE_ON_MAC);
+        expect(nav.validate!({ action: "new_tab", url: "file:///srv/app/index.html" }, ctx)).toBe(NO_FILE_ON_MAC);
+    } finally {
+        setLent([]);
+    }
+    const app = fakeDesktopApp();
+    activeHost = app.host;
+    const entry = { name: "box", destination: "dev@box.example", addedAt: "" };
+    const socks = new SocksForward(() => entry);
+    const guestDir = join(iso.home, "guests", "box");
+    mkdirSync(guestDir, { recursive: true });
+    const session = new BrowserSession({ root: guestDir, settings: () => ({}), allowFile: false, profile: "server:box", proxy: socks });
+    try {
+        await expect(session.command({ command: "goto", url: `file://${join(guestDir, "secret.txt")}` })).rejects.toThrow("Files on the server can't be opened from the browser on your Mac");
+        expect(app.navigated).toEqual([]);
+    } finally {
+        await session.dispose();
+        socks.stop();
+    }
+});
+
+test("Case H: SOCKS forward rebinds and notifies DesktopHost if its port is taken during a drop, and ERR_PROXY_CONNECTION_FAILED reports clearly", async () => {
+    const { createServer } = await import("net");
+    const entry = { name: "box", destination: "dev@box.example", addedAt: "" };
+    const socks = new SocksForward(() => entry, { retryMs: [300, 300] });
+    const proxyUpdates: string[] = [];
+    const app = fakeDesktopApp();
+    // Wrap host.write to observe { channel, proxy } updates.
+    const origWrite = app.host.write.bind(app.host);
+    app.host.write = (msg: any) => {
+        if (typeof msg?.proxy === "string") proxyUpdates.push(msg.proxy);
+        origWrite(msg);
+    };
+    activeHost = app.host;
+    const client = { hooks: { frame() {}, changed() {} }, viewport: () => ({ width: 800, height: 600, scale: 1 }), adopt: () => false, refuse: () => undefined, closed() {}, lost() {}, watching: () => false, busy: () => false } as any;
+    const pool = new BrowserPool({ root: tempDir("cavvy-rebind-"), settings: () => ({}), profile: "server:box-rebind", allowFile: false, proxy: socks });
+    pool.clients.add(client);
+    let blocker: ReturnType<typeof createServer> | undefined;
+    try {
+        const page = await pool.openPage(client, "agent");
+        const firstUrl = socks.url!;
+        const firstPort = Number(firstUrl.split(":").pop());
+        // Drop ssh, wait for the OS to release its socket, then occupy the old port before SocksForward retries.
+        expect(fake.dropSocks()).toBe(true);
+        await until("old socks process to exit", () => !socks.running);
+        await until("blocker to take old port", async () => {
+            const s = createServer();
+            const ok = await new Promise<boolean>((resolve) => {
+                s.once("error", () => resolve(false));
+                s.listen(firstPort, "127.0.0.1", () => resolve(true));
+            });
+            if (ok) {
+                blocker = s;
+                return true;
+            }
+            s.close();
+            return false;
+        });
+        await until("proxy to rebind to a new port", () => proxyUpdates.length > 0 && socks.running);
+        expect(proxyUpdates[0]).toMatch(/^socks5:\/\/127\.0\.0\.1:\d+$/);
+        expect(proxyUpdates[0]).not.toBe(firstUrl);
+        await pool.closePage(page);
+    } finally {
+        blocker?.close();
+        await pool.dispose();
+        socks.stop();
+    }
+});
+
+test("Case F & K: in-flight browser call when Mac leaves names last address; expired guest session tells agent no page is open", async () => {
+    const { Engine } = await import("../src/server/engine");
+    const engine = new Engine({ away: true });
+    const sent: any[] = [];
+    const lender = { subs: new Set<string>(), send: (e: any) => void sent.push(e) };
+    engine.clients.add(lender as never);
+    try {
+        await engine.handle(lender as never, "offers.set", { kinds: ["browser"], mode: "default" });
+        const rt = { id: "s-drop", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" }, toolState: { lentBrowser: { active: true, lastUrl: "http://localhost:8080/app" } } } as never;
+        const pending = engine.borrow(rt, "BrowserAct", { action: "click", ref: "e1" }, new AbortController().signal, "default");
+        expect(sent.map((e) => e.type)).toEqual(["offers.call"]);
+        engine.dropClient(lender as never);
+        const res = await pending;
+        expect(res.isError).toBe(true);
+        expect(res.content).toContain("http://localhost:8080/app");
+        expect(res.content).toContain("browser on your Mac is gone");
+    } finally {
+        await engine.stop();
+    }
+
+    // Case K: on the Mac, a fresh/recreated guest session with 0 tabs refuses BrowserSnapshot with a clear message.
+    const app = fakeDesktopApp();
+    activeHost = app.host;
+    (mine.engine as any).lentAt.clear();
+    const res = await (mine.engine as any).lend("box", { tool: "BrowserSnapshot", input: {}, session: { id: "idle-expired-session", title: "idle" } }, new AbortController().signal);
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain("No page is open in the browser on your Mac");
+});

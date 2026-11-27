@@ -586,12 +586,19 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                           // Check URL policy with allowFile: false before asking permission or sending to the Mac.
                           if (tool.name === "BrowserNavigate") {
                               const action = input.action ?? "goto";
-                              if ((action === "goto" || action === "new_tab") && typeof input.url === "string" && input.url.trim()) {
+                              if (!NAVIGATIONS.includes(action)) return `Unknown action "${String(action)}"`;
+                              if ((action === "goto" || action === "new_tab") && (input.url !== undefined || action === "goto")) {
+                                  if (typeof input.url !== "string" || !input.url.trim()) return "goto needs a url";
                                   const checked = checkUrl(input.url, ctx.state.projectRoot, { allowFile: false });
                                   if (!checked.ok) return checked.error;
                               }
+                              if ((action === "switch_tab" || action === "close_tab") && input.tab === undefined) return `${action} needs a tab number`;
+                              if (action === "resize") {
+                                  for (const side of [input.width, input.height]) if (!Number.isInteger(side) || side! < MIN_SIDE || side! > MAX_SIDE) return `resize needs width and height between ${MIN_SIDE} and ${MAX_SIDE}`;
+                              }
+                              return undefined;
                           }
-                          return undefined;
+                          return validate.call(tool, input, ctx);
                       }
                       return validate.call(tool, input, ctx);
                   },
@@ -601,6 +608,7 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
             if (browserLentFor(ctx.state)) {
                 const there = ctx.state.lends!;
                 ctx.state.lentBrowserLost = undefined;
+                const hadActive = ctx.state.lentBrowser?.active === true;
                 const prevUrl = ctx.state.lentBrowser?.lastUrl;
                 const reqUrl = tool.name === "BrowserNavigate" && typeof input?.url === "string" && /^https?:/i.test(input.url.trim()) ? input.url.trim() : undefined;
                 let r = await there.call(tool.name, input as Record<string, unknown>, ctx.signal, ctx.lentAs);
@@ -612,15 +620,18 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                         const seen = urlFromReport(r.content) ?? reqUrl ?? prevUrl;
                         ctx.state.lentBrowser = { active: true, ...(seen ? { lastUrl: seen } : {}) };
                     }
-                } else if (!lent("browser")) {
-                    // The Mac stopped lending or disconnected mid-call: note lost state so a non-navigate call won't silently open about:blank locally.
+                } else if (!lent("browser") || r.content.startsWith("Your Mac's browser isn't available now")) {
+                    // The Mac disconnected or stopped lending mid-call: mark lost so a subsequent non-navigate call
+                    // won't silently open about:blank in the server's Chrome, and report the last address if known.
                     ctx.state.lentBrowser = undefined;
                     ctx.state.lentBrowserLost = reqUrl ?? prevUrl ?? "";
+                    if (hadActive || prevUrl) r = { ...r, content: macBrowserGoneMessage(reqUrl ?? prevUrl) };
                 }
                 return r;
             }
             // Mac is no longer lending, or session has local tabs. If pages were on the Mac when it went away:
             if (ctx.state.lentBrowser?.active || ctx.state.lentBrowserLost !== undefined) {
+                const wasUnreported = ctx.state.lentBrowser?.active === true;
                 const lastUrl = ctx.state.lentBrowser?.lastUrl ?? (ctx.state.lentBrowserLost || undefined);
                 const action = tool.name === "BrowserNavigate" ? (input?.action ?? "goto") : undefined;
                 const opensPage = tool.name === "BrowserNavigate" && (action === "goto" || action === "new_tab");
@@ -632,6 +643,12 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                 // Next navigate opens in the server's own Chrome.
                 ctx.state.lentBrowser = undefined;
                 ctx.state.lentBrowserLost = undefined;
+                const local = await run.call(tool, input, ctx);
+                if (wasUnreported && !local.isError) {
+                    const was = lastUrl ? ` (was at ${displayUrl(lastUrl)})` : "";
+                    return { ...local, content: `The browser on your Mac went away${was}; opened in this server's browser instead.\n\n${local.content}` };
+                }
+                return local;
             }
             return run.call(tool, input, ctx);
         },

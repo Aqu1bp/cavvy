@@ -137,6 +137,7 @@ function nowhere(url: string): boolean {
 function navigationFailure(url: string, error: string): string {
     const where = displayUrl(url);
     if (/ERR_CONNECTION_REFUSED/.test(error)) return `Couldn't load ${where}: nothing is listening there (${error}). If it's a dev server, start it first (Bash with run_in_background) and wait for it to be ready.`;
+    if (/ERR_PROXY_CONNECTION_FAILED/.test(error)) return `Couldn't load ${where}: the browser tunnel to the server is temporarily down (${error}). It reconnects automatically; try again in a moment.`;
     if (/ERR_NAME_NOT_RESOLVED/.test(error)) return `Couldn't load ${where}: the host name doesn't resolve (${error}).`;
     if (/ERR_ABORTED/.test(error)) return `Couldn't load ${where}: the load was aborted (${error}). It may be a download (downloads are blocked here), or a page that redirected itself elsewhere.`;
     if (/ERR_BLOCKED_BY_CLIENT/.test(error)) return `Couldn't load ${where}: the browser here doesn't open that kind of address.`;
