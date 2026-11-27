@@ -476,6 +476,15 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                 <Show when={!tab()}>
                     <div class="br-blank">
                         <Show
+                            when={!state()?.onMac}
+                            fallback={
+                                <div class="blank">
+                                    <Globe size={22} class="ic" />
+                                    <span>This page is open on your Mac.</span>
+                                </div>
+                            }
+                        >
+                        <Show
                             when={status() !== "unavailable"}
                             fallback={
                                 <div class="blank">
@@ -492,6 +501,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                                 <b>{status() === "starting" ? "Starting the browser…" : status() === "crashed" ? "The browser stopped" : "No page open"}</b>
                                 <Show when={status() === "crashed"}>{state()?.error}</Show>
                             </div>
+                        </Show>
                         </Show>
                     </div>
                 </Show>

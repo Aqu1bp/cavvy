@@ -2176,6 +2176,7 @@ export interface Methods {
      * server sent it (offers.call).
      */
     "offers.set": { params: { kinds: string[]; mode?: string }; result: null };
+    "offers.browsing": { params: { sessionId: string; open: boolean }; result: null };
     "offers.result": { params: { callId: string; text: string; isError?: boolean; images?: { type: "image"; mediaType: string; data: string }[] }; result: null };
     /**
      * Only the user's own machine takes this, from its windows: what it has for a session on one of its servers

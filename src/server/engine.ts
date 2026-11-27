@@ -684,9 +684,38 @@ export class Engine {
     /** The session's browser changed: the windows that have it open (or show the lent server session) hear of it. */
     sendBrowser(sessionId: string, state: BrowserState) {
         const rt = this.runtimes.get(sessionId);
+        const out = rt ? this.browserStateFor(rt, state) : state;
         const lentTo = rt?.guestOf;
         const shown = lentTo !== undefined && rt?.guestSession ? `${lentTo}\0${rt.guestSession.id}` : undefined;
-        for (const c of this.clients) if (c.subs.has(sessionId) || (lentTo !== undefined && c.machine === lentTo) || (shown && c.lentShown?.has(shown))) c.send({ type: "browser.state", sessionId, state });
+        for (const c of this.clients) if (c.subs.has(sessionId) || (lentTo !== undefined && c.machine === lentTo) || (shown && c.lentShown?.has(shown))) c.send({ type: "browser.state", sessionId, state: out });
+        // Tell the server when a guest session flips between 0 and >0 tabs so non-lending viewers can show the one-line note.
+        if (lentTo !== undefined && rt?.guestSession) {
+            const open = state.tabs.length > 0;
+            const key = `${lentTo}\0${rt.guestSession.id}`;
+            if (open !== this.guestBrowsing.has(key)) {
+                if (open) this.guestBrowsing.add(key);
+                else this.guestBrowsing.delete(key);
+                this.serverLinks?.browsing(lentTo, rt.guestSession.id, open);
+            }
+        }
+    }
+
+    /** Guest sessions on this Mac that currently have >=1 lent browser tab open (`name\0sessionId`). */
+    private guestBrowsing = new Set<string>();
+    /** On a server: sessions whose pages a connected Mac currently has open, by lender client. */
+    private macBrowsing = new Map<EngineClient, Set<string>>();
+
+    private isBrowsingOnMac(sessionId: string): boolean {
+        for (const set of this.macBrowsing.values()) if (set.has(sessionId)) return true;
+        return false;
+    }
+
+    /** BrowserState for a session, adding `onMac: true` on a server when its pages are open on the lending Mac. */
+    private browserStateFor(rt: Runtime, state = rt.browser.state()): BrowserState {
+        if (this.o.away && state.tabs.length === 0 && this.isBrowsingOnMac(rt.id)) {
+            return { ...state, status: "idle", onMac: true };
+        }
+        return state;
     }
 
     /**
@@ -2380,6 +2409,17 @@ export class Engine {
         const modeByKind: Partial<Record<Lendable, PermissionMode>> = {};
         for (const l of this.lenders.values()) for (const k of l.kinds) modeByKind[k] = l.mode;
         setLent(new Set([...this.lenders.values()].flatMap((l) => l.kinds)), [...this.lenders.values()].at(-1)?.mode, modeByKind);
+        // If this lender stopped lending the browser (or left), clear its onMac flags and notify subscribed viewers.
+        if (left || !kinds.includes("browser")) {
+            const had = this.macBrowsing.get(client);
+            if (had) {
+                this.macBrowsing.delete(client);
+                for (const id of had) {
+                    const rt = this.runtimes.get(id);
+                    if (rt) this.sendBrowser(id, rt.browser.state());
+                }
+            }
+        }
     }
 
     /** On a server: the user's own computers connected here that answer for the other machines' sessions (far-peers.ts), the latest last. */
@@ -2605,6 +2645,10 @@ export class Engine {
     private guestGone(rt: Runtime) {
         clearTimeout(this.guestTimers.get(rt.id));
         this.guestTimers.delete(rt.id);
+        if (rt.guestOf && rt.guestSession) {
+            const key = `${rt.guestOf}\0${rt.guestSession.id}`;
+            if (this.guestBrowsing.delete(key)) this.serverLinks?.browsing(rt.guestOf, rt.guestSession.id, false);
+        }
         for (const [key, opening] of this.guests) void opening.then((g) => g === rt && this.guests.get(key) === opening && this.guests.delete(key), () => undefined);
         this.lentChanged(rt, true);
     }
@@ -3079,8 +3123,10 @@ export class Engine {
                 if (command !== "select" && command !== "boot" && command !== "shutdown" && command !== "take_control") throw new RpcError("Unknown simulator command");
                 return await simulatorCall(() => this.runtime(p.id).simulator.command(command, typeof p.udid === "string" ? p.udid : undefined));
             }
-            case "browser.state":
-                return this.runtime(p.id).browser.state();
+            case "browser.state": {
+                const rt = this.runtime(p.id);
+                return this.browserStateFor(rt);
+            }
             case "browser.watch": {
                 const rt = this.runtime(p.id);
                 // The pane's size, its scale: the page is sized to it.
@@ -3089,11 +3135,11 @@ export class Engine {
                     // The first picture can beat the debounced tab announcement. Publish its tab first.
                     if (shownTab !== f.tab) {
                         shownTab = f.tab;
-                        client.send({ type: "browser.state", sessionId: rt.id, state: rt.browser.state() });
+                        client.send({ type: "browser.state", sessionId: rt.id, state: this.browserStateFor(rt) });
                     }
                     client.send({ type: "browser.frame", sessionId: rt.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
                 }, { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) });
-                return rt.browser.state();
+                return this.browserStateFor(rt);
             }
             case "browser.unwatch":
                 this.runtimes.get(str(p.id, "id"))?.browser.unwatch(client);
@@ -3698,6 +3744,21 @@ export class Engine {
                 if (!this.o.away) throw new RpcError("This machine isn't lent tools.", "unsupported");
                 const kinds = (Array.isArray(p.kinds) ? p.kinds : []).filter((k: unknown): k is Lendable => LENDABLE.includes(k as Lendable));
                 this.setLender(client, kinds, false, PERMISSION_MODES.find((m) => m === p.mode) ?? "default");
+                return null;
+            }
+            case "offers.browsing": {
+                if (!this.o.away || !this.lenders.get(client)?.kinds.includes("browser")) return null;
+                const sessionId = typeof p.sessionId === "string" && /^[\w.-]{1,120}$/.test(p.sessionId) ? p.sessionId : undefined;
+                if (!sessionId) return null;
+                let set = this.macBrowsing.get(client);
+                if (p.open === true) {
+                    if (!set) this.macBrowsing.set(client, (set = new Set()));
+                    if (set.size < MAX_GUESTS) set.add(sessionId);
+                } else {
+                    set?.delete(sessionId);
+                }
+                const rt = this.runtimes.get(sessionId);
+                if (rt) this.sendBrowser(sessionId, rt.browser.state());
                 return null;
             }
             case "sync.files": {

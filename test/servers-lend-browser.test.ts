@@ -525,3 +525,42 @@ test("Case G: offers.moveBrowser reopens tabs with same addresses and active tab
     const activeTab = moved.state.tabs.find((t: any) => t.id === moved.state.active);
     expect(activeTab?.url).toBe("https://example.com/two");
 });
+
+test("Case J & L: server reports onMac: true to other viewers while Mac has tabs open, clears on disconnect; browser.lend is user-settings only", async () => {
+    const { Engine } = await import("../src/server/engine");
+    const { loadSettings, browserSettings } = await import("../src/config/settings");
+    const engine = new Engine({ away: true });
+    const events: any[] = [];
+    const lender = { subs: new Set<string>(), send: () => {} };
+    const viewer = { subs: new Set<string>(), send: (e: any) => void events.push(e) };
+    engine.clients.add(lender as never);
+    engine.clients.add(viewer as never);
+    try {
+        const created = (await engine.handle(viewer as never, "session.create", { cwd: tempDir("cavvy-onmac-") })) as any;
+        const sid = created.state.id as string;
+        viewer.subs.add(sid);
+        await engine.handle(lender as never, "offers.set", { kinds: ["browser"], mode: "default" });
+        await engine.handle(lender as never, "offers.browsing", { sessionId: sid, open: true });
+        expect(((await engine.handle(viewer as never, "browser.state", { id: sid })) as any).onMac).toBe(true);
+        expect(events.some((e) => e.type === "browser.state" && e.sessionId === sid && e.state.onMac === true)).toBe(true);
+        // When lender leaves, onMac clears and viewer is notified.
+        engine.dropClient(lender as never);
+        expect(((await engine.handle(viewer as never, "browser.state", { id: sid })) as any).onMac).toBeUndefined();
+    } finally {
+        await engine.stop();
+    }
+
+    // Case L: browser.lend defaults to true, can be turned off in user settings, and a project cannot override it.
+    const proj = tempDir("cavvy-lend-settings-");
+    mkdirSync(join(proj, ".cavvy"), { recursive: true });
+    writeFileSync(join(proj, ".cavvy", "settings.json"), JSON.stringify({ browser: { lend: false } }));
+    expect(browserSettings(loadSettings(proj, { trusted: true })).lend).toBe(true);
+    const userFile = join(iso.home, "settings.json");
+    const was = readFileSync(userFile, "utf8");
+    writeFileSync(userFile, JSON.stringify({ ...JSON.parse(was), browser: { lend: false } }));
+    try {
+        expect(browserSettings(loadSettings(proj, { trusted: true })).lend).toBe(false);
+    } finally {
+        writeFileSync(userFile, was);
+    }
+});

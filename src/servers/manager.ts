@@ -209,6 +209,11 @@ export class ServerLinks {
         this.watches.get(name)?.setAsking(id, on);
     }
 
+    /** Tells server `name` whether this Mac currently has lent browser tabs open for `sessionId`. */
+    browsing(name: string, sessionId: string, open: boolean) {
+        this.watches.get(name)?.setBrowsing(sessionId, open);
+    }
+
     private tell(name: string) {
         if (this.told.has(name) || !this.o.onOverview) return;
         const t = setTimeout(() => {

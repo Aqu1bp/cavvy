@@ -316,6 +316,13 @@ export class MachineWatch {
     }
     private relendNow?: () => void;
 
+    /** Tells the server whether this Mac currently has lent browser tabs open for `sessionId` (for other viewers). */
+    setBrowsing(sessionId: string, open: boolean) {
+        if (this.ws?.open && this.state === "connected") {
+            this.ws.send(JSON.stringify({ id: this.nextId++, method: "offers.browsing", params: { sessionId, open } }));
+        }
+    }
+
     stop() {
         this.stopped = true;
         clearTimeout(this.timer);
