@@ -4,8 +4,7 @@ import { endWriting, highlight, highlighted, highlightMore, newWriting } from ".
 import { growing, trailBlock } from "../../lib/stream-dom";
 import { linesOf } from "../../lib/code-metrics";
 import { CopyButton } from "../ui/bits";
-
-const LABELS: Record<string, string> = { ts: "TypeScript", typescript: "TypeScript", tsx: "TSX", js: "JavaScript", javascript: "JavaScript", jsx: "JSX", py: "Python", python: "Python", rs: "Rust", rust: "Rust", go: "Go", sh: "Shell", bash: "Shell", shell: "Shell", zsh: "Shell", console: "Console", json: "JSON", yaml: "YAML", yml: "YAML", toml: "TOML", md: "Markdown", markdown: "Markdown", html: "HTML", css: "CSS", sql: "SQL", diff: "Diff", swift: "Swift", kotlin: "Kotlin", java: "Java", c: "C", cpp: "C++", ruby: "Ruby", rb: "Ruby", php: "PHP" };
+import { codeLabel } from "../../lib/code-label";
 
 /** While code streams, its finished lines are highlighted at most this often. */
 const STREAM_HIGHLIGHT_MS = 250;
@@ -124,7 +123,7 @@ function CodeBlockContent(p: { code: string; lang?: string; streaming?: boolean;
     // its spans would inherit: each change would style all of them again (each line, while it streamed: 4.6 times the
     // elements styled, measured).
     const skippedAt = createMemo(() => (p.streaming ? undefined : `auto calc(${linesOf(p.code)} * var(--code-line, 1lh))`));
-    const label = () => (p.lang ? (LABELS[p.lang.toLowerCase()] ?? p.lang) : "");
+    const label = () => codeLabel(p.lang);
     return (
         <div class={`code${p.bare ? " bare" : ""}${p.streaming ? " writing" : ""}`} ref={box}>
             <Show when={!p.bare}>
