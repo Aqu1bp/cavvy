@@ -3,7 +3,7 @@
 // when it's been changed.
 
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
-import { AlertTriangle, ArrowLeft, ChartColumn, ChevronDown, CircleAlert, Copy, Download, ExternalLink, FolderOpen, Info, Keyboard, Minus, Palette, Plug, Plus, Puzzle, RotateCcw, SlidersHorizontal, X } from "lucide-solid";
+import { AlertTriangle, ArrowLeft, ChartColumn, ChevronDown, CircleAlert, Copy, Download, ExternalLink, FolderOpen, Info, Keyboard, Minus, Palette, Plug, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
 import { MODE_LABELS, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
 import { app, refreshModels, refreshProviders, refreshSettings, reportError, rpc, setApp, toast } from "../state/app";
 import { reconcile } from "solid-js/store";
@@ -15,9 +15,11 @@ import { themeTraits } from "../state/theme-traits";
 
 /** Settings → Appearance → Theme: loaded when Appearance first opens. */
 const ThemeGallery = lazy(() => import("./ThemeGallery").then((m) => ({ default: m.ThemeGallery })));
+/** Settings → Phone: loaded when it first opens. */
+const PhoneSettings = lazy(() => import("./PhoneSettings").then((m) => ({ default: m.PhoneSettings })));
 import { setSettingsTab, settingsTab, type SettingsTab } from "../state/ui";
 import { loadSimulatorState } from "../state/simulator";
-import { canReveal, copyText, isDesktop, mod, openExternal, os, revealPath } from "../lib/platform";
+import { canReveal, copyText, isDesktop, machine, mod, openExternal, os, revealPath } from "../lib/platform";
 import { keybindingsFile, keymap, keyText, withShortcut } from "../state/keybindings";
 import { ACTIONS, CONTEXTS, KEYBINDINGS_DOCS, formatKeys } from "../../../src/keybindings/core";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
@@ -43,6 +45,8 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "plugins", label: "Plugins", icon: Puzzle },
     { id: "usage", label: "Usage", icon: ChartColumn },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
+    // Phones pair with the user's own computer: a window on a server has none to show.
+    ...(machine ? [] : [{ id: "phone" as const, label: "Phone", icon: Smartphone }]),
     { id: "about", label: "About", icon: Info },
 ];
 
@@ -78,7 +82,7 @@ export function SettingsNav() {
 }
 
 /** One setting: title and description on the left, its control on the right, then Reset when it differs from the default. */
-function Row(p: { title: string; desc?: JSX.Element; children?: JSX.Element; reset?: () => void; changed?: boolean; class?: string; hint?: string }) {
+export function Row(p: { title: string; desc?: JSX.Element; children?: JSX.Element; reset?: () => void; changed?: boolean; class?: string; hint?: string }) {
     return (
         <div class={`set-row ${p.class ?? ""}`} title={p.hint}>
             <div class="set-lab">
@@ -107,7 +111,7 @@ function Group(p: { children: JSX.Element }) {
 }
 
 /** A heading (with a line under it, if it needs one), and its settings in one rounded list. */
-function Section(p: { title?: JSX.Element; caption?: JSX.Element; children: JSX.Element; class?: string }) {
+export function Section(p: { title?: JSX.Element; caption?: JSX.Element; children: JSX.Element; class?: string }) {
     return (
         <div class="set-sec">
             <Show when={p.title}>
@@ -1044,6 +1048,11 @@ export function SettingsPage() {
                     </Match>
                     <Match when={tab() === "shortcuts"}>
                         <Shortcuts />
+                    </Match>
+                    <Match when={tab() === "phone" && !machine}>
+                        <Suspense>
+                            <PhoneSettings />
+                        </Suspense>
                     </Match>
                     <Match when={tab() === "about"}>
                         <About />
