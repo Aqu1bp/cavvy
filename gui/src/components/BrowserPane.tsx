@@ -184,13 +184,15 @@ export function BrowserPane(p: { handle: SessionHandle }) {
 
     // Watched again after a reconnect (the server lets go of a window that went away), and not while hidden, covered, or native.
     createEffect(
-        on([watching, native], ([on, isNative]) => {
+        on([watching, native], ([on, isNative], was) => {
             if (isNative) {
                 generation++;
                 cancelInput();
                 void stream.call("browser.unwatch", { id: id() }).catch(() => undefined);
                 return;
             }
+            // Its pages went back to the server's browser while the pane was up: their pictures, from now on.
+            if (was?.[1]) void stream.connect();
             if (on) {
                 sized = undefined;
                 watch();

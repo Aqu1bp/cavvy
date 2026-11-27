@@ -5641,7 +5641,8 @@ export class Runtime {
     async lend(tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; isError?: boolean; images?: ImagePart[] }> {
         await this.ready.catch(() => undefined);
         const agent = this.agent;
-        if (!agent) return { text: `Cavvy on your Mac has no model set up yet, which it needs before it lends its ${tool.name.startsWith("Browser") ? "browser" : "Simulator"}. Ask the user to set one up there.`, isError: true };
+        // The browser's answer begins as its other "not now" answers do: the session there then uses its own (browser-tools.ts).
+        if (!agent) return { text: tool.name.startsWith("Browser") ? "Your Mac's browser isn't available now: Cavvy there has no model set up yet." : "Cavvy on your Mac has no model set up yet, which it needs before it lends its Simulator. Ask the user to set one up there.", isError: true };
         this.lending++;
         this.lastLent = Date.now();
         try {

@@ -155,11 +155,6 @@ const POPUP: BrowserWindowConstructorOptions = {
     webPreferences: { nodeIntegration: false, nodeIntegrationInSubFrames: false, contextIsolation: true, sandbox: true, webSecurity: true, spellcheck: false },
 };
 
-const popupOptions = (channel: Channel): BrowserWindowConstructorOptions => ({
-    ...POPUP,
-    webPreferences: { ...POPUP.webPreferences, session: channel.session },
-});
-
 export class BrowserHost {
     private ws?: WebSocket;
     private channels = new Map<string, Channel>();
@@ -255,7 +250,11 @@ export class BrowserHost {
             list.push(tab.targetId);
             byChannel.set(tab.channel, list);
         }
-        for (const [channel, targetIds] of byChannel) this.inUse(channel, Date.now(), targetIds);
+        // Told at once, whatever was last told of its channel: a tab just shown is its session's first sign of use.
+        for (const [channel, targetIds] of byChannel) {
+            channel.inUseAt = 0;
+            this.inUse(channel, Date.now(), targetIds);
+        }
     }
 
     private freezeIdle() {
@@ -751,7 +750,7 @@ export class BrowserHost {
         // The person's popup is a window (above); otherwise a page opening another opens a tab of the same session, as in
         // Chrome (the pool adopts it by its opener).
         wc.setWindowOpenHandler(({ url, disposition }) => {
-            if (disposition === "new-window" && Date.now() - tab.personAt < PERSON_POPUP_MS && tab.personAt > tab.agentAt && popupUrl(url)) return { action: "allow", overrideBrowserWindowOptions: popupOptions(channel) };
+            if (disposition === "new-window" && Date.now() - tab.personAt < PERSON_POPUP_MS && tab.personAt > tab.agentAt && popupUrl(url)) return { action: "allow", overrideBrowserWindowOptions: POPUP };
             void this.openTab(channel, tab.targetId).then((child) => {
                 child.pendingUrl = url;
                 this.announce(child);
@@ -799,7 +798,7 @@ export class BrowserHost {
         };
         wc.on("will-navigate", stay);
         wc.on("will-redirect", stay);
-        wc.setWindowOpenHandler(({ url }) => (popupUrl(url) ? { action: "allow", overrideBrowserWindowOptions: popupOptions(tab.channel) } : { action: "deny" }));
+        wc.setWindowOpenHandler(({ url }) => (popupUrl(url) ? { action: "allow", overrideBrowserWindowOptions: POPUP } : { action: "deny" }));
         wc.on("did-create-window", (child) => this.popup(tab, child));
     }
 

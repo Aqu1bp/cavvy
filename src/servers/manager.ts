@@ -130,6 +130,7 @@ export class ServerLinks {
             /** What this machine lends its servers' sessions (src/tools/lent.ts), and the running of one call of it. */
             lends?: () => string[];
             lendMode?: () => string;
+            browsing?: (name: string) => string[];
             lend?: (name: string, call: LentCall, signal: AbortSignal) => Promise<LentResult>;
             /** This machine's skills and commands are kept on its servers (src/servers/sync.ts): the user's own machine. */
             sync?: boolean;
@@ -166,6 +167,7 @@ export class ServerLinks {
                 notice: (n) => this.o.onNotice?.(name, n),
                 lends: this.o.lends,
                 lendMode: this.o.lendMode,
+                browsing: this.o.browsing && (() => this.o.browsing!(name)),
                 lend: this.o.lend && ((call, signal) => this.o.lend!(name, call, signal)),
                 sync: this.o.sync ? syncTo : undefined,
                 peers: this.o.peers && ((op, params) => this.o.peers!(name, op, params)),

@@ -391,6 +391,17 @@ test("routing & fallback: tabs in server Chrome stay there, and Mac going away r
         expect(afterGone.content).toBe(macBrowserGoneMessage("http://localhost:3000/dashboard"));
         expect(afterGone.content).toContain("http://localhost:3000/dashboard");
 
+        // A Mac that can't take the call (no model set up there) and has nothing of this session's: it opens here.
+        setLent(["browser"], "default");
+        const local: any = {
+            cwd: "/tmp",
+            projectRoot: "/tmp",
+            browser: { tabCount: 0, run: async () => ({ content: "LOCAL" }) },
+            lends: { call: async () => ({ content: "Your Mac's browser isn't available now: Cavvy there has no model set up yet.", isError: true }) },
+        };
+        expect((await nav.run({ url: "http://localhost:3000/" }, { ...ctx, state: local })).content).toBe("LOCAL");
+        expect(local.lentBrowserLost).toBeUndefined();
+
         // keptHereBrowser saves screenshot locally and preserves viewport chat-size tip.
         const saved = await keptHereBrowser({ content: "Screenshot of the viewport of tab [1] (1280×800 CSS pixels) at http://localhost:3000/.", images: [{ type: "image", mediaType: "image/png", data: ONE_PX_PNG }] }, false);
         expect(saved.content).toContain("Saved as ");
@@ -427,7 +438,7 @@ test("Case I: file: URLs are refused on validate (goto and new_tab) and via the 
     }
 });
 
-test("Case H: SOCKS forward rebinds and notifies DesktopHost if its port is taken during a drop, and ERR_PROXY_CONNECTION_FAILED reports clearly", async () => {
+test("Case H: SOCKS forward rebinds and notifies DesktopHost if its port is taken during a drop", async () => {
     const { createServer } = await import("net");
     const entry = { name: "box", destination: "dev@box.example", addedAt: "" };
     const socks = new SocksForward(() => entry, { retryMs: [300, 300] });
@@ -513,6 +524,10 @@ test("Case G: offers.moveBrowser reopens tabs with same addresses and active tab
     // All file: URLs refused without opening tabs.
     await expect(here.call("offers.moveBrowser", { name: "box", sessionId: "move-s1", urls: ["file:///srv/app/index.html"], active: 0 })).rejects.toThrow("Files on the server can't be opened");
 
+    // One that can't open here refuses them all: the caller closes each tab where it was, and that one would be lost.
+    await expect(here.call("offers.moveBrowser", { name: "box", sessionId: "move-s3", urls: ["http://localhost:3000/a", "file:///srv/app/index.html"], active: 0 })).rejects.toThrow("Files on the server can't be opened");
+    expect(((await here.call("offers.session", { name: "box", sessionId: "move-s3" })) as LentSession).browserState?.tabs).toEqual([]);
+
     const moved = await here.call("offers.moveBrowser", {
         name: "box",
         sessionId: "move-s2",
@@ -543,9 +558,15 @@ test("Case J & L: server reports onMac: true to other viewers while Mac has tabs
         await engine.handle(lender as never, "offers.browsing", { sessionId: sid, open: true });
         expect(((await engine.handle(viewer as never, "browser.state", { id: sid })) as any).onMac).toBe(true);
         expect(events.some((e) => e.type === "browser.state" && e.sessionId === sid && e.state.onMac === true)).toBe(true);
+        // A page the user opened there (no call of the agent's went to the Mac) is the session's all the same.
+        const toolState = (engine as any).runtimes.get(sid).toolState;
+        expect(toolState.lentBrowser).toEqual({ active: true });
         // When lender leaves, onMac clears and viewer is notified.
         engine.dropClient(lender as never);
         expect(((await engine.handle(viewer as never, "browser.state", { id: sid })) as any).onMac).toBeUndefined();
+        // And the agent's next call is told its page is gone, not handed a blank one.
+        const told = await BROWSER_TOOLS.find((t) => t.name === "BrowserSnapshot")!.run({}, { state: toolState, settings: {}, signal: new AbortController().signal, lentAs: "default" } as any);
+        expect(told).toEqual({ content: macBrowserGoneMessage(), isError: true });
     } finally {
         await engine.stop();
     }

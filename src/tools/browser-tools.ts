@@ -624,8 +624,10 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                     // The Mac disconnected or stopped lending mid-call: mark lost so a subsequent non-navigate call
                     // won't silently open about:blank in the server's Chrome, and report the last address if known.
                     ctx.state.lentBrowser = undefined;
+                    // Nothing of this session's was there: the Mac can't take it now, so it opens here, as when it isn't lent.
+                    if (!hadActive && !prevUrl) return run.call(tool, input, ctx);
                     ctx.state.lentBrowserLost = reqUrl ?? prevUrl ?? "";
-                    if (hadActive || prevUrl) r = { ...r, content: macBrowserGoneMessage(reqUrl ?? prevUrl) };
+                    r = { ...r, content: macBrowserGoneMessage(reqUrl ?? prevUrl) };
                 }
                 return r;
             }

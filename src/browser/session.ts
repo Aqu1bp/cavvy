@@ -451,7 +451,7 @@ export class BrowserSession implements PoolClient {
 
     /**
      * Reopens a list of tab addresses in order and selects `activeIndex` (used when moving tabs from a server's
-     * Chrome onto this Mac). Refuses before opening anything if every non-blank URL is disallowed by policy.
+     * Chrome onto this Mac). Refuses before opening anything if any of them may not open here, or they don't all fit.
      */
     async openTabs(urls: string[], activeIndex?: number): Promise<void> {
         const list = urls.slice(0, MAX_TABS);
@@ -470,14 +470,12 @@ export class BrowserSession implements PoolClient {
             if (refused) return { kind: "refused" as const, error: `${redact(c.url).slice(0, 100)} can't be opened: ${refused}` };
             return { kind: "url" as const, url: c.url };
         });
-        const nonBlank = checked.filter((c) => c.kind !== "blank");
-        if (nonBlank.length && nonBlank.every((c) => c.kind === "refused")) {
-            throw new BrowserError((nonBlank[0] as { error: string }).error);
-        }
+        // All of them or none: the caller closes each tab where it was, and one that didn't open here would be lost.
+        const refused = checked.find((c) => c.kind === "refused");
+        if (refused) throw new BrowserError((refused as { error: string }).error);
+        if (this.tabs.size + this.opening + checked.length > MAX_TABS) throw new BrowserError(`This session already has ${this.tabs.size} tabs open here: close some first.`);
         const opened: { id: number; page: Page; url?: string }[] = [];
         for (const item of checked) {
-            if (item.kind === "refused") continue;
-            if (this.tabs.size + this.opening >= MAX_TABS) break;
             const page = await this.openTab("human");
             const id = this.idOf(page);
             if (id !== undefined) opened.push({ id, page, url: item.kind === "url" ? item.url : undefined });

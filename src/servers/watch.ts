@@ -138,6 +138,8 @@ export class MachineWatch {
             lends?: () => string[];
             /** This machine's own default permission mode: what its lent tools are held to there (tools/lent.ts lentMode). */
             lendMode?: () => string;
+            /** The server's sessions whose pages are open in this machine's browser now. */
+            browsing?: () => string[];
             /** Brings the server level with this machine's skills and commands, asking it over this connection (sync.ts). */
             sync?: (ask: (method: string, params: Record<string, unknown>) => Promise<unknown>) => Promise<void>;
             /**
@@ -446,6 +448,8 @@ export class MachineWatch {
                 ws.send(JSON.stringify({ id: 2, method: "sessions.list", params: { limit: HEARD, archived: true } }));
                 const kinds = this.o.lends?.() ?? [];
                 if (kinds.length && this.o.lend) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
+                // And the sessions whose pages are open here still: the server forgot them with the connection before.
+                if (kinds.includes("browser") && this.o.lend) for (const sessionId of this.o.browsing?.() ?? []) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.browsing", params: { sessionId, open: true } }));
                 this.resync();
                 if (this.o.peers) ws.send(JSON.stringify({ id: this.nextId++, method: "peers.hub", params: {} }));
                 return;

@@ -2677,6 +2677,7 @@ export class Engine {
                     for (const c of this.clients) if (c.watching) c.send({ type: "servers.session", name, ...change });
                 },
                 lends: () => this.lendsNow(),
+                browsing: (name) => [...this.guestBrowsing].flatMap((k) => (k.startsWith(`${name}\0`) ? [k.slice(name.length + 1)] : [])),
                 lendMode: () => lendingMode(loadSettings(homedir(), { trusted: false }), homedir(), this.bypassAllowed(homedir())),
                 lend: (name, call, signal) => this.lend(name, call, signal),
                 // The user's own machine keeps its skills and commands on its servers.
@@ -3758,6 +3759,9 @@ export class Engine {
                     set?.delete(sessionId);
                 }
                 const rt = this.runtimes.get(sessionId);
+                // Pages the user opened there, or moved there, are the session's as much as those its agent opened:
+                // its next call is told if that Mac has gone (browser-tools.ts).
+                if (rt) rt.toolState.lentBrowser = p.open === true ? (rt.toolState.lentBrowser ?? { active: true }) : undefined;
                 if (rt) this.sendBrowser(sessionId, rt.browser.state());
                 return null;
             }
