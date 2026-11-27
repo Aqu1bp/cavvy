@@ -64,14 +64,17 @@ import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files
 import { maskKey, redact } from "../util/redact";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
-import { LENDABLE, setLent, type Lendable } from "../tools/lent";
+import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
+import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
+import { onDesktopHostChange } from "../browser/host";
+import { SocksForward, type BrowserProxy } from "../servers/socks";
 import { isReadOnly, type ToolResult } from "../tools/types";
 import type { LentCall, LentResult } from "../servers/watch";
 import { peerOps, type PeerHost } from "./session-peers";
 import { checkMessage, narrowerMode, PeerError, type FarPeers } from "../agent/peers";
 import { findMatch } from "../permissions/rules";
-import { listServers } from "../servers/store";
+import { listServers, requireServer } from "../servers/store";
 import type { WakeMemory } from "../agent/wakes";
 import { forkUiLogSoon, readSegments, readUiLogSoon, type UiLog } from "./history";
 import { CLI_SOURCES, findCliSession, listCliSessions, readCliTranscript, validCliId, type CliSource } from "./cli-sessions";
@@ -218,11 +221,12 @@ const OPEN_MODEL_WAIT_MS = 2_000;
 /** Sessions of one server that may each have a session here they're lent tools through (Engine.lend), since this Cavvy started. */
 const MAX_GUESTS = 30;
 /**
- * Calls one server's sessions may be lent in a minute: those that only read (the screen, the list of devices), those
- * that act (and may each ask the user), and how often the user is told that one asks. A server gone wrong can't keep
- * this machine busy, or bury its user in notifications.
+ * Calls one server's sessions may be lent in a minute: Simulator and Browser counted apart so several browser agent
+ * loops on one server don't starve Simulator or hit a single-loop cap (browser: 300 reads / 180 acts per minute,
+ * ~5 reads and ~3 acts per second across concurrent loops; simulator: 120 reads / 40 acts per minute).
+ * `told`: how often the user is told that one asks.
  */
-const LENT_PER_MINUTE = { read: 120, act: 40, told: 6 };
+const LENT_PER_MINUTE = { read: 120, act: 40, browserRead: 300, browserAct: 180, told: 6 };
 /** A server's name for its session, in this machine's own words: the server's title is its to choose. */
 async function lentTitle(title: string): Promise<string> {
     return cleanTitle((await import("../servers/ssh")).printable(title, 80)) || "a session";
@@ -482,6 +486,9 @@ export class Engine {
     private readonly unregisterAccountRoots: () => void;
     private stopKeybindings?: () => void;
     private stopThemes?: () => void;
+    private stopDesktopHost?: () => void;
+    /** Fallback SOCKS5 forwards created if a guest session opens before serverLinks is initialized. */
+    private directSocks = new Map<string, SocksForward>();
     /** Agents waiting to hear how a theme they asked for came out (showTheme), by request. */
     private themeReports = new Map<string, (r: ThemeReport) => void>();
     /** The desktop app updating itself from main: only the installed app does. */
@@ -492,10 +499,21 @@ export class Engine {
         return Boolean(this.o.away);
     }
 
+    /** How long a guest session (and its lent browser pool) stays alive after its last use. */
+    get guestIdleMs(): number {
+        return this.o.guestIdleMs ?? GUEST_IDLE_MS;
+    }
+
     constructor(private o: EngineOptions = {}) {
         this.fallbackModel = o.fallbackModel;
         this.terminals = new Terminals({ graceMs: o.terminalGraceMs });
         this.unregisterAccountRoots = registerAccountRoots(() => this.accountProjects());
+        if (!o.away) {
+            this.stopDesktopHost = onDesktopHostChange(() => {
+                this.serverLinks?.relend();
+                for (const rt of this.runtimes.values()) if (rt.guest) this.lentChanged(rt);
+            });
+        }
     }
 
     log(msg: string) {
@@ -622,6 +640,9 @@ export class Engine {
         clearTimeout(this.shrinkTimer);
         this.stopKeybindings?.();
         this.stopThemes?.();
+        this.stopDesktopHost?.();
+        for (const f of this.directSocks.values()) f.stop();
+        this.directSocks.clear();
         this.updates.stop();
         for (const t of this.unloadTimers.values()) clearTimeout(t);
         this.unloadTimers.clear();
@@ -660,9 +681,12 @@ export class Engine {
         for (const c of this.clients) if (c.subs.has(sessionId) || (lentTo !== undefined && c.machine === lentTo) || (shown && c.lentShown?.has(shown))) c.send({ type: "simulator.state", sessionId, state });
     }
 
-    /** The session's browser changed: the windows that have it open hear of it. */
+    /** The session's browser changed: the windows that have it open (or show the lent server session) hear of it. */
     sendBrowser(sessionId: string, state: BrowserState) {
-        for (const c of this.clients) if (c.subs.has(sessionId)) c.send({ type: "browser.state", sessionId, state });
+        const rt = this.runtimes.get(sessionId);
+        const lentTo = rt?.guestOf;
+        const shown = lentTo !== undefined && rt?.guestSession ? `${lentTo}\0${rt.guestSession.id}` : undefined;
+        for (const c of this.clients) if (c.subs.has(sessionId) || (lentTo !== undefined && c.machine === lentTo) || (shown && c.lentShown?.has(shown))) c.send({ type: "browser.state", sessionId, state });
     }
 
     /**
@@ -1177,7 +1201,7 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
@@ -1187,7 +1211,7 @@ export class Engine {
         // Apply inherited selections before Runtime starts model setup; native threads stay fresh.
         for (const [provider, id] of Object.entries(opts.accounts ?? {})) session.setAccount(provider, id);
         const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.defaultMode(ws);
-        const rt = new Runtime(this, ws, session, { mode, resumed: false });
+        const rt = new Runtime(this, ws, session, { mode, resumed: false, guestOf: opts.guestOf });
         this.runtimes.set(rt.id, rt);
         if (!opts.unlisted) this.remember(p);
         await rt.ready.catch(() => undefined);
@@ -1491,8 +1515,8 @@ export class Engine {
         const rt = this.runtimes.get(id);
         if (!rt || this.stopping || [...this.clients].some((c) => c.subs.has(id))) return;
         // One a server's session is lent tools through stays until it has sat unused for a while (guestLater), and
-        // while a window shows its simulator.
-        if (rt.guest && rt.simulator.watched) return this.guestLater(rt);
+        // while a window shows its simulator or browser.
+        if (rt.guest && (rt.simulator.watched || rt.browser.watching())) return this.guestLater(rt);
         if (rt.guest && Date.now() - rt.lastLent < (this.o.guestIdleMs ?? GUEST_IDLE_MS)) return;
         // A watch (a pull request) goes on with no window open: it wakes the session when there's news.
         if (!rt.idle || rt.scheduled || rt.watching) return this.unloadLater(id);
@@ -2306,7 +2330,7 @@ export class Engine {
      * the calls they're running. A call goes to the latest; when a machine leaves, the others still lend.
      */
     private lenders = new Map<EngineClient, { kinds: Lendable[]; mode: PermissionMode }>();
-    private lentCalls = new Map<string, { client: EngineClient; done: (r: ToolResult) => void }>();
+    private lentCalls = new Map<string, { client: EngineClient; kind: Lendable; rt: Runtime; done: (r: ToolResult) => void }>();
 
     /**
      * A session here calls a tool another of the user's machines lends (src/tools/lent.ts): sent to that machine,
@@ -2314,8 +2338,12 @@ export class Engine {
      * machine goes away.
      */
     borrow(rt: Runtime, tool: string, input: Record<string, unknown>, signal: AbortSignal, decided?: PermissionMode): Promise<ToolResult> {
-        const [client, lender] = [...this.lenders].at(-1) ?? [];
-        if (!client || !lender) return Promise.resolve({ content: "This runs on your Mac, and Cavvy there isn't connected to this machine right now. Ask the user to open Cavvy on their Mac, then try again.", isError: true });
+        const kind = lendKind(tool);
+        const [client, lender] = [...this.lenders].reverse().find(([, l]) => kind !== undefined && l.kinds.includes(kind)) ?? [];
+        if (!client || !lender || !kind) {
+            if (kind === "browser") return Promise.resolve({ content: macBrowserGoneMessage(rt.toolState.lentBrowser?.lastUrl), isError: true });
+            return Promise.resolve({ content: "This runs on your Mac, and Cavvy there isn't connected to this machine right now. Ask the user to open Cavvy on their Mac, then try again.", isError: true });
+        }
         // Decided while nothing was lent (the Mac's Cavvy away for a moment, back since): not under its mode, so not sent.
         if (!decided) return Promise.resolve({ content: "Your Mac's Cavvy connected to this machine only just now. Call it again.", isError: true });
         const callId = randomUUID();
@@ -2329,7 +2357,7 @@ export class Engine {
                 client.send({ type: "offers.cancel", callId });
                 done({ content: "Interrupted by user", isError: true });
             };
-            this.lentCalls.set(callId, { client, done });
+            this.lentCalls.set(callId, { client, kind, rt, done });
             signal.addEventListener("abort", stop, { once: true });
             // With the mode it was decided under: the lender turns it away if its own has changed since.
             client.send({ type: "offers.call", callId, tool, input, mode: decided, session: { id: rt.id, title: this.notifyTitle(rt) } });
@@ -2341,9 +2369,17 @@ export class Engine {
         this.lenders.delete(client);
         if (kinds.length) this.lenders.set(client, { kinds, mode });
         // Only its leaving ends what it was asked: a machine that stops lending still answers the calls it has.
-        if (left) for (const c of [...this.lentCalls.values()]) if (c.client === client) c.done({ content: "Your Mac's Cavvy went away before it answered.", isError: true });
-        // Calls go to the latest lender (borrow): its mode holds them.
-        setLent(new Set([...this.lenders.values()].flatMap((l) => l.kinds)), [...this.lenders.values()].at(-1)?.mode);
+        if (left) {
+            for (const c of [...this.lentCalls.values()]) {
+                if (c.client !== client) continue;
+                const content = c.kind === "browser" ? macBrowserGoneMessage(c.rt.toolState.lentBrowser?.lastUrl) : "Your Mac's Cavvy went away before it answered.";
+                c.done({ content, isError: true });
+            }
+        }
+        // Calls go to the latest lender for each kind (borrow): that lender's mode holds them.
+        const modeByKind: Partial<Record<Lendable, PermissionMode>> = {};
+        for (const l of this.lenders.values()) for (const k of l.kinds) modeByKind[k] = l.mode;
+        setLent(new Set([...this.lenders.values()].flatMap((l) => l.kinds)), [...this.lenders.values()].at(-1)?.mode, modeByKind);
     }
 
     /** On a server: the user's own computers connected here that answer for the other machines' sessions (far-peers.ts), the latest last. */
@@ -2389,8 +2425,35 @@ export class Engine {
 
     /** On the user's own machine: the local session each session on a server is lent tools through, by server and session. */
     private guests = new Map<string, Promise<Runtime>>();
-    /** When each server's sessions were last lent a call that only reads, and one that acts, and when one of them last had the user told it asks (LENT_PER_MINUTE). */
-    private lentAt = new Map<string, { read: number[]; act: number[]; told: number[]; summed?: number }>();
+    /** When each server's sessions were last lent Simulator or Browser calls, and when one of them last had the user told it asks (LENT_PER_MINUTE). */
+    private lentAt = new Map<string, { read: number[]; act: number[]; browserRead: number[]; browserAct: number[]; told: number[]; summed?: number }>();
+
+    /** SOCKS5 proxy for a server's lent browser tabs: started when the first lent tab opens, stopped when none remain. */
+    serverProxy(name: string): BrowserProxy {
+        if (this.serverLinks) return this.serverLinks.socksProxy(name);
+        let f = this.directSocks.get(name);
+        if (!f) {
+            f = new SocksForward(() => requireServer(name));
+            this.directSocks.set(name, f);
+        }
+        return f;
+    }
+
+    /** A window is showing or using this guest session's browser: keep the session alive past GUEST_IDLE_MS. */
+    guestTouched(rt: Runtime) {
+        if (!rt.guest || this.runtimes.get(rt.id) !== rt) return;
+        rt.lastLent = Date.now();
+        this.guestLater(rt);
+    }
+
+    /** What kinds of tools this machine currently lends to connected servers. */
+    private lendsNow(): Lendable[] {
+        const settings = loadSettings(homedir(), { trusted: false });
+        const out: Lendable[] = [];
+        if (simulatorsToLend(settings)) out.push("simulator");
+        if (browserToLend(settings)) out.push("browser");
+        return out;
+    }
 
     /** The user answered what a session lent to this server asked: they're there, and its asks ring again from the start. */
     private guestAnswered(name: string) {
@@ -2401,8 +2464,8 @@ export class Engine {
     }
 
     /** Whether one more of this sort may be let through for this server now; counted when it may. */
-    private lentMay(name: string, sort: "read" | "act" | "told"): boolean {
-        const at = this.lentAt.get(name) ?? { read: [], act: [], told: [] };
+    private lentMay(name: string, sort: "read" | "act" | "browserRead" | "browserAct" | "told"): boolean {
+        const at = this.lentAt.get(name) ?? { read: [], act: [], browserRead: [], browserAct: [], told: [] };
         this.lentAt.set(name, at);
         const now = Date.now();
         const times = (at[sort] = at[sort].filter((t) => now - t < 60_000));
@@ -2417,14 +2480,19 @@ export class Engine {
      * on the server, so it speaks of this machine as "your Mac".
      */
     private async lend(name: string, call: LentCall, signal: AbortSignal): Promise<LentResult> {
-        const tool = OWN_SIMULATOR_TOOLS.find((t) => t.name === call.tool);
-        if (!tool) return { text: `${call.tool.slice(0, 40)} isn't something your Mac lends.`, isError: true };
-        if (!simulatorsToLend(loadSettings(homedir(), { trusted: false }))) return { text: "Your Mac's Simulator isn't available now: it's turned off in Cavvy's settings there, or Xcode isn't set up.", isError: true };
+        const kind = lendKind(call.tool);
+        const tool = kind === "simulator" ? OWN_SIMULATOR_TOOLS.find((t) => t.name === call.tool) : kind === "browser" ? OWN_BROWSER_TOOLS.find((t) => t.name === call.tool) : undefined;
+        if (!tool || !kind) return { text: `${call.tool.slice(0, 40)} isn't something your Mac lends.`, isError: true };
+        const settings = loadSettings(homedir(), { trusted: false });
+        if (kind === "simulator" && !simulatorsToLend(settings)) return { text: "Your Mac's Simulator isn't available now: it's turned off in Cavvy's settings there, or Xcode isn't set up.", isError: true };
+        if (kind === "browser" && !browserToLend(settings)) return { text: "Your Mac's browser isn't available now: the desktop app isn't open, or browser lending is turned off in Cavvy's settings there.", isError: true };
         if (!/^[\w.-]{1,120}$/.test(call.session.id)) return { text: "That call isn't one your Mac takes.", isError: true };
-        // Only so many a minute, those that only read counted apart from those that act (and may each ask the user).
-        if (!this.lentMay(name, isReadOnly(tool, call.input) ? "read" : "act")) return { text: "That's more simulator calls in a minute than your Mac takes from one machine. Wait a little, then go on.", isError: true };
+        // Only so many a minute, reads counted apart from acts and browser counted apart from simulator.
+        const readOnly = isReadOnly(tool, call.input);
+        const bucket = kind === "browser" ? (readOnly ? "browserRead" : "browserAct") : readOnly ? "read" : "act";
+        if (!this.lentMay(name, bucket)) return { text: `That's more ${kind} calls in a minute than your Mac takes from one machine. Wait a little, then go on.`, isError: true };
         const opening = this.guestFor(name, call.session);
-        if (!opening) return { text: `Your Mac's Simulator is already in use by ${MAX_GUESTS} sessions on this machine. Each is let go a while after it last used it.`, isError: true };
+        if (!opening) return { text: `Your Mac's ${kind === "browser" ? "browser" : "Simulator"} is already in use by ${MAX_GUESTS} sessions on this machine. Each is let go a while after it last used it.`, isError: true };
         const rt = await opening;
         // What the session there is called now, for what the user is told of it.
         const title = await lentTitle(call.session.title);
@@ -2438,8 +2506,8 @@ export class Engine {
 
     /**
      * The session here that a session on a server is lent tools through, made when there's none: one per session
-     * there. It's never listed: its simulator and what it asks show in the session there, in this machine's windows
-     * (offers.session, lentChanged). Undefined when the server has as many as it gets.
+     * there. It's never listed: its simulator, browser and what it asks show in the session there, in this machine's
+     * windows (offers.session, lentChanged). Undefined when the server has as many as it gets.
      */
     private guestFor(name: string, session: { id: string; title: string }): Promise<Runtime> | undefined {
         const key = `${name}\0${session.id}`;
@@ -2453,8 +2521,7 @@ export class Engine {
             const title = await lentTitle(session.title);
             // In Manual whatever this machine's default: its calls were asked about where they were made (runLent), and
             // Plan would refuse them.
-            const rt = await this.createSession(folder, { unlisted: true, mode: "default" });
-            rt.guestOf = name;
+            const rt = await this.createSession(folder, { unlisted: true, mode: "default", guestOf: name });
             rt.guestSession = { id: session.id, title };
             rt.lastLent = Date.now();
             this.guestLater(rt);
@@ -2468,9 +2535,12 @@ export class Engine {
 
     /** What this machine has for a server's session that's lent its tools: `rt`, the session here for it, when there is one. */
     private lentSession(rt?: Runtime): LentSession {
+        const settings = loadSettings(homedir(), { trusted: false });
+        const browserOffered = browserToLend(settings);
         return {
-            offered: simulatorsToLend(loadSettings(homedir(), { trusted: false })),
-            ...(rt ? { id: rt.id } : {}),
+            offered: simulatorsToLend(settings),
+            browserOffered,
+            ...(rt ? { id: rt.id, browserState: rt.browser.state() } : browserOffered ? { browserState: { status: "idle", tabs: [] } } : {}),
             // Said to be this machine's: they show in a session that runs on another.
             // Only what's asked before a call runs (nothing else is asked through such a session).
             asks: (rt?.asks ?? []).flatMap((i) => (i.kind === "permission" ? [i.where ? i : { ...i, where: "On this Mac" }] : [])),
@@ -2562,7 +2632,7 @@ export class Engine {
                 onSession: (name, change) => {
                     for (const c of this.clients) if (c.watching) c.send({ type: "servers.session", name, ...change });
                 },
-                lends: () => (simulatorsToLend(loadSettings(homedir(), { trusted: false })) ? ["simulator"] : []),
+                lends: () => this.lendsNow(),
                 lendMode: () => lendingMode(loadSettings(homedir(), { trusted: false }), homedir(), this.bypassAllowed(homedir())),
                 lend: (name, call, signal) => this.lend(name, call, signal),
                 // The user's own machine keeps its skills and commands on its servers.
@@ -2727,9 +2797,8 @@ export class Engine {
             }
         });
         this.reloadSettings();
-        // The Simulator turned off or on, or the mode its calls are held to changed: the servers this machine lends it to
-        // hear now, and what waits here for it ends.
-        if ("simulator" in patch || "defaultMode" in patch || "allowBypass" in patch) this.serverLinks?.relend();
+        // Simulator or browser turned off/on, or the mode lent calls are held to changed: connected servers hear now.
+        if ("simulator" in patch || "browser" in patch || "defaultMode" in patch || "allowBypass" in patch) this.serverLinks?.relend();
         return this.guiSettings(cwd);
     }
 
@@ -3032,21 +3101,31 @@ export class Engine {
             case "browser.ack":
                 this.runtimes.get(str(p.id, "id"))?.browser.ack(client, str(p.frameId, "frameId"));
                 return null;
-            case "browser.input":
-                await this.runtime(p.id).browser.input(p.input, typeof p.tab === "number" ? p.tab : undefined);
+            case "browser.input": {
+                const rt = this.runtime(p.id);
+                this.guestTouched(rt);
+                await rt.browser.input(p.input, typeof p.tab === "number" ? p.tab : undefined);
                 return null;
+            }
             case "browser.command": {
                 const rt = this.runtime(p.id);
+                this.guestTouched(rt);
                 await browserCall(() => rt.browser.command({ command: str(p.command, "command"), url: typeof p.url === "string" ? p.url : undefined, tab: typeof p.tab === "number" ? p.tab : undefined }));
                 return rt.browser.state();
             }
-            case "browser.choose":
-                await browserCall(() => this.runtime(p.id).browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
+            case "browser.choose": {
+                const rt = this.runtime(p.id);
+                this.guestTouched(rt);
+                await browserCall(() => rt.browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
                 return null;
-            case "browser.dialog":
+            }
+            case "browser.dialog": {
                 if (typeof p.accept !== "boolean") throw new RpcError("accept must be a boolean");
-                await browserCall(() => this.runtime(p.id).browser.answerDialog(p.accept, typeof p.text === "string" ? p.text : undefined, typeof p.tab === "number" ? p.tab : undefined));
+                const rt = this.runtime(p.id);
+                this.guestTouched(rt);
+                await browserCall(() => rt.browser.answerDialog(p.accept, typeof p.text === "string" ? p.text : undefined, typeof p.tab === "number" ? p.tab : undefined));
                 return null;
+            }
             case "terminal.arm":
                 this.terminals.arm(client, str(p.id, "id"));
                 return null;
@@ -3647,10 +3726,12 @@ export class Engine {
                 if (!client.machine) (client.lentShown ??= new Set()).add(`${name}\0${sessionId}`);
                 let opening = this.guests.get(`${name}\0${sessionId}`);
                 const settings = loadSettings(homedir(), { trusted: false });
-                // The user started or chose a device in the session's Simulator pane: there's one to show from then on.
-                if (!opening && p.open === true && simulatorsToLend(settings)) {
+                // The user started or chose a device in the Simulator pane, or opened a page in the Browser pane.
+                const openSim = (p.open === true || p.open === "simulator") && simulatorsToLend(settings);
+                const openBr = p.open === "browser" && browserToLend(settings);
+                if (!opening && (openSim || openBr)) {
                     opening = this.guestFor(name, { id: sessionId, title: optStr(p.title) ?? "" });
-                    if (!opening) throw new RpcError(`This Mac's Simulator is already in use by ${MAX_GUESTS} sessions on ${name}.`, "busy");
+                    if (!opening) throw new RpcError(`This Mac's ${openBr ? "browser" : "Simulator"} is already in use by ${MAX_GUESTS} sessions on ${name}.`, "busy");
                 }
                 const rt = await opening?.catch(() => undefined);
                 const lent = this.lentSession(rt);

@@ -100,8 +100,12 @@ export interface ToolState {
     browser?: BrowserSession;
     /** The session's use of Xcode's simulators (src/simulator); made when it's first needed, closed with the session, shared with its sub-agents. */
     simulator?: SimulatorSession;
-    /** The way to a machine that lends this one tools it hasn't got (the user's Mac and its simulators: src/tools/lent.ts). */
+    /** The way to a machine that lends this one tools (the user's Mac: simulators and browser: src/tools/lent.ts). */
     lends?: Lends;
+    /** On a server: tracks whether this session's pages are currently on the user's Mac, and the last known address. */
+    lentBrowser?: { active: boolean; lastUrl?: string };
+    /** On a server: set when the Mac went away while this session had pages there, until a new BrowserNavigate opens locally. */
+    lentBrowserLost?: string;
     /** This session runs tools for a session on another of the user's machines (Runtime.guestOf): nothing is kept here for it, and what's refused doesn't describe this machine. */
     forAnother?: boolean;
     /** Events that wake the session's agent (watched pull requests, monitors); the host starts a turn for them when idle. */

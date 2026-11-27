@@ -10,7 +10,8 @@ import { projectStateDir } from "../config/paths";
 import { browserSettings, type Settings } from "../config/settings";
 import { CdpClient, CdpError } from "./cdp";
 import { cachedChrome, chromeIdentity, launchChrome, type ChromeIdentity, type ChromeProcess } from "./chrome";
-import { desktopHost } from "./host";
+import { desktopHost, type HostedChromeProcess } from "./host";
+import type { BrowserProxy, ProxyLease } from "../servers/socks";
 import type { Owner } from "./control";
 import { BrowserError, Page, type PageHooks, type Viewport } from "./page";
 import type { BrowserApproval } from "./url-policy";
@@ -32,11 +33,19 @@ export interface PoolClient {
     watching(): boolean;
     /** A call is using the browser now (a long wait, a slow page). */
     busy(): boolean;
+    /** The desktop app reports one of this client's tabs is on screen or in use (keeps guest sessions alive). */
+    inUse?(): void;
 }
 
 export interface PoolOptions {
     root: string;
     settings: () => Settings;
+    /** Explicit profile key (for a server's lent browser, derived from the server's name on the Mac). */
+    profile?: string;
+    /** Whether file: URLs inside `root` may open (false for a lent browser). */
+    allowFile?: boolean;
+    /** SOCKS5 proxy lease for a lent server browser: acquired on launch, released when no lent tabs remain. */
+    proxy?: BrowserProxy;
     /** With nobody using it this long, the browser ends (default 10 minutes). */
     idleMs?: number;
     /** How long the browser has to start (default one minute: a cold first start can be slow). */
@@ -54,8 +63,11 @@ export class BrowserPool {
     /** Sessions using it; it ends when the last lets go. */
     clients = new Set<PoolClient>();
     disposed = false;
-    private chrome?: ChromeProcess;
+    private chrome?: HostedChromeProcess;
     private cdp?: CdpClient;
+    private proxyLease?: ProxyLease;
+    private unsubProxy?: () => void;
+    private opening = 0;
     /** The browser is the desktop app's: its tabs are views in the window, sized by the window, not emulated. */
     hosted = false;
     /** What the pages say they are to sites (chromeIdentity), for the running browser. */
@@ -87,26 +99,37 @@ export class BrowserPool {
         return this.chrome?.pid;
     }
 
+    /** Pool registry key: explicit profile (server:<name>) or resolved project root. */
+    get key(): string {
+        return this.o.profile ?? this.o.root;
+    }
+
     /** Opens a tab for `client`, starting the browser if need be. */
     async openPage(client: PoolClient, owner: Owner): Promise<Page> {
-        const cdp = await this.connect();
-        this.touch();
-        // Independent windows stay visible when another session activates its page; cookies/profile are still shared.
-        const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank", newWindow: true });
-        const attachment = await this.attachment(targetId);
+        this.opening++;
         try {
-            const page = await this.setUp(cdp, attachment, client, owner);
-            await cdp.send("Runtime.runIfWaitingForDebugger", {}, attachment.sessionId);
-            return page;
-        } catch (e) {
-            this.pages.delete(targetId);
-            await cdp.send("Target.closeTarget", { targetId }).catch(() => undefined);
-            throw e;
+            const cdp = await this.connect();
+            this.touch();
+            // Independent windows stay visible when another session activates its page; cookies/profile are still shared.
+            const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank", newWindow: true });
+            const attachment = await this.attachment(targetId);
+            try {
+                const page = await this.setUp(cdp, attachment, client, owner);
+                await cdp.send("Runtime.runIfWaitingForDebugger", {}, attachment.sessionId);
+                return page;
+            } catch (e) {
+                this.pages.delete(targetId);
+                await cdp.send("Target.closeTarget", { targetId }).catch(() => undefined);
+                throw e;
+            }
+        } finally {
+            this.opening--;
+            if (this.o.proxy && this.pages.size === 0 && this.opening === 0 && this.running) void this.closeIdleProxy();
         }
     }
 
     private async setUp(cdp: CdpClient, a: Attachment, client: PoolClient, owner: Owner): Promise<Page> {
-        const page = await Page.attach(cdp, a.sessionId, a.info.targetId, { root: this.o.root, viewport: client.viewport(), owner, hooks: client.hooks, identity: this.identity, hosted: this.hosted, refuse: (url, approved) => client.refuse(url, approved) });
+        const page = await Page.attach(cdp, a.sessionId, a.info.targetId, { root: this.o.root, allowFile: this.o.allowFile, viewport: client.viewport(), owner, hooks: client.hooks, identity: this.identity, hosted: this.hosted, refuse: (url, approved) => client.refuse(url, approved) });
         this.pages.set(a.info.targetId, { page, client });
         return page;
     }
@@ -116,6 +139,7 @@ export class BrowserPool {
         if (!this.pages.delete(page.targetId)) return;
         page.dispose();
         await this.cdp?.send("Target.closeTarget", { targetId: page.targetId }).catch(() => undefined);
+        if (this.o.proxy && this.pages.size === 0 && this.opening === 0) await this.closeIdleProxy();
     }
 
     /** Brings a tab to the front: a tab behind another is hidden, and a hidden page gets no frames, runs timers slowly and has its dialogs suppressed. */
@@ -132,6 +156,27 @@ export class BrowserPool {
             await this.cdp?.send("Target.closeTarget", { targetId: id }).catch(() => undefined);
         }
         this.clients.delete(client);
+        if (this.o.proxy && this.pages.size === 0 && this.opening === 0) await this.closeIdleProxy();
+    }
+
+    /** A proxied server browser with no open tabs left stops its channel and SOCKS forward without marking clients lost. */
+    private async closeIdleProxy() {
+        const chrome = this.chrome;
+        const cdp = this.cdp;
+        if (!chrome || !cdp || this.pages.size > 0 || this.opening > 0) return;
+        this.chrome = undefined;
+        this.cdp = undefined;
+        clearTimeout(this.idleTimer);
+        this.releaseProxy();
+        cdp.close();
+        await chrome.stop();
+    }
+
+    private releaseProxy() {
+        this.unsubProxy?.();
+        this.unsubProxy = undefined;
+        this.proxyLease?.release();
+        this.proxyLease = undefined;
     }
 
     /** A call is using the browser: it isn't idle. */
@@ -157,12 +202,31 @@ export class BrowserPool {
     }
 
     private async launch(): Promise<CdpClient> {
-        const profile = join(projectStateDir(this.o.root), "browser");
+        const profile = this.o.profile ?? join(projectStateDir(this.o.root), "browser");
         // In the desktop app, its own Chromium: the tabs are views in its window (host.ts).
         const host = desktopHost();
-        let chrome: ChromeProcess;
-        if (host) chrome = host.open(profile);
-        else {
+        // A lent server browser MUST run in the desktop app's proxied partition: never fall back to an unproxied Chrome.
+        if (!host && this.o.proxy) throw new BrowserError("The desktop app's browser isn't connected on your Mac.");
+        let lease: ProxyLease | undefined;
+        let chrome: HostedChromeProcess;
+        if (host) {
+            if (this.o.proxy) {
+                try {
+                    lease = await this.o.proxy.acquire();
+                } catch (e) {
+                    throw new BrowserError(`Couldn't open the browser tunnel to the server: ${(e as Error).message}`);
+                }
+                // Host may have gone away while SSH was opening.
+                const nowHost = desktopHost();
+                if (!nowHost || this.disposed) {
+                    lease.release();
+                    throw new BrowserError(this.disposed ? "The browser is shutting down." : "The desktop app's browser isn't connected on your Mac.");
+                }
+                chrome = nowHost.open(profile, { proxy: lease.url, noFiles: this.o.allowFile === false });
+            } else {
+                chrome = host.open(profile, this.o.allowFile === false ? { noFiles: true } : undefined);
+            }
+        } else {
             const found = cachedChrome(browserSettings(this.o.settings()).executable);
             if (!found.ok) throw new BrowserError(found.error);
             try {
@@ -174,6 +238,7 @@ export class BrowserPool {
         this.hosted = host !== undefined;
         const failed = async (e: unknown, cdp?: CdpClient): Promise<never> => {
             cdp?.close();
+            lease?.release();
             await chrome.stop();
             throw new BrowserError(`The browser didn't start: ${(e as Error).message}`);
         };
@@ -194,11 +259,16 @@ export class BrowserPool {
         }
         if (this.disposed) {
             cdp.close();
+            lease?.release();
             await chrome.stop();
             throw new BrowserError("The browser is shutting down.");
         }
         this.chrome = chrome;
         this.cdp = cdp;
+        if (lease) {
+            this.proxyLease = lease;
+            this.unsubProxy = lease.onUrl((url) => chrome.setProxy?.(url));
+        }
         void chrome.exited.then(() => this.lost(chrome, cdp, true));
         this.touch();
         return cdp;
@@ -206,7 +276,21 @@ export class BrowserPool {
 
     private listen(cdp: CdpClient) {
         // The desktop app's: a tab there is on screen, or the person is using it (desktop-electron/src/browser-host.ts).
-        cdp.on("Cavvy.inUse", () => this.touch());
+        cdp.on("Cavvy.inUse", (p?: { targetIds?: unknown }) => {
+            this.touch();
+            if (Array.isArray(p?.targetIds)) {
+                const seen = new Set<PoolClient>();
+                for (const id of p.targetIds) {
+                    const client = typeof id === "string" ? this.pages.get(id)?.client : undefined;
+                    if (client && !seen.has(client)) {
+                        seen.add(client);
+                        client.inUse?.();
+                    }
+                }
+            } else {
+                for (const c of this.clients) c.inUse?.();
+            }
+        });
         cdp.on("Target.attachedToTarget", (p: { sessionId: string; targetInfo: Attachment["info"] }) => {
             const a: Attachment = { sessionId: p.sessionId, info: p.targetInfo };
             if (a.info.type !== "page") return;
@@ -225,6 +309,7 @@ export class BrowserPool {
             this.pages.delete(p.targetId);
             gone.page.dispose();
             gone.client.closed(gone.page);
+            if (this.o.proxy && this.pages.size === 0 && this.opening === 0) void this.closeIdleProxy();
         });
         cdp.on("Browser.downloadWillBegin", (p: { frameId: string; url: string; suggestedFilename?: string }) => {
             this.pages.get(p.frameId)?.page.console.add("download", `A download was blocked: ${redact(p.suggestedFilename || p.url).slice(0, 200)}. Downloads aren't saved.`);
@@ -275,6 +360,7 @@ export class BrowserPool {
         this.chrome = undefined;
         this.cdp = undefined;
         clearTimeout(this.idleTimer);
+        this.releaseProxy();
         const gone = [...this.pages.values()];
         this.pages.clear();
         this.attached.clear();
@@ -306,13 +392,14 @@ export class BrowserPool {
 
 const pools = new Map<string, BrowserPool>();
 
-/** The pool for a project folder, made on first use; each acquire needs a releasePool. */
+/** The pool for a project folder (or a server's lent profile), made on first use; each acquire needs a releasePool. */
 export function acquirePool(o: PoolOptions, client: PoolClient): BrowserPool {
     const root = resolve(o.root);
-    let pool = pools.get(root);
+    const key = o.profile ?? root;
+    let pool = pools.get(key);
     if (!pool || pool.disposed) {
         pool = new BrowserPool({ ...o, root });
-        pools.set(root, pool);
+        pools.set(key, pool);
     }
     pool.clients.add(client);
     return pool;
@@ -322,7 +409,7 @@ export function acquirePool(o: PoolOptions, client: PoolClient): BrowserPool {
 export async function releasePool(pool: BrowserPool, client: PoolClient) {
     await pool.release(client);
     if (pool.clients.size > 0) return;
-    if (pools.get(pool.root) === pool) pools.delete(pool.root);
+    if (pools.get(pool.key) === pool) pools.delete(pool.key);
     await pool.dispose();
 }
 

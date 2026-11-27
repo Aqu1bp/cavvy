@@ -19,6 +19,7 @@ const opts = new Map<string, string>();
 const flags = new Set<string>();
 let port: string | undefined;
 let forward: string | undefined;
+let dynamic: string | undefined;
 let i = 0;
 for (; i < argv.length && argv[i] !== "--"; i++) {
     const a = argv[i]!;
@@ -29,6 +30,7 @@ for (; i < argv.length && argv[i] !== "--"; i++) {
     } else if (a === "-p") port = argv[++i];
     else if (a === "-i") opts.set("IdentityFile", argv[++i]!);
     else if (a === "-L") forward = argv[++i];
+    else if (a === "-D") dynamic = argv[++i];
     else flags.add(a);
 }
 const separated = argv[i] === "--";
@@ -54,7 +56,7 @@ interface Behavior {
     holdUntil?: string;
 }
 const behavior: Behavior = existsSync(join(dir, "behavior.json")) ? JSON.parse(readFileSync(join(dir, "behavior.json"), "utf-8")) : {};
-appendFileSync(join(dir, "calls.jsonl"), JSON.stringify({ opts: Object.fromEntries(opts), flags: [...flags], port, forward, separated, dest, command }) + "\n");
+appendFileSync(join(dir, "calls.jsonl"), JSON.stringify({ opts: Object.fromEntries(opts), flags: [...flags], port, forward, dynamic, separated, dest, command }) + "\n");
 
 const fail = (text: string): never => {
     process.stderr.write(text + "\n");
@@ -115,6 +117,24 @@ if (opts.get("BatchMode") !== "yes") fail("fake ssh: a connection that could sto
 if (behavior.fail === "auth") fail(`${dest}: Permission denied (publickey).`);
 
 if (behavior.holdUntil) while (!existsSync(behavior.holdUntil)) await Bun.sleep(20);
+
+if (flags.has("-N") && dynamic) {
+    // -D 127.0.0.1:<local>: minimal SOCKS5 no-auth listener for SocksForward tests.
+    const parts = dynamic.split(":");
+    const bind = parts.length === 2 ? parts[0]! : "127.0.0.1";
+    const local = Number(parts.at(-1));
+    const server = createServer((socket) => {
+        socket.once("data", (buf) => {
+            if (buf.length >= 2 && buf[0] === 0x05) socket.write(Buffer.from([0x05, 0x00]));
+            else socket.destroy();
+        });
+        socket.on("error", () => socket.destroy());
+    });
+    server.on("error", (e) => fail(`bind [${bind}]:${local}: ${(e as NodeJS.ErrnoException).code === "EADDRINUSE" ? "Address already in use" : e.message}\nchannel_setup_fwd_listener_tcpip: cannot listen to port: ${local}\nCould not request local forwarding.`));
+    server.listen(local, bind, () => writeFileSync(join(dir, "socks.pid"), String(process.pid)));
+    process.on("SIGTERM", () => process.exit(0));
+    await new Promise(() => {});
+}
 
 if (flags.has("-N")) {
     // -L 127.0.0.1:<local>:127.0.0.1:<remote>

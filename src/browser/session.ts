@@ -13,6 +13,7 @@ import { FrameFeed } from "./feed";
 import { forward, parseInput, usesTab } from "./interact";
 import { AGENT_VIEWPORT, BrowserError, MAX_SIDE, MIN_SIDE, type Frame, type Page, type PageHooks, type Viewport } from "./page";
 import { acquirePool, lostBrowser, releasePool, type BrowserPool, type PoolClient, type PoolOptions } from "./pool";
+import type { BrowserProxy } from "../servers/socks";
 import { addressToUrl, checkUrl, hostOf, type BrowserApproval } from "./url-policy";
 
 /** A session's tabs at most: each is a page in the browser's memory. */
@@ -29,6 +30,14 @@ const ANNOUNCE_MS = 40;
 export interface SessionOptions {
     root: string;
     settings: () => Settings;
+    /** Explicit profile key (for a lent server browser, derived from the server's name on the Mac). */
+    profile?: string;
+    /** Whether file: URLs inside `root` may open (false for a lent server browser). */
+    allowFile?: boolean;
+    /** SOCKS5 proxy for a lent server browser. */
+    proxy?: BrowserProxy;
+    /** Called when the desktop app reports a tab of this session is on screen or used (keeps guest sessions alive). */
+    onInUse?: () => void;
     /** Why the permission rules (deny rules) keep a page from being at this address, if they do. */
     refuse?: (url: string, approved?: BrowserApproval) => string | undefined;
     /** Its pane is watched over a network (a session on a server): the pictures are lighter while a page moves (Page.startScreencast). */
@@ -154,6 +163,10 @@ export class BrowserSession implements PoolClient {
 
     busy(): boolean {
         return this.calls > 0;
+    }
+
+    inUse() {
+        this.o.onInUse?.();
     }
 
     /**
@@ -302,7 +315,7 @@ export class BrowserSession implements PoolClient {
         if (this.disposed) throw new BrowserError("This session's browser was closed.");
         if (!browserSettings(this.o.settings()).enabled) throw new BrowserError(TURNED_OFF);
         if (this.tabs.size + this.opening >= MAX_TABS) throw new BrowserError(`This session already has ${MAX_TABS} tabs open. Close one first (BrowserNavigate action=close_tab). ${this.tabsText()}`);
-        const pool = (this.pool ??= acquirePool({ root: this.o.root, settings: this.o.settings, ...this.o.pool }, this));
+        const pool = (this.pool ??= acquirePool({ root: this.o.root, settings: this.o.settings, profile: this.o.profile, allowFile: this.o.allowFile, proxy: this.o.proxy, ...this.o.pool }, this));
         this.crashed = false;
         this.announce();
         let page: Page;
@@ -439,7 +452,7 @@ export class BrowserSession implements PoolClient {
     private async humanGoto(page: Page, text: string) {
         const url = addressToUrl(text);
         if (!url) throw new BrowserError(`"${redact(text).slice(0, 100)}" isn't an address. Type a URL like localhost:3000 or https://example.com.`);
-        const checked = checkUrl(url, this.o.root);
+        const checked = checkUrl(url, this.o.root, { allowFile: this.o.allowFile });
         if (!checked.ok) throw new BrowserError(checked.error);
         // The person asks for the host themselves: only a deny rule (or the rules for a file) stops them.
         const refused = this.refuse(checked.url, { host: hostOf(checked.url) });

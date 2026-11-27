@@ -167,6 +167,8 @@ const PICK_OPTION = `function (i, label) {
 export interface PageOptions {
     /** The project: file: URLs must be inside it. */
     root: string;
+    /** Whether file: URLs inside `root` may open (false for a lent browser on another machine). */
+    allowFile?: boolean;
     /** Why the permission rules refuse a page to be at this address (a deny rule, an ask rule for its host), if they do. Asked of every document and file the page loads. */
     refuse?: (url: string, approved?: BrowserApproval) => string | undefined;
     viewport: Viewport;
@@ -540,7 +542,8 @@ export class Page {
 
     /** Why a page may not be at (or load) this address, if it may not: the URL policy, then the permission rules' deny rules. */
     private refusal(url: string): string | undefined {
-        if (!allowedPage(url, this.o.root)) return (checkUrl(url, this.o.root) as { error: string }).error;
+        const policy = { allowFile: this.o.allowFile };
+        if (!allowedPage(url, this.o.root, policy)) return (checkUrl(url, this.o.root, policy) as { error: string }).error;
         if (nowhere(url)) return undefined;
         const approved: BrowserApproval = { file: this.approvedFile, host: this.control.owner === "human" ? hostOf(url) : this.approvedHost };
         return this.o.refuse?.(url, approved);
@@ -647,7 +650,11 @@ export class Page {
      */
     async gotoApproved(url: string, signal?: AbortSignal): Promise<boolean> {
         this.stillAgent(signal);
-        if (url.startsWith("file:")) this.approvedFile = realpathSync(fileURLToPath(url));
+        if (url.startsWith("file:")) {
+            const checked = checkUrl(url, this.o.root, { allowFile: this.o.allowFile });
+            if (!checked.ok) throw new BrowserError(checked.error);
+            this.approvedFile = realpathSync(fileURLToPath(url));
+        }
         const before = this.approvedHost;
         const documents = this.documents;
         this.approvedHost = hostOf(url);
@@ -698,7 +705,7 @@ export class Page {
 
     /** The page's outline, with a ref for each element to act on. */
     async outline(): Promise<{ text: string; lines: number; shown: number }> {
-        if (!allowedPage(this.url, this.o.root)) throw new BrowserError(`This tab is at ${displayUrl(this.url)}, which the browser here doesn't show.`);
+        if (!allowedPage(this.url, this.o.root, { allowFile: this.o.allowFile })) throw new BrowserError(`This tab is at ${displayUrl(this.url)}, which the browser here doesn't show.`);
         const [tree, dom] = await Promise.all([this.send<{ nodes: AxNode[] }>("Accessibility.getFullAXTree"), this.send("DOMSnapshot.captureSnapshot", { computedStyles: [] })]);
         const outline = outlineOf(tree.nodes, { refs: this.refs, dom: domFacts(dom), maxChars: SNAPSHOT_CHARS });
         this.refs.replace(outline.entries);

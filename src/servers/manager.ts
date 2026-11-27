@@ -20,6 +20,7 @@ import { ServerBusy, setUpServer, type SetupProgress } from "./install";
 import { probeServer } from "./remote";
 import { NotSetUp, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, StoppedThere } from "./service";
 import { hostOf, offeredHostKey, printable, SshError, trustHostKey, type OfferedHostKey } from "./ssh";
+import { SocksForward, type BrowserProxy } from "./socks";
 import { draftServer, getServer, listServers, removeServer, requireServer, saveServer, ServerError, thisDesktop, type ServerEntry } from "./store";
 import { syncedFolders, syncTo } from "./sync";
 import { MachineWatch, type LentCall, type LentResult, type MachineNotice, type SessionChange } from "./watch";
@@ -102,6 +103,8 @@ export class ServerLinks {
     /** The key each unknown host offered, by the server's name: what `trust` saves is what was shown. */
     private offered = new Map<string, { entry: ServerEntry; key: OfferedHostKey }>();
 
+    /** Each server's SOCKS5 forward for lent browser tabs, started on first tab and stopped when none remain. */
+    private socks = new Map<string, SocksForward>();
     /** Each server's sessions, watched from here once a window asks for them (watchAll). */
     private watches = new Map<string, MachineWatch>();
     /** Servers whose sessions changed, told together a moment later. */
@@ -614,6 +617,8 @@ export class ServerLinks {
      * (a server that doesn't answer takes ssh ten seconds or more to say so, and its sign-ins end by themselves).
      */
     async remove(name: string): Promise<null> {
+        this.socks.get(name)?.stop();
+        this.socks.delete(name);
         await this.drop(name, false);
         const entry = removeServer(name);
         this.removed.set(name, entry);
@@ -642,9 +647,19 @@ export class ServerLinks {
         return new Map([...this.watches].filter(([, w]) => w.overview().state === "connected"));
     }
 
-    /** What this machine lends changed (its Simulator turned off or on): each server it's connected to is told now. */
+    /** What this machine lends changed (Simulator or browser turned off/on, desktop app connected/detached): each server hears now. */
     relend() {
         for (const w of this.watches.values()) w.relend();
+    }
+
+    /** SOCKS5 proxy provider for a server's lent browser tabs: started on demand and stopped when none remain. */
+    socksProxy(name: string): BrowserProxy {
+        let f = this.socks.get(name);
+        if (!f) {
+            f = new SocksForward(() => requireServer(name));
+            this.socks.set(name, f);
+        }
+        return f;
     }
 
     /**
@@ -720,6 +735,8 @@ export class ServerLinks {
     async stopAll() {
         this.stopped = true;
         this.unwatchSynced();
+        for (const f of this.socks.values()) f.stop();
+        this.socks.clear();
         for (const w of this.watches.values()) w.stop();
         this.watches.clear();
         for (const t of this.told.values()) clearTimeout(t);

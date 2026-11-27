@@ -687,7 +687,7 @@ export class Runtime {
         private engine: Engine,
         readonly ws: Workspace,
         session: Session,
-        opts: { mode?: PermissionMode; resumed: boolean },
+        opts: { mode?: PermissionMode; resumed: boolean; guestOf?: string },
     ) {
         this.session = session;
         // Saving stopped working (a full disk): said once, and once more when it works again (what waited is saved then).
@@ -732,8 +732,28 @@ export class Runtime {
         this.workingIn = session.workdir ? this.worktreeAt(session.workdir) : undefined;
         this.placeAgent(parseModelRef(session.model ?? "")?.provider);
         this.toolState.background!.onChange(() => this.syncBackground());
+        if (opts.guestOf !== undefined) {
+            this.lentTo = opts.guestOf;
+            this.toolState.forAnother = true;
+        }
         // The browser exists from the start, so the window hears of the first page the agent opens (it makes no process until then).
-        this.toolState.browser = new BrowserSession({ root: ws.cwd, settings: () => this.settings(), refuse: (url, approved) => this.checker.urlRefusal(url, approved), far: engine.away });
+        // For a guest session lending this Mac's browser to a server: no file: URLs, a profile derived from the server's name,
+        // and all traffic proxied through the server's SOCKS5 forward.
+        this.toolState.browser = new BrowserSession({
+            root: ws.cwd,
+            settings: () => this.settings(),
+            refuse: (url, approved) => this.checker.urlRefusal(url, approved),
+            far: engine.away,
+            ...(opts.guestOf !== undefined
+                ? {
+                      allowFile: false,
+                      profile: `server:${opts.guestOf}`,
+                      proxy: engine.serverProxy(opts.guestOf),
+                      onInUse: () => engine.guestTouched(this),
+                      pool: { idleMs: engine.guestIdleMs },
+                  }
+                : {}),
+        });
         this.toolState.browser.onChange(() => this.engine.sendBrowser(this.id, this.browser.state()));
         // So does the simulator, so the window hears when the agent starts or uses one (it starts nothing until then).
         this.toolState.simulator = new SimulatorSession({ settings: () => this.settings() });
@@ -5621,7 +5641,7 @@ export class Runtime {
     async lend(tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; isError?: boolean; images?: ImagePart[] }> {
         await this.ready.catch(() => undefined);
         const agent = this.agent;
-        if (!agent) return { text: "Cavvy on your Mac has no model set up yet, which it needs before it lends its Simulator. Ask the user to set one up there.", isError: true };
+        if (!agent) return { text: `Cavvy on your Mac has no model set up yet, which it needs before it lends its ${tool.name.startsWith("Browser") ? "browser" : "Simulator"}. Ask the user to set one up there.`, isError: true };
         this.lending++;
         this.lastLent = Date.now();
         try {

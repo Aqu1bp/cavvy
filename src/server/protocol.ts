@@ -1793,6 +1793,8 @@ export interface BrowserState {
     error?: string;
     tabs: BrowserTabInfo[];
     active?: number;
+    /** On a server: this session's pages are open on the user's Mac (for viewers other than the lending Mac). */
+    onMac?: boolean;
 }
 
 /** What the pane's address bar and tab strip can ask for. */
@@ -1857,12 +1859,16 @@ export type SimulatorCommand = "select" | "boot" | "shutdown" | "take_control";
 export interface LentSession {
     /** There's something to lend it: this machine has simulators, and lends them. */
     offered: boolean;
-    /** The session here its calls run in, once there is one: what simulator.* is asked of, and session.respond answers. */
+    /** This machine lends its desktop app's browser to servers. */
+    browserOffered?: boolean;
+    /** The session here its calls run in, once there is one: what simulator.* and browser.* are asked of, and session.respond answers. */
     id?: string;
     /** What it waits for the user to allow here. */
     asks: Interaction[];
     /** Where its simulator would stand, while there's no session here for it: what the pane shows until the user or the agent uses one. */
     state?: SimulatorState;
+    /** Where its browser stands on this Mac (idle while offered with no session yet, or the guest session's BrowserState). */
+    browserState?: BrowserState;
 }
 
 /**
@@ -2173,9 +2179,9 @@ export interface Methods {
     "offers.result": { params: { callId: string; text: string; isError?: boolean; images?: { type: "image"; mediaType: string; data: string }[] }; result: null };
     /**
      * Only the user's own machine takes this, from its windows: what it has for a session on one of its servers
-     * that's lent its tools. `open`: the user started or chose a device in that session's Simulator pane, so there's one from now on.
+     * that's lent its tools. `open`: make a session here for it (`true` or `"simulator"` for the Simulator; `"browser"` for the browser).
      */
-    "offers.session": { params: { name: string; sessionId: string; title?: string; open?: boolean }; result: LentSession };
+    "offers.session": { params: { name: string; sessionId: string; title?: string; open?: boolean | "simulator" | "browser" }; result: LentSession };
     /** The same machine, to the same windows: the sessions on that server it asks its user something for right now. */
     "offers.asking": { params: { name: string }; result: { sessionId: string; lent: LentSession }[] };
     /**

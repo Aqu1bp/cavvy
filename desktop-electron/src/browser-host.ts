@@ -93,10 +93,19 @@ interface Channel {
     id: string;
     partition: string;
     session: Session;
+    /** SOCKS5 proxy on 127.0.0.1 for a lent server browser (set on the session before any load). */
+    proxy?: string;
+    /** Refuse file: URLs in this channel (lent server browsers must never read Mac files). */
+    noFiles?: boolean;
+    /** Resolves once proxy setup has finished; every command awaits it before opening or loading a tab. */
+    ready: Promise<void>;
     tabs: Map<string, Tab>;
     /** When the server was last told it's in use (Cavvy.inUse). */
     inUseAt: number;
 }
+
+/** Strict format for a lent browser's local SOCKS5 proxy. */
+const SOCKS5_LOOPBACK = /^socks5:\/\/127\.0\.0\.1:\d+$/;
 
 /** Webviews the GUI is making: will-attach-webview names them (by src), did-attach-webview hands over their page. */
 const WEBVIEW_SRC = /^about:blank#(tab-\d+)$/;
@@ -146,9 +155,16 @@ const POPUP: BrowserWindowConstructorOptions = {
     webPreferences: { nodeIntegration: false, nodeIntegrationInSubFrames: false, contextIsolation: true, sandbox: true, webSecurity: true, spellcheck: false },
 };
 
+const popupOptions = (channel: Channel): BrowserWindowConstructorOptions => ({
+    ...POPUP,
+    webPreferences: { ...POPUP.webPreferences, session: channel.session },
+});
+
 export class BrowserHost {
     private ws?: WebSocket;
     private channels = new Map<string, Channel>();
+    private configuredSessions = new WeakSet<Session>();
+    private noFilesSessions = new WeakSet<Session>();
     private tabsBySid = new Map<string, Tab>();
     /** A tab's frames from other sites, by their sessions. */
     private childOf = new Map<string, Tab>();
@@ -158,7 +174,7 @@ export class BrowserHost {
     /** Counts the times a page became the person's (theirs). */
     private personSeq = 0;
     private attaching: string[] = [];
-    private attachWaiters = new Map<string, (wc: WebContents) => void>();
+    private attachWaiters = new Map<string, { partition: string; resolve: (wc: WebContents) => void }>();
     private closing = false;
     /** The tabs a pane or the floating view shows (by the GUI's keys): never frozen. */
     private onScreen = new Set<string>();
@@ -202,7 +218,8 @@ export class BrowserHost {
         gui.on("will-attach-webview", (e, prefs, params) => {
             const key = WEBVIEW_SRC.exec(params.src ?? "")?.[1];
             const partition = params.partition ?? "";
-            if (!key || !this.attachWaiters.has(key) || ![...this.channels.values()].some((c) => c.partition === partition)) {
+            const waiter = key ? this.attachWaiters.get(key) : undefined;
+            if (!key || !waiter || waiter.partition !== partition) {
                 e.preventDefault();
                 return;
             }
@@ -218,9 +235,9 @@ export class BrowserHost {
         });
         gui.on("did-attach-webview", (_e, wc) => {
             const key = this.attaching.shift();
-            const done = key ? this.attachWaiters.get(key) : undefined;
+            const waiter = key ? this.attachWaiters.get(key) : undefined;
             if (key) this.attachWaiters.delete(key);
-            if (done) done(wc);
+            if (waiter) waiter.resolve(wc);
             else wc.close();
         });
     }
@@ -229,12 +246,16 @@ export class BrowserHost {
     shown(keys: string[]) {
         this.onScreen = new Set(keys);
         this.stats.lastShown = keys;
+        const byChannel = new Map<Channel, string[]>();
         for (const key of keys) {
             const tab = this.tabsByKey.get(key);
             if (!tab) continue;
             void this.wake(tab);
-            this.inUse(tab.channel);
+            const list = byChannel.get(tab.channel) ?? [];
+            list.push(tab.targetId);
+            byChannel.set(tab.channel, list);
         }
+        for (const [channel, targetIds] of byChannel) this.inUse(channel, Date.now(), targetIds);
     }
 
     private freezeIdle() {
@@ -281,15 +302,15 @@ export class BrowserHost {
      */
     private reportInUse(now: number) {
         for (const channel of this.channels.values()) {
-            const used = [...channel.tabs.values()].some((t) => !t.closed && (this.onScreen.has(t.key) || now - t.personAt < IN_USE_EVERY_MS));
-            if (used) this.inUse(channel, now);
+            const targetIds = [...channel.tabs.values()].filter((t) => !t.closed && (this.onScreen.has(t.key) || now - t.personAt < IN_USE_EVERY_MS)).map((t) => t.targetId);
+            if (targetIds.length) this.inUse(channel, now, targetIds);
         }
     }
 
-    private inUse(channel: Channel, now = Date.now()) {
+    private inUse(channel: Channel, now = Date.now(), targetIds?: string[]) {
         if (now - channel.inUseAt < IN_USE_EVERY_MS) return;
         channel.inUseAt = now;
-        this.event(channel, "Cavvy.inUse", {});
+        this.event(channel, "Cavvy.inUse", targetIds ? { targetIds } : {});
     }
 
     private async resleep(tab: Tab) {
@@ -505,17 +526,22 @@ export class BrowserHost {
     }
 
     private receive(raw: string) {
-        let msg: { channel?: string; open?: { profile?: string }; data?: string; close?: boolean };
+        let msg: { channel?: string; open?: { profile?: string; proxy?: string; noFiles?: boolean }; proxy?: string; data?: string; close?: boolean };
         try {
             msg = JSON.parse(raw);
         } catch {
             return;
         }
         if (typeof msg.channel !== "string") return;
-        if (msg.open) return this.openChannel(msg.channel, String(msg.open.profile ?? "default"));
+        if (msg.open) return this.openChannel(msg.channel, msg.open);
         const channel = this.channels.get(msg.channel);
         if (!channel) return;
         if (msg.close) return this.closeChannel(channel, false);
+        if (typeof msg.proxy === "string" && SOCKS5_LOOPBACK.test(msg.proxy)) {
+            channel.proxy = msg.proxy;
+            channel.ready = channel.session.setProxy({ proxyRules: msg.proxy, proxyBypassRules: "<-loopback>" });
+            return;
+        }
         if (typeof msg.data !== "string") return;
         let cmd: { id: number; method: string; params?: Record<string, unknown>; sessionId?: string };
         try {
@@ -527,21 +553,40 @@ export class BrowserHost {
         void this.command(channel, cmd).catch((e) => this.fail(channel, cmd.id, (e as Error).message ?? String(e)));
     }
 
-    /** A project's browser: its own cookies and storage, kept between runs (the profile names them). */
-    private openChannel(id: string, profile: string) {
-        const partition = `persist:browser-${createHash("sha256").update(profile).digest("hex").slice(0, 16)}`;
+    /** A project's (or lent server's) browser: its own cookies and storage, kept between runs (the profile names them). */
+    private openChannel(id: string, open: { profile?: string; proxy?: string; noFiles?: boolean }) {
+        const profile = String(open.profile ?? "default");
+        const proxy = open.proxy !== undefined ? String(open.proxy) : undefined;
+        // Fail closed: if a proxy was asked for, it must be a valid loopback SOCKS5 address.
+        if (proxy !== undefined && !SOCKS5_LOOPBACK.test(proxy)) {
+            this.write({ channel: id, closed: true });
+            return;
+        }
+        const noFiles = open.noFiles === true || proxy !== undefined;
+        const hash = createHash("sha256").update(profile).digest("hex").slice(0, 16);
+        // Lent server browsers get their own partition namespace, never sharing storage with local projects.
+        const partition = proxy ? `persist:server-${hash}` : `persist:browser-${hash}`;
         const ses = session.fromPartition(partition);
-        // As Chrome, not as this app: no Electron or app name for sites to refuse.
-        ses.setUserAgent(app.userAgentFallback.replace(/ Electron\/\S+/, "").replace(new RegExp(` ${app.getName()}/\\S+`, "i"), "").replace(/ cavvy-desktop-electron\/\S+/i, ""));
-        // A page can't put files on the disk: refused, and told to the tab it came from (as Browser.setDownloadBehavior deny).
-        ses.on("will-download", (e, item, wc) => {
-            e.preventDefault();
-            const tab = this.tabOf(wc);
-            if (tab) this.event(tab.channel, "Browser.downloadWillBegin", { frameId: tab.targetId, url: item.getURL(), suggestedFilename: item.getFilename() });
-        });
-        // No camera, microphone, location or notifications for pages; full screen stays in the view.
-        ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === "fullscreen" || permission === "clipboard-sanitized-write"));
-        this.channels.set(id, { id, partition, session: ses, tabs: new Map(), inUseAt: 0 });
+        if (!this.configuredSessions.has(ses)) {
+            this.configuredSessions.add(ses);
+            // As Chrome, not as this app: no Electron or app name for sites to refuse.
+            ses.setUserAgent(app.userAgentFallback.replace(/ Electron\/\S+/, "").replace(new RegExp(` ${app.getName()}/\\S+`, "i"), "").replace(/ cavvy-desktop-electron\/\S+/i, ""));
+            // A page can't put files on the disk: refused, and told to the tab it came from (as Browser.setDownloadBehavior deny).
+            ses.on("will-download", (e, item, wc) => {
+                e.preventDefault();
+                const tab = this.tabOf(wc);
+                if (tab) this.event(tab.channel, "Browser.downloadWillBegin", { frameId: tab.targetId, url: item.getURL(), suggestedFilename: item.getFilename() });
+            });
+            // No camera, microphone, location or notifications for pages; full screen stays in the view.
+            ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === "fullscreen" || permission === "clipboard-sanitized-write"));
+        }
+        if (noFiles && !this.noFilesSessions.has(ses)) {
+            this.noFilesSessions.add(ses);
+            ses.webRequest.onBeforeRequest({ urls: ["file://*"] }, (_details, done) => done({ cancel: true }));
+        }
+        // Proxy is set before any tab is created or navigated; <-loopback> sends localhost/127.0.0.1 through the server's SOCKS5 tunnel.
+        const ready = proxy ? ses.setProxy({ proxyRules: proxy, proxyBypassRules: "<-loopback>" }) : Promise.resolve();
+        this.channels.set(id, { id, partition, session: ses, proxy, noFiles, ready, tabs: new Map(), inUseAt: 0 });
     }
 
     private closeChannel(channel: Channel, tell: boolean) {
@@ -555,6 +600,7 @@ export class BrowserHost {
     }
 
     private async command(channel: Channel, cmd: { id: number; method: string; params?: Record<string, unknown>; sessionId?: string }) {
+        await channel.ready;
         const p = cmd.params ?? {};
         const frameOf = cmd.sessionId ? this.childOf.get(cmd.sessionId) : undefined;
         if (frameOf) {
@@ -638,12 +684,23 @@ export class BrowserHost {
                 this.attachWaiters.delete(key);
                 reject(new Error("The window didn't make the tab"));
             }, 10_000);
-            this.attachWaiters.set(key, (w) => {
-                clearTimeout(timer);
-                resolve(w);
+            this.attachWaiters.set(key, {
+                partition: channel.partition,
+                resolve: (w) => {
+                    clearTimeout(timer);
+                    resolve(w);
+                },
             });
             this.toGui({ type: "create", key, partition: channel.partition });
         });
+        if (channel.proxy) wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+        if (channel.noFiles) {
+            const blockFile = (e: { preventDefault(): void }, url: string) => {
+                if (/^file:/i.test(url)) e.preventDefault();
+            };
+            wc.on("will-navigate", blockFile);
+            wc.on("will-redirect", blockFile);
+        }
         // A page process to talk to, as a new Chrome tab has: commands the pool sends while setting it up need one.
         if (wc.isLoading()) await new Promise<void>((r) => wc.once("did-stop-loading", () => r()));
         wc.debugger.attach("1.3");
@@ -694,7 +751,7 @@ export class BrowserHost {
         // The person's popup is a window (above); otherwise a page opening another opens a tab of the same session, as in
         // Chrome (the pool adopts it by its opener).
         wc.setWindowOpenHandler(({ url, disposition }) => {
-            if (disposition === "new-window" && Date.now() - tab.personAt < PERSON_POPUP_MS && tab.personAt > tab.agentAt && popupUrl(url)) return { action: "allow", overrideBrowserWindowOptions: POPUP };
+            if (disposition === "new-window" && Date.now() - tab.personAt < PERSON_POPUP_MS && tab.personAt > tab.agentAt && popupUrl(url)) return { action: "allow", overrideBrowserWindowOptions: popupOptions(channel) };
             void this.openTab(channel, tab.targetId).then((child) => {
                 child.pendingUrl = url;
                 this.announce(child);
@@ -715,7 +772,7 @@ export class BrowserHost {
                 }, PRESS_LOOK_MS);
             } else this.toGui({ type: "person", key, press: false });
             this.event(channel, "Cavvy.humanInput", { type }, tab.sid);
-            this.inUse(channel);
+            this.inUse(channel, Date.now(), [tab.targetId]);
         };
         wc.on("before-input-event", (e, input) => {
             // Typed in the window while the page had the keyboard for the agent: the window's, not the page's.
@@ -736,12 +793,13 @@ export class BrowserHost {
         tab.popups.add(popup);
         popup.once("closed", () => tab.popups.delete(popup));
         const wc = popup.webContents;
+        if (tab.channel.proxy) wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
         const stay = (e: { preventDefault(): void }, url: string) => {
             if (!popupUrl(url)) e.preventDefault();
         };
         wc.on("will-navigate", stay);
         wc.on("will-redirect", stay);
-        wc.setWindowOpenHandler(({ url }) => (popupUrl(url) ? { action: "allow", overrideBrowserWindowOptions: POPUP } : { action: "deny" }));
+        wc.setWindowOpenHandler(({ url }) => (popupUrl(url) ? { action: "allow", overrideBrowserWindowOptions: popupOptions(tab.channel) } : { action: "deny" }));
         wc.on("did-create-window", (child) => this.popup(tab, child));
     }
 
