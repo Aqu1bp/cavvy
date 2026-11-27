@@ -449,6 +449,46 @@ export class BrowserSession implements PoolClient {
         }
     }
 
+    /**
+     * Reopens a list of tab addresses in order and selects `activeIndex` (used when moving tabs from a server's
+     * Chrome onto this Mac). Refuses before opening anything if every non-blank URL is disallowed by policy.
+     */
+    async openTabs(urls: string[], activeIndex?: number): Promise<void> {
+        const list = urls.slice(0, MAX_TABS);
+        if (!list.length) {
+            await this.openTab("human");
+            return;
+        }
+        const checked = list.map((raw) => {
+            const trimmed = raw.trim();
+            if (!trimmed || trimmed === "about:blank") return { kind: "blank" as const };
+            const url = addressToUrl(trimmed);
+            if (!url) return { kind: "refused" as const, error: `"${redact(trimmed).slice(0, 100)}" isn't an address.` };
+            const c = checkUrl(url, this.o.root, { allowFile: this.o.allowFile });
+            if (!c.ok) return { kind: "refused" as const, error: c.error };
+            const refused = this.refuse(c.url, { host: hostOf(c.url) });
+            if (refused) return { kind: "refused" as const, error: `${redact(c.url).slice(0, 100)} can't be opened: ${refused}` };
+            return { kind: "url" as const, url: c.url };
+        });
+        const nonBlank = checked.filter((c) => c.kind !== "blank");
+        if (nonBlank.length && nonBlank.every((c) => c.kind === "refused")) {
+            throw new BrowserError((nonBlank[0] as { error: string }).error);
+        }
+        const opened: { id: number; page: Page; url?: string }[] = [];
+        for (const item of checked) {
+            if (item.kind === "refused") continue;
+            if (this.tabs.size + this.opening >= MAX_TABS) break;
+            const page = await this.openTab("human");
+            const id = this.idOf(page);
+            if (id !== undefined) opened.push({ id, page, url: item.kind === "url" ? item.url : undefined });
+        }
+        if (!opened.length) return;
+        const want = activeIndex !== undefined && activeIndex >= 0 && activeIndex < opened.length ? opened[activeIndex]!.id : opened[0]!.id;
+        await this.switchTab(want);
+        // Navigate every non-blank tab (best-effort per tab so one slow or unreachable tab doesn't fail the rest).
+        await Promise.allSettled(opened.filter((t) => t.url).map((t) => this.run(() => t.page.goto(t.url!))));
+    }
+
     private async humanGoto(page: Page, text: string) {
         const url = addressToUrl(text);
         if (!url) throw new BrowserError(`"${redact(text).slice(0, 100)}" isn't an address. Type a URL like localhost:3000 or https://example.com.`);

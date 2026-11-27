@@ -3743,6 +3743,26 @@ export class Engine {
                 const name = str(p.name, "name");
                 return [...this.runtimes.values()].flatMap((rt) => (rt.guestOf === name && rt.guestSession && rt.asks.length ? [{ sessionId: rt.guestSession.id, lent: this.lentSession(rt) }] : []));
             }
+            case "offers.moveBrowser": {
+                if (this.o.away) throw new RpcError("This machine lends nothing.", "unsupported");
+                const name = str(p.name, "name");
+                const sessionId = str(p.sessionId, "sessionId");
+                if (!/^[\w.-]{1,120}$/.test(sessionId)) throw new RpcError("That isn't a session's id.", "invalid");
+                if (!(await this.servers(client)).list().some((s) => s.name === name)) throw new RpcError(`No server is called ${name}.`, "invalid");
+                const settings = loadSettings(homedir(), { trusted: false });
+                if (!browserToLend(settings)) throw new RpcError("This Mac's browser isn't available to lend right now.", "unavailable");
+                if (!client.machine) (client.lentShown ??= new Set()).add(`${name}\0${sessionId}`);
+                const opening = this.guestFor(name, { id: sessionId, title: optStr(p.title) ?? "" });
+                if (!opening) throw new RpcError(`This Mac's browser is already in use by ${MAX_GUESTS} sessions on ${name}.`, "busy");
+                const rt = await opening;
+                this.guestTouched(rt);
+                const urls = Array.isArray(p.urls) ? p.urls.filter((u: unknown): u is string => typeof u === "string") : [];
+                const active = typeof p.active === "number" && Number.isInteger(p.active) ? p.active : undefined;
+                await browserCall(() => rt.browser.openTabs(urls, active));
+                const state = rt.browser.state();
+                this.lentChanged(rt);
+                return { id: rt.id, state };
+            }
             case "peers.hub": {
                 // Only a server is answered for by the user's computer: that computer answers for itself.
                 if (!this.o.away) throw new RpcError("This machine answers for its own sessions.", "unsupported");

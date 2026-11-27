@@ -2184,6 +2184,8 @@ export interface Methods {
     "offers.session": { params: { name: string; sessionId: string; title?: string; open?: boolean | "simulator" | "browser" }; result: LentSession };
     /** The same machine, to the same windows: the sessions on that server it asks its user something for right now. */
     "offers.asking": { params: { name: string }; result: { sessionId: string; lent: LentSession }[] };
+    /** Moves a server session's tabs from the server's Chrome to this Mac's desktop browser (same URLs and active tab). */
+    "offers.moveBrowser": { params: { name: string; sessionId: string; title?: string; urls: string[]; active?: number }; result: { id: string; state: BrowserState } };
     /**
      * Only a server takes these, from the user's own machine (src/servers/sync.ts): what that machine gave it of its
      * skills and commands (path under the home: sha256 of what it held), and more of them, or some gone.

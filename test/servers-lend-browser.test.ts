@@ -503,3 +503,25 @@ test("Case F & K: in-flight browser call when Mac leaves names last address; exp
     expect(res.isError).toBe(true);
     expect(res.text).toContain("No page is open in the browser on your Mac");
 });
+
+test("Case G: offers.moveBrowser reopens tabs with same addresses and active tab on the Mac, and refuses file:-only moves", async () => {
+    // Without DesktopHost attached, refused cleanly.
+    await expect(here.call("offers.moveBrowser", { name: "box", sessionId: "move-s1", urls: ["http://localhost:3000/a"], active: 0 })).rejects.toThrow("isn't available to lend");
+
+    const app = fakeDesktopApp();
+    activeHost = app.host;
+    // All file: URLs refused without opening tabs.
+    await expect(here.call("offers.moveBrowser", { name: "box", sessionId: "move-s1", urls: ["file:///srv/app/index.html"], active: 0 })).rejects.toThrow("Files on the server can't be opened");
+
+    const moved = await here.call("offers.moveBrowser", {
+        name: "box",
+        sessionId: "move-s2",
+        title: "Moved session",
+        urls: ["http://localhost:3000/one", "https://example.com/two", "http://localhost:3000/three"],
+        active: 1,
+    });
+    expect(typeof moved.id).toBe("string");
+    expect(moved.state.tabs.map((t: any) => t.url)).toEqual(["http://localhost:3000/one", "https://example.com/two", "http://localhost:3000/three"]);
+    const activeTab = moved.state.tabs.find((t: any) => t.id === moved.state.active);
+    expect(activeTab?.url).toBe("https://example.com/two");
+});

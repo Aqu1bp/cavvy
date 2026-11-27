@@ -3,7 +3,7 @@
 // it. A person using the page takes the tab from the agent (until they hand it back). The page is sized to the pane.
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { ArrowLeft, ArrowRight, Globe, Plus, RotateCw, X } from "lucide-solid";
+import { ArrowLeft, ArrowRight, Globe, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { awayMachine, connOn, reportError } from "../state/app";
@@ -57,6 +57,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     let frame: Size | undefined;
     let sized: Size | undefined;
     const [draft, setDraft] = createSignal<string>();
+    const [movingToMac, setMovingToMac] = createSignal(false);
     const [hasPicture, setHasPicture] = createSignal(false);
     const [dialogText, setDialogText] = createSignal("");
     const [visible, setVisible] = createSignal(document.visibilityState === "visible");
@@ -343,6 +344,11 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     // The address bar and the tabs
 
     const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => void stream.call("browser.command", { id: id(), command: c, ...extra }).then((s) => adoptBrowserState(id(), s), reportError);
+    const moveToMac = () => {
+        if (movingToMac() || !br.move) return;
+        setMovingToMac(true);
+        void br.move(id()).catch(reportError).finally(() => setMovingToMac(false));
+    };
     const go = (e: SubmitEvent) => {
         e.preventDefault();
         const url = draft();
@@ -395,6 +401,11 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                         }}
                     />
                 </form>
+                <Show when={br.canMove?.(id())}>
+                    <button class="hb sm" aria-label="Run on this Mac" title="Run on this Mac" disabled={movingToMac()} onClick={moveToMac}>
+                        <Laptop size={14} />
+                    </button>
+                </Show>
             </div>
             <div class="br-tabs" role="tablist" aria-label="Browser tabs">
                 <For each={state()?.tabs}>

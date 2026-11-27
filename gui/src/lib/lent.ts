@@ -102,6 +102,24 @@ function wireBrowser(macRpc: Rpc) {
         // Never let the server's empty state clobber live tabs running on this Mac.
         if (state.tabs.length > 0 || !isLentBrowser(id)) baseServerState(id, state);
     };
+    br.canMove = (id) => Boolean(electron && serverOf(id) && (serverTabs[id] ?? 0) > 0 && lent[id]?.browserOffered);
+    br.move = async (id) => {
+        const srv = serverOf(id);
+        if (!srv) return;
+        const serverRpc = rpcFor(id);
+        const theirs = await serverRpc.call("browser.state", { id });
+        if (!theirs.tabs.length) return;
+        const urls = theirs.tabs.map((t) => t.url);
+        const active = Math.max(0, theirs.tabs.findIndex((t) => t.id === theirs.active));
+        const title = app.sessions.find((s) => s.id === id)?.title;
+        const moved = await macRpc.call("offers.moveBrowser", { name: srv, sessionId: id, ...(title ? { title } : {}), urls, active });
+        for (const t of [...theirs.tabs].reverse()) {
+            await serverRpc.call("browser.command", { id, command: "close_tab", tab: t.id }).catch(() => undefined);
+        }
+        setServerTabs(id, 0);
+        took(id, { ...(lent[id] ?? { offered: false, asks: [] }), browserOffered: true, id: moved.id, browserState: moved.state });
+        adoptBrowserState(id, moved.state);
+    };
 }
 
 /** Where the session's simulator stands: the server's own if it has any, else this computer's for that session. */
