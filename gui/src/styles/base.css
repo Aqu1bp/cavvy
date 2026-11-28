@@ -292,7 +292,7 @@ h3 {
     flex: none;
 }
 
-/* Something under way (bits.tsx Spinner): three dots, as the live line has (remix-conversation.css .working-dots), as big as
+/* Something under way (bits.tsx Spinner): three dots, as big as
    the icon they stand in for (--spin), in the colour of their words. Its own size in a flex column too. */
 .spinner {
     display: inline-flex;

@@ -182,13 +182,13 @@ try {
     assert.equal(times.length, 1, "a finished turn says when it ended");
     assert.equal(text(times[0]!), format.promptTime(1200));
     disposeStopped();
-    // A call a steer's turn before shows as its row (Transcript's rowsLive): the line under this turn names nothing.
+    // A call a steer's turn before shows as its row (Transcript's rowsLive): the line under this turn says only that it's working.
     const steered = node("root");
     const disposeSteered = renderer.render(() => TurnView({ turn: { id: "steered", status: "running", archived: true, startedAt: 1000, prompt: { text: "also lint", steered: true }, blocks: [] }, state: { ...state(), busy: true, interactions: [], activity: { label: "Running bun run typecheck", since: 2000 } }, last: true, rowsLive: () => true } as never), steered);
     const bare = all(steered).filter((n) => hasClass(n, "layer"));
     assert.equal(bare.length, 1, "one line");
-    assert.ok(!text(bare[0]!).includes("typecheck") && !text(bare[0]!).includes("Running"), `no words on it: "${text(bare[0]!)}"`);
-    assert.ok(text(bare[0]!).endsWith("s"), `its time alone: "${text(bare[0]!)}"`);
+    assert.ok(!text(bare[0]!).includes("typecheck") && !text(bare[0]!).includes("Running"), `it doesn't name the call: "${text(bare[0]!)}"`);
+    assert.ok(text(bare[0]!).startsWith("Working") && text(bare[0]!).endsWith("s"), `"Working" and its time: "${text(bare[0]!)}"`);
     disposeSteered();
     // A command it started that outlasts it: the line doesn't say nothing ran.
     const ran = (task: Record<string, unknown>) => {
