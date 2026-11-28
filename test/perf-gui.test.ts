@@ -170,7 +170,7 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
         const finished = () => js(`!document.querySelector(".md.streaming") && !document.querySelector('[aria-busy="true"]')`);
 
         // A long reply (the demo's: headings, lists, code, a table) at a model's pace, on screen.
-        await send("perfstream text 3 80");
+        await send("perfstream text 6 80");
         await js(`window.__glides = 0`);
         await watchDown();
         await until("the reply to finish", 120_000, finished);
@@ -181,7 +181,7 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
             return { glides: window.__glides, replyHeight: turn.getBoundingClientRect().height, viewHeight: document.querySelector(".transcript:not([data-parked] *)").clientHeight };
         })()`);
         const screens = replyHeight / viewHeight;
-        expect(screens).toBeGreaterThan(2.5);
+        expect(screens).toBeGreaterThan(5);
         // Following in room kept under the reply (lib/follow.ts): a glide every few lines, not one a line.
         withinBudget("glidesPerScreenOfReply", Math.round((glides / screens) * 10) / 10, { room: true });
 
