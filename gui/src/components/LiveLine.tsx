@@ -1,6 +1,6 @@
 // The running turn's live line: one row at the end of the turn that says what's
 // happening now, with its own timer. A new state fades in where the old one
-// fades out, so the row never moves or changes height, and its one glyph spins
+// fades out, so the row never moves or changes height, and the light crossing its label goes
 // on through it. Each
 // state stays long enough to be read (DWELL_MS): a fast agent's states that
 // come and go sooner are skipped, the line going straight to the latest. A
@@ -155,12 +155,6 @@ export function LiveLine(p: { state: LiveLineState | undefined; hint?: string; s
                     {/* What the line says, for a screen reader: only the current state, not the one rolling away. A command's
                         line is a button, named by it: what it's for and the command. */}
                     <span class="sr-only">{command() ? [showing()?.label, showing()?.detail].filter(Boolean).join(": ") : (stepOf(showing()?.steps) ?? showing()?.label)}</span>
-                    {/* Three dots while it works, the light sweeping the label too; an amber dot when it waits on the user. */}
-                    <span class="lic" aria-hidden="true">
-                        <Show when={showing()?.kind === "wait"} fallback={<span class="working-dots"><i /><i /><i /></span>}>
-                            <span class="live-wait" />
-                        </Show>
-                    </span>
                     <For each={layers()}>{(l) => <LayerRow layer={l} hint={p.hint} isOpen={isOpen} onGone={() => drop(l.id)} />}</For>
                     <Show when={p.stop && showing()?.kind !== "wait"}>
                         <span class="working-hint lstop" aria-hidden="true">

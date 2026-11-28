@@ -370,7 +370,7 @@
    its row opens to (.cmd-body), under it. */
 
 /* The design's .live and .working (remix-conversation.css), with the states stacked in one cell of a grid so they
-   crossfade in place: the glyph, the state, Esc. */
+   crossfade in place: the state, then Esc (the first column, once its glyph, is empty: the words say it). */
 .live-line {
     min-width: 0;
 }
@@ -383,20 +383,6 @@
     margin-left: calc(-2 * var(--sp));
     padding-left: calc(2 * var(--sp));
     overflow: hidden;
-}
-
-.live-stack > .lic {
-    grid-area: 1 / 1;
-    margin-right: calc(9 * var(--sp));
-    display: flex;
-    align-items: center;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .working-dots i {
-        animation: none;
-        opacity: 0.6;
-    }
 }
 
 .lstop {
@@ -1371,6 +1357,15 @@
 
 .cmd-row.bg .cmd-h .ic {
     color: var(--fg);
+}
+
+/* Under way: the live dots in the accent, as a running row's icon is; left running in the background, quieter. */
+.cmd-h .ic > .spinner {
+    color: var(--accent);
+}
+
+.cmd-row.bg .cmd-h .ic > .spinner {
+    color: var(--fg-3);
 }
 
 /* What it's for, in the model's words: said like any row's verb ("Read", "Search"), not brighter. */
