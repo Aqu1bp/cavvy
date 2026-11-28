@@ -310,8 +310,8 @@ h3 {
     height: calc(var(--spin) / 4);
     border-radius: 50%;
     background: currentColor;
-    /* One lit at a time, in turn: opacity alone, a change every 400ms on the stream clock's grid, as the sidebar's
-       working dot (sidebar.css .status-working), paused with the window's loops. The spinner it replaced turned every
+    /* One lit at a time, in turn: opacity alone, a change every 400ms on the stream clock's grid, paused with the
+       window's loops. The spinner it replaced turned every
        50ms; a wave like the live line's stepped every 50ms through most of its cycle. */
     animation: dot-chase 1.2s steps(1) infinite;
     animation-play-state: var(--loops);
