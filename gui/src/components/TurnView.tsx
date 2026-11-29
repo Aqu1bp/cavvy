@@ -144,7 +144,7 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
     const clamped = () => (long() && !expanded() ? "clamped" : "");
     const more = () => (
         <Show when={long()}>
-            <button class="link-btn bubble-more" aria-expanded={expanded()} onClick={() => setExpanded(!expanded())}>
+            <button class="link-btn bubble-more" data-find-skip aria-expanded={expanded()} onClick={() => setExpanded(!expanded())}>
                 {expanded() ? "Show less" : "Show more"}
             </button>
         </Show>
