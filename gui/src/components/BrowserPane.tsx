@@ -424,11 +424,11 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         }
     };
     /** What the page asks shows over its foot, with the first answer ready for the keyboard when nothing else has it
-     *  (or the page has): typed in the composer or the address bar, the next Enter mustn't answer the page. */
+     *  (or the page has, a streamed one's through `keyboard`): typed in the composer or the address bar, the next Enter mustn't answer the page. */
     const ready = (el: HTMLElement) =>
         requestAnimationFrame(() => {
             const at = document.activeElement;
-            if (el.isConnected && (!at || at === document.body || at.localName === "webview")) el.focus({ preventScroll: true });
+            if (el.isConnected && (!at || at === document.body || at === keyboard || at.localName === "webview")) el.focus({ preventScroll: true });
         });
 
     return (
