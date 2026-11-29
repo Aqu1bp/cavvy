@@ -395,14 +395,16 @@ span.tool-target {
     display: flex;
     align-items: center;
     gap: calc(8 * var(--sp));
-    color: var(--red);
+    color: var(--ec-mark, var(--red));
     font-size: calc(12.5 * var(--sp));
     font-weight: 600;
 }
 
+/* Its colour, size and weight are the card's to say (--ec-*): a limit with nothing to decide is a quiet line. */
 .errcard-what {
-    font-size: calc(15 * var(--sp));
-    font-weight: 600;
+    color: var(--ec-text, inherit);
+    font-size: var(--ec-size, calc(15 * var(--sp)));
+    font-weight: var(--ec-weight, 600);
     letter-spacing: -0.01em;
 }
 
@@ -418,17 +420,16 @@ span.tool-target {
     margin-top: calc(8 * var(--sp));
 }
 
-.errcard[data-retried] {
-    background: transparent;
-    box-shadow: inset 0 0 0 1px var(--line);
-}
-
-.errcard[data-retried] .errcard-head {
-    color: var(--text-3);
-}
-
-.errcard[data-retried] .errcard-what {
-    color: var(--text-2);
+/* A limit with nothing to decide (no other account, no wait to call off), or an earlier one: a line, not a card. */
+:is(.errcard-limit:not(:has(.errcard-detail, .errcard-actions)), .errcard[data-retried]) {
+    --ec-mark: var(--text-3);
+    --ec-text: var(--text-2);
+    --ec-size: calc(13.5 * var(--sp));
+    --ec-weight: 450;
+    margin: 0;
+    padding: 0;
+    background: none;
+    box-shadow: none;
 }
 
 :where(.convo-wrap, .dock, .br-float, .rw, .viewer, .agentview) .stopped {
@@ -1155,8 +1156,8 @@ span.tool-target {
     box-shadow: inset 0 0 0 1px var(--amber-line);
 }
 
-.errcard-limit .errcard-head {
-    color: var(--amber);
+.errcard-limit {
+    --ec-mark: var(--amber);
 }
 
 /* ---------- rules ---------- */
@@ -1460,14 +1461,6 @@ span.tool-target {
     margin: 0 calc(8 * var(--sp)) 0 0;
     vertical-align: -1px;
     accent-color: var(--accent);
-}
-
-.md-file {
-    color: var(--accent-text);
-    font-family: var(--font-mono);
-    font-size: 0.875em;
-    text-decoration: underline;
-    text-underline-offset: 2px;
 }
 
 .md-image {

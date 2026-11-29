@@ -77,15 +77,14 @@ test("a task's row says its kind, who runs it, and how long it's run (a monitor'
     expect(taskMeta(task({ id: "monitor_1", kind: "monitor" }), shells, 5000, dur)).toBe("2m left");
 });
 
-test("a task's end is a toast in its session's view, a desktop notification otherwise (if they're on), once", () => {
+test("a task's end says nothing more in its session's view, and is a desktop notification otherwise (if they're on), once", () => {
     const route = (o: Partial<Parameters<typeof noticeRoute>[0]>) => noticeRoute({ focused: true, active: true, notifications: true, seen: false, ...o });
-    expect(route({})).toBe("toast");
+    expect(route({})).toBe("none");
     // Another session open, or the window in the background: a notification, as for a turn's notices.
     expect(route({ active: false })).toBe("desktop");
     expect(route({ focused: false })).toBe("desktop");
     expect(route({ focused: false, notifications: false })).toBe("none");
-    // The toast doesn't depend on the notifications setting.
-    expect(route({ notifications: false })).toBe("toast");
+    expect(route({ notifications: false })).toBe("none");
     // Told already (another window, or the event again): nothing.
     expect(route({ seen: true })).toBe("none");
     // Each task's notification has an id of its own, the same each time.
@@ -95,7 +94,7 @@ test("a task's end is a toast in its session's view, a desktop notification othe
     // The app sends these through that route.
     const appSrc = readFileSync(new URL("../gui/src/state/app.ts", import.meta.url), "utf8");
     expect(appSrc).toContain('if (ev.kind === "background") return backgroundEnded(ev);');
-    expect(appSrc).toContain("else desktopEnded(ev.sessionId, ev.title, ev.body, tag, reveal);");
+    expect(appSrc).toContain("desktopEnded(ev.sessionId, ev.title, ev.body, tag, reveal);");
 });
 
 test("a stop's toast says what stopped and what couldn't be", () => {
