@@ -21,7 +21,7 @@ import { ProviderIcon } from "./ui/ProviderIcon";
 import { activate, app, awayMachine, handleFor, loadTurn, restoredFrom, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
-import { hasErrorCard, isWorkRow, leadingNotices, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
+import { hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
 import { LiveLine, motionMs } from "./LiveLine";
 
 /** A work log opened by a click: segments drawn at once, then in each frame after. */
@@ -891,7 +891,7 @@ function TurnViewContent(p: TurnViewProps) {
                                 <span class="stopped-line" />
                             </div>
                         </Show>
-                        <Show when={reply().trim() || (p.onFork && !p.turn.archived) || p.turn.endedAt}>
+                        <Show when={reply().trim() || (!onlyLimit(p.turn.blocks) && ((p.onFork && !p.turn.archived) || p.turn.endedAt))}>
                         <div class="turn-foot" data-find-skip>
                             <Show when={reply().trim()}>
                                 <CopyButton text={reply} label="Copy response" />

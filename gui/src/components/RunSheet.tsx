@@ -7,7 +7,7 @@ import { activate, app, refreshProjects, refreshSessions, rpc } from "../state/a
 import { toWire } from "../lib/attachments";
 import { createRunSheet, type RunPhase as Phase } from "../lib/run-sheet";
 import { basename, tildify } from "../lib/format";
-import { modelName } from "../lib/model-name";
+import { modelName, runModelName } from "../lib/model-name";
 import { Dialog } from "./ui/Dialog";
 import { Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -116,7 +116,7 @@ export function RunSheet() {
                                     <li class="row run-row">
                                         <ProviderIcon id={r.model.split(":")[0]!} size={16} />
                                         <span class="row-text">
-                                            <span class="row-title">{r.modelName}</span>
+                                            <span class="row-title">{runModelName(r)}</span>
                                             <Show when={r.pending} fallback={
                                                 <Show when={r.ok} fallback={<span class="row-sub run-error">{r.error}</span>}>
                                                     <span class="row-sub mono" title={r.path && tildify(r.path, app.hello?.homeDir)}>{r.branch}</span>

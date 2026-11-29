@@ -9,7 +9,7 @@ import { covers } from "../../src/server/plan-meter";
 import { tokens } from "../../gui/src/lib/format";
 import { planLimitKey } from "../../src/server/protocol";
 
-import { sendsAccountPick } from "../../gui/src/lib/account-pick";
+import { offeredAccounts, sendsAccountPick } from "../../gui/src/lib/account-pick";
 
 
 const cleanups: (() => void)[] = [];
@@ -100,7 +100,7 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
         providersFor: () => (more.away === undefined ? more.providers : more.machineProviders) ?? [],
         // And that machine's accounts' limits.
         limitsFor: () => (more.away === undefined ? (typeof more.limits === "function" ? more.limits() : more.limits) : more.machineLimits) ?? {},
-        sendsAccountPick, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
+        sendsAccountPick, offeredAccounts, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
         prefs: { favoriteModels: [] }, setPrefs() {}, handleFor: () => (more.session ? { view: { state: { servedModel: more.session.served, accounts: {} } } } : undefined), noModel: () => false, refreshModels() {},
         setModel: (ref: string) => chosen.push(ref), setAddAccountFor() {}, setSettingsTab() {}, toast: (msg: string) => warnings.push(msg),
         isMod: (e: any) => e.ctrlKey, mod: "Ctrl", withShortcut: (label: string, action: string) => (action === "chat:modelPicker" ? `${label} (Ctrl+/)` : label), ProviderIcon: () => node("icon"),

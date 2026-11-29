@@ -159,6 +159,11 @@ export function isWorkRow(it: { kind: string; card?: string; block?: { t: string
 }
 
 /** The turn has an error card: it says how the turn ended, so no "Stopped with an error" line under it. */
+/** The turn said nothing and stopped on a plan's limit: its line says all of it, with no row of actions under it. */
+export function onlyLimit(blocks: Block[]): boolean {
+    return blocks.some((b) => b.t === "notice" && b.level === "error" && Boolean(b.limit)) && !blocks.some((b) => b.t === "text" && b.text.trim());
+}
+
 export function hasErrorCard(blocks: Block[]): boolean {
     return blocks.some((b) => b.t === "notice" && b.level === "error" && !b.account);
 }

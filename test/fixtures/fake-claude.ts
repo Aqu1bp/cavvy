@@ -171,7 +171,7 @@ if (argv.includes("--agents")) {
 
 if (argv[0] === "auth" && argv[1] === "status") {
     const on = process.env.FAKE_LOGGED_IN !== "0";
-    console.log(JSON.stringify(on ? { loggedIn: true, authMethod: "oauth_token", apiProvider: "firstParty", subscriptionType: process.env.FAKE_PLAN ?? "max", ...(process.env.FAKE_EMAIL ? { email: process.env.FAKE_EMAIL } : {}) } : { loggedIn: false, authMethod: "none", apiProvider: "firstParty" }));
+    console.log(JSON.stringify(on ? { loggedIn: true, authMethod: "oauth_token", apiProvider: "firstParty", subscriptionType: process.env.FAKE_PLAN ?? "max", ...(process.env.FAKE_PLAN_TIER ? { planTier: process.env.FAKE_PLAN_TIER } : {}), ...(process.env.FAKE_EMAIL ? { email: process.env.FAKE_EMAIL } : {}) } : { loggedIn: false, authMethod: "none", apiProvider: "firstParty" }));
     // FAKE_AUTH_HANG=1: having said it, it doesn't exit.
     if (process.env.FAKE_AUTH_HANG === "1") await new Promise((r) => setTimeout(r, 30_000));
     process.exit(on ? 0 : 1);

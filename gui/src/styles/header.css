@@ -112,11 +112,18 @@
     display: flex;
     align-items: center;
     gap: calc(6 * var(--sp));
-    min-width: 0;
+    /* It gives way before a run's models do (.runs), down to what its parts need: the branch first, then the
+       project, then the title (their own shrink weights). Cut at its own box (and a focus ring's room), so nothing
+       in it is ever drawn over the bar's tools. */
+    flex: 0 1000 auto;
+    min-width: calc(72 * var(--sp));
+    overflow: clip;
+    overflow-clip-margin: 4px;
 }
 
 .main-project {
-    flex: none;
+    flex: 0 10000 auto;
+    min-width: 0;
     max-width: calc(220 * var(--sp));
     padding: calc(3 * var(--sp)) calc(5 * var(--sp));
     margin-left: calc(-5 * var(--sp));
@@ -186,6 +193,7 @@ button.main-title-btn:hover {
 }
 
 h1.main-title-btn {
+    /* Next to nothing against the project's and the branch's weights: it's whole until they've given all theirs. */
     flex: 0 1 auto;
     min-width: calc(72 * var(--sp));
     margin: 0;
@@ -195,6 +203,8 @@ h1.main-title-btn {
 }
 
 .main-rename {
+    flex: 0 1 auto;
+    min-width: 0;
     width: calc(380 * var(--sp));
     max-width: 40vw;
     height: calc(28 * var(--sp));
@@ -214,8 +224,9 @@ h1.main-title-btn {
     display: inline-flex;
     align-items: center;
     gap: calc(5 * var(--sp));
-    flex: 0 100 auto;
-    min-width: 0;
+    /* First to give way, and all the way: down to its mark, which is never cut. */
+    flex: 0 10000000 auto;
+    min-width: calc(12 * var(--sp));
     margin-left: calc(6 * var(--sp));
     overflow: hidden;
     color: var(--text-3);
@@ -224,6 +235,7 @@ h1.main-title-btn {
 }
 
 .main-branch .mono {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -239,14 +251,10 @@ button.main-branch:hover {
 }
 
 button.main-branch {
+    min-width: calc(22 * var(--sp));
     margin-left: calc(1 * var(--sp));
     padding: calc(3 * var(--sp)) calc(5 * var(--sp));
     border-radius: var(--radius-s);
-}
-
-/* A narrow column: the title has the room, not a stub of the branch. */
-:where(.main[data-narrow~="640"], .stage-pane[data-narrow~="640"]) .main-branch {
-    display: none;
 }
 
 .head-untrusted {
@@ -362,16 +370,27 @@ button.main-branch {
     display: inline;
 }
 
-/* A session of two side by side, narrow (the room its title bar has: Panes.tsx data-bar): the title keeps the room.
-   The project before it and the branch after it go first; then the window's own toggles (the terminal, the side panel), as they have
-   shortcuts and are in the command palette; then the count of changed lines, the project's scripts, and the changes
-   button (Review changes is in the conversation). */
-.stage-pane[data-bar~="640"] .header :is(.main-project, .main-slash, .main-branch),
-.stage-pane[data-bar~="440"] .header .head-win,
-.stage-pane[data-bar~="440"] .header .head-changes .stat,
-.stage-pane[data-bar~="360"] .header .scripts,
-.stage-pane[data-bar~="240"] .header .head-changes {
+/* A narrow title bar (the room it has: Panes.tsx data-bar; a split's pane, or one session beside a docked side
+   panel): the title keeps the room, and nothing is drawn over anything else. The project before it and the branch
+   after it go first (the branch down to its mark, which still names it on hover and opens the branches), and Add
+   script's words; then the window's own toggles (the terminal, the side panel), as they
+   have shortcuts and are in the command palette; then the count of changed lines, the project's scripts, and the
+   changes button (Review changes is in the conversation). */
+.stage-pane[data-bar~="640"] :is(.main-project, .main-slash, .main-branch > :not(svg), .scripts-add-word),
+.stage-pane[data-bar~="440"] :is(.main-branch, .head-win, .head-changes .stat),
+.stage-pane[data-bar~="360"] .scripts,
+.stage-pane[data-bar~="240"] .head-changes {
     display: none;
+}
+
+/* Beside a run's models (RunSwitcher, whose room the bar's steps already leave out: lib/layout.ts BAR_RUN_ROOM) the
+   title keeps a few words; in a split's narrowest pane, what any title does. */
+.header:has(.runs) .main-title {
+    min-width: calc(124 * var(--sp));
+}
+
+.stage-pane[data-narrow~="360"] .header:has(.runs) .main-title {
+    min-width: calc(72 * var(--sp));
 }
 
 /* ---- Project scripts (the mock's terminal.css "project scripts") ---------- */

@@ -543,10 +543,16 @@ assert.equal(list.scrollTop, 20);
     assert.equal(ta.props["aria-expanded"], true, "the / menu opens with images attached");
     assert.ok(nodes.some((n) => n.props.role === "option" && n.props["aria-selected"]));
     assert.equal(warnings(), warned + 1, "/compact says it doesn't take attachments");
+    // Picked from part of its name, it's filled in and waits for what follows it; Enter again sends it.
+    const before = sent.length;
     input("/hel");
     key("Enter");
     await Bun.sleep(0);
-    assert.equal(sent.at(-1)!.text, "/help");
+    assert.equal(ta.props.value, "/help ");
+    assert.equal(sent.length, before, "picking a command doesn't send it");
+    key("Enter");
+    await Bun.sleep(0);
+    assert.equal(sent.at(-1)!.text.trim(), "/help");
     assert.deepEqual((sentAttachments.at(-1) as { name: string }[]).map((a) => a.name), ["one.png", "two.png", "three.png"], "the command goes with the images");
     assert.equal(ta.props.value, "");
 }

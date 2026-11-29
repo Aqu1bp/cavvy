@@ -215,6 +215,14 @@ export interface ClaudeStatus {
     unconfirmed?: boolean;
 }
 
+/**
+ * The plan's name from Claude Code's two words for it: `subscriptionType` still says "max" for both of the plans
+ * that were Max, and `planTier` tells them apart ("max_20x": the one now called Ultra). Seen on 2.1.325.
+ */
+export function claudePlan(subscriptionType: string | undefined, planTier: string | undefined): string | undefined {
+    return subscriptionType === "max" && planTier === "max_20x" ? "ultra" : subscriptionType;
+}
+
 /** `claude auth status --json`: Claude Code's own report of its sign-in. */
 export async function claudeStatus(providerId = "claude-code", signal?: AbortSignal, accountId?: string): Promise<ClaudeStatus> {
     const bin = requireCli(providerId, CLAUDE_CLI);
@@ -234,7 +242,7 @@ export async function claudeStatus(providerId = "claude-code", signal?: AbortSig
     }
     const str = (k: string) => cliStatusString(j![k]);
     if (typeof j.loggedIn !== "boolean") throw new ProviderError("claude auth status returned an unexpected response");
-    return { loggedIn: j.loggedIn, authMethod: str("authMethod"), apiProvider: str("apiProvider"), email: str("email"), subscriptionType: str("subscriptionType") };
+    return { loggedIn: j.loggedIn, authMethod: str("authMethod"), apiProvider: str("apiProvider"), email: str("email"), subscriptionType: claudePlan(str("subscriptionType"), str("planTier")) };
 }
 
 export function describeClaudeAuth(s: ClaudeStatus): string {

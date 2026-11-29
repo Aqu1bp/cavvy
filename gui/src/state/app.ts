@@ -1930,7 +1930,7 @@ function onEvent(ev: ServerEvent) {
 /** Background tasks whose end was told here (a toast or a notification), by tag: once each. */
 const toldEnded = new Set<string>();
 
-/** A background task ended on its own: a toast in its session's view, a desktop notification otherwise. */
+/** A background task ended on its own: a desktop notification, unless its session is the one in view. */
 function backgroundEnded(ev: Extract<ServerEvent, { type: "notify" }>) {
     const tag = ev.tag ?? `${ev.sessionId}:${ev.body}`;
     const route = noticeRoute({ focused: focused(), active: app.activeId === ev.sessionId, notifications: prefs.notifications, seen: toldEnded.has(tag) });
@@ -1940,9 +1940,7 @@ function backgroundEnded(ev: Extract<ServerEvent, { type: "notify" }>) {
         void activate(ev.sessionId);
         revealBackground(ev.sessionId, ev.task?.id);
     };
-    // The toast says what ended ("Background command finished"); which one is a click away, and in the notification.
-    if (route === "toast") toast(ev.body.split(": ")[0]!, ev.task?.outcome === "failed" ? "warn" : ev.task?.outcome === "done" ? "success" : "info", { label: "Show", run: reveal });
-    else desktopEnded(ev.sessionId, ev.title, ev.body, tag, reveal);
+    desktopEnded(ev.sessionId, ev.title, ev.body, tag, reveal);
 }
 
 /** A session's task endings waiting a moment to go out as one desktop notification. */
