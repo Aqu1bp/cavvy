@@ -405,16 +405,19 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
         });
     });
     const recorded = () => snapshot()?.id === p.sessionId && snapshot()?.turnId === p.turn.snapshotId ? snapshot()?.view : undefined;
-    // Deferred, so each run is busy changing.
-    createEffect(on(() => p.busy, (busy) => {
-        if (!busy && untrack(() => recorded()?.incomplete)) setAgain((n) => n + 1);
-    }, { defer: true }));
+    // Once, with the session idle: whether the answer came before or after it went idle.
+    createEffect(() => {
+        if (!p.busy && recorded()?.incomplete && untrack(again) === 0) setAgain(1);
+    });
     const captured = () => recorded()?.repo && recorded()?.turnId === p.turn.snapshotId && !recorded()?.error;
     // The turn's own edits, but those in another worktree it worked in: that worktree's row has them.
     const edits = createMemo(() => {
-        const elsewhere = (captured() ? recorded()?.places ?? [] : []).map((w) => `${w.path}/`);
-        const at = (path: string) => (path.startsWith("/") ? path : `${p.cwd}/${path.replace(/^\.\//, "")}`);
-        return turnChanges(p.turn).filter((f) => !elsewhere.some((w) => at(f.path).startsWith(w)));
+        // Each edit is the deepest folder's that holds it: this folder's, though it's inside a main checkout listed too.
+        const folders = [p.cwd, ...(captured() ? recorded()?.places ?? [] : []).map((w) => w.path)];
+        const home = app.hello?.homeDir;
+        const at = (path: string) => (path.startsWith("/") ? path : home && path.startsWith("~/") ? `${home}/${path.slice(2)}` : `${p.cwd}/${path.replace(/^\.\//, "")}`);
+        const holder = (path: string) => folders.filter((d) => path.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
+        return turnChanges(p.turn).filter((f) => (holder(at(f.path)) ?? p.cwd) === p.cwd);
     });
     // The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
     // the repository): then those edits.
@@ -447,6 +450,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? recorded()?.others : undefined);
     // What the turn did in another worktree it was already there for; one it made, its branch.
     const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
+    // Only a place summed up has something to review: one whose summary failed would open its whole branch.
+    const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
     const commits = (n?: number) => (n ? ` · ${plural(n, "commit")}` : "");
     return (
         <Show when={files().length || places().length || incomplete()}>
@@ -512,9 +517,11 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                 <FolderGit2 size={12} />
                                 <span class="truncate mono">{one().branch ?? basename(one().path)}</span>
                             </span>
-                            <button class="btn btn-sm" onClick={() => reviewPlace(one())}>
-                                Review changes
-                            </button>
+                            <Show when={reviewable(one())}>
+                                <button class="btn btn-sm" onClick={() => reviewPlace(one())}>
+                                    Review changes
+                                </button>
+                            </Show>
                         </header>
                         <Show when={one().top?.length}>
                             <ul class="chg-files">
@@ -581,9 +588,12 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                             <Show when={r.place.files !== undefined} fallback={<span class="stat" />}>
                                                 <Stat {...r.place} />
                                             </Show>
-                                            <button class="btn btn-sm" onClick={() => (r.own ? reviewTurn() : reviewPlace(r.place as TurnPlace))}>
-                                                Review
-                                            </button>
+                                            {/* Edits only where Git doesn't look: no view of them to review. */}
+                                            <Show when={r.own ? !editsOnly() : reviewable(r.place as TurnPlace)} fallback={<span />}>
+                                                <button class="btn btn-sm" onClick={() => (r.own ? reviewTurn() : reviewPlace(r.place as TurnPlace))}>
+                                                    Review
+                                                </button>
+                                            </Show>
                                         </div>
                                     );
                                 }}

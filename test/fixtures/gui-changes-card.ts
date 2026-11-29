@@ -37,9 +37,9 @@ const ChangesCard = component(source, "ChangesCard", {
     FileDiff: stub, SquareArrowOutUpRight: stub, Folder: stub, FolderGit2: stub, Info: stub, AlertTriangle: stub, ProviderIcon: stub, SplitPath: (p: { path: string }) => { const n = node("path"); n.text = p.path; return n; },
 });
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-const mount = (turnId: number, sessionId = "s1", o: { busy?: () => boolean; blocks?: unknown[]; branch?: string } = {}) => {
+const mount = (turnId: number, sessionId = "s1", o: { busy?: () => boolean; blocks?: unknown[]; branch?: string; cwd?: string } = {}) => {
     const root = node("root");
-    const dispose = renderer.render(() => ChangesCard({ turn: { id: `t${turnId}`, snapshotId: turnId, blocks: o.blocks ?? [] }, cwd: "/p", branch: o.branch, sessionId, get busy() { return o.busy?.() ?? false; } }), root);
+    const dispose = renderer.render(() => ChangesCard({ turn: { id: `t${turnId}`, snapshotId: turnId, blocks: o.blocks ?? [] }, cwd: o.cwd ?? "/p", branch: o.branch, sessionId, get busy() { return o.busy?.() ?? false; } }), root);
     return { root, dispose };
 };
 
@@ -90,7 +90,8 @@ test("an incomplete read isn't kept either: once the snapshot reads, a reopened 
     incomplete = false;
     const b = mount(30);
     await settle();
-    expect(calls).toHaveLength(2);
+    // Asked once more while the first was mounted (idle, incomplete), then by the second.
+    expect(calls).toHaveLength(3);
     expect(text(b.root)).not.toContain("incomplete");
     b.dispose();
 });
@@ -118,7 +119,7 @@ test("one other worktree: its files, its branch beside Review, and Review opens 
 
 test("several places: a row each, the session's folder first, Review per row, and the rest folded", async () => {
     ownFiles = true;
-    places = ["a", "b", "c", "d"].map((n, i) => ({ path: `/w/repo/.claude/worktrees/${n}`, branch: `agent/${n}`, files: 10 - i, added: 1, removed: 0 }));
+    places = ["a", "b", "c", "d"].map((n, i) => ({ path: `/w/repo/.claude/worktrees/${n}`, branch: `agent/${n}`, base: "main", files: 10 - i, added: 1, removed: 0 }));
     const card = mount(41);
     await settle();
     const t = text(card.root);
@@ -233,6 +234,49 @@ test("places are named by what they are: this folder and its branch, the main ch
     await settle();
     expect(text(other.root)).toContain("1 changed file in another worktree");
     other.dispose();
+    places = undefined;
+    ownFiles = true;
+});
+
+test("edits only where Git doesn't look, beside another place: this folder's row has them, with no review of nothing", async () => {
+    calls.length = 0;
+    ownFiles = false;
+    // This folder is a worktree inside the main checkout, which the turn also worked in.
+    places = [{ path: "/w/repo", main: true, branch: "main", from: "a".repeat(40), files: 1, added: 1, removed: 0, top: [{ path: "src/x.ts", change: "added", added: 1, removed: 0 }] }];
+    const edit = { t: "tool", id: "c3", status: "ok", diff: { path: "build/app.js", status: "added", added: 1, removed: 0, hunks: [hunk] } };
+    const card = mount(80, "s1", { blocks: [edit], cwd: "/w/repo/.claude/worktrees/mine" });
+    await settle();
+    const t = text(card.root);
+    expect(t).toContain("Changes in 2 places");
+    expect(t).toContain("This folder");
+    const reviews = (n: any): any[] => [...(n.tag === "button" && text(n).trim() === "Review" ? [n] : []), ...(n.children ?? []).flatMap(reviews)];
+    // The main checkout's row only.
+    expect(reviews(card.root)).toHaveLength(1);
+    card.dispose();
+    places = undefined;
+    ownFiles = true;
+});
+
+test("an answer without the closing snapshot that comes once the session's idle is asked for again, once", async () => {
+    calls.length = 0;
+    incomplete = true;
+    const card = mount(81);
+    await settle();
+    expect(calls).toHaveLength(2);
+    await settle();
+    expect(calls).toHaveLength(2);
+    incomplete = false;
+    card.dispose();
+});
+
+test("a place whose summary failed offers no review: it would open its whole branch", async () => {
+    ownFiles = false;
+    places = [{ path: "/w/repo/.claude/worktrees/home", branch: "feat/home" }];
+    const card = mount(90);
+    await settle();
+    expect(text(card.root)).toContain("Changes in another worktree");
+    expect(button(card.root, "Review changes")).toBeUndefined();
+    card.dispose();
     places = undefined;
     ownFiles = true;
 });
