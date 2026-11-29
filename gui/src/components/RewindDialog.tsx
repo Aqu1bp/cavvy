@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { promptPreview } from "../lib/review-comments";
-import { AlertTriangle, FileMinus2, FilePen, FilePlus2, History } from "lucide-solid";
+import { AlertTriangle } from "lucide-solid";
 import type { RewindPlanInfo, RewindTargetInfo } from "@shared/protocol";
 import { app, connFor, handleFor, reportError, rpc, toast } from "../state/app";
 import { rewindOpen, rewindTarget, setRewindOpen } from "../state/ui";
@@ -9,7 +9,7 @@ import { rewindTimes } from "../lib/rewind-times";
 import { refreshGitChanges } from "../state/changes";
 import { undoRestore } from "../state/actions";
 import { Dialog } from "./ui/Dialog";
-import { Spinner } from "./ui/bits";
+import "../styles/rewind.css";
 import { userMovedFocus } from "../lib/focus-trap";
 
 /** "Claude Code", "Claude Code and Codex". */
@@ -186,88 +186,113 @@ export function RewindDialog() {
             setBusy(false);
         }
     };
+    const actions = (
+        <>
+            <button class={`btn btn-ghost ${empty() ? "" : "dlg-foot-left"}`} onClick={close}>
+                {empty() ? "Close" : "Cancel"}
+            </button>
+            <Show when={!empty()}>
+                <button class="btn" disabled={!plan() || busy() || !plan()!.restore.length} onClick={() => void go(true, false)}>
+                    Code only
+                </button>
+                <button class="btn" disabled={!plan() || busy()} onClick={() => void go(false, true)}>
+                    Conversation only
+                </button>
+                <button class="btn btn-primary" disabled={!plan() || busy() || !plan()!.restore.length} onClick={() => void go(true, true)}>
+                    Restore both
+                </button>
+            </Show>
+        </>
+    );
     return (
-        <Dialog open={rewindOpen()} onClose={close} title={empty() ? "Rewind" : "Rewind to before which prompt?"} width={620}>
+        <Dialog open={rewindOpen()} onClose={close} title={empty() ? "Rewind" : "Rewind to before which prompt?"} width={560} class="rw" footer={actions}>
             <Show when={!busySession()} fallback={<div class="panel-empty">Wait for the response to finish, or stop it.</div>}>
-                <Show when={list()} fallback={<Spinner />}>
+                <Show when={list()} fallback={<div class="panel-empty">Loading…</div>}>
                     <Show when={list()!.length} fallback={<div class="panel-empty">Nothing to rewind to yet.</div>}>
-                        <div class="rw-list" ref={listEl} onKeyDown={onListKey}>
+                        <div class="rw-list" role="radiogroup" aria-label="Prompts" ref={listEl} onKeyDown={onListKey}>
                             <For each={list()}>
                                 {(t, i) => (
-                                    <button class={`rw-item ${chosen() === t.index ? "on" : ""}`} aria-pressed={chosen() === t.index} onClick={() => setChosen(t.index)}>
-                                        <History size={14} />
-                                        <span class="truncate">{promptPreview(t.text) || "(empty prompt)"}</span>
-                                        <Show when={changedLabel(t)}>{(label) => <span class="muted small">{label()}</span>}</Show>
-                                        <Show when={t.at}>{(at) => <time class="muted small rw-when" dateTime={new Date(at()).toISOString()} title={new Date(at()).toLocaleString()}>{times()[i()]}</time>}</Show>
+                                    <button class={`rw-item ${chosen() === t.index ? "on" : ""}`} role="radio" aria-checked={chosen() === t.index} onClick={() => setChosen(t.index)}>
+                                        <span class="radio-dot" />
+                                        <span class="rw-text">{promptPreview(t.text) || "(empty prompt)"}</span>
+                                        <Show when={changedLabel(t)}>{(label) => <span class="rw-changed">{label()}</span>}</Show>
+                                        <Show when={t.at}>{(at) => <time class="rw-changed" dateTime={new Date(at()).toISOString()} title={new Date(at()).toLocaleString()}>{times()[i()]}</time>}</Show>
                                     </button>
                                 )}
                             </For>
                         </div>
                         <Show when={planning()}>
-                            <Spinner />
+                            <p class="rw-checking dim">Checking what it changes…</p>
                         </Show>
                         <Show when={plan()}>
                             <div class="rw-plan">
                                 <Show when={plan()!.forked}>
-                                    <div class="rw-file warn">
+                                    <div class="note" data-tone="amber">
                                         <AlertTriangle size={13} />
-                                        <span class="small">Files changed before the fork can only be restored in the original session.</span>
+                                        <div class="note-body">Files changed before the fork can only be restored in the original session.</div>
                                     </div>
                                 </Show>
                                 <Show when={plan()!.refused}>
-                                    <div class="rw-file warn">
+                                    <div class="note" data-tone="amber">
                                         <AlertTriangle size={13} />
-                                        <span class="small">{onlyOwnEdits(plan()!.refused!, plan()!.backends, plan()!.restore.length > 0)}</span>
+                                        <div class="note-body">{onlyOwnEdits(plan()!.refused!, plan()!.backends, plan()!.restore.length > 0)}</div>
                                     </div>
                                 </Show>
                                 {/* With a refusal, its line says this too. */}
                                 <Show when={plan()!.backends?.length && !plan()!.whole && !plan()!.refused}>
-                                    <div class="rw-file warn">
+                                    <div class="note" data-tone="amber">
                                         <AlertTriangle size={13} />
-                                        <span class="small">
+                                        <div class="note-body">
                                             What {names(plan()!.backends!)} changed in files isn't undone{plan()!.restore.length ? ", except in the files below" : ""}. Use git for that.
-                                        </span>
+                                        </div>
                                     </div>
                                 </Show>
-                                <Show when={plan()!.restore.length} fallback={<Show when={!plan()!.refused}><div class="muted small">{plan()!.forked ? "No file changes to undo since the fork." : plan()!.tracked ? (plan()!.backends?.length && !plan()!.whole ? "Cavvy made no file changes to undo since then." : "No file changes to undo since then.") : "File changes from then can't be undone."}</div></Show>}>
+                                <Show when={plan()!.restore.length} fallback={<Show when={!plan()!.refused}><div class="rw-none">{plan()!.forked ? "No file changes to undo since the fork." : plan()!.tracked ? (plan()!.backends?.length && !plan()!.whole ? "Cavvy made no file changes to undo since then." : "No file changes to undo since then.") : "File changes from then can't be undone."}</div></Show>}>
                                     {/* Said only when it isn't the row's own count: changes since then, from later prompts or by hand. */}
                                     <Show when={listedCount() !== list()?.find((t) => t.index === chosen())?.files}>
-                                        <div class="small">{plan()!.whole ? `${plural(listedCount(), "file")} changed since then:` : `Cavvy changed ${plural(listedCount(), "file")} ${plan()!.forked ? "in this session since the fork" : "since then"}:`}</div>
+                                        <div class="rw-head">{plan()!.whole ? `${plural(listedCount(), "file")} changed since then:` : `Cavvy changed ${plural(listedCount(), "file")} ${plan()!.forked ? "in this session since the fork" : "since then"}:`}</div>
                                     </Show>
-                                    <For each={plan()!.restore}>
-                                        {(r) => (
-                                            <div class="rw-file">
-                                                {r.action === "delete" ? <FileMinus2 size={13} class="tone-del" /> : r.action === "create" ? <FilePlus2 size={13} /> : <FilePen size={13} />}
-                                                <span class="mono truncate">{r.path}</span>
-                                                <span class="muted small">{r.action === "delete" ? "delete" : r.action === "create" ? "recreate" : "restore"}</span>
-                                                <Show when={r.outside}>
-                                                    <span class="chip tiny warn">changed outside</span>
-                                                </Show>
-                                            </div>
-                                        )}
-                                    </For>
+                                    <div class="rw-files">
+                                        <For each={plan()!.restore}>
+                                            {(r) => (
+                                                <div class="rw-file">
+                                                    <span class={`rw-action ${r.action === "delete" ? "rw-action-del" : ""}`}>{r.action === "delete" ? "Delete" : r.action === "create" ? "Recreate" : "Restore"}</span>
+                                                    <span class="path" title={r.path}>
+                                                        <Show when={r.path.lastIndexOf("/") >= 0}>
+                                                            <span class="path-dir">{r.path.slice(0, r.path.lastIndexOf("/") + 1)}</span>
+                                                        </Show>
+                                                        <span class="path-base">{r.path.slice(r.path.lastIndexOf("/") + 1)}</span>
+                                                    </span>
+                                                    <Show when={r.outside}>
+                                                        <span class="tag" data-tone="amber">changed outside</span>
+                                                    </Show>
+                                                </div>
+                                            )}
+                                        </For>
+                                    </div>
                                     <Show when={plan()!.more}>
-                                        <div class="muted small">and {plan()!.more} more</div>
+                                        <div class="rw-foot">and {plan()!.more} more</div>
                                     </Show>
                                 </Show>
                                 <For each={plan()!.skipped}>
                                     {(s) => (
-                                        <div class="rw-file warn">
+                                        <div class="note" data-tone="amber">
                                             <AlertTriangle size={13} />
-                                            <span class="mono truncate">{s.path}</span>
-                                            <span class="small">{s.reason}</span>
+                                            <div class="note-body">
+                                                <span class="mono">{s.path}</span> {s.reason}
+                                            </div>
                                         </div>
                                     )}
                                 </For>
                                 {/* Said already by the line on why only Cavvy's edits can be restored. */}
                                 <Show when={!plan()!.whole && !plan()!.refused}>
-                                    <div class="muted small">Changes made by shell commands aren't undone.</div>
+                                    <div class="rw-foot">Changes made by shell commands aren't undone.</div>
                                 </Show>
                                 <Show when={confirming()}>
-                                    <div class="rw-confirm">
-                                        <AlertTriangle size={14} />
-                                        <span>Restoring files marked “changed outside” loses the edits made to them since.</span>
-                                        <button class="btn danger sm" onClick={() => void go(confirming()!.code, confirming()!.conversation)}>
+                                    <div class="note" data-tone="red">
+                                        <AlertTriangle size={13} />
+                                        <div class="note-body">Restoring files marked “changed outside” loses the edits made to them since.</div>
+                                        <button class="btn btn-sm btn-danger" onClick={() => void go(confirming()!.code, confirming()!.conversation)}>
                                             Restore anyway
                                         </button>
                                     </div>
@@ -279,9 +304,9 @@ export function RewindDialog() {
             </Show>
             {/* Above the buttons: beside them, the row is too wide for the dialog. */}
             <Show when={canUndo.state === "ready" && canUndo() && !busySession()}>
-                <div>
+                <div class="rw-undo">
                     <button
-                        class="link-btn small"
+                        class="link-btn"
                         disabled={busy()}
                         onClick={() => {
                             const sid = id();
@@ -295,26 +320,6 @@ export function RewindDialog() {
                     </button>
                 </div>
             </Show>
-            <div class="dialog-actions">
-                <Show when={empty()}>
-                    <span class="grow" />
-                </Show>
-                <button class="btn ghost" onClick={close}>
-                    {empty() ? "Close" : "Cancel"}
-                </button>
-                <Show when={!empty()}>
-                    <span class="grow" />
-                    <button class="btn secondary" disabled={!plan() || busy() || !plan()!.restore.length} onClick={() => void go(true, false)}>
-                        Code only
-                    </button>
-                    <button class="btn secondary" disabled={!plan() || busy()} onClick={() => void go(false, true)}>
-                        Conversation only
-                    </button>
-                    <button class="btn primary" disabled={!plan() || busy() || !plan()!.restore.length} onClick={() => void go(true, true)}>
-                        Restore both
-                    </button>
-                </Show>
-            </div>
         </Dialog>
     );
 }

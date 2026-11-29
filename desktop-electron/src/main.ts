@@ -256,8 +256,8 @@ function createWindow() {
         show: false,
         title: "Cavvy",
         titleBarStyle: "hidden",
-        // The lights' centre on the GUI's --top-line (34px), as the Tauri shell puts them.
-        trafficLightPosition: { x: 18, y: 27 },
+        // The lights' centre on the GUI's --top-line (26px), as the Tauri shell puts them.
+        trafficLightPosition: { x: 18, y: 19 },
         transparent: true,
         backgroundColor: "#00000000",
         // Liquid Glass where macOS has it (added below; Electron's vibrancy would cover it), else the sidebar
@@ -503,11 +503,6 @@ function bridge() {
         holding++;
     });
     ipcMain.on("focus_window", (e) => fromGui(e) && raiseWindow());
-    ipcMain.handle("pick_folder", async (e, o: { defaultPath?: string; title?: string }) => {
-        if (!fromGui(e) || !win) return null;
-        const r = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"], defaultPath: typeof o?.defaultPath === "string" ? o.defaultPath : undefined, title: typeof o?.title === "string" ? o.title : undefined });
-        return r.canceled ? null : (r.filePaths[0] ?? null);
-    });
     ipcMain.handle("open_external", (e, url: string) => {
         if (fromGui(e) && typeof url === "string" && /^(https?:|mailto:)/i.test(url)) return shell.openExternal(url);
     });

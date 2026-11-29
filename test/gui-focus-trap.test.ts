@@ -42,7 +42,7 @@ describe("a field that comes later", () => {
                 isConnected: true,
                 focus: () => void (doc.activeElement = n),
                 closest: (sel: string) => {
-                    for (let at: object | undefined = n; at; at = parents.get(at)) if ((at as { is?: string }).is === sel) return at;
+                    for (let at: object | undefined = n; at; at = parents.get(at)) if (sel.split(", ").includes((at as { is?: string }).is ?? "")) return at;
                     return null;
                 },
                 contains: (other: object) => {
@@ -54,7 +54,7 @@ describe("a field that comes later", () => {
             return n;
         };
         const box = Object.assign(node(), { is: '[role="dialog"]' });
-        const footer = Object.assign(node(box), { is: ".dialog-actions" });
+        const footer = Object.assign(node(box), { is: ".dlg-foot" });
         const cancel = node(footer), close = node(box), title = node(box);
         (globalThis as { document?: unknown }).document = doc;
         return { doc, box, cancel, close, title };
