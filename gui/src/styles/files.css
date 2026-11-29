@@ -1,0 +1,125 @@
+/* ---- The file viewer (FileViewer), in the diff reader's place: its bar (review.css .rv-bar), then the file as the
+   reader draws a diff's rows, without the tints ---- */
+
+.fv-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: calc(4 * var(--sp));
+    overflow: hidden;
+}
+
+.fv-title .path-base {
+    font-weight: 500;
+}
+
+.fv .rv-bar .segmented {
+    flex: none;
+    margin-right: calc(4 * var(--sp));
+}
+
+.fv-line-in.input {
+    flex: none;
+    width: calc(72 * var(--sp));
+}
+
+.fv-body {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    background: var(--code-bg);
+}
+
+.fv-body > .blank,
+.fv-body > .rv-error {
+    background: var(--bg);
+}
+
+/* Code: rows of one height, no wrapping, so only those in view are drawn (FileViewer Lines). */
+.fv-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overflow-anchor: none;
+    scrollbar-width: thin;
+    outline: none;
+}
+
+.fv-lines {
+    position: relative;
+    /* The widest line's columns, the gutter and the padding: the box doesn't change width as rows come and go. */
+    min-width: calc((var(--fv-cols) + var(--fv-digits)) * 1ch + 70 * var(--sp));
+    padding: calc(4 * var(--sp)) 0;
+    box-sizing: content-box;
+    font: calc(12 * var(--sp)) var(--font-mono);
+    tab-size: 2;
+}
+
+.fv-win {
+    will-change: transform;
+}
+
+.fv-row {
+    display: flex;
+    height: calc(20 * var(--sp));
+    line-height: calc(20 * var(--sp));
+    white-space: pre;
+}
+
+.fv-row.at {
+    background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+.fv-n {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    flex: none;
+    width: max(calc(42 * var(--sp)), calc(var(--fv-digits) * 1ch + 12 * var(--sp)));
+    padding: 0 calc(8 * var(--sp)) 0 calc(4 * var(--sp));
+    box-sizing: border-box;
+    text-align: right;
+    color: var(--text-4);
+    background: var(--code-bg);
+    font-size: calc(11 * var(--sp));
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.fv-row.at .fv-n {
+    background-image: linear-gradient(color-mix(in srgb, var(--accent) 20%, transparent), color-mix(in srgb, var(--accent) 20%, transparent));
+    color: var(--accent-text);
+}
+
+.fv-c {
+    padding: 0 calc(16 * var(--sp)) 0 calc(12 * var(--sp));
+    color: var(--shiki-foreground, var(--text));
+}
+
+.fv-md {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: calc(14 * var(--sp)) calc(24 * var(--sp)) calc(28 * var(--sp));
+    background: var(--bg);
+}
+
+.fv-img {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    place-items: center;
+    overflow: auto;
+    padding: calc(20 * var(--sp));
+}
+
+.fv-img img {
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: var(--radius-s);
+    box-shadow: 0 0 0 1px var(--line);
+    cursor: zoom-in;
+    background: repeating-conic-gradient(var(--fill-2) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+}

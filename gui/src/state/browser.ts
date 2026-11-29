@@ -2,7 +2,7 @@
 // browser.state events), the frames of the tab being watched, and whether the agent opened a page while the
 // Browser pane wasn't in view.
 
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { BrowserState, ServerEvent } from "@shared/protocol";
 import { agentOpened } from "../lib/browser";
@@ -10,7 +10,7 @@ import { electron, machine } from "../lib/platform";
 import type { Rpc } from "../lib/rpc";
 import { app, awayMachine, rpc, rpcFor, toast } from "./app";
 import { setPrefs } from "./prefs";
-import { setInspectorPane } from "./ui";
+import { setInspectorPane, setReview } from "./ui";
 
 export type BrowserFrame = Extract<ServerEvent, { type: "browser.frame" }>;
 export type BrStream = Pick<Rpc, "state" | "connect" | "close" | "onState" | "onEvent" | "onFrame" | "notify" | "call">;
@@ -75,8 +75,12 @@ export async function loadBrowserState(id: string): Promise<void> {
 
 /** Shows the Browser pane: the panel open, on its tab. */
 export function showBrowser() {
-    setPrefs("panel", true);
-    setInspectorPane("browser");
+    // Over the diff reader too, as the panel's Browser icon goes (RightPanel.tsx): the page opened is in sight.
+    batch(() => {
+        setReview(undefined);
+        setPrefs("panel", true);
+        setInspectorPane("browser");
+    });
 }
 
 /** The agent's tab opened, went somewhere, or (re)loaded. */
@@ -94,7 +98,7 @@ function changed(id: string, state: BrowserState) {
     if (!agentOpened(before, state) || shown().has(id)) return;
     setUnseen(id, true);
     // Told of where it happens, only in the session on screen: not pulled to it.
-    if (app.activeId === id) toast("The agent opened a page in the browser.", "info", { label: "Show", run: showBrowser });
+    if (app.activeId === id) toast("The agent opened a page", "info", { label: "Show", run: showBrowser });
 }
 
 rpc.onEvent((e) => {

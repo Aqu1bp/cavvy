@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { createEffect, createSignal, onCleanup } from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import { menuIndex, menuTypeahead, mountMenu } from "../../gui/src/lib/menu";
-import { effortKey, effortLevels, effortOf, takesEffort } from "../../gui/src/lib/effort";
+import { effortBeside, effortKey, effortLevels, effortOf, takesEffort } from "../../gui/src/lib/effort";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort } from "../../gui/src/lib/limits";
 import { covers } from "../../src/server/plan-meter";
 import { tokens } from "../../gui/src/lib/format";
 import { planLimitKey } from "../../src/server/protocol";
 
-import { sendsAccountPick } from "../../gui/src/lib/account-pick";
+import { offeredAccounts, sendsAccountPick } from "../../gui/src/lib/account-pick";
 
 
 const cleanups: (() => void)[] = [];
@@ -91,7 +91,7 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
     const ModelPicker = component(source("ModelPicker"), "ModelPicker", {
         Menu, menuIndex, menuTypeahead, comparePicks, setComparePicks, planLimitKey, meterOf, nearLimit, limitBadge, limitFor, limitName, windowShort, planTitle, covers, resolvedOn, servedFor: () => ({}), tokens, now: () => 0,
         // The effort of the model in use, under the list (none of these models takes one).
-        takesEffort, effortLevels, effortOf, effortKey, setEffort: async () => true, setFastMode() {},
+        takesEffort, effortLevels, effortOf, effortBeside, effortKey, setEffort: async () => true, setFastMode() {},
         // None of the window's own: what's offered is the session's machine's (modelsFor), whichever that is.
         app: { models: [], providers: more.providers ?? [], get limits() { return (typeof more.limits === "function" ? more.limits() : more.limits) ?? {}; } },
         refreshModelsFor() {}, connFor: () => "open", awayMachine: () => more.away,
@@ -100,7 +100,7 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
         providersFor: () => (more.away === undefined ? more.providers : more.machineProviders) ?? [],
         // And that machine's accounts' limits.
         limitsFor: () => (more.away === undefined ? (typeof more.limits === "function" ? more.limits() : more.limits) : more.machineLimits) ?? {},
-        sendsAccountPick, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
+        sendsAccountPick, offeredAccounts, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
         prefs: { favoriteModels: [] }, setPrefs() {}, handleFor: () => (more.session ? { view: { state: { servedModel: more.session.served, accounts: {} } } } : undefined), noModel: () => false, refreshModels() {},
         setModel: (ref: string) => chosen.push(ref), setAddAccountFor() {}, setSettingsTab() {}, toast: (msg: string) => warnings.push(msg),
         isMod: (e: any) => e.ctrlKey, mod: "Ctrl", withShortcut: (label: string, action: string) => (action === "chat:modelPicker" ? `${label} (Ctrl+/)` : label), ProviderIcon: () => node("icon"),
@@ -123,8 +123,8 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
     for (const [id, cb] of frames) { frames.delete(id); cb(); }
     return { root, doc, trigger, key, open, comparePicks, chosen, warnings, accountPicks, find,
         tabs: () => all(root).filter((n) => n.props.role === "tab").map(adapt),
-        accountButton: () => find((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-acct-btn")),
-        accountButtons: () => all(root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-acct-btn")).length,
+        accountButton: () => find((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-account")),
+        accountButtons: () => all(root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-account")).length,
         accountItems: () => all(root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-acct-it")).map(adapt),
         search: () => find((n) => n.props.role === "combobox"),
         toggle: () => find((n) => n.props.role === "switch"),
@@ -208,7 +208,7 @@ test("provider filters show one provider's models, by name alone; search finds e
     expect(f.options()).toHaveLength(5);
     f.tabs()[2].click();
     // Its name only: no id, context window or price under it.
-    expect(f.options().map(text)).toEqual(["BigCtrl+1", "TinyCtrl+2"]);
+    expect(f.options().map(text)).toEqual(["BigCtrl1", "TinyCtrl2"]);
     // ← in the empty search box goes back a filter.
     f.search().focus(); f.key("ArrowLeft");
     expect(f.tabs()[1].props["aria-selected"]).toBe(true);
@@ -283,9 +283,9 @@ test("a model whose model limit is reached (Fable's) is marked as an account at 
         limits: { [planLimitKey("cli", "default")]: { provider: "cli", accountId: "default", reached: false, at: Date.now(), windows: [{ id: "w", label: "Weekly", usedPercent: 40, resetsAt: week }, { id: "f", label: "Weekly Fable", usedPercent: 100, reached: true, resetsAt: week, scope: "fable" }] } },
     });
     f.tabs()[2].click();
-    const rows = all(f.root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mr-pick"));
-    const marks = rows.map((r) => all(r).filter((n) => (n.props.class ?? "").split(" ").includes("mr-lim")).map(text).join(""));
-    expect(rows.map(text).map((t) => t.replace(/Ctrl\+\d/, ""))).toEqual(["Fablelimit", "Opus"]);
+    const rows = all(f.root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-item-main"));
+    const marks = rows.map((r) => all(r).filter((n) => (n.props.class ?? "").split(" ").includes("tag")).map(text).join(""));
+    expect(rows.map(text).map((t) => t.replace(/Ctrl\d/, ""))).toEqual(["Fablelimit", "Opus"]);
     expect(marks).toEqual(["limit", ""]);
     // The account isn't at a limit: no badge for it.
     expect(text(f.accountButton())).toBe("Default");
@@ -301,7 +301,7 @@ test("an alias row: the session's by the model its CLI served; another not serve
         limits: { [planLimitKey("cli", "default")]: { provider: "cli", accountId: "default", reached: false, at: Date.now(), windows: [{ id: "f", label: "Weekly Fable", usedPercent: 100, reached: true, resetsAt: week, scope: "fable" }] } },
         session: { current: "cli:default", served },
     });
-    const marks = (f: ReturnType<typeof picker>) => all(f.root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mr-pick")).map((r) => all(r).find((n) => (n.props.class ?? "").split(" ").includes("mr-lim"))?.props.title ?? "");
+    const marks = (f: ReturnType<typeof picker>) => all(f.root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-item-main")).map((r) => all(r).find((n) => (n.props.class ?? "").split(" ").includes("tag"))?.props.title ?? "");
     // Served as Opus: Default isn't under it.
     const opus = picker(true, opts("claude-opus-5"));
     opus.tabs()[2].click();
@@ -320,7 +320,7 @@ test("the plan at its limit: rows say so where the account's badge isn't shown (
         providers: [{ id: "cli", name: "CLI", agentCli: { accounts: [{ id: "default", name: "Default" }, { id: "w", name: "Work" }], defaultAccount: "default" } }],
         limits: { [planLimitKey("cli", "default")]: { provider: "cli", accountId: "default", reached: true, at: Date.now(), windows: [{ id: "seven_day", label: "Weekly", usedPercent: 100, reached: true, resetsAt: week }] } },
     });
-    const mark = () => all(f.root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mr-pick") && text(n).startsWith("Opus")).map((r) => all(r).find((n) => (n.props.class ?? "").split(" ").includes("mr-lim"))?.props.title ?? "");
+    const mark = () => all(f.root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-item-main") && text(n).startsWith("Opus")).map((r) => all(r).find((n) => (n.props.class ?? "").split(" ").includes("tag"))?.props.title ?? "");
     f.tabs()[2].click();
     // Its provider's list: the account's badge says it.
     expect(text(f.accountButton())).toBe("Defaultlimit");

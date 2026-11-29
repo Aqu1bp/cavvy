@@ -1,6 +1,6 @@
 // What Settings → About and the rail say about the desktop app's updates from
 // main (gui/src/lib/app-update.ts), in each state the server can report.
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { AppUpdateInfo } from "../src/server/protocol";
 
 const { updateView } = await import("../gui/src/lib/app-update");
@@ -42,7 +42,7 @@ test("not checked yet, and checking", () => {
 test("an update: how many changes, Update & restart, and the rail's button", () => {
     const v = updateView({ ...base, available: true, behind: 4, checkedAt: NOW }, 0, NOW)!;
     expect(v).toMatchObject({ title: "4 new changes on main", detail: "This build abc1234 · main def5678 · checked just now", action: "update", busy: false });
-    expect(v.rail).toEqual({ state: "ready", label: "4 new changes on main. Click to update and restart Cavvy." });
+    expect(v.rail).toEqual({ state: "ready", label: "Update: 4 new changes on main" });
     expect(updateView({ ...base, available: true, behind: 1 }, 0)!.title).toBe("1 new change on main");
     // A check in flight doesn't take the update away.
     expect(updateView({ ...base, available: true, behind: 1, checking: true }, 0)).toMatchObject({ action: "update", busy: true });
@@ -71,13 +71,56 @@ test("updating: the build's last line, a spinner, and the rail says so", () => {
 
 test("restarting: installed, and the app is about to go", () => {
     const v = updateView({ ...base, updating: { startedAt: NOW, line: "x", restarting: true } }, 0)!;
-    expect(v).toMatchObject({ title: "Restarting Cavvy…", busy: true, rail: { state: "busy", label: "The update is installed: Cavvy is restarting" } });
+    expect(v).toMatchObject({ title: "Restarting Cavvy…", busy: true, rail: { state: "busy", label: "Restarting Cavvy" } });
 });
 
 test("a failed update: the rail's icon turns red, to try again; the card still offers the update", () => {
     const v = updateView({ ...base, available: true, behind: 2, failed: "The update failed: error: no space left" }, 0)!;
-    expect(v.rail).toEqual({ state: "failed", label: "The update failed: error: no space left. Click to try again." });
+    expect(v.rail).toEqual({ state: "failed", label: "The update failed: error: no space left. Try again." });
     expect(v.action).toBe("update");
     // Nothing left to update (a check since found main installed): no icon, whatever went wrong before.
     expect(updateView({ ...base, checkedAt: NOW, failed: "x" }, 0, NOW)!.rail).toBeUndefined();
+});
+
+// A downloaded app (a release build): versions, not commits, and the latest release, not main.
+describe("a downloaded app", () => {
+    const rel: AppUpdateInfo = { available: false, changes: [], behind: 0, checking: false, release: true, installed: "1.2.0" };
+
+    test("can't update where it is: says what to do, no button, nothing in the rail", () => {
+        const v = updateView({ ...rel, unavailable: "Move Cavvy to Applications to update it." }, 0)!;
+        expect(v).toEqual({ title: "Updates", detail: "Move Cavvy to Applications to update it.", busy: false });
+    });
+    test("not checked yet; up to date", () => {
+        expect(updateView(rel, 0)).toMatchObject({ title: "Updates", detail: "Not checked yet.", action: "check" });
+        const v = updateView({ ...rel, latest: "1.2.0", checkedAt: NOW - 5 * 60_000 }, 0, NOW)!;
+        expect(v).toMatchObject({ title: "Cavvy is up to date", detail: "1.2.0 · checked 5m ago", action: "check" });
+        expect(v.rail).toBeUndefined();
+    });
+    test("a newer release: its version, its notes, Update; the rail's icon", () => {
+        const v = updateView({ ...rel, available: true, latest: "1.3.0", notes: "https://github.com/Aqu1bp/cavvy/releases/tag/v1.3.0", checkedAt: NOW }, 0, NOW)!;
+        expect(v).toMatchObject({ title: "Cavvy 1.3.0 is available", detail: "This is 1.2.0 · checked just now", action: "update", notes: "https://github.com/Aqu1bp/cavvy/releases/tag/v1.3.0" });
+        expect(v.rail).toEqual({ state: "ready", label: "Update to Cavvy 1.3.0" });
+        expect(updateView({ ...rel, available: true, latest: "1.3.0" }, 2)!.warn).toBe("2 sessions working: restarting stops them.");
+    });
+    test("needs a newer macOS: said, no Update, nothing in the rail", () => {
+        const v = updateView({ ...rel, available: true, latest: "1.3.0", needsSystem: "14.0" }, 0)!;
+        expect(v).toMatchObject({ problem: "This update needs macOS 14.0.", action: "check" });
+        expect(v.rail).toBeUndefined();
+    });
+    test("downloading: the share in the rail's ring and its tooltip; then restarting", () => {
+        const v = updateView({ ...rel, available: true, latest: "1.3.0", updating: { startedAt: NOW, line: "Downloading… 42%", restarting: false, progress: 0.42 } }, 0)!;
+        expect(v).toMatchObject({ title: "Updating to Cavvy 1.3.0…", detail: "Downloading… 42%", busy: true });
+        expect(v.rail).toEqual({ state: "busy", label: "Updating Cavvy: Downloading… 42%", progress: 0.42 });
+        expect(updateView({ ...rel, ready: true, latest: "1.3.0", updating: { startedAt: NOW, line: "Restarting Cavvy…", restarting: true } }, 0)).toMatchObject({ title: "Restarting Cavvy…", busy: true });
+    });
+    test("downloaded and checked, the restart cancelled: ready, Restart", () => {
+        const v = updateView({ ...rel, available: true, latest: "1.3.0", ready: true }, 0)!;
+        expect(v).toMatchObject({ title: "Cavvy 1.3.0 is ready", detail: "Restart Cavvy to finish updating.", action: "restart" });
+        expect(v.rail).toEqual({ state: "ready", label: "Restart for Cavvy 1.3.0" });
+    });
+    test("failed: the rail says it couldn't, About has the one reason (Settings shows `failed`)", () => {
+        const v = updateView({ ...rel, available: true, latest: "1.3.0", failed: "The download isn't signed by Cavvy." }, 0)!;
+        expect(v.rail).toEqual({ state: "failed", label: "Couldn't update. Try again." });
+        expect(v.action).toBe("update");
+    });
 });

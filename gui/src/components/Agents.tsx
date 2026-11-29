@@ -5,12 +5,13 @@
 // delegated.
 
 import { createEffect, createMemo, createSignal, Index, Match, onCleanup, onMount, Show, Switch } from "solid-js";
-import { ArrowLeft, Bot, ChevronRight, CornerDownLeft, CornerLeftDown } from "lucide-solid";
+import { ArrowLeft, Bot, ChevronRight, CornerDownLeft, Square } from "lucide-solid";
 import { LiveLine } from "./LiveLine";
 import { liveLine, workSegments } from "../lib/live-line";
 import { prefs } from "../state/prefs";
 import type { AgentRun, Block, NoticeBlock, TextBlock, ThinkingBlock } from "@shared/protocol";
-import { loadAgent, machineFor, type SessionHandle } from "../state/app";
+import { app, loadAgent, machineFor, type SessionHandle } from "../state/app";
+import { modelName, refLabel } from "./ModelPicker";
 import { newSession, stopAgent } from "../state/actions";
 import { paneDock, setAgentFocus } from "../state/ui";
 import { clock, duration, plural } from "../lib/format";
@@ -82,7 +83,7 @@ function Log(p: { agent: AgentRun; agents: AgentRun[]; items: Item[]; lastText?:
         <Index each={segs()}>
             {(seg) => (
                 <Show when={seg().kind === "work"} fallback={renderItem(() => (seg() as { item: Item }).item)}>
-                    <div class="worklog">
+                    <div class="wseg">
                         <WorkRun items={(seg() as { items: Item[] }).items ?? []} hideLive={running()}>
                             <Index each={(seg() as { items: Item[] }).items ?? []}>{(it) => renderItem(it)}</Index>
                         </WorkRun>
@@ -122,13 +123,18 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
     // Finished, the work folds away under its result; the result isn't in the fold too.
     const items = createMemo(() => groupBlocks(!live(a()) && lastText() && result() === lastText()!.text.trim() ? a().blocks.filter((b) => b.id !== lastText()!.id) : a().blocks));
     const showWork = () => live(a()) || unfolded();
-    const model = () => (a().model ? shortModelRef(a().model) : (st().model?.name ?? "Session model"));
+    const model = () => (a().model ? shortModelRef(a().model) : st().model ? modelName(st().model!) : "Session model");
+    /** The model and whose it is, by name ("Sonnet · Claude Code · OpenRouter"), never its ref. */
+    const modelTitle = () => {
+        const l = a().model ? refLabel(a().model!, app.models) : st().model ? { name: modelName(st().model!), provider: st().model!.providerName } : undefined;
+        return l && (l.provider ? `${l.name} · ${l.provider}` : l.name);
+    };
     const provider = () => agentProvider(a(), st().model?.provider, p.handle.view.agents);
     /** What's under way, on the live line at the end of its steps: what it waits on you for, else its call running. */
     const line = createMemo(() => {
         if (!live(a())) return undefined;
         if (a().status === "waiting") return { key: "wait", kind: "wait" as const, label: "Waiting for you" };
-        return liveLine({ blocks: a().blocks, activity: undefined, interactions: [], showThinking: prefs.showThinking });
+        return liveLine({ blocks: a().blocks, activity: undefined, interactions: [], showThinking: prefs.showThinking, cwd: st().cwd, home: app.hello?.homeDir });
     });
     /** What it's waiting on you for (its own sub-agents' requests too): answered here as in the session. */
     const asks = () => st().interactions.filter((i) => i.kind === "permission" && i.agentId !== undefined && within(p.handle.view.agents, i.agentId, a().id));
@@ -174,37 +180,37 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
                         </>
                     )}
                 </Show>
-                <span class="bc static current">
+                <span class="crumb-here">
                     <Bot size={14} />
                     <span class="truncate">{a().description || "Sub-agent"}</span>
                 </span>
             </TitleBar>
             <div class="stage">
-                <div class="transcript-wrap">
-                    <section class="transcript" aria-label="Sub-agent transcript" style={{ "--dock-h": `${dockH()}px` }}>
-                        <div class="transcript-col agent-col">
+                <div class="transcript-wrap convo-wrap">
+                    <section class="transcript convo" aria-label="Sub-agent transcript" style={{ "--dock-h": `${dockH()}px` }}>
+                        <div class="transcript-col convo-col agentview">
                             {/* What the parent asked: on the right, as a prompt, under where it came from. */}
-                            <div class="user-row agent-task">
-                                <span class="agent-from" data-find-skip>
-                                    <CornerLeftDown size={12} aria-hidden="true" /> {parent() ? `From ${parentName()}` : "From the session"}
+                            <div class="msg-user agent-task">
+                                <span class="msg-tag" data-find-skip>
+                                    {parent() ? `From ${parentName()}` : "From the session"}
                                 </span>
-                                <div class={`user-bubble ${longTask() && !fullTask() ? "clamped" : ""}`}>
+                                <div class={`bubble user-bubble ${longTask() && !fullTask() ? "clamped" : ""}`}>
                                     <span class="user-text">{a().prompt || a().description || "No instructions were recorded."}</span>
                                     <Show when={longTask()}>
-                                        <button class="link-btn more" aria-expanded={fullTask()} onClick={() => setFullTask(!fullTask())}>
+                                        <button class="link-btn bubble-more" aria-expanded={fullTask()} onClick={() => setFullTask(!fullTask())}>
                                             {fullTask() ? "Show less" : "Show more"}
                                         </button>
                                     </Show>
                                 </div>
-                                <div class="user-actions" data-find-skip>
-                                    <time class="user-when" dateTime={new Date(a().startedAt).toISOString()}>{clock(a().startedAt)}</time>
+                                <div class="msg-actions" data-find-skip>
+                                    <time class="msg-time" dateTime={new Date(a().startedAt).toISOString()}>{clock(a().startedAt)}</time>
                                 </div>
                             </div>
-                            <div class="reply agent-reply">
+                            <div class="turn">
                                 <Show when={!live(a()) && items().length}>
-                                    <button class="fold acts-h worked" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}>
-                                        <ChevronRight size={14} class="chev" />
+                                    <button class="tools-head worklog-head fold worked" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}>
                                         <span class="num">Worked for {elapsed(a())}</span>
+                                        <ChevronRight size={13} class="chev" data-open={unfolded() || undefined} />
                                     </button>
                                 </Show>
                                 <Show when={a().dropped && showWork()}>
@@ -219,7 +225,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
                                     <LiveLine state={line()} />
                                 </Show>
                                 <Show when={a().replayed && !a().blocks.length && !a().partial}>
-                                    <div class="agent-dropped">Its steps aren't kept once the session is reopened.</div>
+                                    <div class="agentview-note">Its steps aren't kept once the session is reopened.</div>
                                 </Show>
                                 <Show when={result()}>
                                     <Markdown text={result()!} sessionId={p.handle.id} />
@@ -238,25 +244,26 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
                         <Show when={asks().length}>
                             <InteractionTab sessionId={p.handle.id} items={asks()} />
                         </Show>
-                        <div class="agent-bar card-surface" role="status">
-                            <span class="av">
+                        <div class="agentbar" role="status">
+                            <span class="agent-mark" data-state={a().status === "running" ? "working" : a().status}>
                                 <AgentMark provider={provider()} />
-                                <span class={`nd st-${a().status}`} />
+                                <span class="agent-dot" />
                             </span>
-                            <span class={`agent-bar-state num st-${a().status}`}>{statusLine(a())}</span>
-                            <span class="grow" />
-                            <span class="agent-bar-model truncate" title={a().model ?? st().model?.ref}>
+                            <span class="agentbar-status">{statusLine(a())}</span>
+                            <span class="agentbar-model truncate" title={modelTitle()}>
                                 {model()}<Show when={a().effort}>{(effort) => ` · ${effort()}`}</Show>
                             </span>
-                            <span class="agent-sep" aria-hidden="true" />
-                            <button class="agent-back" onClick={back} title={parent() ? `Back to ${parentName()} (Esc)` : "Back to session (Esc)"}>
-                                <ArrowLeft size={14} /> Back
+                            <span class="grow" />
+                            <button class="btn btn-sm" onClick={back} title={parent() ? `Back to ${parentName()}` : "Back to session"}>
+                                <ArrowLeft size={13} /> Back{" "}
+                                <span class="kbd-group" aria-hidden="true">
+                                    <kbd class="kbd">Esc</kbd>
+                                </span>
                             </button>
                             <Show when={live(a()) && a().taskId}>
-                                <button class="stop-btn" title="Stop this agent" aria-label="Stop this agent" onClick={() => void stopAgent(p.handle.id, a().id)}>
-                                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                                        <rect x="1" y="1" width="10" height="10" rx="2.5" fill="currentColor" />
-                                    </svg>
+                                <button class="btn btn-sm btn-danger" onClick={() => void stopAgent(p.handle.id, a().id)}>
+                                    <Square size={9} fill="currentColor" stroke-width={0} />
+                                    Stop this agent
                                 </button>
                             </Show>
                         </div>

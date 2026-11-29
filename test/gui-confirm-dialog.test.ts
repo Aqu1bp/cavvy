@@ -37,7 +37,7 @@ const dialogSource = readFileSync(new URL("../gui/src/components/ui/ConfirmDialo
 const settingsSource = readFileSync(new URL("../gui/src/components/Settings.tsx", import.meta.url), "utf8");
 
 // Include module state as well as the component so remounts share real guards.
-const providerSource = settingsSource.slice(settingsSource.lastIndexOf("\n}\n", settingsSource.indexOf("function ProviderRow")) + 3, settingsSource.indexOf("function Providers"));
+const providerSource = settingsSource.slice(settingsSource.lastIndexOf("\n}\n", settingsSource.indexOf("function ProviderRow")) + 3, settingsSource.indexOf("function ProviderSections"));
 const generalSource = settingsSource.slice(settingsSource.indexOf("async function update"), settingsSource.indexOf("function ModelSelect"))
     + settingsSource.slice(settingsSource.indexOf("const [enablingBypass"), settingsSource.indexOf("\n}\n", settingsSource.indexOf("function General")) + 3);
 
@@ -47,7 +47,7 @@ function dialog(onConfirm: () => Promise<void>, busy: () => boolean = () => fals
     let disposed = false;
     const [open, setOpen] = solid.createSignal(true);
     const c = component(dialogSource.slice(dialogSource.indexOf("export function")), "ConfirmDialog", {
-        Dialog: (p: any) => { dialogProps = p; return p.children; },
+        Dialog: (p: any) => { dialogProps = p; return [p.subtitle, p.footer]; },
     });
     let dispose!: () => void;
     solid.createRoot((d: () => void) => {
@@ -59,8 +59,8 @@ function dialog(onConfirm: () => Promise<void>, busy: () => boolean = () => fals
         });
     });
     return {
-        cancel: c.nodes.find((n) => n.props.class === "btn ghost"),
-        confirm: c.nodes.find((n) => n.props.class === "btn danger"),
+        cancel: c.nodes.find((n) => n.props.class === "btn"),
+        confirm: c.nodes.find((n) => n.props.class === "btn btn-danger-solid"),
         close: () => dialogProps.onClose(), // Shared by Dialog's Escape, X and backdrop handlers.
         get open() { return dialogProps.open; },
         get closes() { return closes; },
@@ -129,9 +129,10 @@ for (const outcome of ["success", "error", "refresh error"] as const) {
         const c = component(providerSource, "ProviderRow", {
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
             ProviderIcon: () => ({}), X: () => ({}), Spinner: () => ({}), ExternalLink: () => ({}),
-            rpc: { call: (...args: unknown[]) => { calls.push(args); return request.promise; } },
-            refreshProviders: () => Promise.resolve(), refreshModels: () => refresh.promise,
+            // The machine the row is on (state/providers-at.ts): where it calls, and what's read again after a change.
+            useProvidersAt: () => ({ link: { call: (...args: unknown[]) => { calls.push(args); return request.promise; } }, changed: () => refresh.promise }),
             toast: (message: string) => messages.push(message), reportError: (e: unknown) => errors.push(e),
+            resetToast: () => {},
         });
         let dispose!: () => void;
         solid.createRoot((d: () => void) => {
@@ -171,7 +172,7 @@ for (const fail of [false, true]) {
         const noop = () => ({});
         const c = component(generalSource, "General", {
             app: { settings: {}, conn: "closed" }, editors: () => [], mod: "Ctrl",
-            Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, SelectButton: noop,
+            Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, effortLevels: () => [],
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
             rpc: { call: (method: string, params: unknown) => {
                 expect(method).toBe("settings.update");
@@ -201,8 +202,7 @@ for (const outcome of ["success", "error", "refresh error"] as const) {
         const c = component(providerSource, "ProviderRow", {
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
             ProviderIcon: () => ({}), X: () => ({}), Spinner: () => ({}), ExternalLink: () => ({}),
-            rpc: { call: (_method: string, p: { provider: string }) => { calls.push(p.provider); return request.promise; } },
-            refreshProviders: () => Promise.resolve(), refreshModels: () => refresh.promise,
+            useProvidersAt: () => ({ link: { call: (_method: string, p: { provider: string }) => { calls.push(p.provider); return request.promise; } }, changed: () => refresh.promise }),
             toast() {}, reportError() {},
         });
         const mount = (id: string) => {
@@ -257,7 +257,7 @@ for (const fail of [false, true]) {
         const noop = () => ({});
         const c = component(generalSource, "General", {
             app: { settings: {}, conn: "closed" }, editors: () => [], mod: "Ctrl",
-            Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, SelectButton: noop,
+            Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, effortLevels: () => [],
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
             rpc: { call: () => { calls++; return request.promise; } },
             setApp() {}, reportError() {},

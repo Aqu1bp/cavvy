@@ -72,6 +72,7 @@
 // FAKE_MCP_BATCH=1   the "mcp" scenario's calls are all said first (one response with several), then run one by one
 // FAKE_MCP_REFUSE=1  answers mcp_set_servers with an error; hang leaves it unanswered, exit stops the CLI
 // FAKE_LOG_ENV=1     logs its whole environment at start
+// FAKE_ECHO_ENV     NAME,NAME2: each turn answers with those variables' values, as it was started with them
 // FAKE_TRANSCRIPTS=1 keeps each session as a transcript under its config folder's projects/ (CLAUDE_CONFIG_DIR, or
 //                    ~/.claude), as Claude Code does; --resume finds only those ("No conversation found" otherwise).
 //                    --fork-session copies the resumed one's. Each prompt, and each message folded into a running
@@ -170,7 +171,7 @@ if (argv.includes("--agents")) {
 
 if (argv[0] === "auth" && argv[1] === "status") {
     const on = process.env.FAKE_LOGGED_IN !== "0";
-    console.log(JSON.stringify(on ? { loggedIn: true, authMethod: "oauth_token", apiProvider: "firstParty", subscriptionType: process.env.FAKE_PLAN ?? "max", ...(process.env.FAKE_EMAIL ? { email: process.env.FAKE_EMAIL } : {}) } : { loggedIn: false, authMethod: "none", apiProvider: "firstParty" }));
+    console.log(JSON.stringify(on ? { loggedIn: true, authMethod: "oauth_token", apiProvider: "firstParty", subscriptionType: process.env.FAKE_PLAN ?? "max", ...(process.env.FAKE_PLAN_TIER ? { planTier: process.env.FAKE_PLAN_TIER } : {}), ...(process.env.FAKE_EMAIL ? { email: process.env.FAKE_EMAIL } : {}) } : { loggedIn: false, authMethod: "none", apiProvider: "firstParty" }));
     // FAKE_AUTH_HANG=1: having said it, it doesn't exit.
     if (process.env.FAKE_AUTH_HANG === "1") await new Promise((r) => setTimeout(r, 30_000));
     process.exit(on ? 0 : 1);
@@ -960,6 +961,12 @@ async function turn(content: any[], uuid?: string) {
         out({ type: "assistant", message: { role: "assistant", model: "<synthetic>", usage: unread, content: [{ type: "text", text: "Invalid API key" }] }, error: "authentication_failed", parent_tool_use_id: null, session_id: sessionId });
         return result("success", { is_error: true, result: "Invalid API key", usage: unread });
     }
+    // FAKE_ECHO_ENV=NAME,NAME2: answers with those variables as it was started with them (unset: "-").
+    if (process.env.FAKE_ECHO_ENV) {
+        const said = process.env.FAKE_ECHO_ENV.split(",").map((n) => `${n.trim()}=${process.env[n.trim()] ?? "-"}`).join("\n");
+        text(said);
+        return result("success", { result: said });
+    }
     // A reply with nothing in it.
     if (scenario === "silent") return result("success", { result: "", usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
     text("Working on it.");
@@ -1242,7 +1249,7 @@ async function turn(content: any[], uuid?: string) {
         return result("success");
     }
     if (scenario === "write") go = await use("toolu_1", "Write", { file_path: join(cwd, "out.txt"), content: "hi\n" });
-    else if (scenario === "write-config") go = await use("toolu_c", "Write", { file_path: join(cwd, ".claude", "settings.json"), content: "{}" });
+    else if (scenario === "write-config") go = await use("toolu_c", "Write", { file_path: join(cwd, process.env.FAKE_CONFIG_FILE ?? ".claude/settings.json"), content: "{}" });
     else if (scenario === "read-secret") go = await use("toolu_r", "Read", { file_path: join(cwd, "secret.txt") });
     else if (scenario === "rm") go = await use("toolu_rm", "Bash", { command: "rm victim.txt", description: "Remove it" });
     else if (scenario === "bash") go = await use("toolu_b", "Bash", { command: process.env.FAKE_COMMAND ?? "npm test", description: "Run tests" });
