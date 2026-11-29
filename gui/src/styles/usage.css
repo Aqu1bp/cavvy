@@ -63,6 +63,10 @@
     background: var(--text-3);
 }
 
+.usage [data-source="plans"] {
+    background: var(--text-4);
+}
+
 .usage [data-source="api"] {
     background: var(--fill-3);
 }
@@ -384,9 +388,7 @@
 }
 
 /* Pointing at a source brings it forward everywhere. */
-.usage-dashboard[data-hl="claude-code"] [data-src]:not([data-src="claude-code"]),
-.usage-dashboard[data-hl="codex"] [data-src]:not([data-src="codex"]),
-.usage-dashboard[data-hl="api"] [data-src]:not([data-src="api"]) {
+.usage-dashboard:not([data-hl=""]) [data-src]:not([data-on]) {
     opacity: 0.4;
 }
 

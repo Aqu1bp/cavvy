@@ -1499,7 +1499,8 @@ export interface UsageRow {
     estimated?: boolean;
 }
 
-export type UsageSource = "claude-code" | "codex" | "api";
+/** Whose usage: Claude Code's or Codex's own records, another sign-in CLI on its plan ("plans": Antigravity, Grok, OpenCode), or a key's. */
+export type UsageSource = "claude-code" | "codex" | "plans" | "api";
 export interface UsageCostTypes { input: number; cacheRead: number; cacheWrite: number; output: number; unallocated: number }
 export interface UsageTotals {
     inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;

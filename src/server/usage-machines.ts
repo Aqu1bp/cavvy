@@ -12,7 +12,7 @@ export interface UsageAsk {
 
 /** How long a server has to answer: its own reading is bounded (usage-reader.ts), and the panel waits on this. */
 const ASK_MS = 60_000;
-const SOURCES: UsageSource[] = ["claude-code", "codex", "api"];
+const SOURCES: UsageSource[] = ["claude-code", "codex", "plans", "api"];
 const MOST = { rows: 500, accounts: 2000, series: 2500 };
 
 /** No more than any real figure (tokens, dollars, a time in ms): sums of them stay finite. */
@@ -53,7 +53,7 @@ export function machineSummary(raw: unknown, days: UsageDays): Said | undefined 
     }
     const series: UsageBucket[] = list(o.series, MOST.series).map((b) => {
         const by = obj(obj(b).sources);
-        return { ...totals(b), at: num(obj(b).at), sessions: num(obj(b).sessions), sources: { "claude-code": totals(by["claude-code"]), codex: totals(by.codex), api: totals(by.api) } };
+        return { ...totals(b), at: num(obj(b).at), sessions: num(obj(b).sessions), sources: { "claude-code": totals(by["claude-code"]), codex: totals(by.codex), plans: totals(by.plans), api: totals(by.api) } };
     });
     const sources: UsageSourceRow[] = [];
     for (const r of list(o.sources, SOURCES.length)) {
@@ -102,8 +102,9 @@ export function addMachines(own: UsageSummary, others: { name: string; summary: 
     let truncated = own.truncated;
     for (const { name, summary: s } of others) {
         // API providers' usage has no account: it's that machine's keys, counted under the provider as this computer's is.
+        // Nor has another plan CLI's (Antigravity, Grok): Cavvy's own records of it don't say whose.
         const account = (source: UsageSource, id: string) => {
-            if (source === "api") return id;
+            if (source === "api" || source === "plans") return id;
             const email = s.who[whoKey(source, id)];
             const same = email && mine.get(`${source}:${email}`);
             if (same) return same;
@@ -127,7 +128,8 @@ export function addMachines(own: UsageSummary, others: { name: string; summary: 
             if (!a) continue;
             add(a, b);
             a.sessions += b.sessions;
-            for (const k of SOURCES) add(a.sources[k], b.sources[k]);
+            // A summary from before a source existed has no total for it: nothing to add to.
+            for (const k of SOURCES) if (a.sources[k] && b.sources[k]) add(a.sources[k], b.sources[k]);
         }
     }
     return { ...own, rows: [...rows.values()].sort((a, b) => b.cost - a.cost), accounts: [...accounts.values()], names, ...(truncated ? { truncated } : {}) };

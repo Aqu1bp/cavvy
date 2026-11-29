@@ -450,7 +450,7 @@ test("RPC shape carries totals, all sources, accounts, buckets, 90 days, and unc
     const limits = [{ provider: "codex", accountId: "team", at: now, windows: [{ id: "primary", label: "5-hour", usedPercent: 30, resetsAt: now + 1000 }] }];
     const s = JSON.parse(JSON.stringify(await usageSummary(90, now, limits)));
     expect(s).toMatchObject({ days: 90, interval: "day", accounts: [], buckets: [], limits });
-    expect(s.sources.map((r: any) => r.source)).toEqual(["claude-code", "codex", "api"]);
+    expect(s.sources.map((r: any) => r.source)).toEqual(["claude-code", "codex", "plans", "api"]);
     expect(s.series).toHaveLength(91);
     expect(s.totals.costByType).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unallocated: 0 });
 });

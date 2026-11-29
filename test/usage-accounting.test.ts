@@ -205,3 +205,24 @@ test("delegated unpriced usage retains unknown pricing and resolved model in its
     expect(session.costUnknown).toBe(true);
     expect(Session.load(session.path).costUnknown).toBe(true);
 });
+
+test("a plan CLI's usage that Cavvy recorded is its plan's, priced at what the API would cost, not money spent", async () => {
+    const file = join(dir, "antigravity-plan.jsonl");
+    // As Cavvy saves an Antigravity turn: no cost, and no price known when it was saved.
+    const line = (model: string, extra: object = {}) => JSON.stringify({ t: "usage", usage: { inputTokens: 1_000_000, outputTokens: 100_000 }, cost: 0, model, at: now - 1000, unknown: true, ...extra });
+    writeFileSync(file, [line("antigravity:gemini-4-neon-high"), line("antigravity:no-such-model")].join("\n") + "\n");
+    utimesSync(file, now / 1000, now / 1000);
+    const summary = await usageSummary(1, now);
+    const row = summary.rows.find((r) => r.model === "gemini-4-neon-high")!;
+    // gemini-4-neon's list price: $3 in, $15 out, per million.
+    expect(row).toMatchObject({ plan: true, unknown: false, provider: "antigravity" });
+    expect(row.cost).toBeCloseTo(3 + 1.5);
+    expect(row.planEquivalent).toBeCloseTo(4.5);
+    // A model nobody lists a price for stays unpriced, and says so.
+    expect(summary.rows.find((r) => r.model === "no-such-model")).toMatchObject({ plan: true, unknown: true, cost: 0 });
+    // Under "Other plans", not under API providers.
+    expect(summary.sources.find((s) => s.source === "plans")!.cost).toBeCloseTo(4.5);
+    expect(summary.sources.find((s) => s.source === "api")!.cost).toBe(0);
+    expect(summary.accounts.filter((a) => a.provider === "antigravity").every((a) => a.source === "plans")).toBe(true);
+    rmSync(file);
+});
