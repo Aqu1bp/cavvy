@@ -90,6 +90,77 @@ describe("session.worktrees", () => {
     });
 });
 
+describe("who else wrote where a turn worked (Engine.othersIn)", () => {
+    const tool = (id: string, name: string, input: Record<string, unknown>, startedAt: number, category?: string) => ({ t: "tool", id, name, title: name, input, status: "ok", startedAt, ...(category ? { category } : {}) });
+    const turn = (id: string, blocks: unknown[], startedAt: number, endedAt?: number) => ({ id, blocks, status: endedAt ? "done" : "running", startedAt, ...(endedAt ? { endedAt } : {}) });
+
+    test("another session's calls that could write there since the turn began; not its reads, not earlier ones, not the asker's side chat", async () => {
+        const { main, linked, engine } = await setup("others");
+        const client = { subs: new Set<string>(), send: () => {} };
+        try {
+            const self = [...engine.runtimes.values()][0]!;
+            const there = (await engine.handle(client, "session.create", { cwd: linked })) as SessionSnapshot;
+            const rt = engine.runtimes.get(there.state.id)!;
+            const turns = (rt as any).view.turns as unknown[];
+            const since = Date.now();
+            // Open there and working, but only reading: not counted.
+            turns.push(turn("t1", [tool("r1", "Read", { file_path: join(linked, "readme.txt") }, since + 1), tool("r2", "Bash", { command: "git status" }, since + 2), tool("r3", "Grep", { pattern: "x" }, since + 3, "read")], since));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+            // A command there that could write, but before the turn began: not counted.
+            turns.push(turn("t2", [tool("w0", "Bash", { command: "bun run build" }, since - 10)], since - 20, since - 5));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+            // One since: counted, in its own folder (where it runs), not in the main checkout.
+            turns.push(turn("t3", [tool("w1", "Bash", { command: "bun run build" }, since + 5)], since + 4));
+            expect(engine.othersIn(self, [linked, main], since, [main, linked]).get(linked)?.who).toEqual([{ sessionId: there.state.id, label: "Untitled session" }]);
+            expect(engine.othersIn(self, [linked, main], since, [main, linked]).get(main)).toBeUndefined();
+            // A long command begun before the turn, still running during it, or ended since it began: counted.
+            turns.splice(0, turns.length, turn("t4", [{ ...tool("w2", "Bash", { command: "bun run watch" }, since - 30), status: "running" }], since - 31));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)?.who.map((o) => o.sessionId)).toEqual([there.state.id]);
+            turns.splice(0, turns.length, turn("t5", [{ ...tool("w3", "Bash", { command: "bun run watch" }, since - 30), durationMs: 40 }], since - 31, since + 10));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)?.who.map((o) => o.sessionId)).toEqual([there.state.id]);
+            // One that ended before the turn began: not.
+            turns.splice(0, turns.length, turn("t6", [{ ...tool("w4", "Bash", { command: "bun run build" }, since - 30), durationMs: 20 }], since - 31, since - 5));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+            turns.splice(0, turns.length, turn("t3", [tool("w1", "Bash", { command: "bun run build" }, since + 5)], since + 4));
+            // The asking session's own side chat is its own.
+            rt.side = { of: self.id, context: [] } as any;
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+            rt.side = undefined;
+            // The asker itself never counts.
+            expect(engine.othersIn(rt, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a sub-agent's file in a worktree nested in the main checkout is that worktree's, not the main checkout's", async () => {
+        const { main, engine } = await setup("nested");
+        const client = { subs: new Set<string>(), send: () => {} };
+        try {
+            const nested = join(main, ".claude", "worktrees", "fix");
+            git(main, "worktree", "add", "-b", "agent/fix", nested);
+            const self = [...engine.runtimes.values()][0]!;
+            const elsewhere = (await engine.handle(client, "session.create", { cwd: main })) as SessionSnapshot;
+            const since = Date.now();
+            const agents = (engine.runtimes.get(elsewhere.state.id) as any).view.agents as AgentRun[];
+            const agent = { id: "fixer", turnId: "t", description: "Fix the tests", agentType: "general-purpose", status: "running", startedAt: since, toolCount: 1, tokens: 0, blocks: [tool("e1", "Edit", { file_path: join(nested, "readme.txt"), old_string: "hello", new_string: "hi" }, since + 1)] } as unknown as AgentRun;
+            agents.push(agent);
+            const who = engine.othersIn(self, [main, nested], since, [main, nested]);
+            expect(who.get(main)).toBeUndefined();
+            // An edit: its file is theirs, nothing to warn of.
+            expect(who.get(nested)).toEqual({ who: [], files: [join(nested, "readme.txt")] });
+            // A command there: who ran it.
+            (agent as any).blocks = [tool("e3", "Bash", { command: `cd '${nested}' && bun run fix` }, since + 1)];
+            expect(engine.othersIn(self, [main, nested], since, [main, nested]).get(nested)?.who).toEqual([{ sessionId: elsewhere.state.id, agentId: "fixer", label: "Fix the tests" }]);
+            // Only reading there, it's not counted at all.
+            (agent as any).blocks = [tool("e2", "Read", { file_path: join(nested, "readme.txt") }, since + 2)];
+            expect(engine.othersIn(self, [main, nested], since, [main, nested]).size).toBe(0);
+        } finally {
+            await engine.stop();
+        }
+    });
+});
+
 describe("session.gitChanges with a worktree", () => {
     test("reads another worktree's branch and uncommitted changes, not the session's folder", async () => {
         const { linked, engine, call } = await setup("reading");
@@ -107,6 +178,46 @@ describe("session.gitChanges with a worktree", () => {
             // Its own folder, named as a worktree, is the session's view.
             const own = await call<GitChangesInfo>("session.gitChanges", { scope: "uncommitted" });
             expect(own.files.map((f) => f.path)).toEqual(["scratch.txt"]);
+            // No turn recorded: the session's view has nothing to show, and every answer of its folder says so.
+            expect(own.sessionShown).toBe(false);
+            expect(await call<GitChangesInfo>("session.gitChanges", { scope: "session" })).toMatchObject({ scope: "session", files: [], snapshotAvailable: false, sessionShown: false });
+            expect(branch.sessionShown).toBeUndefined();
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a turn's place in another worktree reads as that turn: from where it began, only its files", async () => {
+        const { linked, engine, call } = await setup("turn place");
+        try {
+            const id = [...engine.runtimes.keys()][0]!;
+            const rt = engine.runtimes.get(id) as any;
+            const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
+            const snapshots = TurnSnapshots.for(rt.session, rt.ws.cwd)!;
+            await snapshots.begin(1, "edit the feature");
+            snapshots.reach([join(linked, "feature.txt")], "file");
+            writeFileSync(join(linked, "feature.txt"), "one\ntwo\n");
+            // Another session there meanwhile.
+            writeFileSync(join(linked, "theirs.txt"), "theirs\n");
+            await snapshots.end();
+            await snapshots.settled();
+            const cp = snapshots.list().at(-1)!.id;
+            const turn = await call<GitChangesInfo>("session.gitChanges", { scope: "turn", turnId: cp, worktree: linked });
+            expect(turn.scope).toBe("turn");
+            expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["feature.txt", 1, 0]]);
+            // Edited again later (another turn, another session): the turn's review still shows what it left.
+            writeFileSync(join(linked, "feature.txt"), "one\ntwo\nthree\nfour\n");
+            const later = await call<GitChangesInfo>("session.gitChanges", { scope: "turn", turnId: cp, worktree: linked });
+            expect(later.files.map((f) => [f.path, f.added, f.removed])).toEqual([["feature.txt", 1, 0]]);
+            expect(later.files[0]!.hunks.flatMap((h) => h.lines.map((l) => l.text))).not.toContain("three");
+            // The turn's file names stay on the server: a place sent out has none (its listed files are redacted rows).
+            const own = await call<GitChangesInfo>("session.gitChanges", { scope: "turn", turnId: cp });
+            expect(own.places?.map((p) => [p.files, p.paths])).toEqual([[1, undefined]]);
+            // Its branch, as before: everything on it.
+            const branch = await call<GitChangesInfo>("session.gitChanges", { scope: "branch", worktree: linked });
+            expect(branch.files.map((f) => f.path).sort()).toEqual(["feature.txt", "readme.txt", "theirs.txt"]);
+            // A turn that didn't work there.
+            await expect(call("session.gitChanges", { scope: "turn", turnId: cp + 1, worktree: linked })).rejects.toMatchObject({ code: "not_found" });
         } finally {
             await engine.stop();
         }
@@ -128,6 +239,8 @@ describe("session.gitChanges with a worktree", () => {
             }
             // Turns are the session's own folder's.
             await expect(call("session.gitChanges", { scope: "last-turn", worktree: linked })).rejects.toMatchObject({ code: "invalid" });
+            // So is the session's view, made of them.
+            await expect(call("session.gitChanges", { scope: "session", worktree: linked })).rejects.toMatchObject({ code: "invalid", message: "Turns are recorded for this session's own folder only." });
             // A link to a listed worktree reads that worktree, as git records it.
             const link = join(realpathSync(iso.home), "refusing link");
             symlinkSync(linked, link);

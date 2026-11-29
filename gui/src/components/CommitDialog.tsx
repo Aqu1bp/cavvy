@@ -68,7 +68,8 @@ export function CommitDialog() {
                 const result = await rpc.call("session.gitChanges", { id: request.id, scope: "uncommitted" });
                 if (commitRequest() !== request) return;
                 setView(result);
-                setPaths(request.paths.filter((path) => result.files.some((f) => key(f) === path && f.kind !== "folder" && f.kind !== "repo")));
+                // No paths asked for (Commit from a view that isn't Uncommitted's list): every file.
+                setPaths((request.paths ?? result.files.map(key)).filter((path) => result.files.some((f) => key(f) === path && f.kind !== "folder" && f.kind !== "repo")));
                 if (!result.repo) setError(result.reason ?? "This folder is not a Git repository.");
             } catch (e) {
                 if (commitRequest() === request) setError(errorText(e));
@@ -90,7 +91,7 @@ export function CommitDialog() {
     const blocked = () => commitUnavailable(handleFor(commitRequest()?.id));
     const ready = () => !loading() && view()?.repo && paths().length > 0 && !blocked();
     const files = () =>
-        view()?.files.filter((f) => commitRequest()?.paths.includes(key(f)) && f.kind !== "folder" && f.kind !== "repo") ?? [];
+        view()?.files.filter((f) => (commitRequest()?.paths?.includes(key(f)) ?? true) && f.kind !== "folder" && f.kind !== "repo") ?? [];
     /** What's selected, as the server takes it: names, and handles for names shown redacted. */
     const chosen = () => {
         const picked = view()?.files.filter((f) => paths().includes(key(f))) ?? [];

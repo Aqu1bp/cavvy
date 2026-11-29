@@ -24,12 +24,12 @@ function find(tree: unknown, match: (node: Node) => boolean): Node | undefined {
     }
 }
 
-async function mountDialog(branch: string | undefined, o: { paths?: string[]; files?: { path: string; pathToken?: string }[]; generated?: string } = {}) {
+async function mountDialog(branch: string | undefined, o: { paths?: string[]; every?: boolean; files?: { path: string; pathToken?: string; kind?: string }[]; generated?: string } = {}) {
     const effects: (() => unknown)[] = [];
     const calls: unknown[][] = [];
     let drafts = 0;
     const sha = "1234567890abcdef1234567890abcdef12345678";
-    const request = { id: "session", paths: o.paths ?? ["selected.txt"] };
+    const request: { id: string; paths?: string[] } = { id: "session", ...(o.every ? {} : { paths: o.paths ?? ["selected.txt"] }) };
     let activeRequest: typeof request | undefined = request;
     const dependencies = {
         createSignal: (initial: unknown) => {
@@ -147,4 +147,13 @@ test("a file shown redacted is checked, and left out, by its handle, as the Revi
     await Promise.resolve();
     // Unchecked, its handle no longer goes with the commit.
     expect(d.calls).toEqual([[d.request.id, ["selected.txt"], "fix: plain only", { branch: "feature", detached: false }, []]]);
+});
+
+test("opened without a list of files (Commit in This session), it offers the uncommitted files, folders left out", async () => {
+    const d = await mountDialog("main", { every: true, files: [{ path: "a.txt" }, { path: "b.txt" }, { path: "vendor", kind: "folder" }] });
+    const tree = d.tree();
+    find(tree, (n) => n.tag === "textarea")!.props.onInput({ currentTarget: { value: "feat: both" } });
+    find(tree, (n) => n.tag === "button" && n.props.class === "btn btn-primary")!.props.onClick();
+    await Promise.resolve();
+    expect(d.calls).toEqual([[d.request.id, ["a.txt", "b.txt"], "feat: both", { branch: "main", detached: false }, []]]);
 });

@@ -161,7 +161,7 @@ export function ReviewWorktreePicker(p: {
                                                 </Show>
                                             </span>
                                             <Show when={w.current}>
-                                                <span class="tag">This session</span>
+                                                <span class="tag">Session's folder</span>
                                             </Show>
                                         </button>
                                     );
@@ -170,7 +170,7 @@ export function ReviewWorktreePicker(p: {
                         </Show>
                     </Show>
                 </div>
-                <p class="rv-wt-foot">Other worktrees show their branch and uncommitted changes; turns and Cavvy edits are this session's.</p>
+                <p class="rv-wt-foot">Other worktrees show their branch and uncommitted changes; turns are this session's.</p>
             </div>
         </Dialog>
     );
