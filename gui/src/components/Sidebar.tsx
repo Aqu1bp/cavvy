@@ -14,7 +14,7 @@ import { prefs, setPrefs } from "../state/prefs";
 import { agentFocus, railFree, requestComposerFocus, setDeletedOpen, setPaletteOpen, setRailDrag, setSettingsTab, settingsTab } from "../state/ui";
 import { frameDrag } from "../lib/drag";
 import { ago, monogram, projectColor, since, wakeTime } from "../lib/format";
-import { dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
+import { byRunOrder, dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
 import { sessionStatus } from "../lib/session-status";
 import { groupCounts, inFront, needsRowLine, needsYou } from "../lib/rail";
 import { railSelection, setRailSelection, setSidebarOrder } from "../state/sidebar";
@@ -25,7 +25,7 @@ import { Menu } from "./ui/Menu";
 import { rowMenuKey } from "../lib/menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { modelName, runModelName } from "../lib/model-name";
-import { CompareIcon } from "./ui/CompareIcon";
+import { ModelStack } from "./ui/AgentMark";
 import { Logo } from "./ui/bits";
 import { actionOf, keyText, shortcut, withShortcut } from "../state/keybindings";
 import { besideInFront, inSplit, setDraggedSession, SESSION_DRAG } from "../state/split";
@@ -670,16 +670,18 @@ export function Sidebar() {
             const group = () => entry() as Extract<SidebarEntry, { kind: "run" }>;
             const members = () => (group()?.ids ?? []).filter((id) => sessions().has(id));
             const run = () => sessions().get(members()[0]!)?.run;
+            // All of the run's models, in its order: one listed under Needs you for now is still one of them.
+            const models = () => [...sessions().values()].filter((s) => s.run && s.run.id === run()?.id).sort(byRunOrder).map((s) => ({ provider: s.run!.model.split(":")[0]!, name: runModelName(s.run!) }));
             const folded = () => Boolean(run() && prefs.foldedRuns.includes(run()!.id));
             // Folded, what its rows would say: one needs you, or (else) one is working.
             const has = (status: string) => folded() && members().some((id) => sessions().get(id)?.status === status);
             return <div class="srun" role="group" aria-label={`${members().length} models: ${run()?.label ?? ""}`}>
                 <button class="srun-head" title={run()?.label} aria-expanded={!folded()} onClick={() => run() && toggleRun(run()!.id)}>
-                    <CompareIcon size={15} class="srun-icon" /><span class="srun-label">{run()?.label}</span>
+                    <ModelStack models={models()} /><span class="srun-label">{run()?.label}</span>
                     <Show when={has("waiting")} fallback={<Show when={has("running")}><span class="dot" data-tone="accent" role="img" aria-label="A model here is working" title="A model here is working" /></Show>}>
                         <span class="dot" data-tone="amber" role="img" aria-label="A model here needs you" title="A model here needs you" />
                     </Show>
-                    <span class="sgroup-count">{members().length}</span>
+                    <span class="sgroup-count">{models().length}</span>
                     <ChevronRight size={12} class="sgroup-chevron" data-open={!folded() || undefined} />
                 </button>
                 <Show when={!folded()}><div class="srun-list"><For each={members()}>{(id) => (

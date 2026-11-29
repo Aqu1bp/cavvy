@@ -1102,30 +1102,27 @@ button.menu-item:hover:not(:disabled,
     color: var(--text-2);
 }
 
-.menu-vendor {
-    margin-left: calc(4 * var(--sp));
+/* Marks overlapping in a row: a compare run's models (the sidebar's run heading), then "+N" past the few shown. */
+.stack {
+    display: inline-flex;
+    flex: none;
+}
+
+.av {
+    display: grid;
+    place-items: center;
+    width: calc(18 * var(--sp));
+    height: calc(18 * var(--sp));
+    border-radius: 50%;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
     color: var(--text-3);
-    font-size: calc(11.5 * var(--sp));
-    font-weight: 400;
+    font-size: calc(9.5 * var(--sp));
+    font-weight: 600;
 }
 
-.menu-row {
-    display: flex;
-    align-items: center;
-    gap: calc(12 * var(--sp));
-    padding: calc(6 * var(--sp)) calc(6 * var(--sp)) calc(6 * var(--sp)) calc(9 * var(--sp));
-}
-
-.menu-row-text {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    flex: 1;
-    min-width: 0;
-}
-
-.menu-row-title {
-    font-weight: 500;
+.av + .av {
+    margin-left: calc(-5 * var(--sp));
 }
 
 .provider-icon,

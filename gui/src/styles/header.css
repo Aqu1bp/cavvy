@@ -226,7 +226,7 @@ h1.main-title-btn {
     gap: calc(5 * var(--sp));
     /* First to give way, and all the way: down to its mark, which is never cut. */
     flex: 0 10000000 auto;
-    min-width: 12px;
+    min-width: calc(12 * var(--sp));
     margin-left: calc(6 * var(--sp));
     overflow: hidden;
     color: var(--text-3);
@@ -251,7 +251,7 @@ button.main-branch:hover {
 }
 
 button.main-branch {
-    min-width: calc(12px + 10 * var(--sp));
+    min-width: calc(22 * var(--sp));
     margin-left: calc(1 * var(--sp));
     padding: calc(3 * var(--sp)) calc(5 * var(--sp));
     border-radius: var(--radius-s);
