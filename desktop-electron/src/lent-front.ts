@@ -15,8 +15,12 @@ import http2, { type Http2SecureServer, type ServerHttp2Stream } from "node:http
 import net from "node:net";
 import type { Duplex } from "node:stream";
 
-/** At most this many connections to one host on the server, as a page's requests come in together. */
-const SOCKETS_PER_HOST = 32;
+/**
+ * At most this many connections to one host on the server, as a page's requests come in together. 32 queued a 300-file
+ * page about 10 deep once its connections were kept (about 600 ms at 61 ms ping); 128 kept it near 200 ms, 256 no faster
+ * (measured with a probe through a real SSH forward).
+ */
+const SOCKETS_PER_HOST = 128;
 /** A SOCKS answer that doesn't come in this long is a failure. */
 const SOCKS_MS = 15_000;
 /** Headers that belong to one hop, not passed on (RFC 9110 7.6.1, and HTTP/2's own). */
