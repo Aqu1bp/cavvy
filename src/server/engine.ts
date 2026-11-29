@@ -2568,6 +2568,9 @@ export class Engine {
             const candidate = sub && sub !== ".." && !sub.startsWith(`..${sep}`) && !isAbsolute(sub) ? join(made.path, sub) : "";
             there = candidate && isDir(candidate) && isInside(realPath(candidate), realPath(made.path)) ? candidate : made.path;
         }
+        // Opened without its configuration, at the user's word: so is the worktree made from it (as a run's are,
+        // runs.ts), not asked about again by its own path.
+        if (made && this.declined.has(cwd)) for (const dir of [made.path, there]) this.declined.add(resolve(dir));
         const worktree = made ? { path: made.path, branch: made.branch } : undefined;
         // Kept until a start of it succeeds, with the commit it's at (one gone on in is at the commit it was left at).
         const commit = made && (made.commit ?? (await headOf(made.path)));
