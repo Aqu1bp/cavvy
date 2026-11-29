@@ -661,6 +661,28 @@ describe("tasks.start", () => {
         expect(engine.runtimes.get(made.sessionId!)!.ws.trusted).toBe(false);
     });
 
+    test("its agent is told what else that session suggested, so it doesn't suggest it again", async () => {
+        const rt = await suggestingSession();
+        // A second one, as its agent's tool makes it.
+        expect((rt as any).toolState.suggest.suggest({ title: "Fix the settings page typo", prompt: "Fix it.", why: "Settings says Recieve." }, "call-typo")).toEqual({ ok: true });
+        const [first, typo] = rt.snapshot().state.suggestions!;
+        expect(typo!.title).toBe("Fix the settings page typo");
+        const made = await call<StartTaskResult>("tasks.start", params(rt, first!));
+        const next = engine.runtimes.get(made.sessionId!)!;
+        await until(() => next.session.messageCount > 0);
+        const note = JSON.stringify(next.session.messages.find((m) => m.role === "user")!.content);
+        expect(note).toContain("That session has also suggested this to the user, each as its own card: “Fix the settings page typo”. Don't suggest it again from here.");
+        // Not its own, which it's doing.
+        expect(note).not.toContain(`card: “${first!.title}”`);
+        // A session that suggested nothing else: nothing is said.
+        const alone = await suggestingSession();
+        const one = alone.snapshot().state.suggestions![0]!;
+        const second = await call<StartTaskResult>("tasks.start", params(alone, one));
+        const nextAlone = engine.runtimes.get(second.sessionId!)!;
+        await until(() => nextAlone.session.messageCount > 0);
+        expect(JSON.stringify(nextAlone.session.messages.find((m) => m.role === "user")!.content)).not.toContain("has also suggested");
+    });
+
     test("in a new worktree, on fix/<slug>, -2 when that's taken", async () => {
         const repo = realpathSync(tempDir("tasks-repo-"));
         dirs.push(repo);
