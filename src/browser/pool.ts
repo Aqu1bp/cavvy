@@ -397,7 +397,9 @@ export function acquirePool(o: PoolOptions, client: PoolClient): BrowserPool {
     const root = resolve(o.root);
     const key = o.profile ?? root;
     let pool = pools.get(key);
-    if (!pool || pool.disposed) {
+    // A server's forward made anew (removed, then put back) gets a pool of its own: the old one, still closing, keeps
+    // the forward that was stopped. They share the profile.
+    if (!pool || pool.disposed || pool.o.proxy !== o.proxy) {
         pool = new BrowserPool({ ...o, root });
         pools.set(key, pool);
     }

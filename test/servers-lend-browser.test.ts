@@ -53,6 +53,8 @@ function fakeDesktopApp() {
     const opened: { channel: string; open: { profile: string; proxy?: string; noFiles?: boolean } }[] = [];
     const closedChannels: string[] = [];
     const navigated: string[] = [];
+    /** How long a tab takes to close, for a session still closing when the next one starts. */
+    const slow = { closeMs: 0 };
     let seq = 0;
     const tabs = new Map<string, { channel: string; targetId: string; sid: string; url: string; title: string }>();
     const host = attachDesktopHost({
@@ -80,7 +82,8 @@ function fakeDesktopApp() {
                 reply({ method: "Target.attachedToTarget", params: { sessionId: sid, targetInfo: { targetId, type: "page", url: "about:blank" }, waitingForDebugger: true } });
             } else if (cmd.method === "Target.closeTarget") {
                 for (const [sid, t] of tabs) if (t.targetId === cmd.params?.targetId) tabs.delete(sid);
-                reply({ id: cmd.id, result: { success: true } });
+                if (slow.closeMs) setTimeout(() => reply({ id: cmd.id, result: { success: true } }), slow.closeMs);
+                else reply({ id: cmd.id, result: { success: true } });
             } else if (cmd.method === "Page.navigate" && cmd.sessionId) {
                 const tab = tabs.get(cmd.sessionId);
                 const frameId = tab?.targetId ?? "F1";
@@ -136,7 +139,7 @@ function fakeDesktopApp() {
         close() {},
     });
     const inUse = (channel: string, targetIds: string[]) => host.receive(JSON.stringify({ channel, data: JSON.stringify({ method: "Cavvy.inUse", params: { targetIds } }) }));
-    return { host, opened, closedChannels, navigated, inUse };
+    return { host, opened, closedChannels, navigated, inUse, slow };
 }
 
 class Window {
@@ -608,13 +611,35 @@ test("a server removed closes the sessions its sessions were lent the browser th
     await call();
     const before = await engine.guests.get("box\0removed-s1");
     expect(before).toBeDefined();
+    // An agent's removal whose teardown fails first: the server stays, and so do its sessions here.
+    const { getServer, saveServer } = await import("../src/servers/store");
+    const entry = getServer("box")!;
+    saveServer({ ...entry, cloud: { provider: "Nowhere", teardown: [["echo", "hi"]] } });
+    await expect(engine.serverSetup().remove("box", { signal: new AbortController().signal, progress() {}, signIn: async () => false })).rejects.toThrow("Nothing was deleted");
+    expect(engine.guests.get("box\0removed-s1")).toBeDefined();
+    expect(engine.runtimes.has(before.id)).toBe(true);
+    saveServer(entry);
+    app.slow.closeMs = 500;
     await here.call("servers.remove", { name: "box" });
     expect(engine.guests.has("box\0removed-s1")).toBe(false);
-    expect(engine.runtimes.has(before.id)).toBe(false);
+    // Calls still coming from it (its connection finishing up) are refused, and make no session.
+    const late = await engine.lend("box", { tool: "BrowserNavigate", input: { url: "http://localhost:4321/" }, session: { id: "removed-s2", title: "late" } }, new AbortController().signal);
+    expect(late.isError).toBe(true);
+    expect(late.text).toContain("removed");
+    expect(engine.guests.has("box\0removed-s2")).toBe(false);
+    // Put back before the old session has finished closing: the next call gets a new one, and its page loads.
+    const opened = app.opened.length;
     await here.call("servers.restore", { name: "box" });
     engine.lentAt.clear();
-    await call();
+    const again = await call();
+    expect(again.isError).toBeFalsy();
     const after = await engine.guests.get("box\0removed-s1");
     expect(after).toBeDefined();
     expect(after.id).not.toBe(before.id);
+    // Through a forward of its own, with the same profile as before.
+    const now = app.opened.slice(opened);
+    expect(now).toHaveLength(1);
+    expect(now[0]!.open.profile).toBe(app.opened.find((o) => o.open.profile?.startsWith("server:box:"))!.open.profile);
+    await until("the old session to close", () => !engine.runtimes.has(before.id));
+    app.slow.closeMs = 0;
 });

@@ -84,7 +84,7 @@ import type { LentCall, LentResult } from "../servers/watch";
 import { peerOps, type PeerHost } from "./session-peers";
 import { checkMessage, narrowerMode, PeerError, type FarPeers } from "../agent/peers";
 import { findMatch } from "../permissions/rules";
-import { listServers, requireServer } from "../servers/store";
+import { getServer, listServers, requireServer } from "../servers/store";
 import type { WakeMemory } from "../agent/wakes";
 import { forkUiLogSoon, readSegments, readUiLogSoon, type UiLog } from "./history";
 import { CLI_SOURCES, findCliSession, listCliSessions, readCliTranscript, validCliId, type CliSource } from "./cli-sessions";
@@ -3050,6 +3050,8 @@ export class Engine {
         if (kind === "simulator" && !simulatorsToLend(settings)) return { text: "Your Mac's Simulator isn't available now: it's turned off in Cavvy's settings there, or Xcode isn't set up.", isError: true };
         if (kind === "browser" && !browserToLend(settings)) return { text: "Your Mac's browser isn't available now: the desktop app isn't open, or browser lending is turned off in Cavvy's settings there.", isError: true };
         if (!/^[\w.-]{1,120}$/.test(call.session.id)) return { text: "That call isn't one your Mac takes.", isError: true };
+        // Removed here, while its connection is still finishing up: nothing more of this machine's is lent to it.
+        if (!getServer(name)) return { text: `${name} was removed from the user's Mac, so nothing more runs there.`, isError: true };
         // Only so many a minute, reads counted apart from acts and browser counted apart from simulator.
         const readOnly = isReadOnly(tool, call.input);
         const bucket = kind === "browser" ? (readOnly ? "browserRead" : "browserAct") : readOnly ? "read" : "act";
@@ -3082,6 +3084,8 @@ export class Engine {
             const folder = join(cavvyHome(), "guests", name);
             mkdirSync(folder, { recursive: true });
             const title = await lentTitle(session.title);
+            // Removed meanwhile: no session with a profile that isn't its entry's.
+            if (!getServer(name)) throw new Error(`${name} was removed from this Mac.`);
             // In Manual whatever this machine's default: its calls were asked about where they were made (runLent), and
             // Plan would refuse them.
             const rt = await this.createSession(folder, { unlisted: true, mode: "default", guestOf: name });
@@ -3256,7 +3260,8 @@ export class Engine {
                 (await real())
                     .remove(name, o)
                     .finally(() => {
-                        this.dropGuests(name);
+                        // Only once it's gone from the list: a teardown that failed leaves it, and its sessions, as they were.
+                        if (!getServer(name)) this.dropGuests(name);
                         void this.serversChanged();
                     }),
         };
