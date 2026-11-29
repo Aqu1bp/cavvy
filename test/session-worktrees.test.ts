@@ -90,39 +90,58 @@ describe("session.worktrees", () => {
     });
 });
 
-describe("who else worked in a worktree while a turn ran (Engine.othersIn)", () => {
-    test("another session open there, working then or since; and another session's sub-agent working there", async () => {
+describe("who else wrote where a turn worked (Engine.othersIn)", () => {
+    const tool = (id: string, name: string, input: Record<string, unknown>, startedAt: number, category?: string) => ({ t: "tool", id, name, title: name, input, status: "ok", startedAt, ...(category ? { category } : {}) });
+    const turn = (id: string, blocks: unknown[], startedAt: number, endedAt?: number) => ({ id, blocks, status: endedAt ? "done" : "running", startedAt, ...(endedAt ? { endedAt } : {}) });
+
+    test("another session's calls that could write there since the turn began; not its reads, not earlier ones, not the asker's side chat", async () => {
         const { main, linked, engine } = await setup("others");
         const client = { subs: new Set<string>(), send: () => {} };
         try {
             const self = [...engine.runtimes.values()][0]!;
             const there = (await engine.handle(client, "session.create", { cwd: linked })) as SessionSnapshot;
-            const elsewhere = (await engine.handle(client, "session.create", { cwd: main })) as SessionSnapshot;
             const rt = engine.runtimes.get(there.state.id)!;
+            const turns = (rt as any).view.turns as unknown[];
             const since = Date.now();
-            // Open there, but idle all along: not counted.
-            expect(engine.othersIn(self, [linked], since).get(linked)).toBeUndefined();
-            // Working there now.
-            rt.busy = true;
-            expect(engine.othersIn(self, [linked], since).get(linked)).toEqual([{ sessionId: there.state.id, label: "Untitled session" }]);
-            // Stopped since the turn began: it worked during it.
-            rt.busy = false;
-            expect(engine.othersIn(self, [linked], since).get(linked)?.map((o) => o.sessionId)).toEqual([there.state.id]);
-            // Stopped before it began: not during it.
-            expect(engine.othersIn(self, [linked], Date.now() + 1000).get(linked)).toBeUndefined();
-            // The asking session itself never counts.
-            rt.busy = true;
-            expect(engine.othersIn(rt, [linked], since).get(linked)).toBeUndefined();
-            rt.busy = false;
-            // A sub-agent of a session open elsewhere, whose calls work there: while it runs, and once it ended after the turn began.
-            const runs = (engine.runtimes.get(elsewhere.state.id) as any).view.agents as AgentRun[];
-            const agent: AgentRun = { id: "fixer", turnId: "t", description: "Fix the tests", agentType: "general-purpose", status: "running", startedAt: 0, toolCount: 1, tokens: 0, blocks: [{ t: "tool", id: "fixer-1", name: "Bash", title: "Bash", input: { command: `cd '${linked}' && bun test` }, status: "ok" }] };
-            runs.push(agent);
-            expect(engine.othersIn(self, [linked], Date.now() + 1000).get(linked)).toEqual([{ sessionId: elsewhere.state.id, agentId: "fixer", label: "Fix the tests" }]);
-            Object.assign(agent, { status: "done", endedAt: since - 1 });
-            expect(engine.othersIn(self, [linked], since).get(linked)?.some((o) => o.agentId === "fixer")).toBe(false);
-            Object.assign(agent, { endedAt: since + 1 });
-            expect(engine.othersIn(self, [linked], since).get(linked)?.some((o) => o.agentId === "fixer")).toBe(true);
+            // Open there and working, but only reading: not counted.
+            turns.push(turn("t1", [tool("r1", "Read", { file_path: join(linked, "readme.txt") }, since + 1), tool("r2", "Bash", { command: "git status" }, since + 2), tool("r3", "Grep", { pattern: "x" }, since + 3, "read")], since));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+            // A command there that could write, but before the turn began: not counted.
+            turns.push(turn("t2", [tool("w0", "Bash", { command: "bun run build" }, since - 10)], since - 20, since - 5));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+            // One since: counted, in its own folder (where it runs), not in the main checkout.
+            turns.push(turn("t3", [tool("w1", "Bash", { command: "bun run build" }, since + 5)], since + 4));
+            expect(engine.othersIn(self, [linked, main], since, [main, linked]).get(linked)).toEqual([{ sessionId: there.state.id, label: "Untitled session" }]);
+            expect(engine.othersIn(self, [linked, main], since, [main, linked]).get(main)).toBeUndefined();
+            // The asking session's own side chat is its own.
+            rt.side = { of: self.id, context: [] } as any;
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+            rt.side = undefined;
+            // The asker itself never counts.
+            expect(engine.othersIn(rt, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a sub-agent's file in a worktree nested in the main checkout is that worktree's, not the main checkout's", async () => {
+        const { main, engine } = await setup("nested");
+        const client = { subs: new Set<string>(), send: () => {} };
+        try {
+            const nested = join(main, ".claude", "worktrees", "fix");
+            git(main, "worktree", "add", "-b", "agent/fix", nested);
+            const self = [...engine.runtimes.values()][0]!;
+            const elsewhere = (await engine.handle(client, "session.create", { cwd: main })) as SessionSnapshot;
+            const since = Date.now();
+            const agents = (engine.runtimes.get(elsewhere.state.id) as any).view.agents as AgentRun[];
+            const agent = { id: "fixer", turnId: "t", description: "Fix the tests", agentType: "general-purpose", status: "running", startedAt: since, toolCount: 1, tokens: 0, blocks: [tool("e1", "Edit", { file_path: join(nested, "readme.txt"), old_string: "hello", new_string: "hi" }, since + 1)] } as unknown as AgentRun;
+            agents.push(agent);
+            const who = engine.othersIn(self, [main, nested], since, [main, nested]);
+            expect(who.get(main)).toBeUndefined();
+            expect(who.get(nested)).toEqual([{ sessionId: elsewhere.state.id, agentId: "fixer", label: "Fix the tests" }]);
+            // Only reading there, it's not counted at all.
+            (agent as any).blocks = [tool("e2", "Read", { file_path: join(nested, "readme.txt") }, since + 2)];
+            expect(engine.othersIn(self, [main, nested], since, [main, nested]).size).toBe(0);
         } finally {
             await engine.stop();
         }

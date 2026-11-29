@@ -20,7 +20,7 @@ import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFro
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync } from "fs";
 import { basename, join } from "path";
-import { Agent, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
+import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
 import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan } from "../agent/rewind-files";
@@ -571,16 +571,7 @@ export class Runtime {
     /** The mode it was in before it last entered plan mode (unknown when it started in plan mode). */
     modeBeforePlan?: PermissionMode;
     effort?: Effort;
-    private working = false;
-    /** When it last stopped working (`busy` going false): who worked where while another session's turn ran (Engine.othersIn). */
-    workedUntil = 0;
-    get busy(): boolean {
-        return this.working;
-    }
-    set busy(now: boolean) {
-        if (this.working && !now) this.workedUntil = Date.now();
-        this.working = now;
-    }
+    busy = false;
     lastActive = Date.now();
     /** Ready once a model has been chosen (or none could be). */
     ready: Promise<void>;
@@ -2750,7 +2741,7 @@ export class Runtime {
             listings: () => this.engine.listings,
             host: {
                 emit: (e) => this.onEvent(e),
-                othersWorkingIn: (folders, since) => this.engine.othersIn(this, folders, since),
+                othersWorkingIn: (folders, since, all) => this.engine.othersIn(this, folders, since, all),
                 askPermission: (req) => this.askPermission(req),
                 saveRules: (rules, scope) => {
                     try {
@@ -3589,6 +3580,30 @@ export class Runtime {
 
     /** The other worktree the agent works in (SessionState.workingIn), as last shown. */
     private workingIn?: WorkingIn;
+
+    /**
+     * Where this session's calls, and its sub-agents', may have written since `since` (Date.now()), by the calls that
+     * began since then and ran (writesOf): another session's turn says so when it's where that turn worked too.
+     */
+    writesSince(since: number): { own: string[]; agents: { id: string; label: string; paths: string[] }[] } {
+        const ran = (b: Block): b is ToolBlock => b.t === "tool" && (b.startedAt ?? 0) >= since && (b.status === "ok" || b.status === "error" || b.status === "running");
+        const own: string[] = [];
+        const here = this.workingIn?.path ?? this.ws.cwd;
+        for (let i = this.view.turns.length - 1; i >= 0; i--) {
+            const t = this.view.turns[i]!;
+            // Turns end in order: one that ended before then, and those before it, ran nothing since.
+            if (t.endedAt !== undefined && t.endedAt < since) break;
+            // A sub-agent's call is its work, counted from its own steps.
+            for (const b of t.blocks) if (ran(b) && !runsAgent(b.name)) own.push(...writesOf(b, here));
+        }
+        const agents: { id: string; label: string; paths: string[] }[] = [];
+        for (const a of this.view.agents) {
+            if (a.replayed || (a.endedAt !== undefined && a.endedAt < since)) continue;
+            const paths = a.blocks.flatMap((b) => (ran(b) ? writesOf(b) : []));
+            if (paths.length) agents.push({ id: a.id, label: a.description || "Sub-agent", paths });
+        }
+        return { own, agents };
+    }
 
     /** The folders the session is open in: its own, and the worktree its agent works in, if it moved to one. */
     get folders(): string[] {

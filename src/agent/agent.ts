@@ -198,10 +198,11 @@ export interface PermissionResponse {
 export interface AgentHost {
     emit(e: AgentEvent): void;
     /**
-     * Who else in this app worked in each of `folders` (other sessions there, their sub-agents) from `since` (Date.now())
-     * on: a turn's changes card says so where its own work there can't be told from theirs (TurnSnapshots.others).
+     * Who else in this app wrote in each of `folders` (other sessions, their sub-agents) from `since` (Date.now()) on,
+     * a path counted for the deepest of `all` (the repository's worktrees) holding it: a turn's changes card says so
+     * where its own work there can't be told from theirs (TurnSnapshots.others).
      */
-    othersWorkingIn?(folders: string[], since: number): Map<string, TurnOther[]>;
+    othersWorkingIn?(folders: string[], since: number, all: string[]): Map<string, TurnOther[]>;
     /** Missing in non-interactive mode: anything that needs approval is denied. */
     askPermission?(req: PermissionRequest): Promise<PermissionResponse>;
     /** Persist "don't ask again" rules. */
@@ -4339,6 +4340,19 @@ function readsOnly(e: Extract<AgentEvent, { type: "tool_start" }>): boolean {
     } catch {
         return false;
     }
+}
+
+/**
+ * Where a recorded call (a transcript's tool block) may have written, as a turn's reach counts it (reachFrom): none
+ * for one that only reads; an edit's file; anything else's folder (`here`, when known) and the paths it names. For
+ * telling who else wrote in a folder while a turn ran (Engine.othersIn).
+ */
+export function writesOf(call: { id?: string; name: string; input?: Record<string, unknown>; category?: string }, here?: string): string[] {
+    if (call.category === "read" || call.category === "network") return [];
+    const e: Extract<AgentEvent, { type: "tool_start" }> = { type: "tool_start", call: { type: "tool_call", id: call.id ?? "", name: call.name, input: call.input ?? {} }, title: call.name };
+    if (readsOnly(e)) return [];
+    const files = editedBy(e, here);
+    return files.length ? files : [...(here ? [here] : []), ...reachedBy(e, here)];
 }
 
 /** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */

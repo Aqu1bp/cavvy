@@ -642,7 +642,7 @@ export class TurnSnapshots {
      * Who else in this app worked in each of some folders from a time on (AgentHost.othersWorkingIn): set by the agent
      * whose turns these are. A place where the turn ran a command is marked with them: some of its files may be theirs.
      */
-    others?: (folders: string[], since: number) => Map<string, TurnOther[]>;
+    others?: (folders: string[], since: number, all: string[]) => Map<string, TurnOther[]>;
     /** Where the open turn worked (reach, enter): only a worktree it reached can be one it worked in. */
     private reached = noReach();
     /** The tree of what's in the private index, while nothing has gone wrong with it. */
@@ -1161,7 +1161,8 @@ export class TurnSnapshots {
         // they changed there as much as what the turn did.
         if (captured?.root && this.active && !this.stopped && this.others) {
             try {
-                const here = this.others([this.cwd], this.active.startedAt).get(this.cwd);
+                const all = [captured.root, ...this.worktrees.map((w) => w.path)];
+                const here = this.others([this.cwd], this.active.startedAt, all).get(this.cwd);
                 if (here?.length) {
                     captured.alsoHere = here.slice(0, 8);
                     // Where its every write in the folder was an edit, the files it lists that those edits named are its own.
@@ -1246,7 +1247,7 @@ export class TurnSnapshots {
                 const shared = worked.filter((w) => loose.has(w.path) && before[w.path] !== undefined).map((w) => w.path);
                 let who: Map<string, TurnOther[]> | undefined;
                 try {
-                    who = shared.length ? this.others?.(shared, startedAt) : undefined;
+                    who = shared.length ? this.others?.(shared, startedAt, folders) : undefined;
                 } catch {
                     who = undefined;
                 }

@@ -15,7 +15,7 @@ import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
 import { loginCommand } from "../backends/account-login";
 import { redactedError } from "./git-handles";
-import { sameFolder, sessionWorktree } from "./session-worktrees";
+import { sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
 import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type TurnOther } from "./protocol";
@@ -67,7 +67,8 @@ import { createWorktreeWithHooks, currentBase, ignoredWaiting, listWorktrees, ma
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, startRun, type RunHost, type RunRecord } from "./runs";
 import { readRegular } from "./git-changes";
-import { agentLive, agentsByWorktree, agentWorktree, normalPath } from "./worktree-agents";
+import { agentsByWorktree } from "./worktree-agents";
+import { holderOf } from "../agent/turn-places";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
@@ -515,33 +516,30 @@ export class Engine {
         return [...[...this.runtimes.values()].filter((r) => r !== rt && r.busy).flatMap((r) => r.folders), ...[...this.closingIn.values()].flat()];
     }
     /**
-     * Who of this app's other sessions, and their sub-agents, worked in each of `folders` from `since` (Date.now()) on:
-     * working now, or until after then. A session counts in the folders it's open in (Runtime.folders); a sub-agent in
-     * the worktree its calls name (agentWorktree). Keyed by the folder as given.
+     * Who of this app's other sessions, and their sub-agents, wrote in each of `folders` from `since` (Date.now()) on:
+     * by their calls that began since then and could write there (Runtime.writesSince), each path counted for the
+     * deepest of `all` (every worktree of the repository) holding it, so a nested worktree's file isn't its main
+     * checkout's. The asking session's own side chat is its own. Keyed by the folder as given.
      */
-    othersIn(self: Runtime, folders: string[], since: number): Map<string, TurnOther[]> {
+    othersIn(self: Runtime, folders: string[], since: number, all: string[] = folders): Map<string, TurnOther[]> {
         const out = new Map<string, TurnOther[]>();
         const add = (folder: string, who: TurnOther) => {
             const list = out.get(folder) ?? [];
             if (!list.some((o) => o.sessionId === who.sessionId && o.agentId === who.agentId)) out.set(folder, [...list, who]);
         };
-        const home = homedir();
-        const normals = new Map<string, string>();
-        for (const f of folders) {
-            const n = normalPath(f, home);
-            if (n) normals.set(n, f);
-        }
+        const holder = holderOf([...new Set([...all, ...folders])]);
+        const asked = new Set(folders);
+        const into = (paths: string[], who: TurnOther) => {
+            for (const p of paths) {
+                const f = holder(p)?.folder;
+                if (f && asked.has(f)) add(f, who);
+            }
+        };
         for (const rt of this.runtimes.values()) {
-            if (rt === self) continue;
-            const label = rt.title || "Untitled session";
-            if (rt.busy || rt.workedUntil >= since) {
-                for (const f of folders) if (rt.folders.some((g) => sameFolder(g, f))) add(f, { sessionId: rt.id, label });
-            }
-            for (const agent of rt.agentRuns) {
-                if (agent.replayed || !(agentLive(agent) || (agent.endedAt ?? 0) >= since)) continue;
-                const w = agentWorktree(agent, [...normals.keys()], home);
-                if (w) add(normals.get(w)!, { sessionId: rt.id, agentId: agent.id, label: agent.description || "Sub-agent" });
-            }
+            if (rt === self || rt.side?.of === self.id) continue;
+            const wrote = rt.writesSince(since);
+            into(wrote.own, { sessionId: rt.id, label: rt.title || "Untitled session" });
+            for (const a of wrote.agents) into(a.paths, { sessionId: rt.id, agentId: a.id, label: a.label });
         }
         return out;
     }
