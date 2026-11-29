@@ -139,4 +139,33 @@ describe("lent browser names", () => {
             setLent([]);
         }
     });
+
+    test("each call keeps the tab its own card named: two alike, and one denied", async () => {
+        const act = BROWSER_TOOLS.find((t) => t.name === "BrowserAct")!;
+        const snapshot = BROWSER_TOOLS.find((t) => t.name === "BrowserSnapshot")!;
+        const sent: any[] = [];
+        const state: any = { browser: { tabCount: 0, peek: () => undefined }, lends: { call: async (name: string, input: any) => (sent.push({ name, input }), { content: outline.replace("Tab [1]", `Tab [${input.tab ?? 1}]`) }) } };
+        setLent(["browser"], "default");
+        try {
+            const ctx = (callId: string) => ({ state, settings: {}, signal: new AbortController().signal, lentAs: "default", callId }) as any;
+            const click = { action: "click", ref: "e266" };
+            // Two cards for the same click, each naming its own tab's e266.
+            await snapshot.run({ tab: 1 }, ctx("s1"));
+            await BrowserActTool.preview!({ ...click } as never, ctx("a"));
+            await snapshot.run({ tab: 2 }, ctx("s2"));
+            await BrowserActTool.preview!({ ...click } as never, ctx("b"));
+            await act.run({ ...click }, ctx("a"));
+            expect(sent.at(-1).input.tab).toBe(1);
+            await act.run({ ...click }, ctx("b"));
+            expect(sent.at(-1).input.tab).toBe(2);
+            // A card denied: its call never runs, and a later one like it (no card) goes to the tab read last.
+            await snapshot.run({ tab: 1 }, ctx("s3"));
+            await BrowserActTool.preview!({ ...click } as never, ctx("denied"));
+            await snapshot.run({ tab: 2 }, ctx("s4"));
+            await act.run({ ...click }, ctx("later"));
+            expect(sent.at(-1).input.tab).toBe(2);
+        } finally {
+            setLent([]);
+        }
+    });
 });

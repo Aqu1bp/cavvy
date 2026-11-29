@@ -598,3 +598,23 @@ test("Case J & L: server reports onMac: true to other viewers while Mac has tabs
         writeFileSync(userFile, was);
     }
 });
+
+test("a server removed closes the sessions its sessions were lent the browser through; after Undo the next call starts afresh", async () => {
+    const app = fakeDesktopApp();
+    activeHost = app.host;
+    const engine = mine.engine as any;
+    engine.lentAt.clear();
+    const call = () => engine.lend("box", { tool: "BrowserNavigate", input: { url: "http://localhost:4321/" }, session: { id: "removed-s1", title: "removed" } }, new AbortController().signal);
+    await call();
+    const before = await engine.guests.get("box\0removed-s1");
+    expect(before).toBeDefined();
+    await here.call("servers.remove", { name: "box" });
+    expect(engine.guests.has("box\0removed-s1")).toBe(false);
+    expect(engine.runtimes.has(before.id)).toBe(false);
+    await here.call("servers.restore", { name: "box" });
+    engine.lentAt.clear();
+    await call();
+    const after = await engine.guests.get("box\0removed-s1");
+    expect(after).toBeDefined();
+    expect(after.id).not.toBe(before.id);
+});

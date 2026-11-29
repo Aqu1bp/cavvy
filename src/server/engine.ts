@@ -3162,6 +3162,18 @@ export class Engine {
     }
 
     /**
+     * A server removed here: the sessions its sessions were lent tools through close, with their pages. Their way to it
+     * was stopped with the removal, so after an Undo the next call starts new ones (with the same browser profile).
+     */
+    private dropGuests(name: string) {
+        for (const [key, opening] of this.guests) {
+            if (!key.startsWith(`${name}\0`)) continue;
+            this.guests.delete(key);
+            void opening.then((rt) => this.unload(rt), () => undefined);
+        }
+    }
+
+    /**
      * A session a server's session was lent tools through is over (closed after sitting unused): nothing was ever
      * said in it, so there's no file of it. The next call from that session there gets a new one.
      */
@@ -3240,7 +3252,13 @@ export class Engine {
             makeKey: async (name) => (await real()).makeKey(name),
             copy: async (name) => (await real()).copy(name),
             add: async (spec, o) => (await real()).add(spec, o).finally(() => void this.serversChanged()),
-            remove: async (name, o) => (await real()).remove(name, o).finally(() => void this.serversChanged()),
+            remove: async (name, o) =>
+                (await real())
+                    .remove(name, o)
+                    .finally(() => {
+                        this.dropGuests(name);
+                        void this.serversChanged();
+                    }),
         };
     }
 
@@ -4752,8 +4770,12 @@ export class Engine {
             case "servers.stop":
                 await (await this.servers(client)).stop(str(p.name, "name"));
                 return null;
-            case "servers.remove":
-                return await (await this.servers(client)).remove(str(p.name, "name"));
+            case "servers.remove": {
+                const name = str(p.name, "name");
+                const out = await (await this.servers(client)).remove(name);
+                this.dropGuests(name);
+                return out;
+            }
             case "servers.restore":
                 (await this.servers(client)).restore(str(p.name, "name"));
                 return null;

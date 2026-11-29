@@ -325,7 +325,7 @@ Returns what changed on the page (or the new outline), including anything the us
         const lentTab = input.tab ?? shown?.tab;
         const lent = !page && input.ref ? shown?.names?.get(`${lentTab}:${input.ref}`) : undefined;
         // The card names this tab's element: the call, once allowed, runs there, whatever's read meanwhile (lendableBrowser).
-        if (lent && input.tab === undefined && lentTab !== undefined && ctx?.state) pinLent(ctx.state, input as unknown as Record<string, unknown>, lentTab);
+        if (lent && input.tab === undefined && lentTab !== undefined && ctx?.state) pinLent(ctx.state, lentPinKey(input as unknown as Record<string, unknown>, ctx.callId), lentTab);
         const el = found && "entry" in found ? `${found.entry.role}${found.entry.name ? ` ${JSON.stringify(short(found.entry.name, 60))}` : ""}` : lent ? lent : input.ref ? input.ref : typeof input.x === "number" ? `at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
         const quoted = (t: string | undefined) => JSON.stringify(short(redact(t ?? ""), 80));
         const summary = actSummary(input, el, quoted);
@@ -605,15 +605,18 @@ export function keepLentNames(text: string, names = new Map<string, string>()): 
 /** Most calls asked about and not run yet whose tab is kept (lentPins): one per approval card. */
 const MAX_LENT_PINS = 50;
 
-/** A call as it's asked about and as it runs, whichever copy of its input each has. */
-export function lentPinKey(input: Record<string, unknown>): string {
+/**
+ * A call as it's asked about and as it runs: its id, which both have (Agent: the card and the run of one call); without
+ * one, what it asks for, whichever copy of its input each has.
+ */
+export function lentPinKey(input: Record<string, unknown>, callId?: string): string {
+    if (callId) return `call:${callId}`;
     const { tab: _, ...rest } = input;
     return JSON.stringify(Object.keys(rest).sort().map((k) => [k, rest[k]]));
 }
 
-function pinLent(state: ToolContext["state"], input: Record<string, unknown>, tab: number) {
+function pinLent(state: ToolContext["state"], key: string, tab: number) {
     const pins = (state.lentPins ??= new Map());
-    const key = lentPinKey(input);
     pins.delete(key);
     pins.set(key, tab);
     for (const k of pins.keys()) {
@@ -680,7 +683,7 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                 // A ref names an element of the outline the agent read last, which the approval card named it from: acted on
                 // in that tab, not whichever is showing on the Mac now (the person may have switched).
                 // The tab its approval card named, if one was shown; else the last outline's.
-                const key = tool.name === "BrowserAct" && input?.ref !== undefined && input?.tab === undefined ? lentPinKey(input) : undefined;
+                const key = tool.name === "BrowserAct" && input?.ref !== undefined && input?.tab === undefined ? lentPinKey(input, ctx.callId) : undefined;
                 const carded = key !== undefined ? ctx.state.lentPins?.get(key) : undefined;
                 if (key !== undefined) ctx.state.lentPins?.delete(key);
                 const tab = carded ?? (key !== undefined ? ctx.state.lentBrowser?.tab : undefined);
