@@ -1,8 +1,9 @@
 // Local-only history. CLI transcripts are authoritative for CLI providers;
 // Cavvy records supply API providers. No authentication or network requests.
-import { costOf, usageCostParts } from "../providers/pricing";
+import { costOf, fastPriceGuessed, usageCostParts } from "../providers/pricing";
 import { resolveModelInfo } from "../providers/models";
 import { anthropicPricing } from "../providers/anthropic-models";
+import { catalogPrice } from "../providers/price-catalog";
 import { getProvider } from "../providers/registry";
 import type { ModelInfo } from "../providers/types";
 import { USAGE_DAYS, type UsageDays, type UsageSummary, type UsageTotals, type UsageRow, type UsageSourceRow, type UsageBucket, type UsageAccountRow, type UsageDetailBucket, type PlanLimits } from "./protocol";
@@ -58,6 +59,10 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
                 const known = anthropicPricing(id);
                 models.set(key, known ? { ...resolveModelInfo(`anthropic:${id}`), provider: "anthropic", id, pricing: known.pricing, pricingEstimated: known.estimated || undefined } : undefined);
             } else models.set(key, resolveModelInfo(`${baseCli(provider) === "codex" ? "openai" : provider}:${id}`));
+            // Not priced by a table of ours: the catalog's list price (providers/price-catalog.ts), if it has the model.
+            const found = models.get(key);
+            const listed = found?.pricing ? undefined : catalogPrice(baseCli(provider), id);
+            if (listed) models.set(key, { ...(found ?? { provider, id }), ...listed });
         }
         return models.get(key);
     };
@@ -70,7 +75,7 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
         v.cost = recorded ? r.cost : estimate.usd;
         v.unknown = r.unknown || (estimate.unknown && !r.cost);
         // Priced by Cavvy (now, or when the turn was saved) from a family's latest: the "~" in Usage. Not a provider's own figure.
-        const guessed = (baseCli(provider) === "claude-code" || provider === "anthropic") && info?.pricingEstimated;
+        const guessed = ((baseCli(provider) === "claude-code" || provider === "anthropic") && info?.pricingEstimated) || (r.usage.fastMode && fastPriceGuessed(info));
         if (guessed && !r.unknown && v.cost > 0 && typeof r.usage.cost !== "number") v.estimated = true;
         v.planEquivalent = source === "api" ? 0 : v.cost;
         if (parts && !r.unknown) {

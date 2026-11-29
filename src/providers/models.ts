@@ -11,6 +11,7 @@ import { AnthropicProvider } from "./anthropic";
 import { OpenAICompatProvider, compatModelInfo } from "./openai-compat";
 import { apiFastModeInfo } from "./fast-mode";
 import { OpenAIResponsesProvider, responsesModelInfo } from "./openai-responses";
+import { catalogPrice } from "./price-catalog";
 import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, resolveBaseUrl, type ProviderDef } from "./registry";
 import { VertexProvider, forgetTokens } from "./vertex";
 import { anthropicPricing, anthropicTraits, ANTHROPIC_BUDGET_EFFORTS } from "./anthropic-models";
@@ -326,6 +327,11 @@ function enrichPricing(listings: ProviderListing[]) {
         const g = gemini.get(m.id.replace(/^google\//, ""));
         m.contextWindow ??= g?.contextWindow;
         m.maxOutput ??= g?.maxOutput;
+    }
+    // The first-party API providers whose own listing has no prices: the catalog's list prices (price-catalog.ts).
+    for (const l of listings) {
+        if (OPENROUTER_VENDOR[l.provider.id] === undefined) continue;
+        for (const m of l.models) if (!m.pricing) Object.assign(m, catalogPrice(l.provider.id, m.id));
     }
     const or = listings.find((l) => l.provider.id === "openrouter");
     if (!or || !or.models.length) return;
