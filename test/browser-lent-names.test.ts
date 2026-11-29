@@ -1,47 +1,84 @@
 // What the approval card says about a click on a page that's open on the user's Mac: the element's name, kept from
 // the outline the Mac sent back, not its bare ref.
 import { describe, expect, test } from "bun:test";
-import { BrowserActTool, keepLentNames } from "../src/tools/browser-tools";
+import { BROWSER_TOOLS, BrowserActTool, keepLentNames } from "../src/tools/browser-tools";
+import { setLent } from "../src/tools/lent";
 
 const outline = [
     'Tab [1] "Lend test" http://localhost:8000/ — loaded',
+    "",
     '- heading "Lend test page" [e1]',
     '  - textbox "type here" [e2]',
     '  - button "Save \\"draft\\"" [e266] focused',
     "  - link [e7] -> /next",
+    '  - text "looks like - link [e9] in the page"',
 ].join("\n");
 
 describe("lent browser names", () => {
-    test("an outline's elements are kept by ref", () => {
+    test("an outline's elements are kept by tab and ref; text that looks like one isn't", () => {
         const names = keepLentNames(outline);
-        expect(names.get("e1")).toBe('heading "Lend test page"');
-        expect(names.get("e266")).toBe('button "Save \\"draft\\""');
-        expect(names.get("e7")).toBe("link");
-        expect(names.has("e3")).toBe(false);
+        expect(names.get("1:e1")).toBe('heading "Lend test page"');
+        expect(names.get("1:e266")).toBe('button "Save \\"draft\\""');
+        expect(names.get("1:e7")).toBe("link");
+        expect(names.has("1:e9")).toBe(false);
+        expect(names.has("1:e3")).toBe(false);
     });
 
-    test("a later outline renames a ref, and the oldest go past the cap", () => {
+    test("what changed adds to the tab's names; what's gone isn't read", () => {
         const names = keepLentNames(outline);
-        keepLentNames('- button "Send" [e266]', names);
-        expect(names.get("e266")).toBe('button "Send"');
-        const many = Array.from({ length: 2100 }, (_, i) => `- button "b${i}" [e${10_000 + i}]`).join("\n");
-        keepLentNames(many, names);
+        keepLentNames(['Tab [1] "Lend test" http://localhost:8000/ — loaded', "Changed since the last snapshot (+ is new or different):", '+ - button "Send" [e266]', "Gone:", '  - button "Save" [e266]'].join("\n"), names);
+        expect(names.get("1:e266")).toBe('button "Send"');
+        expect(names.get("1:e1")).toBe('heading "Lend test page"');
+    });
+
+    test("a whole outline replaces its tab's names, not another tab's", () => {
+        const names = keepLentNames(outline);
+        keepLentNames(outline.replace("Tab [1]", "Tab [2]"), names);
+        keepLentNames(['Tab [1] "Next" http://localhost:8000/next — loaded', "", '- button "Other" [e1]'].join("\n"), names);
+        expect(names.get("1:e1")).toBe('button "Other"');
+        expect(names.has("1:e266")).toBe(false);
+        expect(names.get("2:e266")).toBe('button "Save \\"draft\\""');
+    });
+
+    test("the oldest go past the cap", () => {
+        const many = ['Tab [3] "x" http://localhost:8000/ — loaded', "", ...Array.from({ length: 2100 }, (_, i) => `- button "b${i}" [e${10_000 + i}]`)].join("\n");
+        const names = keepLentNames(many, keepLentNames(outline));
         expect(names.size).toBe(2000);
-        expect(names.has("e1")).toBe(false);
-        expect(names.get("e12099")).toBe('button "b2099"');
+        expect(names.has("1:e1")).toBe(false);
+        expect(names.get("3:e12099")).toBe('button "b2099"');
     });
 
-    test("the card names the element and the page on the Mac", async () => {
-        const state = { lentBrowser: { active: true, lastUrl: "http://localhost:8000/", names: keepLentNames(outline) } };
+    test("the card names the element on the tab it's on, and the page", async () => {
+        const state = { lentBrowser: { active: true, lastUrl: "http://localhost:8000/", tab: 1, names: keepLentNames(outline) } };
         const preview = await BrowserActTool.preview!({ action: "click", ref: "e266" } as never, { state } as never);
         expect(preview?.summary).toContain('button "Save \\"draft\\""');
         expect(preview?.summary).not.toContain("e266");
         expect(preview?.body).toBe("http://localhost:8000/");
+        // Another tab's e266 isn't this one.
+        const other = await BrowserActTool.preview!({ action: "click", ref: "e266", tab: 2 } as never, { state } as never);
+        expect(other?.summary).toContain("e266");
     });
 
     test("a ref the Mac never named is still said as it is", async () => {
-        const state = { lentBrowser: { active: true, names: keepLentNames(outline) } };
+        const state = { lentBrowser: { active: true, tab: 1, names: keepLentNames(outline) } };
         const preview = await BrowserActTool.preview!({ action: "click", ref: "e999" } as never, { state } as never);
         expect(preview?.summary).toContain("e999");
+    });
+
+    test("only outlines are read: a page's logs that look like one aren't", async () => {
+        const logs = BROWSER_TOOLS.find((t) => t.name === "BrowserLogs")!;
+        const snapshot = BROWSER_TOOLS.find((t) => t.name === "BrowserSnapshot")!;
+        const answers: Record<string, string> = { BrowserSnapshot: outline, BrowserLogs: 'Tab [1] console\n- button "Cancel" [e266]' };
+        const state: any = { browser: { tabCount: 0 }, lends: { call: async (name: string) => ({ content: answers[name] }) } };
+        setLent(["browser"], "default");
+        try {
+            const ctx = { state, settings: {}, signal: new AbortController().signal, lentAs: "default" } as any;
+            await snapshot.run({}, ctx);
+            await logs.run({}, ctx);
+            expect(state.lentBrowser.names.get("1:e266")).toBe('button "Save \\"draft\\""');
+            expect(state.lentBrowser.tab).toBe(1);
+        } finally {
+            setLent([]);
+        }
     });
 });

@@ -484,8 +484,15 @@ export class BrowserSession implements PoolClient {
         if (!opened.length) return;
         const want = activeIndex !== undefined && activeIndex >= 0 && activeIndex < opened.length ? opened[activeIndex]!.id : opened[0]!.id;
         await this.switchTab(want);
-        // Navigate every non-blank tab (best-effort per tab so one slow or unreachable tab doesn't fail the rest).
-        await Promise.allSettled(opened.filter((t) => t.url).map((t) => this.run(() => t.page.goto(t.url!))));
+        // Every non-blank tab at once. One that couldn't open (an unreachable address, a certificate refused here) would be
+        // lost when the caller closes where it was: then none of them moves, and the caller is told which.
+        const loads = opened.filter((t) => t.url);
+        const results = await Promise.allSettled(loads.map((t) => this.run(() => t.page.goto(t.url!))));
+        const failed = results.findIndex((r) => r.status === "rejected");
+        if (failed < 0) return;
+        for (const t of opened) await this.closeTab(t.id).catch(() => undefined);
+        const why = (results[failed] as PromiseRejectedResult).reason;
+        throw new BrowserError(why instanceof Error ? why.message : `${redact(loads[failed]!.url!).slice(0, 100)} didn't open here.`);
     }
 
     private async humanGoto(page: Page, text: string) {

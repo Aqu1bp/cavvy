@@ -139,6 +139,8 @@ describe("the proxy", () => {
             expect(out.siteConnections).toBe(2);
             expect(out.askedOther).toEqual([]);
             expect(out.refused).toEqual({ status: 502, text: "Nothing is running at localhost:<port> on the server, or the server can't reach it. If it's a dev server, start it first." });
+            expect(out.odd.status).toBe(502);
+            expect(out.odd.text).toStartWith("Couldn't reach localhost:<port> through the server");
             expect(out.certTrusted).toBe(true);
             expect(out.otherCertTrusted).toBe(false);
             expect(out.shared).toBe(true);

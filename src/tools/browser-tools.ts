@@ -321,7 +321,8 @@ Returns what changed on the page (or the new outline), including anything the us
         const page = ctx?.state?.browser?.peek(input.tab);
         const found = input.ref ? page?.refs.resolve(input.ref) : undefined;
         // A page on the user's Mac: as the Mac's last outline named it.
-        const lent = !page && input.ref ? ctx?.state?.lentBrowser?.names?.get(input.ref) : undefined;
+        const shown = ctx?.state?.lentBrowser;
+        const lent = !page && input.ref ? shown?.names?.get(`${input.tab ?? shown.tab}:${input.ref}`) : undefined;
         const el = found && "entry" in found ? `${found.entry.role}${found.entry.name ? ` ${JSON.stringify(short(found.entry.name, 60))}` : ""}` : lent ? lent : input.ref ? input.ref : typeof input.x === "number" ? `at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
         const quoted = (t: string | undefined) => JSON.stringify(short(redact(t ?? ""), 80));
         const summary = actSummary(input, el, quoted);
@@ -561,21 +562,34 @@ function urlFromReport(text: string): string | undefined {
 
 /** Most element names kept from the Mac's reports for one session: an outline holds a few hundred at most. */
 const MAX_LENT_NAMES = 2000;
+/** The tools whose answer is the page's outline, or what changed in it (pageReport, diff.ts). */
+const OUTLINING = new Set(["BrowserNavigate", "BrowserSnapshot", "BrowserAct"]);
 
 /**
- * The elements an outline from the Mac names (`- button "Save" [e4]`, src/browser/ax.ts), added to what's kept: the
- * page is there, so this server can't look a ref up when it asks about a click.
+ * The elements an outline from the Mac names (`- button "Save" [e4]`, src/browser/ax.ts), kept by tab
+ * (`<tab>:<ref>`): the page is there, so this server can't look a ref up when it asks about a click. A whole outline
+ * replaces what its tab had (refs start again with a new page); what changed adds to it, and what's gone from the page
+ * (the diff's last section) isn't read. Only whole outline lines count, not text a page shows that looks like one.
  */
 export function keepLentNames(text: string, names = new Map<string, string>()): Map<string, string> {
-    for (const m of text.matchAll(/- ([a-zA-Z]+)(?: ("(?:[^"\\]|\\.)*"))? \[(e\d+)\]/g)) {
+    const tab = Number(/^Tab \[(\d+)\]/m.exec(text)?.[1]);
+    if (!Number.isInteger(tab)) return names;
+    const lines = text.split("\n");
+    const diff = lines.some((l) => l.startsWith("Changed since the last snapshot"));
+    if (!diff && lines.some((l) => /^\s*- \S/.test(l))) for (const key of [...names.keys()]) if (key.startsWith(`${tab}:`)) names.delete(key);
+    for (const line of lines) {
+        if (line === "Gone:") break;
+        const m = /^(?:[+ ] )?\s*- ([a-zA-Z]+)(?: ("(?:[^"\\]|\\.)*"))? \[(e\d+)\](?: |$)/.exec(line);
+        if (!m) continue;
         let name: string | undefined;
         try {
             name = m[2] ? (JSON.parse(m[2]) as string) : undefined;
         } catch {
-            name = undefined;
+            continue;
         }
-        names.delete(m[3]!);
-        names.set(m[3]!, `${m[1]}${name ? ` ${JSON.stringify(short(name, 60))}` : ""}`);
+        const key = `${tab}:${m[3]}`;
+        names.delete(key);
+        names.set(key, `${m[1]}${name ? ` ${JSON.stringify(short(name, 60))}` : ""}`);
     }
     // The oldest go first (a Map keeps the order things were set in).
     for (const key of names.keys()) {
@@ -647,8 +661,11 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                         ctx.state.lentBrowser = undefined;
                     } else {
                         const seen = urlFromReport(r.content) ?? reqUrl ?? prevUrl;
-                        const names = keepLentNames(r.content, ctx.state.lentBrowser?.names);
-                        ctx.state.lentBrowser = { active: true, ...(seen ? { lastUrl: seen } : {}), names };
+                        const kept = ctx.state.lentBrowser?.names;
+                        const names = OUTLINING.has(tool.name) ? keepLentNames(r.content, kept) : kept;
+                        const tab = OUTLINING.has(tool.name) ? Number(/^Tab \[(\d+)\]/m.exec(r.content)?.[1]) : NaN;
+                        const lastTab = Number.isInteger(tab) ? tab : ctx.state.lentBrowser?.tab;
+                        ctx.state.lentBrowser = { active: true, ...(seen ? { lastUrl: seen } : {}), ...(names ? { names } : {}), ...(lastTab !== undefined ? { tab: lastTab } : {}) };
                     }
                 } else if (!lent("browser") || r.content.startsWith("Your Mac's browser isn't available now")) {
                     // The Mac disconnected or stopped lending mid-call: mark lost so a subsequent non-navigate call

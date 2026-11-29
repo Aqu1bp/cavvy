@@ -238,7 +238,13 @@ class Front {
             const out: http2.OutgoingHttpHeaders = { ":status": res.statusCode ?? 502 };
             for (const [k, v] of Object.entries(res.headers)) if (!HOP.has(k) && v !== undefined) out[k] = v;
             if (stream.destroyed) return void res.destroy();
-            stream.respond(out);
+            try {
+                stream.respond(out);
+            } catch (e) {
+                // What HTTP/1 lets a server say and HTTP/2 doesn't (a status past 599, a header it forbids): an error page.
+                res.destroy();
+                return failed(stream, authority, e);
+            }
             res.pipe(stream);
             res.on("error", () => stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR));
         });

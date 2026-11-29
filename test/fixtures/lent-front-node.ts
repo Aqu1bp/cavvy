@@ -120,6 +120,13 @@ out.tunnel = await tunnel(lease.rules, `localhost:${sitePort}`, "GET / HTTP/1.1\
 out.viaSocks = socks.asked.filter((a) => a === `localhost:${sitePort}`).length;
 out.siteConnections = siteConnections.n;
 out.askedOther = socks.asked.filter((a) => a !== `localhost:${sitePort}`);
+// A status HTTP/1 allows and HTTP/2 can't send: an error page, and the app's process carries on.
+const odd = net.createServer((c) => c.on("data", () => c.end("HTTP/1.1 600 Odd\r\nContent-Length: 2\r\n\r\nok")));
+await new Promise<void>((r) => odd.listen(0, "127.0.0.1", r));
+const oddPort = (odd.address() as net.AddressInfo).port;
+const oddAnswer = await ask(lease.rules, { authority: `localhost:${oddPort}`, path: "/" });
+out.odd = { status: oddAnswer.status, text: oddAnswer.text.replace(String(oddPort), "<port>") };
+odd.close();
 const nothing = await freePort();
 const refused = await ask(lease.rules, { authority: `localhost:${nothing}`, path: "/" });
 out.refused = { status: refused.status, text: refused.text.replace(String(nothing), "<port>") };

@@ -86,6 +86,8 @@ function fakeDesktopApp() {
                 const frameId = tab?.targetId ?? "F1";
                 const url = String(cmd.params?.url ?? "about:blank");
                 navigated.push(url);
+                // An address that can't be reached from here: the load fails, as Chromium says it.
+                if (url.includes("unreachable.invalid")) return reply({ id: cmd.id, result: { frameId, loaderId: `L${++seq}`, errorText: "net::ERR_NAME_NOT_RESOLVED" } });
                 if (tab) {
                     tab.url = url;
                     tab.title = "Demo Page";
@@ -527,6 +529,9 @@ test("Case G: offers.moveBrowser reopens tabs with same addresses and active tab
     // One that can't open here refuses them all: the caller closes each tab where it was, and that one would be lost.
     await expect(here.call("offers.moveBrowser", { name: "box", sessionId: "move-s3", urls: ["http://localhost:3000/a", "file:///srv/app/index.html"], active: 0 })).rejects.toThrow("Files on the server can't be opened");
     expect(((await here.call("offers.session", { name: "box", sessionId: "move-s3" })) as LentSession).browserState?.tabs).toEqual([]);
+    // One that's opened but doesn't load (unreachable, a certificate refused here): none moves, and those opened close.
+    await expect(here.call("offers.moveBrowser", { name: "box", sessionId: "move-s4", urls: ["http://localhost:3000/a", "https://unreachable.invalid/"], active: 0 })).rejects.toThrow("doesn't resolve");
+    expect(((await here.call("offers.session", { name: "box", sessionId: "move-s4" })) as LentSession).browserState?.tabs).toEqual([]);
 
     const moved = await here.call("offers.moveBrowser", {
         name: "box",

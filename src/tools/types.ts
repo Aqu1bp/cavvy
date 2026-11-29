@@ -104,9 +104,10 @@ export interface ToolState {
     lends?: Lends;
     /**
      * On a server: whether this session's pages are on the user's Mac now, the last known address, and what the
-     * page's elements were called in what the Mac last sent back (ref → `button "Save"`), for the approval card.
+     * page's elements were called in what the Mac last sent back (`<tab>:<ref>` → `button "Save"`) and the tab it
+     * reported last, for the approval card.
      */
-    lentBrowser?: { active: boolean; lastUrl?: string; names?: Map<string, string> };
+    lentBrowser?: { active: boolean; lastUrl?: string; names?: Map<string, string>; tab?: number };
     /** On a server: set when the Mac went away while this session had pages there, until a new BrowserNavigate opens locally. */
     lentBrowserLost?: string;
     /** This session runs tools for a session on another of the user's machines (Runtime.guestOf): nothing is kept here for it, and what's refused doesn't describe this machine. */
