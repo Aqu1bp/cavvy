@@ -394,3 +394,9 @@ test("a command shown as `cd <folder> && …` (Codex's, run elsewhere) counts th
     expect(info.places ?? []).toEqual([]);
     session.release();
 });
+
+test("`cd .. && …` moves once: the rest of the command is read from where it moved to", async () => {
+    const { writesOf } = await import("../src/agent/agent");
+    const w = writesOf({ name: "Bash", input: { command: "cd .. && bun run generate" } }, "/w/repo/.claude/worktrees/home/src");
+    expect(w.named).toEqual(["/w/repo/.claude/worktrees/home"]);
+});

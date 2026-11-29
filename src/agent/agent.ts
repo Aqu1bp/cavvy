@@ -4367,9 +4367,10 @@ export function writesOf(call: { id?: string; name: string; input?: Record<strin
     if (call.category === "read" || call.category === "network" || SPAWNS_AGENT.has(call.name) || MOVES.has(call.name)) return none;
     const e: Extract<AgentEvent, { type: "tool_start" }> = { type: "tool_start", call: { type: "tool_call", id: call.id ?? "", name: call.name, input: call.input ?? {} }, title: call.name };
     if (readsOnly(e)) return none;
-    here = ranIn(e, here);
-    const files = editedBy(e, here);
-    return files.length ? { files, named: [] } : { files: [], named: [...(here ? [here] : []), ...reachedBy(e, here)] };
+    const moved = ranIn(e, here);
+    here = moved.here;
+    const files = editedBy(moved.e, here);
+    return files.length ? { files, named: [] } : { files: [], named: [...(here ? [here] : []), ...reachedBy(moved.e, here)] };
 }
 
 /** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */
@@ -4378,13 +4379,18 @@ const CLI_READS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFet
 /** The calls that start a sub-agent (Cavvy's, Claude Code's). */
 const SPAWNS_AGENT = new Set(["Task", "Agent", DELEGATE_TOOL]);
 
-/** Where a command runs: a shell command that begins by moving (`cd <folder> && …`, as Codex shows one run elsewhere) runs there. */
-function ranIn(e: Extract<AgentEvent, { type: "tool_start" }>, here?: string): string | undefined {
+/**
+ * Where a command runs: a shell command that begins by moving (`cd <folder> && …`, as Codex shows one run elsewhere) runs
+ * there, the rest of it read from there (the call, without the move).
+ */
+function ranIn(e: Extract<AgentEvent, { type: "tool_start" }>, here?: string): { e: Extract<AgentEvent, { type: "tool_start" }>; here?: string } {
     const command = (e.call.input as { command?: unknown } | undefined)?.command;
-    if (!SHELL_TOOL.test(e.call.name) || typeof command !== "string") return here;
-    const [first, dir, then] = shellWords(command);
-    if (first !== "cd" || !dir || then !== "&&" || /[$`]/.test(dir)) return here;
-    return isAbsolute(dir) ? dir : here ? resolve(here, dir) : here;
+    if (!SHELL_TOOL.test(e.call.name) || typeof command !== "string") return { e, here };
+    const m = /^\s*cd\s+("[^"$`]*"|'[^']*'|[^\s;&|$`'"]+)\s*&&\s*/.exec(command);
+    if (!m) return { e, here };
+    const dir = m[1]!.replace(/^(["'])(.*)\1$/, "$2");
+    const at = isAbsolute(dir) ? dir : here ? resolve(here, dir) : undefined;
+    return { e: { ...e, call: { ...e.call, input: { ...(e.call.input as Record<string, unknown>), command: command.slice(m[0].length) } } }, here: at ?? here };
 }
 
 /** The calls that only move the agent to another worktree: they write nothing there. */
@@ -4398,7 +4404,7 @@ const FILE_EDITS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
  * (`here`, when known) and every path it names, since what it changes there can't be told from its input.
  */
 function reachFrom(snapshots: TurnSnapshots, e: Extract<AgentEvent, { type: "tool_start" }>, here?: string) {
-    here = ranIn(e, here);
+    ({ e, here } = ranIn(e, here));
     const files = editedBy(e, here);
     if (files.length) snapshots.reach(files, "file");
     else snapshots.reach([...(here ? [here] : []), ...reachedBy(e, here)]);

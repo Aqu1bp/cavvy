@@ -784,7 +784,7 @@ export class TurnSnapshots {
     private async freeze(w: Checked, place: TurnPlace, root: string, deadline: number): Promise<TurnPlace["frozen"]> {
         if (!place.from || !place.paths?.length) return undefined;
         const was = (path: string) => own(place.renamed, path) ?? path;
-        const listed = await git(root, ["ls-tree", "-z", "-r", place.from, "--", ...new Set(place.paths.map(was))], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } });
+        const listed = await git(root, ["ls-tree", "-z", "-r", place.from, "--", ...new Set(place.paths.map(was))], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1", GIT_LITERAL_PATHSPECS: "1" } });
         if (listed.code || listed.cut) return undefined;
         const old = new Map<string, Entry>();
         for (const rec of listed.out.toString("utf-8").split("\0")) {
