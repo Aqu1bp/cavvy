@@ -14,7 +14,7 @@ import type { Tool, ToolContext } from "./types";
 type Input = { title: string; prompt: string; why: string; model?: string; effort?: string };
 
 const DESCRIPTION = `Suggest a separate task to the user, as a card they can start as a new session or dismiss. Use it on your own initiative when, while working, you come across a problem unrelated to your task: a bug, a UI glitch, something that doesn't work as it should, a test failing for a reason your change didn't cause. It counts when the problem was already there, is flaky, or was found by a sub-agent or a review. Don't fix it here, and don't just mention it, offer to fix it or ask whether to suggest it: suggest it and carry on. If you mentioned one earlier without suggesting it, suggest it now. Nothing starts until the user presses Start; they choose the model, machine and folder, and may edit the prompt. You get no answer: don't wait for one, and don't bring the suggestion up again unless asked.
-- Not for your own task or any part of it, or for something the user asked for: do that, or say what's left.
+- Not for your own task or any part of it, or for something the user asked for: do that, or say what's left. Not for a problem the user told you they know about.
 - Not for a hunch: say what you saw that shows it.
 - One per problem, never several problems in one; at most 3 a turn.
 - prompt is the new session's first message, self-contained (it hasn't seen this conversation): what's wrong, where (files, commands, steps to reproduce), what you saw, and what done looks like.`;
