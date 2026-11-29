@@ -427,6 +427,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
     const [allPlaces, setAllPlaces] = createSignal(false);
     const incomplete = () => (captured() && recorded()?.incomplete ? incompleteLine(recorded()?.notes) : undefined);
     const one = () => places()[0]!;
+    // What the turn did in another worktree it was already there for; one it made, its branch.
+    const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
     const commits = (n?: number) => (n ? ` · ${plural(n, "commit")}` : "");
     return (
         <Show when={files().length || places().length || incomplete()}>
@@ -489,7 +491,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
                                 <FolderGit2 size={12} />
                                 <span class="truncate mono">{one().branch ?? basename(one().path)}</span>
                             </span>
-                            <button class="btn btn-sm" onClick={() => openWorktreeReview(one().path)}>
+                            <button class="btn btn-sm" onClick={() => reviewPlace(one())}>
                                 Review changes
                             </button>
                         </header>
@@ -498,7 +500,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
                                 <For each={one().top}>
                                     {(f) => (
                                         <li class="chg-file">
-                                            <button class="chg-file-main" onClick={() => openWorktreeReview(one().path, f.path, f.pathToken)}>
+                                            <button class="chg-file-main" onClick={() => reviewPlace(one(), f.path, f.pathToken)}>
                                                 <SplitPath path={f.path} />
                                                 <Show when={f.change === "added"}>
                                                     <span class="tag">new</span>
@@ -510,7 +512,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
                                 </For>
                             </ul>
                             <Show when={(one().files ?? 0) > (one().top?.length ?? 0)}>
-                                <button class="chg-more" onClick={() => openWorktreeReview(one().path)}>
+                                <button class="chg-more" onClick={() => reviewPlace(one())}>
                                     {plural((one().files ?? 0) - (one().top?.length ?? 0), "more file")}
                                 </button>
                             </Show>
@@ -561,7 +563,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
                                             <Show when={r.place.files !== undefined} fallback={<span class="stat" />}>
                                                 <Stat {...r.place} />
                                             </Show>
-                                            <button class="btn btn-sm" onClick={() => (r.own ? reviewTurn() : openWorktreeReview((r.place as TurnPlace).path))}>
+                                            <button class="btn btn-sm" onClick={() => (r.own ? reviewTurn() : reviewPlace(r.place as TurnPlace))}>
                                                 Review
                                             </button>
                                         </div>

@@ -18,7 +18,7 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, TurnPlace } from "../server/protocol";
-import { changedSince, eachLimited, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { changedSince, eachLimited, holderOf, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -53,6 +53,8 @@ export interface TurnCapture {
     durationMs: number;
     /** The repository's other worktrees inside its folder, each with its token (turn-places.ts), UNKNOWN, or THERE. */
     places?: Record<string, string>;
+    /** At a turn's start: where each of those worktrees' HEAD reflog ended (turn-places.ts reflogMark). */
+    reflogs?: Record<string, ReflogMark>;
     /** When it was taken, on the file system's clock (nanoseconds): what changed after it is newer (changedSince). */
     since?: string;
     /** Not saved: at a turn's end, the worktrees it worked in, summed up then, until finish() records them. */
@@ -238,6 +240,16 @@ async function indexEntries(path: string): Promise<number> {
 }
 
 const instances = new WeakMap<FileHistory, WeakMap<Session, TurnSnapshots>>();
+
+/**
+ * Where a turn's agent went (TurnSnapshots.reach, enter): `named`, the folders its writing calls ran in and the paths
+ * they named; `files`, the files its edits wrote (nothing else there); `entered`, the folders it worked from.
+ */
+interface Reach { named: Set<string>; files: Set<string>; entered: Set<string> }
+const noReach = (): Reach => ({ named: new Set(), files: new Set(), entered: new Set() });
+const reachSize = (r: Reach) => r.named.size + r.files.size + r.entered.size;
+/** None of its calls but read-only ones: it can't have changed the folder. */
+const wroteNothing = (r: Reach) => r.named.size === 0 && r.files.size === 0;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A saved turn's places: each a worktree's folder, with counts that are counts. */
 function validPlaces(value: unknown): value is TurnPlace[] {
@@ -245,6 +257,7 @@ function validPlaces(value: unknown): value is TurnPlace[] {
     return Array.isArray(value) && value.every((p) => !!p && typeof p === "object" && typeof p.path === "string" && isAbsolute(p.path)
         && (p.branch === undefined || typeof p.branch === "string") && (p.base === undefined || typeof p.base === "string")
         && count(p.files) && count(p.added) && count(p.removed) && count(p.commits)
+        && (p.from === undefined || (typeof p.from === "string" && OID.test(p.from))) && (p.paths === undefined || (Array.isArray(p.paths) && p.paths.every((f: unknown) => typeof f === "string" && safePath(f))))
         && (p.top === undefined || (Array.isArray(p.top) && p.top.every((f: any) => !!f && typeof f.path === "string" && ["added", "modified", "deleted"].includes(f.change) && count(f.added) && count(f.removed)))));
 }
 const safePath = (p: string) => p.length > 0 && !p.includes("\0") && !isAbsolute(p) && !p.split("/").some((part) => part === ".." || part.toLowerCase() === ".git");
@@ -614,8 +627,8 @@ export class TurnSnapshots {
     private worktreesListed = false;
     /** Which listed worktree folders really are them (turn-places.ts), kept while each folder stays the same one. */
     private checks = new WorktreeChecks();
-    /** Where the open turn worked (reach): only a worktree it reached can be one it worked in. */
-    private reached = new Set<string>();
+    /** Where the open turn worked (reach, enter): only a worktree it reached can be one it worked in. */
+    private reached = noReach();
     /** The tree of what's in the private index, while nothing has gone wrong with it. */
     private lastTree: string | undefined;
     /** The last capture's lists and what it found at each path (stat-files.ts), with what it left out. */
@@ -740,6 +753,12 @@ export class TurnSnapshots {
         return [...this.turns.values()].sort((a, b) => a.id - b.id);
     }
 
+    /** A turn's place (TurnPlace) in another worktree, by the folder `same` says is its; once the turn's end is in. */
+    async placeOf(turnId: number, same: (path: string) => boolean): Promise<TurnPlace | undefined> {
+        await this.settled();
+        return this.turns.get(turnId)?.places?.find((p) => same(p.path));
+    }
+
     /** The session's turns, as the review pane lists them: not those the conversation was rewound to before. */
     shown(): SnapshotTurn[] {
         return this.list().filter((t) => !t.rewound);
@@ -796,14 +815,23 @@ export class TurnSnapshots {
      * the user, can be working there meanwhile. Taken as the turn ends, when it's asked to (end, begin), whatever
      * capture is still queued then.
      */
-    reach(paths: Iterable<string>) {
-        for (const p of paths) if (isAbsolute(p) && this.reached.size < MAX_REACHED) this.reached.add(p);
+    reach(paths: Iterable<string>, how: "named" | "file" = "named") {
+        const into = how === "file" ? this.reached.files : this.reached.named;
+        for (const p of paths) if (isAbsolute(p) && reachSize(this.reached) < MAX_REACHED) into.add(p);
+    }
+
+    /**
+     * The open turn's agent works from `paths` (a CLI says where at each turn's start, a sub-agent where its own
+     * worktree is): that alone changes nothing there, so a worktree it's only in is its place only if it's new.
+     */
+    enter(paths: Iterable<string>) {
+        for (const p of paths) if (isAbsolute(p) && reachSize(this.reached) < MAX_REACHED) this.reached.entered.add(p);
     }
 
     /** What the open turn reached, from now on the next one's. */
-    private takeReached(): Set<string> {
+    private takeReached(): Reach {
         const was = this.reached;
-        this.reached = new Set();
+        this.reached = noReach();
         return was;
     }
 
@@ -812,7 +840,7 @@ export class TurnSnapshots {
         const reached = this.takeReached();
         return this.record(async () => {
             if (this.stopped) return;
-            await this.open(id, prompt, await this.marks(await this.capture(false, reached.size === 0), reached));
+            await this.open(id, prompt, await this.marks(await this.capture(false, wroteNothing(reached)), reached));
         });
     }
 
@@ -823,9 +851,9 @@ export class TurnSnapshots {
     prepare(): Promise<TurnCapture | undefined> {
         let captured: TurnCapture | undefined;
         // The open turn goes on if the prompt doesn't: what it reached stays its own.
-        const reached = new Set(this.reached);
+        const reached: Reach = { named: new Set(this.reached.named), files: new Set(this.reached.files), entered: new Set(this.reached.entered) };
         return this.record(async () => {
-            if (!this.stopped) captured = await this.marks(await this.capture(false, reached.size === 0), reached);
+            if (!this.stopped) captured = await this.marks(await this.capture(false, wroteNothing(reached)), reached);
         }).then(() => captured);
     }
 
@@ -880,7 +908,7 @@ export class TurnSnapshots {
         return this.record(async () => {
             if (!this.active || this.stopped) return;
             // No turn starts here: only the worktrees this one reached are looked at.
-            const captured = await this.marks(await this.capture(true, reached.size === 0), reached, false);
+            const captured = await this.marks(await this.capture(true, wroteNothing(reached)), reached, false);
             if (this.stopped) return;
             const ended = this.close(captured ?? { incomplete: true, notes: ["The repository is no longer available."], skipped: pathMap(), durationMs: 0 });
             // Queued now, before this resolves: settled() finds it.
@@ -937,6 +965,7 @@ export class TurnSnapshots {
         const out = structuredClone(last.result);
         out.durationMs = 0;
         delete out.places;
+        delete out.reflogs;
         delete out.since;
         delete out.worked;
         return out;
@@ -1101,7 +1130,7 @@ export class TurnSnapshots {
      * files looked at, and an end no turn starts from (`whole` false) takes tokens of only those. Not when either end
      * went unmarked.
      */
-    private async marks(captured: TurnCapture | undefined, reached: ReadonlySet<string> = new Set(), whole = true): Promise<TurnCapture | undefined> {
+    private async marks(captured: TurnCapture | undefined, reached: Reach = noReach(), whole = true): Promise<TurnCapture | undefined> {
         if (!captured?.root || this.stopped || !this.worktreesListed) return captured;
         const deadline = Date.now() + 1500;
         // First: whatever changes after this counts as after it.
@@ -1114,7 +1143,8 @@ export class TurnSnapshots {
         const lazy = whole && since !== undefined;
         const start = this.active?.start;
         const listed = this.worktrees;
-        const reachedOnes = start && reached.size ? reachedPlaces(listed, [root, ...listed.map((w) => w.path)], reached) : [];
+        const folders = [root, ...listed.map((w) => w.path)];
+        const reachedOnes = start && reachSize(reached) ? reachedPlaces(listed, folders, [...reached.named, ...reached.files, ...reached.entered]) : [];
         // Only folders that really are those worktrees are read (one swapped for a link isn't); the rest go unmarked.
         const verify = (ws: readonly Worktree[]) => eachLimited(ws, 4, (w) => this.checks.check(root, w)).then((all) => all.filter((w): w is Checked => w !== undefined));
         const candidates = await verify(reachedOnes);
@@ -1126,15 +1156,23 @@ export class TurnSnapshots {
         });
         const after = Object.fromEntries(marked.map((w, i) => [w.path, tokens[i]!]));
         captured.places = after;
+        // Where a turn starts: where each one's commits stood, for what it commits there to be told from what was there.
+        if (whole) {
+            const marks = await eachLimited(marked, 4, reflogMark);
+            captured.reflogs = Object.fromEntries(marked.flatMap((w, i) => (marks[i] ? [[w.path, marks[i]!]] : [])));
+        }
         if (since !== undefined) captured.since = String(since);
         const before = start?.places;
         if (before && !this.stopped) {
             const from = start.since !== undefined && /^\d+$/.test(start.since) ? BigInt(start.since) : undefined;
-            // New since it began, or its HEAD, branch or staging moved; else any of its files changed since.
+            // Where it wrote: a file an edit named, or a folder a command ran in or named. Only being in a folder isn't.
+            const wrote = new Set(reachedPlaces(candidates, folders, [...reached.named, ...reached.files]).map((w) => w.path));
+            // New since it began, or (where it wrote) its HEAD, branch or staging moved, or any of its files changed since.
             const changed = await eachLimited(candidates, 4, async (w) => {
                 const was = before[w.path], now = after[w.path];
                 if (was === UNKNOWN || now === UNKNOWN) return false;
                 if (was === undefined) return true;
+                if (!wrote.has(w.path)) return false;
                 if (was === THERE || now === THERE) {
                     if (from === undefined) return false;
                     if ((await movedSince(w, from)) === true) return true;
@@ -1144,7 +1182,20 @@ export class TurnSnapshots {
             const worked = candidates.filter((_, i) => changed[i]);
             if (worked.length) {
                 const until = Date.now() + 3000;
-                captured.worked = await eachLimited(worked, 4, (w) => summarize(w, until));
+                // Where its every write named its file, just those files are its own: another session can be at work there too.
+                const holder = holderOf(folders);
+                const loose = new Set([...reached.named].map((p) => holder(p)?.folder));
+                const files = new Map<string, Set<string>>();
+                for (const p of reached.files) {
+                    const at = holder(p);
+                    if (at && at.rel && !at.rel.startsWith("..")) files.set(at.folder, (files.get(at.folder) ?? new Set()).add(at.rel));
+                }
+                const startedAt = this.active!.startedAt;
+                const mark = (w: Worktree) => {
+                    const m = start.reflogs?.[w.path];
+                    return m && typeof m.gitDir === "string" && typeof m.size === "number" ? m : undefined;
+                };
+                captured.worked = await eachLimited(worked, 4, (w) => summarize(w, until, { startedAt, since: from, made: before[w.path] === undefined, mark: mark(w), files: loose.has(w.path) ? undefined : files.get(w.path) }));
             }
         }
         return captured;

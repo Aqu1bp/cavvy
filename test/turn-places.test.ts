@@ -47,15 +47,16 @@ function work(path: string, tag: string) {
     write(path, `${tag}.txt`, "new\nfile\nhere\n");
 }
 
-test("a turn that works in a worktree inside the folder lists it as a place: its branch against main, committed or not", async () => {
+test("a turn that works in a worktree inside the folder lists it as a place: what it changed there since it began, committed or not", async () => {
     const { wt, snapshots } = setup(["home", "idle"]);
+    const startHead = git(wt("home"), ["rev-parse", "HEAD"]).trim();
     await snapshots.begin(1, "port the home screen");
     // As a tool call names a file there.
     snapshots.reach([join(wt("home"), "a.txt")]);
     work(wt("home"), "home");
     await snapshots.end();
     const info = await snapshots.changes({ scope: "turn", turnId: 1 });
-    expect(info.places?.map((p) => [p.path, p.branch, p.base, p.files, p.added, p.removed, p.commits])).toEqual([[wt("home"), "agent/home", "main", 2, 4, 0, 1]]);
+    expect(info.places?.map((p) => [p.path, p.branch, p.from, p.files, p.added, p.removed, p.commits])).toEqual([[wt("home"), "agent/home", startHead, 2, 4, 0, 1]]);
     expect(info.places![0]!.top).toEqual([
         { path: "home.txt", change: "added", added: 3, removed: 0 },
         { path: "a.txt", change: "modified", added: 1, removed: 0 },

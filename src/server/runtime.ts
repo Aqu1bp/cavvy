@@ -83,7 +83,8 @@ import { RpcError } from "./rpc-error";
 import { fileDiff, textOf as bufText, trimInput } from "./diffs";
 import { gitChanges, gitLog } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
-import { sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
+import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
+import { turnInPlace } from "../agent/turn-places";
 import { excludeManagedWorktrees, mainCheckoutOf } from "./worktrees";
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
@@ -99,6 +100,7 @@ import type {
     Block,
     ChangesInfo,
     GitChangesInfo,
+    TurnPlace,
     SessionWorktreeInfo,
     GitCommitHead,
     GitCommitInfo,
@@ -5394,11 +5396,16 @@ export class Runtime {
     async gitChanges(req: { scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean }): Promise<GitChangesInfo> {
         const { worktree, pathToken, baseToken, ...rest } = req;
         let other: { real: string; gitDir: string } | undefined;
+        let place: TurnPlace | undefined;
         if (worktree !== undefined) {
             const w = await sessionWorktree(this.ws.cwd, worktree);
             if (!w.current) {
-                // Turns are snapshots of the session's own folder.
-                if (rest.scope === "turn" || rest.scope === "last-turn" || rest.scope === "session") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
+                // A turn of this session's in another worktree: what it recorded doing there (TurnPlace). Turns' snapshots are of its own folder.
+                if (rest.scope === "last-turn" || rest.scope === "session") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
+                if (rest.scope === "turn") {
+                    place = await TurnSnapshots.for(this.session, this.ws.cwd)?.placeOf(rest.turnId!, (path) => sameFolder(path, w.real));
+                    if (!place) throw new RpcError("That turn didn't work in this worktree.", "not_found");
+                }
                 other = w;
             }
         }
@@ -5407,7 +5414,13 @@ export class Runtime {
         if (pathToken !== undefined) rest.path = this.gitHandles.resolve("path", root, pathToken);
         if (baseToken !== undefined) rest.base = this.gitHandles.resolve("ref", root, baseToken);
         try {
-            const info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, TurnSnapshots.for(this.session, this.ws.cwd));
+            let info: GitChangesInfo;
+            if (other && place) {
+                // From where it stood as the turn began, only the turn's files; one the turn made: its branch.
+                const scoped = place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base };
+                info = await gitChanges(other.real, { ...scoped, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
+                info = turnInPlace(info, place, rest.turnId!);
+            } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, TurnSnapshots.for(this.session, this.ws.cwd));
             return this.gitHandles.shown(info, root);
         } catch (e) {
             throw redactedError(e);

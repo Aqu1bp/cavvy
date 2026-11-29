@@ -1345,13 +1345,18 @@ export class Agent {
         const snapshots = this.turnSnapshots;
         if (!snapshots) return;
         if (e.type === "cwd") {
+            // Working there isn't changing it: only what its writing calls do there is (a CLI says where it works at
+            // each turn's start, and moves for a read-only `cd`). A worktree it moved into that's new is its own.
             this.workingAt = e.cwd;
-            snapshots.reach([e.cwd]);
+            snapshots.enter([e.cwd]);
         } else if (e.type === "tool_start") {
             const here = this.workingAt ?? this.state.cwd;
-            if (!readsOnly(e)) snapshots.reach([here, ...reachedBy(e, here)]);
+            if (!readsOnly(e)) reachFrom(snapshots, e, here);
         } else if (e.type === "subagent") {
-            snapshots.reach(reachedBy(e.event));
+            let inner = e.event;
+            while (inner.type === "subagent") inner = inner.event;
+            if (inner.type === "cwd") snapshots.enter([inner.cwd]);
+            else if (inner.type === "tool_start" && !readsOnly(inner)) reachFrom(snapshots, inner);
         }
     }
 
@@ -4016,8 +4021,8 @@ export class Agent {
         if (def.isolation === "worktree") {
             try {
                 worktree = await createAgentWorktree({ cwd: this.state.cwd, projectRoot: this.state.projectRoot, agent: def.name });
-                // Its turn reaches the worktree its sub-agent works in (whose calls may name paths relative to it).
-                this.turnSnapshots?.reach([worktree.path]);
+                // Its turn made the worktree its sub-agent works in: a place of its own (whose calls may name paths relative to it).
+                this.turnSnapshots?.enter([worktree.path]);
             } catch (e) {
                 return fail(`Couldn't create a git worktree for the ${def.name} agent (it has isolation: worktree): ${redact((e as Error).message ?? String(e))}`);
             }
@@ -4319,19 +4324,49 @@ export function readOnlyBackendMode(mode: PermissionMode, provider: string): Per
 /** A call that only reads (Read, Grep, a read-only command, as the permission check takes them): it can't have changed a worktree it names. */
 function readsOnly(e: Extract<AgentEvent, { type: "tool_start" }>): boolean {
     const tool = e.tool;
-    if (!tool) return false;
     const input = (e.call.input ?? {}) as Record<string, unknown>;
     try {
+        // An agent CLI's calls come by name alone (Claude Code's, Codex's and ACP agents' are shown as Cavvy's tools).
+        if (!tool) return CLI_READS.has(e.call.name) || (SHELL_TOOL.test(e.call.name) && typeof input.command === "string" && isReadOnlyCommand(input.command));
         return tool.category === "read" || isReadOnly(tool, input) || (tool.name === "Bash" && isReadOnlyCommand(String(input.command ?? "")));
     } catch {
         return false;
     }
 }
 
+/** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */
+const CLI_READS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "BashOutput", "TaskOutput", "TodoWrite", "ToolSearch"]);
+
+/** The tools that write one file, at the path they name: what they change is that file and nothing else. */
+const FILE_EDITS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+
+/**
+ * What a writing call reaches (TurnSnapshots.reach): a file edit, just its file; anything else, the folder it runs in
+ * (`here`, when known) and every path it names, since what it changes there can't be told from its input.
+ */
+function reachFrom(snapshots: TurnSnapshots, e: Extract<AgentEvent, { type: "tool_start" }>, here?: string) {
+    const files = editedBy(e, here);
+    if (files.length) snapshots.reach(files, "file");
+    else snapshots.reach([...(here ? [here] : []), ...reachedBy(e, here)]);
+}
+
+/** The files a call that writes just them names (FILE_EDITS), absolute or relative to `here`. */
+function editedBy(e: AgentEvent, here?: string): string[] {
+    if (e.type !== "tool_start" || !FILE_EDITS.has(e.call.name)) return [];
+    const input = (e.call.input ?? {}) as Record<string, unknown>;
+    const out: string[] = [];
+    for (const k of ["file_path", "notebook_path", "filePath", "path"]) {
+        const v = input[k];
+        if (typeof v !== "string" || !v || v.startsWith("~")) continue;
+        if (isAbsolute(v)) out.push(v);
+        else if (here) out.push(resolve(here, v));
+    }
+    return out;
+}
+
 /** The paths a tool call names (absolute, or relative to `here` when that's known), a sub-agent's nested ones too; none for one that only reads. */
 function reachedBy(e: AgentEvent, here?: string): string[] {
     if (e.type === "subagent") return reachedBy(e.event);
-    if (e.type === "cwd") return [e.cwd];
     if (e.type !== "tool_start" || readsOnly(e)) return [];
     const input = (e.call.input ?? {}) as Record<string, unknown>;
     const out = toolPaths({ name: e.call.name, input }, undefined, here);

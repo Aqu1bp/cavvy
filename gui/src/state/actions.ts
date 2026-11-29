@@ -264,9 +264,12 @@ export function openReview(path?: string, scope?: ReviewScope, turnId?: number, 
     setReview({ path, scope, turnId, ...(path !== undefined && token ? { token } : {}) });
 }
 
-/** The diff reader on another worktree of the session's repository, on its branch: at `path` (relative to it), if given; `token` when its name was shown redacted. */
-export function openWorktreeReview(worktree: string, path?: string, token?: string) {
-    setReview({ worktree, ...(path !== undefined ? { path, ...(token ? { token } : {}) } : {}) });
+/**
+ * The diff reader on another worktree of the session's repository: on its branch, or (`turnId`) on what that turn did
+ * there; at `path` (relative to it), if given; `token` when its name was shown redacted.
+ */
+export function openWorktreeReview(worktree: string, path?: string, token?: string, turnId?: number) {
+    setReview({ worktree, ...(turnId !== undefined ? { scope: "turn" as const, turnId } : {}), ...(path !== undefined ? { path, ...(token ? { token } : {}) } : {}) });
 }
 
 /** Stop a delegated task (or every one running); Task sub-agents stop with the turn. */

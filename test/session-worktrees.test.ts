@@ -116,6 +116,34 @@ describe("session.gitChanges with a worktree", () => {
         }
     });
 
+    test("a turn's place in another worktree reads as that turn: from where it began, only its files", async () => {
+        const { linked, engine, call } = await setup("turn place");
+        try {
+            const id = [...engine.runtimes.keys()][0]!;
+            const rt = engine.runtimes.get(id) as any;
+            const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
+            const snapshots = TurnSnapshots.for(rt.session, rt.ws.cwd)!;
+            await snapshots.begin(1, "edit the feature");
+            snapshots.reach([join(linked, "feature.txt")], "file");
+            writeFileSync(join(linked, "feature.txt"), "one\ntwo\n");
+            // Another session there meanwhile.
+            writeFileSync(join(linked, "theirs.txt"), "theirs\n");
+            await snapshots.end();
+            await snapshots.settled();
+            const cp = snapshots.list().at(-1)!.id;
+            const turn = await call<GitChangesInfo>("session.gitChanges", { scope: "turn", turnId: cp, worktree: linked });
+            expect(turn.scope).toBe("turn");
+            expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["feature.txt", 1, 0]]);
+            // Its branch, as before: everything on it.
+            const branch = await call<GitChangesInfo>("session.gitChanges", { scope: "branch", worktree: linked });
+            expect(branch.files.map((f) => f.path).sort()).toEqual(["feature.txt", "readme.txt", "theirs.txt"]);
+            // A turn that didn't work there.
+            await expect(call("session.gitChanges", { scope: "turn", turnId: cp + 1, worktree: linked })).rejects.toMatchObject({ code: "not_found" });
+        } finally {
+            await engine.stop();
+        }
+    });
+
     test("refuses any folder git doesn't list as one of the repository's worktrees", async () => {
         const { main, linked, engine, call } = await setup("refusing");
         const other = repo("refusing other repo");

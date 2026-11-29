@@ -1744,10 +1744,17 @@ export interface TurnPlace {
     files?: number;
     added?: number;
     removed?: number;
-    /** Commits on it since it left the base. */
+    /** Commits on it since it left the base, or (with `from`) since the turn began. */
     commits?: number;
     /** The files with the most lines changed, the most first. `pathToken`: the name hides a registered value (GitFileDiff.pathToken). */
     top?: { path: string; change: "added" | "modified" | "deleted"; added: number; removed: number; pathToken?: string }[];
+    /**
+     * A worktree that was there before the turn: the commit its HEAD was at as the turn began. Its counts are of what
+     * changed since then in the turn's files only, not of its whole branch (`base` is unset then).
+     */
+    from?: string;
+    /** With `from`: the turn's files there (relative to it), when there aren't too many to keep. */
+    paths?: string[];
 }
 
 /** A confirmation snapshot; the server rechecks the destination and HEAD before publishing. */

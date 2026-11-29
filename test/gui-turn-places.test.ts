@@ -49,6 +49,8 @@ test("a card's Review opens that worktree on its branch against main, even when 
     expect(requestWorktree({ scope: "turn" }, wt)).toEqual({ worktree: wt, scope: "branch", base: undefined, own: { scope: "turn", base: undefined } });
     // Already on it, in its Uncommitted view against another base: back to its branch against main.
     expect(requestWorktree({ worktree: wt, scope: "uncommitted", base: "release", own: { scope: "turn" } }, wt)).toEqual({ worktree: wt, scope: "branch", base: undefined, own: { scope: "turn" } });
+    // A place the turn found there already: on what the turn did there.
+    expect(requestWorktree({ scope: "uncommitted" }, wt, true)).toEqual({ worktree: wt, scope: "turn", base: undefined, own: { scope: "uncommitted", base: undefined } });
 });
 
 test("an incomplete snapshot is one line: how many paths it left out, the reasons in the tooltip", () => {
