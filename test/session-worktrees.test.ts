@@ -113,6 +113,15 @@ describe("who else wrote where a turn worked (Engine.othersIn)", () => {
             turns.push(turn("t3", [tool("w1", "Bash", { command: "bun run build" }, since + 5)], since + 4));
             expect(engine.othersIn(self, [linked, main], since, [main, linked]).get(linked)).toEqual([{ sessionId: there.state.id, label: "Untitled session" }]);
             expect(engine.othersIn(self, [linked, main], since, [main, linked]).get(main)).toBeUndefined();
+            // A long command begun before the turn, still running during it, or ended since it began: counted.
+            turns.splice(0, turns.length, turn("t4", [{ ...tool("w2", "Bash", { command: "bun run watch" }, since - 30), status: "running" }], since - 31));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)?.map((o) => o.sessionId)).toEqual([there.state.id]);
+            turns.splice(0, turns.length, turn("t5", [{ ...tool("w3", "Bash", { command: "bun run watch" }, since - 30), durationMs: 40 }], since - 31, since + 10));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)?.map((o) => o.sessionId)).toEqual([there.state.id]);
+            // One that ended before the turn began: not.
+            turns.splice(0, turns.length, turn("t6", [{ ...tool("w4", "Bash", { command: "bun run build" }, since - 30), durationMs: 20 }], since - 31, since - 5));
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
+            turns.splice(0, turns.length, turn("t3", [tool("w1", "Bash", { command: "bun run build" }, since + 5)], since + 4));
             // The asking session's own side chat is its own.
             rt.side = { of: self.id, context: [] } as any;
             expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();

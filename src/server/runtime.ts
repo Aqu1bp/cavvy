@@ -3583,10 +3583,11 @@ export class Runtime {
 
     /**
      * Where this session's calls, and its sub-agents', may have written since `since` (Date.now()), by the calls that
-     * began since then and ran (writesOf): another session's turn says so when it's where that turn worked too.
+     * ran at some point since then (writesOf): another session's turn says so when it's where that turn worked too.
      */
     writesSince(since: number): { own: string[]; agents: { id: string; label: string; paths: string[] }[] } {
-        const ran = (b: Block): b is ToolBlock => b.t === "tool" && (b.startedAt ?? 0) >= since && (b.status === "ok" || b.status === "error" || b.status === "running");
+        // Running at some point since then: begun since, still running, or ended since (a long command begun before).
+        const ran = (b: Block): b is ToolBlock => b.t === "tool" && b.startedAt !== undefined && (b.status === "running" || ((b.status === "ok" || b.status === "error") && (b.startedAt >= since || (b.durationMs !== undefined && b.startedAt + b.durationMs >= since))));
         const own: string[] = [];
         const here = this.workingIn?.path ?? this.ws.cwd;
         for (let i = this.view.turns.length - 1; i >= 0; i--) {
