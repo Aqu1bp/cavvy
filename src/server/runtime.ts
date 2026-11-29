@@ -826,8 +826,9 @@ export class Runtime {
         this.toolState.wakes!.onReady(() => this.wake());
         // The user's other sessions, for its agent to list, read, send to and start.
         this.toolState.peers = appPeers(engine.peerHost(), this, () => engine.farPeers());
-        // Tasks its agent comes across, as cards the user starts or dismisses.
-        this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
+        // Tasks its agent comes across, as cards the user starts or dismisses. Not a side chat's: it's a question beside
+        // its session, closed with its tab, and has no row to count them on.
+        if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
         this.reviewer = ws.settings.reviewModel;

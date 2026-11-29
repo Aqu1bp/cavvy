@@ -55,6 +55,16 @@ const lastText = (messages: Message[]) => {
 };
 
 describe("a side chat", () => {
+    test("isn't offered SuggestTask: its session is", async () => {
+        const { engine, c, id, rt } = await parentWithTurn("hello there");
+        const { id: sideId } = (await engine.handle(c, "session.sideChat", { id, text: "what was my first message?" })) as { id: string };
+        const side = engine.runtimes.get(sideId)!;
+        await until(() => side.idle && side.session.messageCount >= 2);
+        const names = (r: typeof rt) => r.tools().map((t) => t.name);
+        expect(names(rt)).toContain("SuggestTask");
+        expect(names(side)).not.toContain("SuggestTask");
+    });
+
     test("is given the conversation, answers about it, and adds nothing to it", async () => {
         const { engine, c, events, id, rt } = await parentWithTurn("hello there");
         const before = rt.session.messages.length;
