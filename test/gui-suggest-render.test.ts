@@ -157,6 +157,22 @@ test("Enter in the title doesn't start it; the Start button does", async () => {
     }
 });
 
+test("a prompt is sent as it's measured: without the blank space around it", async () => {
+    const c = card();
+    try {
+        // As long as a prompt may be, with a few blank lines after: Start is on, and what's sent is what was counted.
+        const value = `${"x".repeat(20_000)}\n\n\n\n\n`;
+        c.byClass("sg-prompt")!.props.onInput({ currentTarget: { value } });
+        const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
+        expect(start.props.disabled).toBe(false);
+        start.props.onClick();
+        await Bun.sleep(0);
+        expect(c.starts[0].prompt).toHaveLength(20_000);
+    } finally {
+        c.dispose();
+    }
+});
+
 test("picking another model, or turning New worktree off, clears the last Start's news", async () => {
     const c = card({ cwd: "/home/me/r1" });
     try {
