@@ -9,12 +9,12 @@ import type { AccountInfo, ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshProviders, reportError, rpc } from "../state/app";
 import { connectCli } from "../state/actions";
 import { addAccountFor, terminalActions } from "../state/ui";
-import { machine } from "../lib/platform";
+import { machine, openExternal } from "../lib/platform";
 import type { Rpc } from "../lib/rpc";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { Menu } from "./ui/Menu";
 import { Dialog } from "./ui/Dialog";
-import { Ellipsis } from "lucide-solid";
+import { Ellipsis, ExternalLink } from "lucide-solid";
 import { Spinner } from "./ui/bits";
 import "../styles/subscription-grid.css";
 
@@ -208,7 +208,19 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
                     </Match>
                     <Match when={!cli()?.installed}>
                         <Show when={q.head} fallback={<span />}>
-                            <Show when={(pr() ?? any())?.agentCli?.installable} fallback={<span class="sg-muted" data-tip={(pr() ?? any())?.agentCli?.install}>Not installed</span>}>
+                            <Show
+                                when={(pr() ?? any())?.agentCli?.installable}
+                                fallback={
+                                    // No installer to run from here (Antigravity's): its install page, as the provider's own row has it.
+                                    <Show when={(pr() ?? any())?.keyUrl} fallback={<span class="sg-muted" data-tip={(pr() ?? any())?.agentCli?.install}>Not installed</span>}>
+                                        {(url) => (
+                                            <button class="link-btn sg-install-link" data-tip={(pr() ?? any())?.agentCli?.install} aria-label={`Install ${(pr() ?? any())!.name} on ${q.c.label}: opens its install page`} onClick={() => void openExternal(url())}>
+                                                Install <ExternalLink size={11} />
+                                            </button>
+                                        )}
+                                    </Show>
+                                }
+                            >
                                 <Show
                                     when={cli()?.installError}
                                     fallback={<button class="link-btn" aria-label={`Install ${(pr() ?? any())!.name} on ${q.c.label}`} onClick={() => install(q.c, (pr() ?? any())!)}>Install</button>}
