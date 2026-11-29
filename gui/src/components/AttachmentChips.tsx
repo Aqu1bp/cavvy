@@ -1,18 +1,22 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
-import { FileText, FileX, File as FileIcon, TextCursorInput, X } from "lucide-solid";
-import { extensionOf, formatSize, previewNow, previewOf, tintOf, type Attachment, type ImageAttachment } from "../lib/attachments";
+import { ArrowDown, FileX, File as FileIcon, Image as ImageIcon, MessageSquareText, Type, X } from "lucide-solid";
+import { extensionOf, formatSize, previewNow, previewOf, type Attachment, type ImageAttachment } from "../lib/attachments";
 import { plural } from "../lib/format";
 import { setViewedImage } from "../state/ui";
+import { Markdown } from "./blocks/Markdown";
 
-/** The chip shows at once; its thumbnail, made in a worker, when it's ready. */
-function Preview(p: { image: ImageAttachment }) {
+/** Under this (its longer side, in pixels) an image is too small to make out in a chip: its name is shown instead. */
+const TINY = 24;
+
+/** The chip shows at once; its thumbnail, made in a worker, when it's ready. `onSize`: how big it is, once drawn (0 × 0: it couldn't be). */
+function Preview(p: { image: ImageAttachment; onSize: (w: number, h: number) => void }) {
     const [src, setSrc] = createSignal<string>();
     let live = true;
     onCleanup(() => (live = false));
     void previewOf(p.image).then((u) => live && setSrc(u));
     return (
         <Show when={src()}>
-            <img src={src()} alt={p.image.name} />
+            <img src={src()} alt={p.image.name} onLoad={(e) => p.onSize(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)} onError={() => p.onSize(0, 0)} />
         </Show>
     );
 }
@@ -22,7 +26,7 @@ function Preview(p: { image: ImageAttachment }) {
  * file (its kind on a tinted tile, its name, a few words on it). A refused one says why; a PDF the model can't
  * read says so. An image opens full size, text to read, and a paste can go back into the box as text.
  */
-export function AttachmentChips(p: { items: Attachment[]; readsPdf: boolean; blocked?: string; onRemove: (i: number) => void; onToText: (i: number) => void }) {
+export function AttachmentChips(p: { items: Attachment[]; readsPdf: boolean; blocked?: string; onRemove: (i: number) => void; onToText?: (i: number) => void }) {
     const [open, setOpen] = createSignal<Attachment>();
     /** The viewer on this image, the whole of it (not the thumbnail), stepping through the others attached. */
     const view = (img: ImageAttachment, from: Element) => {
@@ -35,24 +39,45 @@ export function AttachmentChips(p: { items: Attachment[]; readsPdf: boolean; blo
     };
     const Remove = (r: { name: string; i: number }) => (
         <button class="att-x" title="Remove" aria-label={`Remove ${r.name}`} onClick={() => p.onRemove(r.i)}>
-            <X size={10} stroke-width={2.5} />
+            <X size={11} stroke-width={2.6} />
         </button>
     );
     return (
-        <div class="attachments-wrap">
-            <div class="attachments">
+        <div class="atts">
+            <div class="atts-list">
                 <For each={p.items}>
                     {(a, i) => (
                         <Switch>
                             <Match when={a.kind === "image" && a}>
-                                {(img) => (
-                                    <div class="att att-image" title={`${img().name} · ${formatSize(img().size)}`}>
-                                        <button class="att-open" aria-label={`View ${img().name}`} onClick={(e) => view(img(), e.currentTarget)}>
-                                            <Preview image={img()} />
-                                        </button>
-                                        <Remove name={img().name} i={i()} />
-                                    </div>
-                                )}
+                                {(img) => {
+                                    const [size, setSize] = createSignal<[number, number]>();
+                                    /** Too small to make out at the chip's size, or not drawn: a card with its name, as a file's. */
+                                    const named = () => {
+                                        const s = size();
+                                        return Boolean(s && Math.max(s[0], s[1]) < TINY);
+                                    };
+                                    /** Smaller than the chip: shown at its own size, not blown up. */
+                                    const small = () => {
+                                        const s = size();
+                                        return Boolean(s && (s[0] < 52 || s[1] < 52));
+                                    };
+                                    return (
+                                        <span class={`att ${named() ? "att-file" : "att-image"} ${small() ? "small" : ""}`} title={`${img().name} · ${formatSize(img().size)}`}>
+                                            <button class={named() ? "att-main" : "att-thumb"} aria-label={`View ${img().name}`} onClick={(e) => view(img(), e.currentTarget)}>
+                                                <Show when={named()} fallback={<Preview image={img()} onSize={(w, h) => setSize([w, h])} />}>
+                                                    <span class="att-ext" aria-hidden="true">
+                                                        <ImageIcon size={13} />
+                                                    </span>
+                                                    <span class="att-text">
+                                                        <span class="att-name">{img().name}</span>
+                                                        <span class="att-meta">{size()![0] ? `${size()![0]}×${size()![1]} · ${formatSize(img().size)}` : formatSize(img().size)}</span>
+                                                    </span>
+                                                </Show>
+                                            </button>
+                                            <Remove name={img().name} i={i()} />
+                                        </span>
+                                    );
+                                }}
                             </Match>
                             <Match when={a.kind !== "image" && a}>
                                 {(f) => {
@@ -63,47 +88,49 @@ export function AttachmentChips(p: { items: Attachment[]; readsPdf: boolean; blo
                                         return undefined;
                                     };
                                     const pasted = () => f().kind === "text" && Boolean((f() as { pasted?: boolean }).pasted);
+                                    /** Brought back from the side chat: marked as the side chat's tab is. */
+                                    const sideChat = () => f().kind === "text" && (f() as { from?: string }).from === "side-chat";
+                                    // A brought-back answer's size in bytes says nothing: its lines only.
                                     const meta = () => {
                                         const x = f();
-                                        return x.kind === "text" ? `${plural(x.lines, "line")} · ${formatSize(x.size)}` : formatSize(x.size);
+                                        return x.kind === "text" ? (sideChat() ? plural(x.lines, "line") : `${plural(x.lines, "line")} · ${formatSize(x.size)}`) : formatSize(x.size);
                                     };
-                                    const ext = () => (pasted() ? undefined : extensionOf(f().name));
+                                    const ext = () => (pasted() || sideChat() ? undefined : extensionOf(f().name));
                                     const isOpen = () => shown() === f();
-                                    const Body = () => (
-                                        <>
-                                            <span class="att-tile" data-tint={problem() ? "bad" : tintOf(f().name)} aria-hidden="true">
-                                                <Switch fallback={<FileIcon size={16} />}>
-                                                    <Match when={problem()}>
-                                                        <FileX size={16} />
-                                                    </Match>
-                                                    <Match when={pasted()}>
-                                                        <FileText size={16} />
-                                                    </Match>
-                                                    <Match when={ext()}>{(e) => <span class={`att-ext ${e().length > 3 ? "long" : ""}`}>{e()}</span>}</Match>
-                                                </Switch>
-                                            </span>
-                                            <span class="att-body">
-                                                <span class="att-name truncate">{f().name}</span>
-                                                {/* A model that can't read it: the note under the tiles says so, and what to do. */}
-                                                <span class="att-meta truncate">{f().kind === "refused" ? problem() : meta()}</span>
-                                            </span>
-                                        </>
-                                    );
+                                    // Its kind on the tile: the extension (a paste and a side chat's answer read as text), or a mark.
+                                    const kind = () => (pasted() || sideChat() ? "txt" : (ext() ?? "").toLowerCase());
+                                    const canOpen = () => f().kind === "text";
                                     return (
-                                        <div class={`att att-file ${problem() ? "refused" : ""} ${isOpen() ? "open" : ""}`} title={problem() ? `${f().name}: ${problem()}` : f().name}>
+                                        <span class="att att-file" data-refused={problem() ? "" : undefined} data-open={isOpen() ? "" : undefined} title={problem() ? `${f().name}: ${problem()}` : f().name}>
                                             {/* Text opens below to read; anything else is only what it is. */}
-                                            <Show when={f().kind === "text"} fallback={<span class="att-card"><Body /></span>}>
-                                                <button class="att-card" aria-expanded={isOpen()} aria-label={`${isOpen() ? "Hide" : "Show"} ${f().name}`} onClick={() => setOpen(isOpen() ? undefined : f())}>
-                                                    <Body />
-                                                </button>
-                                            </Show>
-                                            <Show when={pasted()}>
-                                                <button class="att-act" title="Put it back in the box as text" aria-label="Put the pasted text back in the box" onClick={() => p.onToText(i())}>
-                                                    <TextCursorInput size={14} />
+                                            <button class="att-main" disabled={!canOpen()} aria-expanded={canOpen() ? isOpen() : undefined} aria-label={canOpen() ? `${isOpen() ? "Hide" : "Show"} ${f().name}` : undefined} onClick={() => setOpen(isOpen() ? undefined : f())}>
+                                                <span class="att-ext" data-ext={kind() || undefined} aria-hidden="true">
+                                                    <Switch fallback={<FileIcon size={13} />}>
+                                                        <Match when={problem()}>
+                                                            <FileX size={13} />
+                                                        </Match>
+                                                        <Match when={pasted()}>
+                                                            <Type size={13} />
+                                                        </Match>
+                                                        <Match when={sideChat()}>
+                                                            <MessageSquareText size={13} />
+                                                        </Match>
+                                                        <Match when={ext()}>{(e) => e().slice(0, 4)}</Match>
+                                                    </Switch>
+                                                </span>
+                                                <span class="att-text">
+                                                    <span class="att-name">{pasted() ? "Pasted text" : f().name}</span>
+                                                    {/* A model that can't read it: the note under the tiles says so, and what to do. */}
+                                                    <span class="att-meta">{problem() ?? meta()}</span>
+                                                </span>
+                                            </button>
+                                            <Show when={pasted() && p.onToText}>
+                                                <button class="att-back" title="Put back as text" aria-label="Put back as text" onClick={() => p.onToText?.(i())}>
+                                                    <ArrowDown size={12} />
                                                 </button>
                                             </Show>
                                             <Remove name={f().name} i={i()} />
-                                        </div>
+                                        </span>
                                     );
                                 }}
                             </Match>
@@ -111,9 +138,12 @@ export function AttachmentChips(p: { items: Attachment[]; readsPdf: boolean; blo
                     )}
                 </For>
             </div>
-            <Show when={shown()}>{(t) => <pre class="attachment-preview mono">{t().text.length > 100_000 ? `${t().text.slice(0, 100_000)}\n… (${plural(t().lines, "line")} in all)` : t().text}</pre>}</Show>
+            <Show when={shown()}>
+                {/* A side chat's answer reads as it did there, not as the Markdown it was written in. */}
+                {(t) => (t().from === "side-chat" ? <div class="att-preview prose"><Markdown text={t().text} class="small" /></div> : <pre class="att-preview" tabIndex={0}>{t().text.length > 100_000 ? `${t().text.slice(0, 100_000)}\n… (${plural(t().lines, "line")} in all)` : t().text}</pre>)}
+            </Show>
             <Show when={p.blocked}>
-                <div class="attachments-note">{p.blocked}</div>
+                <p class="atts-note">{p.blocked}</p>
             </Show>
         </div>
     );
