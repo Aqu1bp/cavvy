@@ -35,6 +35,11 @@ const ORDER = ["claude-code", "codex", "plans", "api"] as const;
  * plan and whose saved turns don't say which.
  */
 const PLAN_CLIS = new Set(["antigravity", "grok"]);
+/**
+ * Codex's models that OpenAI doesn't sell by the token: the reviewer its auto-review runs approvals past. Its
+ * transcripts name no other model for it and no price list has it, so there's nothing to count it at.
+ */
+const UNLISTED = new Set(["codex-auto-review"]);
 
 /**
  * A sign-in CLI running on its plan (as server/runs.ts billingOf has it): its usage is the plan's, shown at what the
@@ -140,8 +145,11 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
             const source = sources.find(s => s.source === group)!;
             const val = priced(r, group, provider, id);
             const makeRow = () => ({ ...empty(), provider, providerName: getProvider(provider)?.name ?? provider, model: id, plan: group !== "api", sessions: 0 });
+            // No price exists for it: its own row says "No price", and nothing else is marked as missing one.
+            const unlisted = val.unknown && baseCli(provider) === "codex" && UNLISTED.has(id);
+            const quiet = unlisted ? { ...val, unknown: false } : val;
             let row = rows.get(r.model);
-            if (!row) rows.set(r.model, row = makeRow());
+            if (!row) rows.set(r.model, row = { ...makeRow(), ...(unlisted ? { unlisted: true } : {}) });
             const accountKey = JSON.stringify([group, f.account, r.model]);
             let account = accounts.get(accountKey);
             if (!account) accounts.set(accountKey, account = { ...makeRow(), source: group, accountId: f.account });
@@ -150,7 +158,7 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
             let detail = buckets.get(bucketKey);
             if (!detail) buckets.set(bucketKey, detail = { ...makeRow(), source: group, accountId: f.account, at });
             const period = series[Math.round((at - series[0]!.at) / width)]!;
-            for (const obj of [totals, row, account, detail, source, period, period.sources[group]]) { add(obj, val); countSession(obj, session); }
+            for (const obj of [totals, row, account, detail, source, period, period.sources[group]]) { add(obj, obj === row ? val : quiet); countSession(obj, session); }
             if (r.approx) approxDated++;
             if (f.source !== "api" && (id === "default" || ["opus", "sonnet", "haiku"].includes(id))) approxPriced++;
         }

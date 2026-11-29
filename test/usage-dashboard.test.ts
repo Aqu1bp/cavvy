@@ -739,3 +739,21 @@ test("aggregation keeps its deadline after yielding between batches", async () =
         expect(summary.totals.cost).toBe(2000);
     } finally { clock.mockRestore(); }
 });
+
+test("Codex's own reviewer has no price to find: its row says so, and the totals aren't marked as missing a price", async () => {
+    const lines = [
+        { timestamp: "2026-10-15T11:00:00Z", type: "session_meta", payload: { id: "review-thread" } },
+        { timestamp: "2026-10-15T11:00:01Z", type: "turn_context", payload: { model: "codex-auto-review", cwd: "/fixture" } },
+        { timestamp: "2026-10-15T12:00:00Z", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 19_000, cached_input_tokens: 5_000, output_tokens: 300 } } } },
+    ];
+    write(join(codex, "sessions/2026/10/15/rollout-review.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    write(join(codex, "sessions/2026/10/15/rollout-current.jsonl"), fixture("codex-current.jsonl"));
+    const s = await usageSummary(1, now);
+    const review = s.rows.find((r) => r.model === "codex-auto-review")!;
+    expect(review).toMatchObject({ unknown: true, unlisted: true, cost: 0 });
+    expect(review.inputTokens + review.cacheReadTokens).toBe(19_000);
+    // The model that is sold is priced, and nothing but the reviewer's own row says a price is missing.
+    expect(s.rows.find((r) => r.model === "gpt-6-astra")).toMatchObject({ unknown: false });
+    expect(s.totals.unknown).toBe(false);
+    expect(s.sources.find((x) => x.source === "codex")!.unknown).toBe(false);
+});

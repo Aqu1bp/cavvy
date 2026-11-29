@@ -122,7 +122,8 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
     const m = () => p.metric;
     const total = () => amount(p.data.totals, m());
     const sources = () => p.data.sources.filter((s) => processed(s) > 0 || s.cost > 0);
-    const unpriced = () => [...new Set(p.data.rows.filter((r) => r.unknown).map((r) => r.model))];
+    // Not one that has no price to find (`unlisted`): its row says so, and there's nothing to wait for.
+    const unpriced = () => [...new Set(p.data.rows.filter((r) => r.unknown && !r.unlisted).map((r) => r.model))];
     const accounts = createMemo(() => byAccount(p.data.accounts));
     const accountCount = (s: UsageSource) => accounts().filter((a) => a.source === s).length;
     // Cost, and nothing used has a price: there's no figure, split or chart to draw, so say that once.
@@ -189,7 +190,7 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
         <p class="usage-foot">
             Costs are at API list prices, not what a plan bills.
             <Show when={p.data.totals.unknown}> Costs leave out unpriced usage; the Tokens view includes it.</Show>
-            <Show when={p.data.totals.estimated}> ~ marks a newer model priced like the one before it.</Show>
+            <Show when={p.data.totals.estimated}> ~ marks a guessed price.</Show>
             {p.data.approxDated ? ` Times are approximate for ${plural(p.data.approxDated, "older record")}.` : ""}{p.data.approxPriced ? ` ${plural(p.data.approxPriced, "record")} may be unpriced.` : ""}
         </p>
         </></Show>

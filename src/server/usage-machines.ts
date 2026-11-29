@@ -33,7 +33,7 @@ function totals(v: unknown): UsageTotals {
 type Full<T> = T & UsageTotals;
 function row(v: unknown): Full<UsageRow> {
     const o = obj(v);
-    return { ...totals(o), provider: text(o.provider), providerName: text(o.providerName), model: text(o.model, 200), plan: o.plan === true, sessions: num(o.sessions) };
+    return { ...totals(o), provider: text(o.provider), providerName: text(o.providerName), model: text(o.model, 200), plan: o.plan === true, ...(o.unlisted === true ? { unlisted: true } : {}), sessions: num(o.sessions) };
 }
 const source = (v: unknown): UsageSource | undefined => SOURCES.find((s) => s === v);
 
