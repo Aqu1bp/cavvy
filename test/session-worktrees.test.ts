@@ -111,13 +111,13 @@ describe("who else wrote where a turn worked (Engine.othersIn)", () => {
             expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
             // One since: counted, in its own folder (where it runs), not in the main checkout.
             turns.push(turn("t3", [tool("w1", "Bash", { command: "bun run build" }, since + 5)], since + 4));
-            expect(engine.othersIn(self, [linked, main], since, [main, linked]).get(linked)).toEqual([{ sessionId: there.state.id, label: "Untitled session" }]);
+            expect(engine.othersIn(self, [linked, main], since, [main, linked]).get(linked)?.who).toEqual([{ sessionId: there.state.id, label: "Untitled session" }]);
             expect(engine.othersIn(self, [linked, main], since, [main, linked]).get(main)).toBeUndefined();
             // A long command begun before the turn, still running during it, or ended since it began: counted.
             turns.splice(0, turns.length, turn("t4", [{ ...tool("w2", "Bash", { command: "bun run watch" }, since - 30), status: "running" }], since - 31));
-            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)?.map((o) => o.sessionId)).toEqual([there.state.id]);
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)?.who.map((o) => o.sessionId)).toEqual([there.state.id]);
             turns.splice(0, turns.length, turn("t5", [{ ...tool("w3", "Bash", { command: "bun run watch" }, since - 30), durationMs: 40 }], since - 31, since + 10));
-            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)?.map((o) => o.sessionId)).toEqual([there.state.id]);
+            expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)?.who.map((o) => o.sessionId)).toEqual([there.state.id]);
             // One that ended before the turn began: not.
             turns.splice(0, turns.length, turn("t6", [{ ...tool("w4", "Bash", { command: "bun run build" }, since - 30), durationMs: 20 }], since - 31, since - 5));
             expect(engine.othersIn(self, [linked], since, [main, linked]).get(linked)).toBeUndefined();
@@ -147,7 +147,11 @@ describe("who else wrote where a turn worked (Engine.othersIn)", () => {
             agents.push(agent);
             const who = engine.othersIn(self, [main, nested], since, [main, nested]);
             expect(who.get(main)).toBeUndefined();
-            expect(who.get(nested)).toEqual([{ sessionId: elsewhere.state.id, agentId: "fixer", label: "Fix the tests" }]);
+            // An edit: its file is theirs, nothing to warn of.
+            expect(who.get(nested)).toEqual({ who: [], files: [join(nested, "readme.txt")] });
+            // A command there: who ran it.
+            (agent as any).blocks = [tool("e3", "Bash", { command: `cd '${nested}' && bun run fix` }, since + 1)];
+            expect(engine.othersIn(self, [main, nested], since, [main, nested]).get(nested)?.who).toEqual([{ sessionId: elsewhere.state.id, agentId: "fixer", label: "Fix the tests" }]);
             // Only reading there, it's not counted at all.
             (agent as any).blocks = [tool("e2", "Read", { file_path: join(nested, "readme.txt") }, since + 2)];
             expect(engine.othersIn(self, [main, nested], since, [main, nested]).size).toBe(0);
@@ -201,6 +205,11 @@ describe("session.gitChanges with a worktree", () => {
             const turn = await call<GitChangesInfo>("session.gitChanges", { scope: "turn", turnId: cp, worktree: linked });
             expect(turn.scope).toBe("turn");
             expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["feature.txt", 1, 0]]);
+            // Edited again later (another turn, another session): the turn's review still shows what it left.
+            writeFileSync(join(linked, "feature.txt"), "one\ntwo\nthree\nfour\n");
+            const later = await call<GitChangesInfo>("session.gitChanges", { scope: "turn", turnId: cp, worktree: linked });
+            expect(later.files.map((f) => [f.path, f.added, f.removed])).toEqual([["feature.txt", 1, 0]]);
+            expect(later.files[0]!.hunks.flatMap((h) => h.lines.map((l) => l.text))).not.toContain("three");
             // The turn's file names stay on the server: a place sent out has none (its listed files are redacted rows).
             const own = await call<GitChangesInfo>("session.gitChanges", { scope: "turn", turnId: cp });
             expect(own.places?.map((p) => [p.files, p.paths])).toEqual([[1, undefined]]);

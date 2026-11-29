@@ -446,8 +446,6 @@ export interface TurnInPlace {
     startedAt: number;
     /** When it began on the file system's clock (TurnCapture.since): a file written after it changed during the turn. */
     since?: bigint;
-    /** The worktree appeared during the turn (its sub-agent's, one it made): all of its branch is the turn's work. */
-    made: boolean;
     /** Where its reflog ended as the turn began (reflogMark). */
     mark?: ReflogMark;
     /**
@@ -455,17 +453,17 @@ export interface TurnInPlace {
      * command): only these are its. Otherwise, any file written there during the turn is counted.
      */
     files?: ReadonlySet<string>;
+    /** Files (relative to it) other sessions' edits wrote there while it ran: theirs, unless it edited them too. */
+    theirs?: ReadonlySet<string>;
 }
 
 /**
- * A worktree as a turn left it. One the turn made: its branch against the main branch, committed or not, as the diff
- * reader shows another worktree. One that was there already: what changed since the turn began (from the commit its
- * HEAD was at then), only the files the turn wrote, or wrote to during it. Read the way the diff reader reads it
+ * A worktree as a turn left it: what changed since the turn began, or since it was made (from the commit its HEAD was at
+ * then, by its reflog), only the files the turn wrote, or wrote to during it. Read the way the diff reader reads it
  * (pinned, filter-safe). Out of time, or with nothing to compare with, only where it is and its branch.
  */
-export async function summarize(w: Checked, deadline: number, turn?: TurnInPlace): Promise<TurnPlace> {
+export async function summarize(w: Checked, deadline: number, turn: TurnInPlace): Promise<TurnPlace> {
     const place: TurnPlace = { path: w.path, ...(w.main ? { main: true as const } : {}), ...(w.branch ? { branch: w.branch } : {}) };
-    if (!turn || turn.made) return wholeBranch(w, place, deadline);
     const from = await headAt(w, turn.startedAt, turn.since, turn.mark);
     if (!from) return place;
     const info = await inTime(gitChanges(w.real, { scope: "branch", from }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
@@ -477,7 +475,7 @@ export async function summarize(w: Checked, deadline: number, turn?: TurnInPlace
     if (!committed) return place;
     // Written during the turn: an edit it named that didn't go through left the file as it was.
     const during = await writtenSince(w, info.files.map((f) => f.path), turn.since, deadline);
-    const ours = info.files.filter((f) => (turn.files ? turn.files.has(f.path) && (during === undefined || during.has(f.path)) : committed.has(f.path) || during === undefined || during.has(f.path)));
+    const ours = info.files.filter((f) => (turn.files ? turn.files.has(f.path) && (during === undefined || during.has(f.path)) : !turn.theirs?.has(f.path) && (committed.has(f.path) || during === undefined || during.has(f.path))));
     place.from = from;
     place.files = ours.length;
     place.added = ours.reduce((n, f) => n + f.added, 0);
@@ -489,21 +487,6 @@ export async function summarize(w: Checked, deadline: number, turn?: TurnInPlace
         const count = Number(commits?.out.toString().trim());
         if (commits && !commits.code && Number.isSafeInteger(count) && count > 0) place.commits = count;
     }
-    return place;
-}
-
-/** A worktree's branch against the main branch, committed or not. */
-async function wholeBranch(w: Checked, place: TurnPlace, deadline: number): Promise<TurnPlace> {
-    const info = await inTime(gitChanges(w.real, { scope: "branch" }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
-    if (!info?.repo || !info.base) return place;
-    place.base = info.base.ref;
-    place.files = info.files.length + info.more;
-    place.added = info.added;
-    place.removed = info.removed;
-    place.top = [...info.files].sort((a, b) => b.added + b.removed - (a.added + a.removed)).slice(0, TOP).map((f) => ({ path: f.path, change: changeOf(f.change), added: f.added, removed: f.removed }));
-    const commits = await run(w.real, ["rev-list", "--count", `${info.base.sha}..HEAD`, "--"], { deadline, pin: w }).catch(() => undefined);
-    const count = Number(commits?.out.toString().trim());
-    if (commits && !commits.code && Number.isSafeInteger(count)) place.commits = count;
     return place;
 }
 
@@ -583,7 +566,8 @@ export async function headAt(w: Checked, startedAt: number, since?: bigint, mark
     if (log?.buf && mark && Number.isSafeInteger(mark.size) && mark.size >= 0 && log.buf.length >= mark.size && (await realpath(mark.gitDir).catch(() => undefined)) === w.gitDir) {
         for (const line of log.buf.subarray(mark.size).toString("utf-8").split("\n")) {
             const m = REFLOG_LINE.exec(line);
-            if (m) return /^0+$/.test(m[1]!) ? undefined : m[1];
+            // Its first entry (all zeros before): where it was made.
+            if (m) return /^0+$/.test(m[1]!) ? m[2] : m[1];
         }
         return now.oid || undefined;
     }
@@ -592,7 +576,7 @@ export async function headAt(w: Checked, startedAt: number, since?: bigint, mark
         for (const line of log.buf.toString("utf-8").split("\n")) {
             const m = REFLOG_LINE.exec(line);
             if (!m || Number(m[3]) <= from) continue;
-            return /^0+$/.test(m[1]!) ? undefined : m[1];
+            return /^0+$/.test(m[1]!) ? m[2] : m[1];
         }
         return now.oid || undefined;
     }

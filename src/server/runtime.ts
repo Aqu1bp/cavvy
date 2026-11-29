@@ -3585,23 +3585,29 @@ export class Runtime {
      * Where this session's calls, and its sub-agents', may have written since `since` (Date.now()), by the calls that
      * ran at some point since then (writesOf): another session's turn says so when it's where that turn worked too.
      */
-    writesSince(since: number, until = Infinity): { own: string[]; agents: { id: string; label: string; paths: string[] }[] } {
+    writesSince(since: number, until = Infinity): { own: { files: string[]; named: string[] }; agents: { id: string; label: string; files: string[]; named: string[] }[] } {
         // Running at some point since then: begun since, still running, or ended since (a long command begun before).
         const ran = (b: Block): b is ToolBlock => b.t === "tool" && b.startedAt !== undefined && b.startedAt <= until && (b.status === "running" || ((b.status === "ok" || b.status === "error") && (b.startedAt >= since || (b.durationMs !== undefined && b.startedAt + b.durationMs >= since))));
-        const own: string[] = [];
+        const own = { files: [] as string[], named: [] as string[] };
         const here = this.workingIn?.path ?? this.ws.cwd;
         for (let i = this.view.turns.length - 1; i >= 0; i--) {
             const t = this.view.turns[i]!;
             // Turns end in order: one that ended before then, and those before it, ran nothing since.
             if (t.endedAt !== undefined && t.endedAt < since) break;
             // A sub-agent's call is its work, counted from its own steps.
-            for (const b of t.blocks) if (ran(b) && !runsAgent(b.name)) own.push(...writesOf(b, here));
+            for (const b of t.blocks) {
+                if (!ran(b) || runsAgent(b.name)) continue;
+                const w = writesOf(b, here);
+                own.files.push(...w.files);
+                own.named.push(...w.named);
+            }
         }
-        const agents: { id: string; label: string; paths: string[] }[] = [];
+        const agents: { id: string; label: string; files: string[]; named: string[] }[] = [];
         for (const a of this.view.agents) {
             if (a.replayed || (a.endedAt !== undefined && a.endedAt < since)) continue;
-            const paths = a.blocks.flatMap((b) => (ran(b) ? writesOf(b) : []));
-            if (paths.length) agents.push({ id: a.id, label: a.description || "Sub-agent", paths });
+            const w = a.blocks.map((b) => (ran(b) ? writesOf(b) : { files: [], named: [] }));
+            const files = w.flatMap((x) => x.files), named = w.flatMap((x) => x.named);
+            if (files.length || named.length) agents.push({ id: a.id, label: a.description || "Sub-agent", files, named });
         }
         return { own, agents };
     }
@@ -5441,7 +5447,10 @@ export class Runtime {
         if (baseToken !== undefined) rest.base = this.gitHandles.resolve("ref", root, baseToken);
         try {
             let info: GitChangesInfo;
-            if (other && place) {
+            if (other && place?.frozen) {
+                // As the turn left its files there, kept as it ended.
+                info = await TurnSnapshots.for(this.session, this.ws.cwd)!.placeDiff(place, rest.turnId!, other.real, { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full });
+            } else if (other && place) {
                 // From where it stood as the turn began, only the turn's files; one the turn made: its branch.
                 const scoped = place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base };
                 info = await gitChanges(other.real, { ...scoped, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });

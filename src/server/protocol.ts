@@ -1760,10 +1760,24 @@ export interface TurnPlace {
     /** With `from`: the turn's files there (relative to it), for its review to show just them. Kept on the server: never sent. */
     paths?: string[];
     /**
+     * With `from`: each of those files as it was when the turn began (`o`) and as the turn left it (`n`), [mode, blob],
+     * kept in the session's store: its review shows them so, whatever later turns do there. Kept on the server: never sent.
+     */
+    frozen?: Record<string, { o?: [string, string]; n?: [string, string] }>;
+    /**
      * Who else in this app worked there while the turn ran (another session, or a sub-agent of one), where what the turn
      * did there can't be told from what they did (it ran a command there): some of its files may be theirs.
      */
     others?: TurnOther[];
+}
+
+/**
+ * Who else wrote in a folder while a turn ran: `who`, the ones whose writes there can't be told from the turn's (they
+ * ran commands); `files`, the files the others' edits named there (absolute), which are theirs.
+ */
+export interface OthersIn {
+    who: TurnOther[];
+    files: string[];
 }
 
 /** Another session of this app, or one of its sub-agents (`agentId`), as it was named then. */

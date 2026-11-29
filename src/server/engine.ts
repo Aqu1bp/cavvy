@@ -18,7 +18,7 @@ import { redactedError } from "./git-handles";
 import { sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
-import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type TurnOther } from "./protocol";
+import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
 import { mergeLimits, type MergeHow } from "../backends/limits";
 import { Terminals } from "./terminals";
@@ -521,25 +521,27 @@ export class Engine {
      * deepest of `all` (every worktree of the repository) holding it, so a nested worktree's file isn't its main
      * checkout's. The asking session's own side chat is its own. Keyed by the folder as given.
      */
-    othersIn(self: Runtime, folders: string[], since: number, all: string[] = folders, until = Infinity): Map<string, TurnOther[]> {
-        const out = new Map<string, TurnOther[]>();
-        const add = (folder: string, who: TurnOther) => {
-            const list = out.get(folder) ?? [];
-            if (!list.some((o) => o.sessionId === who.sessionId && o.agentId === who.agentId)) out.set(folder, [...list, who]);
-        };
+    othersIn(self: Runtime, folders: string[], since: number, all: string[] = folders, until = Infinity): Map<string, OthersIn> {
+        const out = new Map<string, OthersIn>();
+        const at = (folder: string) => out.get(folder) ?? (out.set(folder, { who: [], files: [] }), out.get(folder)!);
         const holder = holderOf([...new Set([...all, ...folders])]);
         const asked = new Set(folders);
-        const into = (paths: string[], who: TurnOther) => {
-            for (const p of paths) {
+        const into = (wrote: { files: string[]; named: string[] }, who: TurnOther) => {
+            // A command's writes there can't be told from the turn's: who ran it. An edit's are its file's.
+            for (const p of wrote.named) {
                 const f = holder(p)?.folder;
-                if (f && asked.has(f)) add(f, who);
+                if (f && asked.has(f) && !at(f).who.some((o) => o.sessionId === who.sessionId && o.agentId === who.agentId)) at(f).who.push(who);
+            }
+            for (const p of wrote.files) {
+                const f = holder(p)?.folder;
+                if (f && asked.has(f)) at(f).files.push(p);
             }
         };
         for (const rt of this.runtimes.values()) {
             if (rt === self || rt.side?.of === self.id) continue;
             const wrote = rt.writesSince(since, until);
             into(wrote.own, { sessionId: rt.id, label: rt.title || "Untitled session" });
-            for (const a of wrote.agents) into(a.paths, { sessionId: rt.id, agentId: a.id, label: a.label });
+            for (const a of wrote.agents) into(a, { sessionId: rt.id, agentId: a.id, label: a.label });
         }
         return out;
     }

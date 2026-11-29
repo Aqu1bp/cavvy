@@ -41,7 +41,7 @@ const call = (name: string, input: Record<string, unknown>): AgentEvent => ({ ty
  * A repository on main, with a worktree on a branch another session has been working on for a while (commits and
  * files of its own), and an agent whose CLI turn runs `work`.
  */
-function setup(work: (turn: BackendTurn, wt: string) => void | Promise<void>, before?: (wt: string) => void, othersWorkingIn?: (folders: string[], since: number) => Map<string, { sessionId: string; label: string }[]>) {
+function setup(work: (turn: BackendTurn, wt: string) => void | Promise<void>, before?: (wt: string) => void, othersWorkingIn?: (folders: string[], since: number) => Map<string, { who: { sessionId: string; label: string }[]; files: string[] }>) {
     const cwd = realpathSync(tempDir("cavvy-turn-attr-"));
     dirs.push(cwd);
     git(cwd, ["init", "-q", "-b", "main"]);
@@ -157,17 +157,34 @@ test("where the agent ran a command, what it committed counts, and a file left d
     session.release();
 });
 
-test("a worktree a sub-agent made and worked in during the turn is listed as its whole branch", async () => {
+test("a worktree a sub-agent made and worked in during the turn: what it did there since it was made", async () => {
     const { session, run, cwd } = setup(async (turn) => {
         const own = join(cwd, ".claude", "worktrees", "helper");
         git(cwd, ["worktree", "add", "-q", "-b", "agent/helper", own]);
         turn.sink.emit({ type: "subagent", parentId: "t-task", label: "helper", event: { type: "cwd", cwd: own } });
+        // A command in its own folder, naming no path.
+        turn.sink.emit({ type: "subagent", parentId: "t-task", label: "helper", event: call("Bash", { command: "bun run generate && git commit -am Help" }) });
         write(own, "helped.txt", "helped\n");
         git(own, ["add", "-A"]);
         git(own, ["commit", "-q", "-m", "Help"]);
     });
     const info = await run();
-    expect(info.places?.map((p) => ({ branch: p.branch, base: p.base, files: p.files, commits: p.commits }))).toEqual([{ branch: "agent/helper", base: "main", files: 1, commits: 1 }]);
+    expect(info.places?.map((p) => ({ branch: p.branch, files: p.files, commits: p.commits, top: p.top?.map((f) => f.path) }))).toEqual([{ branch: "agent/helper", files: 1, commits: 1, top: ["helped.txt"] }]);
+    session.release();
+});
+
+test("a worktree another session made during the turn, which the turn only moved into, isn't its place", async () => {
+    const { session, run, cwd } = setup(async (turn) => {
+        const theirs = join(cwd, ".claude", "worktrees", "theirs");
+        git(cwd, ["worktree", "add", "-q", "-b", "agent/theirs", theirs]);
+        write(theirs, "their-work.txt", "theirs\n");
+        git(theirs, ["add", "-A"]);
+        git(theirs, ["commit", "-q", "-m", "Their work"]);
+        turn.sink.emit({ type: "cwd", cwd: theirs });
+        turn.sink.emit(call("Read", { file_path: join(theirs, "their-work.txt") }));
+    });
+    const info = await run();
+    expect(info.places ?? []).toEqual([]);
     session.release();
 });
 
@@ -175,7 +192,7 @@ test("where the agent ran a command while another session worked there, the plac
     const asked: [string[], number][] = [];
     const others = (folders: string[], since: number) => {
         asked.push([folders, since]);
-        return new Map(folders.map((f) => [f, [{ sessionId: "s2", label: "Port the home screen" }]]));
+        return new Map(folders.map((f) => [f, { who: [{ sessionId: "s2", label: "Port the home screen" }], files: [] }]));
     };
     const started = Date.now();
     const { session, run } = setup(async (turn, wt) => {
@@ -195,7 +212,7 @@ test("where the agent ran a command while another session worked there, the plac
 
 test("where the agent only edited, its files are its own: the place isn't marked, whoever else worked there", async () => {
     let asked = 0;
-    const others = (folders: string[]) => (folders.some((f) => f.includes(".claude")) && asked++, new Map(folders.map((f) => [f, [{ sessionId: "s2", label: "Port the home screen" }]])));
+    const others = (folders: string[]) => (folders.some((f) => f.includes(".claude")) && asked++, new Map(folders.map((f) => [f, { who: [{ sessionId: "s2", label: "Port the home screen" }], files: [] }])));
     const { session, run } = setup(async (turn, wt) => {
         turn.sink.emit(call("Edit", { file_path: join(wt, "ours.txt"), old_string: "", new_string: "ours\n" }));
         write(wt, "ours.txt", "ours\n");
@@ -212,7 +229,7 @@ test("in the session's own folder, who else in this app worked there while the t
     let cwdSeen = "";
     const others = (folders: string[]) => {
         asked.push(folders);
-        return new Map(folders.filter((f) => f === cwdSeen).map((f) => [f, [{ sessionId: "s2", label: "Fix the docs" }]]));
+        return new Map(folders.filter((f) => f === cwdSeen).map((f) => [f, { who: [{ sessionId: "s2", label: "Fix the docs" }], files: [] }]));
     };
     const { session, run, cwd, agent } = setup(async (turn) => {
         turn.sink.emit(call("Bash", { command: "bun run generate", description: "Generate" }));
@@ -232,7 +249,7 @@ test("in the session's own folder, who else in this app worked there while the t
 
 test("in the session's own folder, a turn that only edited, listing only what it edited, isn't marked: those files are its own", async () => {
     let cwdSeen = "";
-    const others = (folders: string[]) => new Map(folders.filter((f) => f === cwdSeen).map((f) => [f, [{ sessionId: "s2", label: "Fix the docs" }]]));
+    const others = (folders: string[]) => new Map(folders.filter((f) => f === cwdSeen).map((f) => [f, { who: [{ sessionId: "s2", label: "Fix the docs" }], files: [] }]));
     const { session, run, cwd, agent } = setup(async (turn) => {
         turn.sink.emit(call("Edit", { file_path: join(cwd, "a.txt"), old_string: "two", new_string: "three" }));
         write(cwd, "a.txt", "one\nthree\n");
@@ -246,7 +263,7 @@ test("in the session's own folder, a turn that only edited, listing only what it
 
 test("in the session's own folder, a turn that only edited is marked when its list has a file it didn't edit", async () => {
     let cwdSeen = "";
-    const others = (folders: string[]) => new Map(folders.filter((f) => f === cwdSeen).map((f) => [f, [{ sessionId: "s2", label: "Fix the docs" }]]));
+    const others = (folders: string[]) => new Map(folders.filter((f) => f === cwdSeen).map((f) => [f, { who: [{ sessionId: "s2", label: "Fix the docs" }], files: [] }]));
     const { session, run, cwd, agent } = setup(async (turn) => {
         turn.sink.emit(call("Edit", { file_path: join(cwd, "a.txt"), old_string: "two", new_string: "three" }));
         write(cwd, "a.txt", "one\nthree\n");
@@ -290,6 +307,41 @@ test("launching a sub-agent where the CLI works isn't a write there: a read-only
         turn.sink.emit({ type: "subagent", parentId: "t-task", label: "Look around", event: call("Read", { file_path: join(wt, "theirs-0.txt") }) });
         write(wt, "theirs-new.txt", "theirs\n");
     });
+    const info = await run();
+    expect(info.places ?? []).toEqual([]);
+    session.release();
+});
+
+test("files another session's edits wrote while the turn ran are theirs: off its list, in a worktree and in its own folder", async () => {
+    let cwdSeen = "";
+    let wtSeen = "";
+    const others = (folders: string[]) => new Map(folders.map((f) => [f, { who: [], files: f === cwdSeen ? [join(f, "their-doc.txt")] : f === wtSeen ? [join(f, "theirs-0.txt")] : [] }]));
+    const { session, run, cwd, wt, agent } = setup(async (turn, w) => {
+        // A command here and in the worktree: what it wrote can't be told by itself.
+        turn.sink.emit(call("Bash", { command: `bun run generate && cd ${w} && bun run generate` }));
+        write(cwd, "generated.txt", "ours\n");
+        write(w, "generated.txt", "ours\n");
+        // Another session's edits meanwhile.
+        write(cwd, "their-doc.txt", "theirs\n");
+        write(w, "theirs-0.txt", "their edit\n");
+    }, undefined, others);
+    cwdSeen = agent.turnSnapshots!.cwd;
+    wtSeen = wt;
+    const info = await run();
+    expect(info.files.map((f) => f.path)).toEqual(["generated.txt"]);
+    expect(info.others).toBeUndefined();
+    expect(info.places?.map((p) => [p.top?.map((f) => f.path), p.others])).toEqual([[["generated.txt"], undefined]]);
+    session.release();
+});
+
+test("a worktree where all that changed was another session's edits isn't the turn's place", async () => {
+    let wtSeen = "";
+    const others = (folders: string[]) => new Map(folders.map((f) => [f, { who: [], files: f === wtSeen ? [join(f, "theirs-0.txt")] : [] }]));
+    const { session, run, wt } = setup(async (turn, w) => {
+        turn.sink.emit(call("Bash", { command: `cd ${w} && git fetch -q` }));
+        write(w, "theirs-0.txt", "their edit\n");
+    }, undefined, others);
+    wtSeen = wt;
     const info = await run();
     expect(info.places ?? []).toEqual([]);
     session.release();

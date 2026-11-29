@@ -117,7 +117,7 @@ import {
 import { isTrusted, trustedByUser } from "../config/trust";
 import { deniedWithin } from "../permissions/rules";
 import { canonical, expandPath, isInside } from "../util/files";
-import type { NoticeData, PlanLimits, StoppedTask, TurnOther } from "../server/protocol";
+import type { NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
 import type { NativeGoal } from "./goal";
 import { cavvyCompactAt, outputReserve } from "../backends/compact-at";
 import { endLeftRunning, leftNotice } from "../util/session-processes";
@@ -203,7 +203,7 @@ export interface AgentHost {
      * a path counted for the deepest of `all` (the repository's worktrees) holding it: a turn's changes card says so
      * where its own work there can't be told from theirs (TurnSnapshots.others).
      */
-    othersWorkingIn?(folders: string[], since: number, all: string[], until?: number): Map<string, TurnOther[]>;
+    othersWorkingIn?(folders: string[], since: number, all: string[], until?: number): Map<string, OthersIn>;
     /** Missing in non-interactive mode: anything that needs approval is denied. */
     askPermission?(req: PermissionRequest): Promise<PermissionResponse>;
     /** Persist "don't ask again" rules. */
@@ -1345,6 +1345,9 @@ export class Agent {
     /** Where the agent works now, as it last said (AgentEvent cwd): an agent CLI's can differ from the folder it started in. */
     private workingAt?: string;
 
+    /** Where each of its sub-agents works (by its call's id), as it last said or was started in: its commands run there. */
+    private subCwd = new Map<string, string>();
+
     /**
      * Where the open turn reaches, for its snapshot to tell the worktrees it worked in from ones that only changed
      * meanwhile (TurnSnapshots.reach): the folder the agent works in, and what its tool calls name (a relative path
@@ -1355,18 +1358,18 @@ export class Agent {
         if (!snapshots) return;
         if (e.type === "cwd") {
             // Working there isn't changing it: only what its writing calls do there is (a CLI says where it works at
-            // each turn's start, and moves for a read-only `cd`). A worktree it moved into that's new is its own.
+            // each turn's start, and moves for a read-only `cd`).
             this.workingAt = e.cwd;
-            snapshots.enter([e.cwd]);
         } else if (e.type === "tool_start") {
             const here = this.workingAt ?? this.state.cwd;
             // A sub-agent's launch writes nothing itself: its own steps say where it worked.
             if (!readsOnly(e) && !SPAWNS_AGENT.has(e.call.name)) reachFrom(snapshots, e, here);
         } else if (e.type === "subagent") {
-            let inner = e.event;
-            while (inner.type === "subagent") inner = inner.event;
-            if (inner.type === "cwd") snapshots.enter([inner.cwd]);
-            else if (inner.type === "tool_start" && !readsOnly(inner) && !SPAWNS_AGENT.has(inner.call.name)) reachFrom(snapshots, inner);
+            // Its own folder (as it says, or as it was started in): where its commands run.
+            let inner = e.event, id = e.parentId;
+            while (inner.type === "subagent") (id = inner.parentId), (inner = inner.event);
+            if (inner.type === "cwd") this.subCwd.set(id, inner.cwd);
+            else if (inner.type === "tool_start" && !readsOnly(inner) && !SPAWNS_AGENT.has(inner.call.name)) reachFrom(snapshots, inner, this.subCwd.get(id));
         }
     }
 
@@ -4032,13 +4035,14 @@ export class Agent {
             try {
                 worktree = await createAgentWorktree({ cwd: this.state.cwd, projectRoot: this.state.projectRoot, agent: def.name });
                 // Its turn made the worktree its sub-agent works in: a place of its own (whose calls may name paths relative to it).
-                this.turnSnapshots?.enter([worktree.path]);
+                this.turnSnapshots?.make([worktree.path]);
             } catch (e) {
                 return fail(`Couldn't create a git worktree for the ${def.name} agent (it has isolation: worktree): ${redact((e as Error).message ?? String(e))}`);
             }
         }
         const cwd = worktree?.cwd ?? this.state.cwd;
         const projectRoot = worktree?.projectRoot ?? this.state.projectRoot;
+        this.subCwd.set(callId, cwd);
 
         let servers: AgentServers | undefined;
         if (def.mcpServers?.length && backend) notes.push(`mcpServers apply to agents ${APP_TITLE} runs itself; on ${getProvider(model.provider)?.name ?? model.provider} it has the session's servers.`);
@@ -4352,12 +4356,13 @@ function readsOnly(e: Extract<AgentEvent, { type: "tool_start" }>): boolean {
  * for one that only reads; an edit's file; anything else's folder (`here`, when known) and the paths it names. For
  * telling who else wrote in a folder while a turn ran (Engine.othersIn).
  */
-export function writesOf(call: { id?: string; name: string; input?: Record<string, unknown>; category?: string }, here?: string): string[] {
-    if (call.category === "read" || call.category === "network") return [];
+export function writesOf(call: { id?: string; name: string; input?: Record<string, unknown>; category?: string }, here?: string): { files: string[]; named: string[] } {
+    const none = { files: [], named: [] };
+    if (call.category === "read" || call.category === "network" || SPAWNS_AGENT.has(call.name)) return none;
     const e: Extract<AgentEvent, { type: "tool_start" }> = { type: "tool_start", call: { type: "tool_call", id: call.id ?? "", name: call.name, input: call.input ?? {} }, title: call.name };
-    if (readsOnly(e)) return [];
+    if (readsOnly(e)) return none;
     const files = editedBy(e, here);
-    return files.length ? files : [...(here ? [here] : []), ...reachedBy(e, here)];
+    return files.length ? { files, named: [] } : { files: [], named: [...(here ? [here] : []), ...reachedBy(e, here)] };
 }
 
 /** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */
