@@ -37,6 +37,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
     const [settledOpen, setSettledOpen] = solid.createSignal(true);
     const [collapsedProjects, setCollapsedProjects] = solid.createSignal<string[]>([]);
     const [foldedDays, setFoldedDays] = solid.createSignal<string[]>([]);
+    const [foldedRuns, setFoldedRuns] = solid.createSignal<string[]>([]);
     const [motion, setMotion] = solid.createSignal("instant");
     const [settingsTab, setSettingsTab] = solid.createSignal<string>();
     const [agentFocus, setAgentFocus] = solid.createSignal<string>();
@@ -44,7 +45,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
     const bulk = { settle: mock((_ids: readonly string[], _on: boolean) => Promise.resolve([] as string[])), archive: mock((_ids: readonly string[], _on: boolean) => Promise.resolve([] as string[])), deleteSessions: mock((_ids: readonly string[]) => Promise.resolve([] as string[])) };
     let reduced = false;
     const app = { get sessions() { return sessions(); }, get archived() { return archived(); }, get activeId() { return activeId(); }, projects: [], models: [], limits: {}, providers: [], get conn() { return conn(); }, get sessionsLoaded() { return sessionsLoaded(); }, get sessionsError() { return sessionsError(); } };
-    const prefs = { get groupBy() { return groupBy(); }, get settledOpen() { return settledOpen(); }, get motion() { return motion(); }, get collapsedProjects() { return collapsedProjects(); }, get foldedDays() { return foldedDays(); } };
+    const prefs = { get groupBy() { return groupBy(); }, get settledOpen() { return settledOpen(); }, get motion() { return motion(); }, get collapsedProjects() { return collapsedProjects(); }, get foldedDays() { return foldedDays(); }, get foldedRuns() { return foldedRuns(); } };
     const resolve = (value: any): any => typeof value === "function" ? resolve(value()) : Array.isArray(value) ? value.map(resolve) : value;
     // A menu's children may be a Show's accessor: read through it.
     const descendants = (node: any): any[] => [node, ...[...(node.children ?? []), node.content].map(resolve).flat(Infinity).filter((child) => child && typeof child === "object" && child !== node).flatMap(descendants)];
@@ -75,17 +76,17 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
         presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled)
         .replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
-    const icons = Object.fromEntries(["Archive", "ArchiveRestore", "Check", "CheckCheck", "ChevronRight", "ChevronsDownUp", "ChevronsUpDown", "CircleAlert", "Download", "Folder", "FolderOpen", "FolderPlus", "Hand", "Layers", "ListFilter", "MessageSquareText", "MoreHorizontal", "PanelLeft", "PanelLeftClose", "Pencil", "Pin", "PinOff", "Plus", "Search", "Settings", "Square", "SquarePen", "Trash2", "Undo2", "X", "ProviderIcon", "Logo", "Spinner"].map((name) => [name, () => null]));
+    const icons = Object.fromEntries(["Archive", "ArchiveRestore", "Check", "CheckCheck", "ChevronRight", "ChevronsDownUp", "ChevronsUpDown", "CircleAlert", "Download", "Folder", "FolderOpen", "FolderPlus", "Hand", "Layers", "ListFilter", "MessageSquareText", "MoreHorizontal", "PanelLeft", "PanelLeftClose", "Pencil", "Pin", "PinOff", "Plus", "Search", "Settings", "Square", "SquarePen", "Trash2", "Undo2", "X", "ProviderIcon", "Logo", "Spinner", "CompareIcon"].map((name) => [name, () => null]));
     const extras: { ids: readonly string[]; plan?: railSelect.BulkPlan; clear?: () => void }[] = [];
     const RowExtras = Object.assign((p: (typeof extras)[number]) => (extras.push(p), null), { preload() {} });
-    const scope = { renderer, RowExtras, ...solid, ...order, ...format, ...rail, ...railSelect, ...icons, sessionStatus, rowMenuKey, updateView, modelName: (ref: string) => ref, createUpdateAction: () => ({ request() {}, pending: () => false, Confirm: () => null }), app, prefs,
+    const scope = { renderer, RowExtras, ...solid, ...order, ...format, ...rail, ...railSelect, ...icons, sessionStatus, rowMenuKey, updateView, modelName: (ref: string) => ref, runModelName: (r: { modelName: string }) => r.modelName, createUpdateAction: () => ({ request() {}, pending: () => false, Confirm: () => null }), app, prefs,
         railSelection, setRailSelection, actionOf: o.actionOf ?? (() => undefined),
         settleSessions: bulk.settle, archiveSessions: bulk.archive, deleteSessions: bulk.deleteSessions,
         // Count work against layout keys, rather than timing a machine-dependent render.
         holdSidebar: (...args: Parameters<typeof order.holdSidebar>) => order.holdSidebar(...args).map((entry) => ({
             ...entry, get key() { entryKeyReads++; return entry.key; },
         })),
-        setPrefs: (key: string, value: any) => key === "groupBy" ? setGroupBy(value) : key === "collapsedProjects" ? setCollapsedProjects(value) : key === "foldedDays" ? setFoldedDays(value) : setSettledOpen(value),
+        setPrefs: (key: string, value: any) => key === "groupBy" ? setGroupBy(value) : key === "collapsedProjects" ? setCollapsedProjects(value) : key === "foldedDays" ? setFoldedDays(value) : key === "foldedRuns" ? setFoldedRuns(value) : setSettledOpen(value),
         setSidebarOrder: (value: string[] | undefined) => { ids = value ?? []; }, now: () => 100000,
         handleFor: () => undefined, limitsFor: () => ({}), providersFor: () => [], isUnread: () => true, activate: setActiveId, openWaiting: setActiveId, refreshSessions, reportError,
         Menu: (p: any) => { menus.push(p); return solid.createMemo(() => p.open ? p.children : null); },
@@ -421,6 +422,12 @@ for (const view of ["date", "project"]) {
             expect(f.nodes.some((n) => n.props.class === "srun" && n.props["aria-label"] === "2 models: Fix the login redirect")).toBe(true);
             expect(f.nodes.some((n) => n.props.class === "srun-head" && n.props.title === run.label)).toBe(true);
             for (const name of ["Model A", "Model B"]) expect(f.nodes.some((n) => Array.isArray(n.content) ? n.content.includes(name) : n.content === name)).toBe(true);
+            // Its heading folds and unfolds it.
+            const heading = () => f.nodes.findLast((n) => n.props.class === "srun-head");
+            heading().props.onClick();
+            expect(heading().props["aria-expanded"]).toBe(false);
+            heading().props.onClick();
+            expect(heading().props["aria-expanded"]).toBe(true);
             const modelCard = f.nodes.findLast((n) => (n.props.class === "srow" && n.props["data-session-id"] !== undefined) && n.querySelector()?.props.title?.startsWith("Session 30\n"));
             f.contextMenu(modelCard);
             const held = f.ids;

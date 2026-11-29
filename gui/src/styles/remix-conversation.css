@@ -1462,14 +1462,6 @@ span.tool-target {
     accent-color: var(--accent);
 }
 
-.md-file {
-    color: var(--accent-text);
-    font-family: var(--font-mono);
-    font-size: 0.875em;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-}
-
 .md-image {
     display: block;
     width: min(100%, calc(440 * var(--sp)));
