@@ -2633,7 +2633,7 @@ export class Engine {
             // What that session has put to the user besides this one (waiting, started or dismissed): each has its card
             // there, so it isn't suggested again from here. Known when that session is on this machine.
             const own = origin.key.slice(origin.session.length + 1);
-            const others = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").map((r) => `“${r.title}”`).slice(-SUGGEST_LIMITS.pending) : [];
+            const others = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").map((r) => `“${visible(r.title).text}”`).slice(-SUGGEST_LIMITS.pending) : [];
             if (others.length) note.push(`That session has also suggested ${others.length === 1 ? "this" : "these"} to the user, each as its own card: ${others.join(", ")}. Don't suggest ${others.length === 1 ? "it" : "them"} again from here.`);
             // The suggester's prompt names the checkout it worked in.
             const top = made && gitRoot(cwd);
