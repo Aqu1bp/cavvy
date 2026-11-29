@@ -383,15 +383,13 @@ function summarize(view: GitView): Recorded {
 }
 
 function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
-    // Load after the closing snapshot is saved. Once ready, a completed turn's
-    // key stays stable while later turns run, so its immutable diff is not fetched again.
-    const snapshotKey = createMemo<string | undefined>((previous) => {
-        if (p.turn.snapshotId === undefined) return undefined;
-        const key = JSON.stringify([p.sessionId, p.turn.snapshotId]);
-        return !p.busy || previous === key ? key : undefined;
-    });
-    const [snapshot] = createResource(snapshotKey, (key) => {
-        const [id, turnId] = JSON.parse(key) as [string, number];
+    // Loaded once the turn has ended, while later turns run too (a steered or queued one): the server answers once its
+    // closing snapshot is saved (TurnSnapshots.settled). An answer without it is asked for again when the session's idle.
+    const [again, setAgain] = createSignal(0);
+    const snapshotKey = createMemo<string | undefined>(() => (p.turn.snapshotId === undefined ? undefined : JSON.stringify([p.sessionId, p.turn.snapshotId, again()])));
+    const [snapshot] = createResource(snapshotKey, (asked) => {
+        const [id, turnId] = JSON.parse(asked) as [string, number];
+        const key = JSON.stringify([id, turnId]);
         const kept = recordedTurns.get(key);
         if (kept) return { id, turnId, view: kept };
         return fetchGitChanges(id, "turn", undefined, undefined, turnId).then((view) => {
@@ -406,9 +404,21 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
         });
     });
     const recorded = () => snapshot()?.id === p.sessionId && snapshot()?.turnId === p.turn.snapshotId ? snapshot()?.view : undefined;
+    // Deferred, so each run is busy changing.
+    createEffect(on(() => p.busy, (busy) => {
+        if (!busy && untrack(() => recorded()?.incomplete)) setAgain((n) => n + 1);
+    }, { defer: true }));
     const captured = () => recorded()?.repo && recorded()?.turnId === p.turn.snapshotId && !recorded()?.error;
-    const snapshotDiff = () => captured() && recorded()?.snapshotAvailable;
-    const files = createMemo<Changed[]>(() => snapshotDiff() ? recorded()!.files : turnChanges(p.turn));
+    const edits = createMemo(() => turnChanges(p.turn));
+    // The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
+    // the repository): then those edits.
+    const snapshotDiff = () => captured() && recorded()?.snapshotAvailable && !(recorded()!.files.length === 0 && !recorded()!.more && edits().length > 0);
+    const files = createMemo<Changed[]>(() => snapshotDiff() ? recorded()!.files : edits());
+    /**
+     * The snapshot was read and found nothing of the turn's edits (they're where Git doesn't look): they're shown from
+     * the edits themselves, with no view of them to review, so a file opens in the editor.
+     */
+    const editsOnly = () => !!captured() && !!recorded()?.snapshotAvailable && !snapshotDiff();
     const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
     const reviewTurn = () => captured() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken);
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
@@ -445,15 +455,17 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
                             </Show>
                             <span class="grow" />
                             {/* Keep recorded changes tied to this turn, even after later edits. */}
-                            <button class="btn btn-sm" onClick={reviewTurn}>
-                                Review changes
-                            </button>
+                            <Show when={!editsOnly()}>
+                                <button class="btn btn-sm" onClick={reviewTurn}>
+                                    Review changes
+                                </button>
+                            </Show>
                         </header>
                         <ul class="chg-files">
                             <For each={all() ? files() : files().slice(0, FILES_SHOWN)}>
                                 {(f) => (
                                     <li class="chg-file">
-                                        <button class="chg-file-main" onClick={() => reviewChanges(f.path, f.pathToken)}>
+                                        <button class="chg-file-main" onClick={() => (editsOnly() ? void openInEditor(f.path, f.line, { sessionId: p.sessionId, gitToken: f.pathToken }) : reviewChanges(f.path, f.pathToken))}>
                                             <SplitPath path={f.path} cwd={p.cwd} />
                                             <Show when={f.status === "added"}>
                                                 <span class="tag">new</span>

@@ -37,9 +37,9 @@ const ChangesCard = component(source, "ChangesCard", {
     FileDiff: stub, SquareArrowOutUpRight: stub, Folder: stub, FolderGit2: stub, Info: stub, AlertTriangle: stub, ProviderIcon: stub, SplitPath: (p: { path: string }) => { const n = node("path"); n.text = p.path; return n; },
 });
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-const mount = (turnId: number, sessionId = "s1") => {
+const mount = (turnId: number, sessionId = "s1", o: { busy?: () => boolean; blocks?: unknown[] } = {}) => {
     const root = node("root");
-    const dispose = renderer.render(() => ChangesCard({ turn: { id: `t${turnId}`, snapshotId: turnId, blocks: [] }, cwd: "/p", sessionId, busy: false }), root);
+    const dispose = renderer.render(() => ChangesCard({ turn: { id: `t${turnId}`, snapshotId: turnId, blocks: o.blocks ?? [] }, cwd: "/p", sessionId, get busy() { return o.busy?.() ?? false; } }), root);
     return { root, dispose };
 };
 
@@ -153,4 +153,43 @@ test("the session's own folder, where another session worked too while the turn 
     expect(text(card.root)).toContain("May include changes by Port the home screen, also working in this folder.");
     card.dispose();
     alsoHere = undefined;
+});
+
+test("a turn that ended while the session works on (a queued prompt runs) shows its changes then, not once all is done", async () => {
+    calls.length = 0;
+    const card = mount(50, "s1", { busy: () => true });
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(text(card.root)).toContain("src/a.ts");
+    card.dispose();
+});
+
+test("an answer without the turn's closing snapshot is asked for again once the session's idle", async () => {
+    calls.length = 0;
+    incomplete = true;
+    const [busy, setBusy] = solid.createSignal(true);
+    const card = mount(51, "s1", { busy });
+    await settle();
+    expect(calls).toHaveLength(1);
+    incomplete = false;
+    setBusy(false);
+    await settle();
+    expect(calls).toHaveLength(2);
+    expect(text(card.root)).not.toContain("incomplete");
+    card.dispose();
+});
+
+test("a snapshot that found none of the turn's edits (Git ignores the file) shows the edits, opened in the editor", async () => {
+    calls.length = 0;
+    ownFiles = false;
+    const edit = { t: "tool", id: "c1", status: "ok", diff: { path: "build/app.js", status: "added", added: 1, removed: 0, hunks: [hunk] } };
+    const card = mount(52, "s1", { blocks: [edit] });
+    await settle();
+    const t = text(card.root);
+    expect(t).toContain("1 changed file");
+    expect(t).toContain("build/app.js");
+    // Nothing to review there: the reader's views don't have it.
+    expect(button(card.root, "Review changes")).toBeUndefined();
+    card.dispose();
+    ownFiles = true;
 });
