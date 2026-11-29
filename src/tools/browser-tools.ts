@@ -322,7 +322,10 @@ Returns what changed on the page (or the new outline), including anything the us
         const found = input.ref ? page?.refs.resolve(input.ref) : undefined;
         // A page on the user's Mac: as the Mac's last outline named it.
         const shown = ctx?.state?.lentBrowser;
-        const lent = !page && input.ref ? shown?.names?.get(`${input.tab ?? shown.tab}:${input.ref}`) : undefined;
+        const lentTab = input.tab ?? shown?.tab;
+        const lent = !page && input.ref ? shown?.names?.get(`${lentTab}:${input.ref}`) : undefined;
+        // The card names this tab's element: the call, once allowed, runs there, whatever's read meanwhile (lendableBrowser).
+        if (lent && input.tab === undefined && lentTab !== undefined && ctx?.state) pinLent(ctx.state, input as unknown as Record<string, unknown>, lentTab);
         const el = found && "entry" in found ? `${found.entry.role}${found.entry.name ? ` ${JSON.stringify(short(found.entry.name, 60))}` : ""}` : lent ? lent : input.ref ? input.ref : typeof input.x === "number" ? `at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
         const quoted = (t: string | undefined) => JSON.stringify(short(redact(t ?? ""), 80));
         const summary = actSummary(input, el, quoted);
@@ -599,6 +602,26 @@ export function keepLentNames(text: string, names = new Map<string, string>()): 
     return names;
 }
 
+/** Most calls asked about and not run yet whose tab is kept (lentPins): one per approval card. */
+const MAX_LENT_PINS = 50;
+
+/** A call as it's asked about and as it runs, whichever copy of its input each has. */
+export function lentPinKey(input: Record<string, unknown>): string {
+    const { tab: _, ...rest } = input;
+    return JSON.stringify(Object.keys(rest).sort().map((k) => [k, rest[k]]));
+}
+
+function pinLent(state: ToolContext["state"], input: Record<string, unknown>, tab: number) {
+    const pins = (state.lentPins ??= new Map());
+    const key = lentPinKey(input);
+    pins.delete(key);
+    pins.set(key, tab);
+    for (const k of pins.keys()) {
+        if (pins.size <= MAX_LENT_PINS) break;
+        pins.delete(k);
+    }
+}
+
 /** Plain-words message when the browser on the Mac went away and nothing is open now. */
 export function macBrowserGoneMessage(lastUrl?: string): string {
     const was = lastUrl ? ` (last address: ${displayUrl(lastUrl)})` : "";
@@ -656,7 +679,12 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                 const reqUrl = tool.name === "BrowserNavigate" && typeof input?.url === "string" && /^https?:/i.test(input.url.trim()) ? input.url.trim() : undefined;
                 // A ref names an element of the outline the agent read last, which the approval card named it from: acted on
                 // in that tab, not whichever is showing on the Mac now (the person may have switched).
-                const pinned = tool.name === "BrowserAct" && input?.ref !== undefined && input?.tab === undefined && ctx.state.lentBrowser?.tab !== undefined ? { ...input, tab: ctx.state.lentBrowser.tab } : input;
+                // The tab its approval card named, if one was shown; else the last outline's.
+                const key = tool.name === "BrowserAct" && input?.ref !== undefined && input?.tab === undefined ? lentPinKey(input) : undefined;
+                const carded = key !== undefined ? ctx.state.lentPins?.get(key) : undefined;
+                if (key !== undefined) ctx.state.lentPins?.delete(key);
+                const tab = carded ?? (key !== undefined ? ctx.state.lentBrowser?.tab : undefined);
+                const pinned = tab !== undefined ? { ...input, tab } : input;
                 let r = await there.call(tool.name, pinned as Record<string, unknown>, ctx.signal, ctx.lentAs);
                 if (tool.name === "BrowserScreenshot") r = await keptHereBrowser(r, Boolean(input?.ref || input?.selector));
                 if (!r.isError) {

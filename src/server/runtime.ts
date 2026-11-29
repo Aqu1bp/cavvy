@@ -36,6 +36,7 @@ import { expandCommand, pluginCommandFor, slashCommand } from "../commands/custo
 import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
 import { MODE_INFO, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
+import { getServer } from "../servers/store";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { SessionSignIns, signInAction, signInAsks, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
 import { SERVER_TOOL_NAMES, SERVER_TOOLS, servedServerName } from "../tools/server-tools";
@@ -798,8 +799,9 @@ export class Runtime {
         // Its pages were on the user's Mac, which went away while it wasn't open here: its agent's next call is told (browser-tools.ts).
         if (engine.takeMacBrowserLost(this.id)) this.toolState.lentBrowserLost = "";
         // The browser exists from the start, so the window hears of the first page the agent opens (it makes no process until then).
-        // For a guest session lending this Mac's browser to a server: no file: URLs, a profile derived from the server's name,
-        // and all traffic proxied through the server's SOCKS5 forward.
+        // For a guest session lending this Mac's browser to a server: no file: URLs, a profile of that server's own (its
+        // entry here: a server removed and another added under its name starts with no cookies, one put back with Undo
+        // keeps them), and all traffic proxied through the server's SOCKS5 forward.
         this.toolState.browser = new BrowserSession({
             root: ws.cwd,
             settings: () => this.settings(),
@@ -808,7 +810,7 @@ export class Runtime {
             ...(opts.guestOf !== undefined
                 ? {
                       allowFile: false,
-                      profile: `server:${opts.guestOf}`,
+                      profile: lentProfile(opts.guestOf),
                       proxy: engine.serverProxy(opts.guestOf),
                       onInUse: () => engine.guestTouched(this),
                       pool: { idleMs: engine.guestIdleMs },
@@ -6074,4 +6076,10 @@ export class Runtime {
             await this.saveTurns(logs);
         }
     }
+}
+
+/** The browser profile a server's sessions use on this Mac: its name, and when this entry for it was added. */
+export function lentProfile(server: string): string {
+    const added = getServer(server)?.addedAt;
+    return added ? `server:${server}:${added}` : `server:${server}`;
 }

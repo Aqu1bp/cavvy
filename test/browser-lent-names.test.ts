@@ -114,4 +114,29 @@ describe("lent browser names", () => {
             setLent([]);
         }
     });
+
+    test("a click its card named goes to that tab, even if another tab is read before it runs", async () => {
+        const act = BROWSER_TOOLS.find((t) => t.name === "BrowserAct")!;
+        const snapshot = BROWSER_TOOLS.find((t) => t.name === "BrowserSnapshot")!;
+        const sent: any[] = [];
+        const state: any = { browser: { tabCount: 0, peek: () => undefined }, lends: { call: async (name: string, input: any) => (sent.push({ name, input }), { content: outline.replace("Tab [1]", `Tab [${input.tab ?? 1}]`) }) } };
+        setLent(["browser"], "default");
+        try {
+            const ctx = { state, settings: {}, signal: new AbortController().signal, lentAs: "default" } as any;
+            await snapshot.run({ tab: 1 }, ctx);
+            // The card is shown (the input it's asked about is a copy of the one that runs, as from a CLI).
+            expect((await BrowserActTool.preview!({ action: "click", ref: "e266" } as never, ctx))?.summary).toContain('button "Save');
+            // Meanwhile another call reads tab 2.
+            await snapshot.run({ tab: 2 }, ctx);
+            expect(state.lentBrowser.tab).toBe(2);
+            await act.run({ action: "click", ref: "e266" }, ctx);
+            expect(sent.at(-1)).toEqual({ name: "BrowserAct", input: { action: "click", ref: "e266", tab: 1 } });
+            // Once run, it's spent: the next click with no card goes to the tab read last.
+            await snapshot.run({ tab: 2 }, ctx);
+            await act.run({ action: "click", ref: "e266" }, ctx);
+            expect(sent.at(-1).input.tab).toBe(2);
+        } finally {
+            setLent([]);
+        }
+    });
 });

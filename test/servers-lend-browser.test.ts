@@ -307,8 +307,8 @@ test("end-to-end: server session lends browser tools to the Mac, checks permissi
             return snap.turns.at(-1)?.status === "done";
         });
 
-        // Ran on Mac's DesktopHost with server:box profile, SOCKS5 proxy, and noFiles: true.
-        expect(app.opened.some((o) => o.open.profile === "server:box" && /^socks5:\/\/127\.0\.0\.1:\d+$/.test(o.open.proxy ?? "") && o.open.noFiles === true)).toBe(true);
+        // Ran on Mac's DesktopHost with box's own profile, SOCKS5 proxy, and noFiles: true.
+        expect(app.opened.some((o) => o.open.profile?.startsWith("server:box") && /^socks5:\/\/127\.0\.0\.1:\d+$/.test(o.open.proxy ?? "") && o.open.noFiles === true)).toBe(true);
         expect(app.navigated).toContain("http://localhost:4321/");
 
         // Mac asked nothing of its own, and screenshot was saved on the SERVER (fake.home/.cavvy/screenshots), not on the Mac.

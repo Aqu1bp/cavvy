@@ -108,6 +108,8 @@ export interface ToolState {
      * reported last, for the approval card.
      */
     lentBrowser?: { active: boolean; lastUrl?: string; names?: Map<string, string>; tab?: number };
+    /** On a server: the tab an approval card named an element of, by the call it asked about (lentPinKey), for when it runs. */
+    lentPins?: Map<string, number>;
     /** On a server: set when the Mac went away while this session had pages there, until a new BrowserNavigate opens locally. */
     lentBrowserLost?: string;
     /** This session runs tools for a session on another of the user's machines (Runtime.guestOf): nothing is kept here for it, and what's refused doesn't describe this machine. */
