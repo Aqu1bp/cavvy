@@ -12,7 +12,7 @@ import { setFolderPickerOpen } from "../../state/ui";
 import { tildify } from "../../lib/format";
 import { machine as windowMachine } from "../../lib/platform";
 import { awayKey, boxName, chooseEffort, chooseModel, defaultsOf, HERE, START_LIMITS, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice } from "../../state/suggestions";
-import { ModelPicker } from "../ModelPicker";
+import { pickerSlot } from "../../lib/picker-slot";
 import { Menu } from "../ui/Menu";
 import { Spinner, Toggle } from "../ui/bits";
 import "../../styles/suggest.css";
@@ -109,6 +109,8 @@ const onBox = (sessionId: string, on: string | undefined) => (on !== machineOf(s
 
 /** The card while it waits: everything to set, then Start or Dismiss. Also while it's being started (Starting…). */
 function Pending(p: { suggestion: SuggestionState; sessionId: string; key: string; enter: boolean }) {
+    // There by now: the composer's, which the window draws first (lib/picker-slot.ts).
+    const ModelPicker = pickerSlot.ModelPicker!;
     const s = () => p.suggestion;
     const draft = drafts.get(p.key) ?? {};
     drafts.set(p.key, draft);

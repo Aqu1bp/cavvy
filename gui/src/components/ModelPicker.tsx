@@ -15,6 +15,7 @@ import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
 import { covers } from "@shared/plan-meter";
 import { now } from "../lib/clock";
+import { pickerSlot } from "../lib/picker-slot";
 import "../styles/model-picker.css";
 
 function fuzzy(q: string, s: string): boolean {
@@ -128,6 +129,9 @@ const FAST_BUSY = "Change after this reply";
  * account. A model with neither effort nor fast mode opens straight on the models. `effort`, `fast`: the session's,
  * or the next one's. `busy`: a reply is under way, when speed can't change.
  */
+// For what loads after the window (lib/picker-slot.ts).
+pickerSlot.ModelPicker = ModelPicker;
+
 export function ModelPicker(p: ComposerMenu & { /** The session it's for: its machine's models are offered. */ sessionId?: string; /** A side chat's: the model picked is for it alone, not the one new sessions start with. */ ownOnly?: boolean; /** Not a session's: picked for this. */ pickTarget?: PickTarget; current?: ModelSummary; currentRef?: string; compare?: CompareOption; effort?: EffortLevel; fast?: boolean; busy?: boolean }) {
     let anchor: HTMLButtonElement | undefined;
     let sliderEl: HTMLDivElement | undefined;

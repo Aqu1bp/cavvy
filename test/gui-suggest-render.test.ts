@@ -102,9 +102,11 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
         visible: (s: string) => s,
         whyLine: (s: any) => s.why,
         windowCalls: () => ({}),
-        ModelPicker: (p: any) => {
-            picker.props = p;
-            return {};
+        pickerSlot: {
+            ModelPicker: (p: any) => {
+                picker.props = p;
+                return {};
+            },
         },
         Menu: () => ({}),
         Spinner: () => ({}),
