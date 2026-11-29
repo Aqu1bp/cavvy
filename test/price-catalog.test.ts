@@ -28,6 +28,9 @@ test("a CLI's model is priced as its maker's, under the id the CLI gives it", ()
     expect(at("opencode", "openai/gpt-s")?.pricing).toMatchObject({ input: 2, output: 10 });
     expect(at("opencode", "opencode/claude-o-5")?.pricing).toMatchObject({ input: 4, output: 20 });
     expect(at("vertex", "google/gemini-n")?.pricing).toMatchObject({ input: 3, output: 15 });
+    // An API provider's models are its own, whatever they're called: only a CLI that serves several makers' goes by the name.
+    expect(catalogPrice("mistral", "gpt-s", { ...FIX, mistral: { "gpt-s": [9, 9, null, null] } })?.pricing).toMatchObject({ input: 9 });
+    expect(at("gemini", "claude-o-5")).toBeUndefined();
     // Not a model anyone lists a price for: nothing, never a guess. Nor a gateway's or a local server's, whatever it's called.
     expect(at("codex", "codex-auto-review")).toBeUndefined();
     expect(at("codex", "gpt-99-nova")).toBeUndefined();

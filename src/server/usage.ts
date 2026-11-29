@@ -79,7 +79,9 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
             if (baseCli(provider) === "claude-code" || provider === "anthropic") {
                 const known = anthropicPricing(id);
                 const pricing = known && !known.estimated ? known.pricing : listed?.pricing ?? known?.pricing;
-                models.set(key, pricing ? { ...resolveModelInfo(`anthropic:${id}`), provider: "anthropic", id, pricing, pricingEstimated: (pricing === known?.pricing && known.estimated) || undefined } : undefined);
+                // The catalog's price comes with its own long-prompt rates (or none), not the family's.
+                const tier = listed && pricing === listed.pricing ? { pricingLong: listed.pricingLong, longContextThreshold: listed.longContextThreshold } : {};
+                models.set(key, pricing ? { ...resolveModelInfo(`anthropic:${id}`), provider: "anthropic", id, pricing, ...tier, pricingEstimated: (pricing === known?.pricing && known.estimated) || undefined } : undefined);
             } else {
                 const found = resolveModelInfo(`${baseCli(provider) === "codex" ? "openai" : provider}:${id}`);
                 // Its long-prompt rates too, where a table has the model's price and not those.

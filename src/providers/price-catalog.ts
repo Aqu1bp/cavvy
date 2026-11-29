@@ -17,7 +17,9 @@ const VENDOR: Record<string, string | undefined> = {
 };
 /** A vendor prefix on an id ("google/gemini-…", OpenCode's and Vertex's ids) names the vendor itself. */
 const PREFIX: Record<string, string> = { anthropic: "anthropic", openai: "openai", google: "google", "x-ai": "xai", xai: "xai", deepseek: "deepseek", mistralai: "mistral", mistral: "mistral" };
-/** A model's maker from its name: a CLI that serves several makers' models (Antigravity's Claude, OpenCode's) lists them by it. */
+/** The CLIs that serve several makers' models: theirs are told apart by name. An API provider's are all its own, whatever they're called. */
+const SEVERAL = new Set(["antigravity", "opencode"]);
+/** A model's maker from its name, for those. */
 const MAKER: [RegExp, string][] = [[/^claude-/, "anthropic"], [/^(gpt-|o\d)/, "openai"], [/^gemini-/, "google"], [/^grok-/, "xai"], [/^deepseek-/, "deepseek"]];
 
 export type CatalogPrice = Required<Pick<ModelInfo, "pricing">> & Pick<ModelInfo, "pricingLong" | "longContextThreshold">;
@@ -28,8 +30,8 @@ const rates = (r: (number | null)[], at: number): NonNullable<ModelInfo["pricing
 /**
  * A model's list price, or undefined when the catalog has none. `provider` is the provider's id without an
  * instance's name (backends/defs.ts baseCli): one of the first-party APIs or the CLIs, never a gateway or a local
- * server (theirs aren't the makers' prices). The maker is the id's vendor prefix, else what the model's name says,
- * else the provider's own. The id as listed, then without what a CLI adds to it: an effort ("gemini-4-neon-high"
+ * server (theirs aren't the makers' prices). The maker is the id's vendor prefix, else the provider's own; for a CLI
+ * that serves several makers' models, what the model's name says. The id as listed, then without what a CLI adds to it: an effort ("gemini-4-neon-high"
  * is gemini-4-neon at that effort), then a dated snapshot's date. `prices`: the catalog (a test's own).
  */
 export function catalogPrice(provider: string, id: string, prices: Rows = PRICES): CatalogPrice | undefined {
@@ -42,7 +44,7 @@ export function catalogPrice(provider: string, id: string, prices: Rows = PRICES
         vendor = PREFIX[name.slice(0, slash)];
         name = name.slice(slash + 1);
     }
-    vendor ??= MAKER.find(([re]) => re.test(name))?.[1] ?? VENDOR[provider];
+    vendor ??= (SEVERAL.has(provider) ? MAKER.find(([re]) => re.test(name))?.[1] : undefined) ?? VENDOR[provider];
     const rows = vendor ? prices[vendor] : undefined;
     if (!rows) return undefined;
     const effortless = name.replace(/-(minimal|low|medium|high|xhigh|max)$/, "");
