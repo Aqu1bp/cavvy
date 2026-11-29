@@ -26,6 +26,7 @@ import { DEVTOOLS_MIN, LINUX_FRAME, NO_FRAME, devToolsBounds, devToolsTitle } fr
 import type { Rect } from "./window-state";
 import { sendToTab, strayKeyEvents, strayTarget, tabbedIn } from "./guest-input";
 import { nextRest } from "./tab-rest";
+import { frontFor, isFrontCert, type FrontLease } from "./lent-front";
 
 /**
  * The colour a browser paints a page's canvas: its root's background, else its body's, else the canvas of the colour
@@ -101,6 +102,9 @@ interface Channel {
     session: Session;
     /** SOCKS5 proxy on 127.0.0.1 for a lent server browser (set on the session before any load). */
     proxy?: string;
+    /** The HTTP/2 proxy its plain http goes through to that SOCKS forward, while the channel is open (lent-front.ts). */
+    front?: FrontLease;
+    closed?: boolean;
     /** Refuse file: URLs in this channel (lent server browsers must never read Mac files). */
     noFiles?: boolean;
     /** Resolves once proxy setup has finished; every command awaits it before opening or loading a tab. */
@@ -174,6 +178,7 @@ export class BrowserHost {
     private channels = new Map<string, Channel>();
     private configuredSessions = new WeakSet<Session>();
     private noFilesSessions = new WeakSet<Session>();
+    private lentSessions = new WeakSet<Session>();
     private tabsBySid = new Map<string, Tab>();
     /** A tab's frames from other sites, by their sessions. */
     private childOf = new Map<string, Tab>();
@@ -690,7 +695,7 @@ export class BrowserHost {
         if (msg.close) return this.closeChannel(channel, false);
         if (typeof msg.proxy === "string" && SOCKS5_LOOPBACK.test(msg.proxy)) {
             channel.proxy = msg.proxy;
-            channel.ready = channel.session.setProxy({ proxyRules: msg.proxy, proxyBypassRules: "<-loopback>" });
+            channel.ready = this.lentProxy(channel, msg.proxy);
             return;
         }
         if (typeof msg.data !== "string") return;
@@ -731,18 +736,42 @@ export class BrowserHost {
             // No camera, microphone, location or notifications for pages; full screen stays in the view.
             ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === "fullscreen" || permission === "clipboard-sanitized-write"));
         }
+        if (proxy && !this.lentSessions.has(ses)) {
+            this.lentSessions.add(ses);
+            // The proxy its plain http goes through (lent-front.ts) has a certificate of its own, made for this run:
+            // trusted for that alone. Every other certificate is Chromium's to judge, as it would be.
+            ses.setCertificateVerifyProc((req, done) => done(req.hostname === "127.0.0.1" && isFrontCert(req.certificate.data) ? 0 : -3));
+        }
         if (noFiles && !this.noFilesSessions.has(ses)) {
             this.noFilesSessions.add(ses);
             ses.webRequest.onBeforeRequest({ urls: ["file://*"] }, (_details, done) => done({ cancel: true }));
         }
+        const channel: Channel = { id, partition, session: ses, proxy, noFiles, ready: Promise.resolve(), tabs: new Map(), inUseAt: 0 };
         // Proxy is set before any tab is created or navigated; <-loopback> sends localhost/127.0.0.1 through the server's SOCKS5 tunnel.
-        const ready = proxy ? ses.setProxy({ proxyRules: proxy, proxyBypassRules: "<-loopback>" }) : Promise.resolve();
-        this.channels.set(id, { id, partition, session: ses, proxy, noFiles, ready, tabs: new Map(), inUseAt: 0 });
+        if (proxy) channel.ready = this.lentProxy(channel, proxy);
+        this.channels.set(id, channel);
+    }
+
+    /**
+     * Points a lent channel's session at the server: plain http through an HTTP/2 proxy here, so a page's many requests
+     * go at once (lent-front.ts), the rest straight to the SOCKS forward. Without that proxy, all of it to the forward.
+     */
+    private async lentProxy(channel: Channel, socks: string): Promise<void> {
+        const before = channel.front;
+        const lease = await frontFor(socks).catch(() => undefined);
+        // Moved on meanwhile (closed, or another forward said since): this one isn't wanted.
+        if (channel.closed || channel.proxy !== socks) return lease?.release();
+        await channel.session.setProxy({ proxyRules: lease?.rules ?? socks, proxyBypassRules: "<-loopback>" });
+        channel.front = lease;
+        if (before !== lease) before?.release();
     }
 
     private closeChannel(channel: Channel, tell: boolean) {
         for (const tab of [...channel.tabs.values()]) this.closeTab(tab, false);
         this.channels.delete(channel.id);
+        channel.closed = true;
+        channel.front?.release();
+        channel.front = undefined;
         if (tell) this.write({ channel: channel.id, closed: true });
     }
 
