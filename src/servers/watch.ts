@@ -611,6 +611,16 @@ export class MachineWatch {
     }
     private relendNow?: () => void;
 
+    /**
+     * Said again only if it changed since it was last said: what this machine lends can change without the app hearing
+     * of it (settings.json edited by hand). Checked when a window looks at one of the server's sessions.
+     */
+    relendIfChanged() {
+        if (this.ws?.open && this.lentSaid !== `${(this.o.lends?.() ?? []).join()} ${this.o.lendMode?.() ?? "default"}`) this.relendNow?.();
+    }
+    /** What the server was last told this machine lends, and under which mode. */
+    private lentSaid?: string;
+
     /** Tells the server whether this Mac currently has lent browser tabs open for `sessionId` (for other viewers). */
     setBrowsing(sessionId: string, open: boolean) {
         if (this.ws?.open && this.state === "connected") {
@@ -731,6 +741,7 @@ export class MachineWatch {
                 }
             }
             if (ws.open) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
+            this.lentSaid = `${kinds.join()} ${sentMode}`;
         };
         const timeout = setTimeout(() => ws.close(), REPLY_MS);
         const heard = (text: string) => {
@@ -759,6 +770,7 @@ export class MachineWatch {
                 ws.send(JSON.stringify({ id: 2, method: "sessions.list", params: { limit: HEARD, archived: true } }));
                 const kinds = this.o.lends?.() ?? [];
                 if (kinds.length && this.o.lend) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
+                this.lentSaid = kinds.length && this.o.lend ? `${kinds.join()} ${sentMode}` : ` ${this.o.lendMode?.() ?? "default"}`;
                 // And the sessions whose pages are open here still: the server forgot them with the connection before.
                 if (kinds.includes("browser") && this.o.lend) for (const sessionId of this.o.browsing?.() ?? []) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.browsing", params: { sessionId, open: true } }));
                 this.resync();
@@ -839,7 +851,8 @@ export class MachineWatch {
                 if (!kinds.includes(kind)) {
                     // The answer first: saying it's no longer lent ends every call of that kind this machine still has there.
                     answer(NOT_LENT[kind]);
-                    return void ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
+                    ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
+                    return void (this.lentSaid = `${kinds.join()} ${sentMode}`);
                 }
                 // A server older than the mode it decides lent calls under: it may have let one through that this
                 // machine's own mode would ask about.
@@ -849,7 +862,10 @@ export class MachineWatch {
                 const mode = (this.o.lendMode?.() ?? "default");
                 if (ev.mode !== mode) {
                     answer({ text: "Your Mac's permission mode just changed. Call it again.", isError: true });
-                    if (mode !== sentMode) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = mode) } }));
+                    if (mode !== sentMode) {
+                        ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = mode) } }));
+                        this.lentSaid = `${kinds.join()} ${sentMode}`;
+                    }
                     return;
                 }
                 const stop = new AbortController();

@@ -705,6 +705,10 @@ export class ServerLinks {
     }
 
     /** What this machine lends changed (Simulator or browser turned off/on, desktop app connected/detached): each server hears now. */
+    relendIfChanged(name: string) {
+        this.watches.get(name)?.relendIfChanged();
+    }
+
     relend() {
         for (const w of this.watches.values()) w.relend();
     }

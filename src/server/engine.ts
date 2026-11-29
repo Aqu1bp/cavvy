@@ -4637,6 +4637,8 @@ export class Engine {
                 }
                 const rt = await opening?.catch(() => undefined);
                 const lent = this.lentSession(rt);
+                // What's shown here is what the server is to be told (settings.json may have been edited by hand since).
+                this.serverLinks?.relendIfChanged(name);
                 // Only looked at: nothing is made here for it, and the pane shows what could be started.
                 return rt || !lent.offered ? lent : { ...lent, state: await simulatorOutlook(settings) };
             }
