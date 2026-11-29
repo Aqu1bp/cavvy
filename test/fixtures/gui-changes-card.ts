@@ -193,3 +193,20 @@ test("a snapshot that found none of the turn's edits (Git ignores the file) show
     card.dispose();
     ownFiles = true;
 });
+
+test("an edit the turn made in another worktree it worked in is that worktree's row, not this folder's too", async () => {
+    calls.length = 0;
+    ownFiles = false;
+    places = [{ path: "/p/.claude/worktrees/home", branch: "feat/home", from: "a".repeat(40), files: 1, added: 1, removed: 0, top: [{ path: "src/menu.ts", change: "added", added: 1, removed: 0 }], paths: ["src/menu.ts"] }];
+    const edit = { t: "tool", id: "c2", status: "ok", diff: { path: ".claude/worktrees/home/src/menu.ts", status: "added", added: 1, removed: 0, hunks: [hunk] } };
+    const card = mount(62, "s1", { blocks: [edit] });
+    await settle();
+    const t = text(card.root);
+    // One worktree, one file: not "Changes in 2 places" with this folder listing the same edit.
+    expect(t).toContain("1 changed file");
+    expect(t).toContain("feat/home");
+    expect(t).not.toContain("2 places");
+    card.dispose();
+    places = undefined;
+    ownFiles = true;
+});

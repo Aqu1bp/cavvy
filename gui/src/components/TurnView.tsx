@@ -409,7 +409,12 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
         if (!busy && untrack(() => recorded()?.incomplete)) setAgain((n) => n + 1);
     }, { defer: true }));
     const captured = () => recorded()?.repo && recorded()?.turnId === p.turn.snapshotId && !recorded()?.error;
-    const edits = createMemo(() => turnChanges(p.turn));
+    // The turn's own edits, but those in another worktree it worked in: that worktree's row has them.
+    const edits = createMemo(() => {
+        const elsewhere = (captured() ? recorded()?.places ?? [] : []).map((w) => `${w.path}/`);
+        const at = (path: string) => (path.startsWith("/") ? path : `${p.cwd}/${path.replace(/^\.\//, "")}`);
+        return turnChanges(p.turn).filter((f) => !elsewhere.some((w) => at(f.path).startsWith(w)));
+    });
     // The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
     // the repository): then those edits.
     const snapshotDiff = () => captured() && recorded()?.snapshotAvailable && !(recorded()!.files.length === 0 && !recorded()!.more && edits().length > 0);
