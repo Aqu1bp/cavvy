@@ -876,7 +876,8 @@ export class Engine {
         void fireHooks(rt.settings(), "Notification", { session_id: rt.id, message, kind, notification_type: kind }, rt.ws.cwd, () => {});
     }
 
-    sessionChanged(rt: Runtime) {
+    /** `listed`: its row is in the windows whatever it holds now (a rewind emptied it). */
+    sessionChanged(rt: Runtime, listed = false) {
         // Working (a turn running, not waiting for the user): the computer stays awake (src/agent/keep-awake.ts).
         keepAwake.set(rt, rt.status === "running");
         if (this.decidingTasks.has(rt.id)) return;
@@ -890,7 +891,7 @@ export class Engine {
         }
         // An empty new session isn't listed. A turn can end with nothing in the history (a !command, a prompt a hook blocked): its row has to hear that it ended.
         // So does one emptied by a rewind (its suggested count goes), and a suggested task's, whose card opens it.
-        if (!rt.session.messageCount && !rt.busy && rt.firstPrompt() === undefined && !this.summarySent.has(rt.id) && !rt.session.meta.suggestedBy) return;
+        if (!listed && !rt.session.messageCount && !rt.busy && rt.firstPrompt() === undefined && !this.summarySent.has(rt.id) && !rt.session.meta.suggestedBy) return;
         const member = readStore().runs?.flatMap((r) => r.sessions).find((s) => s.id === rt.id);
         const outcome = runOutcome(rt);
         if (member && member.outcome !== outcome) updateStore((s) => {

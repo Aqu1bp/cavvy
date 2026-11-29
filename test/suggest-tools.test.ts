@@ -92,7 +92,7 @@ describe("the tool", () => {
         // The moments agents were seen to mention a problem and stop (a real-model pass, 2026-11-29): one that was
         // already there, a review's findings, several at once, and one mentioned on an earlier turn.
         for (const said of ["already there", "a sub-agent or a review", "One call per problem", "asking whether to suggest it", "suggest it now"]) expect(SUGGEST_INSTRUCTIONS).toContain(said);
-        for (const said of ["already there", "a sub-agent or a review", "never several problems in one", "ask whether to suggest it", "suggest it now"]) expect(SuggestTaskTool.description).toContain(said);
+        for (const said of ["already there", "a sub-agent or a review", "never several problems in one", "ask whether to suggest it", "suggest it now", "told you they know about"]) expect(SuggestTaskTool.description).toContain(said);
     });
 
     test("not offered in the terminal (v1): no tool, no host", async () => {
@@ -114,7 +114,7 @@ describe("the tool", () => {
         const chars = SuggestTaskTool.description.length + schema.length + SuggestTaskTool.name.length;
         // About 4 characters a token: the PR says what this comes to.
         console.log(`SuggestTask: description ${SuggestTaskTool.description.length} + schema ${schema.length} characters (≈${Math.round(chars / 4)} tokens); CLI instructions ${SUGGEST_INSTRUCTIONS.length} characters`);
-        // About 475 tokens, as the docs say.
+        // About 485 tokens, as the docs say.
         expect(chars).toBeLessThan(1950);
         expect(SUGGEST_INSTRUCTIONS.length).toBeLessThan(700);
     });
