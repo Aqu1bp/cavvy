@@ -2630,6 +2630,11 @@ export class Engine {
             // As this machine names that session: on another one, by that machine's name.
             const from = origin.machine && !origin.session.includes("/") ? `${origin.machine}/${origin.session}` : origin.session;
             const note = [`This task was suggested by the agent in session ${from} (“${origin.title}”) while it worked on something else; the user started it. To ask that agent what it saw, you can send a message to session ${from} (SendToSession, or send_to_session among Cavvy's tools); it may be refused.`];
+            // What that session has put to the user besides this one (waiting, started or dismissed): each has its card
+            // there, so it isn't suggested again from here. Known when that session is on this machine.
+            const own = origin.key.slice(origin.session.length + 1);
+            const others = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").map((r) => `“${r.title}”`).slice(-SUGGEST_LIMITS.pending) : [];
+            if (others.length) note.push(`That session has also suggested ${others.length === 1 ? "this" : "these"} to the user, each as its own card: ${others.join(", ")}. Don't suggest ${others.length === 1 ? "it" : "them"} again from here.`);
             // The suggester's prompt names the checkout it worked in.
             const top = made && gitRoot(cwd);
             if (made && top) note.push(`You're working in a new worktree of ${top}, at ${made.path}: paths in ${top} outside this worktree mean the same files here.`);
