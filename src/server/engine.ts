@@ -4089,7 +4089,7 @@ export class Engine {
             case "session.changes":
                 return this.runtime(p.id).changes();
             case "session.gitChanges": {
-                if (!["uncommitted", "branch", "commit", "last-turn", "turn"].includes(p.scope)) throw new RpcError("Unknown changes scope", "invalid");
+                if (!["uncommitted", "branch", "commit", "last-turn", "turn", "session"].includes(p.scope)) throw new RpcError("Unknown changes scope", "invalid");
                 if (p.commit !== undefined && (typeof p.commit !== "string" || !/^[0-9a-f]{4,64}$/i.test(p.commit))) throw new RpcError("commit must be a commit id", "invalid");
                 for (const key of ["ignoreWhitespace", "full"]) if (p[key] !== undefined && typeof p[key] !== "boolean") throw new RpcError(`${key} must be a boolean`, "invalid");
                 if (p.turnId !== undefined && (!Number.isSafeInteger(p.turnId) || p.turnId < 0)) throw new RpcError("turnId must be a checkpoint id", "invalid");

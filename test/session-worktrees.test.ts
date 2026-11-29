@@ -107,6 +107,10 @@ describe("session.gitChanges with a worktree", () => {
             // Its own folder, named as a worktree, is the session's view.
             const own = await call<GitChangesInfo>("session.gitChanges", { scope: "uncommitted" });
             expect(own.files.map((f) => f.path)).toEqual(["scratch.txt"]);
+            // No turn recorded: the session's view has nothing to show, and every answer of its folder says so.
+            expect(own.sessionShown).toBe(false);
+            expect(await call<GitChangesInfo>("session.gitChanges", { scope: "session" })).toMatchObject({ scope: "session", files: [], snapshotAvailable: false, sessionShown: false });
+            expect(branch.sessionShown).toBeUndefined();
         } finally {
             await engine.stop();
         }
@@ -128,6 +132,8 @@ describe("session.gitChanges with a worktree", () => {
             }
             // Turns are the session's own folder's.
             await expect(call("session.gitChanges", { scope: "last-turn", worktree: linked })).rejects.toMatchObject({ code: "invalid" });
+            // So is the session's view, made of them.
+            await expect(call("session.gitChanges", { scope: "session", worktree: linked })).rejects.toMatchObject({ code: "invalid", message: "Turns are recorded for this session's own folder only." });
             // A link to a listed worktree reads that worktree, as git records it.
             const link = join(realpathSync(iso.home), "refusing link");
             symlinkSync(linked, link);

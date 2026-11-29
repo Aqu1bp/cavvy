@@ -825,14 +825,22 @@ export function gitChanges(cwd: string, req: GitChangesRequest, snapshots?: Turn
     const run = () => (req.scope === "commit" ? collectCommit(cwd, req, how) : collect(cwd, req, how));
     if (pin) return coalesce(inflight, JSON.stringify([cwd, pin.gitDir, req.scope, req.base, req.path, req.commit, how]), () => pinned.run({ workTree: cwd, gitDir: pin.gitDir }, run));
     return coalesce(inflight, JSON.stringify([cwd, snapshots?.dir, req.scope, req.base, req.path, req.turnId, req.commit, how]), async () => {
+        if (req.scope === "session") return sessionChanges(cwd, req, how, snapshots);
         if (req.scope === "turn" || req.scope === "last-turn") {
-            if (snapshots) return snapshots.changes({ scope: req.scope, turnId: req.turnId, path: req.path, ...how });
+            if (snapshots) return { ...(await snapshots.changes({ scope: req.scope, turnId: req.turnId, path: req.path, ...how })), sessionShown: snapshots.sessionShown() };
             const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
-            return { ...notRepo(req.scope, "No snapshot was recorded for this turn."), repo: top.code === 0, incomplete: true, snapshotAvailable: false, notes: ["No snapshot was recorded for this turn."] };
+            return { ...notRepo(req.scope, "No snapshot was recorded for this turn."), repo: top.code === 0, incomplete: true, snapshotAvailable: false, notes: ["No snapshot was recorded for this turn."], sessionShown: false };
         }
         const result = await run();
-        return { ...result, turns: snapshots?.shown().map(({ id, prompt, startedAt, endedAt }) => ({ id, prompt, startedAt, endedAt })) };
+        return { ...result, turns: snapshots?.shown().map(({ id, prompt, startedAt, endedAt }) => ({ id, prompt, startedAt, endedAt })), sessionShown: snapshots?.sessionShown() ?? false };
     });
+}
+
+/** The session's view: what its recorded turns changed, from the first one's start to the last finished one's end (TurnSnapshots). */
+async function sessionChanges(cwd: string, req: GitChangesRequest, how: DiffOptions, snapshots: TurnSnapshots | undefined): Promise<GitChangesInfo> {
+    if (snapshots) return { ...(await snapshots.changes({ scope: "session", path: req.path, ...how })), sessionShown: snapshots.sessionShown() };
+    const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
+    return { repo: top.code === 0, scope: "session", files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, snapshotAvailable: false, notes: ["No turn of this session was recorded."], sessionShown: false };
 }
 
 function notRepo(scope: GitScope, reason: string): GitChangesInfo {

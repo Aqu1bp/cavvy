@@ -1,11 +1,11 @@
 // The diff reader: the inspector widens into it (lib/layout.ts). One toolbar row: back; a view menu
-// for which changes (uncommitted, the branch, a recorded turn, Cavvy's own edits, or another
-// worktree's); "vs <base>" in Branch view; the files as a jump list; the view's total; side by side;
+// for which changes (this session's, uncommitted, the branch, a recorded turn, or another
+// worktree's); "vs <base>" and a commit to show in Branch view; the files as a jump list; the view's total; side by side;
 // refresh. Under it every file is stacked in one scroll, each under a sticky header that folds it,
 // and lines take comments for the next message; Commit and Push at the foot. Opened from the side
 // panel, the title bar's changes chip or a turn's Review changes, scrolled to the file asked for.
-// Git's views show every change in the folder, whoever made it; Cavvy edits shows only what the
-// edit tools did, and is all there is outside a Git repository. Another worktree of the repository
+// Git's views show every change in the folder, whoever made it; outside a Git repository This session
+// shows only what the edit tools did. Another worktree of the repository
 // (where an agent works) can be read too: its branch and uncommitted changes only; commenting,
 // committing, pushing and opening in the editor stay with the session's own folder. Only the files
 // near the view have their diff drawn (lib/review-stack.ts), so a 300-file view opens like one file.
@@ -19,7 +19,7 @@ import { prefs, setPrefs } from "../state/prefs";
 import { panelFull, review, reviewSplit, setCommitRequest, setReview, setReviewDrag, setReviewSplit, shellLayout } from "../state/ui";
 import { frameDrag } from "../lib/drag";
 import { viewFile } from "../lib/file-view";
-import { changedOutside, commitUnavailable, fetchGitChanges, lastView, refreshGitChanges, sessionReadReady, useGitChanges, type ReviewScope } from "../state/changes";
+import { changedOutside, commitUnavailable, fetchGitChanges, lastView, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
 import { plural, since } from "../lib/format";
@@ -29,7 +29,7 @@ import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
-import { anchorShift, cardAt, foldsSmoothly, oneSided, stackRows, viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-stack";
+import { anchorShift, cardAt, foldsSmoothly, oneSided, shownFor, stackRows, viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-stack";
 import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
 import { BasePicker, CommitPicker } from "./BasePicker";
@@ -64,11 +64,12 @@ function fileTag(f: Row): string | undefined {
 
 /** A view's second line when Cavvy has nothing more particular to say (its base, the commit, why it can't be picked). */
 const BLURB: Record<ViewItem["scope"], string> = {
+    session: "Everything its turns changed",
     uncommitted: "The working tree against the last commit",
     branch: "Everything since the branch left its base",
     commit: "One commit's changes",
     "last-turn": "What the latest prompt changed",
-    cavvy: "Only what Cavvy's edit tools changed",
+    cavvy: "What Cavvy's edit tools changed",
 };
 
 /** What happened to a file, in a word: the files menu's note, and the header's name for a screen reader (no letter tiles: owner). */
@@ -180,7 +181,7 @@ const ROW_PX = 18;
 /** Worktrees named in the view menu; the rest are under "Every worktree…". */
 const MENU_WORKTREES = 4;
 
-/** The toolbar's view button and its menu: the four views, the recorded turns, and the worktree. */
+/** The toolbar's view button and its menu: the views, the recorded turns, and the worktree. */
 function ViewMenu(p: {
     label: string;
     /** Another worktree's branch, when one is looked at: a tinted chip in the button. */
@@ -272,7 +273,7 @@ function ViewMenu(p: {
                             <For each={shortList()}>
                                 {(w) => {
                                     const named = () => workNamed(work().get(w.path));
-                                    const name = () => (w.current ? "This session" : <span class="mono rv-menu-branch">{worktreeLabel(w)}</span>);
+                                    const name = () => (w.current ? "Session's folder" : <span class="mono rv-menu-branch">{worktreeLabel(w)}</span>);
                                     const who = () => {
                                         const n = named();
                                         if (!n.length) return facts(w);
@@ -280,7 +281,7 @@ function ViewMenu(p: {
                                     };
                                     return (
                                         <Radio on={isOn(w)} two={Boolean(who())} disabled={usable(w) ? undefined : facts(w)} title={`${w.path}${facts(w) ? `\n${facts(w)}` : ""}`} onPick={() => p.onWorktree(w.current ? undefined : w.path)}>
-                                            {/* The session's own: "This session", its branch beside it; another: its branch. */}
+                                            {/* The session's own: "Session's folder" (This session is a view's name), its branch beside it; another: its branch. */}
                                             <Show when={who()} fallback={<span class="menu-item-name">{name()}</span>}>
                                                 <span class="menu-item-text">
                                                     <span class="menu-item-name">{name()}</span>
@@ -505,7 +506,7 @@ function FileCard(p: {
     onCopy: (absolute: boolean) => void;
     /** A file whose hunks didn't fit in the list's reply: fetched by itself once drawn. */
     full: (f: Row) => Promise<{ file?: Row; error?: string }>;
-    /** The file with every line, for the lines its diff leaves out (lib/diff-expand.ts); not in Cavvy edits. */
+    /** The file with every line, for the lines its diff leaves out (lib/diff-expand.ts); not in Cavvy's record of its edits. */
     whole?: (f: Row) => Promise<{ file?: Row; error?: string }>;
     /** In view as the reader opens: drawn at once, not a frame later when the stack sees it near. */
     eager?: boolean;
@@ -727,7 +728,8 @@ function DiffReader(p: { handle: SessionHandle }) {
     // Which folder, view and base: the session's own, or another worktree's (lib/worktree-work.ts); kept per session while the app runs.
     // First opened while the agent works in another worktree: that one.
     const agentIn = () => p.handle.view.state.workingIn?.path;
-    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "uncommitted", base: saved.base, own: saved.own } : followAgent({ scope: "uncommitted" }, agentIn(), undefined);
+    // Not opened before: This session (Uncommitted until it has something to show).
+    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: "session" }, agentIn(), undefined);
     const [place, setPlace] = createSignal<ReviewPlace>(opened(start, review()));
     // The agent moving while the reader is open: it follows.
     createEffect(on(agentIn, (now, was) => setPlace((c) => followAgent(c, now, was)), { defer: true }));
@@ -764,7 +766,9 @@ function DiffReader(p: { handle: SessionHandle }) {
     ask(asPick(review()));
     createEffect(() => lastView.set(id(), { scope: scope(), base: base(), turnId: turnId(), commit: commitSha(), worktree: worktree(), own: place().own }));
 
-    const gitScope = (): GitScope => (scope() === "cavvy" ? "uncommitted" : (scope() as GitScope));
+    /** The view picked, as shown: This session is Uncommitted until the server says it has something to show (an older server never does). */
+    const viewScope = (): ReviewScope => shownFor(scope(), sessionShown(id()));
+    const gitScope = (): GitScope => (viewScope() === "cavvy" ? "uncommitted" : (viewScope() as GitScope));
     const commitOf = () => (gitScope() === "commit" ? commitSha() : undefined);
     const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf);
 
@@ -819,7 +823,7 @@ function DiffReader(p: { handle: SessionHandle }) {
     const work = () => worktreeWork(listing()?.list ?? [], app.sessions, { home: app.hello?.homeDir, self: id() });
     /** Outside a Git repository, Cavvy's own record is all there is. */
     const noRepo = () => git()?.repo === false;
-    const shownScope = (): ReviewScope => (noRepo() && !away() ? "cavvy" : scope());
+    const shownScope = (): ReviewScope => (noRepo() && !away() ? "cavvy" : viewScope());
     /** The diff on screen is the session's own folder's (not the answer for another worktree, still shown while the session's loads). */
     const own = () => ownOnScreen(worktree(), shownScope(), git());
     /** The folder the files on screen are relative to. */
@@ -840,6 +844,27 @@ function DiffReader(p: { handle: SessionHandle }) {
     /** Commit opens the Commit dialog with every file; it picks from there. A collapsed folder or a nested repository can't be. */
     const commitPaths = () => files().filter((f) => f.kind !== "folder" && f.kind !== "repo").map(key);
     const commitDisabled = () => commitUnavailable(p.handle) ?? (loading() ? "Loading changes" : error() ? "Refresh first" : !commitPaths().length ? "Nothing to commit" : undefined);
+    /**
+     * Commit in This session, whose list has what's committed too: what's left to commit is read as the button is
+     * pressed (never while a reply streams), and the dialog opens with all of it, or a toast says there's nothing.
+     */
+    let readingLeft = false;
+    const commitLeft = async () => {
+        // Pressed twice: one read, one dialog.
+        if (readingLeft) return;
+        readingLeft = true;
+        try {
+            const asked = id();
+            const left = await fetchGitChanges(asked, "uncommitted");
+            // Another session shown, or a reply begun, meanwhile.
+            if (id() !== asked || commitUnavailable(p.handle)) return;
+            // A read that failed, or a folder that's no longer a repository: the dialog says so.
+            if (left.repo && !left.error && !left.files.some((f) => f.kind !== "folder" && f.kind !== "repo")) return void toast("Nothing to commit");
+            setCommitRequest({ id: asked });
+        } finally {
+            readingLeft = false;
+        }
+    };
 
     const absolute = (path: string) => {
         const full = path.startsWith("/") ? path : path.startsWith("~/") && app.hello?.homeDir ? `${app.hello.homeDir}/${path.slice(2)}` : `${shownRoot()}/${path}`;
@@ -905,9 +930,11 @@ function DiffReader(p: { handle: SessionHandle }) {
         });
     };
     const loadLog = () => rpc.call("session.gitLog", { id: id(), ...(worktree() !== undefined ? { worktree: worktree() } : {}) });
+    /** A commit picked (beside Branch's base, or in the Commit view): that commit, in the Commit view. */
     const chooseCommit = (sha: string) => batch(() => {
         ask(undefined);
         setCommitSha(sha);
+        setPlace((c) => pickScope(c, "commit"));
     });
     const copyPath = async (f: Row, full: boolean) => {
         if (await copyText(full ? absolute(f.path) : f.path)) toast(full ? "Full path copied" : "Path copied", "success");
@@ -972,6 +999,7 @@ function DiffReader(p: { handle: SessionHandle }) {
         if (shownScope() === "branch") return `No changes vs ${git()?.base?.ref ?? "its base"}`;
         if (shownScope() === "commit") return git()?.repo === false ? undefined : "No changes in this commit";
         if (shownScope() === "turn" || shownScope() === "last-turn") return git()?.incomplete ? "Snapshot incomplete" : "No changes in this turn";
+        if (shownScope() === "session") return git()?.incomplete ? "Snapshot incomplete" : "No changes in this session";
         return "Nothing to commit";
     };
     // The Branch view's base as last read: another view's answer (a commit's) doesn't carry one, and the menu keeps saying it.
@@ -980,7 +1008,7 @@ function DiffReader(p: { handle: SessionHandle }) {
         const b = git()?.base?.ref ?? git()?.defaultBase;
         if (b) setSeenBase(b);
     });
-    const menu = createMemo(() => viewMenu({ place: place(), turnId: turnId(), repo: !noRepo(), reason: git()?.reason, turns: git()?.turns, busy: p.handle.view.state.busy, branch: git()?.head ? branchLabel() : undefined, base: git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase ?? seenBase(), commit: git()?.commit }));
+    const menu = createMemo(() => viewMenu({ place: place(), turnId: turnId(), repo: !noRepo(), reason: git()?.reason, turns: git()?.turns, busy: p.handle.view.state.busy, branch: git()?.head ? branchLabel() : undefined, base: git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase ?? seenBase(), session: sessionShown(id()) }));
     /** The branch of the worktree looked at, for the chip and the notice. */
     const awayBranch = () => {
         const w = worktree();
@@ -1129,6 +1157,8 @@ function DiffReader(p: { handle: SessionHandle }) {
                 </Show>
                 <Show when={shownScope() === "branch"}>
                     <BasePicker value={git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase} current={git()?.base ? (git()!.base!.refToken ?? git()!.base!.ref) : (base() ?? git()?.defaultBaseToken ?? git()?.defaultBase)} bases={bases()} tokens={git()?.bases.length ? git()!.baseTokens : fallback()?.baseTokens} onPick={setBase} />
+                    {/* One of the branch's commits by itself: the Commit view. */}
+                    <CommitPicker load={loadLog} onPick={chooseCommit} />
                 </Show>
                 <Show when={files().length}>
                     <FilesMenu label={count()} files={files()} more={moreLabel()} comments={countOf} onJump={(f) => jumpTo(cardKey(f), true)} onFoldAll={(fold) => {
@@ -1172,7 +1202,7 @@ function DiffReader(p: { handle: SessionHandle }) {
                     </Show>
                     <Show when={noRepo() && !away() && git()?.reason}>
                         <div class="note selectable">
-                            <span class="note-body">{git()!.reason} Cavvy edits shows what its own tools changed.</span>
+                            <span class="note-body">{git()!.reason}</span>
                         </div>
                     </Show>
                     <Show when={gone()}>
@@ -1242,6 +1272,13 @@ function DiffReader(p: { handle: SessionHandle }) {
                     <Show when={shownScope() === "uncommitted"}>
                         <span title={commitDisabled()}>
                             <button class="btn" disabled={Boolean(commitDisabled())} onClick={() => setCommitRequest({ id: id(), paths: commitPaths() })}>
+                                Commit…
+                            </button>
+                        </span>
+                    </Show>
+                    <Show when={shownScope() === "session"}>
+                        <span title={commitUnavailable(p.handle)}>
+                            <button class="btn" disabled={Boolean(commitUnavailable(p.handle))} onClick={() => void commitLeft()}>
                                 Commit…
                             </button>
                         </span>

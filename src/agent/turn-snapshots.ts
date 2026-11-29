@@ -876,6 +876,7 @@ export class TurnSnapshots {
     end(): Promise<void> {
         const reached = this.takeReached();
         let finished: Promise<void> | undefined;
+        this.ending++;
         return this.record(async () => {
             if (!this.active || this.stopped) return;
             // No turn starts here: only the worktrees this one reached are looked at.
@@ -884,7 +885,19 @@ export class TurnSnapshots {
             const ended = this.close(captured ?? { incomplete: true, notes: ["The repository is no longer available."], skipped: pathMap(), durationMs: 0 });
             // Queued now, before this resolves: settled() finds it.
             finished = this.record(() => this.finish(ended));
-        }).then(() => finished);
+        }).then(() => finished).finally(() => { this.ending--; });
+    }
+    /** Turns' ends asked for and not yet recorded (end): sessionShown() counts the turn as finished meanwhile. */
+    private ending = 0;
+
+    /**
+     * Whether the session's view ("session" scope) has something to show: a shown turn has ended, or a turn's closing
+     * snapshot is being taken (what asks for the view waits for it). An answer that isn't of a turn says this without
+     * waiting for that snapshot, so the app can move to the view as the turn ends.
+     */
+    sessionShown(): boolean {
+        const shown = this.shown();
+        return shown.some((t) => t.end) || (this.ending > 0 && shown.some((t) => !t.end));
     }
 
     /**
@@ -2782,6 +2795,7 @@ export class TurnSnapshots {
         // A turn's closing capture may still be under way.
         await this.settled();
         const turns = this.shown();
+        if (req.scope === "session") return this.collectSession(req, turns);
         const turn = req.scope === "last-turn" ? turns.at(-1) : this.turns.get(req.turnId!);
         const out: GitChangesInfo = { repo: true, scope: req.scope, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, turns: turns.map(({ id, prompt, startedAt, endedAt }) => ({ id, prompt, startedAt, endedAt })), turnId: turn?.id, snapshotAvailable: false, notes: [] };
         if (!turn) {
@@ -2831,6 +2845,114 @@ export class TurnSnapshots {
             out.notes!.push((e as Error).message);
         }
         out.notes = [...new Set(out.notes)];
+        return out;
+    }
+
+    /** The session view's last answers (newest last), by the captures they compare: those never change once recorded. */
+    private spans = new Map<string, GitChangesInfo>();
+
+    /**
+     * The session's view: what changed during its turns, whoever changed it then, each file from the first shown turn's
+     * start to the last finished one's end (committed or not; changed and changed back is unchanged). What changed only
+     * between turns (a pull, a checkout) isn't listed, unless a turn of it has no record of what it changed. A turn whose
+     * capture has no tree there is passed over for the next (or the one before), and the answer says it's incomplete.
+     */
+    private async collectSession(req: { path?: string; ignoreWhitespace?: boolean; full?: boolean }, turns: SnapshotTurn[]): Promise<GitChangesInfo> {
+        const out: GitChangesInfo = { repo: true, scope: "session", files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, turns: turns.map(({ id, prompt, startedAt, endedAt }) => ({ id, prompt, startedAt, endedAt })), snapshotAvailable: false, notes: [] };
+        const ended = turns.filter((t) => t.end);
+        if (!ended.length) {
+            const repo = await git(this.cwd, ["rev-parse", "--show-toplevel"], { privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } });
+            out.repo = repo.code === 0;
+            out.notes!.push("No turn of this session has finished with a snapshot yet.");
+            return out;
+        }
+        const nth = (t: SnapshotTurn) => `turn ${turns.indexOf(t) + 1}`;
+        const last = ended.at(-1)!;
+        const from = turns.find((t) => t.start.tree && t.id <= last.id);
+        const to = from && [...ended].reverse().find((t) => t.end!.tree && t.id >= from.id);
+        if (!from || !to) {
+            out.incomplete = true;
+            out.notes!.push("No turn of this session has a complete snapshot to compare.", ...(this.failure ? [this.failure] : []));
+            return out;
+        }
+        const start = from.start, end = to.end!;
+        out.incomplete = start.incomplete || end.incomplete || !!this.failure || from !== turns[0] || to !== last;
+        if (from !== turns[0]) out.notes!.push(`The first turn's snapshot is incomplete: this starts at ${nth(from)}.`);
+        if (to !== last) out.notes!.push(`The last finished turn's snapshot is incomplete: this ends at ${nth(to)}.`);
+        out.notes!.push(...start.notes, ...end.notes, ...(this.failure ? [this.failure] : []));
+        const omissions = Object.entries({ ...start.skipped, ...end.skipped });
+        for (const [path, reason] of omissions.slice(0, 20)) out.notes!.push(`Not captured: ${path}: ${reason}`);
+        if (omissions.length > 20) out.notes!.push(`${omissions.length - 20} other paths were not captured.`);
+        out.notes = [...new Set(out.notes)];
+        // The list (not one file's diff) asked again with nothing new recorded: the last answer, read again for nothing.
+        const key = req.path === undefined ? JSON.stringify([turns[0]!.id, last.id, from.id, start.tree, to.id, end.tree, !!req.ignoreWhitespace, !!req.full, this.failure ?? null]) : undefined;
+        const kept = key !== undefined ? this.spans.get(key) : undefined;
+        if (kept) return { ...kept, turns: out.turns };
+        const deadline = Date.now() + 20_000;
+        let whole = true;
+        try {
+            // Nothing captured in this process yet (the server restarted): where the repository is, as a capture asks it,
+            // so a version only it has (one from between turns) is read from there too (readEnv), in its object format.
+            let where = this.located();
+            if (!where) {
+                const top = await git(this.cwd, ["rev-parse", "--show-toplevel", "--show-object-format"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } });
+                if (top.code === 0) {
+                    // The format is the last line: a folder's name can hold a newline.
+                    const asked = top.out.toString().replace(/\n$/, "");
+                    const cut = asked.lastIndexOf("\n");
+                    where = this.locate(asked.slice(0, cut), asked.slice(cut + 1).trim() === "sha256" ? "sha256" : "sha1");
+                }
+            }
+            // Known from another session's capture too, before this one has taken any.
+            if (where) this.algo = where.algo;
+            // A turn's comparison reads only its two captures: here, the first's start and the last's end.
+            const differs = await this.compare({ ...from, end }, deadline);
+            // Only what its turns changed (finish: repository-relative, as compare's), when each of them recorded that.
+            const during = ended.filter((t) => t.id >= from.id && t.id <= to.id);
+            const changed = during.every((t) => t.changed) ? new Set(during.flatMap((t) => t.changed!)) : undefined;
+            const all = changed ? differs.filter((c) => changed.has(c.path)) : differs;
+            if (!changed) {
+                out.incomplete = true;
+                out.notes!.push("A turn's changes weren't recorded: files changed between turns may be listed.");
+            }
+            const root = start.root ?? this.cwd;
+            await this.sizes(all, root, deadline);
+            out.snapshotAvailable = true;
+            const here = canonical(this.cwd);
+            const shown = (path: string) => relative(here, join(root, path)) || ".";
+            const wanted = req.path && isAbsolute(req.path) ? relative(here, req.path) : req.path;
+            const listed = wanted !== undefined ? all.filter((c) => shown(c.path) === wanted).slice(0, 1) : all.slice(0, 300);
+            out.more = wanted === undefined ? Math.max(0, all.length - listed.length) : 0;
+            out.files = await render(listed, {
+                root, wt: new WorkTree(root, this.algo, true, () => {}, deadline), shown, single: wanted !== undefined, deadline,
+                eolOf: () => undefined, indexOid: () => undefined, diff: { ignoreWhitespace: req.ignoreWhitespace, full: req.full },
+                readBlobs: async (oids, until) => {
+                    // A version from between turns (yours, say) may be only the repository's, as the trees' may: read from there too, checked by id.
+                    const found = await blobs(root, oids, until, this.readEnv());
+                    for (const [oid, buf] of found) if (blobId(buf, oid.length === 64 ? "sha256" : "sha1") !== oid) found.delete(oid);
+                    for (const c of listed) {
+                        if ([c.old, c.now].some((e) => e && (e.size ?? 0) <= MAX_DIFF_INPUT && oids.includes(e.oid) && !found.has(e.oid))) {
+                            c.note = "Snapshot object is missing.";
+                            out.incomplete = true;
+                            whole = false;
+                        }
+                    }
+                    return found;
+                },
+            });
+            out.added = out.files.reduce((n, f) => n + f.added, 0);
+            out.removed = out.files.reduce((n, f) => n + f.removed, 0);
+        } catch (e) {
+            whole = false;
+            out.incomplete = true;
+            out.notes!.push((e as Error).message.replace("this turn is incomplete", "this view is incomplete"));
+        }
+        if (key !== undefined && whole) {
+            this.spans.delete(key);
+            this.spans.set(key, out);
+            // Two: with whitespace shown and without.
+            if (this.spans.size > 2) this.spans.delete(this.spans.keys().next().value!);
+        }
         return out;
     }
 }
