@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowUpRight, BellRing, ChevronRight, Clock, CornerDownR
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, FileDiff as Diff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
 import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
-import { cardShape, incompleteLine, PLACES_SHOWN, placeRows, placesTotal, sharedLine, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
+import { cardShape, incompleteLine, placeName, PLACES_SHOWN, placeRows, placesTotal, sharedLine, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
 import { agentProvider } from "../lib/agent-marks";
 import { liveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
@@ -382,7 +382,8 @@ function summarize(view: GitView): Recorded {
     return { repo, turnId, error, snapshotAvailable, incomplete, notes, more, places, others, files: view.files.map((f) => ({ path: f.path, status: f.status, added: f.added, removed: f.removed, line: firstChangedLine(f), ...(f.pathToken ? { pathToken: f.pathToken } : {}) })) };
 }
 
-function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
+/** `branch`: the session's own folder's, for its row when the turn worked in other places too. */
+function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
     // Loaded once the turn has ended, while later turns run too (a steered or queued one): the server answers once its
     // closing snapshot is saved (TurnSnapshots.settled). An answer without it is asked for again when the session's idle.
     const [again, setAgain] = createSignal(0);
@@ -498,7 +499,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
                     {/* One other worktree: its files, with its branch beside Review. */}
                     <Match when={shape() === "worktree"}>
                         <header class="chg-head">
-                            <span class="chg-title">{one().files !== undefined ? plural(one().files!, "changed file") : `Changes in ${basename(one().path)}`}</span>
+                            {/* Not this session's folder: said where, as the header shows this one's branch. */}
+                            <span class="chg-title">{`${one().files !== undefined ? plural(one().files!, "changed file") : "Changes"} in ${one().main ? "the main checkout" : "another worktree"}`}</span>
                             <Show when={one().files !== undefined}>
                                 <Stat {...one()} />
                             </Show>
@@ -553,14 +555,11 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
                                         <div class="place-row">
                                             <span class="place-ic">{r.own ? <Folder size={15} /> : <FolderGit2 size={15} />}</span>
                                             <span class="place-name">
-                                                <span class="truncate place-title">
-                                                    {r.own ? basename(p.cwd) : basename(r.place.path)}
-                                                    <Show when={r.own}>
-                                                        <span class="place-own">this folder</span>
-                                                    </Show>
+                                                <span class="truncate place-title" title={tildify(r.own ? p.cwd : r.place.path, app.hello?.homeDir)}>
+                                                    {r.own ? "This folder" : placeName(r.place as TurnPlace)}
                                                 </span>
-                                                <Show when={!r.own && (r.place as TurnPlace).branch}>
-                                                    <span class="truncate place-branch">{(r.place as TurnPlace).branch}{commits((r.place as TurnPlace).commits)}</span>
+                                                <Show when={r.own ? p.branch : (r.place as TurnPlace).branch}>
+                                                    {(b) => <span class="truncate place-branch">{b()}{r.own ? "" : commits((r.place as TurnPlace).commits)}</span>}
                                                 </Show>
                                             </span>
                                             <span class="place-who">
@@ -906,7 +905,7 @@ function TurnViewContent(p: TurnViewProps) {
                     {/* Keyed by place: what stays out of the box is the same row in either case, not built again. */}
                     <For each={boxed() && hasWork() ? logged().outside : logged().all}>{(n) => renderSeg(() => segs()[n]!, n)}</For>
                     <Show when={foldable() && !p.turn.archived && !p.turn.imported}>
-                        <ChangesCard turn={p.turn} cwd={p.state.cwd} sessionId={p.state.id} busy={p.state.busy} agents={p.agents} provider={p.state.model?.provider} />
+                        <ChangesCard turn={p.turn} cwd={p.state.cwd} branch={p.state.branch} sessionId={p.state.id} busy={p.state.busy} agents={p.agents} provider={p.state.model?.provider} />
                     </Show>
                     <Show when={foldable() && p.turn.prompt}>
                         {/* An error's card says how the turn ended: no second line under it. */}

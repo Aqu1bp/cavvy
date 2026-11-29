@@ -1740,6 +1740,8 @@ export interface GitChangesInfo extends ChangesInfo {
 export interface TurnPlace {
     /** The worktree's folder, as `git worktree list` gives it. */
     path: string;
+    /** It's the repository's main checkout, not a worktree added to it. */
+    main?: true;
     branch?: string;
     /** The branch it's compared with. */
     base?: string;

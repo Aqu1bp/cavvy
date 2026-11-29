@@ -464,7 +464,7 @@ export interface TurnInPlace {
  * (pinned, filter-safe). Out of time, or with nothing to compare with, only where it is and its branch.
  */
 export async function summarize(w: Checked, deadline: number, turn?: TurnInPlace): Promise<TurnPlace> {
-    const place: TurnPlace = { path: w.path, ...(w.branch ? { branch: w.branch } : {}) };
+    const place: TurnPlace = { path: w.path, ...(w.main ? { main: true as const } : {}), ...(w.branch ? { branch: w.branch } : {}) };
     if (!turn || turn.made) return wholeBranch(w, place, deadline);
     const from = await headAt(w, turn.startedAt, turn.since, turn.mark);
     if (!from) return place;

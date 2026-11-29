@@ -173,7 +173,7 @@ test("a turn in a linked worktree records edits in the main checkout", async () 
     await snapshots.end();
     const info = await snapshots.changes({ scope: "turn", turnId: 1 });
     expect(info.files).toEqual([]);
-    expect(info.places?.map((p) => [p.path, p.branch])).toEqual([[cwd, "main"]]);
+    expect(info.places?.map((p) => [p.path, p.branch, p.main])).toEqual([[cwd, "main", true]]);
     expect(info.places![0]!.top).toContainEqual({ path: "a.txt", change: "modified", added: 1, removed: 0 });
     await snapshots.begin(2, "leave main untouched");
     write(wt("task"), "a.txt", "one\ntwo\nlinked edit\n");

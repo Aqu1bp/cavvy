@@ -79,3 +79,9 @@ test("others in the session's own folder are named as working in this folder, be
     const home = { path: "/w/repo/.claude/worktrees/home", branch: "feat/home", others: [{ sessionId: "s3", agentId: "a", label: "Port Home" }] };
     expect(sharedLine([home], () => "Fix the docs", here)).toBe("May include changes by others also working there: Fix the docs in this folder; Port Home in feat/home.");
 });
+
+test("the note says the main checkout as that, not as its branch", async () => {
+    const { sharedLine } = await import("../gui/src/lib/turn-places");
+    const main = { path: "/w/cavvy", main: true as const, branch: "main", others: [{ sessionId: "s2", label: "Fix the docs" }] };
+    expect(sharedLine([main], () => undefined)).toBe("May include changes by Fix the docs, also working in the main checkout.");
+});

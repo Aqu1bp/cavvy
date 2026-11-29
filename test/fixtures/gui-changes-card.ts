@@ -37,9 +37,9 @@ const ChangesCard = component(source, "ChangesCard", {
     FileDiff: stub, SquareArrowOutUpRight: stub, Folder: stub, FolderGit2: stub, Info: stub, AlertTriangle: stub, ProviderIcon: stub, SplitPath: (p: { path: string }) => { const n = node("path"); n.text = p.path; return n; },
 });
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-const mount = (turnId: number, sessionId = "s1", o: { busy?: () => boolean; blocks?: unknown[] } = {}) => {
+const mount = (turnId: number, sessionId = "s1", o: { busy?: () => boolean; blocks?: unknown[]; branch?: string } = {}) => {
     const root = node("root");
-    const dispose = renderer.render(() => ChangesCard({ turn: { id: `t${turnId}`, snapshotId: turnId, blocks: o.blocks ?? [] }, cwd: "/p", sessionId, get busy() { return o.busy?.() ?? false; } }), root);
+    const dispose = renderer.render(() => ChangesCard({ turn: { id: `t${turnId}`, snapshotId: turnId, blocks: o.blocks ?? [] }, cwd: "/p", branch: o.branch, sessionId, get busy() { return o.busy?.() ?? false; } }), root);
     return { root, dispose };
 };
 
@@ -123,7 +123,7 @@ test("several places: a row each, the session's folder first, Review per row, an
     await settle();
     const t = text(card.root);
     expect(t).toContain("Changes in 5 places");
-    expect(t).toContain("this folder");
+    expect(t).toContain("This folder");
     expect(t).toContain("agent/a");
     expect(t).not.toContain("agent/d");
     expect(t).toContain("1 more place");
@@ -207,6 +207,32 @@ test("an edit the turn made in another worktree it worked in is that worktree's 
     expect(t).toContain("feat/home");
     expect(t).not.toContain("2 places");
     card.dispose();
+    places = undefined;
+    ownFiles = true;
+});
+
+test("places are named by what they are: this folder and its branch, the main checkout, another worktree", async () => {
+    ownFiles = true;
+    places = [{ path: "/w/cavvy", main: true, branch: "main", files: 3, added: 238, removed: 0, top: [] }];
+    const card = mount(70, "s1", { branch: "feat/price-catalog" });
+    await settle();
+    const t = text(card.root);
+    expect(t).toContain("This folder");
+    expect(t).toContain("feat/price-catalog");
+    expect(t).toContain("Main checkout");
+    expect(t).not.toContain("cavvy");
+    card.dispose();
+    // One other place only: its title says it isn't this folder.
+    ownFiles = false;
+    const one = mount(71);
+    await settle();
+    expect(text(one.root)).toContain("3 changed files in the main checkout");
+    one.dispose();
+    places = [{ path: "/w/repo/.claude/worktrees/home", branch: "feat/home", files: 1, added: 1, removed: 0, top: [] }];
+    const other = mount(72);
+    await settle();
+    expect(text(other.root)).toContain("1 changed file in another worktree");
+    other.dispose();
     places = undefined;
     ownFiles = true;
 });

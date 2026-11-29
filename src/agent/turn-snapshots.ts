@@ -261,7 +261,7 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 function validPlaces(value: unknown): value is TurnPlace[] {
     const count = (n: unknown) => n === undefined || (typeof n === "number" && Number.isSafeInteger(n) && n >= 0);
     return Array.isArray(value) && value.every((p) => !!p && typeof p === "object" && typeof p.path === "string" && isAbsolute(p.path)
-        && (p.branch === undefined || typeof p.branch === "string") && (p.base === undefined || typeof p.base === "string")
+        && (p.branch === undefined || typeof p.branch === "string") && (p.main === undefined || p.main === true) && (p.base === undefined || typeof p.base === "string")
         && count(p.files) && count(p.added) && count(p.removed) && count(p.commits)
         && (p.from === undefined || (typeof p.from === "string" && OID.test(p.from))) && (p.paths === undefined || (Array.isArray(p.paths) && p.paths.every((f: unknown) => typeof f === "string" && safePath(f))))
         && (p.others === undefined || validOthers(p.others))

@@ -10,6 +10,16 @@ export const PLACES_SHOWN = 4;
 /** Who worked in a place, named; the rest are counted. */
 export const WHO_NAMED = 2;
 
+/** A place as its row names it: the repository's main checkout, or a worktree by its folder's name. */
+export function placeName(place: Pick<TurnPlace, "path" | "main">): string {
+    return place.main ? "Main checkout" : place.path.split("/").filter(Boolean).pop() ?? place.path;
+}
+
+/** Where a place is, in a sentence: "the main checkout", or a worktree by its branch (its folder's name without one). */
+export function placeWhere(place: Pick<TurnPlace, "path" | "main" | "branch">): string {
+    return place.main ? "the main checkout" : place.branch ?? placeName(place);
+}
+
 /** The session's own folder as a row: what its snapshot counted. */
 export interface OwnPlace {
     files: number;
@@ -88,7 +98,7 @@ export function sharedLine(places: readonly TurnPlace[], titleOf: (sessionId: st
     const list = (names: string[]) => (names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`);
     const shared = [
         ...(here?.length ? [{ who: here, where: "this folder" }] : []),
-        ...places.filter((p) => p.others?.length).map((p) => ({ who: p.others!, where: p.branch ?? p.path.split("/").pop()! })),
+        ...places.filter((p) => p.others?.length).map((p) => ({ who: p.others!, where: placeWhere(p) })),
     ].map((s) => ({ names: list([...new Set(s.who.map(name))]), where: s.where }));
     if (!shared.length) return undefined;
     if (shared.length === 1) return `May include changes by ${shared[0]!.names}, also working in ${shared[0]!.where}.`;
