@@ -469,6 +469,42 @@ test("a call decided there under another mode than this machine's now is turned 
     }
 });
 
+test("a server removed here, its connection still finishing up: what it asks of this machine is turned away", async () => {
+    const { MachineWatch } = await import("../src/servers/watch");
+    const results: { callId: string; isError?: boolean; text?: string }[] = [];
+    let send: ((callId: string) => void) | undefined;
+    const srv = Bun.serve({
+        port: 0,
+        fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
+        websocket: {
+            message(ws, raw) {
+                const m = JSON.parse(String(raw));
+                if (m.method === "offers.result") return void results.push(m.params);
+                if (m.method !== "sessions.list") return;
+                ws.send(JSON.stringify({ id: m.id, result: [] }));
+                send = (callId) => ws.send(JSON.stringify({ event: { type: "offers.call", callId, tool: "SimulatorControl", input: { action: "list" }, mode: "default", session: { id: "s", title: "t" } } }));
+            },
+        },
+    });
+    const started: string[] = [];
+    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, lends: () => ["simulator"], lendMode: () => "default", lend: () => (started.push("ran"), Promise.resolve({ text: "ok" })) });
+    watch.start();
+    try {
+        await until("connected", () => send !== undefined);
+        send!("before");
+        await until("answered", () => results.length === 1);
+        watch.forget();
+        send!("after");
+        await until("answered again", () => results.length === 2);
+        expect(results[1]).toMatchObject({ callId: "after", isError: true });
+        expect(results[1]!.text).toContain("removed");
+        expect(started).toEqual(["ran"]);
+    } finally {
+        watch.stop();
+        void srv.stop(true);
+    }
+});
+
 test("two of the user's machines can lend to one server: one leaving doesn't take the tools away while the other is there", async () => {
     const { Engine } = await import("../src/server/engine");
     const { lent } = await import("../src/tools/lent");

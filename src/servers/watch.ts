@@ -819,6 +819,8 @@ export class MachineWatch {
                 if (!this.o.lend || typeof ev.callId !== "string" || ev.callId.length > 100 || lending.has(ev.callId)) return;
                 const callId = ev.callId;
                 const answer = (r: LentResult) => answerTo(callId, r);
+                // Removed here, its connection only finishing up (keys being taken off it): nothing more runs for it.
+                if (this.forgotten) return answer({ text: `${this.name} was removed from the user's Mac, so nothing more runs there.`, isError: true });
                 const session = ev.session && typeof ev.session === "object" ? ev.session : ({} as { id?: unknown; title?: unknown });
                 if (typeof ev.tool !== "string" || typeof session.id !== "string" || !/^[\w.-]{1,120}$/.test(session.id)) return answer({ text: "That call isn't one your Mac takes.", isError: true });
                 const input = ev.input && typeof ev.input === "object" && !Array.isArray(ev.input) ? ev.input : {};

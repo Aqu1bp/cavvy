@@ -886,6 +886,11 @@ export class BrowserHost {
         wc.debugger.attach("1.3");
         const { targetInfo } = (await wc.debugger.sendCommand("Target.getTargetInfo")) as { targetInfo: { targetId: string } };
         const tab: Tab = { targetId: targetInfo.targetId, sid: `desktop-${n}`, key, wc, channel, openerId, agentInputs: 0, closed: false, usedAt: Date.now(), personAt: 0, agentAt: 0, popups: new Set(), children: new Map(), frozen: false, hidden: false };
+        // Its channel closed while it was being made (its server removed, say): the page goes, not left open unowned.
+        if (channel.closed) {
+            this.closeTab(tab, false);
+            throw new Error("The browser closed while the tab was opening.");
+        }
         channel.tabs.set(tab.targetId, tab);
         this.tabsById.set(tab.targetId, tab);
         this.tabsBySid.set(tab.sid, tab);
