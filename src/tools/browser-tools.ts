@@ -654,7 +654,10 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                 const hadActive = ctx.state.lentBrowser?.active === true;
                 const prevUrl = ctx.state.lentBrowser?.lastUrl;
                 const reqUrl = tool.name === "BrowserNavigate" && typeof input?.url === "string" && /^https?:/i.test(input.url.trim()) ? input.url.trim() : undefined;
-                let r = await there.call(tool.name, input as Record<string, unknown>, ctx.signal, ctx.lentAs);
+                // A ref names an element of the outline the agent read last, which the approval card named it from: acted on
+                // in that tab, not whichever is showing on the Mac now (the person may have switched).
+                const pinned = tool.name === "BrowserAct" && input?.ref !== undefined && input?.tab === undefined && ctx.state.lentBrowser?.tab !== undefined ? { ...input, tab: ctx.state.lentBrowser.tab } : input;
+                let r = await there.call(tool.name, pinned as Record<string, unknown>, ctx.signal, ctx.lentAs);
                 if (tool.name === "BrowserScreenshot") r = await keptHereBrowser(r, Boolean(input?.ref || input?.selector));
                 if (!r.isError) {
                     if (tool.name === "BrowserNavigate" && input?.action === "close_tab" && r.content.includes("No tabs are open.")) {
@@ -662,9 +665,13 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                     } else {
                         const seen = urlFromReport(r.content) ?? reqUrl ?? prevUrl;
                         const kept = ctx.state.lentBrowser?.names;
-                        const names = OUTLINING.has(tool.name) ? keepLentNames(r.content, kept) : kept;
-                        const tab = OUTLINING.has(tool.name) ? Number(/^Tab \[(\d+)\]/m.exec(r.content)?.[1]) : NaN;
-                        const lastTab = Number.isInteger(tab) ? tab : ctx.state.lentBrowser?.tab;
+                        // A page's outline (not a list of tabs): its tab is the one the agent reads refs from now.
+                        const action = tool.name === "BrowserNavigate" ? (input?.action ?? "goto") : undefined;
+                        const outlined = OUTLINING.has(tool.name) && action !== "list_tabs" && action !== "close_tab";
+                        const names = outlined ? keepLentNames(r.content, kept) : kept;
+                        const tab = outlined ? Number(/^Tab \[(\d+)\]/m.exec(r.content)?.[1]) : NaN;
+                        // Closed, the tab shown next is the Mac's to say: no card names an element until an outline does.
+                        const lastTab = Number.isInteger(tab) ? tab : action === "close_tab" ? undefined : ctx.state.lentBrowser?.tab;
                         ctx.state.lentBrowser = { active: true, ...(seen ? { lastUrl: seen } : {}), ...(names ? { names } : {}), ...(lastTab !== undefined ? { tab: lastTab } : {}) };
                     }
                 } else if (!lent("browser") || r.content.startsWith("Your Mac's browser isn't available now")) {

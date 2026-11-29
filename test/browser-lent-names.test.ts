@@ -81,4 +81,34 @@ describe("lent browser names", () => {
             setLent([]);
         }
     });
+
+    test("a click by ref goes to the tab whose outline named it, whichever the Mac shows", async () => {
+        const act = BROWSER_TOOLS.find((t) => t.name === "BrowserAct")!;
+        const snapshot = BROWSER_TOOLS.find((t) => t.name === "BrowserSnapshot")!;
+        const nav = BROWSER_TOOLS.find((t) => t.name === "BrowserNavigate")!;
+        const sent: any[] = [];
+        const answers: Record<string, string> = { BrowserSnapshot: outline, BrowserAct: outline, BrowserNavigate: "Closed tab 1.\n[2] other" };
+        const state: any = { browser: { tabCount: 0, peek: () => undefined }, lends: { call: async (name: string, input: any) => (sent.push({ name, input }), { content: answers[name] }) } };
+        setLent(["browser"], "default");
+        try {
+            const ctx = { state, settings: {}, signal: new AbortController().signal, lentAs: "default" } as any;
+            // Tab 1 read while tab 2 may be the one showing: the card names tab 1's e266, and the click goes there.
+            await snapshot.run({ tab: 1 }, ctx);
+            const preview = await BrowserActTool.preview!({ action: "click", ref: "e266" } as never, ctx);
+            expect(preview?.summary).toContain('button "Save');
+            await act.run({ action: "click", ref: "e266" }, ctx);
+            expect(sent.at(-1)).toEqual({ name: "BrowserAct", input: { action: "click", ref: "e266", tab: 1 } });
+            // A tab the agent names stays its own.
+            await act.run({ action: "click", ref: "e266", tab: 3 }, ctx);
+            expect(sent.at(-1).input.tab).toBe(3);
+            // Once a tab is closed, which one shows is the Mac's: nothing is pinned, and the card says the ref.
+            await nav.run({ action: "close_tab", tab: 1 }, ctx);
+            expect(state.lentBrowser.tab).toBeUndefined();
+            expect((await BrowserActTool.preview!({ action: "click", ref: "e266" } as never, ctx))?.summary).toContain("e266");
+            await act.run({ action: "click", ref: "e266" }, ctx);
+            expect(sent.at(-1).input.tab).toBeUndefined();
+        } finally {
+            setLent([]);
+        }
+    });
 });
