@@ -47,7 +47,7 @@ const subject = (selector: string) => [...(selector.split(/\s*[\s>+~]\s*/).pop()
 
 test("these are the sizes registered as not inherited", () => {
     // A new one is audited here too; add it once its readers set it themselves.
-    expect(new Set(sizes)).toEqual(new Set(["--rail-w", "--insp-w", "--insp-col", "--insp-bottom", "--term-h", "--dock-h", "--home-h", "--jump-room"]));
+    expect(new Set(sizes)).toEqual(new Set(["--rail-w", "--insp-w", "--insp-col", "--insp-bottom", "--term-h", "--dock-h", "--jump-room"]));
 });
 
 test("--jump-room is set on the conversation's scroller, the one box that reads it, while Latest shows", () => {
@@ -59,25 +59,10 @@ test("--jump-room is set on the conversation's scroller, the one box that reads 
     expect(read("components/Transcript.tsx")).toContain('classList={{ "jump-shown": !stick() && !scrolledDown() }}');
 });
 
-test("--home-h is set by the one rule that reads it, from the column's height set on that box", () => {
-    // Not set from a component like the others: it's --column-h (which Home.tsx sets on .home-col) made a length
-    // that can ease with a panel's slide (home.css).
+test("Home's cards are centred in the column by layout, not from its height: nothing to ease or keep in step", () => {
     const home = parseRules(read("styles/home.css"));
-    const setting = home.filter((r) => r.decls.has("--home-h") && !r.selectors.some((sel) => sel.startsWith("@")));
-    expect(setting.map((r) => r.selectors.join())).toEqual([".home-col"]);
-    expect(setting[0]!.decls.get("--home-h")).toBe("var(--column-h, 100vh)");
-    // Eased with the panels' slide only: App.tsx marks the window from the update that changes its tracks until they've
-    // stopped. Not when the window is resized or an edge dragged, and not as the app starts.
-    expect(home.find((r) => r.selectors.includes('[data-sliding="on"] .home-col'))?.decls.get("transition")).toBe("--home-h var(--dur-panel) var(--ease)");
-    expect(setting[0]!.decls.has("transition")).toBe(false);
-    const app = read("App.tsx");
-    expect(app).toContain('data-sliding={tracksSliding() ? "on" : undefined}');
-    expect(app.indexOf("setTracksSliding(true);")).toBeGreaterThan(0);
-    // On before the tracks' transitions are looked for (which is when the browser first sees the new sizes).
-    expect(app.indexOf("setTracksSliding(true);")).toBeLessThan(app.indexOf("const sliding = slides();"));
-    expect(app).toMatch(/const rest = \(\) => \{[^}]*setTracksSliding\(false\);/);
-    expect(readers("--home-h").map((r) => r.selector)).toEqual([".home-col"]);
-    expect(read("components/Home.tsx")).toMatch(/class="home-col"[\s\S]{0,80}style=\{\{ "--column-h": columnHeight\(\)/);
+    expect(home.find((r) => r.selectors.includes(".home-stack"))?.decls.get("margin")).toBe("auto");
+    expect(home.some((r) => [...r.decls.keys()].some((k) => k.startsWith("--home-h")))).toBe(false);
 });
 
 for (const name of ["--rail-w", "--insp-w", "--insp-col", "--insp-bottom", "--term-h", "--dock-h"]) {
@@ -143,10 +128,10 @@ test("the transcript, its end and the Latest pill have the composer dock's heigh
     // The pill, for itself; it also has the width a floating panel covers.
     expect(transcript).toMatch(/<button class="jump glass" style=\{\{ "--dock-h": dock\(\), "--over": floatOver\(\) \}\}/);
     // The scroller, which fades the conversation out where the dock starts (stage.css): there is no fade laid over it.
-    expect(transcript).toMatch(/<div class="transcript" ref=\{scroller\} style=\{\{ "--dock-h": dock\(\) \}\}/);
+    expect(transcript).toMatch(/<div class="transcript convo" ref=\{scroller\} style=\{\{ "--dock-h": dock\(\) \}\}/);
     expect(transcript).not.toContain("jump-shelf");
     const agents = read("components/Agents.tsx");
     expect(agents).toMatch(/<div class="transcript-end" style=\{\{ "--dock-h": `\$\{dockH\(\)\}px` \}\} \/>/);
-    expect(agents).toMatch(/<section class="transcript" aria-label="Sub-agent transcript" style=\{\{ "--dock-h": `\$\{dockH\(\)\}px` \}\}>/);
+    expect(agents).toMatch(/<section class="transcript convo" aria-label="Sub-agent transcript" style=\{\{ "--dock-h": `\$\{dockH\(\)\}px` \}\}>/);
     expect(read("styles/stage.css")).toMatch(/\.stage \.transcript \{[^}]*mask-image: linear-gradient\([^;]*var\(--dock-h\)/);
 });

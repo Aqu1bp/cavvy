@@ -182,7 +182,7 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
         terminalOpen: panelOpen, setTerminalOpen: setPanelOpen, terminalActions: {}, prefs: { terminalHeight: 200, fontSize: 14 }, terminalFontSize, setPrefs: opts.setPrefs ?? (() => {}),
         setTerminalDrag: opts.setTerminalDrag ?? (() => {}), frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames: opts.frames ?? fakeFrames() }),
         basename: (v: string) => v, tildify: (v: string) => v, withShortcut: (label: string) => label, terminalKey: opts.terminalKey ?? (() => "shell"), quitsApp: opts.quitsApp ?? (() => false), toast() {}, reportError() {}, refreshProviders() {}, setSettingsTab() {}, setupObscured: () => false, trustRequest: () => undefined,
-        Play: noop, Plus: noop, RotateCw: noop, TerminalIcon: noop, X: noop, ChevronDown: noop, Maximize2: noop, Minimize2: noop,
+        Play: noop, Plus: noop, RotateCw: noop, TerminalIcon: noop, X: noop, ChevronDown: noop, PanelBottomClose: noop, KeyRound: noop, Maximize2: noop, Minimize2: noop,
         terminalMax: () => false, setTerminalMax() {}, setTerminalShown() {}, shellLayout: () => ({ terminal: { most: 560 } }), panelHold: opts.panelHold ?? (() => undefined), Terminal: Emulator,
         FitAddon: class { fit() { const t = terminals.at(-1)!; t.cols = fitted.cols; t.rows = fitted.rows; } },
         ResizeObserver: class { constructor(private cb: () => void) {} observe() { resizes.add(this.cb); } disconnect() { resizes.delete(this.cb); } }, MutationObserver: class { observe() {} disconnect() {} },
@@ -222,7 +222,7 @@ test("dragging the terminal's edge shows its height once a frame, within its bou
     const shown: (number | undefined)[] = [];
     const m = mounted("TerminalPanel", { setPrefs: (key, value) => saved.push([key, value]), setTerminalDrag: (h) => shown.push(h), frames });
     try {
-        const handle = m.nodes.find((n) => n.props.class === "terminal-resize")!;
+        const handle = m.nodes.find((n) => n.props.class === "terminal-resizer")!;
         const listeners: Record<string, ((e: any) => void) | undefined> = {};
         const target = { setPointerCapture() {}, addEventListener: (type: string, fn: any) => (listeners[type] = fn), removeEventListener: (type: string, fn: any) => listeners[type] === fn && delete listeners[type] };
         // From 260 (the panel's height when it has none to measure).
@@ -373,7 +373,7 @@ test("real screen reattaches exited shells and waits for close before restarting
         m.connection("reconnecting"); m.connection("open");
         expect(m.calls.filter((c) => c.method === "terminal.attach")).toHaveLength(2);
         m.calls[1]!.resolve({ id: "shell", cwd: "/p", exitCode: 3 }); await tick();
-        const restart = m.nodes.find((n) => n.tag === "button" && n.props.class === "btn secondary sm");
+        const restart = m.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm");
         restart.props.onClick(); await tick();
         m.terminals[0]!.drain();
         expect(m.calls.some((c) => c.method === "terminal.open")).toBe(false);
@@ -425,7 +425,7 @@ test("a running login can explicitly restart for a new prompt after reconnect, c
         const attaching = m.calls.find((c) => c.method === "terminal.attach")!;
         expect(attaching.params).toEqual({ id: "shell" });
         attaching.resolve({ id: "shell", cwd: "/p", login }); await tick();
-        const restart = m.nodes.find((n) => n.tag === "button" && n.props.class === "btn secondary sm");
+        const restart = m.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm");
         expect(restart).toBeDefined();
         restart.props.onClick(); await tick();
         expect(m.calls.filter((c) => c.method === "terminal.open")).toHaveLength(1);
