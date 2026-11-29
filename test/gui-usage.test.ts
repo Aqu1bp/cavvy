@@ -242,6 +242,26 @@ test("axis ticks: every 6 hours, each day of a week, weekly over a month, month 
     expect(usage.axisTicks(days(91), false).map((t) => t.label)).toEqual([usage.periodLabel(Date.UTC(2026, 7, 1), false), usage.periodLabel(Date.UTC(2026, 8, 1), false), usage.periodLabel(Date.UTC(2026, 9, 1), false)]);
 });
 
+test("by account: other plans get a card of their own, a line per CLI", async () => {
+    const s = summary();
+    const row = (source: "claude-code" | "plans", provider: string, providerName: string, accountId: string, model: string, cost: number) => ({ ...s.rows[0]!, source, provider, providerName, accountId, model, cost });
+    s.accounts = [
+        row("claude-code", "claude-code", "Claude Code", "default", "claude-opus-5-5", 1.5), row("claude-code", "claude-code", "Claude Code", "second", "claude-opus-5-5", 0.5),
+        row("plans", "antigravity", "Antigravity", "default", "gemini-4-neon", 2), row("plans", "antigravity", "Antigravity", "default", "claude-opus-5-5", 1), row("plans", "grok", "Grok", "default", "grok-4.7", 0.25),
+    ];
+    const f = mount(async () => s, {}, [{ id: "claude-code", name: "Claude Code", agentCli: { accounts: [{ id: "default", name: "Work" }, { id: "second", name: "Personal" }] } }]);
+    try {
+        await tick();
+        const cards = f.nodes().filter((n) => n.props?.["data-src"] && String(n.props?.class).includes("set-card")).map((n) => n.props["data-src"]);
+        expect(cards).toEqual(["claude-code", "plans"]);
+        expect(f.text()).toContain("2 plans");
+        expect(f.text()).toContain("Antigravity");
+        expect(f.text()).toContain("Grok");
+        // Antigravity's two models are one line: $3.00 of the plan's $3.25.
+        expect(f.text()).toContain("$3.00");
+    } finally { f.dispose(); }
+});
+
 test("by account adds up a CLI's models per account and API usage per provider", () => {
     const base = { providerName: "", model: "m", plan: true, sessions: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 1, cacheWriteTokens: 1, cost: 1, planEquivalent: 1, unknown: false };
     const out = usage.byAccount([
