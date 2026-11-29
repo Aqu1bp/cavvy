@@ -88,6 +88,7 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
         chooseModel: (x: any) => x.picked ?? x.suggester,
         defaultsOf: () => ({}),
         HERE: "This Mac",
+        START_LIMITS: { title: 80, prompt: 20_000 },
         linkOn: async () => ({}),
         listServers: async () => [],
         modelsOf: () => models,
@@ -215,6 +216,12 @@ test("after a Start that can be tried again, the button says Try again, and Star
         c.byClass("sg-title")!.props.onInput({ currentTarget: { value: "" } });
         expect(button().props.disabled).toBe(true);
         expect((button() as any).text).toBe("Start");
+        // A prompt longer than a start takes: said before Start, which is off, not after pressing it.
+        c.byClass("sg-title")!.props.onInput({ currentTarget: { value: "Fix it" } });
+        expect(button().props.disabled).toBe(false);
+        c.byClass("sg-prompt")!.props.onInput({ currentTarget: { value: "x".repeat(20_001) } });
+        expect(button().props.disabled).toBe(true);
+        expect(c.byClass("sg-title")!.props.maxLength).toBe(80);
     } finally {
         c.dispose();
     }

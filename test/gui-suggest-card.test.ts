@@ -5,7 +5,8 @@ import type { ModelSummary, SuggestionState, ToolBlock } from "../src/server/pro
 import { cardOf, staysInTurn } from "../gui/src/lib/cards";
 import { workSegments } from "../gui/src/lib/live-line";
 import { RpcError } from "../gui/src/lib/rpc";
-import { chooseEffort, chooseModel, startProblem, startSuggestion, visible, whyLine, type StartCalls, type StartPick } from "../gui/src/state/suggestions";
+import { chooseEffort, chooseModel, START_LIMITS, startProblem, startSuggestion, visible, whyLine, type StartCalls, type StartPick } from "../gui/src/state/suggestions";
+import { SUGGEST_LIMITS } from "../src/agent/suggestions";
 
 const tool = (name: string, extra: Partial<ToolBlock> = {}) => ({ t: "tool", id: "t1", name, title: name, status: "ok", input: {}, ...extra }) as ToolBlock;
 
@@ -14,6 +15,13 @@ test("a SuggestTask call is a card of its own, by either name; a sub-agent's isn
     expect(cardOf(tool("mcp__cavvy__suggest_task"))).toBe("suggest");
     expect(cardOf(tool("SuggestTask", { agent: true } as never))).toBeUndefined();
     expect(cardOf(tool("Read"))).toBeUndefined();
+    // A refused call made no card: its row folds away with the turn's other steps, not beside the card its retry made.
+    expect(cardOf(tool("SuggestTask", { status: "error" }))).toBeUndefined();
+    expect(cardOf(tool("mcp__cavvy__suggest_task", { status: "error" }))).toBeUndefined();
+});
+
+test("the card's limits are the ones tasks.start has", () => {
+    expect(START_LIMITS.title).toBe(SUGGEST_LIMITS.title);
 });
 
 test("the card stays in its turn when the work folds away, as a plan's does", () => {
@@ -71,6 +79,8 @@ test("each failure of tasks.start says what to do, on that machine", () => {
     expect(startProblem(new RpcError("x", "model_unavailable"), pick, models)).toEqual({ message: "GPT-6 isn't available on box. Pick another." });
     expect(startProblem(new RpcError("x", "not_git"), pick).message).toBe("/home/me/app isn't a Git repository. Turn off New worktree.");
     expect(startProblem(new RpcError("Disconnected", "disconnected"), pick)).toEqual({ message: "box didn't answer.", retry: true });
+    // An input it refuses would be refused again: no Try again.
+    expect(startProblem(new RpcError("prompt is too long", "invalid"), pick)).toEqual({ message: "prompt is too long" });
     expect(startProblem(new Error("socket"), { ...pick, on: undefined }).message).toMatch(/^This (Mac|computer) didn't answer\.$/);
     expect(startProblem(new RpcError("Branch fix/x couldn't be made", "worktree_failed"), pick)).toEqual({ message: "Branch fix/x couldn't be made", retry: true });
     // A hook refused the prompt: its reason, and Start (not Try again: the same prompt would be refused again).

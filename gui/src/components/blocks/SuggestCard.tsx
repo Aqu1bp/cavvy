@@ -11,7 +11,7 @@ import { chooseFolder } from "../../state/actions";
 import { setFolderPickerOpen } from "../../state/ui";
 import { tildify } from "../../lib/format";
 import { machine as windowMachine } from "../../lib/platform";
-import { awayKey, boxName, chooseEffort, chooseModel, defaultsOf, HERE, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice } from "../../state/suggestions";
+import { awayKey, boxName, chooseEffort, chooseModel, defaultsOf, HERE, START_LIMITS, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice } from "../../state/suggestions";
 import { ModelPicker } from "../ModelPicker";
 import { Menu } from "../ui/Menu";
 import { Spinner, Toggle } from "../ui/bits";
@@ -245,6 +245,7 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
         if (!modelsKnownOn(awayKey(on()))) return listFailed() === awayKey(on()) ? `${boxName(on())} didn't answer.` : LOADING_MODELS;
         if (!title().trim()) return "Give it a title.";
         if (!prompt().trim()) return "Write what to do.";
+        if (prompt().trim().length > START_LIMITS.prompt) return "Shorten the prompt.";
         if (!model() || !modelInfo()) return "Pick a model.";
         if (!cwd()) return "Choose a folder.";
         return undefined;
@@ -337,6 +338,7 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
                     class="sg-title"
                     aria-label="Title"
                     placeholder="Title"
+                    maxLength={START_LIMITS.title}
                     value={title()}
                     spellcheck={false}
                     autocomplete="off"

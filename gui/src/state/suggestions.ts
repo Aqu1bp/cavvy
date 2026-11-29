@@ -198,6 +198,9 @@ function modelLabel(ref: string, models: ModelSummary[]): string {
 /** The connection dropped or never came up: the machine didn't answer. */
 const noAnswer = (e: unknown) => !(e instanceof RpcError) || e.code === "disconnected" || e.code === "unavailable";
 
+/** What tasks.start takes (src/server/engine.ts startTaskOnce): a title is cut at this, a longer prompt is refused. */
+export const START_LIMITS = { title: 80, prompt: 20_000 };
+
 /** What a failed tasks.start says on the card (its codes: StartTaskCode). */
 export function startProblem(e: unknown, pick: Pick<StartPick, "on" | "cwd" | "model" | "effort">, models: ModelSummary[] = []): { message: string; retry?: boolean } {
     const box = boxName(pick.on);
@@ -217,6 +220,9 @@ export function startProblem(e: unknown, pick: Pick<StartPick, "on" | "cwd" | "m
         // A UserPromptSubmit hook refused the prompt: its reason, and Start once it's edited.
         case "blocked":
             return { message: err.message || "A hook refused the prompt." };
+        // Something it was sent isn't taken as it is: the same again would be refused again.
+        case "invalid":
+            return { message: err.message || "Couldn't start it." };
         default:
             return { message: err.message || "Couldn't start it.", retry: true };
     }
