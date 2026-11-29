@@ -206,10 +206,10 @@
 .settings-title {
     margin: 0 0 calc(14 * var(--sp));
     padding: 0 calc(10 * var(--sp));
-    font-family: var(--font-display);
-    font-size: calc(26 * var(--sp));
-    font-weight: 400;
-    line-height: 1.1;
+    font-size: calc(20 * var(--sp));
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: 1.2;
 }
 
 .settings-tabs {

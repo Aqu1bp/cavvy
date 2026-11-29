@@ -514,3 +514,11 @@ test("desktop: the account added again under its id still waits for the pick (wh
         rmSync(cwd, { recursive: true, force: true });
     }
 }, 60_000);
+
+test("a picker offers the accounts that can run here: not one signed out on this machine, except the session's own", async () => {
+    const { offeredAccounts } = await import("../gui/src/lib/account-pick");
+    const accounts = [{ id: "default", signedIn: true }, { id: "second", signedIn: false }, { id: "third" }, { id: "free", signedIn: false, free: true }];
+    expect(offeredAccounts(accounts, "default").map((a) => a.id)).toEqual(["default", "third", "free"]);
+    // The session is on the signed-out one: it's still listed, so its heading names it.
+    expect(offeredAccounts(accounts, "second").map((a) => a.id)).toEqual(["default", "second", "third", "free"]);
+});

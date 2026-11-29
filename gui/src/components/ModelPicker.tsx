@@ -11,7 +11,7 @@ import { Menu } from "./ui/Menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { withShortcut } from "../state/keybindings";
 import { effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort, type Effort } from "../lib/effort";
-import { sendsAccountPick } from "../lib/account-pick";
+import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
 import { covers } from "@shared/plan-meter";
 import { now } from "../lib/clock";
@@ -166,8 +166,11 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     // A pick target has no session: nothing here is sent to one, and its accounts are the machine's defaults.
     const target = () => (p.pickTarget ? undefined : (p.sessionId ?? app.activeId));
     const selectedAccount = (provider = currentProvider()) => target() ? handleFor(target()!)?.view.state.accounts?.[provider ?? ""] ?? "default" : accountInfo(provider)?.defaultAccount ?? "default";
-    const accountChoices = (provider = currentProvider()) => accountInfo(provider)?.accounts ?? [{ id: "default", name: "Default" }];
-    const missingAccount = (provider = currentProvider()) => !accountChoices(provider).some((a) => a.id === selectedAccount(provider));
+    /** Every account the machine has for it. */
+    const allAccounts = (provider = currentProvider()) => accountInfo(provider)?.accounts ?? [{ id: "default", name: "Default" }];
+    /** The ones to offer (lib/account-pick.ts): not one that isn't signed in on this machine. */
+    const accountChoices = (provider = currentProvider()) => offeredAccounts<Partial<AccountInfo> & { id: string; name: string }>(allAccounts(provider), selectedAccount(provider));
+    const missingAccount = (provider = currentProvider()) => !allAccounts(provider).some((a) => a.id === selectedAccount(provider));
     const showAccounts = (provider = currentProvider()) => !p.pickTarget && !!accountInfo(provider) && (accountChoices(provider).length > 1 || missingAccount(provider));
     const accountName = (provider = currentProvider()) => accountChoices(provider).find((a) => a.id === selectedAccount(provider))?.name ?? "Removed account";
 

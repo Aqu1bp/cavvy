@@ -243,3 +243,12 @@ test("settled and archived runs page together and retain active/waiting groups a
     expect(sidebarIds(sidebarEntries([], archived, options({ archived: true, archive: 1 })))).toEqual(["a", "b"]);
     expect(sidebarIds(sidebarEntries([], archived, options({ activeId: "b" })))).toEqual(["a", "b"]);
 });
+
+test("a run's sessions keep the order its models were sent to, whatever time each is listed with", () => {
+    const { byRunOrder } = require("../gui/src/lib/session-order") as typeof import("../gui/src/lib/session-order");
+    const of = (id: string, order: number | undefined, createdAt: number) => session(id, { createdAt, run: { id: "run", cwd: "/p", label: "x", model: `mock:${id}`, modelName: id, order } });
+    // An opened session is listed with its own time, one not opened with its file's: the times disagree with the order.
+    expect([of("c", 2, 5), of("a", 0, 9), of("b", 1, 1)].sort(byRunOrder).map((s) => s.id)).toEqual(["a", "b", "c"]);
+    // An older server doesn't say: by time, then id.
+    expect([of("z", undefined, 5), of("y", undefined, 5), of("x", undefined, 1)].sort(byRunOrder).map((s) => s.id)).toEqual(["x", "y", "z"]);
+});

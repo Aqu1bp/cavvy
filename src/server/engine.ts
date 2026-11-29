@@ -319,7 +319,7 @@ const MAX_RUNS = 50;
 /** Each session's place in a run. */
 function runMembers(store: GuiStore): Map<string, RunMember> {
     const out = new Map<string, RunMember>();
-    for (const r of store.runs ?? []) for (const s of r.sessions) out.set(s.id, { id: r.id, label: r.label, cwd: r.cwd, model: s.model, modelName: s.modelName, ...(s.outcome ? { outcome: s.outcome === "working" ? "stopped" : s.outcome } : {}) });
+    for (const r of store.runs ?? []) for (const [order, s] of r.sessions.entries()) out.set(s.id, { id: r.id, label: r.label, cwd: r.cwd, model: s.model, modelName: s.modelName, order, ...(s.outcome ? { outcome: s.outcome === "working" ? "stopped" : s.outcome } : {}) });
     return out;
 }
 
