@@ -69,7 +69,7 @@ test("a place others worked in too says who, by their session's name now, and wh
     expect(sharedLine([home], titleOf)).toBe("May include changes by Port the home screen, also working in feat/home.");
     // A sub-agent by its own name; a session no longer listed by the name it had.
     const api = { path: "/w/repo/.claude/worktrees/api", others: [{ sessionId: "s3", agentId: "a1", label: "Fix the tests" }, { sessionId: "s4", label: "Gone session" }] };
-    expect(sharedLine([home, api], titleOf)).toBe("May include changes by others also working there: Port the home screen in feat/home; Fix the tests and Gone session in api.");
+    expect(sharedLine([home, api], titleOf)).toBe("May include changes by Port the home screen, also working in feat/home; Fix the tests and Gone session, also working in api.");
 });
 
 test("others in the session's own folder are named as working in this folder, before the worktrees", async () => {
@@ -77,7 +77,7 @@ test("others in the session's own folder are named as working in this folder, be
     const here = [{ sessionId: "s2", label: "Old name" }];
     expect(sharedLine([], () => "Fix the docs", here)).toBe("May include changes by Fix the docs, also working in this folder.");
     const home = { path: "/w/repo/.claude/worktrees/home", branch: "feat/home", others: [{ sessionId: "s3", agentId: "a", label: "Port Home" }] };
-    expect(sharedLine([home], () => "Fix the docs", here)).toBe("May include changes by others also working there: Fix the docs in this folder; Port Home in feat/home.");
+    expect(sharedLine([home], () => "Fix the docs", here)).toBe("May include changes by Fix the docs, also working in this folder; Port Home, also working in feat/home.");
 });
 
 test("the note says the main checkout as that, not as its branch", async () => {

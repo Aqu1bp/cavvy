@@ -95,12 +95,9 @@ export function incompleteLine(notes: readonly string[] = []): { text: string; d
  */
 export function sharedLine(places: readonly TurnPlace[], titleOf: (sessionId: string) => string | undefined, here?: readonly TurnOther[]): string | undefined {
     const name = (o: TurnOther) => (o.agentId ? o.label : titleOf(o.sessionId) || o.label);
-    const list = (names: string[]) => (names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`);
     const shared = [
         ...(here?.length ? [{ who: here, where: "this folder" }] : []),
         ...places.filter((p) => p.others?.length).map((p) => ({ who: p.others!, where: placeWhere(p) })),
-    ].map((s) => ({ names: list([...new Set(s.who.map(name))]), where: s.where }));
-    if (!shared.length) return undefined;
-    if (shared.length === 1) return `May include changes by ${shared[0]!.names}, also working in ${shared[0]!.where}.`;
-    return `May include changes by others also working there: ${shared.map((s) => `${s.names} in ${s.where}`).join("; ")}.`;
+    ];
+    return shared.length ? `May include changes by ${shared.map((s) => `${[...new Set(s.who.map(name))].join(" and ")}, also working in ${s.where}`).join("; ")}.` : undefined;
 }
