@@ -59,3 +59,23 @@ test("an incomplete snapshot is one line: how many paths it left out, the reason
     expect(incompleteLine(many).text).toBe("25 paths not captured");
     expect(incompleteLine(["Snapshot exceeded its time budget (2 seconds by default)."])).toEqual({ text: "Snapshot incomplete", detail: "Snapshot exceeded its time budget (2 seconds by default)." });
 });
+
+test("a place others worked in too says who, by their session's name now, and where when there are several", async () => {
+    const { sharedLine } = await import("../gui/src/lib/turn-places");
+    const titles: Record<string, string> = { s2: "Port the home screen" };
+    const titleOf = (id: string) => titles[id];
+    const home = { path: "/w/repo/.claude/worktrees/home", branch: "feat/home", others: [{ sessionId: "s2", label: "Old name" }] };
+    expect(sharedLine([{ path: "/w/repo/.claude/worktrees/quiet" }], titleOf)).toBeUndefined();
+    expect(sharedLine([home], titleOf)).toBe("May include changes by Port the home screen, also working in feat/home.");
+    // A sub-agent by its own name; a session no longer listed by the name it had.
+    const api = { path: "/w/repo/.claude/worktrees/api", others: [{ sessionId: "s3", agentId: "a1", label: "Fix the tests" }, { sessionId: "s4", label: "Gone session" }] };
+    expect(sharedLine([home, api], titleOf)).toBe("May include changes by others also working there: Port the home screen in feat/home; Fix the tests and Gone session in api.");
+});
+
+test("others in the session's own folder are named as working in this folder, before the worktrees", async () => {
+    const { sharedLine } = await import("../gui/src/lib/turn-places");
+    const here = [{ sessionId: "s2", label: "Old name" }];
+    expect(sharedLine([], () => "Fix the docs", here)).toBe("May include changes by Fix the docs, also working in this folder.");
+    const home = { path: "/w/repo/.claude/worktrees/home", branch: "feat/home", others: [{ sessionId: "s3", agentId: "a", label: "Port Home" }] };
+    expect(sharedLine([home], () => "Fix the docs", here)).toBe("May include changes by others also working there: Fix the docs in this folder; Port Home in feat/home.");
+});

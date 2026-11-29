@@ -90,6 +90,45 @@ describe("session.worktrees", () => {
     });
 });
 
+describe("who else worked in a worktree while a turn ran (Engine.othersIn)", () => {
+    test("another session open there, working then or since; and another session's sub-agent working there", async () => {
+        const { main, linked, engine } = await setup("others");
+        const client = { subs: new Set<string>(), send: () => {} };
+        try {
+            const self = [...engine.runtimes.values()][0]!;
+            const there = (await engine.handle(client, "session.create", { cwd: linked })) as SessionSnapshot;
+            const elsewhere = (await engine.handle(client, "session.create", { cwd: main })) as SessionSnapshot;
+            const rt = engine.runtimes.get(there.state.id)!;
+            const since = Date.now();
+            // Open there, but idle all along: not counted.
+            expect(engine.othersIn(self, [linked], since).get(linked)).toBeUndefined();
+            // Working there now.
+            rt.busy = true;
+            expect(engine.othersIn(self, [linked], since).get(linked)).toEqual([{ sessionId: there.state.id, label: "Untitled session" }]);
+            // Stopped since the turn began: it worked during it.
+            rt.busy = false;
+            expect(engine.othersIn(self, [linked], since).get(linked)?.map((o) => o.sessionId)).toEqual([there.state.id]);
+            // Stopped before it began: not during it.
+            expect(engine.othersIn(self, [linked], Date.now() + 1000).get(linked)).toBeUndefined();
+            // The asking session itself never counts.
+            rt.busy = true;
+            expect(engine.othersIn(rt, [linked], since).get(linked)).toBeUndefined();
+            rt.busy = false;
+            // A sub-agent of a session open elsewhere, whose calls work there: while it runs, and once it ended after the turn began.
+            const runs = (engine.runtimes.get(elsewhere.state.id) as any).view.agents as AgentRun[];
+            const agent: AgentRun = { id: "fixer", turnId: "t", description: "Fix the tests", agentType: "general-purpose", status: "running", startedAt: 0, toolCount: 1, tokens: 0, blocks: [{ t: "tool", id: "fixer-1", name: "Bash", title: "Bash", input: { command: `cd '${linked}' && bun test` }, status: "ok" }] };
+            runs.push(agent);
+            expect(engine.othersIn(self, [linked], Date.now() + 1000).get(linked)).toEqual([{ sessionId: elsewhere.state.id, agentId: "fixer", label: "Fix the tests" }]);
+            Object.assign(agent, { status: "done", endedAt: since - 1 });
+            expect(engine.othersIn(self, [linked], since).get(linked)?.some((o) => o.agentId === "fixer")).toBe(false);
+            Object.assign(agent, { endedAt: since + 1 });
+            expect(engine.othersIn(self, [linked], since).get(linked)?.some((o) => o.agentId === "fixer")).toBe(true);
+        } finally {
+            await engine.stop();
+        }
+    });
+});
+
 describe("session.gitChanges with a worktree", () => {
     test("reads another worktree's branch and uncommitted changes, not the session's folder", async () => {
         const { linked, engine, call } = await setup("reading");

@@ -17,7 +17,7 @@ import { blobId, blobs, git, gitEnvironment, readRegular, readRegularSync, rende
 import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
-import type { GitChangesInfo, GitScope, TurnPlace } from "../server/protocol";
+import type { GitChangesInfo, GitScope, TurnOther, TurnPlace } from "../server/protocol";
 import { changedSince, eachLimited, holderOf, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
@@ -59,6 +59,10 @@ export interface TurnCapture {
     since?: string;
     /** Not saved: at a turn's end, the worktrees it worked in, summed up then, until finish() records them. */
     worked?: TurnPlace[];
+    /** Not saved: at a turn's end, who else in this app worked in the session's folder while it ran, until finish() records them. */
+    alsoHere?: TurnOther[];
+    /** Not saved: with alsoHere, the files (repository-relative) its edits wrote there, when that's all it wrote there. */
+    ownEdits?: string[];
 }
 
 export interface SnapshotTurn {
@@ -73,6 +77,8 @@ export interface SnapshotTurn {
     changed?: string[];
     /** The other worktrees it worked in (changed, or appeared, during it), as they were when it ended. */
     places?: TurnPlace[];
+    /** Who else in this app worked in its folder while it ran (TurnSnapshots.others): some of its files may be theirs. */
+    others?: TurnOther[];
     /** The conversation was rewound to before it: no longer one of the session's turns, though what it recorded is kept. */
     rewound?: true;
 }
@@ -258,7 +264,12 @@ function validPlaces(value: unknown): value is TurnPlace[] {
         && (p.branch === undefined || typeof p.branch === "string") && (p.base === undefined || typeof p.base === "string")
         && count(p.files) && count(p.added) && count(p.removed) && count(p.commits)
         && (p.from === undefined || (typeof p.from === "string" && OID.test(p.from))) && (p.paths === undefined || (Array.isArray(p.paths) && p.paths.every((f: unknown) => typeof f === "string" && safePath(f))))
+        && (p.others === undefined || validOthers(p.others))
         && (p.top === undefined || (Array.isArray(p.top) && p.top.every((f: any) => !!f && typeof f.path === "string" && ["added", "modified", "deleted"].includes(f.change) && count(f.added) && count(f.removed)))));
+}
+/** Saved names of who else worked somewhere (TurnOther). */
+function validOthers(value: unknown): value is TurnOther[] {
+    return Array.isArray(value) && value.every((o) => !!o && typeof o.sessionId === "string" && typeof o.label === "string" && (o.agentId === undefined || typeof o.agentId === "string"));
 }
 const safePath = (p: string) => p.length > 0 && !p.includes("\0") && !isAbsolute(p) && !p.split("/").some((part) => part === ".." || part.toLowerCase() === ".git");
 const pathMap = (...sources: Record<string, string>[]): Record<string, string> => Object.assign(Object.create(null), ...sources);
@@ -627,6 +638,11 @@ export class TurnSnapshots {
     private worktreesListed = false;
     /** Which listed worktree folders really are them (turn-places.ts), kept while each folder stays the same one. */
     private checks = new WorktreeChecks();
+    /**
+     * Who else in this app worked in each of some folders from a time on (AgentHost.othersWorkingIn): set by the agent
+     * whose turns these are. A place where the turn ran a command is marked with them: some of its files may be theirs.
+     */
+    others?: (folders: string[], since: number) => Map<string, TurnOther[]>;
     /** Where the open turn worked (reach, enter): only a worktree it reached can be one it worked in. */
     private reached = noReach();
     /** The tree of what's in the private index, while nothing has gone wrong with it. */
@@ -718,6 +734,7 @@ export class TurnSnapshots {
                 }
                 // A record's places are shown as they are; ones that aren't well formed are let go, not the turn.
                 if (r.places !== undefined && !validPlaces(r.places)) delete r.places;
+                if (r.others !== undefined && !validOthers(r.others)) delete r.others;
                 if (r.rewound !== undefined && r.rewound !== true) delete r.rewound;
                 this.turns.set(r.id, { ...r, version: 2 });
             } catch { /* A crash may leave the last line torn. */ }
@@ -883,6 +900,8 @@ export class TurnSnapshots {
         if (this.stopped) return;
         // What the turn before worked in is that turn's, not part of this one's start.
         delete captured.worked;
+        delete captured.alsoHere;
+        delete captured.ownEdits;
         this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured };
         this.persist(this.active);
         this.listenForWarming();
@@ -968,6 +987,8 @@ export class TurnSnapshots {
         delete out.reflogs;
         delete out.since;
         delete out.worked;
+        delete out.alsoHere;
+        delete out.ownEdits;
         return out;
     }
 
@@ -1012,7 +1033,12 @@ export class TurnSnapshots {
         }
         // The other worktrees it worked in, summed up when its end was captured (marks).
         if (captured.worked?.length) turn.places = captured.worked;
+        // Who else worked in its folder, unless all it lists there is what its own edits named.
+        const own = captured.ownEdits && new Set(captured.ownEdits);
+        if (captured.alsoHere?.length && !(own && turn.changed?.every((p) => own.has(p)))) turn.others = captured.alsoHere;
         delete captured.worked;
+        delete captured.alsoHere;
+        delete captured.ownEdits;
         if (!this.stopped) this.persist(turn);
     }
 
@@ -1131,6 +1157,26 @@ export class TurnSnapshots {
      * went unmarked.
      */
     private async marks(captured: TurnCapture | undefined, reached: Reach = noReach(), whole = true): Promise<TurnCapture | undefined> {
+        // At the end of a turn that's open: who else worked in the session's folder while it ran. Its snapshot sees what
+        // they changed there as much as what the turn did.
+        if (captured?.root && this.active && !this.stopped && this.others) {
+            try {
+                const here = this.others([this.cwd], this.active.startedAt).get(this.cwd);
+                if (here?.length) {
+                    captured.alsoHere = here.slice(0, 8);
+                    // Where its every write in the folder was an edit, the files it lists that those edits named are its own.
+                    const root = captured.root;
+                    const holder = holderOf([root, ...this.worktrees.filter((w) => w.path !== root).map((w) => w.path)]);
+                    const inRoot = (p: string) => holder(p)?.folder === root;
+                    if (![...reached.named].some(inRoot)) {
+                        const edits = [...reached.files].filter(inRoot).map((p) => holder(p)!.rel);
+                        if (edits.length) captured.ownEdits = edits;
+                    }
+                }
+            } catch {
+                // Not known: nothing said.
+            }
+        }
         if (!captured?.root || this.stopped || !this.worktreesListed) return captured;
         const deadline = Date.now() + 1500;
         // First: whatever changes after this counts as after it.
@@ -1196,6 +1242,18 @@ export class TurnSnapshots {
                     return m && typeof m.gitDir === "string" && typeof m.size === "number" ? m : undefined;
                 };
                 captured.worked = await eachLimited(worked, 4, (w) => summarize(w, until, { startedAt, since: from, made: before[w.path] === undefined, mark: mark(w), files: loose.has(w.path) ? undefined : files.get(w.path) }));
+                // Where it ran a command in a worktree that was there already, what it did can't be told from what others there did.
+                const shared = worked.filter((w) => loose.has(w.path) && before[w.path] !== undefined).map((w) => w.path);
+                let who: Map<string, TurnOther[]> | undefined;
+                try {
+                    who = shared.length ? this.others?.(shared, startedAt) : undefined;
+                } catch {
+                    who = undefined;
+                }
+                for (const place of captured.worked) {
+                    const them = who?.get(place.path);
+                    if (them?.length) place.others = them.slice(0, 8);
+                }
             }
         }
         return captured;
@@ -2858,6 +2916,7 @@ export class TurnSnapshots {
         }
         out.incomplete = turn.start.incomplete || !turn.end || turn.end.incomplete || !!this.failure;
         if (turn.places?.length) out.places = turn.places;
+        if (turn.others?.length) out.others = turn.others;
         out.notes!.push(...turn.start.notes, ...(turn.end?.notes ?? []), ...(this.failure ? [this.failure] : []));
         const omissions = Object.entries({ ...turn.start.skipped, ...turn.end?.skipped });
         for (const [path, reason] of omissions.slice(0, 20)) out.notes!.push(`Not captured: ${path}: ${reason}`);

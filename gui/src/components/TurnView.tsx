@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowUpRight, BellRing, ChevronRight, Clock, CornerDownR
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, FileDiff as Diff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
 import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
-import { cardShape, incompleteLine, PLACES_SHOWN, placeRows, placesTotal, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
+import { cardShape, incompleteLine, PLACES_SHOWN, placeRows, placesTotal, sharedLine, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
 import { agentProvider } from "../lib/agent-marks";
 import { liveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
@@ -368,7 +368,7 @@ export function SplitPath(p: { path: string; cwd?: string }) {
 const FILES_SHOWN = 6;
 
 /** What a changes card keeps of a turn's recorded diff: the file list, without the hunks. */
-type Recorded = Pick<GitView, "repo" | "turnId" | "error" | "snapshotAvailable" | "incomplete" | "notes" | "more" | "places"> & { files: Changed[] };
+type Recorded = Pick<GitView, "repo" | "turnId" | "error" | "snapshotAvailable" | "incomplete" | "notes" | "more" | "places" | "others"> & { files: Changed[] };
 /**
  * Turns' recorded diffs, by session and snapshot. A finished turn's never changes, so a card
  * mounted again (switching back to the session) has it at once instead of asking the server to
@@ -378,8 +378,8 @@ const recordedTurns = new Map<string, Recorded>();
 const RECORDED_KEPT = 400;
 
 function summarize(view: GitView): Recorded {
-    const { repo, turnId, error, snapshotAvailable, incomplete, notes, more, places } = view;
-    return { repo, turnId, error, snapshotAvailable, incomplete, notes, more, places, files: view.files.map((f) => ({ path: f.path, status: f.status, added: f.added, removed: f.removed, line: firstChangedLine(f), ...(f.pathToken ? { pathToken: f.pathToken } : {}) })) };
+    const { repo, turnId, error, snapshotAvailable, incomplete, notes, more, places, others } = view;
+    return { repo, turnId, error, snapshotAvailable, incomplete, notes, more, places, others, files: view.files.map((f) => ({ path: f.path, status: f.status, added: f.added, removed: f.removed, line: firstChangedLine(f), ...(f.pathToken ? { pathToken: f.pathToken } : {}) })) };
 }
 
 function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
@@ -427,6 +427,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
     const [allPlaces, setAllPlaces] = createSignal(false);
     const incomplete = () => (captured() && recorded()?.incomplete ? incompleteLine(recorded()?.notes) : undefined);
     const one = () => places()[0]!;
+    // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
+    const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? recorded()?.others : undefined);
     // What the turn did in another worktree it was already there for; one it made, its branch.
     const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
     const commits = (n?: number) => (n ? ` · ${plural(n, "commit")}` : "");
@@ -578,6 +580,14 @@ function ChangesCard(p: { turn: Turn; cwd: string; sessionId: string; busy: bool
                         </div>
                     </Match>
                 </Switch>
+                <Show when={shared()}>
+                    {(line) => (
+                        <p class="chg-note">
+                            <AlertTriangle size={12} />
+                            {line()}
+                        </p>
+                    )}
+                </Show>
                 {/* What the snapshot left out, in a line; why, in its tooltip. */}
                 <Show when={incomplete()}>
                     {(line) => (

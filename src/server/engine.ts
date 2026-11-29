@@ -15,10 +15,10 @@ import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
 import { loginCommand } from "../backends/account-login";
 import { redactedError } from "./git-handles";
-import { sessionWorktree } from "./session-worktrees";
+import { sameFolder, sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
-import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo } from "./protocol";
+import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
 import { mergeLimits, type MergeHow } from "../backends/limits";
 import { Terminals } from "./terminals";
@@ -67,7 +67,7 @@ import { createWorktreeWithHooks, currentBase, ignoredWaiting, listWorktrees, ma
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, startRun, type RunHost, type RunRecord } from "./runs";
 import { readRegular } from "./git-changes";
-import { agentsByWorktree } from "./worktree-agents";
+import { agentLive, agentsByWorktree, agentWorktree, normalPath } from "./worktree-agents";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
@@ -514,6 +514,38 @@ export class Engine {
     private workingFolders(rt: Runtime): string[] {
         return [...[...this.runtimes.values()].filter((r) => r !== rt && r.busy).flatMap((r) => r.folders), ...[...this.closingIn.values()].flat()];
     }
+    /**
+     * Who of this app's other sessions, and their sub-agents, worked in each of `folders` from `since` (Date.now()) on:
+     * working now, or until after then. A session counts in the folders it's open in (Runtime.folders); a sub-agent in
+     * the worktree its calls name (agentWorktree). Keyed by the folder as given.
+     */
+    othersIn(self: Runtime, folders: string[], since: number): Map<string, TurnOther[]> {
+        const out = new Map<string, TurnOther[]>();
+        const add = (folder: string, who: TurnOther) => {
+            const list = out.get(folder) ?? [];
+            if (!list.some((o) => o.sessionId === who.sessionId && o.agentId === who.agentId)) out.set(folder, [...list, who]);
+        };
+        const home = homedir();
+        const normals = new Map<string, string>();
+        for (const f of folders) {
+            const n = normalPath(f, home);
+            if (n) normals.set(n, f);
+        }
+        for (const rt of this.runtimes.values()) {
+            if (rt === self) continue;
+            const label = rt.title || "Untitled session";
+            if (rt.busy || rt.workedUntil >= since) {
+                for (const f of folders) if (rt.folders.some((g) => sameFolder(g, f))) add(f, { sessionId: rt.id, label });
+            }
+            for (const agent of rt.agentRuns) {
+                if (agent.replayed || !(agentLive(agent) || (agent.endedAt ?? 0) >= since)) continue;
+                const w = agentWorktree(agent, [...normals.keys()], home);
+                if (w) add(normals.get(w)!, { sessionId: rt.id, agentId: agent.id, label: agent.description || "Sub-agent" });
+            }
+        }
+        return out;
+    }
+
     /** Worktrees being removed (real paths): no session opens in them meanwhile. */
     private removing = new Set<string>();
     /** File names of folders Home's @ searches before a session opens there (the last few, newest last). */

@@ -2,7 +2,7 @@
 // other worktrees it worked in (the server's TurnPlace). One place shows its files; several are one row each,
 // the session's folder first, then the busiest, with who worked there.
 
-import type { AgentRun, Block, TurnPlace } from "@shared/protocol";
+import type { AgentRun, Block, TurnOther, TurnPlace } from "@shared/protocol";
 import { agentWorktree, normalPath } from "@shared/worktree-agents";
 
 /** The places shown before "N more places". */
@@ -76,4 +76,21 @@ export function incompleteLine(notes: readonly string[] = []): { text: string; d
     const others = notes.map((n) => /^(\d+) other paths were not captured\.$/.exec(n)?.[1]).find(Boolean);
     const left = listed + (others ? Number(others) : 0);
     return { text: left ? `${left === 1 ? "1 path" : `${left} paths`} not captured` : "Snapshot incomplete", detail: notes.join("\n") };
+}
+
+/**
+ * The card's line for where others in this app worked while the turn ran (the session's own folder, `here`; another
+ * worktree where it ran a command, TurnPlace.others): who, by the name their session has now (`titleOf`, else as named
+ * then), and where. Undefined when there's no one.
+ */
+export function sharedLine(places: readonly TurnPlace[], titleOf: (sessionId: string) => string | undefined, here?: readonly TurnOther[]): string | undefined {
+    const name = (o: TurnOther) => (o.agentId ? o.label : titleOf(o.sessionId) || o.label);
+    const list = (names: string[]) => (names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`);
+    const shared = [
+        ...(here?.length ? [{ who: here, where: "this folder" }] : []),
+        ...places.filter((p) => p.others?.length).map((p) => ({ who: p.others!, where: p.branch ?? p.path.split("/").pop()! })),
+    ].map((s) => ({ names: list([...new Set(s.who.map(name))]), where: s.where }));
+    if (!shared.length) return undefined;
+    if (shared.length === 1) return `May include changes by ${shared[0]!.names}, also working in ${shared[0]!.where}.`;
+    return `May include changes by others also working there: ${shared.map((s) => `${s.names} in ${s.where}`).join("; ")}.`;
 }

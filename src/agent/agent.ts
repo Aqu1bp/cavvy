@@ -116,7 +116,7 @@ import {
 import { isTrusted, trustedByUser } from "../config/trust";
 import { deniedWithin } from "../permissions/rules";
 import { canonical, expandPath, isInside } from "../util/files";
-import type { NoticeData, PlanLimits, StoppedTask } from "../server/protocol";
+import type { NoticeData, PlanLimits, StoppedTask, TurnOther } from "../server/protocol";
 import type { NativeGoal } from "./goal";
 import { cavvyCompactAt, outputReserve } from "../backends/compact-at";
 import { endLeftRunning, leftNotice } from "../util/session-processes";
@@ -197,6 +197,11 @@ export interface PermissionResponse {
 
 export interface AgentHost {
     emit(e: AgentEvent): void;
+    /**
+     * Who else in this app worked in each of `folders` (other sessions there, their sub-agents) from `since` (Date.now())
+     * on: a turn's changes card says so where its own work there can't be told from theirs (TurnSnapshots.others).
+     */
+    othersWorkingIn?(folders: string[], since: number): Map<string, TurnOther[]>;
     /** Missing in non-interactive mode: anything that needs approval is denied. */
     askPermission?(req: PermissionRequest): Promise<PermissionResponse>;
     /** Persist "don't ask again" rules. */
@@ -614,6 +619,8 @@ export class Agent {
             this.state.fileHistory = FileHistory.for(o.session);
             // The session's own folder's, wherever its agent works now (a worktree it moved to, kept when the session was reopened).
             this.turnSnapshots = TurnSnapshots.for(o.session, this.state.projectRoot);
+            const others = o.host.othersWorkingIn?.bind(o.host);
+            if (this.turnSnapshots && others) this.turnSnapshots.others = others;
             // Language servers start on the first edit they handle and outlive this Agent (a model switch makes a new one).
             const root = this.state.projectRoot;
             this.state.lsp ??= new LspManager({ root, settings: o.settings, trusted: () => userTrusts(root) });

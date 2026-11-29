@@ -15,18 +15,20 @@ let incomplete = false;
 /** The other worktrees the turn worked in, as the server records them; none unless a test sets them. */
 let places: unknown[] | undefined;
 let ownFiles = true;
+/** Who else worked in the session's folder while the turn ran, as the server records them. */
+let alsoHere: unknown[] | undefined;
 const worktreeReviews: unknown[][] = [];
 const hunk = { header: "@@ -1,1 +1,1 @@", oldStart: 1, newStart: 4, lines: [{ kind: "add", text: "x", newLine: 4 }] };
 const fetchGitChanges = async (...args: unknown[]) => {
     calls.push(args);
     if (fail) return { repo: true, turnId: args[4], error: "git failed", files: [] };
-    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: incomplete ? ["Couldn't read the snapshot."] : [], more: 0, places, files: ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : [] };
+    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: incomplete ? ["Couldn't read the snapshot."] : [], more: 0, places, others: alsoHere, files: ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : [] };
 };
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
     RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview() {}, openInEditor() {},
     openWorktreeReview: (...args: unknown[]) => void worktreeReviews.push(args),
-    ...turnPlaces, agentProvider, app: { hello: { homeDir: "/home/u" } },
+    ...turnPlaces, agentProvider, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
     // The card's "+a −d" (blocks/DiffView.tsx Counts): only the sides that changed.
     Counts: (p: { added?: number; removed?: number }) => { const n = node("counts"); n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); return n; },
     // The design's "+a −d" (blocks/Activity.tsx Stat), as Counts above.
@@ -130,4 +132,25 @@ test("several places: a row each, the session's folder first, Review per row, an
     expect(worktreeReviews.at(-1)).toEqual(["/w/repo/.claude/worktrees/a"]);
     card.dispose();
     places = undefined;
+});
+
+test("a worktree another session worked in too, while the turn ran a command there, says some changes may be theirs", async () => {
+    ownFiles = false;
+    places = [{ path: "/w/repo/.claude/worktrees/home", branch: "feat/home", from: "a".repeat(40), files: 2, added: 2, removed: 0, top: [{ path: "a.ts", change: "added", added: 1, removed: 0 }], others: [{ sessionId: "s2", label: "Old name" }] }];
+    const card = mount(60);
+    await settle();
+    expect(text(card.root)).toContain("May include changes by Port the home screen, also working in feat/home.");
+    card.dispose();
+    places = undefined;
+    ownFiles = true;
+});
+
+test("the session's own folder, where another session worked too while the turn ran, says some changes may be theirs", async () => {
+    alsoHere = [{ sessionId: "s2", label: "Old name" }];
+    const card = mount(61);
+    await settle();
+    expect(text(card.root)).toContain("src/a.ts");
+    expect(text(card.root)).toContain("May include changes by Port the home screen, also working in this folder.");
+    card.dispose();
+    alsoHere = undefined;
 });

@@ -1721,6 +1721,8 @@ export interface GitChangesInfo extends ChangesInfo {
     moreAtLeast?: boolean;
     /** A turn's: the other worktrees of the repository it worked in (TurnPlace), as they were when it ended. */
     places?: TurnPlace[];
+    /** A turn's: who else in this app worked in the session's own folder while it ran: some of its files may be theirs. */
+    others?: TurnOther[];
     /** Commit scope: the commit shown. */
     commit?: GitLogEntry;
     /**
@@ -1755,6 +1757,18 @@ export interface TurnPlace {
     from?: string;
     /** With `from`: the turn's files there (relative to it), when there aren't too many to keep. */
     paths?: string[];
+    /**
+     * Who else in this app worked there while the turn ran (another session, or a sub-agent of one), where what the turn
+     * did there can't be told from what they did (it ran a command there): some of its files may be theirs.
+     */
+    others?: TurnOther[];
+}
+
+/** Another session of this app, or one of its sub-agents (`agentId`), as it was named then. */
+export interface TurnOther {
+    sessionId: string;
+    agentId?: string;
+    label: string;
 }
 
 /** A confirmation snapshot; the server rechecks the destination and HEAD before publishing. */

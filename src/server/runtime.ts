@@ -571,7 +571,16 @@ export class Runtime {
     /** The mode it was in before it last entered plan mode (unknown when it started in plan mode). */
     modeBeforePlan?: PermissionMode;
     effort?: Effort;
-    busy = false;
+    private working = false;
+    /** When it last stopped working (`busy` going false): who worked where while another session's turn ran (Engine.othersIn). */
+    workedUntil = 0;
+    get busy(): boolean {
+        return this.working;
+    }
+    set busy(now: boolean) {
+        if (this.working && !now) this.workedUntil = Date.now();
+        this.working = now;
+    }
     lastActive = Date.now();
     /** Ready once a model has been chosen (or none could be). */
     ready: Promise<void>;
@@ -2741,6 +2750,7 @@ export class Runtime {
             listings: () => this.engine.listings,
             host: {
                 emit: (e) => this.onEvent(e),
+                othersWorkingIn: (folders, since) => this.engine.othersIn(this, folders, since),
                 askPermission: (req) => this.askPermission(req),
                 saveRules: (rules, scope) => {
                     try {
