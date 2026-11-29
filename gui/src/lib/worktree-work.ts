@@ -77,8 +77,8 @@ export function pickWorktree(cur: ReviewPlace, worktree: string | undefined): Re
  * Asked to look at `worktree` (a turn's card naming where it worked): that worktree on its branch against the main
  * branch, as the card counted it, even when it's the one already looked at in another view or against another base.
  */
-export function requestWorktree(cur: ReviewPlace, worktree: string): ReviewPlace {
-    return { ...pickWorktree(cur, worktree), scope: "branch", base: undefined };
+export function requestWorktree(cur: ReviewPlace, worktree: string, turn = false): ReviewPlace {
+    return { ...pickWorktree(cur, worktree), scope: turn ? "turn" : "branch", base: undefined };
 }
 
 /**

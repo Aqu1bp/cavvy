@@ -47,15 +47,16 @@ function work(path: string, tag: string) {
     write(path, `${tag}.txt`, "new\nfile\nhere\n");
 }
 
-test("a turn that works in a worktree inside the folder lists it as a place: its branch against main, committed or not", async () => {
+test("a turn that works in a worktree inside the folder lists it as a place: what it changed there since it began, committed or not", async () => {
     const { wt, snapshots } = setup(["home", "idle"]);
+    const startHead = git(wt("home"), ["rev-parse", "HEAD"]).trim();
     await snapshots.begin(1, "port the home screen");
     // As a tool call names a file there.
     snapshots.reach([join(wt("home"), "a.txt")]);
     work(wt("home"), "home");
     await snapshots.end();
     const info = await snapshots.changes({ scope: "turn", turnId: 1 });
-    expect(info.places?.map((p) => [p.path, p.branch, p.base, p.files, p.added, p.removed, p.commits])).toEqual([[wt("home"), "agent/home", "main", 2, 4, 0, 1]]);
+    expect(info.places?.map((p) => [p.path, p.branch, p.from, p.files, p.added, p.removed, p.commits])).toEqual([[wt("home"), "agent/home", startHead, 2, 4, 0, 1]]);
     expect(info.places![0]!.top).toEqual([
         { path: "home.txt", change: "added", added: 3, removed: 0 },
         { path: "a.txt", change: "modified", added: 1, removed: 0 },
@@ -172,7 +173,7 @@ test("a turn in a linked worktree records edits in the main checkout", async () 
     await snapshots.end();
     const info = await snapshots.changes({ scope: "turn", turnId: 1 });
     expect(info.files).toEqual([]);
-    expect(info.places?.map((p) => [p.path, p.branch])).toEqual([[cwd, "main"]]);
+    expect(info.places?.map((p) => [p.path, p.branch, p.main])).toEqual([[cwd, "main", true]]);
     expect(info.places![0]!.top).toContainEqual({ path: "a.txt", change: "modified", added: 1, removed: 0 });
     await snapshots.begin(2, "leave main untouched");
     write(wt("task"), "a.txt", "one\ntwo\nlinked edit\n");
@@ -438,3 +439,29 @@ test("a pipe where a linked worktree's .git file should be doesn't stop the serv
     // Waiting on the pipe, nothing else in the server would run until it's let go of.
     expect(Date.now() - started).toBeLessThan(2000);
 }, 30_000);
+
+test("a worktree's review keeps a renamed file as a rename, and nothing through a folder swapped for a link", async () => {
+    const { wt, snapshots, base } = setup(["home"]);
+    write(wt("home"), "lib/a.txt", "tracked\n");
+    git(wt("home"), ["add", "-A"]);
+    git(wt("home"), ["commit", "-q", "-m", "Lib"]);
+    await snapshots.begin(1, "rename it");
+    snapshots.reach([wt("home")]);
+    git(wt("home"), ["mv", "a.txt", "b.txt"]);
+    await snapshots.end();
+    const place = snapshots.list().find((t) => t.id === 1)!.places![0]!;
+    expect(place.frozen?.["b.txt"]?.f).toBe("a.txt");
+    const review = await snapshots.placeDiff(place, 1, wt("home"), {});
+    expect(review.files.map((f) => [f.path, f.change, f.from])).toEqual([["b.txt", "renamed", "a.txt"]]);
+    // A tracked folder swapped for a link to outside: nothing read through it.
+    const outside = join(base, "outside");
+    await snapshots.begin(2, "swap a folder");
+    snapshots.reach([wt("home")]);
+    write(outside, "a.txt", "not the worktree's\n");
+    rmSync(join(wt("home"), "lib"), { recursive: true });
+    symlinkSync(outside, join(wt("home"), "lib"));
+    await snapshots.end();
+    const swapped = snapshots.list().find((t) => t.id === 2)!.places![0]!;
+    expect(swapped.paths).toContain("lib/a.txt");
+    expect(swapped.frozen).toBeUndefined();
+});

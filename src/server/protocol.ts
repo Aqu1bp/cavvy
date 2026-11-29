@@ -1721,6 +1721,8 @@ export interface GitChangesInfo extends ChangesInfo {
     moreAtLeast?: boolean;
     /** A turn's: the other worktrees of the repository it worked in (TurnPlace), as they were when it ended. */
     places?: TurnPlace[];
+    /** A turn's: who else in this app worked in the session's own folder while it ran: some of its files may be theirs. */
+    others?: TurnOther[];
     /** Commit scope: the commit shown. */
     commit?: GitLogEntry;
     /**
@@ -1738,16 +1740,53 @@ export interface GitChangesInfo extends ChangesInfo {
 export interface TurnPlace {
     /** The worktree's folder, as `git worktree list` gives it. */
     path: string;
+    /** It's the repository's main checkout, not a worktree added to it. */
+    main?: true;
     branch?: string;
     /** The branch it's compared with. */
     base?: string;
     files?: number;
     added?: number;
     removed?: number;
-    /** Commits on it since it left the base. */
+    /** Commits on it since it left the base, or (with `from`) since the turn began. */
     commits?: number;
     /** The files with the most lines changed, the most first. `pathToken`: the name hides a registered value (GitFileDiff.pathToken). */
     top?: { path: string; change: "added" | "modified" | "deleted"; added: number; removed: number; pathToken?: string }[];
+    /**
+     * A worktree that was there before the turn: the commit its HEAD was at as the turn began. Its counts are of what
+     * changed since then in the turn's files only, not of its whole branch (`base` is unset then).
+     */
+    from?: string;
+    /** With `from`: the turn's files there (relative to it), for its review to show just them. Kept on the server: never sent. */
+    paths?: string[];
+    /**
+     * With `from`: each of those files as it was when the turn began (`o`) and as the turn left it (`n`), [mode, blob],
+     * kept in the session's store: its review shows them so, whatever later turns do there. Kept on the server: never sent.
+     */
+    frozen?: Record<string, { o?: [string, string]; n?: [string, string]; f?: string }>;
+    /** With `from`: the turn's renamed files there, each to the path it had before. Kept on the server: never sent. */
+    renamed?: Record<string, string>;
+    /**
+     * Who else in this app worked there while the turn ran (another session, or a sub-agent of one), where what the turn
+     * did there can't be told from what they did (it ran a command there): some of its files may be theirs.
+     */
+    others?: TurnOther[];
+}
+
+/**
+ * Who else wrote in a folder while a turn ran: `who`, the ones whose writes there can't be told from the turn's (they
+ * ran commands); `files`, the files the others' edits named there (absolute), which are theirs.
+ */
+export interface OthersIn {
+    who: TurnOther[];
+    files: string[];
+}
+
+/** Another session of this app, or one of its sub-agents (`agentId`), as it was named then. */
+export interface TurnOther {
+    sessionId: string;
+    agentId?: string;
+    label: string;
 }
 
 /** A confirmation snapshot; the server rechecks the destination and HEAD before publishing. */

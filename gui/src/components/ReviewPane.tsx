@@ -720,8 +720,8 @@ function DiffReader(p: { handle: SessionHandle }) {
     /** A request for a file or a view (a turn's Review changes, the side panel's files) is about the session's own folder, unless it names another worktree. */
     const asksOwn = (r: ReturnType<typeof review>) => Boolean(r && r.worktree === undefined && (r.scope || r.turnId !== undefined || r.path));
     const opened = (c: ReviewPlace, r: ReturnType<typeof review>): ReviewPlace => {
-        // A turn's card naming another worktree it worked in: that worktree, on its branch.
-        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree);
+        // A turn's card naming another worktree it worked in: that worktree, on what the turn did there (or its branch).
+        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope === "turn" && r.turnId !== undefined);
         const here = asksOwn(r) ? pickWorktree(c, undefined) : c;
         return r?.scope ? pickScope(here, r.scope) : here;
     };

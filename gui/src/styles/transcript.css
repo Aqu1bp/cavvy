@@ -2187,14 +2187,9 @@
     font-weight: 500;
 }
 
-.place-own,
 .place-files {
     color: var(--fg-3);
     font-variant-numeric: tabular-nums;
-}
-
-.place-own {
-    margin-left: calc(7 * var(--sp));
 }
 
 .place-files {

@@ -20,7 +20,7 @@
 //
 // FAKE_LOG          each line: what it was started with, and what it received
 // FAKE_LOGGED_IN=0  auth status says signed out
-// FAKE_SCENARIO     write (default) | read-image | shell-cap-late | write-config | read-secret | rm | bash | leak | ask | plan | hang | write-hang | mcp | silent | agent | agent-background | agent-background-late | agent-background-stuck | agent-quiet | agent-waits | agent-renotified | agent-fails-later | agent-fails-then-reports | agent-hands-back-late | agent-resume
+// FAKE_SCENARIO     write (default) | read-image | calls (FAKE_CALLS_FILE, FAKE_TURN_MS) | shell-cap-late | write-config | read-secret | rm | bash | leak | ask | plan | hang | write-hang | mcp | silent | agent | agent-background | agent-background-late | agent-background-stuck | agent-quiet | agent-waits | agent-renotified | agent-fails-later | agent-fails-then-reports | agent-hands-back-late | agent-resume
 //                   (agent-resume: SendMessage resumes the sub-agent an earlier turn ran, as 2.1.304 does; see agentResume)
 // FAKE_SECOND_SCENARIO  the scenario for its prompts after the first (default: the same)
 // FAKE_BACKGROUND_MS  how long a background sub-agent goes on after the turn's result (default 300)
@@ -1236,6 +1236,23 @@ async function turn(content: any[], uuid?: string) {
             toolUse(`toolu_cm${prompts}_${i}`, "Read", { file_path: join(cwd, file) });
             toolResult(`toolu_cm${prompts}_${i}`, "(read)", false);
         }
+        text("done");
+        return result("success");
+    }
+    if (scenario === "calls") {
+        // The calls FAKE_CALLS_FILE lists when this prompt comes ([{ name, input, write?: { path, content }, waitMs? }]): each said,
+        // its file written if it has one, and answered; then FAKE_TURN_MS (default 0) more before the turn's answer.
+        const calls: { name: string; input: Record<string, unknown>; write?: { path: string; content: string }; waitMs?: number }[] = JSON.parse(readFileSync(process.env.FAKE_CALLS_FILE!, "utf-8"));
+        for (const [i, c] of calls.entries()) {
+            const id = `toolu_call${prompts}_${i}`;
+            toolUse(id, c.name, c.input);
+            const before = c.write && existsSync(c.write.path) ? readFileSync(c.write.path, "utf-8") : null;
+            if (c.write) writeFileSync(c.write.path, c.write.content);
+            // A Write's result says what the file was and is now, as Claude Code's does (its diff in the card).
+            toolResult(id, "(done)", false, c.write && c.name === "Write" ? { type: before === null ? "create" : "update", filePath: c.write.path, content: c.write.content, originalFile: before } : undefined);
+            if (c.waitMs) await new Promise((r) => setTimeout(r, c.waitMs));
+        }
+        await new Promise((r) => setTimeout(r, Number(process.env.FAKE_TURN_MS ?? 0)));
         text("done");
         return result("success");
     }
