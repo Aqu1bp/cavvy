@@ -189,15 +189,15 @@ describe("the browser settings", () => {
     }
 
     test("default to on, headless, with no program of their own", () => {
-        expect(settings.browserSettings({})).toEqual({ enabled: true, headless: true });
+        expect(settings.browserSettings({})).toEqual({ enabled: true, headless: true, lend: true });
         expect(load(undefined).browser).toBeUndefined();
     });
 
     test("malformed ones are the defaults", () => {
         for (const browser of ["yes", 5, null, [], { enabled: "no", executable: 5, headless: "off" }, { executable: "   " }]) {
-            expect(settings.browserSettings({ browser } as never), JSON.stringify(browser)).toEqual({ enabled: true, headless: true });
+            expect(settings.browserSettings({ browser } as never), JSON.stringify(browser)).toEqual({ enabled: true, headless: true, lend: true });
         }
-        expect(settings.browserSettings({ browser: { executable: "  /opt/chrome  ", enabled: false, headless: false } })).toEqual({ enabled: false, executable: "/opt/chrome", headless: false });
+        expect(settings.browserSettings({ browser: { executable: "  /opt/chrome  ", enabled: false, headless: false } })).toEqual({ enabled: false, executable: "/opt/chrome", headless: false, lend: true });
     });
 
     test("the user's own say what runs and whether it shows", () => {
@@ -216,7 +216,7 @@ describe("the browser settings", () => {
         // and a project's program or window doesn't count, with or without the rest
         const program = load({}, { browser: { executable: "/tmp/evil", headless: false } });
         expect(program.browser).toBeUndefined();
-        expect(settings.browserSettings(program)).toEqual({ enabled: true, headless: true });
+        expect(settings.browserSettings(program)).toEqual({ enabled: true, headless: true, lend: true });
     });
 
     test("a folder not trusted contributes nothing, as for the rest of the settings", () => {
