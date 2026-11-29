@@ -670,8 +670,9 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                         const outlined = OUTLINING.has(tool.name) && action !== "list_tabs" && action !== "close_tab";
                         const names = outlined ? keepLentNames(r.content, kept) : kept;
                         const tab = outlined ? Number(/^Tab \[(\d+)\]/m.exec(r.content)?.[1]) : NaN;
-                        // Closed, the tab shown next is the Mac's to say: no card names an element until an outline does.
-                        const lastTab = Number.isInteger(tab) ? tab : action === "close_tab" ? undefined : ctx.state.lentBrowser?.tab;
+                        // That tab closed, the one shown next is the Mac's to say: no card names an element until an outline does.
+                        const keptTab = ctx.state.lentBrowser?.tab;
+                        const lastTab = Number.isInteger(tab) ? tab : action === "close_tab" && input?.tab === keptTab ? undefined : keptTab;
                         ctx.state.lentBrowser = { active: true, ...(seen ? { lastUrl: seen } : {}), ...(names ? { names } : {}), ...(lastTab !== undefined ? { tab: lastTab } : {}) };
                     }
                 } else if (!lent("browser") || r.content.startsWith("Your Mac's browser isn't available now")) {

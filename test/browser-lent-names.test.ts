@@ -101,7 +101,10 @@ describe("lent browser names", () => {
             // A tab the agent names stays its own.
             await act.run({ action: "click", ref: "e266", tab: 3 }, ctx);
             expect(sent.at(-1).input.tab).toBe(3);
-            // Once a tab is closed, which one shows is the Mac's: nothing is pinned, and the card says the ref.
+            // Another tab closing leaves it be.
+            await nav.run({ action: "close_tab", tab: 4 }, ctx);
+            expect(state.lentBrowser.tab).toBe(1);
+            // Once its tab is closed, which one shows is the Mac's: nothing is pinned, and the card says the ref.
             await nav.run({ action: "close_tab", tab: 1 }, ctx);
             expect(state.lentBrowser.tab).toBeUndefined();
             expect((await BrowserActTool.preview!({ action: "click", ref: "e266" } as never, ctx))?.summary).toContain("e266");
