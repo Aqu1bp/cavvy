@@ -464,6 +464,19 @@ describe("tasks.start", () => {
         await until(() => rows().at(-1)?.suggested === undefined);
     });
 
+    test("so does one opened from its file, of which nothing was said since", async () => {
+        const rt = await suggestingSession();
+        const rows = () => sent.filter((m) => m.type === "sessions.upsert" && m.session.id === rt.id).map((m) => m.session);
+        await until(() => rows().at(-1)?.suggested === 1);
+        // As after a restart: the windows have its row from the list, and the engine has sent nothing of it.
+        (engine as any).summarySent.delete(rt.id);
+        const targets = await call<{ index: number }[]>("session.rewindTargets", { id: rt.id });
+        const plan = await call<{ planId: string }>("session.rewindPlan", { id: rt.id, index: targets[0]!.index });
+        await call("session.rewind", { id: rt.id, index: targets[0]!.index, planId: plan.planId, code: false, conversation: true });
+        expect(rt.session.messageCount).toBe(0);
+        await until(() => rows().at(-1)?.suggested === undefined);
+    });
+
     test("a model the session can't take once it's made: model_unavailable, and the session goes", async () => {
         const folder = realpathSync(tempDir("tasks-model-"));
         dirs.push(folder);

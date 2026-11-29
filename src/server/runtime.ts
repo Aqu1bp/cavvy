@@ -5367,7 +5367,8 @@ export class Runtime {
         this.setState({ filesChanged: this.filesChanged(), todos: this.toolState.todos.map((x) => ({ ...x })), ...(rewindConversation ? { contextTokens: this.contextRewound() } : {}), suggestions: shownSuggestions(this.session.suggestions.values()) });
         this.recordState();
         this.flush();
-        this.engine.sessionChanged(this);
+        // It had a row (there was a prompt to rewind to): the row hears of it even when nothing is left in it.
+        this.engine.sessionChanged(this, true);
         return { restored, failed, text: t.text, ...toWire(attached), ...(undo ? { undo } : {}) };
     }
 
