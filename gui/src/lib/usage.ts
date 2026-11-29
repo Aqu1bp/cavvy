@@ -9,9 +9,10 @@ export function chartPoints(series: UsageBucket[], source: UsageSource, metric: 
 }
 
 /** The sources, in the order the bar, the legend and the chart's stacks use. */
-export const SOURCES: UsageSource[] = ["claude-code", "codex", "api"];
+export const SOURCES: UsageSource[] = ["claude-code", "codex", "plans", "api"];
 /** A model row's or account's source: the agent CLIs by their provider, everything else through an API key. */
-export const sourceOf = (provider: string): UsageSource => (provider === "claude-code" || provider === "codex" ? provider : "api");
+/** `plan`: the row is a plan's usage (another sign-in CLI's, when it isn't Claude Code's or Codex's). */
+export const sourceOf = (provider: string, plan = false): UsageSource => (provider === "claude-code" || provider === "codex" ? provider : plan ? "plans" : "api");
 
 /** A share as text: "<0.1%", "8.6%", "43%". */
 export function pct(value: number, total: number): string {
@@ -56,7 +57,7 @@ export interface AccountTotal extends Pick<UsageTotals, "inputTokens" | "outputT
 export function byAccount(rows: UsageAccountRow[]): AccountTotal[] {
     const out = new Map<string, AccountTotal>();
     for (const r of rows) {
-        const key = r.source === "api" ? `api\0${r.provider}` : `${r.source}\0${r.accountId}`;
+        const key = r.source === "api" || r.source === "plans" ? `${r.source}\0${r.provider}` : `${r.source}\0${r.accountId}`;
         const a = out.get(key) ?? { source: r.source, provider: r.provider, providerName: r.providerName, accountId: r.accountId, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0, unknown: false };
         a.inputTokens += r.inputTokens; a.outputTokens += r.outputTokens; a.cacheReadTokens += r.cacheReadTokens; a.cacheWriteTokens += r.cacheWriteTokens;
         a.cost += r.cost; a.unknown ||= r.unknown;
