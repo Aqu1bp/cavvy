@@ -273,7 +273,7 @@ function ViewMenu(p: {
                             <For each={shortList()}>
                                 {(w) => {
                                     const named = () => workNamed(work().get(w.path));
-                                    const name = () => (w.current ? "This session" : <span class="mono rv-menu-branch">{worktreeLabel(w)}</span>);
+                                    const name = () => (w.current ? "Session's folder" : <span class="mono rv-menu-branch">{worktreeLabel(w)}</span>);
                                     const who = () => {
                                         const n = named();
                                         if (!n.length) return facts(w);
@@ -281,7 +281,7 @@ function ViewMenu(p: {
                                     };
                                     return (
                                         <Radio on={isOn(w)} two={Boolean(who())} disabled={usable(w) ? undefined : facts(w)} title={`${w.path}${facts(w) ? `\n${facts(w)}` : ""}`} onPick={() => p.onWorktree(w.current ? undefined : w.path)}>
-                                            {/* The session's own: "This session", its branch beside it; another: its branch. */}
+                                            {/* The session's own: "Session's folder" (This session is a view's name), its branch beside it; another: its branch. */}
                                             <Show when={who()} fallback={<span class="menu-item-name">{name()}</span>}>
                                                 <span class="menu-item-text">
                                                     <span class="menu-item-name">{name()}</span>
@@ -844,6 +844,27 @@ function DiffReader(p: { handle: SessionHandle }) {
     /** Commit opens the Commit dialog with every file; it picks from there. A collapsed folder or a nested repository can't be. */
     const commitPaths = () => files().filter((f) => f.kind !== "folder" && f.kind !== "repo").map(key);
     const commitDisabled = () => commitUnavailable(p.handle) ?? (loading() ? "Loading changes" : error() ? "Refresh first" : !commitPaths().length ? "Nothing to commit" : undefined);
+    /**
+     * Commit in This session, whose list has what's committed too: what's left to commit is read as the button is
+     * pressed (never while a reply streams), and the dialog opens with all of it, or a toast says there's nothing.
+     */
+    let readingLeft = false;
+    const commitLeft = async () => {
+        // Pressed twice: one read, one dialog.
+        if (readingLeft) return;
+        readingLeft = true;
+        try {
+            const asked = id();
+            const left = await fetchGitChanges(asked, "uncommitted");
+            // Another session shown, or a reply begun, meanwhile.
+            if (id() !== asked || commitUnavailable(p.handle)) return;
+            // A read that failed, or a folder that's no longer a repository: the dialog says so.
+            if (left.repo && !left.error && !left.files.some((f) => f.kind !== "folder" && f.kind !== "repo")) return void toast("Nothing to commit");
+            setCommitRequest({ id: asked });
+        } finally {
+            readingLeft = false;
+        }
+    };
 
     const absolute = (path: string) => {
         const full = path.startsWith("/") ? path : path.startsWith("~/") && app.hello?.homeDir ? `${app.hello.homeDir}/${path.slice(2)}` : `${shownRoot()}/${path}`;
@@ -1251,6 +1272,13 @@ function DiffReader(p: { handle: SessionHandle }) {
                     <Show when={shownScope() === "uncommitted"}>
                         <span title={commitDisabled()}>
                             <button class="btn" disabled={Boolean(commitDisabled())} onClick={() => setCommitRequest({ id: id(), paths: commitPaths() })}>
+                                Commit…
+                            </button>
+                        </span>
+                    </Show>
+                    <Show when={shownScope() === "session"}>
+                        <span title={commitUnavailable(p.handle)}>
+                            <button class="btn" disabled={Boolean(commitUnavailable(p.handle))} onClick={() => void commitLeft()}>
                                 Commit…
                             </button>
                         </span>

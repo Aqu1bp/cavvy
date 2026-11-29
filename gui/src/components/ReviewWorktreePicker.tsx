@@ -161,7 +161,7 @@ export function ReviewWorktreePicker(p: {
                                                 </Show>
                                             </span>
                                             <Show when={w.current}>
-                                                <span class="tag">This session</span>
+                                                <span class="tag">Session's folder</span>
                                             </Show>
                                         </button>
                                     );
