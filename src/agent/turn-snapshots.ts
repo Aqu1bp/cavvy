@@ -642,7 +642,7 @@ export class TurnSnapshots {
      * Who else in this app worked in each of some folders from a time on (AgentHost.othersWorkingIn): set by the agent
      * whose turns these are. A place where the turn ran a command is marked with them: some of its files may be theirs.
      */
-    others?: (folders: string[], since: number, all: string[]) => Map<string, TurnOther[]>;
+    others?: (folders: string[], since: number, all: string[], until?: number) => Map<string, TurnOther[]>;
     /** Where the open turn worked (reach, enter): only a worktree it reached can be one it worked in. */
     private reached = noReach();
     /** The tree of what's in the private index, while nothing has gone wrong with it. */
@@ -855,9 +855,10 @@ export class TurnSnapshots {
     /** A steering boundary is both the preceding turn's end and the next one's start. */
     begin(id: number, prompt: string): Promise<void> {
         const reached = this.takeReached();
+        const at = Date.now();
         return this.record(async () => {
             if (this.stopped) return;
-            await this.open(id, prompt, await this.marks(await this.capture(false, wroteNothing(reached)), reached));
+            await this.open(id, prompt, await this.marks(await this.capture(false, wroteNothing(reached)), reached, true, at));
         });
     }
 
@@ -869,8 +870,9 @@ export class TurnSnapshots {
         let captured: TurnCapture | undefined;
         // The open turn goes on if the prompt doesn't: what it reached stays its own.
         const reached: Reach = { named: new Set(this.reached.named), files: new Set(this.reached.files), entered: new Set(this.reached.entered) };
+        const at = Date.now();
         return this.record(async () => {
-            if (!this.stopped) captured = await this.marks(await this.capture(false, wroteNothing(reached)), reached);
+            if (!this.stopped) captured = await this.marks(await this.capture(false, wroteNothing(reached)), reached, true, at);
         }).then(() => captured);
     }
 
@@ -922,12 +924,13 @@ export class TurnSnapshots {
      */
     end(): Promise<void> {
         const reached = this.takeReached();
+        const at = Date.now();
         let finished: Promise<void> | undefined;
         this.ending++;
         return this.record(async () => {
             if (!this.active || this.stopped) return;
             // No turn starts here: only the worktrees this one reached are looked at.
-            const captured = await this.marks(await this.capture(true, wroteNothing(reached)), reached, false);
+            const captured = await this.marks(await this.capture(true, wroteNothing(reached)), reached, false, at);
             if (this.stopped) return;
             const ended = this.close(captured ?? { incomplete: true, notes: ["The repository is no longer available."], skipped: pathMap(), durationMs: 0 });
             // Queued now, before this resolves: settled() finds it.
@@ -1156,13 +1159,14 @@ export class TurnSnapshots {
      * files looked at, and an end no turn starts from (`whole` false) takes tokens of only those. Not when either end
      * went unmarked.
      */
-    private async marks(captured: TurnCapture | undefined, reached: Reach = noReach(), whole = true): Promise<TurnCapture | undefined> {
+    /** `endedAt`: when the turn ended (its end was asked for), as far as who else worked meanwhile goes. */
+    private async marks(captured: TurnCapture | undefined, reached: Reach = noReach(), whole = true, endedAt = Date.now()): Promise<TurnCapture | undefined> {
         // At the end of a turn that's open: who else worked in the session's folder while it ran. Its snapshot sees what
         // they changed there as much as what the turn did.
         if (captured?.root && this.active && !this.stopped && this.others) {
             try {
                 const all = [captured.root, ...this.worktrees.map((w) => w.path)];
-                const here = this.others([this.cwd], this.active.startedAt, all).get(this.cwd);
+                const here = this.others([this.cwd], this.active.startedAt, all, endedAt).get(this.cwd);
                 if (here?.length) {
                     captured.alsoHere = here.slice(0, 8);
                     // Where its every write in the folder was an edit, the files it lists that those edits named are its own.
@@ -1242,15 +1246,16 @@ export class TurnSnapshots {
                     const m = start.reflogs?.[w.path];
                     return m && typeof m.gitDir === "string" && typeof m.size === "number" ? m : undefined;
                 };
-                captured.worked = await eachLimited(worked, 4, (w) => summarize(w, until, { startedAt, since: from, made: before[w.path] === undefined, mark: mark(w), files: loose.has(w.path) ? undefined : files.get(w.path) }));
-                // Where it ran a command in a worktree that was there already, what it did can't be told from what others there did.
+                // Where it ran a command in a worktree that was there already, what it did can't be told from what others there
+                // did: who they are, asked now, as it ends (not once the summaries below are done).
                 const shared = worked.filter((w) => loose.has(w.path) && before[w.path] !== undefined).map((w) => w.path);
                 let who: Map<string, TurnOther[]> | undefined;
                 try {
-                    who = shared.length ? this.others?.(shared, startedAt, folders) : undefined;
+                    who = shared.length ? this.others?.(shared, startedAt, folders, endedAt) : undefined;
                 } catch {
                     who = undefined;
                 }
+                captured.worked = await eachLimited(worked, 4, (w) => summarize(w, until, { startedAt, since: from, made: before[w.path] === undefined, mark: mark(w), files: loose.has(w.path) ? undefined : files.get(w.path) }));
                 for (const place of captured.worked) {
                     const them = who?.get(place.path);
                     if (them?.length) place.others = them.slice(0, 8);

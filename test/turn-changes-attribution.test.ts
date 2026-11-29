@@ -258,3 +258,39 @@ test("in the session's own folder, a turn that only edited is marked when its li
     expect(info.others).toEqual([{ sessionId: "s2", label: "Fix the docs" }]);
     session.release();
 });
+
+test("an edit of several files at once (Codex's) counts every one of them", async () => {
+    const { session, run } = setup(async (turn, wt) => {
+        turn.sink.emit({ ...call("Edit", { file_path: join(wt, "a.txt") }), files: [join(wt, "a.txt"), join(wt, "b.txt")] } as AgentEvent);
+        write(wt, "a.txt", "one\nchanged\n");
+        write(wt, "b.txt", "new\n");
+        write(wt, "theirs-new.txt", "theirs\n");
+    });
+    const info = await run();
+    expect(info.places?.map((p) => p.top?.map((f) => f.path).sort())).toEqual([["a.txt", "b.txt"]]);
+    session.release();
+});
+
+test("an edit it named that didn't change the file doesn't claim a file left dirty before the turn", async () => {
+    const { session, run } = setup(async (turn, wt) => {
+        // Named, but it failed: the file stays as it was before the turn.
+        turn.sink.emit(call("Edit", { file_path: join(wt, "dirty-before.txt"), old_string: "x", new_string: "y" }));
+        turn.sink.emit(call("Edit", { file_path: join(wt, "ours.txt"), old_string: "", new_string: "ours\n" }));
+        write(wt, "ours.txt", "ours\n");
+    }, (wt) => write(wt, "dirty-before.txt", "left from before\n"));
+    const info = await run();
+    expect(info.places?.map((p) => p.paths)).toEqual([["ours.txt"]]);
+    session.release();
+});
+
+test("launching a sub-agent where the CLI works isn't a write there: a read-only child leaves the worktree off", async () => {
+    const { session, run } = setup(async (turn, wt) => {
+        turn.sink.emit({ type: "cwd", cwd: wt });
+        turn.sink.emit(call("Task", { description: "Look around", prompt: "Read things", subagent_type: "Explore" }));
+        turn.sink.emit({ type: "subagent", parentId: "t-task", label: "Look around", event: call("Read", { file_path: join(wt, "theirs-0.txt") }) });
+        write(wt, "theirs-new.txt", "theirs\n");
+    });
+    const info = await run();
+    expect(info.places ?? []).toEqual([]);
+    session.release();
+});

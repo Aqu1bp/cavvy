@@ -457,9 +457,6 @@ export interface TurnInPlace {
     files?: ReadonlySet<string>;
 }
 
-/** The most file names a place keeps, for its review to show just them. */
-const PATHS_KEPT = 500;
-
 /**
  * A worktree as a turn left it. One the turn made: its branch against the main branch, committed or not, as the diff
  * reader shows another worktree. One that was there already: what changed since the turn began (from the commit its
@@ -478,14 +475,15 @@ export async function summarize(w: Checked, deadline: number, turn?: TurnInPlace
     const moved = head?.oid && head.oid !== from;
     const committed = moved ? await namesBetween(w, from, deadline) : new Set<string>();
     if (!committed) return place;
-    const during = turn.files ? undefined : await writtenSince(w, info.files.map((f) => f.path), turn.since, deadline);
-    const ours = info.files.filter((f) => turn.files ? turn.files.has(f.path) : committed.has(f.path) || during === undefined || during.has(f.path));
+    // Written during the turn: an edit it named that didn't go through left the file as it was.
+    const during = await writtenSince(w, info.files.map((f) => f.path), turn.since, deadline);
+    const ours = info.files.filter((f) => (turn.files ? turn.files.has(f.path) && (during === undefined || during.has(f.path)) : committed.has(f.path) || during === undefined || during.has(f.path)));
     place.from = from;
     place.files = ours.length;
     place.added = ours.reduce((n, f) => n + f.added, 0);
     place.removed = ours.reduce((n, f) => n + f.removed, 0);
     place.top = [...ours].sort((a, b) => b.added + b.removed - (a.added + a.removed)).slice(0, TOP).map((f) => ({ path: f.path, change: changeOf(f.change), added: f.added, removed: f.removed }));
-    if (ours.length <= PATHS_KEPT) place.paths = ours.map((f) => f.path);
+    place.paths = ours.map((f) => f.path);
     if (moved) {
         const commits = await run(w.real, ["rev-list", "--count", `${from}..HEAD`, "--"], { deadline, pin: w }).catch(() => undefined);
         const count = Number(commits?.out.toString().trim());

@@ -1755,7 +1755,7 @@ export interface TurnPlace {
      * changed since then in the turn's files only, not of its whole branch (`base` is unset then).
      */
     from?: string;
-    /** With `from`: the turn's files there (relative to it), when there aren't too many to keep. */
+    /** With `from`: the turn's files there (relative to it), for its review to show just them. Kept on the server: never sent. */
     paths?: string[];
     /**
      * Who else in this app worked there while the turn ran (another session, or a sub-agent of one), where what the turn

@@ -2741,7 +2741,7 @@ export class Runtime {
             listings: () => this.engine.listings,
             host: {
                 emit: (e) => this.onEvent(e),
-                othersWorkingIn: (folders, since, all) => this.engine.othersIn(this, folders, since, all),
+                othersWorkingIn: (folders, since, all, until) => this.engine.othersIn(this, folders, since, all, until),
                 askPermission: (req) => this.askPermission(req),
                 saveRules: (rules, scope) => {
                     try {
@@ -3585,9 +3585,9 @@ export class Runtime {
      * Where this session's calls, and its sub-agents', may have written since `since` (Date.now()), by the calls that
      * ran at some point since then (writesOf): another session's turn says so when it's where that turn worked too.
      */
-    writesSince(since: number): { own: string[]; agents: { id: string; label: string; paths: string[] }[] } {
+    writesSince(since: number, until = Infinity): { own: string[]; agents: { id: string; label: string; paths: string[] }[] } {
         // Running at some point since then: begun since, still running, or ended since (a long command begun before).
-        const ran = (b: Block): b is ToolBlock => b.t === "tool" && b.startedAt !== undefined && (b.status === "running" || ((b.status === "ok" || b.status === "error") && (b.startedAt >= since || (b.durationMs !== undefined && b.startedAt + b.durationMs >= since))));
+        const ran = (b: Block): b is ToolBlock => b.t === "tool" && b.startedAt !== undefined && b.startedAt <= until && (b.status === "running" || ((b.status === "ok" || b.status === "error") && (b.startedAt >= since || (b.durationMs !== undefined && b.startedAt + b.durationMs >= since))));
         const own: string[] = [];
         const here = this.workingIn?.path ?? this.ws.cwd;
         for (let i = this.view.turns.length - 1; i >= 0; i--) {

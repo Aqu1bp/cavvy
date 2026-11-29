@@ -201,6 +201,9 @@ describe("session.gitChanges with a worktree", () => {
             const turn = await call<GitChangesInfo>("session.gitChanges", { scope: "turn", turnId: cp, worktree: linked });
             expect(turn.scope).toBe("turn");
             expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["feature.txt", 1, 0]]);
+            // The turn's file names stay on the server: a place sent out has none (its listed files are redacted rows).
+            const own = await call<GitChangesInfo>("session.gitChanges", { scope: "turn", turnId: cp });
+            expect(own.places?.map((p) => [p.files, p.paths])).toEqual([[1, undefined]]);
             // Its branch, as before: everything on it.
             const branch = await call<GitChangesInfo>("session.gitChanges", { scope: "branch", worktree: linked });
             expect(branch.files.map((f) => f.path).sort()).toEqual(["feature.txt", "readme.txt", "theirs.txt"]);

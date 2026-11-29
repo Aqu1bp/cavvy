@@ -91,6 +91,7 @@ import { lostNote, SessionBackground, type BackgroundTaskInfo } from "./backgrou
 import { SECRET_INSTRUCTIONS, secretTools, secretToolTitle } from "./secret-tools";
 import { readFile } from "fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "path";
+import { homedir } from "os";
 import { shellWords, toolPaths } from "../server/worktree-agents";
 import { BashTool } from "../tools/bash";
 import { LspManager, DIAGNOSED_TOOLS, MAX_FILE_CHARS } from "../lsp/manager";
@@ -133,7 +134,7 @@ export type AgentEvent =
     | { type: "tool_call_delta"; id: string; partial: string }
     | { type: "server_tool"; name: string; detail: string }
     | { type: "assistant"; message: AssistantMessage; /** Full text of this answer, including linked continuations. */ answer?: string }
-    | { type: "tool_start"; call: ToolCallPart; title: string; tool?: Tool<any>; autoApproved?: string }
+    | { type: "tool_start"; call: ToolCallPart; title: string; tool?: Tool<any>; autoApproved?: string; /** Every file an edit of several writes, when its input names only one (Codex's). */ files?: string[] }
     | { type: "tool_progress"; id: string; text: string }
     | { type: "tool_approved"; id: string; reason: string; sandboxed?: boolean }
     | { type: "tool_end"; call: ToolCallPart; result: ToolResult; durationMs: number; /** Its title now, when what it did was only known at its end (a backend's web search). */ title?: string }
@@ -202,7 +203,7 @@ export interface AgentHost {
      * a path counted for the deepest of `all` (the repository's worktrees) holding it: a turn's changes card says so
      * where its own work there can't be told from theirs (TurnSnapshots.others).
      */
-    othersWorkingIn?(folders: string[], since: number, all: string[]): Map<string, TurnOther[]>;
+    othersWorkingIn?(folders: string[], since: number, all: string[], until?: number): Map<string, TurnOther[]>;
     /** Missing in non-interactive mode: anything that needs approval is denied. */
     askPermission?(req: PermissionRequest): Promise<PermissionResponse>;
     /** Persist "don't ask again" rules. */
@@ -1359,12 +1360,13 @@ export class Agent {
             snapshots.enter([e.cwd]);
         } else if (e.type === "tool_start") {
             const here = this.workingAt ?? this.state.cwd;
-            if (!readsOnly(e)) reachFrom(snapshots, e, here);
+            // A sub-agent's launch writes nothing itself: its own steps say where it worked.
+            if (!readsOnly(e) && !SPAWNS_AGENT.has(e.call.name)) reachFrom(snapshots, e, here);
         } else if (e.type === "subagent") {
             let inner = e.event;
             while (inner.type === "subagent") inner = inner.event;
             if (inner.type === "cwd") snapshots.enter([inner.cwd]);
-            else if (inner.type === "tool_start" && !readsOnly(inner)) reachFrom(snapshots, inner);
+            else if (inner.type === "tool_start" && !readsOnly(inner) && !SPAWNS_AGENT.has(inner.call.name)) reachFrom(snapshots, inner);
         }
     }
 
@@ -4162,7 +4164,10 @@ export class Agent {
                 emit: (e) => {
                     if (e.type === "notice" && e.level === "error") lastError = e.message;
                     // What its own sub-agents do (Codex's, say) is named as theirs, under this one, as they ask.
-                    parentHost.emit({ type: "subagent", parentId: callId, label, event: e.type === "subagent" ? { ...e, label: nestedAgentLabel(label, e.label) } : e });
+                    const step: AgentEvent = { type: "subagent", parentId: callId, label, event: e.type === "subagent" ? { ...e, label: nestedAgentLabel(label, e.label) } : e };
+                    // Where it writes is the turn's work as much as the parent's own calls.
+                    this.noteReach(step);
+                    parentHost.emit(step);
                 },
                 // A stopped sub-agent's prompt is withdrawn (declined), so it can stop rather than wait for an answer.
                 // A backend's own sub-agent (one of Codex's) asks as itself, under this one.
@@ -4358,6 +4363,9 @@ export function writesOf(call: { id?: string; name: string; input?: Record<strin
 /** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */
 const CLI_READS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "BashOutput", "TaskOutput", "TodoWrite", "ToolSearch"]);
 
+/** The calls that start a sub-agent (Cavvy's, Claude Code's). */
+const SPAWNS_AGENT = new Set(["Task", "Agent", DELEGATE_TOOL]);
+
 /** The tools that write one file, at the path they name: what they change is that file and nothing else. */
 const FILE_EDITS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
@@ -4376,10 +4384,14 @@ function editedBy(e: AgentEvent, here?: string): string[] {
     if (e.type !== "tool_start" || !FILE_EDITS.has(e.call.name)) return [];
     const input = (e.call.input ?? {}) as Record<string, unknown>;
     const out: string[] = [];
-    for (const k of ["file_path", "notebook_path", "filePath", "path"]) {
-        const v = input[k];
-        if (typeof v !== "string" || !v || v.startsWith("~")) continue;
-        if (isAbsolute(v)) out.push(v);
+    // One change of several files (Codex's): all of them.
+    const many = e.files ?? [];
+    for (const v of [...["file_path", "notebook_path", "filePath", "path"].map((k) => input[k]), ...many]) {
+        if (typeof v !== "string" || !v) continue;
+        // As the file tools take it: ~/… is the home folder.
+        if (v.startsWith("~/")) out.push(join(homedir(), v.slice(2)));
+        else if (v.startsWith("~")) continue;
+        else if (isAbsolute(v)) out.push(v);
         else if (here) out.push(resolve(here, v));
     }
     return out;

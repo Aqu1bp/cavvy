@@ -516,12 +516,12 @@ export class Engine {
         return [...[...this.runtimes.values()].filter((r) => r !== rt && r.busy).flatMap((r) => r.folders), ...[...this.closingIn.values()].flat()];
     }
     /**
-     * Who of this app's other sessions, and their sub-agents, wrote in each of `folders` from `since` (Date.now()) on:
+     * Who of this app's other sessions, and their sub-agents, wrote in each of `folders` from `since` to `until` (Date.now()):
      * by their calls that began since then and could write there (Runtime.writesSince), each path counted for the
      * deepest of `all` (every worktree of the repository) holding it, so a nested worktree's file isn't its main
      * checkout's. The asking session's own side chat is its own. Keyed by the folder as given.
      */
-    othersIn(self: Runtime, folders: string[], since: number, all: string[] = folders): Map<string, TurnOther[]> {
+    othersIn(self: Runtime, folders: string[], since: number, all: string[] = folders, until = Infinity): Map<string, TurnOther[]> {
         const out = new Map<string, TurnOther[]>();
         const add = (folder: string, who: TurnOther) => {
             const list = out.get(folder) ?? [];
@@ -537,7 +537,7 @@ export class Engine {
         };
         for (const rt of this.runtimes.values()) {
             if (rt === self || rt.side?.of === self.id) continue;
-            const wrote = rt.writesSince(since);
+            const wrote = rt.writesSince(since, until);
             into(wrote.own, { sessionId: rt.id, label: rt.title || "Untitled session" });
             for (const a of wrote.agents) into(a.paths, { sessionId: rt.id, agentId: a.id, label: a.label });
         }
