@@ -10,39 +10,48 @@
 // committing, pushing and opening in the editor stay with the session's own folder. Only the files
 // near the view have their diff drawn (lib/review-stack.ts), so a 300-file view opens like one file.
 
-import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Columns2, FolderGit2, FolderOpen, GitCommitHorizontal, GitPullRequestArrow, MessageSquare, RefreshCw, SquareArrowOutUpRight, X } from "lucide-solid";
+import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, FileText, FolderOpen, GitBranch, MessageSquare, RefreshCw, Rows2, Space, SquareArrowOutUpRight, X } from "lucide-solid";
 import type { FileDiff, GitFileDiff, GitScope, SessionWorktreeInfo } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, reportError, revealsIn, rpc } from "../state/app";
+import { app, reportError, revealsIn, rpc, toast } from "../state/app";
 import { prefs, setPrefs } from "../state/prefs";
-import { review, reviewSplit, setCommitRequest, setReview, setReviewDrag, setReviewSplit, shellLayout } from "../state/ui";
+import { panelFull, review, reviewSplit, setCommitRequest, setReview, setReviewDrag, setReviewSplit, shellLayout } from "../state/ui";
 import { frameDrag } from "../lib/drag";
+import { viewFile } from "../lib/file-view";
 import { changedOutside, commitUnavailable, fetchGitChanges, lastView, refreshGitChanges, sessionReadReady, useGitChanges, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
-import { revealPath } from "../lib/platform";
+import { copyText, revealPath } from "../lib/platform";
 import { plural, since } from "../lib/format";
 import { incompleteLine } from "../lib/turn-places";
-import { CHANGE_WORD, dirOf, nameOf, REVIEW_DEFAULT, REVIEW_STEP, reviewDragWidth, reviewWidthRange } from "../lib/inspector";
+import { dirOf, nameOf, REVIEW_DEFAULT, REVIEW_STEP, reviewDragWidth, reviewWidthRange } from "../lib/inspector";
 import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
+import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
 import { anchorShift, cardAt, foldsSmoothly, oneSided, stackRows, viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-stack";
 import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
-import { BasePicker } from "./BasePicker";
+import { BasePicker, CommitPicker } from "./BasePicker";
 import { facts, rankedWorktrees, ReviewWorktreePicker, usable, workNamed, worktreeLabel } from "./ReviewWorktreePicker";
 import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, requestWorktree, worktreeWork, type ReviewPlace, type WorktreeWork } from "../lib/worktree-work";
 import { Spinner } from "./ui/bits";
 import { Menu } from "./ui/Menu";
+import "../styles/review.css";
 
-type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken">>;
+/** Go to file and Search in project come with the reader (App.tsx loads this chunk at idle). */
+export { openFinder } from "./FileFinder";
+
+/** The file viewer (Go to file, Search in project): in the diff reader's place, its own chunk. */
+const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
+
+type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines">>;
 /** A file here: by its handle when its name was shown redacted (two can show the same name), else by name. */
 const key = (f: Row) => f.pathToken ?? f.path;
 
 const changeOf = (f: Row): GitFileDiff["change"] => f.change ?? f.status;
 
-/** What the file is, when its letter doesn't say: "Symbolic link", "Renamed from …". */
+/** What the file is, beside its name, when there is more to say: "Symbolic link", "Renamed from …". */
 function fileTag(f: Row): string | undefined {
     if (f.kind === "link") return "Symbolic link";
     // Its diff, when there is one, is of what git stores (an LFS pointer, say), not the file on disk.
@@ -53,11 +62,45 @@ function fileTag(f: Row): string | undefined {
     return changeOf(f) === "renamed" && f.from ? `Renamed from ${f.from}` : undefined;
 }
 
+/** A view's second line when Cavvy has nothing more particular to say (its base, the commit, why it can't be picked). */
+const BLURB: Record<ViewItem["scope"], string> = {
+    uncommitted: "The working tree against the last commit",
+    branch: "Everything since the branch left its base",
+    commit: "One commit's changes",
+    "last-turn": "What the latest prompt changed",
+    cavvy: "Only what Cavvy's edit tools changed",
+};
+
+/** What happened to a file, in a word: the files menu's note, and the header's name for a screen reader (no letter tiles: owner). */
+const KIND: Record<GitFileDiff["change"], string> = {
+    modified: "Modified",
+    added: "Added",
+    untracked: "New",
+    deleted: "Deleted",
+    renamed: "Renamed",
+    typechange: "Type changed",
+};
+const kindOf = (f: Row) => KIND[changeOf(f)] ?? KIND.modified;
+
 /** Side by side, or unified, at the panel's width. */
 function SplitToggle() {
     return (
-        <button class="hb" aria-pressed={reviewSplit()} aria-label="Side by side" title={reviewSplit() ? "Unified" : "Side by side"} onClick={() => setReviewSplit(!reviewSplit())}>
-            <Columns2 size={15} />
+        <div class="segmented segmented-sm rv-layout" role="radiogroup" aria-label="Diff layout">
+            <button class="segmented-item" role="radio" aria-checked={!reviewSplit()} aria-label="Unified" title="Unified" onClick={() => setReviewSplit(false)}>
+                <Rows2 size={13} />
+            </button>
+            <button class="segmented-item" role="radio" aria-checked={reviewSplit()} aria-label="Side by side" title="Side by side" onClick={() => setReviewSplit(true)}>
+                <Columns2 size={13} />
+            </button>
+        </div>
+    );
+}
+
+/** Lines that differ only in whitespace shown as unchanged, or not: remembered as a preference. */
+function WhitespaceToggle() {
+    return (
+        <button class="icon-btn" classList={{ active: prefs.reviewIgnoreWhitespace }} aria-pressed={prefs.reviewIgnoreWhitespace} aria-label="Ignore whitespace" title={prefs.reviewIgnoreWhitespace ? "Ignoring whitespace. Show whitespace changes" : "Ignore whitespace"} onClick={() => setPrefs("reviewIgnoreWhitespace", !prefs.reviewIgnoreWhitespace)}>
+            <Space size={14} />
         </button>
     );
 }
@@ -66,7 +109,7 @@ function SplitToggle() {
  * The reader's left edge, while it docks: drag (or arrow keys) to widen it; double-click for
  * the default. It starts from the width shown, which the layout may have widened past the saved one.
  */
-function ReviewResizer() {
+export function ReviewResizer() {
     const [dragging, setDragging] = createSignal(false);
     const shown = () => shellLayout().inspector.width;
     const set = (w: number) => setPrefs("reviewWidth", w);
@@ -171,11 +214,11 @@ function ViewMenu(p: {
         setOpen(false);
         run();
     };
-    const Radio = (r: { on: boolean; disabled?: string; title?: string; onPick: () => void; children: any }) => (
-        <button class="menu-item rv-vm-item" role="menuitemradio" aria-checked={r.on} aria-disabled={r.disabled ? "true" : undefined} title={r.disabled ?? r.title} onClick={() => !r.disabled && pick(r.onPick)}>
-            <span class="rv-vm-check">
+    const Radio = (r: { on: boolean; disabled?: string; title?: string; two?: boolean; onPick: () => void; children: any }) => (
+        <button class={r.two ? "menu-item menu-item-two" : "menu-item"} role="menuitemradio" aria-checked={r.on} aria-disabled={r.disabled ? "true" : undefined} title={r.disabled ?? r.title} onClick={() => !r.disabled && pick(r.onPick)}>
+            <span class="menu-check">
                 <Show when={r.on}>
-                    <Check size={14} stroke-width={2.2} />
+                    <Check size={14} />
                 </Show>
             </span>
             {r.children}
@@ -183,87 +226,81 @@ function ViewMenu(p: {
     );
     return (
         <>
-            <button ref={anchor} class="tb rv-view" aria-haspopup="menu" aria-expanded={open()} title="Which changes" onClick={() => setOpen(!open())}>
-                <Show when={p.away}>
+            <button ref={anchor} class="select rv-view" aria-haspopup="menu" aria-expanded={open()} aria-label="Which changes" title={p.away ? `${p.label} in ${p.away}` : "Which changes"} onClick={() => setOpen(!open())}>
+                <Show when={p.away} fallback={<span class="select-value">{p.label}</span>}>
                     {(b) => (
-                        <span class="wt" title={`Reading ${b()}`}>
-                            <FolderGit2 size={12} />
-                            <span>{b()}</span>
-                        </span>
+                        <>
+                            <GitBranch size={13} class="rv-view-icon" />
+                            <span class="select-value mono">{b()}</span>
+                        </>
                     )}
                 </Show>
-                <span class="lbl">{p.label}</span>
-                <ChevronDown size={12} class="chev" />
+                <ChevronDown size={13} class="select-caret" />
             </button>
-            <Menu label="Which changes" open={open()} anchor={() => anchor} onClose={() => setOpen(false)} placement="bottom" align="start" width={340} maxHeight={620}>
-                <div class="rv-vm">
-                    <div class="menu-head">Changes</div>
-                    <For each={p.menu.views}>
-                        {(v) => (
-                            <Radio on={v.on} disabled={v.disabled} onPick={() => p.onView(v.scope)}>
-                                <span class="menu-text">
-                                    <span class="menu-label">{v.label}</span>
-                                    <Show when={v.desc}>{(d) => <span class="menu-desc">{d()}</span>}</Show>
+            <Menu label="Which changes" class="menu-wide rv-view-menu" open={open()} anchor={() => anchor} onClose={() => setOpen(false)} placement="bottom" align="start" width={336} maxHeight={680}>
+                <div class="menu-label">Which changes</div>
+                <For each={p.menu.views}>
+                    {(v) => (
+                        <Radio on={v.on} disabled={v.disabled} two onPick={() => p.onView(v.scope)}>
+                            <span class="menu-item-text">
+                                <span class="menu-item-name">{v.label}</span>
+                                <span class="menu-item-sub">{v.disabled ?? v.desc ?? BLURB[v.scope]}</span>
+                            </span>
+                        </Radio>
+                    )}
+                </For>
+                <Show when={p.menu.turns.length}>
+                    <div class="menu-sep" />
+                    <div class="menu-label">Recorded turns</div>
+                    <For each={p.menu.turns}>
+                        {(t) => (
+                            <Radio on={t.on} disabled={t.disabled} title={`${t.prompt}\n${new Date(t.startedAt).toLocaleString()}`} onPick={() => p.onTurn(t.id)}>
+                                <span class="menu-item-name">
+                                    {t.label} · {t.prompt}
                                 </span>
+                                <span class="menu-item-note">{t.disabled ? "Unavailable" : since(t.startedAt) === "now" ? "Just now" : `${since(t.startedAt)} ago`}</span>
                             </Radio>
                         )}
                     </For>
-                    <Show when={p.menu.turns.length}>
-                        <div class="menu-sep" />
-                        <div class="menu-head">Recorded turns</div>
-                        <For each={p.menu.turns}>
-                            {(t) => (
-                                <Radio on={t.on} disabled={t.disabled} title={`${t.prompt}\n${new Date(t.startedAt).toLocaleString()}`} onPick={() => p.onTurn(t.id)}>
-                                    <span class="menu-text">
-                                        <span class="menu-label truncate">
-                                            {t.label} · {t.prompt}
-                                        </span>
-                                        <span class="menu-desc">{t.disabled ?? (since(t.startedAt) === "now" ? "Just now" : `${since(t.startedAt)} ago`)}</span>
-                                    </span>
-                                </Radio>
-                            )}
-                        </For>
-                    </Show>
-                    <Show when={p.worktreesShown}>
-                        <div class="menu-sep" />
-                        <div class="menu-head">Worktree</div>
-                        <Show when={!p.error} fallback={<div class="menu-note">{p.error}</div>}>
-                            <Show when={p.worktrees} fallback={<div class="menu-note">{p.loading ? "Loading worktrees…" : "No worktrees."}</div>}>
-                                <For each={shortList()}>
-                                    {(w) => {
-                                        const named = () => workNamed(work().get(w.path));
-                                        const who = () => {
-                                            const n = named();
-                                            if (!n.length) return facts(w);
-                                            return `${n[0]!.agent ? "Sub-agent" : "Session"}: ${n[0]!.text}${n.length > 1 ? ` · +${n.length - 1} more` : ""}`;
-                                        };
-                                        return (
-                                            <Radio on={isOn(w)} disabled={usable(w) ? undefined : facts(w)} title={`${w.path}${facts(w) ? `\n${facts(w)}` : ""}`} onPick={() => p.onWorktree(w.current ? undefined : w.path)}>
-                                                <span class="menu-text">
-                                                    <span class="rv-wt-name">
-                                                        <span class="menu-label mono truncate">{worktreeLabel(w)}</span>
-                                                        <Show when={w.current}>
-                                                            <span class="rv-wt-self">This session</span>
-                                                        </Show>
-                                                    </span>
-                                                    <Show when={who()}>
-                                                        <span class="menu-desc truncate">{who()}</span>
-                                                    </Show>
+                </Show>
+                <Show when={p.worktreesShown}>
+                    <div class="menu-sep" />
+                    <div class="menu-label">Worktree</div>
+                    <Show when={!p.error} fallback={<div class="menu-note">{p.error}</div>}>
+                        <Show when={p.worktrees} fallback={<div class="menu-note">{p.loading ? "Loading worktrees…" : "No worktrees."}</div>}>
+                            <For each={shortList()}>
+                                {(w) => {
+                                    const named = () => workNamed(work().get(w.path));
+                                    const name = () => (w.current ? "This session" : <span class="mono rv-menu-branch">{worktreeLabel(w)}</span>);
+                                    const who = () => {
+                                        const n = named();
+                                        if (!n.length) return facts(w);
+                                        return `${n[0]!.agent ? "Sub-agent" : "Session"}: ${n[0]!.text}${n.length > 1 ? ` · +${n.length - 1} more` : ""}`;
+                                    };
+                                    return (
+                                        <Radio on={isOn(w)} two={Boolean(who())} disabled={usable(w) ? undefined : facts(w)} title={`${w.path}${facts(w) ? `\n${facts(w)}` : ""}`} onPick={() => p.onWorktree(w.current ? undefined : w.path)}>
+                                            {/* The session's own: "This session", its branch beside it; another: its branch. */}
+                                            <Show when={who()} fallback={<span class="menu-item-name">{name()}</span>}>
+                                                <span class="menu-item-text">
+                                                    <span class="menu-item-name">{name()}</span>
+                                                    <span class="menu-item-sub">{who()}</span>
                                                 </span>
-                                            </Radio>
-                                        );
-                                    }}
-                                </For>
-                                <Show when={(p.worktrees?.length ?? 0) > shortList().length}>
-                                    <button class="menu-item rv-vm-item" role="menuitem" onClick={() => pick(() => setEvery(true))}>
-                                        <span class="rv-vm-check" />
-                                        <span class="menu-label">Every worktree… ({p.worktrees!.length})</span>
-                                    </button>
-                                </Show>
+                                            </Show>
+                                            <Show when={w.current}>
+                                                <span class="menu-item-note">{worktreeLabel(w)}</span>
+                                            </Show>
+                                        </Radio>
+                                    );
+                                }}
+                            </For>
+                            <Show when={(p.worktrees?.length ?? 0) > shortList().length}>
+                                <button class="menu-item" role="menuitem" onClick={() => pick(() => setEvery(true))}>
+                                    <span class="menu-item-name">Every worktree… ({p.worktrees!.length})</span>
+                                </button>
                             </Show>
                         </Show>
                     </Show>
-                </div>
+                </Show>
             </Menu>
             <ReviewWorktreePicker open={every()} anchor={() => anchor} onClose={() => setEvery(false)} value={p.value} worktrees={p.worktrees} loading={p.loading} error={p.error} work={p.work} onOpen={p.onOpen} onPick={p.onWorktree} />
         </>
@@ -289,49 +326,45 @@ function FilesMenu(p: { label: string; files: Row[]; more?: string; comments: (f
     };
     return (
         <>
-            <button ref={anchor} class="tb files" aria-haspopup="menu" aria-expanded={open()} title="Jump to a file" onClick={() => setOpen(!open())}>
-                <span class="lbl">{p.label}</span>
-                <ChevronDown size={12} class="chev" />
+            <button ref={anchor} class="select rv-files" aria-haspopup="menu" aria-expanded={open()} aria-label="Jump to a file" title="Jump to a file" onClick={() => setOpen(!open())}>
+                <span class="select-value">{p.label}</span>
+                <ChevronDown size={13} class="select-caret" />
             </button>
-            <Menu label="Files" open={open()} anchor={() => anchor} onClose={() => setOpen(false)} placement="bottom" align="end" width={320} maxHeight={560}>
-                <div class="rv-fl">
-                    <Show when={open()}>
-                        <For each={p.files}>
-                            {(f) => (
-                                <button class="menu-item rv-fl-item" role="menuitem" title={f.from ? `${f.from} → ${f.path}` : f.path} onClick={() => pick(() => p.onJump(f))}>
-                                    <span class="nm">
-                                        <b>{nameOf(f.path)}</b>
-                                        <span>{dirOf(f.path) || "./"}</span>
-                                    </span>
-                                    <Show when={CHANGE_WORD[changeOf(f)]}>{(w) => <span class={`fs-w ${changeOf(f)}`}>{w()}</span>}</Show>
-                                    <span class="aside">
-                                        <Show when={p.comments(f)}>
-                                            {(n) => (
-                                                <span class="cm" aria-label={plural(n(), "comment")}>
-                                                    <MessageSquare size={11} aria-hidden="true" />
-                                                    {n()}
-                                                </span>
-                                            )}
-                                        </Show>
-                                        <Stat added={f.added} removed={f.removed} />
-                                    </span>
-                                </button>
-                            )}
-                        </For>
-                    </Show>
-                    <Show when={p.more}>
-                        <div class="menu-note">{p.more}</div>
-                    </Show>
-                    <div class="menu-sep" />
-                    <div class="rv-fl-foot">
-                        <button class="btn ghost sm" role="menuitem" onClick={() => pick(() => p.onFoldAll(false))}>
-                            Show every file
-                        </button>
-                        <button class="btn ghost sm" role="menuitem" onClick={() => pick(() => p.onFoldAll(true))}>
-                            Fold every file
-                        </button>
-                    </div>
-                </div>
+            <Menu label="Files" class="menu-scroll rv-files-menu" open={open()} anchor={() => anchor} onClose={() => setOpen(false)} placement="bottom" align="start" width={400} maxHeight={560}>
+                <Show when={open()}>
+                    <For each={p.files}>
+                        {(f) => (
+                            <button class="menu-item" role="menuitem" title={f.from ? `${f.from} → ${f.path}` : f.path} onClick={() => pick(() => p.onJump(f))}>
+                                <span class="path menu-item-name">
+                                    <Show when={dirOf(f.path)}>
+                                        <span class="path-dir">{dirOf(f.path)}</span>
+                                    </Show>
+                                    <span class="path-base">{nameOf(f.path)}</span>
+                                </span>
+                                <span class="menu-item-note">{kindOf(f)}</span>
+                                <Show when={p.comments(f)}>
+                                    {(n) => (
+                                        <span class="rv-file-comments" aria-label={plural(n(), "comment")}>
+                                            <MessageSquare size={12} aria-hidden="true" />
+                                            {n()}
+                                        </span>
+                                    )}
+                                </Show>
+                                <Stat added={f.added} removed={f.removed} />
+                            </button>
+                        )}
+                    </For>
+                </Show>
+                <Show when={p.more}>
+                    <div class="menu-note">{p.more}</div>
+                </Show>
+                <div class="menu-sep" />
+                <button class="menu-item" role="menuitem" onClick={() => pick(() => p.onFoldAll(false))}>
+                    <span class="menu-item-name">Show every file</span>
+                </button>
+                <button class="menu-item" role="menuitem" onClick={() => pick(() => p.onFoldAll(true))}>
+                    <span class="menu-item-name">Fold every file</span>
+                </button>
             </Menu>
         </>
     );
@@ -448,7 +481,7 @@ const selectionIn = (el: Element) => {
 };
 
 /**
- * One file in the stack: a sticky header (fold, git's letter, name and folder, comments, +a −d, open) over
+ * One file in the stack: a sticky header (fold, name and folder, comments, +a −d, open) over
  * its diff. The diff is drawn once the file nears the view, and put away when it's far and nothing's under
  * way in it (a comment being written, the focus, a selection); a box its last height stands in for it.
  */
@@ -464,9 +497,15 @@ function FileCard(p: {
     flash: number;
     onToggle: (all: boolean) => void;
     onOpen?: () => void;
+    /** The whole file in the file viewer, at its first change. */
+    onView?: () => void;
     onReveal?: () => void;
+    /** Its path to the clipboard: as listed, or (`absolute`) in full. */
+    onCopy: (absolute: boolean) => void;
     /** A file whose hunks didn't fit in the list's reply: fetched by itself once drawn. */
     full: (f: Row) => Promise<{ file?: Row; error?: string }>;
+    /** The file with every line, for the lines its diff leaves out (lib/diff-expand.ts); not in Cavvy edits. */
+    whole?: (f: Row) => Promise<{ file?: Row; error?: string }>;
     /** In view as the reader opens: drawn at once, not a frame later when the stack sees it near. */
     eager?: boolean;
 }) {
@@ -529,58 +568,113 @@ function FileCard(p: {
         if (r?.file) setGot(r.file);
     });
     const shown = (): Row => (p.file.deferred ? (got() ?? p.file) : p.file);
+    // The lines its diff leaves out, opened run by run: the whole file is fetched at the first, and kept while the diff
+    // keeps its shape. One fetched again with other hunks starts closed.
+    const [opened, setOpened] = createSignal<ReadonlySet<number>>(new Set());
+    const [whole, setWhole] = createSignal<Row>();
+    const [fetching, setFetching] = createSignal(false);
+    const shape = createMemo(() => shapeOf(shown()));
+    createEffect(on(shape, () => batch(() => {
+        setOpened(new Set<number>());
+        setWhole(undefined);
+    }), { defer: true }));
+    const expanded = createMemo(() => expand(shown(), whole(), opened()));
+    const drawnDiff = (): Row => (opened().size && whole() ? { ...shown(), hunks: expanded().hunks } : shown());
+    const openGap = async (at: number) => {
+        let all = whole();
+        if (!all) {
+            setFetching(true);
+            const was = shape();
+            const r = await p.whole!(shown()).finally(() => setFetching(false));
+            if (!r.file) return void toast(r.error ?? "Couldn't load the file", "warn");
+            if (shape() !== was) return;
+            setWhole((all = r.file));
+        }
+        const next = new Set(opened()).add(at);
+        if (expand(shown(), all, next).stale.includes(at)) {
+            // The whole file was cut short before this gap's end: it's too long, not changed.
+            const g = gaps(shown()).find((x) => x.at === at);
+            const reached = Math.max(0, ...all.hunks.flatMap((h) => h.lines.map((l) => l.b ?? 0)));
+            return void toast(all.truncated && g && g.newFrom + g.count - 1 > reached ? "Too long to show here." : "The file changed. Refresh to see it.", "warn");
+        }
+        setOpened(next);
+    };
+    /** A hunk header's button for the lines hidden before hunk `h` (the number of hunks: after the last). */
+    const gap = (h: number) => {
+        const g = () => expanded().before[h];
+        return (
+            <Show when={g()}>
+                {(x) => (
+                    <button class="dv-gapbtn" disabled={fetching()} onClick={() => void openGap(x().at)}>
+                        {fetching() ? "Loading…" : x().count === 1 ? "Show 1 hidden line" : `Show ${x().count.toLocaleString()} hidden lines`}
+                    </button>
+                )}
+            </Show>
+        );
+    };
     const one = createMemo(() => oneSided(shown()));
-    const rows = () => stackRows(shown());
-    const ch = () => changeOf(p.file);
+    const rows = () => stackRows(drawnDiff());
     const tag = () => fileTag(p.file);
+    const kind = () => kindOf(p.file);
     const toggle = (e: MouseEvent) => {
-        if ((e.target as Element).closest(".rf-act")) return;
+        if ((e.target as Element).closest(".rv-file-actions")) return;
         // Text picked in the header (its name, say) isn't a click on it.
         if (!document.getSelection()?.isCollapsed && selectionIn(e.currentTarget as Element)) return;
         p.onToggle(e.altKey);
     };
     return (
-        <section ref={el} class="rf" classList={{ closed: p.closed, instant: !foldsSmoothly(rows()) }} style={{ "--rows": rows(), "--held": held() ? `${held()}px` : undefined }} aria-label={p.file.path}>
-            <div class="rf-h" onClick={toggle}>
+        <section ref={el} class="cfile rv-file" classList={{ closed: p.closed, instant: !foldsSmoothly(rows()) }} style={{ "--rows": rows(), "--held": held() ? `${held()}px` : undefined }} aria-label={p.file.path}>
+            <div class="cfile-head" onClick={toggle}>
                 <button
-                    class="tog"
+                    class="cfile-toggle"
                     aria-expanded={!p.closed}
-                    aria-label={`${p.closed ? "Show" : "Fold"} ${p.file.path}`}
-                    title={`${p.closed ? "Show" : "Fold"} (⌥-click: every file)`}
+                    aria-label={`${p.closed ? "Show" : "Fold"} ${p.file.path}, ${kind().toLowerCase()}`}
+                    title={`${p.file.from ? `${p.file.from} → ${p.file.path}` : p.file.path}\n${p.closed ? "Show" : "Fold"} (⌥-click: every file)`}
                     onClick={(e) => {
                         e.stopPropagation();
                         p.onToggle(e.altKey);
                     }}
                 >
-                    <ChevronRight size={14} />
-                </button>
-                <span class="path" title={p.file.from ? `${p.file.from} → ${p.file.path}` : p.file.path}>
-                    <b class="selectable">{nameOf(p.file.path)}</b>
-                    <Show when={dirOf(p.file.path) || tag()}>
-                        <span class="selectable">{[dirOf(p.file.path), tag()].filter(Boolean).join(" · ")}</span>
+                    <ChevronRight size={13} class="chev" data-open={!p.closed || undefined} />
+                    <span class="path">
+                        <Show when={dirOf(p.file.path)}>
+                            <span class="path-dir">{dirOf(p.file.path)}</span>
+                        </Show>
+                        <span class="path-base">{nameOf(p.file.path)}</span>
+                    </span>
+                    <Show when={tag()}>
+                        <span class="rv-file-note">{tag()}</span>
                     </Show>
-                </span>
-                {/* "Renamed from …" says it already. */}
-                <Show when={ch() !== "renamed" || !tag() ? CHANGE_WORD[ch()] : undefined}>{(w) => <span class={`fs-w ${ch()}`}>{w()}</span>}</Show>
+                </button>
                 <Show when={p.count}>
                     {(n) => (
-                        <span class="cm" title={plural(n(), "comment")} aria-label={plural(n(), "comment")}>
+                        <span class="rv-file-comments" title={plural(n(), "comment")} aria-label={plural(n(), "comment")}>
                             <MessageSquare size={12} aria-hidden="true" />
                             {n()}
                         </span>
                     )}
                 </Show>
                 <Stat added={shown().added} removed={shown().removed} />
-                <Show when={p.onOpen}>
-                    <button class="open rf-act" title={`Open in ${editorName() ?? "your editor"}`} aria-label={`Open ${p.file.path} in editor`} onClick={() => p.onOpen!()}>
-                        <SquareArrowOutUpRight size={14} />
+                <span class="rv-file-actions">
+                    <Show when={p.onView}>
+                        <button class="icon-btn icon-btn-sm" title="View file" aria-label={`View ${p.file.path}`} onClick={() => p.onView!()}>
+                            <FileText size={13} />
+                        </button>
+                    </Show>
+                    <button class="icon-btn icon-btn-sm" title="Copy path (⌥-click: full path)" aria-label={`Copy the path of ${p.file.path}`} onClick={(e) => p.onCopy(e.altKey)}>
+                        <Copy size={13} />
                     </button>
-                </Show>
-                <Show when={p.onReveal}>
-                    <button class="open rf-act" title="Reveal in Finder" aria-label={`Reveal ${p.file.path} in Finder`} onClick={() => p.onReveal!()}>
-                        <FolderOpen size={14} />
-                    </button>
-                </Show>
+                    <Show when={p.onOpen}>
+                        <button class="icon-btn icon-btn-sm" title={`Open in ${editorName() ?? "your editor"}`} aria-label={`Open ${p.file.path} in editor`} onClick={() => p.onOpen!()}>
+                            <SquareArrowOutUpRight size={13} />
+                        </button>
+                    </Show>
+                    <Show when={p.onReveal}>
+                        <button class="icon-btn icon-btn-sm" title="Reveal in Finder" aria-label={`Reveal ${p.file.path} in Finder`} onClick={() => p.onReveal!()}>
+                            <FolderOpen size={13} />
+                        </button>
+                    </Show>
+                </span>
             </div>
             <div class="rf-b">
                 <div class="rf-in" ref={body}>
@@ -588,8 +682,8 @@ function FileCard(p: {
                         <Show
                             when={!shown().deferred}
                             fallback={
-                                <div class="rv-empty rf-wait selectable">
-                                    <Show when={!full.loading && full()?.error} fallback={<Spinner size={16} />}>
+                                <div class="rf-wait selectable">
+                                    <Show when={!full.loading && full()?.error} fallback={<span class="dim">Loading…</span>}>
                                         {full()!.error}{" "}
                                         <button class="link-btn" onClick={() => void refetch()}>
                                             Try again
@@ -598,7 +692,7 @@ function FileCard(p: {
                                 </div>
                             }
                         >
-                            <DiffView diff={shown()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} />
+                            <DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />
                         </Show>
                     </Show>
                 </div>
@@ -607,7 +701,16 @@ function FileCard(p: {
     );
 }
 
+/** The diff reader, or the file viewer when a file is open in its place (review().file). */
 export function ReviewPane(p: { handle: SessionHandle }) {
+    return (
+        <Show when={review()?.file} fallback={<DiffReader handle={p.handle} />}>
+            <FileViewer handle={p.handle} />
+        </Show>
+    );
+}
+
+function DiffReader(p: { handle: SessionHandle }) {
     const id = () => p.handle.id;
     const [publishRequest, setPublishRequest] = createSignal<string>();
     createEffect(on(id, () => setPublishRequest(undefined)));
@@ -634,6 +737,8 @@ export function ReviewPane(p: { handle: SessionHandle }) {
     const away = () => worktree() !== undefined;
     const setBase = (b: string | undefined) => setPlace((c) => ({ ...c, base: b }));
     const [turnId, setTurnId] = createSignal<number | undefined>(review()?.turnId ?? saved?.turnId);
+    /** The Commit view's commit: the last one, until another is picked. */
+    const [commitSha, setCommitSha] = createSignal<string | undefined>(saved?.commit);
     /** The file asked for (the side panel's row, a turn's card): scrolled to once it's listed, or fetched by itself. */
     const [picked, setPicked] = createSignal<ReviewPick>();
     /** A pick still to scroll to. */
@@ -656,10 +761,11 @@ export function ReviewPane(p: { handle: SessionHandle }) {
         ),
     );
     ask(asPick(review()));
-    createEffect(() => lastView.set(id(), { scope: scope(), base: base(), turnId: turnId(), worktree: worktree(), own: place().own }));
+    createEffect(() => lastView.set(id(), { scope: scope(), base: base(), turnId: turnId(), commit: commitSha(), worktree: worktree(), own: place().own }));
 
     const gitScope = (): GitScope => (scope() === "cavvy" ? "uncommitted" : (scope() as GitScope));
-    const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree);
+    const commitOf = () => (gitScope() === "commit" ? commitSha() : undefined);
+    const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf);
 
     // The repository's worktrees: listed once, and again each time the view menu opens, on Refresh, and when the
     // worktree looked at fails to load, so one that's been removed falls back to the session's folder.
@@ -755,7 +861,7 @@ export function ReviewPane(p: { handle: SessionHandle }) {
     /** The pick in the view it's asked for in, as a key. */
     const pickView = () => {
         const want = picked();
-        return want && JSON.stringify([id(), gitScope(), base(), turnId(), worktree(), pickKey(want)]);
+        return want && JSON.stringify([id(), gitScope(), base(), turnId(), commitOf(), worktree(), pickKey(want)]);
     };
     const unlistedKey = () => (shownScope() !== "cavvy" && view() && !listedPick() ? pickView() : undefined);
     // Once the list has held the pick, its leaving the list (a commit, say) ends the asking (lib/review-pick.ts).
@@ -772,12 +878,12 @@ export function ReviewPane(p: { handle: SessionHandle }) {
         () => {
             if (!sessionReadReady(p.handle)) return false;
             const key = unlistedKey();
-            return key ? { key, id: id(), scope: gitScope(), base: base(), turnId: turnId(), worktree: worktree(), pick: picked()! } : false;
+            return key ? { key, id: id(), scope: gitScope(), base: base(), turnId: turnId(), commit: commitOf(), worktree: worktree(), pick: picked()! } : false;
         },
         async (k) => {
             // A handle goes as one, never as a file's name.
             const q = pickParams(k.pick);
-            const r = await fetchGitChanges(k.id, k.scope, k.base, q.path, k.turnId, k.worktree, q.pathToken);
+            const r = await fetchGitChanges(k.id, k.scope, k.base, q.path, k.turnId, k.worktree, q.pathToken, { commit: k.commit });
             const f = r.files[0];
             return { key: k.key, file: f, error: r.error ?? (f ? undefined : "No changes in this view") };
         },
@@ -789,12 +895,21 @@ export function ReviewPane(p: { handle: SessionHandle }) {
     /** The requested file isn't in the list: it's shown on its own, or why it can't be. */
     const askedFor = () => unlistedKey() !== undefined;
     // A file whose hunks didn't fit in the list's reply, fetched on its own (for the card that draws it).
-    const fetchFull = (f: Row) => {
-        const k = { id: id(), scope: gitScope(), base: base(), turnId: turnId(), worktree: worktree() };
-        return fetchGitChanges(k.id, k.scope, k.base, f.path, k.turnId, k.worktree, f.pathToken).then((r) => {
+    // `whole`: with every line as context, for the lines its diff leaves out.
+    const fetchFull = (f: Row, whole = false) => {
+        const k = { id: id(), scope: gitScope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commitOf() };
+        return fetchGitChanges(k.id, k.scope, k.base, f.path, k.turnId, k.worktree, f.pathToken, { commit: k.commit, full: whole }).then((r) => {
             const got = r.files[0];
             return { file: got && !got.deferred ? got : undefined, error: r.error ?? (got ? "Couldn't load this diff." : "No longer changed. Refresh.") };
         });
+    };
+    const loadLog = () => rpc.call("session.gitLog", { id: id(), ...(worktree() !== undefined ? { worktree: worktree() } : {}) });
+    const chooseCommit = (sha: string) => batch(() => {
+        ask(undefined);
+        setCommitSha(sha);
+    });
+    const copyPath = async (f: Row, full: boolean) => {
+        if (await copyText(full ? absolute(f.path) : f.path)) toast(full ? "Full path copied" : "Path copied", "success");
     };
     // A failed Branch view (no main branch to default to) still needs branches to pick from.
     const [fallback] = createResource(
@@ -854,10 +969,17 @@ export function ReviewPane(p: { handle: SessionHandle }) {
         if (!v) return undefined;
         if (shownScope() === "cavvy") return v.tracked === false ? "Not saved yet" : "No changes yet";
         if (shownScope() === "branch") return `No changes vs ${git()?.base?.ref ?? "its base"}`;
+        if (shownScope() === "commit") return git()?.repo === false ? undefined : "No changes in this commit";
         if (shownScope() === "turn" || shownScope() === "last-turn") return git()?.incomplete ? "Snapshot incomplete" : "No changes in this turn";
         return "Nothing to commit";
     };
-    const menu = createMemo(() => viewMenu({ place: place(), turnId: turnId(), repo: !noRepo(), reason: git()?.reason, turns: git()?.turns, busy: p.handle.view.state.busy, branch: git()?.head ? branchLabel() : undefined, base: git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase }));
+    // The Branch view's base as last read: another view's answer (a commit's) doesn't carry one, and the menu keeps saying it.
+    const [seenBase, setSeenBase] = createSignal<string>();
+    createEffect(() => {
+        const b = git()?.base?.ref ?? git()?.defaultBase;
+        if (b) setSeenBase(b);
+    });
+    const menu = createMemo(() => viewMenu({ place: place(), turnId: turnId(), repo: !noRepo(), reason: git()?.reason, turns: git()?.turns, busy: p.handle.view.state.busy, branch: git()?.head ? branchLabel() : undefined, base: git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase ?? seenBase(), commit: git()?.commit }));
     /** The branch of the worktree looked at, for the chip and the notice. */
     const awayBranch = () => {
         const w = worktree();
@@ -899,7 +1021,7 @@ export function ReviewPane(p: { handle: SessionHandle }) {
     // view opens like a one-file one. Another view starts over (keeping the cards it still lists).
     const [made, setMade] = createSignal(0);
     const first = () => untrack(eager).size + FIRST_CARDS;
-    createEffect(on(() => [shownScope(), base(), turnId(), worktree()], () => setMade(0), { defer: true }));
+    createEffect(on(() => [shownScope(), base(), turnId(), commitOf(), worktree()], () => setMade(0), { defer: true }));
     createEffect(on(() => keys().length > 0 && made() === 0, (start) => start && setMade(first())));
     createEffect(() => {
         const m = made();
@@ -965,21 +1087,25 @@ export function ReviewPane(p: { handle: SessionHandle }) {
             onToggle={(all) => toggle(k, all)}
             // The editor opens files in the session's folders only (fs.open confines it); another worktree's file can be revealed in Finder.
             onOpen={own() && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => void openInEditor(absolute(f().path), undefined, { gitToken: f().pathToken }) : undefined}
+            // The viewer reads the session's folder as it is now: not another worktree's file, a deleted one, or a commit's.
+            onView={own() && !commitOf() && !f().pathToken && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => viewFile(f().path, f().hunks[0]?.newStart) : undefined}
             onReveal={revealsIn(id()) ? () => void (f().pathToken ? openInEditor("", undefined, { gitToken: f().pathToken, editor: "finder" }) : revealPath(absolute(f().path))).catch(reportError) : undefined}
             full={fetchFull}
+            whole={shownScope() !== "cavvy" ? (x) => fetchFull(x, true) : undefined}
+            onCopy={(abs) => void copyPath(f(), abs)}
             eager={eager().has(k) || (jump() !== undefined && listedPick() !== undefined && cardKey(listedPick()!) === k)}
         />
     );
 
     return (
-        <section class="review" aria-label="Review changes">
+        <section class="rv review" data-full={panelFull() || undefined} aria-label="Review changes">
             <Show when={shellLayout().inspector.mode === "dock"}>
                 <ReviewResizer />
             </Show>
-            <div class="rv-h">
-                <button class="hb rv-back" title={prefs.panel ? "Back to the side panel (Esc)" : "Close (Esc)"} aria-label="Close review" onClick={() => setReview(undefined)}>
+            <header class="rv-bar">
+                <button class="icon-btn rv-back" title={prefs.panel ? "Back to the side panel (Esc)" : "Close (Esc)"} aria-label="Close review" onClick={() => setReview(undefined)}>
                     <Show when={prefs.panel} fallback={<X size={16} />}>
-                        <ChevronLeft size={16} />
+                        <ArrowLeft size={16} />
                     </Show>
                 </button>
                 <ViewMenu
@@ -997,77 +1123,88 @@ export function ReviewPane(p: { handle: SessionHandle }) {
                     onTurn={chooseTurn}
                     onWorktree={chooseWorktree}
                 />
+                <Show when={shownScope() === "commit"}>
+                    <CommitPicker value={git()?.commit} load={loadLog} onPick={chooseCommit} />
+                </Show>
                 <Show when={shownScope() === "branch"}>
                     <BasePicker value={git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase} current={git()?.base ? (git()!.base!.refToken ?? git()!.base!.ref) : (base() ?? git()?.defaultBaseToken ?? git()?.defaultBase)} bases={bases()} tokens={git()?.bases.length ? git()!.baseTokens : fallback()?.baseTokens} onPick={setBase} />
                 </Show>
-                <span class="grow" />
                 <Show when={files().length}>
                     <FilesMenu label={count()} files={files()} more={moreLabel()} comments={countOf} onJump={(f) => jumpTo(cardKey(f), true)} onFoldAll={(fold) => {
                         const top = stack.top();
                         if (fold && top && top.offsetTop < scroller.scrollTop) scroller.scrollTop = top.offsetTop;
                         setFold([...keys(), ...(asked()?.file ? [ASKED] : [])], fold);
                     }} />
+                </Show>
+                <span class="grow" />
+                <Show when={files().length}>
                     <span class="stat rv-total" title={`${count()}, +${view()?.added ?? 0} −${view()?.removed ?? 0} in all`}>
                         <Counts added={view()?.added} removed={view()?.removed} />
                     </span>
-                    <span class="sep" />
+                </Show>
+                <Show when={shownScope() !== "cavvy"}>
+                    <WhitespaceToggle />
                 </Show>
                 <SplitToggle />
-                <button class="hb" title="Refresh" aria-label="Refresh" disabled={loading()} onClick={refresh}>
-                    <Show when={loading()} fallback={<RefreshCw size={15} />}>
+                <button class="icon-btn" title="Refresh" aria-label="Refresh" disabled={loading()} onClick={refresh}>
+                    <Show when={loading()} fallback={<RefreshCw size={14} />}>
                         <Spinner size={14} />
                     </Show>
                 </button>
-            </div>
+            </header>
             <div ref={scroller} class="insp-body rv-body" aria-busy={loading()}>
-                <Show when={away()}>
-                    <div class="rv-slim away selectable" role="status">
-                        <FolderGit2 size={14} />
-                        <span class="grow">
-                            Viewing <b>{awayBranch()}</b>, read-only.
-                        </span>
-                        <button class="link-btn" onClick={() => chooseWorktree(undefined)}>
-                            Back to this session
-                        </button>
-                    </div>
-                </Show>
-                {/* Mounted with Push (its dialog is PublishStatus's); its row shows in Branch view. */}
-                <Show when={git()?.repo && own()}>
-                    <div class="rv-pr selectable" classList={{ hidden: shownScope() !== "branch" }}>
-                        <PublishStatus handle={p.handle} request={publishRequest()} onClose={() => setPublishRequest(undefined)} />
-                    </div>
-                </Show>
-                <Show when={noRepo() && !away() && git()?.reason}>
-                    <div class="rv-slim selectable">{git()!.reason} Cavvy edits shows what its own tools changed.</div>
-                </Show>
-                <Show when={gone()}>
-                    {(w) => (
-                        <div class="rv-slim warn selectable" role="status">
-                            {w()} is gone. Showing this folder.
-                        </div>
-                    )}
-                </Show>
-                {/* A problem with the turn's snapshot, in one line; what Git or the snapshot said, on hover. */}
-                <Show when={shownScope() !== "cavvy" && (git()?.incomplete || git()?.notes?.length) ? incompleteLine(git()?.notes) : undefined}>
-                    {(line) => (
-                        <div class="rv-slim warn selectable" role="status" title={line().detail}>
-                            {git()?.incomplete ? line().text : (git()?.notes?.[0] ?? line().text)}
-                        </div>
-                    )}
-                </Show>
-                <Show when={askedFor() && !asked()?.file}>
-                    <div class="rv-slim selectable">
-                        <Show when={!unlisted.loading && asked()?.error} fallback={<Spinner size={14} />}>
-                            <span class="grow">
-                                {picked()?.path}: {asked()!.error}
+                <div class="rv-notes">
+                    <Show when={away()}>
+                        <div class="note selectable" role="status">
+                            <GitBranch size={13} />
+                            <span class="note-body">
+                                Viewing <code>{awayBranch()}</code>, read-only.
                             </span>
-                            <button class="link-btn" onClick={() => void refetchUnlisted()}>
-                                Try again
+                            <button class="link-btn" onClick={() => chooseWorktree(undefined)}>
+                                Back to this session
                             </button>
-                        </Show>
-                    </div>
-                </Show>
-                <div ref={listEl} class="rf-list">
+                        </div>
+                    </Show>
+                    {/* Mounted with Push (its dialog is PublishStatus's); its note shows in Branch view. */}
+                    <Show when={git()?.repo && own()}>
+                        <PublishStatus handle={p.handle} shown={shownScope() === "branch"} request={publishRequest()} onClose={() => setPublishRequest(undefined)} />
+                    </Show>
+                    <Show when={noRepo() && !away() && git()?.reason}>
+                        <div class="note selectable">
+                            <span class="note-body">{git()!.reason} Cavvy edits shows what its own tools changed.</span>
+                        </div>
+                    </Show>
+                    <Show when={gone()}>
+                        {(w) => (
+                            <div class="note selectable" data-tone="amber" role="status">
+                                <span class="note-body">
+                                    <code>{w()}</code> is gone. Showing this folder.
+                                </span>
+                            </div>
+                        )}
+                    </Show>
+                    {/* A problem with the turn's snapshot, in one line; what Git or the snapshot said, on hover. */}
+                    <Show when={shownScope() !== "cavvy" && (git()?.incomplete || git()?.notes?.length) ? incompleteLine(git()?.notes) : undefined}>
+                        {(line) => (
+                            <div class="note selectable" data-tone="amber" role="status" title={line().detail}>
+                                <span class="note-body">{git()?.incomplete ? line().text : (git()?.notes?.[0] ?? line().text)}</span>
+                            </div>
+                        )}
+                    </Show>
+                    <Show when={askedFor() && !asked()?.file}>
+                        <div class="note selectable">
+                            <Show when={!unlisted.loading && asked()?.error} fallback={<span class="note-body dim">Loading…</span>}>
+                                <span class="note-body">
+                                    {picked()?.path}: {asked()!.error}
+                                </span>
+                                <button class="link-btn" onClick={() => void refetchUnlisted()}>
+                                    Try again
+                                </button>
+                            </Show>
+                        </div>
+                    </Show>
+                </div>
+                <div ref={listEl} class="rv-list">
                     {/* By the pick, not the file's object: fetched again, the same file updates in place. */}
                     <Show when={asked()?.file && JSON.stringify([own() ? null : shownRoot(), pickKey(picked()!)])} keyed>
                         {(k) => {
@@ -1089,30 +1226,31 @@ export function ReviewPane(p: { handle: SessionHandle }) {
                     <div class="rv-more">{moreLabel()}</div>
                 </Show>
                 <Show when={!files().length && !asked()?.file}>
-                    <div class="rv-empty selectable">
-                        <Show when={!error()} fallback={<ErrorNote error={error()!} base={base()} onReset={() => setBase(undefined)} />}>
-                            <Show when={view()} fallback={<Spinner size={16} />}>
-                                {empty()}
+                    <Show when={!error()} fallback={<ErrorNote error={error()!} base={base()} onReset={() => setBase(undefined)} />}>
+                        <div class="blank selectable">
+                            <Show when={view()} fallback={<p class="blank-title">Loading…</p>}>
+                                <p class="blank-title">{empty()}</p>
                             </Show>
-                        </Show>
-                    </div>
+                        </div>
+                    </Show>
                 </Show>
             </div>
             <Show when={!noRepo() && own()}>
-                <div class="insp-foot">
+                <footer class="rv-foot">
+                    <span class="grow" />
                     <Show when={shownScope() === "uncommitted"}>
-                        <span class="grow" title={commitDisabled()}>
-                            <button class="btn ghost" disabled={Boolean(commitDisabled())} onClick={() => setCommitRequest({ id: id(), paths: commitPaths() })}>
-                                <GitCommitHorizontal size={14} /> Commit…
+                        <span title={commitDisabled()}>
+                            <button class="btn" disabled={Boolean(commitDisabled())} onClick={() => setCommitRequest({ id: id(), paths: commitPaths() })}>
+                                Commit…
                             </button>
                         </span>
                     </Show>
-                    <span class="grow" title={commitUnavailable(p.handle)?.replace(/committing/g, "pushing")}>
-                        <button class="btn primary" disabled={Boolean(commitUnavailable(p.handle))} onClick={() => setPublishRequest(id())}>
-                            <GitPullRequestArrow size={14} /> Push…
+                    <span title={commitUnavailable(p.handle)?.replace(/committing/g, "pushing")}>
+                        <button class="btn btn-primary" disabled={Boolean(commitUnavailable(p.handle))} onClick={() => setPublishRequest(id())}>
+                            Push…
                         </button>
                     </span>
-                </div>
+                </footer>
             </Show>
         </section>
     );
@@ -1120,14 +1258,15 @@ export function ReviewPane(p: { handle: SessionHandle }) {
 
 function ErrorNote(p: { error: string; base?: string; onReset: () => void }) {
     return (
-        <>
-            {p.error}
+        <div class="rv-error selectable" role="alert">
+            <CircleAlert size={18} />
+            <p class="rv-error-title">Couldn't read the changes</p>
+            <p class="rv-error-detail">{p.error}</p>
             <Show when={p.base}>
-                {" "}
-                <button class="link-btn" onClick={() => p.onReset()}>
+                <button class="btn btn-sm" onClick={() => p.onReset()}>
                     Compare with the main branch
                 </button>
             </Show>
-        </>
+        </div>
     );
 }

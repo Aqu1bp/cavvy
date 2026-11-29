@@ -10,6 +10,7 @@ import { AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, fi
 import { turnAt } from "../lib/find";
 import { FOLLOW_ROOM, ROOM_KEPT, ROOM_WRITTEN_MS, roomFor } from "../lib/follow";
 import { GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity } from "../lib/live-line";
+import { isLive } from "../lib/tool-words";
 import { BuiltFromEnd, DrawnAgain, revealing, wordsFlowing } from "../lib/reveal";
 import { onStep } from "../lib/stream-clock";
 import { observeWorkRendering } from "../lib/work-rendering";
@@ -21,7 +22,7 @@ import { LiveLine, motionMs } from "./LiveLine";
 import { CardFoldsProvider } from "./blocks/Activity";
 import { Spinner } from "./ui/bits";
 import { BAR_ROOM, FindBar, type FindAnchor } from "./FindBar";
-import { usePane } from "../state/split";
+import { keysHere, usePane } from "../state/split";
 
 /** How long new content takes to glide into place at the end, before Settings → Motion scales it. */
 const GLIDE_MS = 240;
@@ -90,21 +91,22 @@ function relay(to: { fn?: IntersectionObserverCallback }): IntersectionObserverC
  * on that turn, found by its place in the session (its id may be another turn's now); if the session didn't come with
  * it this time (new turns pushed it out), the turns back to it come first, in one request. Not there: at the end.
  */
-export function Transcript(p: { handle: SessionHandle; dock?: number }) {
+/** `aside`: a side chat's (SideChatPane), in the side panel: nothing to rewind or fork, and not held while the panels slide. */
+export function Transcript(p: { handle: SessionHandle; dock?: number; aside?: boolean }) {
     const saved = transcriptPositions.get(p.handle.id);
     const key = !saved?.bottom ? saved?.keys?.anchor : undefined;
     const loading = key && loadEarlierTo(p.handle, key);
-    if (!loading) return <TranscriptView handle={p.handle} dock={p.dock} saved={saved && placedAgain(p.handle.view.turns, saved)} />;
+    if (!loading) return <TranscriptView handle={p.handle} dock={p.dock} aside={p.aside} saved={saved && placedAgain(p.handle.view.turns, saved)} />;
     const [placed, setPlaced] = createSignal<TranscriptPosition>();
     void loading.finally(() => setPlaced(placedAgain(p.handle.view.turns, saved!)));
-    return <Show when={placed()} keyed>{(s) => <TranscriptView handle={p.handle} dock={p.dock} saved={s} />}</Show>;
+    return <Show when={placed()} keyed>{(s) => <TranscriptView handle={p.handle} dock={p.dock} aside={p.aside} saved={s} />}</Show>;
 }
 
-function TranscriptView(p: { handle: SessionHandle; dock?: number; saved?: TranscriptPosition }) {
+function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boolean; saved?: TranscriptPosition }) {
     // In a split (state/split.ts): Find is the focused pane's, a floating inspector is over the rightmost, and each
     // pane is half the conversation column.
     const pane = usePane();
-    const finding = () => findOpen() && pane.focused();
+    const finding = () => findOpen() && keysHere(pane);
     const share = pane.share;
     // --dock-h goes on each box that reads it (stage.css): not inherited, and not passed down with `inherit`.
     const dock = () => (p.dock === undefined ? undefined : `${p.dock}px`);
@@ -617,7 +619,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; saved?: Trans
         const turn = els[firstBelow(els.length, (i) => els[i]!.getBoundingClientRect().bottom - shiftOf(els[i]!), top)];
         if (!turn) return;
         // A block anchor also survives replacing the live head with a work-log toggle.
-        let part = [...turn.querySelectorAll<HTMLElement>("[data-find], .worklog")].find((el) => el.getBoundingClientRect().bottom - shiftOf(el) > top);
+        let part = [...turn.querySelectorAll<HTMLElement>("[data-find], .wseg")].find((el) => el.getBoundingClientRect().bottom - shiftOf(el) > top);
         // Within one large work log or reply, anchor the measured row in view. A container's
         // top alone cannot preserve the paragraph/tool being read when rows above reflow.
         const rows = part ? [...part.querySelectorAll<HTMLElement>('[data-work-row="sized"]')] : [];
@@ -626,7 +628,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; saved?: Trans
         if (row?.dataset.find) part = row;
         return {
             turnId: turn.dataset.turn!, offset: turn.getBoundingClientRect().top - shiftOf(turn) - top,
-            part: part?.dataset.find ?? (part ? `worklog:${[...turn.querySelectorAll(".worklog")].indexOf(part)}` : undefined),
+            part: part?.dataset.find ?? (part ? `worklog:${[...turn.querySelectorAll(".wseg")].indexOf(part)}` : undefined),
             partOffset: part ? part.getBoundingClientRect().top - shiftOf(part) - top : undefined,
             ...(row && row !== part ? { row: [...part!.querySelectorAll<HTMLElement>("[data-work-row]")].indexOf(row), rowOffset: row.getBoundingClientRect().top - shiftOf(row) - top } : {}),
         };
@@ -687,7 +689,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; saved?: Trans
         const turn = turnEls.get(reading.turnId);
         if (!turn) return;
         const part = reading.part?.startsWith("worklog:")
-            ? turn.querySelectorAll<HTMLElement>(".worklog")[Number(reading.part.slice(8))]
+            ? turn.querySelectorAll<HTMLElement>(".wseg")[Number(reading.part.slice(8))]
             : reading.part ? turn.querySelector<HTMLElement>(`[data-find="${CSS.escape(reading.part)}"]`) : undefined;
         const row = part && reading.row !== undefined ? part.querySelectorAll<HTMLElement>("[data-work-row]")[reading.row] : undefined;
         const el = row ?? part ?? turn;
@@ -1390,6 +1392,11 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; saved?: Trans
 
     /** Finished turns a steer carried on, while the chain still runs: they stay open until it ends. */
     const held = createMemo(() => heldTurns(turns()));
+    /** A call still under way in one of them: its row says what it is, so the live line under the last turn doesn't again. */
+    const heldLive = createMemo(() => {
+        const ids = held();
+        return ids.size > 0 && turns().some((t) => ids.has(t.id) && t.blocks.some((b) => b.t === "tool" && isLive(b)));
+    });
     const running = () => Boolean(p.handle.view.state.busy && turns().at(-1)?.status === "running");
 
     const forkFrom = (t: Turn) => {
@@ -1519,20 +1526,20 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; saved?: Trans
     let fromEnd = false;
     const atEnd = createMemo(on(() => panelHold()?.slide, (slide) => !!slide && untrack(stick)));
     const hold = () => {
-        const held = panelHold();
+        const held = p.aside ? undefined : panelHold();
         return held && { width: `${held.column.w * share()}px`, height: `${held.column.h}px`, top: `${atEnd() ? held.to.h - held.column.h : 0}px` };
     };
     // The hold ending puts the box back at the column's top. Held from the end and scrolled up meanwhile (not
     // following the end any more), it's scrolled by as much, so what's read stays where it is.
     createEffect(on(panelHold, (held, before) => {
-        if (held || !before || !scroller || !fromEnd || stick()) return;
+        if (p.aside || held || !before || !scroller || !fromEnd || stick()) return;
         const top = before.to.h - before.column.h;
         if (!top) return;
         scroller.scrollTop -= top;
         wrote();
         reading = capture();
     }, { defer: true }));
-    createEffect(on(() => panelHold()?.slide, (slide) => {
+    createEffect(on(() => (p.aside ? undefined : panelHold()?.slide), (slide) => {
         // A slide that cuts another short starts from where that one had drawn the column, not from where it was going.
         const drawn = slide && box && moving?.playState === "running" ? new DOMMatrixReadOnly(getComputedStyle(box).transform).m41 : 0;
         moving?.cancel();
@@ -1558,30 +1565,35 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; saved?: Trans
     };
 
     return (
-        <div class="transcript-wrap">
+        <div class="transcript-wrap convo-wrap">
             {/* Keeps one size while the panels slide (lib/layout.ts heldSizes): the conversation is laid out once, not every frame. */}
             <div class="transcript-hold" ref={box} classList={{ held: !!hold() }} style={hold()}>
-            <div class="transcript" ref={scroller} style={{ "--dock-h": dock() }} onScroll={onScroll} onWheel={onWheel} onTouchStart={press} onPointerDown={press} onKeyDown={onKey} onClick={toggledRow} aria-label="Conversation">
+            <div class="transcript convo" ref={scroller} style={{ "--dock-h": dock() }} classList={{ "jump-shown": !stick() && !scrolledDown() }} onScroll={onScroll} onWheel={onWheel} onTouchStart={press} onPointerDown={press} onKeyDown={onKey} onClick={toggledRow} aria-label="Conversation">
                 {/* Clips the column's glide, so a translate never adds to what the conversation scrolls through. */}
                 <div class="transcript-glide">
-                <div class="transcript-col" ref={content}>
-                    <Show when={p.handle.view.state.forkOf}>
-                        {(f) => (
-                            <button class="forked-from" title="Open the original session" onClick={() => void activate(f().id)}>
-                                <GitFork size={13} /> Forked from <span class="truncate">{f().title}</span>
-                            </button>
-                        )}
+                <div class="transcript-col convo-col" ref={content}>
+                    {/* Where it came from: the session it was forked from, the one whose plan it carries out. */}
+                    <Show when={p.handle.view.state.forkOf || (p.handle.view.state.planLinks ?? []).some((l) => l.role === "from")}>
+                        <div class="convo-origin">
+                        <Show when={p.handle.view.state.forkOf}>
+                            {(f) => (
+                                <button class="origin-link" title="Open the original session" onClick={() => void activate(f().id)}>
+                                    <GitFork size={13} /> Forked from <span class="truncate">{f().title}</span>
+                                </button>
+                            )}
+                        </Show>
+                        {/* Started from another session's plan (in a new worktree): that session, a click away. */}
+                        <For each={(p.handle.view.state.planLinks ?? []).filter((l) => l.role === "from")}>
+                            {(l) => (
+                                <button class="origin-link" title="Open the planning session" onClick={() => void activate(l.session)}>
+                                    <ArrowUpLeft size={13} /> Plan from <span class="truncate">“{app.sessions.find((s) => s.id === l.session)?.title ?? app.archived.find((s) => s.id === l.session)?.title ?? l.title ?? "another session"}”</span>
+                                </button>
+                            )}
+                        </For>
+                        </div>
                     </Show>
-                    {/* Started from another session's plan (in a new worktree): that session, a click away. */}
-                    <For each={(p.handle.view.state.planLinks ?? []).filter((l) => l.role === "from")}>
-                        {(l) => (
-                            <button class="forked-from" title="Open the planning session" onClick={() => void activate(l.session)}>
-                                <ArrowUpLeft size={13} /> Plan from <span class="truncate">“{app.sessions.find((s) => s.id === l.session)?.title ?? app.archived.find((s) => s.id === l.session)?.title ?? l.title ?? "another session"}”</span>
-                            </button>
-                        )}
-                    </For>
                     <Show when={hidden()}>
-                        <button class="earlier" onClick={() => void earlier()} disabled={loadingEarlier()} aria-disabled={buttonHeld() !== undefined || undefined}>
+                        <button class="turns-more earlier" onClick={() => void earlier()} disabled={loadingEarlier()} aria-disabled={buttonHeld() !== undefined || undefined}>
                             Show {Math.min(PAGE, hidden())} earlier {hidden() === 1 ? "turn" : "turns"}
                         </button>
                     </Show>
@@ -1590,8 +1602,8 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; saved?: Trans
                     <CardFoldsProvider sessionId={id}>
                         {/* As <For>, without keeping turns let go of (lib/keyed-list.ts). */}
                         <KeyedList each={visible()}>{(t) => <>
-                            <TurnView turn={t} state={p.handle.view.state} agents={p.handle.view.agents} last={t === turns()[turns().length - 1]} onRewind={rewind} onFork={() => forkFrom(t)}
-                                workOpen={openWork.has(t.id)} keepWorkOpen={() => !stick()} onWorkOpen={(open) => open ? openWork.add(t.id) : openWork.delete(t.id)} onToggleWork={toggleWork} held={held().has(t.id)} onElement={track} onFold={fold} gone={goneFlag(t.id)[0]} />
+                            <TurnView turn={t} state={p.handle.view.state} agents={p.handle.view.agents} last={t === turns()[turns().length - 1]} onRewind={p.aside ? undefined : rewind} onFork={p.aside ? undefined : () => forkFrom(t)}
+                                workOpen={openWork.has(t.id)} keepWorkOpen={() => !stick()} onWorkOpen={(open) => open ? openWork.add(t.id) : openWork.delete(t.id)} onToggleWork={toggleWork} held={held().has(t.id)} rowsLive={t === turns()[turns().length - 1] ? heldLive : undefined} onElement={track} onFold={fold} gone={goneFlag(t.id)[0]} />
                             <Show when={p.handle.view.gap?.after === t.id && p.handle.view.gap}>{(g) => <LaterTurns count={g().count} fill={() => fillGap(p.handle, PAGE, (n) => setShown((s) => s + n)).then((r) => (trimAbove(), r))} root={() => scroller} />}</Show>
                         </>}</KeyedList>
                     </CardFoldsProvider>
@@ -1692,7 +1704,7 @@ function LaterTurns(p: { count: number; fill: () => Promise<boolean | "moved">; 
         });
     });
     return (
-        <button ref={el} class="earlier later" onClick={() => go(true)} disabled={busy()}>
+        <button ref={el} class="turns-more earlier later" onClick={() => go(true)} disabled={busy()}>
             Show {Math.min(40, p.count)} later {p.count === 1 ? "turn" : "turns"}
         </button>
     );

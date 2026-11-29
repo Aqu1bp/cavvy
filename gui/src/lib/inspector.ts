@@ -23,8 +23,8 @@ export const nameOf = (path: string) => path.split("/").pop() ?? path;
 /** The diff reader's own width (its left edge's handle), within these. */
 export const REVIEW_MIN = 420;
 export const REVIEW_MAX = 1200;
-/** What a double-click on the handle goes back to. */
-export const REVIEW_DEFAULT = 720;
+/** What a double-click on the handle goes back to: the design's reader (660) and the rail beside it (44). */
+export const REVIEW_DEFAULT = 704;
 /** One arrow-key press on the handle. */
 export const REVIEW_STEP = 24;
 
@@ -46,7 +46,7 @@ export function reviewWidthRange(shown: number, sheetWidth: number): { min: numb
 }
 
 /** The side panel's tabs. */
-export type InspectorPane = "changes" | "agents" | "commands" | "browser" | "simulator";
+export type InspectorPane = "changes" | "agents" | "commands" | "browser" | "simulator" | "sidechat";
 
 /** A tab's accessible name: its label and what its marks say ("Agents, 4 running"), shown or not. */
 export function tabName(label: string, ...marks: (string | false | undefined)[]): string {

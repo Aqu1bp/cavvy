@@ -308,7 +308,7 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
                         placement="bottom"
                         currentRef={model()}
                         effort={effort()}
-                        target={{
+                        pickTarget={{
                             ...listsOn(awayKey(on())),
                             machine: awayKey(on()),
                             model: (ref) => (setPickedModel(ref), edited(), keep({ model: ref })),

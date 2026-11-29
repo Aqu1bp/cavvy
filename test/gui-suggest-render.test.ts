@@ -129,7 +129,7 @@ test("it starts on the suggesting session's machine and folder, and nothing in i
     const c = card({ machine: "box", cwd: "/srv/repo" });
     try {
         // The model picker is the target machine's: the suggesting session's server.
-        expect(c.picker.props.target.machine).toBe("box");
+        expect(c.picker.props.pickTarget.machine).toBe("box");
         expect(c.picker.props.currentRef).toBe("mock:a");
         expect(c.byClass("sg-folder")!.props.title).toBe("/srv/repo: choose another folder");
         // Nothing focuses itself.
@@ -163,12 +163,12 @@ test("picking another model, or turning New worktree off, clears the last Start'
         start();
         await Bun.sleep(0);
         expect(c.problem()?.message).toBe("A isn't available on box. Pick another.");
-        c.picker.props.target.model("mock:b");
+        c.picker.props.pickTarget.model("mock:b");
         expect(c.problem()).toBeUndefined();
         start();
         await Bun.sleep(0);
         expect(c.problem()).toBeDefined();
-        c.picker.props.target.effort("high");
+        c.picker.props.pickTarget.effort("high");
         expect(c.problem()).toBeUndefined();
         start();
         await Bun.sleep(0);

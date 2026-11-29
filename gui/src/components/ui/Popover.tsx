@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
-import { mountMenu, type MenuBehavior } from "../../lib/menu";
-import { placePopover, type PopoverPlace } from "../../lib/popover";
+import { menuOf, mountMenu, type MenuBehavior } from "../../lib/menu";
+import { outOfSight, placePopover, type PopoverPlace } from "../../lib/popover";
 import { sp } from "../../state/prefs";
 import { settingsTab } from "../../state/ui";
 import { usePane } from "../../state/split";
@@ -17,6 +17,8 @@ export interface PopoverProps {
     /** Preferred side; flips when there's no room. */
     placement?: "top" | "bottom";
     align?: "start" | "end";
+    /** Its distance from what opened it, in px (default 6, the design's sideOffset). */
+    offset?: number;
     /** Its width (default 320), and the heights below, in px at text size 14: they follow the text (`sp`). */
     width?: number;
     /** Lines up with this element's left and right edges instead (a panel that stays inside its column). */
@@ -77,7 +79,7 @@ export function Popover(p: PopoverProps) {
         const r = span ? { top: at.top, bottom: at.bottom, left: span.left, right: span.right } : at;
         // Its own height once rendered, so a tall menu opens on the side it fits.
         const need = Math.min(el?.scrollHeight || 220, sp(p.maxHeight ?? 560));
-        setPos(placePopover(r, { width: span ? span.width : sp(p.width ?? 320), least: Math.min(need, p.minHeight === undefined ? need : sp(p.minHeight)), placement: p.placement ?? "bottom", align: p.point || span ? "start" : p.align, vw: window.innerWidth, vh: window.innerHeight }));
+        setPos(placePopover(r, { width: span ? span.width : sp(p.width ?? 320), least: Math.min(need, p.minHeight === undefined ? need : sp(p.minHeight)), placement: p.placement ?? "bottom", align: p.point || span ? "start" : p.align, vw: window.innerWidth, vh: window.innerHeight, offset: p.offset }));
     };
 
     // Placed as it opens, and again when it asks for another width (the model picker's two views differ).
@@ -92,9 +94,9 @@ export function Popover(p: PopoverProps) {
     });
 
     // Settings hides what it covers without unmounting it (App.tsx): a menu there closes as Settings opens, as it did
-    // when that went, and one opened while it's covered (a shortcut, say) closes at once.
+    // when that went, and one opened while it's covered (a shortcut, say) closes at once. A dialog is over Settings.
     createEffect(() => {
-        if (settingsTab() && open() && !p.anchor()?.closest(".settings-page, .settings-nav")) p.onClose();
+        if (settingsTab() && open() && !p.anchor()?.closest(".settings-sheet, .settings-nav, .dialog")) p.onClose();
     });
     // Its session switched away from by a key, kept out of sight (Panes.tsx): closed as it would be with the session gone,
     // not left over the next one, acting on this one.
@@ -107,7 +109,8 @@ export function Popover(p: PopoverProps) {
         const onDown = (e: PointerEvent) => {
             if (!open()) return;
             const t = e.target as Node;
-            if (el?.contains(t) || p.anchor()?.contains(t)) return;
+            // A submenu of it is in it too.
+            if ((el && menuOf(el, t)) || p.anchor()?.contains(t)) return;
             p.onClose();
         };
         const onKey = (e: KeyboardEvent) => {
@@ -116,7 +119,14 @@ export function Popover(p: PopoverProps) {
                 p.onClose();
             }
         };
-        const onResize = () => open() && place();
+        // The window resized: it moves with its anchor, or closes when that's gone out of sight (a row the shorter
+        // window hides), rather than hang off the window's edge.
+        const onResize = () => {
+            if (!open()) return;
+            const a = p.anchor();
+            if (a && outOfSight(a)) p.onClose();
+            else place();
+        };
         document.addEventListener("pointerdown", onDown, true);
         document.addEventListener("keydown", onKey, true);
         window.addEventListener("resize", onResize);
@@ -150,7 +160,9 @@ export function Popover(p: PopoverProps) {
                     role={p.role}
                     aria-label={p.label}
                     tabIndex={p.behavior ? -1 : undefined}
-                    class={`popover ${p.class ?? ""}`}
+                    class={`popover menu ${p.anchor()?.closest?.(".dlg") ? "over-dialog " : ""}${p.class ?? ""}`}
+                    // As the design's menus mark themselves, so its rules for an open one and its side apply.
+                    data-state="open"
                     style={{
                         left: `${pos()?.left ?? -9999}px`,
                         top: pos()?.top !== undefined ? `${pos()!.top}px` : undefined,
