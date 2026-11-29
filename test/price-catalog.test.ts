@@ -1,10 +1,14 @@
 // The generated price catalog (src/providers/price-catalog.ts, scripts/update-prices.ts): which model an id is
 // priced as, and what the generator keeps from a price list.
 import { expect, test } from "bun:test";
+import { isolate } from "./helpers/isolate";
 import { catalogPrice } from "../src/providers/price-catalog";
 import { PRICES } from "../src/providers/price-catalog.data";
 import { render, toCatalog } from "../scripts/update-prices";
 import { costOf } from "../src/providers/pricing";
+
+// A home of its own, before anything reads settings: the model lookup below reads the listing cache.
+const isolated = isolate();
 
 // A catalog of the tests' own: the checked-in one changes with the makers' prices.
 const FIX = {
@@ -81,4 +85,20 @@ test("a fast turn of a newer GPT model with no fast price listed is guessed at t
     // A listed fast price is used as it is; another family's isn't guessed.
     expect(fastPriceGuessed({ ...terra, fastPricing: { input: 3, output: 9 } })).toBe(false);
     expect(costOf(use, { provider: "google", id: "gemini-4-neon", pricing: { input: 3, output: 15 } }).unknown).toBe(true);
+});
+
+test("an API provider's model is priced from the catalog when read, and the price isn't saved with its listing", async () => {
+    try {
+        const { resolveModelInfo } = await import("../src/providers/models");
+        const id = Object.keys(PRICES.google!)[0]!;
+        // Gemini's own listing gives no prices; nothing is cached here, so this is the lookup alone.
+        const first = resolveModelInfo(`gemini:${id}`);
+        expect(first?.pricing).toEqual(catalogPrice("gemini", id)!.pricing);
+        // A copy each time: a price is never written back onto what the lookup started from.
+        expect(resolveModelInfo(`gemini:${id}`)).not.toBe(first);
+        // A CLI's models get no price here: what a plan's turn would have cost is Usage's to say.
+        expect(resolveModelInfo(`antigravity:${id}`)?.pricing).toBeUndefined();
+    } finally {
+        isolated.cleanup();
+    }
 });

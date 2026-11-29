@@ -135,3 +135,12 @@ test("a slow server doesn't hold this computer's own figures: they're answered a
         iso.cleanup();
     }
 });
+
+test("a model on its plan here and on a key on a server is two rows, each saying which", async () => {
+    const own = summary(300, "default");
+    const box = summary(500, "default");
+    box.rows[0]!.plan = false;
+    const all = await usageEverywhere(1, Promise.resolve(own), { names: ["box"], connected: new Map([["box", server(wire(box))]]) });
+    expect(all.rows.map((r) => [r.model, r.plan, r.cost]).sort((a, b) => Number(a[2]) - Number(b[2]))).toEqual([["opus", true, 300], ["opus", false, 500]]);
+    expect(all.totals.cost).toBe(800);
+});

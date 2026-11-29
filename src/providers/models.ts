@@ -342,10 +342,21 @@ function enrichPricing(listings: ProviderListing[]) {
                 m.pricingEstimated = true;
                 m.contextWindow ??= match.contextWindow;
             }
-            // Not on OpenRouter either (or it isn't set up): the catalog's list price (price-catalog.ts).
-            else Object.assign(m, catalogPrice(l.provider.id, m.id));
         }
+        // Not on OpenRouter either (or it isn't set up): the catalog's list price, on a copy. The listing's own
+        // models are what's cached, and a price kept there would outlive the catalog it came from.
+        l.models = l.models.map(withCatalogPrice);
     }
+}
+
+/**
+ * A first-party API provider's model with the catalog's list price (price-catalog.ts), where its own listing, our
+ * tables and OpenRouter have none. A copy: read from the catalog each time, never saved with the listing.
+ */
+function withCatalogPrice<M extends ModelInfo | undefined>(m: M): M {
+    if (!m || m.pricing || OPENROUTER_VENDOR[m.provider] === undefined) return m;
+    const listed = catalogPrice(m.provider, m.id);
+    return listed ? { ...m, ...listed } : m;
 }
 
 // ---------------------------------------------------------------------------
@@ -353,6 +364,11 @@ function enrichPricing(listings: ProviderListing[]) {
 
 /** Find a model's info from the cache, falling back to static knowledge. */
 export function resolveModelInfo(ref: string): ModelInfo | undefined {
+    return withCatalogPrice(listedModelInfo(ref));
+}
+
+/** What the provider's listing (as cached) or our tables say of a model. */
+function listedModelInfo(ref: string): ModelInfo | undefined {
     const parsed = parseModelRef(ref);
     if (!parsed) return undefined;
     const def = getProvider(parsed.provider);

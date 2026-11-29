@@ -95,7 +95,9 @@ export const whoKey = (source: string, accountId: string) => `${source}:${accoun
 export function addMachines(own: UsageSummary, others: { name: string; summary: Said }[]): UsageSummary {
     if (!others.length) return own;
     const mine = new Map(Object.entries(own.who ?? {}).map(([k, email]) => [`${k.slice(0, k.indexOf(":"))}:${email.toLowerCase()}`, k.slice(k.indexOf(":") + 1)]));
-    const rows = new Map((own.rows as Full<UsageRow>[]).map((r) => [`${r.provider}:${r.model}`, r]));
+    // A model on its plan on one machine and on a key on another is two rows: one row can't say both.
+    const rowKey = (r: UsageRow) => `${r.plan ? "plan" : "key"}:${r.provider}:${r.model}`;
+    const rows = new Map((own.rows as Full<UsageRow>[]).map((r) => [rowKey(r), r]));
     const accounts = new Map((own.accounts as Full<UsageAccountRow>[]).map((a) => [JSON.stringify([a.source, a.accountId, a.provider, a.model]), a]));
     const series = new Map(own.series.map((s) => [s.at, s]));
     const names = { ...own.names };
@@ -120,7 +122,7 @@ export function addMachines(own: UsageSummary, others: { name: string; summary: 
             const a = own.sources.find((x) => x.source === r.source);
             if (a) { add(a, r); a.sessions += r.sessions; }
         }
-        for (const r of s.rows as Full<UsageRow>[]) addInto(rows, `${r.provider}:${r.model}`, r);
+        for (const r of s.rows as Full<UsageRow>[]) addInto(rows, rowKey(r), r);
         for (const a of s.accounts as Full<UsageAccountRow>[]) { a.accountId = account(a.source, a.accountId); addInto(accounts, JSON.stringify([a.source, a.accountId, a.provider, a.model]), a); }
         // Only the hours or days this computer's own range has: both count the same range from the same clock time, near enough.
         for (const b of s.series) {
