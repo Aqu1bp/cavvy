@@ -240,3 +240,16 @@ test("Claude Code's and Codex's named instances, and OpenCode, aren't Other plan
     expect(summary.accounts.find((a) => a.provider === "antigravity")?.source).toBe("plans");
     rmSync(file);
 });
+
+test("GPT-6.2 Astra and Sol are priced, at their long-prompt rates past 272K tokens", async () => {
+    const { responsesModelInfo } = await import("../src/providers/openai-responses");
+    const { costOf } = await import("../src/providers/pricing");
+    const astra = responsesModelInfo("openai", "gpt-6.2-astra", "https://api.openai.com/v1");
+    const sol = responsesModelInfo("openai", "gpt-6.2-sol", "https://api.openai.com/v1");
+    const use = (inputTokens: number) => ({ inputTokens, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    expect(costOf(use(100_000), astra)).toMatchObject({ usd: 0.8 + 40, unknown: false });
+    expect(costOf(use(300_000), astra)).toMatchObject({ usd: 4.8 + 60, unknown: false });
+    expect(costOf(use(100_000), sol)).toMatchObject({ usd: 0.2 + 10, unknown: false });
+    // GPT-6 Astra keeps its own price.
+    expect(responsesModelInfo("openai", "gpt-6-astra", "https://api.openai.com/v1").pricing).toMatchObject({ input: 10, output: 50 });
+});

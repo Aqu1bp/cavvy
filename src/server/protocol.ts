@@ -1023,6 +1023,8 @@ export interface RunMember {
     cwd: string;
     model: string;
     modelName: string;
+    /** Its place among the run's models, from 0, in the order they were sent to: the same however its sessions are listed. */
+    order?: number;
     /** Latest result, kept when the session unloads or the server restarts. */
     outcome?: RunOutcome;
 }

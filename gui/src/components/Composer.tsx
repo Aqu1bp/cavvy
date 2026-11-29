@@ -437,10 +437,13 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             dismissMenu();
             requestAnimationFrame(() => ta!.setSelectionRange(pos, pos));
         } else if (item.kind === "command") {
-            const next = `/${item.cmd.name}${item.cmd.args ? " " : ""}`;
-            setText(next);
+            // Typed in full, Enter runs one that takes nothing. Picked from part of its name, it's filled in with room
+            // to write after it (a skill's or a command's prompt), and Enter again sends it.
+            const whole = text().trim() === `/${item.cmd.name}`;
+            const runs = run && whole && !item.cmd.args;
+            setText(`/${item.cmd.name}${runs ? "" : " "}`);
             dismissMenu();
-            if (run && !item.cmd.args) void submit();
+            if (runs) void submit();
         } else {
             const tok = token();
             if (!tok || !ta) return;
@@ -603,7 +606,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 return;
             case "chat:submit":
                 e.preventDefault();
-                // Sending with the menu open takes the suggestion (and runs a command).
+                // Sending with the menu open takes the suggestion (and runs a command typed in full).
                 if (items.length) return apply(items[menuSel()] ?? items[0]!, true);
                 void submit();
                 return;
@@ -846,7 +849,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                                 data-active={i() === menuSel() || undefined}
                                 onMouseDown={(e) => {
                                     e.preventDefault();
-                                    apply(item, true);
+                                    // A click fills it in; it's sent from the box.
+                                    apply(item, false);
                                 }}
                                 onMouseMove={() => setMenuSel(i())}
                             >
@@ -1060,7 +1064,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                                 onClick={(e) => void submit(busy() && isMod(e))}
                                 title={connFor(p.sessionId) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
                                 aria-description={connFor(p.sessionId) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
-                                aria-label={runPicks() ? `Send to ${runPicks()!.length} models` : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
+                                aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
                             >
                                 <Show when={(runPicks()?.length ?? 0) >= 2}><span>Send to {runPicks()!.length} models</span></Show>
                                 <Show when={busy()} fallback={shell() ? <SquareTerminal size={16} stroke-width={2.2} /> : <ArrowUp size={16} stroke-width={2.2} />}>

@@ -43,6 +43,8 @@ export interface Prefs {
     collapsedProjects: string[];
     /** Listed by date: the days (Pinned, Today…) whose sessions are folded under their heading. */
     foldedDays: DayLabel[];
+    /** The compare runs (by id) whose sessions are folded under their prompt. */
+    foldedRuns: string[];
     /** Enter sends (shift+enter for a newline); otherwise mod+enter sends. */
     enterSends: boolean;
     notifications: boolean;
@@ -83,6 +85,7 @@ export const PREF_DEFAULTS: Prefs = {
     settledOpen: true,
     collapsedProjects: [],
     foldedDays: [],
+    foldedRuns: [],
     enterSends: true,
     notifications: true,
     expandActivity: false,
@@ -132,6 +135,7 @@ export function migratePrefs(saved: unknown): Partial<Prefs> {
     if ("themeId" in out && !(typeof out.themeId === "string" && THEME_ID.test(out.themeId))) delete out.themeId;
     // Folded projects: a list of paths, or the default (none).
     if ("collapsedProjects" in out && !(Array.isArray(out.collapsedProjects) && out.collapsedProjects.every((c) => typeof c === "string"))) delete out.collapsedProjects;
+    if ("foldedRuns" in out && !(Array.isArray(out.foldedRuns) && out.foldedRuns.every((c) => typeof c === "string"))) delete out.foldedRuns;
     if ("foldedDays" in out && !(Array.isArray(out.foldedDays) && out.foldedDays.every((d) => DAYS.includes(d as DayLabel)))) delete out.foldedDays;
     return out as Partial<Prefs>;
 }

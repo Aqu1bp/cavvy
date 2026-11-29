@@ -11,7 +11,7 @@
 // near the view have their diff drawn (lib/review-stack.ts), so a 300-file view opens like one file.
 
 import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, FileText, FolderOpen, GitBranch, MessageSquare, RefreshCw, Rows2, Space, SquareArrowOutUpRight, X } from "lucide-solid";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight, X } from "lucide-solid";
 import type { FileDiff, GitFileDiff, GitScope, SessionWorktreeInfo } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, reportError, revealsIn, rpc, toast } from "../state/app";
@@ -96,11 +96,12 @@ function SplitToggle() {
     );
 }
 
-/** Lines that differ only in whitespace shown as unchanged, or not: remembered as a preference. */
+/** Lines that differ only in whitespace shown as changes (pressed), or as unchanged: remembered as a preference. */
 function WhitespaceToggle() {
+    const shown = () => !prefs.reviewIgnoreWhitespace;
     return (
-        <button class="icon-btn" classList={{ active: prefs.reviewIgnoreWhitespace }} aria-pressed={prefs.reviewIgnoreWhitespace} aria-label="Ignore whitespace" title={prefs.reviewIgnoreWhitespace ? "Ignoring whitespace. Show whitespace changes" : "Ignore whitespace"} onClick={() => setPrefs("reviewIgnoreWhitespace", !prefs.reviewIgnoreWhitespace)}>
-            <Space size={14} />
+        <button class="icon-btn" classList={{ active: shown() }} aria-pressed={shown()} aria-label="Show whitespace changes" title={shown() ? "Hide whitespace changes" : "Show whitespace changes"} onClick={() => setPrefs("reviewIgnoreWhitespace", shown())}>
+            <Pilcrow size={14} />
         </button>
     );
 }

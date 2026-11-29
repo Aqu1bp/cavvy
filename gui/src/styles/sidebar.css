@@ -620,12 +620,6 @@
     color: var(--text);
 }
 
-.srun-icon {
-    flex: none;
-    margin: 0 1px;
-    color: var(--text-3);
-}
-
 .srun-label {
     flex: 1;
     min-width: 0;

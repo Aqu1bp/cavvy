@@ -108,8 +108,8 @@ export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
                                 </button>
                             }
                         >
-                            <button class="scripts-add" disabled={offline()} onClick={() => edit()}>
-                                <Plus size={14} /> Add script
+                            <button class="scripts-add" title="Add script" disabled={offline()} onClick={() => edit()}>
+                                <Plus size={14} /> <span class="scripts-add-word">Add script</span>
                             </button>
                         </Show>
                     }
