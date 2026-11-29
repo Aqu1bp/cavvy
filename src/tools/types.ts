@@ -102,8 +102,11 @@ export interface ToolState {
     simulator?: SimulatorSession;
     /** The way to a machine that lends this one tools (the user's Mac: simulators and browser: src/tools/lent.ts). */
     lends?: Lends;
-    /** On a server: tracks whether this session's pages are currently on the user's Mac, and the last known address. */
-    lentBrowser?: { active: boolean; lastUrl?: string };
+    /**
+     * On a server: whether this session's pages are on the user's Mac now, the last known address, and what the
+     * page's elements were called in what the Mac last sent back (ref → `button "Save"`), for the approval card.
+     */
+    lentBrowser?: { active: boolean; lastUrl?: string; names?: Map<string, string> };
     /** On a server: set when the Mac went away while this session had pages there, until a new BrowserNavigate opens locally. */
     lentBrowserLost?: string;
     /** This session runs tools for a session on another of the user's machines (Runtime.guestOf): nothing is kept here for it, and what's refused doesn't describe this machine. */

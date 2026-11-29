@@ -320,10 +320,13 @@ Returns what changed on the page (or the new outline), including anything the us
         // The element as the last snapshot named it ("button "Save""), from a tab that's open; never starts a browser.
         const page = ctx?.state?.browser?.peek(input.tab);
         const found = input.ref ? page?.refs.resolve(input.ref) : undefined;
-        const el = found && "entry" in found ? `${found.entry.role}${found.entry.name ? ` ${JSON.stringify(short(found.entry.name, 60))}` : ""}` : input.ref ? input.ref : typeof input.x === "number" ? `at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
+        // A page on the user's Mac: as the Mac's last outline named it.
+        const lent = !page && input.ref ? ctx?.state?.lentBrowser?.names?.get(input.ref) : undefined;
+        const el = found && "entry" in found ? `${found.entry.role}${found.entry.name ? ` ${JSON.stringify(short(found.entry.name, 60))}` : ""}` : lent ? lent : input.ref ? input.ref : typeof input.x === "number" ? `at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
         const quoted = (t: string | undefined) => JSON.stringify(short(redact(t ?? ""), 80));
         const summary = actSummary(input, el, quoted);
-        return { summary, ...(page?.url ? { body: displayUrl(page.url) } : {}) };
+        const url = page?.url ?? (ctx?.state?.lentBrowser?.active ? ctx.state.lentBrowser.lastUrl : undefined);
+        return { summary, ...(url ? { body: displayUrl(url) } : {}) };
     },
     run: (input, ctx) =>
         guarded(ctx, async (b) => {
@@ -556,6 +559,32 @@ function urlFromReport(text: string): string | undefined {
     return m?.[1];
 }
 
+/** Most element names kept from the Mac's reports for one session: an outline holds a few hundred at most. */
+const MAX_LENT_NAMES = 2000;
+
+/**
+ * The elements an outline from the Mac names (`- button "Save" [e4]`, src/browser/ax.ts), added to what's kept: the
+ * page is there, so this server can't look a ref up when it asks about a click.
+ */
+export function keepLentNames(text: string, names = new Map<string, string>()): Map<string, string> {
+    for (const m of text.matchAll(/- ([a-zA-Z]+)(?: ("(?:[^"\\]|\\.)*"))? \[(e\d+)\]/g)) {
+        let name: string | undefined;
+        try {
+            name = m[2] ? (JSON.parse(m[2]) as string) : undefined;
+        } catch {
+            name = undefined;
+        }
+        names.delete(m[3]!);
+        names.set(m[3]!, `${m[1]}${name ? ` ${JSON.stringify(short(name, 60))}` : ""}`);
+    }
+    // The oldest go first (a Map keeps the order things were set in).
+    for (const key of names.keys()) {
+        if (names.size <= MAX_LENT_NAMES) break;
+        names.delete(key);
+    }
+    return names;
+}
+
 /** Plain-words message when the browser on the Mac went away and nothing is open now. */
 export function macBrowserGoneMessage(lastUrl?: string): string {
     const was = lastUrl ? ` (last address: ${displayUrl(lastUrl)})` : "";
@@ -618,7 +647,8 @@ function lendableBrowser(tool: Tool<any>): Tool<any> {
                         ctx.state.lentBrowser = undefined;
                     } else {
                         const seen = urlFromReport(r.content) ?? reqUrl ?? prevUrl;
-                        ctx.state.lentBrowser = { active: true, ...(seen ? { lastUrl: seen } : {}) };
+                        const names = keepLentNames(r.content, ctx.state.lentBrowser?.names);
+                        ctx.state.lentBrowser = { active: true, ...(seen ? { lastUrl: seen } : {}), names };
                     }
                 } else if (!lent("browser") || r.content.startsWith("Your Mac's browser isn't available now")) {
                     // The Mac disconnected or stopped lending mid-call: mark lost so a subsequent non-navigate call

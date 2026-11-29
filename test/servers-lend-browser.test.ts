@@ -382,7 +382,7 @@ test("routing & fallback: tabs in server Chrome stay there, and Mac going away r
         };
         const ctx = { state, settings: {}, signal: new AbortController().signal, lentAs: "default" } as any;
         await nav.run({ url: "http://localhost:3000/dashboard" }, ctx);
-        expect(state.lentBrowser).toEqual({ active: true, lastUrl: "http://localhost:3000/dashboard" });
+        expect(state.lentBrowser).toMatchObject({ active: true, lastUrl: "http://localhost:3000/dashboard" });
 
         // Mac goes away: next non-navigate call reports plain words naming the last address, does not hang.
         setLent([]);
@@ -560,7 +560,8 @@ test("Case J & L: server reports onMac: true to other viewers while Mac has tabs
         expect(events.some((e) => e.type === "browser.state" && e.sessionId === sid && e.state.onMac === true)).toBe(true);
         // A page the user opened there (no call of the agent's went to the Mac) is the session's all the same.
         const toolState = (engine as any).runtimes.get(sid).toolState;
-        expect(toolState.lentBrowser).toEqual({ active: true });
+        expect(toolState.lentBrowser).toMatchObject({ active: true });
+        expect(toolState.lentBrowser.lastUrl).toBeUndefined();
         // When lender leaves, onMac clears and viewer is notified.
         engine.dropClient(lender as never);
         expect(((await engine.handle(viewer as never, "browser.state", { id: sid })) as any).onMac).toBeUndefined();
