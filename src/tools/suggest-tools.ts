@@ -13,10 +13,10 @@ import type { Tool, ToolContext } from "./types";
 
 type Input = { title: string; prompt: string; why: string; model?: string; effort?: string };
 
-const DESCRIPTION = `Suggest a separate task to the user, as a card they can start as a new session or dismiss. Use it on your own initiative when, while working, you come across a problem unrelated to your task: a bug, a UI glitch, something that doesn't work as it should, a test failing for a reason your change didn't cause. Don't fix it here, and don't just mention it or offer to fix it: suggest it and carry on. Nothing starts until the user presses Start; they choose the model, machine and folder, and may edit the prompt. You get no answer: don't wait for one, and don't bring the suggestion up again unless asked.
+const DESCRIPTION = `Suggest a separate task to the user, as a card they can start as a new session or dismiss. Use it on your own initiative when, while working, you come across a problem unrelated to your task: a bug, a UI glitch, something that doesn't work as it should, a test failing for a reason your change didn't cause. It counts when the problem was already there, is flaky, or was found by a sub-agent or a review. Don't fix it here, and don't just mention it, offer to fix it or ask whether to suggest it: suggest it and carry on. If you mentioned one earlier without suggesting it, suggest it now. Nothing starts until the user presses Start; they choose the model, machine and folder, and may edit the prompt. You get no answer: don't wait for one, and don't bring the suggestion up again unless asked.
 - Not for your own task or any part of it, or for something the user asked for: do that, or say what's left.
 - Not for a hunch: say what you saw that shows it.
-- One per problem, at most 3 a turn.
+- One per problem, never several problems in one; at most 3 a turn.
 - prompt is the new session's first message, self-contained (it hasn't seen this conversation): what's wrong, where (files, commands, steps to reproduce), what you saw, and what done looks like.`;
 
 const SCHEMA = {
@@ -118,7 +118,7 @@ export const SERVED_SUGGEST_NAME = `mcp__${MCP_SERVER_NAME}__${SUGGEST_SERVER_TO
  */
 export const SUGGEST_INSTRUCTIONS = `# Suggesting tasks (${MCP_SERVER_NAME})
 
-Before you reply, if you noticed a problem unrelated to what you were asked (a bug, a UI glitch, a test failing for a reason your change didn't cause), call ${SUGGEST_SERVER_TOOL} with a title, a self-contained prompt and why, then carry on with your task. Do this instead of fixing it, offering to fix it or only mentioning it: the user gets a card to start it as a new session, and nothing starts until they do.`;
+Before you reply, for each problem you noticed that isn't part of what you were asked (a bug, a UI glitch, a test failing for a reason your change didn't cause), call ${SUGGEST_SERVER_TOOL} with a title, a self-contained prompt and why. It counts when the problem was already there, is flaky, or was found by a sub-agent or a review. One call per problem, never several in one; then carry on with your task. Do this instead of fixing it, offering to fix it, asking whether to suggest it or only mentioning it. If you mentioned one earlier without suggesting it, suggest it now. The user gets a card to start it as a new session, and nothing starts until they do.`;
 
 /** For Claude Code's --append-system-prompt: SUGGEST_INSTRUCTIONS, where Cavvy's MCP server offers it suggest_task. */
 export function suggestNote(orchestrator: { tools: readonly string[] } | undefined): string | undefined {
