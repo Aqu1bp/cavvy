@@ -87,8 +87,8 @@ describe("lent browser names", () => {
         const snapshot = BROWSER_TOOLS.find((t) => t.name === "BrowserSnapshot")!;
         const nav = BROWSER_TOOLS.find((t) => t.name === "BrowserNavigate")!;
         const sent: any[] = [];
-        const answers: Record<string, string> = { BrowserSnapshot: outline, BrowserAct: outline, BrowserNavigate: "Closed tab 1.\n[2] other" };
-        const state: any = { browser: { tabCount: 0, peek: () => undefined }, lends: { call: async (name: string, input: any) => (sent.push({ name, input }), { content: answers[name] }) } };
+        const answers: Record<string, (input: any) => string> = { BrowserSnapshot: () => outline, BrowserAct: () => outline, BrowserNavigate: (input) => `Closed tab ${input.tab}.\n[2] other` };
+        const state: any = { browser: { tabCount: 0, peek: () => undefined }, lends: { call: async (name: string, input: any) => (sent.push({ name, input }), { content: answers[name]!(input) }) } };
         setLent(["browser"], "default");
         try {
             const ctx = { state, settings: {}, signal: new AbortController().signal, lentAs: "default" } as any;
