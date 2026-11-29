@@ -1116,7 +1116,8 @@ button.menu-item:hover:not(:disabled,
     border-radius: 50%;
     background: var(--surface);
     box-shadow: inset 0 0 0 1px var(--line-strong);
-    color: var(--text-3);
+    /* The text's own colour: a one-colour mark (Codex, Grok) is drawn in it, as in the rows under it. */
+    color: var(--text);
     font-size: calc(9.5 * var(--sp));
     font-weight: 600;
 }
