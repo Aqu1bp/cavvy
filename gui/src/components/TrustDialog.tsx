@@ -48,7 +48,7 @@ export function TrustDialog() {
                 <button class="btn" onClick={() => (upgrade() ? cancel() : void decide(false))}>
                     {upgrade() ? "Cancel" : "Ignore its configuration"}
                 </button>,
-                <button class="btn btn-primary" autofocus onClick={() => void decide(true)}>
+                <button class="btn btn-primary" onClick={() => void decide(true)}>
                     Trust this folder
                 </button>,
             ]}

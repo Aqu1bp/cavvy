@@ -1882,7 +1882,8 @@ textarea.dock-input {
 }
 
 /* A question's options scroll in a short window (the card is capped: composer.css .ask), the rest stays in sight. */
-.dock > .dock-options {
+.dock > .dock-options,
+.dock-q > .dock-options {
     flex: 0 1 auto;
     min-height: 0;
     overflow-y: auto;

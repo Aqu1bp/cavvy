@@ -537,9 +537,10 @@ export function Sidebar() {
         let at = "";
         for (const entry of layout()) {
             if (HEADS.has(entry.kind)) {
-                at = entry.key;
-                order.push(at);
-                items.set(at, []);
+                order.push(entry.key);
+                items.set(entry.key, []);
+                // Needs you draws only its own: what follows it (an archived session that's open or working) is a group of its own.
+                at = entry.kind === "needs" ? `${entry.key}:after` : entry.key;
                 continue;
             }
             if (!items.has(at)) (order.push(at), items.set(at, []));

@@ -30,7 +30,7 @@ export const userMovedFocus = (dialog: Element) => moved.has(dialog);
 export function takeFocus(el: HTMLElement | undefined, select = false): void {
     const at = document.activeElement;
     const dialog = el?.closest('[role="dialog"]');
-    if (!el?.isConnected || (dialog && moved.has(dialog)) || (at && at !== document.body && dialog?.contains(at) && !at.closest(".dialog-actions"))) return;
+    if (!el?.isConnected || (dialog && moved.has(dialog)) || (at && at !== document.body && dialog?.contains(at) && !at.closest(".dlg-foot, .dialog-actions"))) return;
     el.focus();
     if (select && el instanceof HTMLInputElement) el.select();
 }

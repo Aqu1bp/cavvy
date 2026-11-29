@@ -423,8 +423,13 @@ export function BrowserPane(p: { handle: SessionHandle }) {
             return addressOf(tab()?.url ?? "");
         }
     };
-    /** What the page asks shows over its foot, with the first answer ready for the keyboard. */
-    const ready = (el: HTMLElement) => requestAnimationFrame(() => el.isConnected && el.focus({ preventScroll: true }));
+    /** What the page asks shows over its foot, with the first answer ready for the keyboard when the keyboard is in the
+     *  pane (or nowhere): typed elsewhere, the next Enter mustn't answer the page. */
+    const ready = (el: HTMLElement) =>
+        requestAnimationFrame(() => {
+            const at = document.activeElement;
+            if (el.isConnected && (!at || at === document.body || root?.contains(at))) el.focus({ preventScroll: true });
+        });
 
     return (
         <div class="br" ref={root}>
