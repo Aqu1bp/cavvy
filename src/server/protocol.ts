@@ -1657,8 +1657,12 @@ export interface ChangesInfo {
     tracked: boolean;
 }
 
-/** Uncommitted: the working tree against HEAD. Branch: against where this branch left its base. Commit: one commit against its (first) parent. */
-export type GitScope = "uncommitted" | "branch" | "commit" | "last-turn" | "turn";
+/**
+ * Uncommitted: the working tree against HEAD. Branch: against where this branch left its base. Commit: one commit against its (first) parent.
+ * Session: what changed in the session's own folder during its recorded turns, each file from the first one's start to the
+ * last finished one's end (older servers refuse it).
+ */
+export type GitScope = "uncommitted" | "branch" | "commit" | "last-turn" | "turn" | "session";
 
 /** A commit, as the review pane lists them (newest first). Subject and author are redacted. */
 export interface GitLogEntry {
@@ -1719,6 +1723,11 @@ export interface GitChangesInfo extends ChangesInfo {
     places?: TurnPlace[];
     /** Commit scope: the commit shown. */
     commit?: GitLogEntry;
+    /**
+     * The session's own folder's answers: whether the "session" scope has something to show (a recorded turn has
+     * finished). Left out by older servers, which refuse that scope: the app then doesn't offer it.
+     */
+    sessionShown?: boolean;
 }
 
 /**

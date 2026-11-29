@@ -5398,7 +5398,7 @@ export class Runtime {
             const w = await sessionWorktree(this.ws.cwd, worktree);
             if (!w.current) {
                 // Turns are snapshots of the session's own folder.
-                if (rest.scope === "turn" || rest.scope === "last-turn") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
+                if (rest.scope === "turn" || rest.scope === "last-turn" || rest.scope === "session") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
                 other = w;
             }
         }
