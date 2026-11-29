@@ -85,7 +85,8 @@ test("it's part of the servers code: the window's own code only leaves room for 
     expect(read("components/Servers.tsx")).toContain('import "../lib/lent";');
     // In a window on this computer, it's loaded once another machine's session is shown.
     expect(read("components/RightPanel.tsx")).toContain('import("../lib/lent")');
-    for (const f of ["state/simulator.ts", "state/browser.ts", "state/actions.ts", "components/Composer.tsx", "components/SimulatorPane.tsx", "components/BrowserPane.tsx"]) expect(read(f)).not.toContain("lib/lent\"");
+    // Never imported outright by the window's own code (the Browser pane, loaded when shown, loads it for such a session).
+    for (const f of ["state/simulator.ts", "state/browser.ts", "state/actions.ts", "components/Composer.tsx", "components/SimulatorPane.tsx", "components/BrowserPane.tsx"]) expect(read(f)).not.toMatch(/(from |import )"[./]*lib\/lent"/);
     // An answer goes to this computer's Cavvy only for a session this computer said is its own; any other goes
     // where the window's sessions are.
     expect(read("state/actions.ts")).toContain('(far.rpc?.(id) ?? rpc).call("session.respond"');

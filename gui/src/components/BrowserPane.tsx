@@ -6,7 +6,7 @@ import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMo
 import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, reportError } from "../state/app";
+import { app, awayMachine, connOn, reportError, rpcFor } from "../state/app";
 import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
 import { panelHold, settingsTab } from "../state/ui";
 import type { Follow } from "../lib/follow-box";
@@ -35,12 +35,25 @@ function decode(data: string | Uint8Array<ArrayBuffer>): Promise<ImageBitmap> {
  * The pane of a session's browser. One on another machine than the window's (a server's, in a window on this computer)
  * is watched over that machine's connection (the panel is made again for each session: App).
  */
+const [lentLoaded, setLentLoaded] = createSignal(false);
+
+/** A server's session: what this computer lends it is loaded first (lib/lent.ts), so the pane asks the right machine. */
 export function BrowserPane(p: { handle: SessionHandle }) {
+    const away = () => awayMachine(p.handle.id) !== undefined;
+    createEffect(() => away() && !lentLoaded() && void import("../lib/lent").then(() => setLentLoaded(true), reportError));
+    return (
+        <Show when={!away() || lentLoaded()}>
+            <Pane handle={p.handle} />
+        </Show>
+    );
+}
+
+function Pane(p: { handle: SessionHandle }) {
     const id = () => p.handle.id;
     const its = awayMachine(p.handle.id);
     // Real Chromium view on this Mac (local session, or a server session lent this Mac's browser); else streamed pictures.
     const native = () => br.native(id());
-    const stream = br.stream(id);
+    const stream = br.stream?.(id) ?? rpcFor(id()).browserStream();
     const [connected, setConnected] = createSignal(stream.state === "open");
     const state = () => browserState(id());
     const tab = () => currentTab(state());

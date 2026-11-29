@@ -18,6 +18,8 @@ import { app, awayMachine, others, rpc, rpcFor, upsertSession } from "../state/a
 import { adoptBrowserState, br, loadBrowserState } from "../state/browser";
 import { adoptSimulatorState, loadSimulatorState, sim } from "../state/simulator";
 
+/** A live change to a session's browser, as the window's own server says one (state/browser.ts), before wireBrowser routes those. */
+const liveState = br.onServerState;
 /** What this computer has for each session of a server, by the session's id there. */
 const [lent, setLent] = createStore<Record<string, LentSession | undefined>>({});
 /** How many tabs the server's own Chrome has open for each server session (0: pages run on this Mac when lent). */
@@ -63,7 +65,6 @@ const lentBrowserState = (h: Rpc, l: LentSession): Promise<BrowserState> | Brows
 
 /** Installs browser lending hooks against this Mac's Cavvy (`macRpc`). Works in both window kinds. */
 function wireBrowser(macRpc: Rpc) {
-    const baseServerState = br.onServerState;
     br.native = (id) => (electron !== undefined ? (!serverOf(id) || isLentBrowser(id)) : false);
     br.state = async (id) => {
         const srv = serverOf(id);
@@ -94,14 +95,14 @@ function wireBrowser(macRpc: Rpc) {
         // In a window on This Mac, `rpc` IS `macRpc`, so guest browser.state events also arrive here.
         const guestFor = sessionOf.get(id);
         if (guestFor) {
-            if (isLentBrowser(guestFor)) adoptBrowserState(guestFor, state, true);
+            if (isLentBrowser(guestFor)) liveState(guestFor, state);
             return;
         }
         const srv = serverOf(id);
-        if (!srv) return baseServerState(id, state);
+        if (!srv) return liveState(id, state);
         setServerTabs(id, state.tabs.length);
         // Never let the server's empty state clobber live tabs running on this Mac.
-        if (state.tabs.length > 0 || !isLentBrowser(id)) baseServerState(id, state);
+        if (state.tabs.length > 0 || !isLentBrowser(id)) liveState(id, state);
     };
     br.canMove = (id) => Boolean(electron && serverOf(id) && (serverTabs[id] ?? 0) > 0 && lent[id]?.browserOffered);
     br.move = async (id) => {
@@ -183,15 +184,15 @@ if (home && machine) {
             if (e.lent.id !== hadId) void (e.lent.id ? Promise.resolve(e.lent) : ask(h, e.sessionId, false, e.name)).then((l) => lentState(h, l)).then((s) => adoptSimulatorState(e.sessionId, s), () => undefined);
             // Same for its browser on this Mac.
             if (isLentBrowser(e.sessionId) && (e.lent.browserState || e.lent.id !== hadId)) {
-                if (e.lent.browserState) adoptBrowserState(e.sessionId, e.lent.browserState, true);
-                else void Promise.resolve(lentBrowserState(h, e.lent)).then((s) => adoptBrowserState(e.sessionId, s, true), () => undefined);
+                if (e.lent.browserState) liveState(e.sessionId, e.lent.browserState);
+                else void Promise.resolve(lentBrowserState(h, e.lent)).then((s) => liveState(e.sessionId, s), () => undefined);
             }
         } else if (e.type === "simulator.state") {
             const session = sessionOf.get(e.sessionId);
             if (session) adoptSimulatorState(session, e.state);
         } else if (e.type === "browser.state") {
             const session = sessionOf.get(e.sessionId);
-            if (session && isLentBrowser(session)) adoptBrowserState(session, e.state, true);
+            if (session && isLentBrowser(session)) liveState(session, e.state);
         }
     });
     // What the session on screen waits for here is asked for when it's opened, and again when this computer's Cavvy
@@ -254,8 +255,8 @@ if (!machine) {
             // The session's simulator came to be (its agent used it), or is no more: the pane and its tab follow.
             if (e.lent.id !== hadId) void (e.lent.id ? Promise.resolve(e.lent) : askHere(e.sessionId)).then((l) => lentState(rpc, l)).then((st) => adoptSimulatorState(e.sessionId, st), () => undefined);
             if (isLentBrowser(e.sessionId) && (e.lent.browserState || e.lent.id !== hadId)) {
-                if (e.lent.browserState) adoptBrowserState(e.sessionId, e.lent.browserState, true);
-                else void Promise.resolve(lentBrowserState(rpc, e.lent)).then((st) => adoptBrowserState(e.sessionId, st, true), () => undefined);
+                if (e.lent.browserState) liveState(e.sessionId, e.lent.browserState);
+                else void Promise.resolve(lentBrowserState(rpc, e.lent)).then((st) => liveState(e.sessionId, st), () => undefined);
             }
         } else if (e.type === "simulator.state") {
             const session = sessionOf.get(e.sessionId);

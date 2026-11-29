@@ -49,23 +49,27 @@ export function onBrowserFrame(id: string, fn: (frame: BrowserFrame) => void): (
     };
 }
 
-/** What a reply (or live lent event) says of where the session's browser stands. */
-export function adoptBrowserState(id: string, state: BrowserState, live = false) {
-    if (live) changed(id, state);
-    else setStates(id, reconcile(state));
+/** What a reply says of where the session's browser stands (the events keep it current after that). */
+export function adoptBrowserState(id: string, state: BrowserState) {
+    setStates(id, reconcile(state));
 }
 
 /**
  * Where a session's browser is asked of and shown from. For a server's session on this Mac,
  * lib/lent.ts routes it to this Mac's own Cavvy and its desktop browser.
  */
-export const br = {
-    state: (id: string): Promise<BrowserState> => rpcFor(id).call("browser.state", { id }),
-    stream: (id: () => string): BrStream => rpcFor(id()).browserStream(),
-    native: (id: string): boolean => electron !== undefined && !machine && awayMachine(id) === undefined,
-    onServerState: (id: string, state: BrowserState) => changed(id, state),
-    canMove: undefined as ((id: string) => boolean) | undefined,
-    move: undefined as ((id: string) => Promise<void>) | undefined,
+export const br: {
+    state: (id: string) => Promise<BrowserState>;
+    /** Unset: the session's own connection (BrowserPane). */
+    stream?: (id: () => string) => BrStream;
+    native: (id: string) => boolean;
+    onServerState: (id: string, state: BrowserState) => void;
+    canMove?: (id: string) => boolean;
+    move?: (id: string) => Promise<void>;
+} = {
+    state: (id) => rpcFor(id).call("browser.state", { id }),
+    native: (id) => !!electron && !machine && awayMachine(id) === undefined,
+    onServerState: changed,
 };
 
 /** Reads where the session's browser stands. */
