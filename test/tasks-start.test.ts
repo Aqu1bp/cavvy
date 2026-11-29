@@ -674,6 +674,15 @@ describe("tasks.start", () => {
         expect(note).toContain("That session has also suggested this to the user, each as its own card: “Fix the settings page typo”. Don't suggest it again from here.");
         // Not its own, which it's doing.
         expect(note).not.toContain(`card: “${first!.title}”`);
+        // A title with a character that can't be seen: spelled out, as the card shows it.
+        const hidden = await suggestingSession();
+        expect((hidden as any).toolState.suggest.suggest({ title: "Tidy the \u202ereadme", prompt: "Tidy it.", why: "It's untidy." }, "call-hidden")).toEqual({ ok: true });
+        const third = await call<StartTaskResult>("tasks.start", params(hidden, hidden.snapshot().state.suggestions![0]!));
+        const nextHidden = engine.runtimes.get(third.sessionId!)!;
+        await until(() => nextHidden.session.messageCount > 0);
+        const hiddenNote = (nextHidden.session.messages.find((m) => m.role === "user")!.content as { text?: string }[]).map((c) => c.text ?? "").join("\n");
+        expect(hiddenNote).toContain("“Tidy the ⟨U+202E⟩readme”");
+        expect(hiddenNote).not.toContain("\u202e");
         // A session that suggested nothing else: nothing is said.
         const alone = await suggestingSession();
         const one = alone.snapshot().state.suggestions![0]!;
