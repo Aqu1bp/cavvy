@@ -131,11 +131,13 @@ export function FindBar(p: {
         const turn = col.querySelector(`[data-turn="${CSS.escape(m.turnId)}"]`);
         // Its content let go of while it was far (Transcript): built again first, to find the match in.
         buildAgain(turn);
-        const el = turn?.querySelector(`[data-find="${CSS.escape(m.part)}"]`) ?? turn;
+        // A part can be more than one element: a prompt's text, then the review comments sent with it.
+        const parts = [...(turn?.querySelectorAll<HTMLElement>(`[data-find="${CSS.escape(m.part)}"]`) ?? [])];
+        const el = parts[0] ?? turn;
         if (!el) return;
         // Drawn now, if it was skipped far from the view, so the boxes it scrolls in are measured.
         turn?.removeAttribute(FAR);
-        const ranges = textRanges(el, findQuery());
+        const ranges = parts.length ? parts.flatMap((part) => textRanges(part, findQuery())) : textRanges(el, findQuery());
         current = ranges[Math.min(m.n, ranges.length - 1)];
         repaint();
         if (!scroll) return;

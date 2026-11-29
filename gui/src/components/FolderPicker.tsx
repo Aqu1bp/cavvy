@@ -73,9 +73,18 @@ export function FolderPicker() {
                     <button type="button" class="btn" onClick={close}>
                         Cancel
                     </button>
-                    <button type="button" class="btn btn-primary" disabled={!listing() || making()} onClick={() => choose(listing()!.path)}>
-                        {folderPickerOpen()?.action ?? "Open this folder"}
-                    </button>
+                    <Show
+                        when={naming() !== undefined}
+                        fallback={
+                            <button type="button" class="btn btn-primary" disabled={!listing() || making()} onClick={() => choose(listing()!.path)}>
+                                {folderPickerOpen()?.action ?? "Open this folder"}
+                            </button>
+                        }
+                    >
+                        <button type="button" class="btn btn-primary" disabled={!naming()?.trim() || making()} onMouseDown={(e) => e.preventDefault()} onClick={() => void make()}>
+                            Create folder
+                        </button>
+                    </Show>
                 </>
             }
         >

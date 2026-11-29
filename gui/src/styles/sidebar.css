@@ -424,7 +424,8 @@
 }
 
 /* Hover actions sit over the age, on the row's own ground. Shown by visibility, not display: pointing along the
-   list (a wheel scroll passes every row under the pointer) then lays nothing out. */
+   list (a wheel scroll passes every row under the pointer) then lays nothing out. Tabbing to the row shows them too:
+   hidden, they couldn't take the keyboard. */
 .srow-actions {
     position: absolute;
     top: calc(4 * var(--sp));
@@ -439,7 +440,7 @@
 
 .srow:hover .srow-actions,
 .srow[data-menu-open] .srow-actions,
-.srow-actions:focus-within {
+.srow:focus-within .srow-actions {
     visibility: visible;
 }
 
@@ -450,12 +451,12 @@
 
 .srow:hover .srow-meta,
 .srow[data-menu-open] .srow-meta,
-.srow:has(.srow-actions:focus-within) .srow-meta {
+.srow:focus-within .srow-meta {
     visibility: hidden;
 }
 
 /* Cavvy: snoozed, when it wakes stays in sight beside More (Pin is in its menu). */
-.srow[data-snoozed]:is(:hover, [data-menu-open], :has(.srow-actions:focus-within)) .srow-meta {
+.srow[data-snoozed]:is(:hover, [data-menu-open], :focus-within) .srow-meta {
     visibility: visible;
     margin-right: calc(24 * var(--sp));
 }
