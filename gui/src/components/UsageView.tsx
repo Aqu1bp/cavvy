@@ -102,7 +102,9 @@ function PlanLimitsGroup() {
 
 
 type Metric = "cost" | "tokens";
-const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", api: "API" };
+const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", plans: "Other plans", api: "API" };
+/** Counted by provider, not by account: a key's usage, and a plan CLI's that Cavvy recorded itself. */
+const byProvider = (s: UsageSource) => s === "api" || s === "plans";
 const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
 /** A cost as a figure: "$X+" when part of it had no price, "—" when none did, "~$X" when part is at a guessed price. Never "$0" for unpriced usage. */
 const costFigure = (r: { cost: number; unknown: boolean; estimated?: boolean }) => (r.unknown && !r.cost ? "—" : `${r.estimated ? "~" : ""}${usd(r.cost)}${r.unknown ? "+" : ""}`);
@@ -120,7 +122,8 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
     const m = () => p.metric;
     const total = () => amount(p.data.totals, m());
     const sources = () => p.data.sources.filter((s) => processed(s) > 0 || s.cost > 0);
-    const unpriced = () => [...new Set(p.data.rows.filter((r) => r.unknown).map((r) => r.model))];
+    // Not one that has no price to find (`unlisted`): its row says so, and there's nothing to wait for.
+    const unpriced = () => [...new Set(p.data.rows.filter((r) => r.unknown && !r.unlisted).map((r) => r.model))];
     const accounts = createMemo(() => byAccount(p.data.accounts));
     const accountCount = (s: UsageSource) => accounts().filter((a) => a.source === s).length;
     // Cost, and nothing used has a price: there's no figure, split or chart to draw, so say that once.
@@ -130,7 +133,7 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
         : [["Cache reads", "Earlier context, read back from the cache", p.data.totals.costByType.cacheRead], ["Cache writes", "New context, stored in the cache", p.data.totals.costByType.cacheWrite], ["Uncached input", "New context sent without caching", p.data.totals.costByType.input], ["Output", "What the models wrote", p.data.totals.costByType.output], ...(p.data.totals.costByType.unallocated ? [["Unallocated", "Cost the provider reported without a split", p.data.totals.costByType.unallocated] as const] : [])] as const);
     const biggest = () => Math.max(0, ...types().map((t) => t[2]));
     return <div class="usage-dashboard" aria-label="Usage dashboard" data-hl={hl() ?? ""}>
-        <Show when={!noCost()} fallback={<Blank title="No cost to show"><p class="usage-blank-sub">No price is known for {unpriced().join(", ")}.</p></Blank>}><>
+        <Show when={!noCost()} fallback={<Blank title="No cost to show"><Show when={unpriced().length}><p class="usage-blank-sub">No price is known for {unpriced().join(", ")}.</p></Show></Blank>}><>
         <Section title="Total" sub={<>
             {m() === "tokens" ? "" : "At API prices. "}In the last {rangeLabel(p.data.days)}, across {plural(p.data.sessions, "session")}.
             <Show when={m() === "cost" && unpriced().length}> No price is known for {unpriced().join(", ")}, so {unpriced().length === 1 ? "its" : "their"} usage isn't in the cost.</Show>
@@ -138,17 +141,17 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
             <div class="card set-card usage-total">
                 <p class="usage-figure num">{m() === "tokens" ? `${tokens(processed(p.data.totals), 3)} tokens` : costFigure(p.data.totals)}</p>
                 <div class="usage-split" role="img" aria-label={sources().map((s) => `${SHORT[s.source]} ${pct(amount(s, m()), total())}`).join(", ")}>
-                    <For each={sources()}>{(s) => <i data-source={s.source} data-src={s.source} style={{ "flex-grow": share(amount(s, m()), total()) }} />}</For>
+                    <For each={sources()}>{(s) => <i data-source={s.source} data-src={s.source} data-on={hl() === s.source || undefined} style={{ "flex-grow": share(amount(s, m()), total()) }} />}</For>
                 </div>
                 <ul class="usage-legend">
-                    <For each={sources()}>{(s) => <li data-src={s.source} onPointerEnter={() => setHl(s.source)} onPointerLeave={() => setHl(undefined)}>
+                    <For each={sources()}>{(s) => <li data-src={s.source} data-on={hl() === s.source || undefined} onPointerEnter={() => setHl(s.source)} onPointerLeave={() => setHl(undefined)}>
                         <i data-source={s.source} />
                         <span>{SHORT[s.source]}</span>
                         <span class="num">{figure(s, m())}</span>
                         <span class="dim num">{pct(amount(s, m()), total())}</span>
                         <span class="dim usage-legend-more">
                             {m() === "tokens" ? `${costFigure(s)} at API prices` : `${tokens(processed(s))} tokens`}, {plural(s.sessions, "session")}
-                            <Show when={s.source !== "api" && accountCount(s.source) > 1}>, <a class="link-btn" href="#usage-accounts" onClick={(e) => { e.preventDefault(); document.getElementById("usage-accounts")?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); }}>{accountCount(s.source)} accounts</a></Show>
+                            <Show when={!byProvider(s.source) && accountCount(s.source) > 1}>, <a class="link-btn" href="#usage-accounts" onClick={(e) => { e.preventDefault(); document.getElementById("usage-accounts")?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); }}>{accountCount(s.source)} accounts</a></Show>
                         </span>
                     </li>}</For>
                 </ul>
@@ -177,17 +180,17 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
             sub={`${m() === "tokens" ? "Tokens" : "Cost"} per ${p.data.interval === "hour" ? "hour" : "day"}, UTC`}
             aside={<Segmented label="Usage breakdown" size="sm" value={breakdown()} onChange={setBreakdown} options={[{ value: "model", label: "Model" }, { value: "time", label: p.data.interval === "hour" ? "Hour" : "Day" }]} />}
         >
-            <UsageChart data={p.data} metric={m()} />
-            <UsageTable data={p.data} metric={m()} by={breakdown()} hl={setHl} />
+            <UsageChart data={p.data} metric={m()} lit={hl()} />
+            <UsageTable data={p.data} metric={m()} by={breakdown()} hl={setHl} lit={hl()} />
         </Section>
         {/* Also for one account alone when it's another machine's (`<id>@<server>`): its row says where that usage was. */}
-        <Show when={SOURCES.some((s) => s !== "api" && accountCount(s) > 1) || accounts().some((a) => a.source !== "api" && a.accountId.includes("@"))}>
-            <UsageAccounts accounts={accounts()} names={p.data.names} metric={m()} total={total()} hl={setHl} />
+        <Show when={SOURCES.some((s) => !byProvider(s) && accountCount(s) > 1) || accounts().some((a) => !byProvider(a.source) && a.accountId.includes("@"))}>
+            <UsageAccounts accounts={accounts()} names={p.data.names} metric={m()} total={total()} hl={setHl} lit={hl()} />
         </Show>
         <p class="usage-foot">
             Costs are at API list prices, not what a plan bills.
             <Show when={p.data.totals.unknown}> Costs leave out unpriced usage; the Tokens view includes it.</Show>
-            <Show when={p.data.totals.estimated}> ~ marks a newer model priced like the one before it.</Show>
+            <Show when={p.data.totals.estimated}> ~ marks a guessed price.</Show>
             {p.data.approxDated ? ` Times are approximate for ${plural(p.data.approxDated, "older record")}.` : ""}{p.data.approxPriced ? ` ${plural(p.data.approxPriced, "record")} may be unpriced.` : ""}
         </p>
         </></Show>
@@ -195,12 +198,13 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
 }
 
 /** What each account gave, a card per source; the bars are shares of the whole range, so accounts compare across sources. */
-function UsageAccounts(p: { accounts: AccountTotal[]; /** Names the summary gives: another machine's accounts, and this computer's in a window that isn't on it. */ names?: Record<string, string>; metric: Metric; total: number; hl: (s?: UsageSource) => void }) {
+function UsageAccounts(p: { accounts: AccountTotal[]; /** Names the summary gives: another machine's accounts, and this computer's in a window that isn't on it. */ names?: Record<string, string>; metric: Metric; total: number; hl: (s?: UsageSource) => void; lit?: UsageSource }) {
     const info = (a: AccountTotal) => app.providers.find((x) => x.id === a.provider);
     const account = (a: AccountTotal) => info(a)?.agentCli?.accounts?.find((x) => x.id === a.accountId);
-    const name = (a: AccountTotal) => (a.source === "api" ? a.providerName : p.names?.[`${a.source}:${a.accountId}`] ?? account(a)?.name ?? (a.accountId === "default" ? "Default" : a.accountId));
+    const name = (a: AccountTotal) => (byProvider(a.source) ? a.providerName : p.names?.[`${a.source}:${a.accountId}`] ?? account(a)?.name ?? (a.accountId === "default" ? "Default" : a.accountId));
     const meta = (a: AccountTotal) => {
         if (a.source === "api") return "API key";
+        if (a.source === "plans") return "Plan";
         // In a window on a server the accounts counted are this computer's: the window's own (the server's) plan and limit aren't theirs.
         if (windowMachine) return "";
         // The plan's own weekly window, not a model's (Weekly Fable).
@@ -211,12 +215,12 @@ function UsageAccounts(p: { accounts: AccountTotal[]; /** Names the summary give
     return (
         <Section title="By account" id="usage-accounts">
             <For each={groups()}>{(g) => (
-                <div class="card set-card" data-src={g.s} onPointerEnter={() => p.hl(g.s)} onPointerLeave={() => p.hl(undefined)}>
+                <div class="card set-card" data-src={g.s} data-on={p.lit === g.s || undefined} onPointerEnter={() => p.hl(g.s)} onPointerLeave={() => p.hl(undefined)}>
                     <div class="card-head">
-                        <Show when={g.s !== "api"} fallback={<KeyRound size={15} />}><ProviderIcon id={g.s} name={SHORT[g.s]} size={15} /></Show>
+                        <Show when={!byProvider(g.s)} fallback={<KeyRound size={15} />}><ProviderIcon id={g.s} name={SHORT[g.s]} size={15} /></Show>
                         <span>{SHORT[g.s]}</span>
                         <span class="grow" />
-                        <span class="limit-asof">{g.s === "api" ? plural(g.list.length, "key") : plural(g.list.length, "account")}</span>
+                        <span class="limit-asof">{g.s === "api" ? plural(g.list.length, "key") : g.s === "plans" ? plural(g.list.length, "plan") : plural(g.list.length, "account")}</span>
                     </div>
                     <For each={g.list}>{(a) => (
                         <div class="row usage-row">
@@ -236,7 +240,7 @@ function UsageAccounts(p: { accounts: AccountTotal[]; /** Names the summary give
 }
 
 /** Stacked bars per period. The line on top reads the period pointed at (or reached with the arrow keys), else the busiest one. */
-function UsageChart(p: { data: UsageSummary; metric: Metric }) {
+function UsageChart(p: { data: UsageSummary; metric: Metric; lit?: UsageSource }) {
     const [at, setAt] = createSignal<number>();
     let cols: HTMLDivElement | undefined;
     const series = () => p.data.series;
@@ -266,7 +270,7 @@ function UsageChart(p: { data: UsageSummary; metric: Metric }) {
                     <span class="chart-read-when">{periodName(b().at, hourly())}</span>
                     <Show when={tot(b())} fallback={<span class="chart-read-total none">{processed(b()) > 0 ? (b().unknown ? "No known cost" : f(0)) : "No usage"}</span>}>
                         <span class="chart-read-total num">{f(tot(b()))}</span>
-                        <For each={SOURCES.filter((s) => amount(b().sources[s], p.metric) > 0)}>{(s) => <span class="chart-read-part" data-src={s}>{SHORT[s]} <span class="num">{f(amount(b().sources[s], p.metric))}</span></span>}</For>
+                        <For each={SOURCES.filter((s) => b().sources[s] && amount(b().sources[s], p.metric) > 0)}>{(s) => <span class="chart-read-part" data-src={s} data-on={p.lit === s || undefined}>{SHORT[s]} <span class="num">{f(amount(b().sources[s], p.metric))}</span></span>}</For>
                     </Show>
                     <Show when={note(shown())}><span class="chart-read-note">{note(shown())}</span></Show>
                 </p>}</Show>
@@ -274,7 +278,7 @@ function UsageChart(p: { data: UsageSummary; metric: Metric }) {
                     onPointerMove={pick} onPointerLeave={() => document.activeElement !== cols && setAt(undefined)} onKeyDown={key} onBlur={() => setAt(undefined)}>
                     <For each={series()}>{(b, i) => <span class="chart-col" data-on={at() === i() ? "" : undefined} aria-hidden="true">
                         <span class="chart-stack" style={{ height: tot(b) ? `${Math.max(1.5, (tot(b) / top()) * 100)}%` : "0" }}>
-                            <For each={SOURCES.filter((s) => amount(b.sources[s], p.metric) > 0)}>{(s) => <i data-source={s} data-src={s} style={{ "flex-grow": share(amount(b.sources[s], p.metric), tot(b)) }} />}</For>
+                            <For each={SOURCES.filter((s) => b.sources[s] && amount(b.sources[s], p.metric) > 0)}>{(s) => <i data-source={s} data-src={s} data-on={p.lit === s || undefined} style={{ "flex-grow": share(amount(b.sources[s], p.metric), tot(b)) }} />}</For>
                         </span>
                     </span>}</For>
                 </div>
@@ -285,7 +289,7 @@ function UsageChart(p: { data: UsageSummary; metric: Metric }) {
 }
 
 /** Models (by the shown measure, largest first) or periods (newest first). */
-function UsageTable(p: { data: UsageSummary; metric: Metric; by: string; hl: (s?: UsageSource) => void }) {
+function UsageTable(p: { data: UsageSummary; metric: Metric; by: string; hl: (s?: UsageSource) => void; lit?: UsageSource }) {
     const total = () => amount(p.data.totals, p.metric);
     const hourly = () => p.data.interval === "hour";
     const last = () => p.data.series.length - 1;
@@ -300,8 +304,8 @@ function UsageTable(p: { data: UsageSummary; metric: Metric; by: string; hl: (s?
                     <td class="r num">{b.sessions}</td><td class="r num">{tokens(processed(b))}</td><td class="r num">{costText(b)}</td>
                     <td class="r num dim">{pct(amount(b, p.metric), total())}</td>
                 </tr>}</For>}>
-                    <For each={rows()}>{(r) => <tr data-src={sourceOf(r.provider)} onPointerEnter={() => p.hl(sourceOf(r.provider))} onPointerLeave={() => p.hl(undefined)}>
-                        <th scope="row"><span class="usage-model"><i data-source={sourceOf(r.provider)} /><span class={r.model.includes("/") ? "mono" : ""}>{r.model}</span><span class="dim">{r.providerName}, {r.plan ? "plan" : "API key"}</span></span></th>
+                    <For each={rows()}>{(r) => <tr data-src={sourceOf(r.provider, r.plan)} data-on={p.lit === sourceOf(r.provider, r.plan) || undefined} onPointerEnter={() => p.hl(sourceOf(r.provider, r.plan))} onPointerLeave={() => p.hl(undefined)}>
+                        <th scope="row"><span class="usage-model"><i data-source={sourceOf(r.provider, r.plan)} /><span class={r.model.includes("/") ? "mono" : ""}>{r.model}</span><span class="dim">{r.providerName}, {r.plan ? "plan" : "API key"}</span></span></th>
                         <td class="r num">{r.sessions}</td><td class="r num">{tokens(processed(r))}</td><td class={`r num ${r.unknown && !r.cost ? "dim" : ""}`}>{r.unknown && !r.cost ? "No price" : costFigure(r)}</td>
                         <td class="r num dim">{pct(amount(r, p.metric), total())}</td>
                     </tr>}</For>

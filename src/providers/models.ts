@@ -11,6 +11,7 @@ import { AnthropicProvider } from "./anthropic";
 import { OpenAICompatProvider, compatModelInfo } from "./openai-compat";
 import { apiFastModeInfo } from "./fast-mode";
 import { OpenAIResponsesProvider, responsesModelInfo } from "./openai-responses";
+import { catalogPrice } from "./price-catalog";
 import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, resolveBaseUrl, type ProviderDef } from "./registry";
 import { VertexProvider, forgetTokens } from "./vertex";
 import { anthropicPricing, anthropicTraits, ANTHROPIC_BUDGET_EFFORTS } from "./anthropic-models";
@@ -328,9 +329,8 @@ function enrichPricing(listings: ProviderListing[]) {
         m.maxOutput ??= g?.maxOutput;
     }
     const or = listings.find((l) => l.provider.id === "openrouter");
-    if (!or || !or.models.length) return;
     const byId = new Map<string, ModelInfo>();
-    for (const m of or.models) byId.set(normId(m.id), m);
+    for (const m of or?.models ?? []) byId.set(normId(m.id), m);
     for (const l of listings) {
         const vendor = OPENROUTER_VENDOR[l.provider.id];
         if (vendor === undefined) continue;
@@ -343,7 +343,20 @@ function enrichPricing(listings: ProviderListing[]) {
                 m.contextWindow ??= match.contextWindow;
             }
         }
+        // Not on OpenRouter either (or it isn't set up): the catalog's list price, on a copy. The listing's own
+        // models are what's cached, and a price kept there would outlive the catalog it came from.
+        l.models = l.models.map(withCatalogPrice);
     }
+}
+
+/**
+ * A first-party API provider's model with the catalog's list price (price-catalog.ts), where its own listing, our
+ * tables and OpenRouter have none. A copy: read from the catalog each time, never saved with the listing.
+ */
+function withCatalogPrice<M extends ModelInfo | undefined>(m: M): M {
+    if (!m || m.pricing || OPENROUTER_VENDOR[m.provider] === undefined) return m;
+    const listed = catalogPrice(m.provider, m.id);
+    return listed ? { ...m, ...listed } : m;
 }
 
 // ---------------------------------------------------------------------------
@@ -351,6 +364,11 @@ function enrichPricing(listings: ProviderListing[]) {
 
 /** Find a model's info from the cache, falling back to static knowledge. */
 export function resolveModelInfo(ref: string): ModelInfo | undefined {
+    return withCatalogPrice(listedModelInfo(ref));
+}
+
+/** What the provider's listing (as cached) or our tables say of a model. */
+function listedModelInfo(ref: string): ModelInfo | undefined {
     const parsed = parseModelRef(ref);
     if (!parsed) return undefined;
     const def = getProvider(parsed.provider);
@@ -392,11 +410,11 @@ export async function lookupModel(ref: string, signal?: AbortSignal): Promise<Mo
     const parsed = parseModelRef(ref);
     if (!parsed) return undefined;
     const cached = readCache().providers[parsed.provider]?.models.find((m) => m.id === parsed.id);
-    if (cached) return cached;
+    if (cached) return withCatalogPrice(cached);
     try {
         const client = await clientFor(parsed.provider);
         const models = await client.listModels(signal);
-        return models.find((m) => m.id === parsed.id);
+        return withCatalogPrice(models.find((m) => m.id === parsed.id));
     } catch {
         return undefined;
     }
@@ -495,7 +513,7 @@ export function smallModelFor(provider: string, listings?: ProviderListing[]): M
     if (!prefs) return undefined;
     for (const re of prefs) {
         const m = models.find((x) => re.test(x.id));
-        if (m) return m;
+        if (m) return withCatalogPrice(m);
     }
     return undefined;
 }
@@ -510,7 +528,8 @@ export function cachedListings(): ProviderListing[] {
     const out: ProviderListing[] = [];
     for (const def of allProviders()) {
         const e = c.providers[def.id];
-        if (e) out.push({ provider: def, models: e.models, status: "cached", fetchedAt: e.fetchedAt });
+        // With the catalog's prices, as every way of reading a model has them (withCatalogPrice): only the providers it prices are copied.
+        if (e) out.push({ provider: def, models: OPENROUTER_VENDOR[def.id] === undefined ? e.models : e.models.map(withCatalogPrice), status: "cached", fetchedAt: e.fetchedAt });
     }
     return out;
 }
