@@ -146,7 +146,7 @@ describe("usage.summary", () => {
         const s = await c.call<UsageSummary>("usage.summary", { days: 1 });
         expect(s.days).toBe(1);
         expect(s.interval).toBe("hour");
-        expect(s.sources).toHaveLength(3);
+        expect(s.sources).toHaveLength(4);
         expect(s.limits).toEqual(await c.call("limits.get"));
         expect((await c.call<UsageSummary>("usage.summary", { days: 90 })).interval).toBe("day");
         const mock = s.rows.find((r) => r.provider === "mock" && r.model === "mock-opus")!;
