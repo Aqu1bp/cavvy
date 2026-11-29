@@ -343,6 +343,9 @@ const ANTIGRAVITY: AgentCliDef = {
         command: "agy",
         product: "Antigravity CLI",
         install: "Install Antigravity's CLI (https://antigravity.google/docs/cli)",
+        // Its own installer (the Linux and macOS one on that page): a binary in ~/.local/bin, which it then sets up on the
+        // shell's PATH with `agy install`. Fetched first: piped, a failed download would still end as `bash` does, with 0.
+        installCommand: 'script="$(curl -fsSL https://antigravity.google/cli/install.sh)" && printf "%s\\n" "$script" | bash',
         // Run with no arguments, it signs in (and /logout signs out).
         signIn: "agy",
         signOut: "agy, then /logout",
