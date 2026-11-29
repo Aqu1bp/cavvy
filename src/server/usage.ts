@@ -30,11 +30,18 @@ const labels: Record<UsageSource, string> = { "claude-code": "Claude Code plan",
 const ORDER = ["claude-code", "codex", "plans", "api"] as const;
 
 /**
+ * The sign-in CLIs whose usage Cavvy records itself and that run on an account's plan. Not Claude Code or Codex
+ * (their own records are read, each a source of its own), and not OpenCode, which runs on a key as readily as on a
+ * plan and whose saved turns don't say which.
+ */
+const PLAN_CLIS = new Set(["antigravity", "grok"]);
+
+/**
  * A sign-in CLI running on its plan (as server/runs.ts billingOf has it): its usage is the plan's, shown at what the
  * API would have cost, not money spent. One given variables of its own may be sent to a paid API: counted as one.
  */
 function onPlan(provider: string): boolean {
-    if (getProvider(provider)?.auth !== "cli") return false;
+    if (!PLAN_CLIS.has(baseCli(provider)) || getProvider(provider)?.auth !== "cli") return false;
     const cfg = readAgentConfig(provider);
     return !(cfg?.env || cfg?.secretEnv);
 }
@@ -66,14 +73,19 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
             // Concrete models pin historical records to their own price. An
             // alias without a recorded resolution has no historical evidence;
             // do not silently price it as today's default model.
+            // A price of the tables' own first, then the catalog's list price for the model (providers/price-catalog.ts),
+            // then a family's latest as a guess.
+            const listed = catalogPrice(baseCli(provider), id);
             if (baseCli(provider) === "claude-code" || provider === "anthropic") {
                 const known = anthropicPricing(id);
-                models.set(key, known ? { ...resolveModelInfo(`anthropic:${id}`), provider: "anthropic", id, pricing: known.pricing, pricingEstimated: known.estimated || undefined } : undefined);
-            } else models.set(key, resolveModelInfo(`${baseCli(provider) === "codex" ? "openai" : provider}:${id}`));
-            // Not priced by a table of ours: the catalog's list price (providers/price-catalog.ts), if it has the model.
-            const found = models.get(key);
-            const listed = found?.pricing ? undefined : catalogPrice(baseCli(provider), id);
-            if (listed) models.set(key, { ...(found ?? { provider, id }), ...listed });
+                const pricing = known && !known.estimated ? known.pricing : listed?.pricing ?? known?.pricing;
+                models.set(key, pricing ? { ...resolveModelInfo(`anthropic:${id}`), provider: "anthropic", id, pricing, pricingEstimated: (pricing === known?.pricing && known.estimated) || undefined } : undefined);
+            } else {
+                const found = resolveModelInfo(`${baseCli(provider) === "codex" ? "openai" : provider}:${id}`);
+                // Its long-prompt rates too, where a table has the model's price and not those.
+                if (!found?.pricing) models.set(key, listed ? { ...(found ?? { provider, id }), ...listed } : found);
+                else models.set(key, !found.pricingLong && listed?.pricingLong ? { ...found, pricingLong: listed.pricingLong, longContextThreshold: listed.longContextThreshold } : found);
+            }
         }
         return models.get(key);
     };

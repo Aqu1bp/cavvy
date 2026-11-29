@@ -328,15 +328,9 @@ function enrichPricing(listings: ProviderListing[]) {
         m.contextWindow ??= g?.contextWindow;
         m.maxOutput ??= g?.maxOutput;
     }
-    // The first-party API providers whose own listing has no prices: the catalog's list prices (price-catalog.ts).
-    for (const l of listings) {
-        if (OPENROUTER_VENDOR[l.provider.id] === undefined) continue;
-        for (const m of l.models) if (!m.pricing) Object.assign(m, catalogPrice(l.provider.id, m.id));
-    }
     const or = listings.find((l) => l.provider.id === "openrouter");
-    if (!or || !or.models.length) return;
     const byId = new Map<string, ModelInfo>();
-    for (const m of or.models) byId.set(normId(m.id), m);
+    for (const m of or?.models ?? []) byId.set(normId(m.id), m);
     for (const l of listings) {
         const vendor = OPENROUTER_VENDOR[l.provider.id];
         if (vendor === undefined) continue;
@@ -348,6 +342,8 @@ function enrichPricing(listings: ProviderListing[]) {
                 m.pricingEstimated = true;
                 m.contextWindow ??= match.contextWindow;
             }
+            // Not on OpenRouter either (or it isn't set up): the catalog's list price (price-catalog.ts).
+            else Object.assign(m, catalogPrice(l.provider.id, m.id));
         }
     }
 }

@@ -150,7 +150,7 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
                         <span class="dim num">{pct(amount(s, m()), total())}</span>
                         <span class="dim usage-legend-more">
                             {m() === "tokens" ? `${costFigure(s)} at API prices` : `${tokens(processed(s))} tokens`}, {plural(s.sessions, "session")}
-                            <Show when={s.source !== "api" && accountCount(s.source) > 1}>, <a class="link-btn" href="#usage-accounts" onClick={(e) => { e.preventDefault(); document.getElementById("usage-accounts")?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); }}>{accountCount(s.source)} accounts</a></Show>
+                            <Show when={!byProvider(s.source) && accountCount(s.source) > 1}>, <a class="link-btn" href="#usage-accounts" onClick={(e) => { e.preventDefault(); document.getElementById("usage-accounts")?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); }}>{accountCount(s.source)} accounts</a></Show>
                         </span>
                     </li>}</For>
                 </ul>

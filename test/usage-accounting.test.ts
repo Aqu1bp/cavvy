@@ -214,15 +214,29 @@ test("a plan CLI's usage that Cavvy recorded is its plan's, priced at what the A
     utimesSync(file, now / 1000, now / 1000);
     const summary = await usageSummary(1, now);
     const row = summary.rows.find((r) => r.model === "gemini-4-neon-high")!;
-    // gemini-4-neon's list price: $3 in, $15 out, per million.
+    // At gemini-4-neon's list price, whatever the catalog has it at: a million tokens in, a tenth of that out.
+    const { catalogPrice } = await import("../src/providers/price-catalog");
+    const list = catalogPrice("gemini", "gemini-4-neon")!.pricing;
+    const want = list.input + list.output / 10;
     expect(row).toMatchObject({ plan: true, unknown: false, provider: "antigravity" });
-    expect(row.cost).toBeCloseTo(3 + 1.5);
-    expect(row.planEquivalent).toBeCloseTo(4.5);
+    expect(row.cost).toBeCloseTo(want);
+    expect(row.planEquivalent).toBeCloseTo(want);
     // A model nobody lists a price for stays unpriced, and says so.
     expect(summary.rows.find((r) => r.model === "no-such-model")).toMatchObject({ plan: true, unknown: true, cost: 0 });
     // Under "Other plans", not under API providers.
-    expect(summary.sources.find((s) => s.source === "plans")!.cost).toBeCloseTo(4.5);
+    expect(summary.sources.find((s) => s.source === "plans")!.cost).toBeCloseTo(want);
     expect(summary.sources.find((s) => s.source === "api")!.cost).toBe(0);
     expect(summary.accounts.filter((a) => a.provider === "antigravity").every((a) => a.source === "plans")).toBe(true);
+    rmSync(file);
+});
+
+test("Claude Code's and Codex's named instances, and OpenCode, aren't Other plans: only what Cavvy records for a plan CLI is", async () => {
+    const file = join(dir, "not-other-plans.jsonl");
+    const line = (model: string) => JSON.stringify({ t: "usage", usage: { inputTokens: 1000, outputTokens: 100 }, cost: 0, model, at: now - 1000, unknown: true });
+    writeFileSync(file, [line("opencode:openai/gpt-6-sol"), line("antigravity:gemini-4-neon")].join("\n") + "\n");
+    utimesSync(file, now / 1000, now / 1000);
+    const summary = await usageSummary(1, now);
+    expect(summary.accounts.find((a) => a.provider === "opencode")?.source).toBe("api");
+    expect(summary.accounts.find((a) => a.provider === "antigravity")?.source).toBe("plans");
     rmSync(file);
 });

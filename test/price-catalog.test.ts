@@ -6,23 +6,37 @@ import { PRICES } from "../src/providers/price-catalog.data";
 import { render, toCatalog } from "../scripts/update-prices";
 import { costOf } from "../src/providers/pricing";
 
+// A catalog of the tests' own: the checked-in one changes with the makers' prices.
+const FIX = {
+    openai: { "gpt-t": [1, 5, 0.05, 1.25, 272_000, 2, 7.5, 0.1, 2.5], "gpt-s": [2, 10, 0.1, null] },
+    google: { "gemini-n": [3, 15, 0.15, null] },
+    anthropic: { "claude-o-5": [4, 20, 0.2, 5] },
+};
+const at = (provider: string, id: string) => catalogPrice(provider, id, FIX);
+
 test("a CLI's model is priced as its maker's, under the id the CLI gives it", () => {
     // Codex's are OpenAI's.
-    expect(catalogPrice("codex", "gpt-6.1-terra")).toEqual({ pricing: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 }, longContextThreshold: 272_000, pricingLong: { input: 2, output: 7.5, cacheRead: 0.1, cacheWrite: 2.5 } });
-    // Antigravity names a model with its effort: the model's own price.
-    expect(catalogPrice("antigravity", "gemini-4-neon-high")?.pricing).toEqual(catalogPrice("gemini", "gemini-4-neon")!.pricing);
-    expect(catalogPrice("gemini", "models/gemini-4-neon")?.pricing).toMatchObject({ input: 3, output: 15 });
-    // A vendor prefix names the vendor, whoever lists it.
-    expect(catalogPrice("opencode", "openai/gpt-6.2-sol")?.pricing).toMatchObject({ input: 2, output: 10 });
-    expect(catalogPrice("vertex", "google/gemini-4-neon")?.pricing).toMatchObject({ input: 3, output: 15 });
-    // Not a model anyone lists a price for, or a provider with no vendor: nothing, never a guess.
-    expect(catalogPrice("codex", "codex-auto-review")).toBeUndefined();
-    expect(catalogPrice("ollama", "gpt-6.2-sol")).toBeUndefined();
-    expect(catalogPrice("codex", "gpt-99-nova")).toBeUndefined();
+    expect(at("codex", "gpt-t")).toEqual({ pricing: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 }, longContextThreshold: 272_000, pricingLong: { input: 2, output: 7.5, cacheRead: 0.1, cacheWrite: 2.5 } });
+    expect(at("codex", "gpt-s")).toEqual({ pricing: { input: 2, output: 10, cacheRead: 0.1 } });
+    // Antigravity names a model with its effort: the model's own price. Its Claude models are Anthropic's.
+    expect(at("antigravity", "gemini-n-high")).toEqual(at("gemini", "gemini-n"));
+    expect(at("antigravity", "claude-o-5-high")?.pricing).toMatchObject({ input: 4, output: 20 });
+    expect(at("gemini", "models/gemini-n")?.pricing).toMatchObject({ input: 3, output: 15 });
+    // A dated snapshot is its model.
+    expect(at("anthropic", "claude-o-5-20260101")?.pricing).toMatchObject({ input: 4 });
+    // A vendor prefix names the vendor; a CLI's own prefix leaves it to the name.
+    expect(at("opencode", "openai/gpt-s")?.pricing).toMatchObject({ input: 2, output: 10 });
+    expect(at("opencode", "opencode/claude-o-5")?.pricing).toMatchObject({ input: 4, output: 20 });
+    expect(at("vertex", "google/gemini-n")?.pricing).toMatchObject({ input: 3, output: 15 });
+    // Not a model anyone lists a price for: nothing, never a guess. Nor a gateway's or a local server's, whatever it's called.
+    expect(at("codex", "codex-auto-review")).toBeUndefined();
+    expect(at("codex", "gpt-99-nova")).toBeUndefined();
+    expect(at("ollama", "gpt-s")).toBeUndefined();
+    expect(at("openrouter", "openai/gpt-s")).toBeUndefined();
 });
 
 test("a long prompt is priced at the catalog's long rates", () => {
-    const model = { provider: "openai", id: "gpt-6.1-terra", ...catalogPrice("openai", "gpt-6.1-terra") };
+    const model = { provider: "openai", id: "gpt-t", ...at("openai", "gpt-t") };
     const use = (inputTokens: number) => ({ inputTokens, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0 });
     expect(costOf(use(100_000), model).usd).toBeCloseTo(0.1 + 5);
     expect(costOf(use(300_000), model).usd).toBeCloseTo(0.6 + 7.5);
@@ -56,12 +70,12 @@ test("the catalog in the repository is whole", () => {
 
 test("a fast turn of a newer GPT model with no fast price listed is guessed at twice its standard price", async () => {
     const { fastPriceGuessed } = await import("../src/providers/pricing");
-    const terra = { provider: "openai", id: "gpt-6.1-terra", ...catalogPrice("openai", "gpt-6.1-terra") };
+    const terra = { provider: "openai", id: "gpt-6.1-terra", pricing: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 } };
     const use = { inputTokens: 100_000, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0, fastMode: true };
     expect(fastPriceGuessed(terra)).toBe(true);
     expect(costOf(use, terra)).toMatchObject({ unknown: false });
     expect(costOf(use, terra).usd).toBeCloseTo(2 * (0.1 + 5));
     // A listed fast price is used as it is; another family's isn't guessed.
     expect(fastPriceGuessed({ ...terra, fastPricing: { input: 3, output: 9 } })).toBe(false);
-    expect(costOf(use, { provider: "google", id: "gemini-4-neon", ...catalogPrice("gemini", "gemini-4-neon") }).unknown).toBe(true);
+    expect(costOf(use, { provider: "google", id: "gemini-4-neon", pricing: { input: 3, output: 15 } }).unknown).toBe(true);
 });
