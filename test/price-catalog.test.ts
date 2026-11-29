@@ -98,6 +98,22 @@ test("an API provider's model is priced from the catalog when read, and the pric
         expect(resolveModelInfo(`gemini:${id}`)).not.toBe(first);
         // A CLI's models get no price here: what a plan's turn would have cost is Usage's to say.
         expect(resolveModelInfo(`antigravity:${id}`)?.pricing).toBeUndefined();
+        // A model the listing cache has, without a price: every way of reading it gives the catalog's, and the
+        // cache file is left as it was.
+        const { cachedListings, lookupModel } = await import("../src/providers/models");
+        const { paths } = await import("../src/config/paths");
+        const { mkdirSync, readFileSync } = await import("fs");
+        const { dirname } = await import("path");
+        const listed = Object.keys(PRICES.openai!)[0]!;
+        const want = catalogPrice("openai", listed)!.pricing;
+        const file = paths.modelCache();
+        mkdirSync(dirname(file), { recursive: true });
+        const saved = JSON.stringify({ version: 3, providers: { openai: { fetchedAt: Date.now(), fp: "fixture", models: [{ provider: "openai", id: listed, contextWindow: 123 }] } } });
+        await Bun.write(file, saved);
+        expect(resolveModelInfo(`openai:${listed}`)).toMatchObject({ pricing: want, contextWindow: 123 });
+        expect(await lookupModel(`openai:${listed}`)).toMatchObject({ pricing: want, contextWindow: 123 });
+        expect(cachedListings().find((l) => l.provider.id === "openai")!.models[0]).toMatchObject({ pricing: want });
+        expect(readFileSync(file, "utf8")).toBe(saved);
     } finally {
         isolated.cleanup();
     }

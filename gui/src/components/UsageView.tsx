@@ -133,7 +133,7 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
         : [["Cache reads", "Earlier context, read back from the cache", p.data.totals.costByType.cacheRead], ["Cache writes", "New context, stored in the cache", p.data.totals.costByType.cacheWrite], ["Uncached input", "New context sent without caching", p.data.totals.costByType.input], ["Output", "What the models wrote", p.data.totals.costByType.output], ...(p.data.totals.costByType.unallocated ? [["Unallocated", "Cost the provider reported without a split", p.data.totals.costByType.unallocated] as const] : [])] as const);
     const biggest = () => Math.max(0, ...types().map((t) => t[2]));
     return <div class="usage-dashboard" aria-label="Usage dashboard" data-hl={hl() ?? ""}>
-        <Show when={!noCost()} fallback={<Blank title="No cost to show"><p class="usage-blank-sub">No price is known for {unpriced().join(", ")}.</p></Blank>}><>
+        <Show when={!noCost()} fallback={<Blank title="No cost to show"><Show when={unpriced().length}><p class="usage-blank-sub">No price is known for {unpriced().join(", ")}.</p></Show></Blank>}><>
         <Section title="Total" sub={<>
             {m() === "tokens" ? "" : "At API prices. "}In the last {rangeLabel(p.data.days)}, across {plural(p.data.sessions, "session")}.
             <Show when={m() === "cost" && unpriced().length}> No price is known for {unpriced().join(", ")}, so {unpriced().length === 1 ? "its" : "their"} usage isn't in the cost.</Show>

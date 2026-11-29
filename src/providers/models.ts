@@ -410,11 +410,11 @@ export async function lookupModel(ref: string, signal?: AbortSignal): Promise<Mo
     const parsed = parseModelRef(ref);
     if (!parsed) return undefined;
     const cached = readCache().providers[parsed.provider]?.models.find((m) => m.id === parsed.id);
-    if (cached) return cached;
+    if (cached) return withCatalogPrice(cached);
     try {
         const client = await clientFor(parsed.provider);
         const models = await client.listModels(signal);
-        return models.find((m) => m.id === parsed.id);
+        return withCatalogPrice(models.find((m) => m.id === parsed.id));
     } catch {
         return undefined;
     }
@@ -513,7 +513,7 @@ export function smallModelFor(provider: string, listings?: ProviderListing[]): M
     if (!prefs) return undefined;
     for (const re of prefs) {
         const m = models.find((x) => re.test(x.id));
-        if (m) return m;
+        if (m) return withCatalogPrice(m);
     }
     return undefined;
 }
@@ -528,7 +528,8 @@ export function cachedListings(): ProviderListing[] {
     const out: ProviderListing[] = [];
     for (const def of allProviders()) {
         const e = c.providers[def.id];
-        if (e) out.push({ provider: def, models: e.models, status: "cached", fetchedAt: e.fetchedAt });
+        // With the catalog's prices, as every way of reading a model has them (withCatalogPrice): only the providers it prices are copied.
+        if (e) out.push({ provider: def, models: OPENROUTER_VENDOR[def.id] === undefined ? e.models : e.models.map(withCatalogPrice), status: "cached", fetchedAt: e.fetchedAt });
     }
     return out;
 }
