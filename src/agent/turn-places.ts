@@ -482,6 +482,8 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     place.removed = ours.reduce((n, f) => n + f.removed, 0);
     place.top = [...ours].sort((a, b) => b.added + b.removed - (a.added + a.removed)).slice(0, TOP).map((f) => ({ path: f.path, change: changeOf(f.change), added: f.added, removed: f.removed }));
     place.paths = ours.map((f) => f.path);
+    const renamed = ours.filter((f) => f.from !== undefined);
+    if (renamed.length) place.renamed = Object.fromEntries(renamed.map((f) => [f.path, f.from!]));
     if (moved) {
         const commits = await run(w.real, ["rev-list", "--count", `${from}..HEAD`, "--"], { deadline, pin: w }).catch(() => undefined);
         const count = Number(commits?.out.toString().trim());

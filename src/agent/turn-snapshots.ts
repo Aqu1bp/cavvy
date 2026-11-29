@@ -269,7 +269,8 @@ function validPlaces(value: unknown): value is TurnPlace[] {
         && count(p.files) && count(p.added) && count(p.removed) && count(p.commits)
         && (p.from === undefined || (typeof p.from === "string" && OID.test(p.from))) && (p.paths === undefined || (Array.isArray(p.paths) && p.paths.every((f: unknown) => typeof f === "string" && safePath(f))))
         && (p.others === undefined || validOthers(p.others))
-        && (p.frozen === undefined || (!!p.frozen && typeof p.frozen === "object" && Object.entries(p.frozen).every(([f, v]: [string, any]) => safePath(f) && !!v && [v.o, v.n].every((e) => e === undefined || (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && OID.test(e[1]))))))
+        && (p.frozen === undefined || (!!p.frozen && typeof p.frozen === "object" && Object.entries(p.frozen).every(([f, v]: [string, any]) => safePath(f) && !!v && (v.f === undefined || (typeof v.f === "string" && safePath(v.f))) && [v.o, v.n].every((e) => e === undefined || (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && OID.test(e[1]))))))
+        && (p.renamed === undefined || (!!p.renamed && typeof p.renamed === "object" && Object.entries(p.renamed).every(([a, b]) => safePath(a) && typeof b === "string" && safePath(b))))
         && (p.top === undefined || (Array.isArray(p.top) && p.top.every((f: any) => !!f && typeof f.path === "string" && ["added", "modified", "deleted"].includes(f.change) && count(f.added) && count(f.removed)))));
 }
 /** Saved names of who else worked somewhere (TurnOther). */
@@ -782,7 +783,8 @@ export class TurnSnapshots {
      */
     private async freeze(w: Checked, place: TurnPlace, root: string, deadline: number): Promise<TurnPlace["frozen"]> {
         if (!place.from || !place.paths?.length) return undefined;
-        const listed = await git(root, ["ls-tree", "-z", "-r", place.from, "--", ...place.paths], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } });
+        const was = (path: string) => own(place.renamed, path) ?? path;
+        const listed = await git(root, ["ls-tree", "-z", "-r", place.from, "--", ...new Set(place.paths.map(was))], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } });
         if (listed.code || listed.cut) return undefined;
         const old = new Map<string, Entry>();
         for (const rec of listed.out.toString("utf-8").split("\0")) {
@@ -792,6 +794,9 @@ export class TurnSnapshots {
         const changes: Change[] = [];
         for (const path of place.paths) {
             if (Date.now() > deadline) return undefined;
+            // Only inside the worktree: no folder on the way swapped for a link to somewhere else.
+            const parts = path.split("/");
+            for (let i = 1; i < parts.length; i++) if ((await lstat(join(w.real, ...parts.slice(0, i))).catch(() => undefined))?.isSymbolicLink()) return undefined;
             const abs = join(w.real, path);
             const st = await lstat(abs).catch(() => undefined);
             let now: Entry | undefined;
@@ -801,12 +806,12 @@ export class TurnSnapshots {
                 if (!buf) return undefined;
                 now = { mode: st.mode & 0o111 ? "100755" : "100644", oid: await this.store(buf) };
             } else if (st) return undefined;
-            changes.push({ path, change: "modified", old: old.get(path), now });
+            changes.push({ path, change: "modified", old: old.get(was(path)), now, ...(was(path) !== path ? { from: was(path) } : {}) });
         }
         // The versions it began from, out of the repository's objects (which a worktree shares), into this session's.
         await this.keep(changes, root, deadline);
         await this.writeOut();
-        return Object.fromEntries(changes.map((c) => [c.path, { ...(c.old ? { o: [c.old.mode, c.old.oid] as [string, string] } : {}), ...(c.now ? { n: [c.now.mode, c.now.oid] as [string, string] } : {}) }]));
+        return Object.fromEntries(changes.map((c) => [c.path, { ...(c.old ? { o: [c.old.mode, c.old.oid] as [string, string] } : {}), ...(c.now ? { n: [c.now.mode, c.now.oid] as [string, string] } : {}), ...(c.from ? { f: c.from } : {}) }]));
     }
 
     /** A place's review from what its turn kept (TurnPlace.frozen): as the turn left its files, whatever came after. */
@@ -816,8 +821,8 @@ export class TurnSnapshots {
         const all = Object.entries(place.frozen ?? {}).map(([path, f]): Change => {
             const old = entry(f.o), now = entry(f.n);
             // `indexed`: both sides from what was kept, not the disk.
-            return { path, old, now, indexed: true, change: !old ? "added" : !now ? "deleted" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified", kind: (now ?? old)?.mode === "120000" ? "link" : undefined };
-        }).filter((c) => !(c.old && c.now && c.old.oid === c.now.oid && c.old.mode === c.now.mode));
+            return { path, old, now, indexed: true, ...(f.f ? { from: f.f } : {}), change: !old ? "added" : !now ? "deleted" : f.f ? "renamed" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified", kind: (now ?? old)?.mode === "120000" ? "link" : undefined };
+        }).filter((c) => c.from || !(c.old && c.now && c.old.oid === c.now.oid && c.old.mode === c.now.mode));
         const deadline = Date.now() + 20_000;
         const root = this.root ?? this.cwd;
         try {
@@ -1330,7 +1335,7 @@ export class TurnSnapshots {
                     who = undefined;
                 }
                 // Others' edits there are theirs: off its list.
-                const theirs = (w: Worktree) => new Set((who?.get(w.path)?.files ?? []).map((p) => holder(p)).filter((h) => h?.folder === w.path).map((h) => h!.rel));
+                const theirs = (w: Worktree) => new Set((who?.get(w.path)?.files ?? []).map((p) => holder(p)).filter((h) => h?.folder === w.path).map((h) => h!.rel).filter((p) => !files.get(w.path)?.has(p)));
                 captured.worked = await eachLimited(worked, 4, (w) => summarize(w, until, { startedAt, since: from, mark: mark(w), files: loose.has(w.path) ? undefined : files.get(w.path), theirs: theirs(w) }));
                 for (const [i, place] of captured.worked.entries()) {
                     const them = who?.get(place.path)?.who;

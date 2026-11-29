@@ -1763,7 +1763,9 @@ export interface TurnPlace {
      * With `from`: each of those files as it was when the turn began (`o`) and as the turn left it (`n`), [mode, blob],
      * kept in the session's store: its review shows them so, whatever later turns do there. Kept on the server: never sent.
      */
-    frozen?: Record<string, { o?: [string, string]; n?: [string, string] }>;
+    frozen?: Record<string, { o?: [string, string]; n?: [string, string]; f?: string }>;
+    /** With `from`: the turn's renamed files there, each to the path it had before. Kept on the server: never sent. */
+    renamed?: Record<string, string>;
     /**
      * Who else in this app worked there while the turn ran (another session, or a sub-agent of one), where what the turn
      * did there can't be told from what they did (it ran a command there): some of its files may be theirs.

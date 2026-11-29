@@ -1362,14 +1362,20 @@ export class Agent {
             this.workingAt = e.cwd;
         } else if (e.type === "tool_start") {
             const here = this.workingAt ?? this.state.cwd;
-            // A sub-agent's launch writes nothing itself: its own steps say where it worked.
-            if (!readsOnly(e) && !SPAWNS_AGENT.has(e.call.name)) reachFrom(snapshots, e, here);
+            // A sub-agent's launch writes nothing itself (its own steps say where it worked), nor does moving to a worktree.
+            if (!readsOnly(e) && !SPAWNS_AGENT.has(e.call.name) && !MOVES.has(e.call.name)) reachFrom(snapshots, e, here);
         } else if (e.type === "subagent") {
             // Its own folder (as it says, or as it was started in): where its commands run.
             let inner = e.event, id = e.parentId;
-            while (inner.type === "subagent") (id = inner.parentId), (inner = inner.event);
+            // Without one said, it works where the agent that started it does (the nearest that said).
+            let at = this.subCwd.get(id) ?? this.workingAt ?? this.state.cwd;
+            while (inner.type === "subagent") {
+                id = inner.parentId;
+                inner = inner.event;
+                at = this.subCwd.get(id) ?? at;
+            }
             if (inner.type === "cwd") this.subCwd.set(id, inner.cwd);
-            else if (inner.type === "tool_start" && !readsOnly(inner) && !SPAWNS_AGENT.has(inner.call.name)) reachFrom(snapshots, inner, this.subCwd.get(id));
+            else if (inner.type === "tool_start" && !readsOnly(inner) && !SPAWNS_AGENT.has(inner.call.name) && !MOVES.has(inner.call.name)) reachFrom(snapshots, inner, at);
         }
     }
 
@@ -4358,9 +4364,10 @@ function readsOnly(e: Extract<AgentEvent, { type: "tool_start" }>): boolean {
  */
 export function writesOf(call: { id?: string; name: string; input?: Record<string, unknown>; category?: string }, here?: string): { files: string[]; named: string[] } {
     const none = { files: [], named: [] };
-    if (call.category === "read" || call.category === "network" || SPAWNS_AGENT.has(call.name)) return none;
+    if (call.category === "read" || call.category === "network" || SPAWNS_AGENT.has(call.name) || MOVES.has(call.name)) return none;
     const e: Extract<AgentEvent, { type: "tool_start" }> = { type: "tool_start", call: { type: "tool_call", id: call.id ?? "", name: call.name, input: call.input ?? {} }, title: call.name };
     if (readsOnly(e)) return none;
+    here = ranIn(e, here);
     const files = editedBy(e, here);
     return files.length ? { files, named: [] } : { files: [], named: [...(here ? [here] : []), ...reachedBy(e, here)] };
 }
@@ -4371,6 +4378,18 @@ const CLI_READS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFet
 /** The calls that start a sub-agent (Cavvy's, Claude Code's). */
 const SPAWNS_AGENT = new Set(["Task", "Agent", DELEGATE_TOOL]);
 
+/** Where a command runs: a shell command that begins by moving (`cd <folder> && …`, as Codex shows one run elsewhere) runs there. */
+function ranIn(e: Extract<AgentEvent, { type: "tool_start" }>, here?: string): string | undefined {
+    const command = (e.call.input as { command?: unknown } | undefined)?.command;
+    if (!SHELL_TOOL.test(e.call.name) || typeof command !== "string") return here;
+    const [first, dir, then] = shellWords(command);
+    if (first !== "cd" || !dir || then !== "&&" || /[$`]/.test(dir)) return here;
+    return isAbsolute(dir) ? dir : here ? resolve(here, dir) : here;
+}
+
+/** The calls that only move the agent to another worktree: they write nothing there. */
+const MOVES = new Set(["EnterWorktree", "ExitWorktree"]);
+
 /** The tools that write one file, at the path they name: what they change is that file and nothing else. */
 const FILE_EDITS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
@@ -4379,6 +4398,7 @@ const FILE_EDITS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
  * (`here`, when known) and every path it names, since what it changes there can't be told from its input.
  */
 function reachFrom(snapshots: TurnSnapshots, e: Extract<AgentEvent, { type: "tool_start" }>, here?: string) {
+    here = ranIn(e, here);
     const files = editedBy(e, here);
     if (files.length) snapshots.reach(files, "file");
     else snapshots.reach([...(here ? [here] : []), ...reachedBy(e, here)]);

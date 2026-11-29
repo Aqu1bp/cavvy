@@ -346,3 +346,51 @@ test("a worktree where all that changed was another session's edits isn't the tu
     expect(info.places ?? []).toEqual([]);
     session.release();
 });
+
+test("moving into a worktree (EnterWorktree) isn't writing there: another session's changes there stay off the card", async () => {
+    const { session, run } = setup(async (turn, wt) => {
+        turn.sink.emit(call("EnterWorktree", { path: wt }));
+        write(wt, "theirs-new.txt", "theirs\n");
+    });
+    const info = await run();
+    expect(info.places ?? []).toEqual([]);
+    session.release();
+});
+
+test("a file both this turn and another session edited, where this turn also ran a command, stays on its card", async () => {
+    let wtSeen = "";
+    const others = (folders: string[]) => new Map(folders.map((f) => [f, { who: [], files: f === wtSeen ? [join(f, "shared.txt")] : [] }]));
+    const { session, run, wt } = setup(async (turn, w) => {
+        turn.sink.emit(call("Edit", { file_path: join(w, "shared.txt"), old_string: "", new_string: "ours\n" }));
+        turn.sink.emit(call("Bash", { command: `cd ${w} && bun run fmt` }));
+        write(w, "shared.txt", "ours\n");
+    }, undefined, others);
+    wtSeen = wt;
+    const info = await run();
+    expect(info.places?.map((p) => p.top?.map((f) => f.path))).toEqual([["shared.txt"]]);
+    session.release();
+});
+
+test("a Claude Code sub-agent's command that names no path counts where the agent works", async () => {
+    const { session, run } = setup(async (turn, wt) => {
+        turn.sink.emit({ type: "cwd", cwd: wt });
+        // No cwd of its own said: it works where the agent does.
+        turn.sink.emit({ type: "subagent", parentId: "t-sub", label: "helper", event: call("Bash", { command: "bun run generate" }) });
+        write(wt, "generated.txt", "made\n");
+    });
+    const info = await run();
+    expect(info.places?.map((p) => p.top?.map((f) => f.path))).toEqual([["generated.txt"]]);
+    session.release();
+});
+
+test("a command shown as `cd <folder> && …` (Codex's, run elsewhere) counts there, not where the agent works too", async () => {
+    const { session, run, cwd } = setup(async (turn, wt) => {
+        turn.sink.emit({ type: "cwd", cwd: wt });
+        turn.sink.emit(call("Bash", { command: `cd ${cwd} && bun run generate` }));
+        // Another session at work in the worktree meanwhile.
+        write(wt, "theirs-new.txt", "theirs\n");
+    });
+    const info = await run();
+    expect(info.places ?? []).toEqual([]);
+    session.release();
+});
