@@ -35,8 +35,8 @@ interface Webview extends HTMLElement {
 
 export interface PaneToolsOptions {
     id: Accessor<string>;
-    /** The desktop app's own page, not frames from a headless Chrome. */
-    native: boolean;
+    /** The desktop app's own page, not frames from a headless Chrome (it can become one while the pane is up). */
+    native: () => boolean;
     tab: Accessor<BrowserTabInfo | undefined>;
     status: Accessor<PaneStatus>;
     view: Accessor<PageView | undefined>;
@@ -76,7 +76,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
     /** The desktop app's page for the current tab, when it has one. */
     const webview = (): Webview | undefined => {
         const target = o.tab()?.targetId;
-        if (!o.native || !target) return undefined;
+        if (!o.native() || !target) return undefined;
         const key = Object.entries(hostedTargets()).find(([, t]) => t === target)?.[0];
         return (key ? document.querySelector<Webview>(`webview[data-key="${key}"]`) : null) ?? undefined;
     };
@@ -112,7 +112,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
             setFound(undefined);
             return clearFound();
         }
-        if (o.native) {
+        if (o.native()) {
             const view = webview();
             if (!view) return;
             listen(view);
@@ -131,7 +131,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
     };
     /** What a search marked in the page, gone. */
     const clearFound = () => {
-        if (o.native) return webview()?.stopFindInPage("clearSelection");
+        if (o.native()) return webview()?.stopFindInPage("clearSelection");
         const tab = o.tab()?.id;
         if (tab !== undefined) void rpc.call("browser.find", { id: o.id(), tab, query: "" }).catch(() => undefined);
     };
@@ -142,7 +142,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
         const mark = addressMark(o.address(), document.activeElement);
         if (mark || !finding()) fromAddress = mark;
         // Where they were in the page, to go back to as it closes (the search moves the page's focus to what it finds).
-        const key = o.native && !finding() && !fromAddress ? keyOf(o.tab()?.targetId) : undefined;
+        const key = o.native() && !finding() && !fromAddress ? keyOf(o.tab()?.targetId) : undefined;
         if (key) electron?.browserPageFocus?.(key, "keep");
         findOpens++;
         setMenuOpen(false);
@@ -163,7 +163,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
         const mark = fromAddress;
         fromAddress = undefined;
         if (!backToAddress(o.address(), mark)) {
-            if (o.native) {
+            if (o.native()) {
                 webview()?.focus();
                 const key = keyOf(o.tab()?.targetId);
                 if (key) electron?.browserPageFocus?.(key, "restore");
@@ -194,11 +194,11 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
         };
         root?.addEventListener("keydown", key, true);
         // In the desktop app the page has the keyboard itself: the app tells which page was asked (browser-host.ts).
-        const off = o.native ? electron?.onBrowser((e) => {
-            if (e.key !== keyOf(o.tab()?.targetId)) return;
+        const off = electron?.onBrowser((e) => {
+            if (!o.native() || e.key !== keyOf(o.tab()?.targetId)) return;
             if (e.type === "find") openFind();
             else if (e.type === "reload") o.reload();
-        }) : undefined;
+        });
         onCleanup(() => {
             root?.removeEventListener("keydown", key, true);
             off?.();
@@ -279,7 +279,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
     const shownAt = () => {
         const d = o.view()?.device;
         // The desktop app's page is placed clear of the panel's edge handle (lib/page-follow.ts): its scale as placed.
-        const s = o.native ? shownBrowser() : undefined;
+        const s = o.native() ? shownBrowser() : undefined;
         const placed = s?.by === "pane" && s.fit && s.page ? Math.min(s.box.width / s.page.width, s.box.height / s.page.height) : undefined;
         const pct = d ? Math.round((placed ?? fitScale(o.box(), d)) * 100) : 100;
         return pct > 0 && pct < 100 ? pct : undefined;
@@ -296,7 +296,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
         }
     };
     createEffect(() => {
-        if (!o.native) return;
+        if (!o.native()) return;
         const view = webview();
         if (zoomed && zoomed !== view) setZoom(zoomed, 1);
         zoomed = view;
@@ -330,7 +330,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
             </button>
             <Menu label="Page tools" open={menuOpen()} anchor={() => menuButton} onClose={() => setMenuOpen(false)} align="end" width={244}>
                 {item(Search, () => "Find in page", openFind, () => ({ disabled: !o.tab(), kbd: mod === "⌘" ? "⌘+F" : "Ctrl+F" }))}
-                <Show when={o.native && electron?.browserDevTools}>{item(SquareTerminal, () => "Open DevTools", devTools, () => ({ disabled: !o.tab() }))}</Show>
+                <Show when={o.native() && electron?.browserDevTools}>{item(SquareTerminal, () => "Open DevTools", devTools, () => ({ disabled: !o.tab() }))}</Show>
                 <div class="menu-sep" />
                 {item(Maximize, () => "Fill pane", () => pick(undefined), () => ({ checked: !o.view()?.device }))}
                 <For each={DEVICES}>

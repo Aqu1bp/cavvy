@@ -36,6 +36,7 @@ import { expandCommand, pluginCommandFor, slashCommand } from "../commands/custo
 import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
 import { MODE_INFO, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
+import { getServer } from "../servers/store";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { SessionSignIns, signInAction, signInAsks, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
 import { SERVER_TOOL_NAMES, SERVER_TOOLS, servedServerName } from "../tools/server-tools";
@@ -747,7 +748,7 @@ export class Runtime {
         private engine: Engine,
         readonly ws: Workspace,
         session: Session,
-        opts: { mode?: PermissionMode; resumed: boolean; side?: SideChatOrigin },
+        opts: { mode?: PermissionMode; resumed: boolean; guestOf?: string; side?: SideChatOrigin },
     ) {
         this.session = session;
         this.side = opts.side;
@@ -793,8 +794,31 @@ export class Runtime {
         this.workingIn = session.workdir ? this.worktreeAt(session.workdir) : undefined;
         this.placeAgent(parseModelRef(session.model ?? "")?.provider);
         this.toolState.background!.onChange(() => this.syncBackground());
+        if (opts.guestOf !== undefined) {
+            this.lentTo = opts.guestOf;
+            this.toolState.forAnother = true;
+        }
+        // Its pages were on the user's Mac, which went away while it wasn't open here: its agent's next call is told (browser-tools.ts).
+        if (engine.takeMacBrowserLost(this.id)) this.toolState.lentBrowserLost = "";
         // The browser exists from the start, so the window hears of the first page the agent opens (it makes no process until then).
-        this.toolState.browser = new BrowserSession({ root: ws.cwd, settings: () => this.settings(), refuse: (url, approved) => this.checker.urlRefusal(url, approved), far: engine.away });
+        // For a guest session lending this Mac's browser to a server: no file: URLs, a profile of that server's own (its
+        // entry here: a server removed and another added under its name starts with no cookies, one put back with Undo
+        // keeps them), and all traffic proxied through the server's SOCKS5 forward.
+        this.toolState.browser = new BrowserSession({
+            root: ws.cwd,
+            settings: () => this.settings(),
+            refuse: (url, approved) => this.checker.urlRefusal(url, approved),
+            far: engine.away,
+            ...(opts.guestOf !== undefined
+                ? {
+                      allowFile: false,
+                      profile: lentProfile(opts.guestOf),
+                      proxy: engine.serverProxy(opts.guestOf),
+                      onInUse: () => engine.guestTouched(this),
+                      pool: { idleMs: engine.guestIdleMs },
+                  }
+                : {}),
+        });
         this.toolState.browser.onChange(() => this.engine.sendBrowser(this.id, this.browser.state()));
         // So does the simulator, so the window hears when the agent starts or uses one (it starts nothing until then).
         this.toolState.simulator = new SimulatorSession({ settings: () => this.settings() });
@@ -6018,7 +6042,8 @@ export class Runtime {
     async lend(tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; isError?: boolean; images?: ImagePart[] }> {
         await this.ready.catch(() => undefined);
         const agent = this.agent;
-        if (!agent) return { text: "Cavvy on your Mac has no model set up yet, which it needs before it lends its Simulator. Ask the user to set one up there.", isError: true };
+        // The browser's answer begins as its other "not now" answers do: the session there then uses its own (browser-tools.ts).
+        if (!agent) return { text: tool.name.startsWith("Browser") ? "Your Mac's browser isn't available now: Cavvy there has no model set up yet." : "Cavvy on your Mac has no model set up yet, which it needs before it lends its Simulator. Ask the user to set one up there.", isError: true };
         this.lending++;
         this.lastLent = Date.now();
         try {
@@ -6099,4 +6124,10 @@ export class Runtime {
             await this.saveTurns(logs);
         }
     }
+}
+
+/** The browser profile a server's sessions use on this Mac: its name, and when this entry for it was added. */
+export function lentProfile(server: string): string {
+    const added = getServer(server)?.addedAt;
+    return added ? `server:${server}:${added}` : `server:${server}`;
 }

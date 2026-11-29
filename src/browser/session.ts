@@ -14,6 +14,7 @@ import { forward, parseInput, usesTab } from "./interact";
 import { findInPage, type FindResult } from "./find";
 import { AGENT_VIEWPORT, BrowserError, MAX_SIDE, MIN_SIDE, type Frame, type Page, type PageHooks, type Viewport } from "./page";
 import { acquirePool, lostBrowser, releasePool, type BrowserPool, type PoolClient, type PoolOptions } from "./pool";
+import type { BrowserProxy } from "../servers/socks";
 import { addressToUrl, checkUrl, hostOf, type BrowserApproval } from "./url-policy";
 
 /** A session's tabs at most: each is a page in the browser's memory. */
@@ -30,6 +31,14 @@ const ANNOUNCE_MS = 40;
 export interface SessionOptions {
     root: string;
     settings: () => Settings;
+    /** Explicit profile key (for a lent server browser, derived from the server's name on the Mac). */
+    profile?: string;
+    /** Whether file: URLs inside `root` may open (false for a lent server browser). */
+    allowFile?: boolean;
+    /** SOCKS5 proxy for a lent server browser. */
+    proxy?: BrowserProxy;
+    /** Called when the desktop app reports a tab of this session is on screen or used (keeps guest sessions alive). */
+    onInUse?: () => void;
     /** Why the permission rules (deny rules) keep a page from being at this address, if they do. */
     refuse?: (url: string, approved?: BrowserApproval) => string | undefined;
     /** Its pane is watched over a network (a session on a server): the pictures are lighter while a page moves (Page.startScreencast). */
@@ -155,6 +164,10 @@ export class BrowserSession implements PoolClient {
 
     busy(): boolean {
         return this.calls > 0;
+    }
+
+    inUse() {
+        this.o.onInUse?.();
     }
 
     /**
@@ -303,7 +316,7 @@ export class BrowserSession implements PoolClient {
         if (this.disposed) throw new BrowserError("This session's browser was closed.");
         if (!browserSettings(this.o.settings()).enabled) throw new BrowserError(TURNED_OFF);
         if (this.tabs.size + this.opening >= MAX_TABS) throw new BrowserError(`This session already has ${MAX_TABS} tabs open. Close one first (BrowserNavigate action=close_tab). ${this.tabsText()}`);
-        const pool = (this.pool ??= acquirePool({ root: this.o.root, settings: this.o.settings, ...this.o.pool }, this));
+        const pool = (this.pool ??= acquirePool({ root: this.o.root, settings: this.o.settings, profile: this.o.profile, allowFile: this.o.allowFile, proxy: this.o.proxy, ...this.o.pool }, this));
         this.crashed = false;
         this.announce();
         let page: Page;
@@ -437,10 +450,55 @@ export class BrowserSession implements PoolClient {
         }
     }
 
+    /**
+     * Reopens a list of tab addresses in order and selects `activeIndex` (used when moving tabs from a server's
+     * Chrome onto this Mac). Refuses before opening anything if any of them may not open here, or they don't all fit.
+     */
+    async openTabs(urls: string[], activeIndex?: number): Promise<void> {
+        const list = urls.slice(0, MAX_TABS);
+        if (!list.length) {
+            await this.openTab("human");
+            return;
+        }
+        const checked = list.map((raw) => {
+            const trimmed = raw.trim();
+            if (!trimmed || trimmed === "about:blank") return { kind: "blank" as const };
+            const url = addressToUrl(trimmed);
+            if (!url) return { kind: "refused" as const, error: `"${redact(trimmed).slice(0, 100)}" isn't an address.` };
+            const c = checkUrl(url, this.o.root, { allowFile: this.o.allowFile });
+            if (!c.ok) return { kind: "refused" as const, error: c.error };
+            const refused = this.refuse(c.url, { host: hostOf(c.url) });
+            if (refused) return { kind: "refused" as const, error: `${redact(c.url).slice(0, 100)} can't be opened: ${refused}` };
+            return { kind: "url" as const, url: c.url };
+        });
+        // All of them or none: the caller closes each tab where it was, and one that didn't open here would be lost.
+        const refused = checked.find((c) => c.kind === "refused");
+        if (refused) throw new BrowserError((refused as { error: string }).error);
+        if (this.tabs.size + this.opening + checked.length > MAX_TABS) throw new BrowserError(`This session already has ${this.tabs.size} tabs open here: close some first.`);
+        const opened: { id: number; page: Page; url?: string }[] = [];
+        for (const item of checked) {
+            const page = await this.openTab("human");
+            const id = this.idOf(page);
+            if (id !== undefined) opened.push({ id, page, url: item.kind === "url" ? item.url : undefined });
+        }
+        if (!opened.length) return;
+        const want = activeIndex !== undefined && activeIndex >= 0 && activeIndex < opened.length ? opened[activeIndex]!.id : opened[0]!.id;
+        await this.switchTab(want);
+        // Every non-blank tab at once. One that couldn't open (an unreachable address, a certificate refused here) would be
+        // lost when the caller closes where it was: then none of them moves, and the caller is told which.
+        const loads = opened.filter((t) => t.url);
+        const results = await Promise.allSettled(loads.map((t) => this.run(() => t.page.goto(t.url!))));
+        const failed = results.findIndex((r) => r.status === "rejected");
+        if (failed < 0) return;
+        for (const t of opened) await this.closeTab(t.id).catch(() => undefined);
+        const why = (results[failed] as PromiseRejectedResult).reason;
+        throw new BrowserError(why instanceof Error ? why.message : `${redact(loads[failed]!.url!).slice(0, 100)} didn't open here.`);
+    }
+
     private async humanGoto(page: Page, text: string) {
         const url = addressToUrl(text);
         if (!url) throw new BrowserError(`"${redact(text).slice(0, 100)}" isn't an address. Type a URL like localhost:3000 or https://example.com.`);
-        const checked = checkUrl(url, this.o.root);
+        const checked = checkUrl(url, this.o.root, { allowFile: this.o.allowFile });
         if (!checked.ok) throw new BrowserError(checked.error);
         // The person asks for the host themselves: only a deny rule (or the rules for a file) stops them.
         const refused = this.refuse(checked.url, { host: hostOf(checked.url) });

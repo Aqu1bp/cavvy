@@ -3694,9 +3694,9 @@ export class Agent {
         }
 
         // A tool another machine lends: no freer than that machine's own default (tools/lent.ts).
-        const lender = lentMode(tool.name);
+        const lender = lentMode(tool.name, this.state);
         // Read with it: what the reviewer or the user allows from here on was decided under this one.
-        if (lender) this.lentDecided.set(call, lentAs());
+        if (lender) this.lentDecided.set(call, lentAs(tool.name));
         const mode = lender ? narrowerMode(this.o.mode.get(), lender) : this.o.mode.get();
         let decision = this.o.checker.check(tool, input, mode, this.state.cwd, { memoryDir: this.o.memoryDir });
         if (decision.behavior === "deny") return { result: this.errorResult(call, decision.reason ?? "Permission denied", undefined, quiet) };
