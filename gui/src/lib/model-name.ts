@@ -11,6 +11,11 @@ export function modelName(ref: string, sessionId?: string): string {
     return shortModelRef(ref) ?? ref;
 }
 
+/** A run's model as the picker names it: "Opus 5.5" for the "Opus 5.5 (claude-opus-5-5)" the run was started with. */
+export function runModelName(r: { model: string; modelName: string }): string {
+    return named({ name: r.modelName, id: r.model });
+}
+
 /**
  * The model that drafted something (Generate, Suggest), for their tooltips: its name, with its provider's in front when
  * the name doesn't say it ("Claude Code (Default)" for Claude Code's "Default (recommended)"; "Mock Haiku" as it is).

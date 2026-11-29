@@ -40,3 +40,14 @@ bun scripts/test-shard.ts --timings /tmp/junit/*/*.xml
 ```
 
 Branch protection requires the `ci` check, which passes only when every other job did.
+
+## Model prices
+
+Prices come from two places. The hand-kept tables (`src/providers/anthropic-models.ts`, `openai-responses.ts`, `fast-mode.ts`) hold what no price list says: fast mode, older models' long-prompt rates. Everything else is `src/providers/price-catalog.data.ts`, generated from [models.dev](https://models.dev)'s public list:
+
+```
+bun run prices:update            # fetch and rewrite the catalog
+bun run prices:update --check    # exit 1 if it would change
+```
+
+The **Model prices** workflow runs it every Monday and opens a pull request when something changed; run it yourself when a new model shows up without a price in between. The app reads the file it ships with and never fetches prices itself. A table's price wins over the catalog's. A CLI's model is priced as its maker's, under the id the CLI gives it (`gemini-4-neon-high` is `gemini-4-neon`).

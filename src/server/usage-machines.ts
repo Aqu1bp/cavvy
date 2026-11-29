@@ -12,7 +12,7 @@ export interface UsageAsk {
 
 /** How long a server has to answer: its own reading is bounded (usage-reader.ts), and the panel waits on this. */
 const ASK_MS = 60_000;
-const SOURCES: UsageSource[] = ["claude-code", "codex", "api"];
+const SOURCES: UsageSource[] = ["claude-code", "codex", "plans", "api"];
 const MOST = { rows: 500, accounts: 2000, series: 2500 };
 
 /** No more than any real figure (tokens, dollars, a time in ms): sums of them stay finite. */
@@ -33,7 +33,7 @@ function totals(v: unknown): UsageTotals {
 type Full<T> = T & UsageTotals;
 function row(v: unknown): Full<UsageRow> {
     const o = obj(v);
-    return { ...totals(o), provider: text(o.provider), providerName: text(o.providerName), model: text(o.model, 200), plan: o.plan === true, sessions: num(o.sessions) };
+    return { ...totals(o), provider: text(o.provider), providerName: text(o.providerName), model: text(o.model, 200), plan: o.plan === true, ...(o.unlisted === true ? { unlisted: true } : {}), sessions: num(o.sessions) };
 }
 const source = (v: unknown): UsageSource | undefined => SOURCES.find((s) => s === v);
 
@@ -53,7 +53,7 @@ export function machineSummary(raw: unknown, days: UsageDays): Said | undefined 
     }
     const series: UsageBucket[] = list(o.series, MOST.series).map((b) => {
         const by = obj(obj(b).sources);
-        return { ...totals(b), at: num(obj(b).at), sessions: num(obj(b).sessions), sources: { "claude-code": totals(by["claude-code"]), codex: totals(by.codex), api: totals(by.api) } };
+        return { ...totals(b), at: num(obj(b).at), sessions: num(obj(b).sessions), sources: { "claude-code": totals(by["claude-code"]), codex: totals(by.codex), plans: totals(by.plans), api: totals(by.api) } };
     });
     const sources: UsageSourceRow[] = [];
     for (const r of list(o.sources, SOURCES.length)) {
@@ -95,15 +95,18 @@ export const whoKey = (source: string, accountId: string) => `${source}:${accoun
 export function addMachines(own: UsageSummary, others: { name: string; summary: Said }[]): UsageSummary {
     if (!others.length) return own;
     const mine = new Map(Object.entries(own.who ?? {}).map(([k, email]) => [`${k.slice(0, k.indexOf(":"))}:${email.toLowerCase()}`, k.slice(k.indexOf(":") + 1)]));
-    const rows = new Map((own.rows as Full<UsageRow>[]).map((r) => [`${r.provider}:${r.model}`, r]));
+    // A model on its plan on one machine and on a key on another is two rows: one row can't say both.
+    const rowKey = (r: UsageRow) => `${r.plan ? "plan" : "key"}:${r.provider}:${r.model}`;
+    const rows = new Map((own.rows as Full<UsageRow>[]).map((r) => [rowKey(r), r]));
     const accounts = new Map((own.accounts as Full<UsageAccountRow>[]).map((a) => [JSON.stringify([a.source, a.accountId, a.provider, a.model]), a]));
     const series = new Map(own.series.map((s) => [s.at, s]));
     const names = { ...own.names };
     let truncated = own.truncated;
     for (const { name, summary: s } of others) {
         // API providers' usage has no account: it's that machine's keys, counted under the provider as this computer's is.
+        // Nor has another plan CLI's (Antigravity, Grok): Cavvy's own records of it don't say whose.
         const account = (source: UsageSource, id: string) => {
-            if (source === "api") return id;
+            if (source === "api" || source === "plans") return id;
             const email = s.who[whoKey(source, id)];
             const same = email && mine.get(`${source}:${email}`);
             if (same) return same;
@@ -119,7 +122,7 @@ export function addMachines(own: UsageSummary, others: { name: string; summary: 
             const a = own.sources.find((x) => x.source === r.source);
             if (a) { add(a, r); a.sessions += r.sessions; }
         }
-        for (const r of s.rows as Full<UsageRow>[]) addInto(rows, `${r.provider}:${r.model}`, r);
+        for (const r of s.rows as Full<UsageRow>[]) addInto(rows, rowKey(r), r);
         for (const a of s.accounts as Full<UsageAccountRow>[]) { a.accountId = account(a.source, a.accountId); addInto(accounts, JSON.stringify([a.source, a.accountId, a.provider, a.model]), a); }
         // Only the hours or days this computer's own range has: both count the same range from the same clock time, near enough.
         for (const b of s.series) {
@@ -127,7 +130,8 @@ export function addMachines(own: UsageSummary, others: { name: string; summary: 
             if (!a) continue;
             add(a, b);
             a.sessions += b.sessions;
-            for (const k of SOURCES) add(a.sources[k], b.sources[k]);
+            // A summary from before a source existed has no total for it: nothing to add to.
+            for (const k of SOURCES) if (a.sources[k] && b.sources[k]) add(a.sources[k], b.sources[k]);
         }
     }
     return { ...own, rows: [...rows.values()].sort((a, b) => b.cost - a.cost), accounts: [...accounts.values()], names, ...(truncated ? { truncated } : {}) };

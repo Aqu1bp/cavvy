@@ -161,6 +161,8 @@ export function requestCloses(cleared: string | undefined, wasOpen: boolean, o: 
 export const COLUMN_NARROW = [700, 640, 600, 520, 440] as const;
 /** A pane of a split (components/Panes.tsx): the column's steps, and more for the narrowest. */
 export const PANE_NARROW = [...COLUMN_NARROW, 360, 240] as const;
+/** What a run's models (RunSwitcher) take of a title bar: its steps (`data-bar`) come that much sooner beside them. */
+export const BAR_RUN_ROOM = 260;
 /**
  * What the first pane's title bar gives the rail where the rail isn't docked and shown (header.css): the room left of
  * the window's buttons on macOS, and the rail's two buttons with their hairline.

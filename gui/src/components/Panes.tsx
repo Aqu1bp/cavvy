@@ -7,7 +7,7 @@ import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanu
 import { activate, app, handleFor, type SessionHandle } from "../state/app";
 import { paneDock, shellLayout } from "../state/ui";
 import { canDrop, draggedSession, dropSession, endPaneOpen, focusPane, openPane, paneOpening, paneAgent, PaneContext, saveSplitRatio, setDraggedSession, setSplitDrag, split, splitDrag, splitIds, splitRatio, usePane, SESSION_DRAG, type Side } from "../state/split";
-import { columnSteps, splitShare, BAR_RAIL_ROOM, PANE_NARROW } from "../lib/layout";
+import { columnSteps, splitShare, BAR_RAIL_ROOM, BAR_RUN_ROOM, PANE_NARROW } from "../lib/layout";
 import { isDesktop, os } from "../lib/platform";
 import { prefs } from "../state/prefs";
 import { frameDrag } from "../lib/drag";
@@ -140,11 +140,13 @@ function Pane(p: { id: string; first: boolean; last: boolean; share: number; par
     const ctx = { id: p.id, focused, parked: () => p.parked, split: inSplit, rightmost: () => p.last, share: () => p.share, wasFocused: () => wasFocused };
     // In a split each pane has the steps of its own width (shell.css, lib/layout.ts); alone, the column's are on .main.
     const narrow = createMemo(() => (inSplit() && shellLayout().sheet.w ? columnSteps(shellLayout().column.w * p.share, PANE_NARROW) : undefined));
-    // Its title bar's own: the first one's holds the rail's buttons where the rail isn't docked and shown (header.css).
+    // Its title bar's own, alone too (a docked side panel leaves one session a bar as narrow as a split's): the first one's holds the rail's buttons where the rail isn't docked and shown (header.css).
     const bar = createMemo(() => {
-        if (!inSplit() || !shellLayout().sheet.w) return undefined;
+        if (!shellLayout().sheet.w) return undefined;
         const rail = p.first && (shellLayout().railMode === "overlay" || !prefs.sidebar) ? BAR_RAIL_ROOM[isDesktop && os === "macos" ? "traffic" : "plain"] : 0;
-        return columnSteps(shellLayout().column.w * p.share - rail, PANE_NARROW);
+        // One of a run's sessions has the run's models in its bar too.
+        const run = app.sessions.find((x) => x.id === p.id)?.run ? BAR_RUN_ROOM : 0;
+        return columnSteps(shellLayout().column.w * p.share - rail - run, PANE_NARROW);
     });
     return (
         <PaneContext.Provider value={ctx}>

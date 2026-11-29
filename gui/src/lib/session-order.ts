@@ -22,6 +22,17 @@ export function pageSessions(list: readonly SessionSummary[], limit: number, act
 
 /** Runs occupy one page slot at their highest-priority member's position.
  * Within a run, model cards stay in start order rather than racing each other. */
+/**
+ * A run's sessions in the order its models were sent to. Not by when each was made: a session not opened yet is
+ * listed with its file's time, an open one with its own, and the order changed as they were opened. An older
+ * server's, which doesn't say the order: by that time, then id.
+ */
+export function byRunOrder(a: SessionSummary, b: SessionSummary): number {
+    const [x, y] = [a.run?.order, b.run?.order];
+    if (x !== undefined && y !== undefined && x !== y) return x - y;
+    return a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+}
+
 function sessionGroups(list: readonly SessionSummary[]): SessionSummary[][] {
     const groups: SessionSummary[][] = [];
     const runs = new Map<string, SessionSummary[]>();
@@ -33,7 +44,7 @@ function sessionGroups(list: readonly SessionSummary[]): SessionSummary[][] {
             group.push(s);
         }
     }
-    for (const group of runs.values()) group.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    for (const group of runs.values()) group.sort(byRunOrder);
     return groups;
 }
 

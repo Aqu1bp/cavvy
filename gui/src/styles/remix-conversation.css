@@ -395,7 +395,7 @@ span.tool-target {
     display: flex;
     align-items: center;
     gap: calc(8 * var(--sp));
-    color: var(--red);
+    color: var(--ec-mark, var(--red));
     font-size: calc(12.5 * var(--sp));
     font-weight: 600;
 }
@@ -418,17 +418,28 @@ span.tool-target {
     margin-top: calc(8 * var(--sp));
 }
 
-.errcard[data-retried] {
-    background: transparent;
-    box-shadow: inset 0 0 0 1px var(--line);
+/* A plan's limit isn't an error of the turn's: a quiet line, with what there is to do about it (another account, the
+   wait to call off) under it. No card, and clear of the reply's actions above it. */
+.errcard.errcard-limit {
+    /* Its mark in the colour of things that wait on you; the words as the reply's own. */
+    --ec-mark: var(--amber);
+    margin: calc(10 * var(--sp)) 0 0;
+    padding: 0;
+    background: none;
+    box-shadow: none;
 }
 
-.errcard[data-retried] .errcard-head {
-    color: var(--text-3);
+/* An earlier one, said again since: greyed, it's the latest that counts. */
+.errcard.errcard-limit[data-retried] {
+    --ec-mark: var(--text-3);
 }
 
-.errcard[data-retried] .errcard-what {
+.errcard-limit[data-retried] .errcard-what {
     color: var(--text-2);
+}
+
+.errcard-limit .errcard-what {
+    font-weight: 500;
 }
 
 :where(.convo-wrap, .dock, .br-float, .rw, .viewer, .agentview) .stopped {
@@ -1150,15 +1161,6 @@ span.tool-target {
     border-radius: var(--radius-s);
 }
 
-.errcard-limit {
-    background: var(--amber-soft);
-    box-shadow: inset 0 0 0 1px var(--amber-line);
-}
-
-.errcard-limit .errcard-head {
-    color: var(--amber);
-}
-
 /* ---------- rules ---------- */
 
 .rule {
@@ -1460,14 +1462,6 @@ span.tool-target {
     margin: 0 calc(8 * var(--sp)) 0 0;
     vertical-align: -1px;
     accent-color: var(--accent);
-}
-
-.md-file {
-    color: var(--accent-text);
-    font-family: var(--font-mono);
-    font-size: 0.875em;
-    text-decoration: underline;
-    text-underline-offset: 2px;
 }
 
 .md-image {

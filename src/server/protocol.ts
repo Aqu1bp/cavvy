@@ -1134,6 +1134,8 @@ export interface RunMember {
     cwd: string;
     model: string;
     modelName: string;
+    /** Its place among the run's models, from 0, in the order they were sent to: the same however its sessions are listed. */
+    order?: number;
     /** Latest result, kept when the session unloads or the server restarts. */
     outcome?: RunOutcome;
 }
@@ -1595,6 +1597,11 @@ export interface UsageRow {
     model: string;
     /** On a subscription (an agent CLI on its plan): the cost is what the API would have charged. */
     plan: boolean;
+    /**
+     * Its maker doesn't sell it by the token (Codex's own reviewer), so there is no price to find for it: its row says
+     * so, and it isn't among the models whose price is still to come.
+     */
+    unlisted?: boolean;
     sessions: number;
     inputTokens: number;
     outputTokens: number;
@@ -1610,7 +1617,8 @@ export interface UsageRow {
     estimated?: boolean;
 }
 
-export type UsageSource = "claude-code" | "codex" | "api";
+/** Whose usage: Claude Code's or Codex's own records, another sign-in CLI on its plan ("plans": Antigravity, Grok, OpenCode), or a key's. */
+export type UsageSource = "claude-code" | "codex" | "plans" | "api";
 export interface UsageCostTypes { input: number; cacheRead: number; cacheWrite: number; output: number; unallocated: number }
 export interface UsageTotals {
     inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;

@@ -6,7 +6,7 @@
 // them all, under Needs you, with what they ask, until answered.
 
 import { batch, createEffect, createMemo, createSignal, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from "solid-js";
-import { Archive, ArchiveRestore, Check, CheckCheck, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, Layers, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, X } from "lucide-solid";
+import { Archive, ArchiveRestore, Check, CheckCheck, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import { activate, app, handleFor, isUnread, refreshSessions, reportError, warmFor } from "../state/app";
 import { archive, archiveSessions, chooseProject, deleteSessions, newSession, openProject, openWaiting, pin, rename, settle, settleSessions, toggleSidebar } from "../state/actions";
@@ -14,7 +14,7 @@ import { prefs, setPrefs } from "../state/prefs";
 import { agentFocus, railFree, requestComposerFocus, setDeletedOpen, setPaletteOpen, setRailDrag, setSettingsTab, settingsTab } from "../state/ui";
 import { frameDrag } from "../lib/drag";
 import { ago, monogram, projectColor, since, wakeTime } from "../lib/format";
-import { dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
+import { byRunOrder, dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
 import { sessionStatus } from "../lib/session-status";
 import { groupCounts, inFront, needsRowLine, needsYou } from "../lib/rail";
 import { railSelection, setRailSelection, setSidebarOrder } from "../state/sidebar";
@@ -24,7 +24,8 @@ import { isDesktop, machine, os } from "../lib/platform";
 import { Menu } from "./ui/Menu";
 import { rowMenuKey } from "../lib/menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { modelName } from "../lib/model-name";
+import { modelName, runModelName } from "../lib/model-name";
+import { ModelStack } from "./ui/AgentMark";
 import { Logo } from "./ui/bits";
 import { actionOf, keyText, shortcut, withShortcut } from "../state/keybindings";
 import { besideInFront, inSplit, setDraggedSession, SESSION_DRAG } from "../state/split";
@@ -165,7 +166,7 @@ function useRowMenu(more: () => HTMLElement | undefined) {
 /** What a screen reader hears for a row: its title, then how it's doing, and whether it's selected. */
 function rowLabel(s: SessionSummary, unread: boolean, picked = false): string {
     const word = s.making ? "forking" : sessionStatus(s, now())?.text;
-    return [s.run ? `${s.run.modelName} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
+    return [s.run ? `${runModelName(s.run)} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
 }
 
 /** How a row's session is doing, as the design's status glyph says it. */
@@ -280,7 +281,7 @@ function SessionRow(p: { s: SessionSummary; kind: RowKind; hold: (id: string, he
     const picked = () => !needs && p.pick.picked(p.s.id);
     const picking = () => !needs && p.pick.picking();
     const snoozed = () => isSnoozed(p.s);
-    const title = () => (p.s.run ? (p.kind === "card" ? p.s.run.modelName : `${p.s.run.modelName} · ${p.s.title}`) : p.s.title);
+    const title = () => (p.s.run ? (p.kind === "card" ? runModelName(p.s.run) : `${runModelName(p.s.run)} · ${p.s.title}`) : p.s.title);
     // What it waits for; one on a server says which first, as its row in the list does.
     const ask = () => (p.s.machine ? `${machineLabel(p.s.machine)} · ` : "") + needsRowLine(p.s);
     // Where it is, for the tooltip: its server, its project, and its branch when it isn't the usual one.
@@ -587,6 +588,18 @@ export function Sidebar() {
         if (days !== prefs.foldedDays) setDaysFolded([...days]);
     }));
 
+    /** A compare run's rows, folded under its prompt or shown. Runs that are gone are forgotten as one is folded. */
+    const toggleRun = (id: string) => {
+        allowLayout();
+        const there = new Set([...app.sessions, ...app.archived].map((s) => s.run?.id));
+        setPrefs("foldedRuns", prefs.foldedRuns.includes(id) ? prefs.foldedRuns.filter((r) => r !== id) : [...prefs.foldedRuns.filter((r) => there.has(r)), id]);
+    };
+    // Opening one of a folded run's sessions (a tab in its title bar, ⌘K) unfolds it, as a folded project is.
+    createEffect(on(() => app.activeId, (id) => {
+        const run = id ? sessions().get(id)?.run?.id : undefined;
+        if (run && prefs.foldedRuns.includes(run)) setPrefs("foldedRuns", prefs.foldedRuns.filter((r) => r !== run));
+    }, { defer: true }));
+
     // ---- Picking several (lib/rail-select.ts has the rules) ----
     const order = createMemo(() => sidebarIds(layout()));
     const listOf = (id: string): RailList | undefined => {
@@ -657,17 +670,27 @@ export function Sidebar() {
             const group = () => entry() as Extract<SidebarEntry, { kind: "run" }>;
             const members = () => (group()?.ids ?? []).filter((id) => sessions().has(id));
             const run = () => sessions().get(members()[0]!)?.run;
+            // All of the run's models, in its order: one listed under Needs you for now is still one of them.
+            const models = () => [...sessions().values()].filter((s) => s.run && s.run.id === run()?.id).sort(byRunOrder).map((s) => ({ provider: s.run!.model.split(":")[0]!, name: runModelName(s.run!) }));
+            const folded = () => Boolean(run() && prefs.foldedRuns.includes(run()!.id));
+            // Folded, what its rows would say: one needs you, or (else) one is working.
+            const has = (status: string) => folded() && members().some((id) => sessions().get(id)?.status === status);
             return <div class="srun" role="group" aria-label={`${members().length} models: ${run()?.label ?? ""}`}>
-                <div class="srun-head" title={run()?.label}>
-                    <Layers size={13} class="srun-icon" /><span class="srun-label">{run()?.label}</span><span class="sgroup-count">{members().length}</span>
-                </div>
-                <div class="srun-list"><For each={members()}>{(id) => (
+                <button class="srun-head" title={run()?.label} aria-expanded={!folded()} onClick={() => run() && toggleRun(run()!.id)}>
+                    <ModelStack models={models()} /><span class="srun-label">{run()?.label}</span>
+                    <Show when={has("waiting")} fallback={<Show when={has("running")}><span class="dot" data-tone="accent" role="img" aria-label="A model here is working" title="A model here is working" /></Show>}>
+                        <span class="dot" data-tone="amber" role="img" aria-label="A model here needs you" title="A model here needs you" />
+                    </Show>
+                    <span class="sgroup-count">{models().length}</span>
+                    <ChevronRight size={12} class="sgroup-chevron" data-open={!folded() || undefined} />
+                </button>
+                <Show when={!folded()}><div class="srun-list"><For each={members()}>{(id) => (
                     <Show when={sessions().get(id)}>{(s) => (
                         <Show when={!group().row} fallback={<SessionRow s={s()} kind="slim" hold={hold} pick={pick} />}>
                             <SessionRow s={s()} kind="card" hold={hold} pick={pick} />
                         </Show>
                     )}</Show>
-                )}</For></div>
+                )}</For></div></Show>
             </div>;
         }
         if (kind === "card" || kind === "row") {

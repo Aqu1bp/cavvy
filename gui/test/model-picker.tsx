@@ -36,7 +36,7 @@ export async function checkModelPicker(root: HTMLElement) {
     document.documentElement.dataset.motion = "quick";
     const saved = { call: rpc.call, models: app.models, providers: app.providers, activeId: app.activeId, loading: app.modelsLoading };
     const calls: [string, any][] = [];
-    let accounts = [account("default", "Personal", { email: "me@example.test", plan: "max" }), account("work", "Work"), account("lab", "Lab", { signedIn: false })];
+    let accounts = [account("default", "Personal", { email: "me@example.test", plan: "max" }), account("work", "Work"), account("team", "Team"), account("lab", "Lab", { signedIn: false })];
     let preferred = "work";
     const providers = (): ProviderInfo[] => [{ id: "claude-code", name: "Claude Code", kind: "agent", configured: true, requiresKey: false, agentCli: { accounts, defaultAccount: preferred, installed: true, signIn: "claude", install: "", plan: "Claude subscription" } }];
     rpc.call = (async (method: string, params: any) => {
@@ -159,19 +159,20 @@ export async function checkModelPicker(root: HTMLElement) {
         filterCurrent.click();
         await settle();
 
-        // Several accounts: the heading names the session's; its list has them all, that one checked, then Add account.
+        // Several accounts: the heading names the session's; its list has the ones signed in on this machine (Lab isn't:
+        // Settings offers its sign-in), that one checked, then Add account.
         check(named(acctButton()!) === "Work" && acctButton()!.getAttribute("aria-haspopup") === "menu" && acctButton()!.getAttribute("aria-expanded") === "false" && !list(), `the heading names the session's account, its list closed (${acctButton()?.textContent})`);
         await openList();
-        check(items().map(named).join() === "Personal,Work,Lab" && list()!.getAttribute("aria-label") === "Claude Code account", `the list has the accounts (${items().map(named).join()})`);
-        check(checked() === "Work" && item("Work").querySelector(".menu-check svg") && !item("Lab").querySelector(".menu-check svg"), `the session's account is checked (${checked()})`);
+        check(items().map(named).join() === "Personal,Work,Team" && list()!.getAttribute("aria-label") === "Claude Code account", `the list has the accounts (${items().map(named).join()})`);
+        check(checked() === "Work" && item("Work").querySelector(".menu-check svg") && !item("Team").querySelector(".menu-check svg"), `the session's account is checked (${checked()})`);
         check(acctButton()!.getAttribute("aria-expanded") === "true" && named(add()!) === "Add account", `Add account comes last (${add()?.textContent})`);
-        check(item("Personal").title.includes("me@example.test") && item("Lab").title.includes("Not signed in"), `accounts say who they are and what's wrong (${item("Personal").title}; ${item("Lab").title})`);
+        check(item("Personal").title.includes("me@example.test") && !items().some((i) => named(i) === "Lab"), `accounts say who they are, and one not signed in here isn't offered (${item("Personal").title}; ${item("Team").title})`);
 
         // Keys: opened from the keyboard, the list starts on the session's account; ↓, ↑, Home and End move through it, and
         // Escape closes the list (not the picker), back on its button, where ↓ opens it again.
         check(document.activeElement === item("Work"), `the list starts on the session's account (focus: ${document.activeElement?.outerHTML.slice(0, 80)})`);
         key("ArrowDown");
-        check(document.activeElement === item("Lab"), "↓ moves down the list");
+        check(document.activeElement === item("Team"), "↓ moves down the list");
         key("ArrowDown");
         check(document.activeElement === add(), "and on to Add account");
         key("Home");

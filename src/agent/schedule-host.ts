@@ -204,10 +204,8 @@ export class SessionSchedules {
         if (reason !== "error" || !limit) return;
         if (this.o.settings().autoResume === false) return;
         const now = this.clock.now();
-        if (limit.resetsAt === undefined) {
-            this.o.notice("It won't continue by itself: the reset time isn't known. Send a message when the limit resets.", "info");
-            return;
-        }
+        // No reset time to wait for: the limit's own line says it's out, and nothing is scheduled.
+        if (limit.resetsAt === undefined) return;
         if (limit.resetsAt <= now) {
             this.o.notice("It won't continue by itself: the limit is still reached after the time it was to reset. Send a message to try again.", "info");
             return;

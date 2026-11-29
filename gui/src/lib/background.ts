@@ -93,12 +93,12 @@ export function stopOutcome(results: Record<string, BackgroundStopResult>): { me
 }
 
 /**
- * Where the news that a background task ended goes. In view (the window focused on its session): a toast
- * there. Otherwise a desktop notification, if they're on, as for a turn's other notices; each task's once.
+ * Where the news that a background task ended goes. In view (the window focused on its session): nowhere, the
+ * conversation shows it end. Otherwise a desktop notification, if they're on, as for a turn's other notices; each
+ * task's once.
  */
-export function noticeRoute(o: { focused: boolean; active: boolean; notifications: boolean; seen: boolean }): "toast" | "desktop" | "none" {
-    if (o.seen) return "none";
-    if (o.focused && o.active) return "toast";
+export function noticeRoute(o: { focused: boolean; active: boolean; notifications: boolean; seen: boolean }): "desktop" | "none" {
+    if (o.seen || (o.focused && o.active)) return "none";
     return o.notifications ? "desktop" : "none";
 }
 
