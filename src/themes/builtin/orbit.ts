@@ -1,10 +1,10 @@
 // Orbit: a blue giant's limb rising out of the bottom right corner, a moon going slowly round it, and stars. The sun
 // is up to the left and a little behind the scene, so the planet and the moon each show a lit edge and a night side.
-// While the agent works, a meteor crosses now and then.
+// While the agent works, an aurora shimmers on the planet's edge and a meteor crosses now and then.
 
 import type { Layer, Theme } from "../format";
 import { BLACK, mix, parseHex, toHex, type Rgb } from "../color";
-import { frames, glow, moving, pick, round, seeded, still, svg, svgPart, vertical } from "./draw";
+import { blurDef, frames, glow, moving, pick, round, seeded, still, svg, svgPart, vertical } from "./draw";
 
 const W = 1600;
 const H = 1000;
@@ -141,6 +141,51 @@ function moonArt(rand: () => number): string {
     return svg(MOON, MOON, `<g clip-path="url(#disc)"><g filter="url(#dust)"><rect width="${MOON}" height="${MOON}" fill="url(#rock)"/>${seas}${craters}</g><circle ${disc} fill="url(#night)"/><circle ${disc} fill="url(#shine)"/></g>`, defs);
 }
 
+/** Where the aurora shows: the sky over the planet's edge, to the left of its pole. */
+const GLOW = { x: 1030, y: 600, w: 570, h: 270 };
+
+/**
+ * One curtain of an aurora standing on the planet's edge: rays of light side by side, rose where they meet the air and
+ * violet higher up, brighter and taller where the curtain folds. (Not green: under the cover the window lays over a
+ * scene for text, a green that bright dims the whole planet, and itself; these hues are as dark as the planet's own.) Two of them, folded differently and brightening in
+ * turn, shimmer.
+ */
+function curtain(rand: () => number): string {
+    // Each ray takes its colour from how high it is: the same fall of light at a few heights. It starts just inside the
+    // planet's edge, as a curtain on the near side would.
+    const falls = [20, 27, 35, 44, 54, 65];
+    const fall = (id: string, h: number, peak: number) =>
+        `<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${PX}" cy="${PY}" r="${PR + h}">${stop((PR - 5) / (PR + h), "#f268e0", 0)}${stop((PR + 1) / (PR + h), "#f268e0", peak)}${stop((PR + h * 0.22) / (PR + h), "#d55cf0", peak * 0.72)}${stop((PR + h * 0.55) / (PR + h), "#9a5cff", peak * 0.36)}${stop(1, "#6a5cff", 0)}</radialGradient>`;
+    const defs = falls.map((h, i) => fall(`fall${i}`, h, 0.85)).join("") + fall("low", 16, 0.4) + blurDef("soft", 1.5);
+    const rays = falls.map(() => "");
+    let low = "";
+    const [p1, p2, p3] = [rand() * 6, rand() * 6, rand() * 6];
+    const at = (deg: number, r: number) => `${round(PX + r * Math.cos((deg * Math.PI) / 180))} ${round(PY - r * Math.sin((deg * Math.PI) / 180))}`;
+    // From past the pole (off the right of the window) round to the left, strongest between.
+    const step = 0.4;
+    let held = 0;
+    let streak = 1;
+    for (let deg = 76; deg < 134; deg += step) {
+        const along = (deg - 76) / 58;
+        const reach = Math.sin(Math.PI * along) ** 0.8;
+        const fold = Math.sin(along * 19 + p1) * 0.5 + Math.sin(along * 43 + p2) * 0.3 + Math.sin(along * 7 + p3) * 0.2;
+        // A low glow under the rays, all the way along.
+        low += `<path d="M${at(deg, PR - 5)} L${at(deg, PR + 16)}" opacity="${round(reach * (0.6 + 0.4 * fold), 2)}"/>`;
+        // A streak is a few rays wide.
+        if (--held < 0) {
+            held = Math.floor(rand() * 4);
+            streak = 0.55 + rand() * 0.45;
+        }
+        const bright = reach * Math.max(0, 0.3 + 0.7 * fold) * streak;
+        if (bright < 0.04) continue;
+        const tall = Math.max(0, Math.min(falls.length - 1, Math.round((fold + 0.35) * 4.6)));
+        rays[tall] += `<path d="M${at(deg, PR - 5)} L${at(deg, PR + falls[tall]!)}" opacity="${round(bright, 2)}"/>`;
+    }
+    // Rays as wide as they are apart, then blurred a little: one soft sheet, streaked, with no seams.
+    const wide = round((PR * step * Math.PI) / 180 + 0.3, 2);
+    return svgPart(GLOW.x, GLOW.y, GLOW.w, GLOW.h, `<g stroke-width="${wide}" filter="url(#soft)"><g stroke="url(#low)">${low}</g>${rays.map((r, i) => `<g stroke="url(#fall${i})">${r}</g>`).join("")}</g>`, defs);
+}
+
 export function orbit(): Theme {
     const rand = seeded(9);
     const starsOf = (n: number, bright: number) => {
@@ -216,8 +261,14 @@ export function orbit(): Theme {
         { x: round(start.x - MOON / 2), y: round(start.y - MOON / 2), width: MOON, height: MOON },
         { duration: 200, loop: "repeat", easing: "linear", keyframes: [...arc, { ...arc[arc.length - 1]!, at: 1, opacity: 0 }] },
     );
-    // While working: a meteor streaks across the top every few seconds. A white-hot head, and a tail that widens and
-    // cools behind it.
+    // While working: an aurora stands on the planet's edge, its two curtains brightening in turn.
+    const glowRand = seeded(33);
+    const aurora = [
+        { duration: 5.5, delay: 0 },
+        { duration: 7.5, delay: -3 },
+    ].map(({ duration, delay }): Layer => ({ ...moving(curtain(glowRand), { x: GLOW.x, y: GLOW.y, width: GLOW.w, height: GLOW.h }, { duration, delay, keyframes: frames({ opacity: 0.3 }, { opacity: 1 }) }), when: "working" }));
+    // And a meteor streaks across the top every few seconds. A white-hot head, and a tail that widens and cools
+    // behind it.
     const tail = (id: string, color: string, peak: number) => `<linearGradient id="${id}">${stop(0, color, 0)}${stop(0.55, color, peak * 0.3)}${stop(1, color, peak)}</linearGradient>`;
     const meteor: Layer = {
         ...moving(
@@ -236,7 +287,7 @@ export function orbit(): Theme {
         name: "Orbit",
         dark: {
             colors: { background: "#080a15", text: "#eceaf7", accent: "#a394ff" },
-            layers: [still(space), ...twinkles, { svg: air, x: sky.x, y: sky.y, width: sky.w, height: sky.h }, { svg: planet, x: part.x, y: part.y, width: part.w, height: part.h }, moon, meteor],
+            layers: [still(space), ...twinkles, { svg: air, x: sky.x, y: sky.y, width: sky.w, height: sky.h }, { svg: planet, x: part.x, y: part.y, width: part.w, height: part.h }, ...aurora, moon, meteor],
         },
     };
 }
