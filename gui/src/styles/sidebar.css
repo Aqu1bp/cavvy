@@ -389,14 +389,6 @@
     font-weight: 500;
 }
 
-/* Tasks its agent suggested, waiting for you: "1 suggested", before the row's time. */
-.srow-sg {
-    flex: none;
-    font-size: 0.857rem;
-    color: var(--accent-text);
-    white-space: nowrap;
-}
-
 .srow-meta {
     display: inline-flex;
     align-items: center;
@@ -424,6 +416,12 @@
 
 .srow-meta[data-tone="needs"] {
     color: var(--amber);
+}
+
+/* Tasks its agent suggested, waiting for you: "1 suggested", where the row's time is. */
+.srow-meta[data-tone="suggest"] {
+    color: var(--text-2);
+    font-weight: 500;
 }
 
 .srow-pin {

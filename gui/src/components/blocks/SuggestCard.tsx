@@ -2,8 +2,8 @@
 // what it runs, then Start or Dismiss. Nothing starts until Start is pressed, and nothing on it takes focus by itself:
 // it may come while the user types in the composer, and Enter there mustn't start it. Loaded with the first one.
 
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
-import { Check, ChevronDown, CircleAlert, Folder, GitBranchPlus, Lightbulb, Server, SquareArrowOutUpRight } from "lucide-solid";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { Check, ChevronDown, CircleAlert, Folder, Laptop, Server, TriangleAlert, X } from "lucide-solid";
 import { createStore } from "solid-js/store";
 import type { EffortLevel, SuggestionStarted, SuggestionState } from "@shared/protocol";
 import { app, connOn, handleFor, machineOf } from "../../state/app";
@@ -57,39 +57,45 @@ export default function SuggestCard(p: { suggestion: SuggestionState; sessionId:
     // Started: as the session says, or (its saying so failed) as this window knows.
     const started = () => (s().state === "started" ? s().started : undefined) ?? (s().state === "dismissed" ? undefined : startedHere[key]);
     return (
-        <div class={`tcard sg-card ${enter ? "sg-enter" : ""}`} role="group" aria-label={`Suggested task: ${s().title}`}>
-            <Switch fallback={<Pending {...p} key={key} />}>
-                <Match when={started()}>
-                    {(started) => (
-                        <div class="sg-line">
-                            <Show when={started().problem} fallback={<Check size={14} class="sg-ok" aria-hidden="true" />}>
-                                <CircleAlert size={14} class="sg-warn" aria-hidden="true" />
+        <Switch fallback={<Pending {...p} key={key} enter={enter} />}>
+            <Match when={started()}>
+                {(started) => (
+                    <div class="sg-line" data-ok={!started().problem || undefined} data-unsent={started().problem ? "" : undefined}>
+                        <span class="sg-line-icon" aria-hidden="true">
+                            <Show when={started().problem} fallback={<Check size={12} stroke-width={2.6} />}>
+                                <TriangleAlert size={11} stroke-width={2.4} />
                             </Show>
-                            <span class="truncate">
-                                <Show when={started().problem} fallback={<>Started “{visible(started().title)}”{onBox(p.sessionId, startedOn(p.sessionId, started()))}</>}>
-                                    Started, but the prompt wasn't sent: {started().problem}
-                                </Show>
-                            </span>
-                            <span class="grow" />
-                            <button class="pbtn sm" onClick={() => openStarted(p.sessionId, started())}>
-                                <SquareArrowOutUpRight size={13} /> Open
-                            </button>
-                        </div>
-                    )}
-                </Match>
-                <Match when={s().state === "dismissed"}>
-                    <div class="sg-line quiet">
-                        <span class="truncate">Dismissed “{visible(s().title)}”</span>
-                        <span class="grow" />
-                        <button class="pbtn sm quiet" onClick={() => void setSuggestion(p.sessionId, s().id, "pending")}>
-                            Restore
+                        </span>
+                        <span class="sg-line-text">
+                            <Show when={started().problem} fallback={<>Started “{visible(started().title)}”{onBox(p.sessionId, startedOn(p.sessionId, started()))}</>}>
+                                Started, but the prompt wasn't sent: {started().problem}
+                            </Show>
+                        </span>
+                        <button class="link-btn" onClick={() => openStarted(p.sessionId, started())}>
+                            Open
                         </button>
                     </div>
-                </Match>
-            </Switch>
-        </div>
+                )}
+            </Match>
+            <Match when={s().state === "dismissed"}>
+                <div class="sg-line" data-decision="dismissed">
+                    <span class="sg-line-icon" aria-hidden="true">
+                        <X size={12} stroke-width={2.6} />
+                    </span>
+                    <span class="sg-line-text">Dismissed “{visible(s().title)}”</span>
+                    <button class="link-btn" onClick={() => void setSuggestion(p.sessionId, s().id, "pending")}>
+                        Restore
+                    </button>
+                </div>
+            </Match>
+        </Switch>
     );
 }
+
+/** What the card says while the target machine's models aren't listed yet. */
+const LOADING_MODELS = "Loading models…";
+/** About a dozen lines of the prompt show; a longer one scrolls. */
+const PROMPT_LINES = 12;
 
 /** Esc in the card's text leaves it: it doesn't stop the agent's turn, as it would from the composer. */
 const leave = (e: KeyboardEvent & { currentTarget: HTMLElement }) => {
@@ -102,7 +108,7 @@ const leave = (e: KeyboardEvent & { currentTarget: HTMLElement }) => {
 const onBox = (sessionId: string, on: string | undefined) => (on !== machineOf(sessionId) ? ` on ${boxName(on)}` : "");
 
 /** The card while it waits: everything to set, then Start or Dismiss. Also while it's being started (Starting…). */
-function Pending(p: { suggestion: SuggestionState; sessionId: string; key: string }) {
+function Pending(p: { suggestion: SuggestionState; sessionId: string; key: string; enter: boolean }) {
     const s = () => p.suggestion;
     const draft = drafts.get(p.key) ?? {};
     drafts.set(p.key, draft);
@@ -236,7 +242,7 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
     };
     const blocked = (): string | undefined => {
         if (offline()) return `${boxName(on())} isn't connected.`;
-        if (!modelsKnownOn(awayKey(on()))) return listFailed() === awayKey(on()) ? `${boxName(on())} didn't answer.` : "Loading models…";
+        if (!modelsKnownOn(awayKey(on()))) return listFailed() === awayKey(on()) ? `${boxName(on())} didn't answer.` : LOADING_MODELS;
         if (!title().trim()) return "Give it a title.";
         if (!prompt().trim()) return "Write what to do.";
         if (!model() || !modelInfo()) return "Pick a model.";
@@ -283,25 +289,83 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
     startOf.set(p.key, run);
     onCleanup(() => startOf.get(p.key) === run && startOf.delete(p.key));
 
+    // The prompt shows all of itself up to a dozen lines, at any width; past that it scrolls, and its box fades on
+    // the edge that has more. Measured when it's typed in or its width changes, not while a reply streams past it.
+    let promptEl: HTMLTextAreaElement | undefined;
+    const [more, setMore] = createSignal({ above: false, below: false });
+    const measure = () => {
+        const el = promptEl;
+        if (!el) return;
+        const above = el.scrollTop > 2;
+        const below = el.scrollHeight - el.scrollTop - el.clientHeight > 2;
+        if (more().above !== above || more().below !== below) setMore({ above, below });
+    };
+    const fit = () => {
+        const el = promptEl;
+        if (!el || !el.clientWidth) return;
+        const max = parseFloat(getComputedStyle(el).lineHeight) * PROMPT_LINES;
+        el.style.height = "auto";
+        const full = el.scrollHeight;
+        el.style.height = `${Math.min(full, Math.round(max))}px`;
+        el.toggleAttribute("data-scrolls", full > max + 1);
+        measure();
+    };
+    onMount(() => {
+        if (!promptEl || typeof ResizeObserver === "undefined") return;
+        let width = 0;
+        const seen = new ResizeObserver(() => {
+            const w = promptEl!.clientWidth;
+            if (w === width) return;
+            width = w;
+            fit();
+        });
+        seen.observe(promptEl);
+        onCleanup(() => seen.disconnect());
+    });
+
+    /** This computer, not a server: its glyph says which. */
+    const here = (name: string | undefined) => name === undefined;
+    const folderTip = () => (cwd() ? tildify(cwd(), awayKey(on()) === undefined ? app.hello?.homeDir : undefined) : "Folder");
+
     return (
-        <>
-            <div class="sg-h">
-                <Lightbulb size={14} aria-hidden="true" />
-                <span>Suggested task</span>
-            </div>
+        <section class={`card sg ${p.enter ? "sg-enter" : ""}`} role="group" aria-label={`Suggested task: ${s().title}`} aria-busy={starting() || undefined}>
+            <header class="sg-top">
+                <span class="sg-kicker">Suggested task</span>
+            </header>
             <fieldset class="sg-body" disabled={starting()}>
                 <input
                     class="sg-title"
                     aria-label="Title"
+                    placeholder="Title"
                     value={title()}
                     spellcheck={false}
+                    autocomplete="off"
                     onInput={(e) => (setTitle(e.currentTarget.value), edited(), keep({ title: e.currentTarget.value }))}
-                    // Enter doesn't start it: Start is pressed.
-                    onKeyDown={(e) => (e.key === "Enter" ? e.preventDefault() : leave(e))}
+                    // Enter keeps the title and leaves the field. It doesn't start anything: Start is pressed.
+                    onKeyDown={(e) => (e.key === "Enter" ? (e.preventDefault(), e.currentTarget.blur()) : leave(e))}
                 />
-                <Show when={why()}>{(w) => <div class="sg-why">{w()}</div>}</Show>
-                <textarea class="sg-prompt" aria-label="Prompt" rows={6} value={prompt()} spellcheck={false} onKeyDown={leave} onInput={(e) => (setPrompt(e.currentTarget.value), edited(), keep({ prompt: e.currentTarget.value }))} />
-                <div class="sg-ctl">
+                <Show when={why()}>{(w) => <p class="sg-why" title={w()}>{w()}</p>}</Show>
+                <div
+                    class="sg-prompt-box"
+                    data-above={more().above ? "" : undefined}
+                    data-below={more().below ? "" : undefined}
+                    // The box's own edge is part of the field.
+                    onMouseDown={(e) => e.target === e.currentTarget && !starting() && (e.preventDefault(), promptEl?.focus())}
+                >
+                    <textarea
+                        ref={promptEl}
+                        class="sg-prompt"
+                        aria-label="Prompt"
+                        placeholder="What the new session should do"
+                        rows={2}
+                        value={prompt()}
+                        spellcheck={false}
+                        onKeyDown={leave}
+                        onScroll={measure}
+                        onInput={(e) => (setPrompt(e.currentTarget.value), edited(), keep({ prompt: e.currentTarget.value }), fit())}
+                    />
+                </div>
+                <div class="sg-bar">
                     <ModelPicker
                         open={pickerOpen()}
                         setOpen={setPickerOpen}
@@ -316,53 +380,92 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
                         }}
                     />
                     <Show when={hasServers()}>
-                        <button ref={machineBtn} class={`pick ${offline() ? "sg-off" : ""}`} title="Where it runs" aria-haspopup="menu" aria-expanded={machinesOpen()} onClick={openMachines}>
-                            <Server size={14} />
-                            <span class="truncate">{boxName(on())}</span>
-                            <ChevronDown size={13} class="chev" />
+                        <button ref={machineBtn} class="bar-btn" data-tip="Runs on" aria-label={`Runs on ${boxName(on())}`} aria-haspopup="menu" aria-expanded={machinesOpen()} onClick={openMachines}>
+                            <Show when={here(on())} fallback={<Server size={14} />}>
+                                <Laptop size={14} />
+                            </Show>
+                            <span class="bar-main">{boxName(on())}</span>
+                            <Show when={offline()}>
+                                <span class="bar-dim">Offline</span>
+                            </Show>
+                            <ChevronDown size={13} class="bar-chev" />
                         </button>
-                        <Menu label="Machines" open={machinesOpen()} anchor={() => machineBtn} onClose={() => setMachinesOpen(false)} placement="bottom" width={220}>
-                            <button role="menuitemradio" aria-checked={on() === undefined} class={`menu-item compact ${offlineOn(undefined) ? "sg-muted" : ""}`} onClick={() => pickMachine(undefined)}>
-                                <span class="grow">{HERE}</span>
-                                <Show when={offlineOn(undefined)}><span class="sg-muted">Offline</span></Show>
-                                <Show when={on() === undefined}><Check size={14} /></Show>
+                        <Menu label="Runs on" open={machinesOpen()} anchor={() => machineBtn} onClose={() => setMachinesOpen(false)} placement="bottom" width={220}>
+                            <button role="menuitemradio" aria-checked={on() === undefined} class="menu-item" onClick={() => pickMachine(undefined)}>
+                                <span class="menu-check">
+                                    <Show when={on() === undefined}>
+                                        <Check size={14} />
+                                    </Show>
+                                </span>
+                                <Laptop size={14} />
+                                <span class="menu-item-name">{HERE}</span>
+                                <Show when={offlineOn(undefined)}>
+                                    <span class="menu-item-note">Offline</span>
+                                </Show>
                             </button>
-                            <Show when={servers()} fallback={<div class="menu-item compact sg-muted"><Spinner size={12} /> Loading…</div>}>
+                            <Show when={servers()} fallback={<div class="menu-item" aria-disabled="true"><span class="menu-check" /><span class="menu-item-note">Loading…</span></div>}>
                                 <For each={servers()}>
                                     {(m) => (
-                                        <button role="menuitemradio" aria-checked={on() === m.name} class={`menu-item compact ${offlineOn(m.name) ? "sg-muted" : ""}`} onClick={() => pickMachine(m.name)}>
-                                            <span class="grow truncate">{m.name}</span>
-                                            <Show when={offlineOn(m.name)}><span class="sg-muted">Offline</span></Show>
-                                            <Show when={on() === m.name}><Check size={14} /></Show>
+                                        <button role="menuitemradio" aria-checked={on() === m.name} class="menu-item" onClick={() => pickMachine(m.name)}>
+                                            <span class="menu-check">
+                                                <Show when={on() === m.name}>
+                                                    <Check size={14} />
+                                                </Show>
+                                            </span>
+                                            <Server size={14} />
+                                            <span class="menu-item-name">{m.name}</span>
+                                            <Show when={offlineOn(m.name)}>
+                                                <span class="menu-item-note">Offline</span>
+                                            </Show>
                                         </button>
                                     )}
                                 </For>
                             </Show>
                         </Menu>
                     </Show>
-                    <button class="pick sg-folder" title={cwd() ? `${tildify(cwd(), awayKey(on()) === undefined ? app.hello?.homeDir : undefined)}: choose another folder` : "Choose a folder"} onClick={() => void pickFolder()}>
+                    <button class="bar-btn sg-folder" data-tip={folderTip()} aria-label={cwd() ? `Folder: ${folderTip()}` : "Choose a folder"} onClick={() => void pickFolder()}>
                         <Folder size={14} />
-                        <span class="truncate">{cwd() ? cwd().replace(/\/+$/, "").split("/").pop() || cwd() : "Choose a folder"}</span>
+                        <span class={cwd() ? "bar-main" : "bar-dim"}>{cwd() ? cwd().replace(/\/+$/, "").split("/").pop() || cwd() : "Choose a folder"}</span>
                     </button>
-                    <label class="sg-wt" title="Work on a new branch in a worktree of its own">
-                        <GitBranchPlus size={14} aria-hidden="true" />
-                        <span>New worktree</span>
+                    <label class="sg-worktree" data-tip="Start it on a new branch, in a worktree of its own">
+                        New worktree
                         <Toggle checked={inWorktree()} onChange={(v) => (setWorktree(v), forget(), edited(), keep({ worktree: v, resume: undefined }))} label="New worktree" />
                     </label>
                 </div>
             </fieldset>
-            <div class="sg-f">
-                <Show when={starting()} fallback={<Show when={message() || blocked()}>{(m) => <span class={`sg-msg ${message() ? "bad" : ""}`} role={message() ? "alert" : undefined}>{m()}</span>}</Show>}>
-                    <span class="sg-msg"><Spinner size={13} /> Starting…</span>
-                </Show>
-                <span class="grow" />
-                <button class="pbtn quiet" disabled={starting()} onClick={() => void setSuggestion(p.sessionId, s().id, "dismissed")}>
+            <footer class="sg-foot">
+                <p class="sg-status" data-tone={starting() ? "busy" : message() ? "red" : undefined} role={!starting() && message() ? "alert" : "status"}>
+                    <Switch>
+                        <Match when={starting()}>
+                            <Spinner size={16} /> Starting…
+                        </Match>
+                        <Match when={message()}>
+                            {(m) => (
+                                <>
+                                    <CircleAlert size={13} />
+                                    <span class="sg-status-text">{m()}</span>
+                                </>
+                            )}
+                        </Match>
+                        <Match when={blocked()}>
+                            {(b) => (
+                                <>
+                                    <Show when={b() === LOADING_MODELS}>
+                                        <Spinner size={16} />
+                                    </Show>
+                                    <span class="sg-status-text">{b()}</span>
+                                </>
+                            )}
+                        </Match>
+                    </Switch>
+                </p>
+                <button class="btn btn-sm btn-ghost" disabled={starting()} onClick={() => void setSuggestion(p.sessionId, s().id, "dismissed")}>
                     Dismiss
                 </button>
-                <button class="pbtn primary" disabled={starting() || Boolean(blocked())} onClick={() => void start()}>
+                <button class="btn btn-sm btn-primary" disabled={starting() || Boolean(blocked())} onClick={() => void start()}>
                     {problem()?.retry && !starting() && !blocked() ? "Try again" : "Start"}
                 </button>
-            </div>
-        </>
+            </footer>
+        </section>
     );
 }

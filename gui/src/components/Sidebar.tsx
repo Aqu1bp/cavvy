@@ -212,10 +212,12 @@ function RowMeta(p: { s: SessionSummary; unread: boolean }) {
         p.s.making ? "Forking" : p.s.status === "running" ? sessionStatus(p.s, now())?.text : p.s.status === "error" ? "Stopped" : p.s.status !== "waiting" && p.unread ? (p.s.stopped ? "Stopped" : "Done") : p.s.woke ? "Woke" : undefined,
     );
     const tone = () => (p.s.making || p.s.status === "running" ? "working" : p.s.status === "error" ? "failed" : p.s.status === "waiting" ? "needs" : word() && word() !== "Stopped" ? "done" : undefined);
+    // Tasks it suggested wait for an answer whatever else it's doing: said in the word's place.
+    const suggested = () => suggestedLabel(p.s);
     return (
-        <span class="srow-meta" data-tone={tone()}>
+        <span class="srow-meta" data-tone={suggested() ? "suggest" : tone()}>
             <Show when={p.s.pinned}><Pin size={11} class="srow-pin" /></Show>
-            {word() ?? (isSnoozed(p.s) ? wakeTime(p.s.snoozedUntil!, now()) : (now(), since(p.s.updatedAt)))}
+            {suggested() ?? word() ?? (isSnoozed(p.s) ? wakeTime(p.s.snoozedUntil!, now()) : (now(), since(p.s.updatedAt)))}
         </span>
     );
 }
@@ -348,7 +350,6 @@ function SessionRow(p: { s: SessionSummary; kind: RowKind; hold: (id: string, he
                             <Show when={slim && p.s.machine}>
                                 <span class="srow-machine">{p.s.machine}</span>
                             </Show>
-                            <Show when={suggestedLabel(p.s)}>{(label) => <span class="srow-sg" aria-hidden="true">{label()}</span>}</Show>
                             <RowMeta s={p.s} unread={unread()} />
                         </span>
                         <Show when={!slim}>

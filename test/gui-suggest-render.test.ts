@@ -111,7 +111,7 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
             toggle.props = p;
             return {};
         },
-        Check: icon, ChevronDown: icon, CircleAlert: icon, Folder: icon, GitBranchPlus: icon, Lightbulb: icon, Server: icon, SquareArrowOutUpRight: icon,
+        Check: icon, ChevronDown: icon, CircleAlert: icon, Folder: icon, Laptop: icon, Server: icon, TriangleAlert: icon, X: icon,
     };
     const made = new Function(...Object.keys(deps), `${js}; return { SuggestCard, problemOf };`)(...Object.values(deps));
     const suggestion = { id: "call-1", title: "Fix the flaky test", prompt: "It fails", why: "Saw it fail twice", at: 0, state: "pending" };
@@ -131,7 +131,7 @@ test("it starts on the suggesting session's machine and folder, and nothing in i
         // The model picker is the target machine's: the suggesting session's server.
         expect(c.picker.props.pickTarget.machine).toBe("box");
         expect(c.picker.props.currentRef).toBe("mock:a");
-        expect(c.byClass("sg-folder")!.props.title).toBe("/srv/repo: choose another folder");
+        expect(c.byClass("sg-folder")!.props["data-tip"]).toBe("/srv/repo");
         // Nothing focuses itself.
         expect(c.nodes.some((n) => "autofocus" in n.props || "autoFocus" in n.props)).toBe(false);
     } finally {
@@ -143,10 +143,10 @@ test("Enter in the title doesn't start it; the Start button does", async () => {
     const c = card();
     try {
         let prevented = false;
-        c.byClass("sg-title")!.props.onKeyDown({ key: "Enter", preventDefault: () => (prevented = true) });
+        c.byClass("sg-title")!.props.onKeyDown({ key: "Enter", preventDefault: () => (prevented = true), currentTarget: { blur() {} } });
         expect(prevented).toBe(true);
         expect(c.starts).toHaveLength(0);
-        const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "pbtn primary")!;
+        const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
         expect(start.props.disabled).toBe(false);
         start.props.onClick();
         await Bun.sleep(0);
@@ -159,7 +159,7 @@ test("Enter in the title doesn't start it; the Start button does", async () => {
 test("picking another model, or turning New worktree off, clears the last Start's news", async () => {
     const c = card({ cwd: "/home/me/r1" });
     try {
-        const start = () => c.nodes.find((n) => n.tag === "button" && n.props.class === "pbtn primary")!.props.onClick();
+        const start = () => c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!.props.onClick();
         start();
         await Bun.sleep(0);
         expect(c.problem()?.message).toBe("A isn't available on box. Pick another.");
@@ -207,7 +207,7 @@ test("on a server, the folder picker opens at the card's folder there, or that m
 test("after a Start that can be tried again, the button says Try again, and Start whenever it can't be pressed", async () => {
     const c = card({ start: async () => ({ kind: "failed", message: "box didn't answer.", retry: true }) });
     try {
-        const button = () => c.nodes.find((n) => n.tag === "button" && n.props.class === "pbtn primary")!;
+        const button = () => c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
         button().props.onClick();
         for (let i = 0; i < 50 && (button() as any).text !== "Try again"; i++) await Bun.sleep(1);
         expect((button() as any).text).toBe("Try again");
