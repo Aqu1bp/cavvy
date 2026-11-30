@@ -10,7 +10,7 @@ import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced } from "./protocol";
 import { SESSION_TOOLS } from "../tools/session-tools";
 import { SUGGEST_TOOLS } from "../tools/suggest-tools";
-import { applyAction, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
+import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { ScheduledJob } from "../agent/schedule";
@@ -2712,7 +2712,7 @@ export class Runtime {
         const native = this.nativeSearch();
         const off = this.settings().webSearch === "off";
         const skill = skillTool(this.ws.skills);
-        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
+        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
@@ -4123,11 +4123,14 @@ export class Runtime {
     private suggestTask(s: SuggestionInput, id: string): { ok: true } | { error: string } {
         // A session that runs tools for one on another machine has no card of its own to show.
         if (this.guestOf !== undefined) return { error: "Tasks can't be suggested from here. Mention the problem in your reply instead." };
+        // Turned off since this agent was given the tool (a CLI keeps its list for the session).
+        if (this.settings().suggestTasks === false) return { error: "The user has turned suggested tasks off. Mention the problem in your reply instead." };
         // The same call again (a retry): it's there already.
         const had = this.session.suggestions.get(id);
         if (had && had.state !== "withdrawn") return { ok: true };
         if (this.suggestCap.turn !== this.turnId) this.suggestCap = { turn: this.turnId, n: 0 };
-        const why = refusal(this.session.suggestions.values(), s.title, this.suggestCap.n);
+        // This session's own, then what the other sessions in its repository have put to the user.
+        const why = refusal(this.session.suggestions.values(), s.title, this.suggestCap.n) ?? knownRefusal(this.engine.suggestedIn(this.ws.cwd).filter((k) => k.session !== this.id), s.title);
         if (why) return { error: why };
         this.suggestCap.n++;
         this.turnSuggested.push(id);
@@ -4138,7 +4141,44 @@ export class Runtime {
 
     private suggestionsChanged() {
         this.setState({ suggestions: shownSuggestions(this.session.suggestions.values()) });
+        this.engine.suggestionsKept(this);
         this.engine.sessionChanged(this);
+    }
+
+    /** What its agent has been told is already suggested (tellSuggested): `session#id@segment`. */
+    private toldSuggested = new Set<string>();
+
+    /** Suggestions of `session`'s its agent already knows of, by another note (a started task's: engine.ts). */
+    knowsSuggestionsOf(session: string) {
+        const seg = this.session.segments;
+        for (const k of this.engine.suggestedIn(this.ws.cwd)) if (k.session === session) this.toldSuggested.add(`${k.session}#${k.id}@${seg}`);
+    }
+
+    /**
+     * Before a prompt goes to its agent: what's already suggested in its repository that it doesn't know of, as a note
+     * beside the prompt. The other sessions' (each once), and its own from before a compaction, which took the calls
+     * that made them out of its context. Nothing to tell, nothing sent.
+     */
+    private tellSuggested() {
+        if (!this.agent || !this.toolState.suggest || this.guestOf !== undefined || this.settings().suggestTasks === false) return;
+        // Its own are kept as they change; a session opened from its file says them again here (a compare, no write).
+        this.engine.suggestionsKept(this);
+        const seg = this.session.segments;
+        const made = new Map([...this.session.suggestions.values()].map((r) => [r.id, r.seg]));
+        const own = this.session.meta.suggestedBy?.key;
+        const news = this.engine.suggestedIn(this.ws.cwd).filter((k) => {
+            // Made by this agent since its last compaction: it has the call in front of it.
+            if (k.session === this.id && made.get(k.id) === seg) return false;
+            // The one this session was started to do.
+            if (own === `${k.session}#${k.id}`) return false;
+            return !this.toldSuggested.has(`${k.session}#${k.id}@${seg}`);
+        });
+        const note = knownNote(news);
+        if (!note) return;
+        for (const k of news) this.toldSuggested.add(`${k.session}#${k.id}@${seg}`);
+        // Bounded: one told long ago and compacted away is told again, so only what this conversation can still hold is kept.
+        if (this.toldSuggested.size > 2000) this.toldSuggested = new Set([...this.toldSuggested].slice(-1000));
+        this.agent.addReminder(note);
     }
 
     /** A window's action on a suggestion's card (session.suggestion): the suggestion as it is after it. */
@@ -4655,6 +4695,8 @@ export class Runtime {
                 if (images.length) this.keepToolImages(images as ImagePart[]);
                 if (images.length) this.op({ op: "turn.patch", turnId: turn.id, patch: { prompt: { ...turn.prompt!, ...attachedPrompt(images) } } });
                 const before = this.session.messageCount;
+                // The user's own prompt, sent now (not an event's, nor a turn its CLI began by itself).
+                if (opts.kind !== "wake" && !opts.adopt) this.tellSuggested();
                 reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}), ...(opts.admission ? { admission: opts.admission } : {}) });
                 withdraw = opts.ran?.(reason, this.session.messageCount > before) === true;
             }
@@ -5367,6 +5409,8 @@ export class Runtime {
         this.setState({ filesChanged: this.filesChanged(), todos: this.toolState.todos.map((x) => ({ ...x })), ...(rewindConversation ? { contextTokens: this.contextRewound() } : {}), suggestions: shownSuggestions(this.session.suggestions.values()) });
         this.recordState();
         this.flush();
+        // What the rewind took away isn't suggested any more, for the other sessions in its repository either.
+        this.engine.suggestionsKept(this);
         // It had a row (there was a prompt to rewind to): the row hears of it even when nothing is left in it.
         this.engine.sessionChanged(this, true);
         return { restored, failed, text: t.text, ...toWire(attached), ...(undo ? { undo } : {}) };

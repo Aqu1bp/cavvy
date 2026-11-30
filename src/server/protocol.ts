@@ -1999,6 +1999,8 @@ export interface GuiSettings {
     fastMode?: boolean;
     defaultMode?: PermissionModeId;
     showThinking?: boolean;
+    /** Agents suggest tasks as cards (false turns it off; true, the default, is stored as unset). */
+    suggestTasks?: boolean;
     autoCompact?: boolean;
     /** Compact long conversations left idle (true, the default: one-hour caches; "always": five-minute ones too). */
     idleCompaction?: boolean | "always";

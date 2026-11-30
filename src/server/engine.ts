@@ -80,8 +80,8 @@ import { isReadOnly, type ToolResult } from "../tools/types";
 import type { LentCall, LentResult } from "../servers/watch";
 import { askedModel, peerOps, type PeerHost } from "./session-peers";
 import type { TurnEndReason } from "../agent/agent";
-import { SUGGEST_LIMITS, taskSlug } from "../agent/suggestions";
-import { checkMessage, narrowerMode, PeerError, type FarPeers } from "../agent/peers";
+import { knownOf, SUGGEST_LIMITS, taskSlug, type KnownSuggestion } from "../agent/suggestions";
+import { checkMessage, narrowerMode, PeerError, projectOf, type FarPeers } from "../agent/peers";
 import { findMatch } from "../permissions/rules";
 import { listServers, SERVER_NAME } from "../servers/store";
 import type { WakeMemory } from "../agent/wakes";
@@ -300,6 +300,8 @@ interface GuiStore extends SnoozeStore, SettleStore {
     taskDrafts?: { session: string; text?: string; at: number }[];
     /** Worktrees a suggested task's start made and then failed, by origin key, with the commit each was left at. */
     taskWorktrees?: { key: string; path: string; branch: string; commit: string; at: number }[];
+    /** What sessions have suggested, by repository, newest sessions first: what the other sessions there are told (suggestionsKept). */
+    suggested?: KnownSuggestion[];
 }
 
 /** Started suggested tasks remembered (each one's session also says so, in its file). */
@@ -2034,6 +2036,10 @@ export class Engine {
                 keepCliLinks([file]);
                 trashSession(id, flags);
                 trashed = true;
+                // What it suggested no longer counts as suggested for the other sessions in its repository.
+                if (readStore().suggested?.some((k) => k.session === id)) updateStore((s) => {
+                    s.suggested = (s.suggested ?? []).filter((k) => k.session !== id);
+                });
             } finally {
                 release();
             }
@@ -2384,6 +2390,31 @@ export class Engine {
     private refusedTasks = new Set<string>();
     /** Sessions a suggested task's start hasn't decided on yet (startTaskOnce): not listed, shown or notified of. */
     private decidingTasks = new Set<string>();
+    /**
+     * A session's suggestions as they are now, kept for the other sessions in its repository: their agents are told of
+     * them (Runtime.tellSuggested) and a same-titled one from there is refused, so a problem every session meets (a
+     * test failing on the base branch) is one card, not one a session. Written only when they changed.
+     */
+    suggestionsKept(rt: Runtime) {
+        if (rt.side || rt.guest) return;
+        const now = knownOf(projectOf(rt.ws.cwd), rt.id, rt.session.suggestions.values());
+        const had = (readStore().suggested ?? []).filter((k) => k.session === rt.id);
+        if (JSON.stringify(had) === JSON.stringify(now)) return;
+        const since = Date.now() - SUGGEST_LIMITS.knownMs;
+        updateStore((s) => {
+            s.suggested = [...now, ...(s.suggested ?? []).filter((k) => k.session !== rt.id && k.at >= since)].slice(0, SUGGEST_LIMITS.known);
+        });
+    }
+
+    /** What's been suggested in `cwd`'s repository and still counts (SUGGEST_LIMITS.knownMs), by any session. */
+    suggestedIn(cwd: string): KnownSuggestion[] {
+        const all = readStore().suggested;
+        if (!all?.length) return [];
+        const project = projectOf(cwd);
+        const since = Date.now() - SUGGEST_LIMITS.knownMs;
+        return all.filter((k) => k.project === project && k.at >= since);
+    }
+
     /** The windows each kept refused prompt was sent to (keepRefusedPrompt): each is sent it once. */
     private taskDraftSent = new Map<string, { clients: WeakSet<EngineClient>; windows: Set<string> }>();
 
@@ -2635,6 +2666,8 @@ export class Engine {
             // there, so it isn't suggested again from here. Known when that session is on this machine.
             const own = origin.key.slice(origin.session.length + 1);
             const others = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").map((r) => `“${visible(r.title).text}”`).slice(-SUGGEST_LIMITS.pending) : [];
+            // Told here: not again by what every session in the repository is told (Runtime.tellSuggested).
+            if (suggester) next.knowsSuggestionsOf(suggester.id);
             if (others.length) note.push(`That session has also suggested ${others.length === 1 ? "this" : "these"} to the user, each as its own card: ${others.join(", ")}. Don't suggest ${others.length === 1 ? "it" : "them"} again from here.`);
             // The suggester's prompt names the checkout it worked in.
             const top = made && gitRoot(cwd);
@@ -3596,6 +3629,7 @@ export class Engine {
             showThinking: s.showThinking,
             autoCompact: s.autoCompact,
             idleCompaction: s.idleCompaction,
+            suggestTasks: s.suggestTasks,
             webSearch: s.webSearch,
             browser: s.browser?.enabled,
             simulator: s.simulator?.enabled,
@@ -3623,6 +3657,7 @@ export class Engine {
             }
             if ("showThinking" in patch) s.showThinking = Boolean(patch.showThinking);
             if ("autoCompact" in patch) s.autoCompact = patch.autoCompact !== false;
+            if ("suggestTasks" in patch) s.suggestTasks = patch.suggestTasks === false ? false : undefined;
             if ("idleCompaction" in patch) s.idleCompaction = patch.idleCompaction === "always" ? "always" : patch.idleCompaction === false ? false : undefined;
             if ("webSearch" in patch && ["auto", "anthropic", "brave", "tavily", "duckduckgo", "off"].includes(String(patch.webSearch))) s.webSearch = patch.webSearch as Settings["webSearch"];
             if ("browser" in patch) {
