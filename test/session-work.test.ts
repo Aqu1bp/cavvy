@@ -133,9 +133,11 @@ test("an old turn (recorded before turns kept whose work was whose) is rebuilt f
     await snapshots.end();
     // As an older build left it: no places, nothing marked as others', not attributed.
     const turn = snapshots.list()[0]!;
+    // As a build before #390 left it: no places, nothing marked as others', no marks where worktrees stood.
     delete turn.places;
     delete turn.notOurs;
     delete turn.attributed;
+    delete turn.start.reflogs;
     const until = Date.now() + 5000;
     snapshots.history = (id) => (id === 1 ? [
         { files: [join(wt, "edited.ts")], named: [], at: editAt, until: editAt },
@@ -208,6 +210,7 @@ test("an old call saved without its time (a CLI's own transcript) still counts t
     const turn = snapshots.list()[0]!;
     delete turn.places;
     delete turn.attributed;
+    delete turn.start.reflogs;
     snapshots.history = (id) => (id === 1 ? [{ files: [join(wt, "edited.ts")], named: [] }] : undefined);
     expect(await snapshots.workedIn()).toBe(wt);
     expect((await snapshots.sessionIn((p) => p === wt))?.paths).toEqual(["edited.ts"]);
@@ -250,7 +253,7 @@ test("an old turn's merge isn't its work; its commit after an earlier turn's edi
     git(cwd, ["commit", "-q", "-am", "Its edit"]);
     git(wt, ["merge", "-q", "--no-edit", "main"]);
     await snapshots.end();
-    for (const t of snapshots.list()) { delete t.places; delete t.notOurs; delete t.attributed; }
+    for (const t of snapshots.list()) { delete t.places; delete t.notOurs; delete t.attributed; delete t.start.reflogs; }
     const end = Date.now() + 1000;
     snapshots.history = (id) => (id === 1 ? [{ files: [], named: [cwd], at: t1, until: t1 + 500 }] : id === 2 ? [{ files: [], named: [cwd], at: t2, until: end }, { files: [], named: [wt], at: t2, until: end }] : undefined);
     // Its own folder: the file it edited, then committed.
@@ -299,4 +302,25 @@ test("a turn's file in a worktree counts however many other changes sort before 
     await snapshots.end();
     const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.[0];
     expect(place?.paths).toEqual(["zz-mine.ts"]);
+});
+
+test("a turn recorded from #390 on keeps what it recorded in a worktree (a command's uncommitted edit too), less what a merge brought in", async () => {
+    const { cwd, wt, snapshots } = setup();
+    write(cwd, "main-only.ts", "export const fromMain = 1;\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Main's work"]);
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "merge main, and edit by a command");
+    const at = Date.now();
+    snapshots.reach([wt]);
+    git(wt, ["merge", "-q", "--no-edit", "main"]);
+    write(wt, "by-command.ts", "1\n");
+    await snapshots.end();
+    const turn = snapshots.list()[0]!;
+    // As #390's build recorded it: its place has every file written there during it, the merged one too.
+    turn.places = [{ path: wt, branch: "feat/web", from: turn.places?.[0]?.from ?? git(wt, ["rev-parse", "HEAD~1"]).trim(), files: 2, paths: ["main-only.ts", "by-command.ts"] }];
+    delete turn.attributed;
+    snapshots.history = (id) => (id === 1 ? [{ files: [], named: [wt], at, until: Date.now() }] : undefined);
+    expect(await snapshots.workedIn()).toBe(wt);
+    expect((await snapshots.sessionIn((p) => p === wt))?.paths).toEqual(["by-command.ts"]);
 });

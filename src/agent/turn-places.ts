@@ -563,9 +563,9 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
  * of the spans: commits,
  * cherry-picks and reverts; not merges, fast-forwards, pulls or rebases (what they bring in is others' work), nor
  * checkouts or resets (a branch switched isn't work). And how many commits. A turn's (summarize), or an old turn's
- * commands' (TurnSnapshots.pastWork).
+ * commands' (TurnSnapshots.pastWork). `brought`: the other way round, what those others brought in (TurnSnapshots.turnWork).
  */
-export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number, mark?: ReflogMark): Promise<{ files: Set<string>; commits: number }> {
+export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number, mark?: ReflogMark, brought = false): Promise<{ files: Set<string>; commits: number }> {
     const files = new Set<string>();
     const log = await readRegular(join(w.gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
     if (!log?.buf) return { files, commits: 0 };
@@ -576,7 +576,7 @@ export async function committedWhile(w: Checked, spans: readonly (readonly [numb
     const moves: [string, string][] = [];
     for (const line of log.buf.subarray(marked ?? 0).toString("utf-8").split("\n")) {
         const m = REFLOG_LINE.exec(line);
-        if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || !during(Number(m[3])) || !COMMITTING.test(line.slice(m[0].length))) continue;
+        if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || !during(Number(m[3])) || COMMITTING.test(line.slice(m[0].length)) === brought) continue;
         moves.push([m[1]!, m[2]!]);
     }
     for (const [a, b] of moves.slice(0, MAX_MOVES)) {
