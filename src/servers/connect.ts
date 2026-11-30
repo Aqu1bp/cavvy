@@ -263,8 +263,7 @@ export type LinkState =
     /** Over: stopped here, or it can't come back without the user (`error`). */
     | { state: "stopped"; error?: SshError | ServerError };
 
-/** The first try is almost at once: most drops are a moment's (a phone between cells), and every second is waited out. */
-const BACKOFF_MS = [250, 1000, 2000, 4000, 8000, 15_000, 30_000];
+const BACKOFF_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
 /** How often a connection that's up is asked whether the server still answers through it. */
 const HEALTH_EVERY_MS = 5000;
 /** Checks in a row without an answer before the connection is made again. */
