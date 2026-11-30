@@ -238,20 +238,29 @@ export function warmFor(id: string) {
     const at = app.sessions.find((s) => s.id === id);
     if (!at) return;
     const elsewhere = at.machine !== machine;
-    if (elsewhere && !away.has(id)) {
-        const on = at.machine;
-        void linkFor(on).catch(() => {
-            // Not reached: it isn't kept trying for a row only pointed at. A click tries again, and says why.
-            if (![...awayOn.values()].includes(on ?? "") && !heldLinks.has(on ?? "")) dropLink(on);
-        });
-    }
+    const on = at.machine;
+    const reached =
+        elsewhere && !away.has(id)
+            ? linkFor(on).then(
+                  () => true,
+                  () => {
+                      // Not reached: it isn't kept trying for a row only pointed at. A click tries again, and says why.
+                      if (![...awayOn.values()].includes(on ?? "") && !heldLinks.has(on ?? "")) dropLink(on);
+                      return false;
+                  },
+              )
+            : Promise.resolve(true);
     // This window's own, on this computer: opened as quickly when it's clicked.
     if (!elsewhere && !overLink(id)) return;
-    warmTimer = setTimeout(() => {
-        if (warmed !== id || handles.has(id)) return;
-        // Failing here says nothing: the click asks again, and says why.
-        void (elsewhere ? openBeside(id) : openSession(id)).catch(() => undefined);
-    }, WARM_OPEN_MS);
+    warmTimer = setTimeout(
+        () =>
+            void reached.then((ok) => {
+                if (!ok || warmed !== id || handles.has(id)) return;
+                // Failing here says nothing: the click asks again, and says why.
+                void (elsewhere ? openBeside(id) : openSession(id)).catch(() => undefined);
+            }),
+        WARM_OPEN_MS,
+    );
 }
 
 /** Whether Finder can show `sessionId`'s files: they're on this computer, and so is the window. */
