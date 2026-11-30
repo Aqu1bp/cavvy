@@ -1,0 +1,164 @@
+// A new session from Home can start in a worktree of its own (session.create's `worktree`): a new branch made as it's
+// created, named from its first message, which the session owns (worktree-owners.ts) and is listed under the project
+// it was started from.
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { basename, join } from "path";
+import { isolate } from "./helpers/isolate";
+
+const iso = isolate();
+const { startMockLlm } = await import("../scripts/mock-llm");
+const { Engine } = await import("../src/server/engine");
+const { sessionWorktreeName } = await import("../src/server/runs");
+const { readMarker } = await import("../src/server/worktrees");
+const { gitArgv, gitEnv } = await import("../src/util/git");
+import type { SessionSnapshot } from "../src/server/protocol";
+
+const mock = startMockLlm({ delayMs: 0 });
+writeFileSync(join(iso.home, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock", baseUrl: mock.url, requiresKey: false }] }));
+writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ model: "mock:mock-opus", smallModel: "mock:mock-haiku" }));
+// The mock model reads its prompt in lower case: so are the folders its commands name.
+const folders = join(realpathSync(tmpdir()), `cavvy-iso-${Math.random().toString(36).slice(2)}`);
+afterAll(() => {
+    mock.stop();
+    iso.cleanup();
+    rmSync(folders, { recursive: true, force: true });
+});
+
+function git(cwd: string, ...args: string[]): string {
+    const result = Bun.spawnSync(gitArgv(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Cavvy Test", "-c", "user.email=test@example.invalid", ...args]), { cwd, env: gitEnv(), stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString().trim();
+}
+
+function repo(name: string, files: Record<string, string> = {}) {
+    const main = join(folders, name, "repo");
+    mkdirSync(main, { recursive: true });
+    git(main, "init", "-b", "main");
+    writeFileSync(join(main, "readme.txt"), "hello\n");
+    for (const [f, text] of Object.entries(files)) writeFileSync(join(main, f), text);
+    git(main, "add", "-A");
+    git(main, "commit", "-m", "Initial commit");
+    return main;
+}
+
+function client(engine: InstanceType<typeof Engine>) {
+    const c = { subs: new Set<string>(), send() {} };
+    engine.clients.add(c as never);
+    return c as never;
+}
+
+async function until(fn: () => boolean, ms = 15_000) {
+    const end = Date.now() + ms;
+    while (!fn() && Date.now() < end) await Bun.sleep(20);
+}
+
+describe("sessionWorktreeName", () => {
+    test("a few telling words of the message; secrets and key-like words left out; none when nothing's left", () => {
+        expect(sessionWorktreeName("Can you please fix the login redirect on Safari?")).toBe("fix-login-redirect-safari");
+        expect(sessionWorktreeName("Rotate sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 in the deploy config")).toBe("rotate-deploy-config");
+        expect(sessionWorktreeName("can you help?")).toBeUndefined();
+        expect(sessionWorktreeName("¿Qué tal? 日本語")).toBe("que-tal");
+        expect(sessionWorktreeName("")).toBeUndefined();
+    });
+});
+
+describe("session.create with a worktree of its own", () => {
+    test("makes one on a new branch named from the message, owned by the session, listed under the folder", async () => {
+        const main = repo("own");
+        const engine = new Engine();
+        try {
+            const c = client(engine);
+            const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "Please fix the header count for worktrees" } })) as SessionSnapshot;
+            const path = join(main, ".claude", "worktrees", "fix-header-count-worktrees");
+            expect(snap.state.cwd).toBe(path);
+            expect(git(path, "branch", "--show-current")).toBe("cavvy/fix-header-count-worktrees");
+            expect(git(path, "rev-parse", "HEAD")).toBe(git(main, "rev-parse", "HEAD"));
+            expect(readMarker(path)?.branch).toBe("cavvy/fix-header-count-worktrees");
+            const rt = engine.runtimes.get(snap.state.id)! as any;
+            expect(rt.session.meta.from).toBe(main);
+            expect(rt.session.made.map((m: { path: string }) => m.path)).toEqual([path]);
+            // Listed under the project, by its name.
+            expect(engine.summaryOf(rt)).toMatchObject({ cwd: path, from: main, projectName: basename(main) });
+            expect(snap.state.projectName).toBe(basename(main));
+
+            // Taken: the next one gets -2. A message with no telling words: a made-up name.
+            const again = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "Please fix the header count for worktrees" } })) as SessionSnapshot;
+            expect(again.state.cwd).toBe(`${path}-2`);
+            const none = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "can you help?" } })) as SessionSnapshot;
+            expect(basename(none.state.cwd)).toMatch(/^[a-z]+-[a-z]+$/);
+
+            // Without it, as before: in the folder itself.
+            const plain = (await engine.handle(c, "session.create", { cwd: main })) as SessionSnapshot;
+            expect(plain.state.cwd).toBe(main);
+            expect((engine.runtimes.get(plain.state.id) as any).session.meta.from).toBeUndefined();
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
+    test("its work there is counted as its branch: the header names it as the session's own", async () => {
+        const main = repo("header");
+        const engine = new Engine();
+        try {
+            const c = client(engine);
+            const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "add a todo file" } })) as SessionSnapshot;
+            const rt = engine.runtimes.get(snap.state.id)! as any;
+            const had = rt.session.messages.length;
+            await engine.handle(c, "session.send", { id: rt.id, text: "justrun: echo hi > todo.txt && git add todo.txt && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm todo" });
+            const end = Date.now() + 15_000;
+            while (!(rt.idle && rt.session.messages.length > had + 1) && Date.now() < end) {
+                for (const it of rt.view.state.interactions ?? []) if (it.kind === "permission") await engine.handle(c, "session.respond", { id: rt.id, interactionId: it.id, response: { kind: "permission", choice: "yes" } });
+                await Bun.sleep(20);
+            }
+            expect(git(snap.state.cwd, "log", "-1", "--format=%s")).toBe("todo");
+            await until(() => rt.view.state.workedIn !== undefined);
+            expect(rt.view.state.workedIn).toMatchObject({ path: snap.state.cwd, owned: true });
+            const info = await rt.gitChanges({ scope: "branch" });
+            expect(info.files.map((f: { path: string }) => f.path)).toEqual(["todo.txt"]);
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
+    test("a folder that isn't a repository: refused, with what to do, and nothing made", async () => {
+        const plain = join(folders, "plain");
+        mkdirSync(plain, { recursive: true });
+        const engine = new Engine();
+        try {
+            const err = await engine.handle(client(engine), "session.create", { cwd: plain, worktree: { about: "anything" } }).catch((e) => e);
+            expect(err.code).toBe("worktree_failed");
+            expect(err.message).toStartWith("Couldn't make a worktree: ");
+            expect(engine.runtimes.size).toBe(0);
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a folder whose configuration needs trust is asked about first: no worktree is made", async () => {
+        const main = repo("trust", { ".mcp.json": JSON.stringify({ mcpServers: {} }) });
+        const engine = new Engine();
+        try {
+            const err = await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "fix it" } }).catch((e) => e);
+            expect(err.code).toBe("needs_trust");
+            expect(existsSync(join(main, ".claude", "worktrees"))).toBe(false);
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("projects.inspect says a repository can give a session a worktree of its own", async () => {
+        const main = repo("inspect");
+        const plain = join(folders, "inspect-plain");
+        mkdirSync(plain, { recursive: true });
+        const engine = new Engine();
+        try {
+            expect(engine.inspectProject(main).ownWorktree).toBe(true);
+            expect(engine.inspectProject(plain).ownWorktree).toBeUndefined();
+        } finally {
+            await engine.stop();
+        }
+    });
+});

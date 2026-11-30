@@ -881,7 +881,8 @@ function sameSubfolder(cwd: string, worktree: string): { cwd: string; matched: b
  * one is made up that's free as both folder and branch. Throws RpcError with
  * a message for the user when it can't.
  */
-export async function enterSessionWorktree(o: { cwd: string; name?: string; branchPrefix?: string; baseRef?: BaseRef }, log?: Log): Promise<SessionWorktree> {
+/** `like`: without a name, a new one made from it (like, like-2, …) rather than a random one. */
+export async function enterSessionWorktree(o: { cwd: string; name?: string; like?: string; branchPrefix?: string; baseRef?: BaseRef }, log?: Log): Promise<SessionWorktree> {
     const started = performance.now();
     const cwd = resolve(o.cwd);
     // Only where things are, for now: creating (or reopening) checks the rest, once.
@@ -912,8 +913,9 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; bran
         if (lexists(path)) throw new RpcError(`${path} exists but isn't one of this repository's worktrees. Move it, or pick another name.`, "path_exists");
     } else {
         const taken = (n: string) => lexists(join(main, WORKTREES_DIR, n)) || runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${prefix}${n}`]) !== undefined;
-        name = randomName();
-        for (let i = 2; taken(name) && i < 50; i++) name = `${randomName()}${i > 10 ? `-${i}` : ""}`;
+        const like = o.like && looksLikeWorktreeName(o.like) ? o.like : undefined;
+        name = like ?? randomName();
+        for (let i = 2; taken(name) && i < 50; i++) name = like ? `${like}-${i}` : `${randomName()}${i > 10 ? `-${i}` : ""}`;
     }
 
     // A worktree removed earlier with its branch kept comes back on that branch.

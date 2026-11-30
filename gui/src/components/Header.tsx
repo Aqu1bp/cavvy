@@ -7,7 +7,7 @@ import { createEffect, createMemo, createResource, createSignal, For, lazy, on, 
 import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelBottom, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, machineFor, reportError, rpc, toast } from "../state/app";
+import { app, homeFolderOf, machineFor, reportError, rpc, toast } from "../state/app";
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs, setPrefs } from "../state/prefs";
@@ -307,7 +307,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                 {(s) => (
                     <>
                         {/* With the rail hidden, the project goes before the title (and starts a session in it). */}
-                        <button class="main-project" title={`New session in ${s().projectName}`} onClick={() => newSession(s().cwd, machineFor(p.handle?.id))}>
+                        <button class="main-project" title={`New session in ${s().projectName}`} onClick={() => newSession(p.handle ? homeFolderOf(p.handle.id, s().cwd) : s().cwd, machineFor(p.handle?.id))}>
                             {s().projectName}
                         </button>
                         <CrumbSep />

@@ -9,10 +9,10 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeCwdAfter, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshModels, refreshProjects, refreshProviders, refreshSessions, refreshSettings, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeCwdAfter, homeKey, homeOwnWorktree, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshModels, refreshProjects, refreshProviders, refreshSessions, refreshSettings, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
-import { plural } from "../lib/format";
+import { basename, plural } from "../lib/format";
 import { keepSentImages } from "./images";
 import { prefs, setPrefs } from "./prefs";
 import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setTerminalMax, shellLayout, splitActions } from "./ui";
@@ -316,12 +316,14 @@ export async function exportSession(id: string) {
  * in the box); the toast offers to send it as a message, and `sent` runs if it is.
  * `accepted` identifies the receiving session, including one just created from Home.
  */
-export async function send(text: string, attachments: Attachment[] = [], opts: { literal?: boolean; /** What it does if a turn is running (default: the setting). */ followUp?: FollowUpMode; sent?: () => void; accepted?: (id: string) => void; to?: { id?: string; cwd?: string; at?: HomeAt }; throwErrors?: boolean } = {}): Promise<boolean | "command"> {
+export async function send(text: string, attachments: Attachment[] = [], opts: { literal?: boolean; /** What it does if a turn is running (default: the setting). */ followUp?: FollowUpMode; sent?: () => void; accepted?: (id: string) => void; to?: { id?: string; cwd?: string; at?: HomeAt; own?: boolean }; throwErrors?: boolean } = {}): Promise<boolean | "command"> {
     // Where it was typed, even if the user has moved on by the time the toast is clicked.
     let id = opts.to ? opts.to.id : app.activeId;
     const cwd = opts.to ? opts.to.cwd : app.homeCwd;
     // Home's machine as it is now: checked, made and trusted there, wherever the user goes meanwhile.
     const at = opts.to ? opts.to.at : id ? undefined : homeAt();
+    // In a worktree of its own (Home's Branch choice), as it was when it was sent.
+    const own = opts.to ? opts.to.own : !id && homeOwnWorktree();
     let created = false;
     // Still on that Home (the same folder on the same machine): the session made from it is shown.
     const stillHome = () => app.activeId === undefined && app.homeCwd === cwd && homeOn() === at?.there?.on;
@@ -334,7 +336,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     }
     if (!opts.literal && text.startsWith("/") && clientCommand(id, text)) return "command";
     const unknown = (name: string) => {
-        const to = { id, cwd, at };
+        const to = { id, cwd, at, own };
         // The toast stays, with its action, until the send succeeds.
         toast(`Unknown command /${name}`, "warn", { label: "Send as message", run: async () => {
             // A failure is shown once, in this toast, with its retry.
@@ -354,10 +356,12 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             const command = opts.literal ? undefined : slashName(text);
             const home = at ?? {};
             if (command) await (home.there?.link ?? rpc).call("commands.list", { cwd, command });
-            const h = await createIn(cwd, home);
+            const h = await createIn(cwd, home, own ? { about: text } : undefined);
             if (!h) return false;
             id = h.id;
             created = true;
+            // The next session from Home is in a worktree of its own again, unless the folder is picked again.
+            if (own === false) setHomeDirect(undefined);
         }
         const images = attachments.flatMap((a) => (a.kind === "image" ? [a] : []));
         // Hashed while the message uploads: done long before the turn asks (and if not, it asks the server as before).
@@ -397,17 +401,26 @@ function agentTrustReason(message: string): string {
     return message.replace(/\s*\(\/trust\)/, "");
 }
 
-async function createIn(cwd: string, at: HomeAt) {
+async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
     const link = at.there?.link ?? rpc;
+    if (own) setHomeMaking(true);
     try {
-        return await createSession(cwd, at);
+        return await createSession(cwd, at, own);
     } catch (e) {
         if (e instanceof RpcError && e.code === "needs_trust") {
             // The message stays in the input box; send it again once the folder is trusted.
             requestTrust(cwd, requestComposerFocus, undefined, undefined, link, at.there?.on);
             return undefined;
         }
+        // The message stays in the box too: sent again, it goes to the folder itself if that's picked.
+        if (own && e instanceof RpcError && e.code === "worktree_failed") {
+            const key = homeKey(cwd, at.there?.on);
+            toast(e.message, "error", { label: `Work in ${basename(cwd)} instead`, run: () => void setHomeDirect(key) });
+            return undefined;
+        }
         throw e;
+    } finally {
+        if (own) setHomeMaking(false);
     }
 }
 

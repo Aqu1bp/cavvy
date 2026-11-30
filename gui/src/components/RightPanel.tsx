@@ -10,7 +10,7 @@ import { batch, createEffect, createMemo, createResource, createSignal, Match, o
 import { Bot, Copy, FileDiff, FolderGit2, FolderOpen, GitBranch, Globe, Maximize2, MessageSquareText, Minimize2, Plug, Smartphone, SquarePen, SquareTerminal } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, machineFor, reportError, revealsIn, rpc, toast } from "../state/app";
+import { app, awayMachine, homeFolderOf, machineFor, reportError, revealsIn, rpc, toast } from "../state/app";
 import { setPrefs } from "../state/prefs";
 import { inspectorPane, panelFull, review, setInspectorPane, setMcpOpen, setPanelFull, setReview } from "../state/ui";
 import { newSession, openReview } from "../state/actions";
@@ -67,7 +67,7 @@ function WorkspaceButton(p: { handle: SessionHandle }) {
                     <Copy size={14} />
                     <span class="menu-item-name">Copy folder path</span>
                 </button>
-                <button role="menuitem" class="menu-item" onClick={() => (close(), newSession(st().cwd, machineFor(p.handle.id)))}>
+                <button role="menuitem" class="menu-item" onClick={() => (close(), newSession(homeFolderOf(p.handle.id, st().cwd), machineFor(p.handle.id)))}>
                     <SquarePen size={14} />
                     <span class="menu-item-name">New session</span>
                 </button>

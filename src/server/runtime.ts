@@ -18,7 +18,7 @@ import { SimulatorSession } from "../simulator/session";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, join } from "path";
 import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
@@ -73,7 +73,7 @@ import { expandMentions } from "../ui/mentions";
 import { expandMcpMentions, findMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { notifyAfterMs } from "../ui/notify";
-import { displayPath } from "../util/files";
+import { displayPath, isInside } from "../util/files";
 import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
 import { redact, redactPrefix, lineRedactor } from "../util/redact";
@@ -1392,7 +1392,7 @@ export class Runtime {
         return {
             id: this.id,
             cwd: this.ws.cwd,
-            projectName: basename(this.ws.cwd) || this.ws.cwd,
+            projectName: basename(this.session.meta.from ?? this.ws.cwd) || this.ws.cwd,
             title: this.session.title,
             createdAt: this.session.meta.createdAt,
             persisted: existsSync(this.session.path),
@@ -3626,7 +3626,13 @@ export class Runtime {
             }
             // Once it's made one (even one removed since), only those it made count.
             const path = await this.turnSnapshots()?.workedIn(this.session.made.length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
-            if (path === undefined || this.closed) return undefined;
+            if (this.closed) return undefined;
+            // Its own folder a worktree it made on a branch of its own (one made with the session): that branch is its work.
+            if (path === undefined) {
+                const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+                const home = made.find((m) => m.ownBranch && (isInside(this.ws.cwd, m.path) || isInside(real(this.ws.cwd), real(m.path))));
+                return home && !this.workingIn ? { ...home.now, owned: true } : undefined;
+            }
             // One it made, as git's files for it have it (no git run): its branch counted whole where it's of its own
             // (owned), else what the session changed there. Another, as `git worktree list` has it.
             const mine = made.find((m) => ownedPath([m.made.path], path));

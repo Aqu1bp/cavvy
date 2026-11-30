@@ -1013,6 +1013,8 @@ export interface SessionSummary {
     model?: string;
     /** Loaded in the server right now. */
     live: boolean;
+    /** The folder it was started from, when that isn't its own: Cavvy made it a worktree there. Listed under that project. */
+    from?: string;
     /** Started with other models from one prompt (runs.start). */
     run?: RunMember;
     /**
@@ -1159,6 +1161,8 @@ export interface ProjectInfo {
     askTrust?: boolean;
     branch?: string;
     git: boolean;
+    /** A new session here can have a worktree of its own (session.create's `worktree`). An older server doesn't say. */
+    ownWorktree?: true;
     openedAt?: number;
 }
 
@@ -2688,7 +2692,8 @@ export interface Methods {
     "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId }; result: SessionSnapshot };
+    /** `worktree`: in a worktree of its own, on a new branch named from `about` (its first message); see ProjectInfo.ownWorktree. */
+    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */

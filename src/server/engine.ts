@@ -33,7 +33,7 @@ import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
 import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
-import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession } from "../config/trust";
+import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustUntilExit } from "../config/trust";
 import { fireHooks } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
@@ -63,9 +63,10 @@ import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials
 import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
 import { gitRoot, gitBranch } from "../util/git";
-import { createWorktreeWithHooks, currentBase, ignoredWaiting, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, runRemoval, suggestBranch, unpushedReason, type Removal } from "./worktrees";
+import { createWorktreeWithHooks, currentBase, enterSessionWorktree, ignoredWaiting, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, removeIfPristine, runRemoval, suggestBranch, unpushedReason, type Removal } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
-import { billingOf, parseRunRequest, startRun, type RunHost, type RunRecord } from "./runs";
+import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
+import { madeWorktrees } from "../agent/worktree-owners";
 import { readRegular } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
 import { holderOf } from "../agent/turn-places";
@@ -1198,6 +1199,7 @@ export class Engine {
             askTrust: exists && !found.length && !this.declined.has(p) && !trustedByUser(p),
             branch: git ? gitBranch(p) : undefined,
             git,
+            ...(git ? { ownWorktree: true as const } : {}),
             openedAt: readStore().recent?.find((r) => r.path === p)?.at,
         };
     }
@@ -1218,16 +1220,22 @@ export class Engine {
         return this.inspectProject(p);
     }
 
+    /** What in the folder can run commands; refused (needs_trust) while the user hasn't trusted it or opened it without. */
+    private checkTrust(p: string): string[] {
+        const found = projectConfigSummary(p);
+        if (!isTrusted(p) && found.length && !this.declined.has(p)) {
+            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
+        }
+        return found;
+    }
+
     workspaceFor(cwd: string): Workspace {
         const p = resolve(cwd);
         if ([...this.removing].some((dir) => within(dir)(p))) throw new RpcError(`${p} is being removed.`, "busy");
         const existing = this.workspaces.get(p);
         if (existing) return existing;
         let trusted = isTrusted(p);
-        const found = projectConfigSummary(p);
-        if (!trusted && found.length && !this.declined.has(p)) {
-            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
-        }
+        const found = this.checkTrust(p);
         if (!trusted && !found.length) {
             // Nothing to protect yet; rules the user adds later this run come from them.
             trustForSession(p);
@@ -1340,7 +1348,7 @@ export class Engine {
         return {
             id: rt.id,
             cwd: rt.ws.cwd,
-            projectName: basename(rt.ws.cwd) || rt.ws.cwd,
+            projectName: basename(rt.session.meta.from ?? rt.ws.cwd) || rt.ws.cwd,
             title: rt.title ?? rt.firstPrompt()?.replace(/\s+/g, " ").slice(0, 120) ?? "New session",
             createdAt: rt.session.meta.createdAt,
             // Its file's time can be a moment later (a turn's end, saved once the turn is put away).
@@ -1356,6 +1364,7 @@ export class Engine {
             settled: lists.settled.has(rt.id),
             model: rt.session.model,
             live: true,
+            ...(rt.session.meta.from ? { from: rt.session.meta.from } : {}),
             run: run ? { ...run, outcome: runOutcome(rt) } : undefined,
             ...snoozeOf(rt.id, lists),
         };
@@ -1368,7 +1377,7 @@ export class Engine {
         const out = new Map<string, SessionSummary>();
         // Only the list asked for is read: the other side of `archived` grows with history.
         for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived })) {
-            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, run: runs.get(s.id), ...snoozeOf(s.id, lists) });
+            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.from ?? s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, ...(s.from ? { from: s.from } : {}), run: runs.get(s.id), ...snoozeOf(s.id, lists) });
         }
         for (const rt of this.runtimes.values()) {
             if (rt.guest || rt.side || (!rt.session.messageCount && !rt.busy) || arch.has(rt.id) !== archived) continue;
@@ -1435,22 +1444,55 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
         const session = Session.create(p);
         // Kept in its first line, so it lasts through compaction and restarts (StartSession's bound on chains).
         if (opts.startedBy) session.meta.startedBy = opts.startedBy;
+        if (opts.from) session.meta.from = opts.from;
         // Apply inherited selections before Runtime starts model setup; native threads stay fresh.
         for (const [provider, id] of Object.entries(opts.accounts ?? {})) session.setAccount(provider, id);
         const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.defaultMode(ws);
         const rt = new Runtime(this, ws, session, { mode, resumed: false, guestOf: opts.guestOf });
         this.runtimes.set(rt.id, rt);
-        if (!opts.unlisted) this.remember(p);
+        if (!opts.unlisted) this.remember(opts.from ?? p);
         await rt.ready.catch(() => undefined);
         if (opts.model) await rt.setModel(opts.model);
         return rt;
+    }
+
+    /**
+     * A new session in a worktree of its own: a new branch from the folder's commit (or origin/HEAD, as the
+     * `worktree.baseRef` setting says), named from `about` (its first message), made as `cavvy --worktree` makes one.
+     * The folder's trust is asked first; a session that then can't start leaves no worktree behind.
+     */
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId }): Promise<Runtime> {
+        const from = resolve(expandHome(cwd));
+        if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
+        this.checkTrust(from);
+        const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
+        const { branchPrefix, baseRef } = worktreeSettings(settings);
+        const wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef }, this.o.log).catch((e) => {
+            // Trust is asked as for the folder itself; anything else, the window offers to work in the folder instead.
+            if (e instanceof RpcError && e.code === "needs_trust") throw e;
+            throw new RpcError(`Couldn't make a worktree: ${redact((e as Error)?.message ?? String(e))}`, "worktree_failed");
+        });
+        // The folder as the user left it: opened without its configuration, or trusted (the same files, in a worktree
+        // that isn't inside it), for this run, as the terminal carries it.
+        if (this.declined.has(from)) this.declined.add(wt.cwd);
+        else if (trustedByUser(from) && !isTrusted(wt.cwd) && wt.sameFolder && baseRef === "head") trustUntilExit(wt.cwd);
+        try {
+            const rt = await this.createSession(wt.cwd, { ...opts, from });
+            // Its own, as a worktree one of its calls made is: the header counts its branch.
+            const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
+            if (made) rt.session.addMade(made.path, made.at);
+            return rt;
+        } catch (e) {
+            await removeIfPristine({ main: wt.main, path: wt.path, ignoredIsWork: false }, this.o.log).catch(() => undefined);
+            throw e;
+        }
     }
 
     /** Each session's wake memory (wakes.ts WakeMemory), kept while the server runs: closing a session doesn't lift Esc or the hourly limit. */
@@ -4037,7 +4079,10 @@ export class Engine {
                 // Awaited: it can reject before its first await (see providers.setKey below).
                 return await this.searchSessions(client, str(p.query, "query"), num(p.limit, 50), typeof p.archived === "boolean" ? p.archived : undefined, p.rest === true, typeof p.others === "string" && p.others ? p.others.slice(0, 100) : undefined);
             case "session.create": {
-                const rt = await this.createSession(str(p.cwd, "cwd"), { model: optStr(p.model), mode: p.mode });
+                const opts = { model: optStr(p.model), mode: p.mode };
+                if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
+                const about = typeof p.worktree?.about === "string" ? p.worktree.about.slice(0, 20_000) : "";
+                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts) : await this.createSession(str(p.cwd, "cwd"), opts);
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;
             }
@@ -4164,7 +4209,7 @@ export class Engine {
                 }) : [];
                 const attached: AttachedPart[] = [...images, ...checkFiles(p.files, fileSaver(rt.ws.cwd, rt.id))];
                 checkMedia(attached);
-                this.remember(rt.ws.cwd);
+                this.remember(rt.session.meta.from ?? rt.ws.cwd);
                 // Set aside, it's back in play once you send to it.
                 // Snoozed, the same: it's being worked with now.
                 const store = readStore();
