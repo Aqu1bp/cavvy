@@ -2,7 +2,7 @@
 // USD per million tokens: [input, output, cacheRead, cacheWrite], then a long-prompt tier's
 // [threshold, input, output, cacheRead, cacheWrite] where there is one. null: the list has no rate.
 
-export const PRICES_UPDATED = "2026-11-29";
+export const PRICES_UPDATED = "2026-11-30";
 
 export const PRICES: Record<string, Record<string, (number | null)[]>> = {
     "anthropic": {
@@ -140,8 +140,8 @@ export const PRICES: Record<string, Record<string, (number | null)[]>> = {
         "mistral-medium-latest": [1.5,7.5,0.15,null],
         "mistral-small-2603": [0.15,0.6,0.015,null],
         "mistral-small-latest": [0.15,0.6,0.015,null],
-        "voxtral-small-2507": [0.1,0.4,null,null],
-        "voxtral-small-latest": [0.1,0.4,null,null],
+        "voxtral-small-2507": [0.1,0.3,null,null],
+        "voxtral-small-latest": [0.1,0.3,null,null],
         "zai-glm-5-2": [1.4,4.4,0.14,null],
         "zai-glm-5-3": [1.4,4.4,0.14,null],
         "zai-glm-5-3-flash": [0.15,0.5,0.03,null],
