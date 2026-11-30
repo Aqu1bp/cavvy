@@ -8,7 +8,7 @@ test("a reply drawn again shows the images it had; a few are kept, none that's s
     const result = Bun.spawnSync([process.execPath, "--no-env-file", "-e", String.raw`
         import { expect, mock } from "bun:test";
         const reads = [];
-        mock.module("./src/state/app", () => ({ handleFor: () => undefined, rpc: { call: async (method, params) => { reads.push(params.path); return { mediaType: "image/png", data: "iVBORw0KGgo=" }; } } }));
+        mock.module("./src/state/app", () => ({ handleFor: () => undefined, overLink: () => false, rpc: { call: async (method, params) => { reads.push(params.path); return { mediaType: "image/png", data: "iVBORw0KGgo=" }; } } }));
         mock.module("./src/state/changes", () => ({ sessionReadReady: () => true }));
         mock.module("./src/lib/thumbnail", () => ({ thumbnail: async () => undefined }));
         mock.module("./src/lib/rpc", () => ({ RpcError: class extends Error {} }));

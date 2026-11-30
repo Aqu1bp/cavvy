@@ -193,6 +193,11 @@ export function updateHomeSettings(patch: Partial<GuiSettings>): Promise<GuiSett
 export function awayMachine(sessionId: string | undefined): string | undefined {
     return sessionId !== undefined ? awayOn.get(sessionId) : homeOn();
 }
+/** Whether what's asked about `sessionId` crosses a network: it's on a server, or the window is. */
+export function overLink(sessionId: string): boolean {
+    const on = awayMachine(sessionId);
+    return on !== undefined ? on !== "" : machine !== undefined || app.hello?.far === true;
+}
 /** A new session from `sessionId` (its project, New session while it's shown) goes on its machine: this is it, when that isn't the window's. */
 export function machineFor(sessionId: string | undefined): { machine?: string } | undefined {
     const on = awayMachine(sessionId);
@@ -368,6 +373,8 @@ async function linkMade(name: string | undefined): Promise<Rpc> {
     const link = linkTo(name, home ?? rpc, home, theirs);
     if (!heard.has(link)) {
         heard.add(link);
+        // A reply overdue on it is said as one on the window's own is.
+        link.onSlow((slow) => slowOn(link, slow));
         // This window's own, if it's this computer's connection in a window on a server: heard there by the servers code too.
         if (link === home) link.onEvent((e) => theirs(e, link));
         setLinkStates(on, link.state);
@@ -1432,6 +1439,14 @@ export function forkMakingOf(id: string): string | undefined {
     return forksMaking.get(id);
 }
 
+/** The connections with a reply overdue (Rpc.onSlow): the window's own, and those to other machines its sessions are on. */
+const slowConns = new Set<Rpc>();
+function slowOn(conn: Rpc, slow: boolean) {
+    if (slow) slowConns.add(conn);
+    else slowConns.delete(conn);
+    setApp("slowRequest", slowConns.size > 0);
+}
+
 /** `id`, a session of machine `on`'s, is opened here over `link` from now on. */
 function linked(id: string, on: string | undefined, link: Rpc) {
     away.set(id, link);
@@ -1982,7 +1997,7 @@ export function start() {
         recheckUpdate();
     });
     window.addEventListener("focus", recheckUpdate);
-    rpc.onSlow((slow) => setApp("slowRequest", slow));
+    rpc.onSlow((slow) => slowOn(rpc, slow));
     rpc.onEvent(onEvent);
     // The server's told what's on screen, so it can wake this window less for what isn't.
     const [hidden, setHidden] = createSignal(document.hidden);

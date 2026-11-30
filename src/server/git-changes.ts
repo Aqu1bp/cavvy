@@ -1630,3 +1630,27 @@ async function current(c: Change, wt: WorkTree, budget: number): Promise<Side | 
     if (text === undefined) return { note: "Binary file" };
     return { text, bytes: r.buf.length, raw: r.buf };
 }
+
+/**
+ * A reply cut down to what its asker shows (session.gitChanges' `lines`, `summary`): past `lines` diff lines, the
+ * files' hunks are left out and they're `deferred` (fetched by themselves when shown); with `summary`, every file's
+ * are, and none is deferred (nothing will ask). Counts and the list of files stay as they were.
+ */
+export function replyLines(info: GitChangesInfo, o: { lines?: number; summary?: boolean }): GitChangesInfo {
+    if (!o.summary && o.lines === undefined) return info;
+    let left = o.summary ? 0 : o.lines!;
+    let cut = false;
+    const files = info.files.map((f) => {
+        if (!f.hunks.length) return f;
+        const n = f.hunks.reduce((s, h) => s + h.lines.length, 0);
+        if (!cut && n <= left) {
+            left -= n;
+            return f;
+        }
+        // Once one is left out, so are the rest: the reader shows them in order, and asks for them in order.
+        cut = true;
+        const { truncated: _, ...rest } = f;
+        return o.summary ? { ...rest, hunks: [] } : { ...rest, hunks: [], deferred: true, at: f.hunks[0]!.newStart };
+    });
+    return cut ? { ...info, files } : info;
+}
