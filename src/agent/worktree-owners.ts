@@ -2,7 +2,7 @@
 // worktree it made is its own: the header, the side panel and the diff reader count its branch, and a turn's card
 // lists only those (docs/git.md). Read from git's own folder for them (<common git dir>/worktrees): no git is run.
 
-import { lstat, readdir } from "fs/promises";
+import { lstat, readdir, realpath } from "fs/promises";
 import { basename, dirname, join, resolve } from "path";
 import { readRegular } from "../server/git-changes";
 
@@ -126,7 +126,10 @@ async function readEntries(dir: string): Promise<{ list: MadeWorktree[]; partial
 export async function worktreeNow(w: MadeWorktree): Promise<{ path: string; branch?: string; head?: string } | undefined> {
     try {
         const named = /^gitdir: (.+?)\r?\n?$/.exec(await small(join(w.path, ".git")))?.[1];
-        if (!named || resolve(w.path, named) !== resolve(w.gitDir)) return undefined;
+        if (!named) return undefined;
+        // The same entry, named through a link or not (a project opened by a linked path).
+        const back = resolve(w.path, named);
+        if (back !== resolve(w.gitDir) && (await realpath(back).catch(() => back)) !== (await realpath(w.gitDir).catch(() => w.gitDir))) return undefined;
         const head = (await small(join(w.gitDir, "HEAD"))).trim();
         const branch = /^ref: refs\/heads\/(.+)$/.exec(head)?.[1];
         return { path: w.path, ...(branch ? { branch } : /^[0-9a-f]{40,64}$/.test(head) ? { head } : {}) };

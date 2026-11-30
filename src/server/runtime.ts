@@ -60,6 +60,7 @@ import { fallbackNotice, unavailableReason } from "../providers/model-refs";
 import { costOf } from "../providers/pricing";
 import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backends/types";
 import { WholeTurnsOnly } from "../backends/one-off";
+import { DECLINED } from "../backends/claude-code";
 import { SessionBackground } from "../agent/background";
 import { getProvider, providerLabel, resolveBaseUrl } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
@@ -3651,7 +3652,7 @@ export class Runtime {
     private noteMade(call: ToolCallPart, result: ToolResult, durationMs: number, block: ToolBlock | undefined) {
         // One refused never ran. One that ran: from when it began (after any question about it: its block's start is
         // then), as its duration says (some backends count the wait for an answer in it).
-        if (block?.status === "denied") return;
+        if (block?.status === "denied" || (result.isError && DECLINED.test(result.content.slice(0, 500)))) return;
         const end = Date.now();
         const start = Math.max(end - (Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0), Math.min(block?.startedAt ?? 0, end));
         void madeWorktrees(this.ws.cwd).then((made) => {
@@ -3660,8 +3661,8 @@ export class Runtime {
             if (!fresh.length) return;
             const mine = madeBy(fresh, [{ start, end, text: () => callText(call.input, result.content) }]);
             for (const w of mine) this.session.addMade(w.path, w.at);
-            // Where its work is may be there now (no git run for one it made).
-            if (mine.length) this.updateWorkedIn();
+            // Where its work is may be there now (no git run while it has one it made: the turn's end looks at the rest).
+            if (mine.length) void this.owned().then((o) => o.length && this.updateWorkedIn());
         }, () => undefined);
     }
 
@@ -3685,7 +3686,8 @@ export class Runtime {
         const calls: CallWindow[] = [];
         const take = (blocks: readonly Block[], turnStart: number | undefined, turnEnd: number | undefined) => {
             for (const b of blocks) {
-                if (b.t !== "tool" || b.status === "denied") continue;
+                // Not a call from before it was made (a fork's, copied), nor one refused.
+                if (b.t !== "tool" || b.status === "denied" || (b.startedAt !== undefined && b.startedAt < this.session.meta.createdAt)) continue;
                 // As it ran (noteMade): from its start, or (built again from the logs: none) its end in the GUI log, for
                 // its duration; else (that log not read) its turn's.
                 const ended = b.startedAt === undefined ? this.ui.tools.get(b.id)?.at : undefined;

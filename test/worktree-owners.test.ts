@@ -3,7 +3,7 @@
 // header counts an owned worktree's whole branch, and a turn's card lists only owned worktrees.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { isolate } from "./helpers/isolate";
@@ -109,6 +109,11 @@ describe("madeWorktrees", () => {
         git(join(base, "wt-b"), "checkout", "-q", "--detach");
         expect(await worktreeNow(b)).toEqual({ path: join(base, "wt-b"), head: git(join(base, "wt-b"), "rev-parse", "HEAD") });
         git(join(base, "wt-b"), "checkout", "-q", "feat/b");
+        // The project opened by a linked path: the same worktree.
+        symlinkSync(main, join(base, "linked"));
+        const viaLink = (await madeWorktrees(join(base, "linked"))).find((w) => w.branch === "feat/b")!;
+        expect(viaLink.gitDir).toStartWith(join(base, "linked"));
+        expect((await worktreeNow(viaLink))?.branch).toBe("feat/b");
         // One removed is gone from it.
         git(main, "worktree", "remove", join(base, "wt-a"));
         expect((await madeWorktrees(main)).map((w) => w.branch)).toEqual(["feat/b"]);
