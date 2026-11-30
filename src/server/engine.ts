@@ -3,7 +3,7 @@
 // once, in different projects; each project gets its own settings, trust
 // decision, MCP servers and file index, shared by its sessions.
 
-import { applySync, forgetSyncedFiles, syncedFor } from "../servers/sync";
+import { applySync, forgetSyncedFiles, syncedAnswer } from "../servers/sync";
 import { applyStateFrom, forgetSyncedState, syncedStateFor } from "../servers/sync-merge";
 import type { ApplyStateResult } from "../servers/sync-state";
 import { installState } from "../servers/sync-install";
@@ -165,6 +165,7 @@ import { WorkingIndex } from "./working";
 import { keepAwake } from "../agent/keep-awake";
 import { searchProject } from "./project-search";
 import { readProjectFile } from "./file-view";
+import { thumbOf } from "./tool-images";
 
 export interface EngineOptions {
     /** How long without a turn running before memory is handed back (default SHRINK_IDLE_MS; tests). */
@@ -4286,14 +4287,15 @@ export class Engine {
             case "session.gitChanges": {
                 if (!["uncommitted", "branch", "commit", "last-turn", "turn", "session"].includes(p.scope)) throw new RpcError("Unknown changes scope", "invalid");
                 if (p.commit !== undefined && (typeof p.commit !== "string" || !/^[0-9a-f]{4,64}$/i.test(p.commit))) throw new RpcError("commit must be a commit id", "invalid");
-                for (const key of ["ignoreWhitespace", "full"]) if (p[key] !== undefined && typeof p[key] !== "boolean") throw new RpcError(`${key} must be a boolean`, "invalid");
+                for (const key of ["ignoreWhitespace", "full", "summary"]) if (p[key] !== undefined && typeof p[key] !== "boolean") throw new RpcError(`${key} must be a boolean`, "invalid");
+                if (p.lines !== undefined && (!Number.isSafeInteger(p.lines) || p.lines < 0)) throw new RpcError("lines must be a count", "invalid");
                 if (p.turnId !== undefined && (!Number.isSafeInteger(p.turnId) || p.turnId < 0)) throw new RpcError("turnId must be a checkpoint id", "invalid");
                 if (p.scope === "turn" && p.turnId === undefined) throw new RpcError("turnId is required for a turn scope", "invalid");
                 // A base must be one git lists (checked against for-each-ref); here it's only kept sane.
                 if (p.base !== undefined && (typeof p.base !== "string" || !p.base || p.base.length > 400)) throw new RpcError("base must be a branch name", "invalid");
                 if (p.path !== undefined && typeof p.path !== "string") throw new RpcError("path must be a string", "invalid");
                 if (p.worktree !== undefined && (typeof p.worktree !== "string" || !p.worktree || p.worktree.length > 4096 || p.worktree.includes("\0"))) throw new RpcError("worktree must be a folder path", "invalid");
-                return this.runtime(p.id).gitChanges({ scope: p.scope, base: p.base, baseToken: optStr(p.baseToken), path: p.path, pathToken: optStr(p.pathToken), turnId: p.turnId, worktree: p.worktree, commit: p.scope === "commit" ? p.commit : undefined, ignoreWhitespace: p.ignoreWhitespace, full: p.full });
+                return this.runtime(p.id).gitChanges({ scope: p.scope, base: p.base, baseToken: optStr(p.baseToken), path: p.path, pathToken: optStr(p.pathToken), turnId: p.turnId, worktree: p.worktree, commit: p.scope === "commit" ? p.commit : undefined, ignoreWhitespace: p.ignoreWhitespace, full: p.full, lines: p.lines, summary: p.summary });
             }
             case "session.gitLog": {
                 if (p.worktree !== undefined && (typeof p.worktree !== "string" || !p.worktree || p.worktree.length > 4096 || p.worktree.includes("\0"))) throw new RpcError("worktree must be a folder path", "invalid");
@@ -4364,10 +4366,14 @@ export class Engine {
             }
             case "session.toolOutput":
                 return { output: this.runtime(p.id).toolOutput(str(p.toolId, "toolId")) };
-            case "session.promptImages":
-                return { images: this.runtime(p.id).promptImages(num(p.seg, -1), num(p.index, -1)) };
-            case "session.toolImage":
-                return this.runtime(p.id).toolImage(text(p.key, "key", 40));
+            case "session.promptImages": {
+                const images = this.runtime(p.id).promptImages(num(p.seg, -1), num(p.index, -1));
+                return { images: p.thumb === true ? await Promise.all(images.map(thumbOf)) : images };
+            }
+            case "session.toolImage": {
+                const image = this.runtime(p.id).toolImage(text(p.key, "key", 40));
+                return p.thumb === true ? await thumbOf(image) : image;
+            }
             case "session.schedule": {
                 const action = p.action;
                 if (action !== "pause" && action !== "resume" && action !== "run" && action !== "delete") throw new RpcError("action must be pause, resume, run or delete", "invalid");
@@ -4621,7 +4627,7 @@ export class Engine {
             }
             case "sync.files": {
                 if (!this.o.away) throw new RpcError("Only a server takes another machine's skills.", "unsupported");
-                return syncedFor(client.signedInAs);
+                return syncedAnswer(client.signedInAs, p.digest);
             }
             case "sync.apply": {
                 if (!this.o.away) throw new RpcError("Only a server takes another machine's skills.", "unsupported");

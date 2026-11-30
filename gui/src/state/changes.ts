@@ -3,7 +3,7 @@ import { createStore } from "solid-js/store";
 import type { ChangesInfo, GitChangesInfo, GitScope, Turn } from "@shared/protocol";
 import { coalesce, type Slot } from "@shared/coalesce";
 import type { SessionHandle } from "./app";
-import { app, connFor, reportError, rpc } from "./app";
+import { app, connFor, overLink, reportError, rpc } from "./app";
 import { prefs } from "./prefs";
 import { defaultScope, refusesScope, sessionShownBy } from "../lib/review-stack";
 
@@ -50,12 +50,28 @@ const baseParam = (base: string) => (base.startsWith("git:") ? { baseToken: base
  * began) gets one more, after it.
  */
 /** `commit`: the Commit view's (HEAD when unset); `full`: one file with every line (its hidden lines). Whitespace is ignored as the review pane's toggle says, in every view alike. */
-export function fetchGitChanges(id: string, scope: GitScope, base?: string, path?: string, turnId?: number, worktree?: string, pathToken?: string, more: { commit?: string; full?: boolean } = {}): Promise<GitView> {
+/**
+ * Diff lines in the reader's first answer over a network: about a second's worth on a slow phone link. The files past
+ * them are fetched one by one as they come into view (GitFileDiff.deferred).
+ */
+const FIRST_LINES = 2000;
+
+/**
+ * `why`: what the folder was in when this was asked for (useGitChanges); views asking for the same while it runs share
+ * it. `summary`: the files and their counts only, no lines (a count, a list), which a whole answer asked for the
+ * same reason also gives.
+ */
+export function fetchGitChanges(id: string, scope: GitScope, base?: string, path?: string, turnId?: number, worktree?: string, pathToken?: string, more: { commit?: string; full?: boolean; why?: string; summary?: boolean } = {}): Promise<GitView> {
     const ws = prefs.reviewIgnoreWhitespace;
-    return coalesce(asked, JSON.stringify([id, scope, base, path, turnId, worktree, pathToken, more.commit, more.full, ws]), () =>
+    const key = (summary: boolean) => JSON.stringify([id, scope, base, path, turnId, worktree, pathToken, more.commit, more.full, ws, ...(summary ? ["summary"] : [])]);
+    const whole = more.summary && more.why !== undefined ? asked.get(key(false)) : undefined;
+    if (whole && whole.why === more.why) return whole.running;
+    // Over a network, the reader's list comes with its first lines only; on this computer, with all it can carry.
+    const lines = path === undefined && !more.summary && overLink(id) ? FIRST_LINES : undefined;
+    return coalesce(asked, key(!!more.summary), () =>
         rpc
             // Undefined ones aren't sent; the server takes a commit only for the Commit view.
-            .call("session.gitChanges", { id, scope, ...(base ? baseParam(base) : {}), ...(pathToken !== undefined ? { pathToken } : { path }), turnId, worktree, commit: more.commit, full: more.full, ignoreWhitespace: ws })
+            .call("session.gitChanges", { id, scope, ...(base ? baseParam(base) : {}), ...(pathToken !== undefined ? { pathToken } : { path }), turnId, worktree, commit: more.commit, full: more.full, ignoreWhitespace: ws, lines, summary: more.summary || undefined })
             .catch((e): GitView => {
                 // An older server than the one that said This session has something to show: back to Uncommitted, as before.
                 if (scope === "session" && refusesScope(e)) setSessionShown(id, undefined);
@@ -68,6 +84,7 @@ export function fetchGitChanges(id: string, scope: GitScope, base?: string, path
                 if (shown !== undefined) setSessionShown(id, shown);
                 return v;
             }),
+        more.why,
     );
 }
 
@@ -120,12 +137,13 @@ export function changedOutside(): number {
  * when a turn starts or ends (its side chat's too), and on changedOutside(). This session's, only as a turn
  * ends (or a rewind takes some away) and on Refresh: nothing a turn streams changes it.
  */
-export function useGitChanges(handle: () => SessionHandle, scope: () => GitScope = () => "uncommitted", base: () => string | undefined = () => undefined, turnId: () => number | undefined = () => undefined, worktree: () => string | undefined = () => undefined, commit: () => string | undefined = () => undefined) {
+/** `summary`: for what shows only which files changed and how much (GitChangesInfo without lines). */
+export function useGitChanges(handle: () => SessionHandle, scope: () => GitScope = () => "uncommitted", base: () => string | undefined = () => undefined, turnId: () => number | undefined = () => undefined, worktree: () => string | undefined = () => undefined, commit: () => string | undefined = () => undefined, o: { summary?: boolean } = {}) {
     const ended = createMemo(() => (scope() === "session" ? lastEnded(handle().view.turns) : undefined));
     return createResource(
         // `side`: its side chat's turns change the same folder (and it needn't be on screen): read again as one starts and ends.
         () => sessionReadReady(handle()) && (scope() === "session" ? { id: handle().id, scope: scope(), worktree: worktree(), ws: prefs.reviewIgnoreWhitespace, ended: ended(), refreshed: refreshed() } : { id: handle().id, scope: scope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commit(), ws: prefs.reviewIgnoreWhitespace, n: handle().view.state.filesChanged, busy: handle().view.state.busy, side: handle().view.state.sideChat?.status, outside: changedOutside() }),
-        ({ id, scope, base, turnId, worktree, commit }) => fetchGitChanges(id, scope, base, undefined, turnId, worktree, undefined, { commit }),
+        (asked) => fetchGitChanges(asked.id, asked.scope, "base" in asked ? asked.base : undefined, undefined, "turnId" in asked ? asked.turnId : undefined, asked.worktree, undefined, { commit: "commit" in asked ? asked.commit : undefined, why: JSON.stringify(asked), summary: o.summary }),
     );
 }
 

@@ -4,7 +4,7 @@ import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { convertsEol, findRenames, gitChanges, gitSeesBinary, GitTextStats, indexHasCrlf, removeWhere, render, statClean } = await import("../src/server/git-changes");
+const { convertsEol, findRenames, gitChanges, gitSeesBinary, GitTextStats, indexHasCrlf, removeWhere, render, replyLines, statClean } = await import("../src/server/git-changes");
 const { coalesce } = await import("../src/server/coalesce");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());
@@ -915,6 +915,54 @@ describe("coalescing", () => {
         const second = coalesce(slots, "k", run);
         await expect(first).rejects.toThrow("no");
         expect(await second).toBe(2);
+    });
+
+    test("asked for the same reason as the run going on (two views opened together): its answer, not another run", async () => {
+        const slots = new Map();
+        let runs = 0;
+        let release: () => void = () => {};
+        const run = () => {
+            const n = ++runs;
+            return new Promise<number>((done) => (release = () => done(n)));
+        };
+        const pane = coalesce(slots, "k", run, "turn 3 ended");
+        const rail = coalesce(slots, "k", run, "turn 3 ended");
+        // Something changed meanwhile: a run after it, as before.
+        const later = coalesce(slots, "k", run, "turn 4 ended");
+        expect(runs).toBe(1);
+        release();
+        expect([await pane, await rail]).toEqual([1, 1]);
+        await tick();
+        release();
+        expect(await later).toBe(2);
+        expect(runs).toBe(2);
+    });
+});
+
+describe("a reply cut to what's shown", () => {
+    const file = (path: string, lines: number) => ({ path, status: "modified" as const, change: "modified" as const, added: lines, removed: 0, truncated: true, hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: lines, lines: Array.from({ length: lines }, (_, i) => ({ t: "add" as const, text: `${i}`, b: i + 1 })) }] });
+    const info = (...files: ReturnType<typeof file>[]) => ({ repo: true, scope: "uncommitted" as const, files, added: 0, removed: 0, tracked: true, bases: [], more: 0 }) as any;
+
+    test("past `lines`, the files come without their hunks, to be fetched as they're shown; the counts stay", () => {
+        const r = replyLines(info(file("a", 30), file("b", 50), file("c", 5)), { lines: 60 });
+        expect(r.files.map((f: any) => [f.path, f.hunks.length, f.deferred ?? false, f.added])).toEqual([
+            ["a", 1, false, 30],
+            ["b", 0, true, 50],
+            // Small enough to fit, but after one left out: the reader goes in order.
+            ["c", 0, true, 5],
+        ]);
+        expect(r.files[1].truncated).toBeUndefined();
+    });
+
+    test("a summary has no lines at all, and nothing to fetch; within the budget, the reply is the same one", () => {
+        const all = info(file("a", 30), file("b", 50));
+        const r = replyLines(all, { summary: true });
+        expect(r.files.map((f: any) => [f.path, f.hunks.length, f.deferred ?? false, f.added])).toEqual([
+            ["a", 0, false, 30],
+            ["b", 0, false, 50],
+        ]);
+        expect(replyLines(all, { lines: 80 })).toBe(all);
+        expect(replyLines(all, {})).toBe(all);
     });
 });
 

@@ -89,7 +89,7 @@ type Listed = { path: string; change: Change; added: number; removed: number; ki
  * repository. The files open the diff reader on that view.
  */
 function useFolderChanges(handle: () => SessionHandle) {
-    const [git] = useGitChanges(handle, () => defaultView(handle().id));
+    const [git] = useGitChanges(handle, () => defaultView(handle().id), undefined, undefined, undefined, undefined, { summary: true });
     // Only asked for outside a repository, where git has nothing to say. On a yes or no, not on
     // git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);

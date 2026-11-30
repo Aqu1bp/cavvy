@@ -59,6 +59,12 @@ export interface FakeServer {
     calls(): { opts: Record<string, string>; flags: string[]; separated: boolean; dest: string; command?: string; forward?: string; dynamic?: string }[];
     /** Ends the tunnel that's up, as a dropped connection would. */
     dropTunnel(): boolean;
+    /**
+     * Connections made from now on cross a slow network (none: a fast one again): `rttMs` round trip, `kbps` each way
+     * shared by a connection's channels, `handshakeRtts` round trips to connect (8), `queueBytes` buffered each way
+     * before senders wait (512 KB). A tunnel already up keeps the link it was made with.
+     */
+    link(l?: { rttMs: number; kbps: number; handshakeRtts?: number; queueBytes?: number }): void;
     /** Ends the SOCKS5 forward that's up, as a dropped connection would. */
     dropSocks(): boolean;
     /**
@@ -209,6 +215,10 @@ export function fakeSsh(o: { systemd?: boolean; mac?: boolean } = {}): FakeServe
             if (body === undefined) return rmSync(file, { force: true });
             writeFileSync(file, `#!/bin/sh\n${body}\n`);
             chmodSync(file, 0o755);
+        },
+        link(l) {
+            behavior.link = l && { handshakeRtts: 8, queueBytes: 512 * 1024, ...l };
+            save();
         },
         dropSessions(afterMs) {
             behavior.dropSessionAfterMs = afterMs;

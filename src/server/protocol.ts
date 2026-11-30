@@ -2518,7 +2518,8 @@ export interface Methods {
      * (skills, commands, agents, memory, themes, keybindings) and structured state (settings, remote plugins,
      * provider topology, and opt-in Cavvy API keys / MCP secrets).
      */
-    "sync.files": { params: Record<string, never>; result: Record<string, string> };
+    /** `digest`: the asking machine's files (filesDigest); null when this server's are the same. */
+    "sync.files": { params: { digest?: string }; result: Record<string, string> | null };
     "sync.apply": { params: { files: { path: string; data: string; sha: string; exec?: boolean }[]; remove: string[] }; result: { written: number; removed: number } };
     /** `signIns`: also which CLIs there need signing in (needsSignIn), which takes starting each. */
     "sync.state": { params: { signIns?: boolean }; result: { digest?: string; missingClis: string[]; needsSignIn: { provider: string; accountId: string; name: string }[] } };
@@ -2744,7 +2745,11 @@ export interface Methods {
      * `commit`: the commit scope's (HEAD when unset). `ignoreWhitespace`: lines that differ only in whitespace are unchanged.
      * `full`: with a path, that file's diff with every line as context (the review pane's hidden lines).
      */
-    "session.gitChanges": { params: { id: string; scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean }; result: GitChangesInfo };
+    /**
+     * `lines`: at most this many diff lines in the reply, the files past them `deferred` (fetched one by one as they're
+     * shown). `summary`: no lines at all, only which files changed and by how much (a count, a list).
+     */
+    "session.gitChanges": { params: { id: string; scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean; lines?: number; summary?: boolean }; result: GitChangesInfo };
     /** The recent commits of HEAD (of `worktree`, another worktree of the session's repository), newest first. */
     "session.gitLog": { params: { id: string; worktree?: string }; result: { commits: GitLogEntry[]; more: boolean } };
     /** The worktrees of the repository the session's folder is in (none outside one), with their branch's lead on the main branch. */
@@ -2833,8 +2838,9 @@ export interface Methods {
     /** A block of a turn whole: one sent without all of itself (ThinkingBlock.omitted). Null when it's gone. */
     "session.block": { params: { id: string; turnId: string; blockId: string }; result: Block | null };
     /** The images a prompt carried, by its turn's `pos` (TurnPrompt only says how many). */
-    "session.promptImages": { params: { id: string; seg: number; index: number }; result: { images: { mediaType: string; data: string }[] } };
-    "session.toolImage": { params: { id: string; key: string }; result: { mediaType: string; data: string } };
+    /** `thumb`: each as its row shows it (a small WebP), for a window across a network; the images themselves otherwise. */
+    "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean }; result: { images: { mediaType: string; data: string }[] } };
+    "session.toolImage": { params: { id: string; key: string; thumb?: boolean }; result: { mediaType: string; data: string } };
     /** One of the session's schedules: pause, resume, run now, or delete. `found` false: it's gone already. */
     "session.schedule": { params: { id: string; scheduleId: string; action: "pause" | "resume" | "run" | "delete" }; result: { found: boolean } };
     /** Pick up again by itself once the usage limit that stopped the last turn resets (after "Don't continue"). Refused, with why, when it can't. */
