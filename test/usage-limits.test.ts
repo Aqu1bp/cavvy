@@ -18,7 +18,7 @@ const trust = await import("../src/config/trust");
 const { parseClaudeRateLimit, parseClaudeUsage, parseCodexRateLimits, mergeLimits, resetPhrase, resetSentence, untilText, limitLines, limitNews, usageResetTime, limitStopReport, limitStopOf, limitPlanTitle, creditsNote } = await import("../src/backends/limits");
 const { usageSummary, usageDays, usageBounds, clearUsageCache } = await import("../src/server/usage");
 const { slashCommand } = await import("../src/commands/custom");
-const { meterOf, windowLine, windowShort, resetLabel, limitFor, limitName } = await import("../gui/src/lib/limits");
+const { meterOf, windowLine, windowShort, resetLabel, resetsBrief, limitFor, limitName } = await import("../gui/src/lib/limits");
 const { costText, windowCaption, emptyText } = await import("../gui/src/lib/usage-limits");
 const { planNow, reportedOf, covers } = await import("../src/server/plan-meter");
 const { clientAction, slashName } = await import("../gui/src/lib/commands");
@@ -1256,6 +1256,26 @@ describe("the plan meter", () => {
         expect(all.reached).toBe(false);
         expect(all.top).toBeUndefined();
         expect(all.windows[0]!.pct).toBeUndefined();
+    });
+
+    test("a reset a few hours ahead is named by its time, also past midnight; a row's reset leaves out how long until then", () => {
+        const h = 3_600_000;
+        const time = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+        const weekday = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short" });
+        // 11:40 PM: a 5-hour window resetting at 1:33 AM is tomorrow's, and says when.
+        const late = new Date(2026, 10, 30, 23, 40).getTime();
+        const soon = new Date(2026, 11, 1, 1, 33).getTime();
+        expect(resetLabel(soon, late)).toBe(time(soon));
+        // Half a day or more ahead on another day: the day, as a clock time alone could be either.
+        expect(resetLabel(late + 13 * h, late)).toBe(weekday(late + 13 * h));
+        expect(resetLabel(late + 26 * h, late)).toBe(weekday(late + 26 * h));
+        // Passed, on another day: the day.
+        expect(resetLabel(soon - 3 * h, soon)).toBe(weekday(soon - 3 * h));
+        // A reached window's has the time and how long; its row shows the time.
+        const exact = resetLabel(late + 41 * h, late, true);
+        expect(exact).toBe(`${weekday(late + 41 * h)} ${time(late + 41 * h)}, in 1d 17h`);
+        expect(resetsBrief(exact)).toBe(`${weekday(late + 41 * h)} ${time(late + 41 * h)}`);
+        expect(resetsBrief(time(soon))).toBe(time(soon));
     });
 
     test("a past time is never phrased like a future one", () => {

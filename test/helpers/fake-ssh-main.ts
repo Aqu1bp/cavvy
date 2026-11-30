@@ -144,6 +144,9 @@ class Way {
     private busyUntil = 0;
     private inFlight = 0;
     private waiting = new Set<() => void>();
+    /** What's on its way, in the order it was sent: it arrives in that order (a timer each could fire out of it). */
+    private queue: { at: number; piece: Buffer; deliver: (b: Buffer) => void }[] = [];
+    private timer?: ReturnType<typeof setTimeout>;
     /** Every byte this direction has carried. */
     total = 0;
     constructor(private l: Link) {}
@@ -156,19 +159,28 @@ class Way {
             const piece = data.subarray(at, at + 16_384);
             this.busyUntil = Math.max(Date.now(), this.busyUntil) + piece.length / bytesPerMs;
             this.inFlight += piece.length;
-            setTimeout(
-                () => {
-                    this.inFlight -= piece.length;
-                    deliver(piece);
-                    if (this.inFlight <= this.l.queueBytes) for (const go of [...this.waiting]) (this.waiting.delete(go), go());
-                },
-                Math.max(0, this.busyUntil - Date.now() + this.l.rttMs / 2),
-            );
+            this.queue.push({ at: this.busyUntil + this.l.rttMs / 2, piece, deliver });
         }
+        this.pump();
         if (this.inFlight > this.l.queueBytes) {
             pause();
             this.waiting.add(resume);
         }
+    }
+
+    private pump() {
+        if (this.timer || !this.queue.length) return;
+        this.timer = setTimeout(() => {
+            this.timer = undefined;
+            const now = Date.now();
+            while (this.queue.length && this.queue[0]!.at <= now) {
+                const { piece, deliver } = this.queue.shift()!;
+                this.inFlight -= piece.length;
+                deliver(piece);
+            }
+            if (this.inFlight <= this.l.queueBytes) for (const go of [...this.waiting]) (this.waiting.delete(go), go());
+            this.pump();
+        }, Math.max(0, this.queue[0]!.at - Date.now()));
     }
 }
 const up = link && new Way(link);

@@ -20,7 +20,7 @@ import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
 import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
-import { mergeLimits, type MergeHow } from "../backends/limits";
+import { limitAccountLabel, mergeLimits, type MergeHow } from "../backends/limits";
 import { Terminals } from "./terminals";
 import { deleteScript, findScript, findSetupScript, listScripts, markUsed, reorderScripts, saveScript } from "./scripts";
 import { checkGrant, SetupTickets, setupTrusted } from "./setup";
@@ -229,8 +229,14 @@ const RECENT_CLI_MS = 2 * 60_000;
 const UNLOAD_AFTER_MS = 30_000;
 /** How long a closed side chat can be brought back (the toast's Undo, which waits while it's pointed at). */
 const SIDE_CHAT_UNDO_MS = 60_000;
-/** A plan reported or checked this recently isn't asked again (refreshLimits): a check costs Claude Code a process of its own for a few seconds. Changeable for tests. */
-export const limitTiming = { freshMs: 3 * 60_000 };
+/**
+ * When plans are asked where they stand (refreshLimits): a check costs Claude Code a process of its own for a few
+ * seconds. `freshMs`: one reported or checked this recently isn't asked again when its usage is opened. While a
+ * window is connected, every `tickMs` the accounts whose oldest figure (or last check) is `everyMs` old are asked,
+ * one at a time; after a check that said nothing, once more `retryMs` later (a computer just awake, not online
+ * yet), then every `everyMs` again. Changeable for tests.
+ */
+export const limitTiming = { freshMs: 3 * 60_000, everyMs: 10 * 60_000, retryMs: 2 * 60_000, tickMs: 60_000 };
 /** A plan check (Engine.refreshPlan): queued, then running; stopped by `abort`. */
 interface LimitJob {
     provider: string;
@@ -239,6 +245,15 @@ interface LimitJob {
 }
 /** Plan checks that run at once, across accounts (each of Claude Code's is a process of a few hundred MB). */
 const LIMIT_CHECKS_AT_ONCE = 2;
+/** How a plan is asked where it stands (Engine.refreshLimits). */
+interface PlanCheck {
+    /** How old the account's oldest figure, or its last check, must be for it to be asked: limitTiming.freshMs unless given. */
+    olderThan?: number;
+    /** Its sign-in and plan are asked for too (a plan changed since: its name), when last asked limitTiming.everyMs ago. */
+    status?: boolean;
+    /** Nobody asked (limitsTick): a window that has reset since is no reason to ask, as the meter shows a reset by itself. */
+    background?: boolean;
+}
 /** Deleted sessions older than a week are purged at start and this often. */
 const PURGE_EVERY_MS = 60 * 60 * 1000;
 /** How long without a turn running before the server hands memory back (idleNow). */
@@ -576,6 +591,7 @@ export class Engine {
     /** Worktrees being made again as their sessions open (putBackWorktree), by session. */
     private puttingBack = new Map<string, Promise<{ path: string; at?: number }>>();
     private purgeTimer?: ReturnType<typeof setInterval>;
+    private limitTimer?: ReturnType<typeof setInterval>;
     /** Wakes snoozed sessions: the one timer, set for the next one due (snooze.ts). */
     private readonly alarm = new Alarm({ now: () => this.now(), fire: () => this.sweep(), maxDelayMs: ALARM_MAX_MS });
     private now(): number {
@@ -646,6 +662,9 @@ export class Engine {
         this.sweep();
         this.purgeTimer = setInterval(() => purgeTrash(), PURGE_EVERY_MS);
         this.purgeTimer.unref?.();
+        // Plans are kept current while a window is there to show them (limitsTick).
+        this.limitTimer = setInterval(() => void this.limitsTick(), limitTiming.tickMs);
+        this.limitTimer.unref?.();
     }
 
     /**
@@ -753,6 +772,7 @@ export class Engine {
         for (const pending of this.openingTerminals.values()) pending.cancelled = true;
         const terminalsStopped = this.terminals.stop();
         clearInterval(this.purgeTimer);
+        clearInterval(this.limitTimer);
         this.alarm.stop();
         clearTimeout(this.shrinkTimer);
         this.stopKeybindings?.();
@@ -2689,6 +2709,9 @@ export class Engine {
         if (prev && prev.at > limits.at) return;
         const merged = mergeLimits(prev, limits, partial, o);
         this.limits.set(key, merged);
+        // Heard from: its checks that said nothing are behind it.
+        this.limitMisses.delete(key);
+        this.limitWhy.delete(key);
         this.saveLimits();
         this.broadcast({ type: "limits", limits: merged });
     }
@@ -2733,6 +2756,11 @@ export class Engine {
     /** Plan checks queued or running (limits.refresh), and when each account's last one started: by planLimitKey. */
     private limitJobs = new Map<string, LimitJob>();
     private limitAsked = new Map<string, number>();
+    /** When each account's sign-in and plan were last asked for. */
+    private statusAsked = new Map<string, number>();
+    /** Each account's checks in a row that said nothing, and the reason last logged for it. */
+    private limitMisses = new Map<string, number>();
+    private limitWhy = new Map<string, string>();
     /** Every check not settled yet, including one stopped by its account's removal: the server waits for them as it stops. */
     private limitUnsettled = new Set<Promise<void>>();
     /** Checks running now, and those waiting for one of the LIMIT_CHECKS_AT_ONCE places. */
@@ -2741,52 +2769,104 @@ export class Engine {
 
     /**
      * Where the plans stand now, asked of the CLIs without a turn (checkPlanLimits): when their usage is opened (the
-     * rail's card, Settings → Usage). `plans`: those accounts, else every account of each CLI turned on. An account
-     * has one check at a time (asked again meanwhile, that one answers), and isn't asked again while the oldest
-     * figure shown for it (or its last check) is a few minutes old, unless one of its windows has reset since. A
-     * couple of checks run at a time (Claude Code's take a process of a few hundred MB each). What a check can't
-     * read leaves the last report.
+     * rail's card, Settings → Usage), and as time passes while a window is connected (limitsTick). `plans`: those
+     * accounts, else every account of each CLI turned on. An account has one check at a time (asked again meanwhile,
+     * that one answers), and isn't asked again while the oldest figure shown for it (or its last check) is a few
+     * minutes old (PlanCheck.olderThan), unless, when its usage is opened, one of its windows has reset since. A couple of checks run at a time
+     * (Claude Code's take a process of a few hundred MB each). What a check can't read leaves the last report.
      */
-    refreshLimits(plans?: { provider: string; accountId?: string }[]): Promise<void> {
-        const which = plans ?? AGENT_CLIS.filter((d) => readAgentConfig(d.id)).flatMap((d) => cliAccounts(d.id).filter((a) => !a.invalid).map((a) => ({ provider: d.id, accountId: a.id })));
-        return Promise.all(which.map((p) => this.refreshPlan(p.provider, p.accountId ?? "default"))).then(() => undefined);
+    refreshLimits(plans?: { provider: string; accountId?: string }[], o: PlanCheck = {}): Promise<void> {
+        return Promise.all((plans ?? this.planAccounts()).map((p) => this.refreshPlan(p.provider, p.accountId ?? "default", o))).then(() => undefined);
+    }
+
+    /** Every account of each CLI turned on. */
+    private planAccounts(): { provider: string; accountId: string }[] {
+        return AGENT_CLIS.filter((d) => readAgentConfig(d.id)).flatMap((d) => cliAccounts(d.id).filter((a) => !a.invalid).map((a) => ({ provider: d.id, accountId: a.id })));
+    }
+
+    private limitsTicking = false;
+
+    /**
+     * Plans kept current while a window is connected to show them: each account whose oldest figure shown (or
+     * last check) is limitTiming.everyMs old is asked, one after another (in the background, one process at a
+     * time). One whose windows all came with a turn since isn't asked; one with a window its turns don't report
+     * (another model's) is, as that figure would go stale. After a check that said nothing, once more
+     * limitTiming.retryMs later, then at the usual pace again. Every limitTiming.tickMs.
+     */
+    async limitsTick(): Promise<void> {
+        if (this.limitsTicking || this.stopping || !this.clients.size) return;
+        this.limitsTicking = true;
+        try {
+            for (const p of this.planAccounts()) {
+                if (this.stopping || !this.clients.size) break;
+                const again = this.limitMisses.get(planLimitKey(p.provider, p.accountId)) === 1;
+                await this.refreshPlan(p.provider, p.accountId, { olderThan: again ? limitTiming.retryMs : limitTiming.everyMs, background: true });
+            }
+        } finally {
+            this.limitsTicking = false;
+        }
+    }
+
+    /** Whether an account's CLI reports plan limits and is turned on, and the account exists. */
+    private planKnown(provider: string, accountId: string): boolean {
+        const def = agentCli(provider);
+        if (!def || def.caps.planLimits === "none" || !readAgentConfig(provider) || this.stopping) return false;
+        return this.hasAccount(provider, accountId);
     }
 
     /** Whether an account's plan can be checked now: its CLI reports limits and is turned on, the account exists and isn't signed out or on an API key. */
     private limitCheckable(provider: string, accountId: string): boolean {
-        const def = agentCli(provider);
-        if (!def || def.caps.planLimits === "none" || !readAgentConfig(provider) || this.stopping) return false;
-        if (!this.hasAccount(provider, accountId)) return false;
+        if (!this.planKnown(provider, accountId)) return false;
         const status = this.accountStatus.get(`${provider}:${accountId}`);
         return !(status?.signedIn === false || status?.apiKey);
     }
 
-    private refreshPlan(provider: string, accountId: string): Promise<void> {
-        if (!this.limitCheckable(provider, accountId)) return Promise.resolve();
+    private refreshPlan(provider: string, accountId: string, o: PlanCheck = {}): Promise<void> {
+        if (!this.planKnown(provider, accountId)) return Promise.resolve();
         const key = planLimitKey(provider, accountId);
-        // Queued or running: that check answers this too.
+        // Queued or running: that check answers this too, and what it didn't cover (the plan's name, a forced check) is asked after it.
         const current = this.limitJobs.get(key);
-        if (current) return current.done;
+        if (current) return current.done.then(() => this.refreshPlan(provider, accountId, o));
         const now = Date.now();
         const prev = this.limits.get(key);
         const since = Math.max(prev ? reportedOf(prev, now) : 0, this.limitAsked.get(key) ?? 0);
-        if (now - since < limitTiming.freshMs && !prev?.windows.some((w) => w.resetsAt !== undefined && w.resetsAt > since && w.resetsAt <= now)) return Promise.resolve();
+        const reset = !o.background && prev?.windows.some((w) => w.resetsAt !== undefined && w.resetsAt > since && w.resetsAt <= now);
+        const stale = !(now - since < (o.olderThan ?? limitTiming.freshMs) && !reset);
+        const statusDue = Boolean(o.status) && now - (this.statusAsked.get(key) ?? 0) >= (o.olderThan ?? limitTiming.everyMs);
+        if (!(stale && this.limitCheckable(provider, accountId)) && !statusDue) return Promise.resolve();
         const abort = new AbortController();
         const stop = () => abort.abort();
         this.planChecks.signal.addEventListener("abort", stop, { once: true });
         const job: LimitJob = { provider, abort, done: Promise.resolve() };
         let placed = false;
-        // Still wanted: not stopped (the account removed, the CLI turned off, the server stopping), and still checkable.
-        const wanted = () => !abort.signal.aborted && this.limitJobs.get(key) === job && this.limitCheckable(provider, accountId);
+        // Still this account's check: not stopped (the account removed, the CLI turned off, the server stopping).
+        const alive = () => !abort.signal.aborted && this.limitJobs.get(key) === job && this.planKnown(provider, accountId);
+        // And its limits still wanted: not signed out, or on an API key, by what its status says now.
+        const wanted = () => alive() && this.limitCheckable(provider, accountId);
         job.done = this.limitPlace(abort.signal)
-            .then((got): ReturnType<typeof checkPlanLimits> | undefined => {
+            .then(async (got): Promise<void> => {
                 placed = got;
-                if (!got || !wanted()) return undefined;
+                if (!got) return;
+                if (statusDue && alive()) {
+                    this.statusAsked.set(key, Date.now());
+                    try {
+                        const { status, limits } = await checkAgentPlan(provider, abort.signal, accountId);
+                        if (!alive()) return;
+                        if (this.noteStatus(provider, accountId, status)) this.broadcast({ type: "models.changed" });
+                        // Codex on a plan says where its limits stand from the same app-server.
+                        if (limits) return this.limitsReported(limits, false, true);
+                    } catch {
+                        // Left as it was.
+                    }
+                }
+                // By what its status says now: an account signed in since is asked in the same go.
+                if (!stale || !wanted()) return;
                 this.limitAsked.set(key, Date.now());
-                return checkPlanLimits(provider, abort.signal, accountId);
-            })
-            .then((r): void => {
-                if (r && wanted()) this.limitsReported(r.limits, false, { full: r.full, statusUnsaid: r.statusUnsaid });
+                let why: string | undefined;
+                const r = await checkPlanLimits(provider, abort.signal, accountId, (reason) => (why = reason)).catch((e) => void (why = (e as Error).message));
+                if (!wanted()) return;
+                if (r) this.limitsReported(r.limits, false, { full: r.full, statusUnsaid: r.statusUnsaid });
+                else this.limitMissed(provider, accountId, why);
             })
             .catch(() => undefined)
             .finally(() => {
@@ -2798,6 +2878,15 @@ export class Engine {
         this.limitJobs.set(key, job);
         this.limitUnsettled.add(job.done);
         return job.done;
+    }
+
+    /** A check that said nothing: counted (limitsTick asks once more, sooner), and why goes in the log, once for each reason. */
+    private limitMissed(provider: string, accountId: string, why = "no answer") {
+        const key = planLimitKey(provider, accountId);
+        this.limitMisses.set(key, (this.limitMisses.get(key) ?? 0) + 1);
+        if (this.limitWhy.get(key) === why) return;
+        this.limitWhy.set(key, why);
+        this.log(`Plan limits of ${limitAccountLabel(provider, accountId)} weren't read: ${why.slice(0, 200)}`);
     }
 
     private hasAccount(provider: string, accountId: string): boolean {
@@ -2833,7 +2922,7 @@ export class Engine {
         const key = planLimitKey(provider, accountId);
         this.limitJobs.get(key)?.abort.abort();
         this.limitJobs.delete(key);
-        this.limitAsked.delete(key);
+        for (const m of [this.limitAsked, this.statusAsked, this.limitMisses, this.limitWhy]) m.delete(key);
     }
 
     /** A CLI turned off: its checks are stopped. */
@@ -2858,6 +2947,7 @@ export class Engine {
             const changed = await Promise.all(checks.map(async ({ provider, id }) => {
                 if (this.stopping) return false;
                 try {
+                    this.statusAsked.set(planLimitKey(provider, id), Date.now());
                     const { status, limits } = await checkAgentPlan(provider, this.planChecks.signal, id);
                     if (this.stopping) return false;
                     if (limits) this.limitsReported(limits, false, true);
@@ -5203,7 +5293,8 @@ export class Engine {
                 return [...this.served.values()];
             case "limits.refresh": {
                 const plans = Array.isArray(p.plans) ? p.plans.slice(0, 20).filter((x: any) => x && typeof x.provider === "string" && x.provider.length <= 60 && (x.accountId === undefined || (typeof x.accountId === "string" && x.accountId.length <= 100))).map((x: any) => ({ provider: x.provider as string, accountId: x.accountId as string | undefined })) : undefined;
-                await this.refreshLimits(plans);
+                // A person asked (their usage opened, or its Refresh, which asks whatever was just said): the plan's name too.
+                await this.refreshLimits(plans, { status: true, ...(p.force === true ? { olderThan: 0 } : {}) });
                 return null;
             }
             case "usage.summary": {

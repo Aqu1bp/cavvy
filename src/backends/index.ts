@@ -69,9 +69,9 @@ export async function checkAgentPlan(providerId: string, signal?: AbortSignal, a
 /**
  * Where an account's plan limits stand now, without a turn, from the CLI itself: Codex's account/rateLimits/read
  * (all of the account's limits: `full`), Claude Code's `/usage` (`statusUnsaid`). Undefined when the CLI has no such check, or
- * its answer couldn't be read.
+ * its answer couldn't be read (`why` is told the reason, where one is known).
  */
-export async function checkPlanLimits(providerId: string, signal?: AbortSignal, accountId?: string): Promise<{ limits: PlanLimits; full: boolean; statusUnsaid?: boolean } | undefined> {
+export async function checkPlanLimits(providerId: string, signal?: AbortSignal, accountId?: string, why?: (reason: string) => void): Promise<{ limits: PlanLimits; full: boolean; statusUnsaid?: boolean } | undefined> {
     switch (agentCli(providerId)?.protocol) {
         case "codex-app-server": {
             const limits = (await codexPlan(providerId, signal, accountId)).limits;
@@ -79,7 +79,7 @@ export async function checkPlanLimits(providerId: string, signal?: AbortSignal, 
         }
         case "claude-stream-json": {
             // Its text doesn't say whether a window is at its limit.
-            const limits = await claudeUsage(providerId, signal, accountId);
+            const limits = await claudeUsage(providerId, signal, accountId, why);
             return limits && { limits, full: false, statusUnsaid: true };
         }
         default:

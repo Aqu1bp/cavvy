@@ -17,7 +17,7 @@ const { stopTiming } = await import("../src/backends/cli");
 const { USAGE_NO_MODEL } = await import("../src/backends/claude-code");
 const { planLimitKey } = await import("../src/server/protocol");
 const { meterOf, limitAlternatives } = await import("../gui/src/lib/limits");
-const keys = ["FAKE_SCENARIO", "FAKE_CLAUDE_LIMIT_INFO", "FAKE_CODEX_LIMIT_UPDATE", "FAKE_CODEX_LIMIT_READ", "FAKE_LIMIT_ERROR", "FAKE_RATE_LIMITS", "FAKE_RATE_LIMITS_RELEASE", "FAKE_LOG", "FAKE_USAGE_TEXT", "FAKE_USAGE_MODEL", "FAKE_USAGE_ERROR", "FAKE_USAGE_SHAPE", "FAKE_USAGE_DELAY_MS", "FAKE_CLAUDE_CLI_VERSION", "FAKE_VERSION_DELAY_MS", "FAKE_USAGE_IGNORE_TERM", "FAKE_USAGE_PARTIAL", "FAKE_AUTH_HANG"];
+const keys = ["FAKE_SCENARIO", "FAKE_CLAUDE_LIMIT_INFO", "FAKE_CODEX_LIMIT_UPDATE", "FAKE_CODEX_LIMIT_READ", "FAKE_LIMIT_ERROR", "FAKE_RATE_LIMITS", "FAKE_RATE_LIMITS_RELEASE", "FAKE_LOG", "FAKE_USAGE_TEXT", "FAKE_USAGE_MODEL", "FAKE_USAGE_ERROR", "FAKE_USAGE_SHAPE", "FAKE_USAGE_DELAY_MS", "FAKE_CLAUDE_CLI_VERSION", "FAKE_VERSION_DELAY_MS", "FAKE_USAGE_IGNORE_TERM", "FAKE_USAGE_PARTIAL", "FAKE_AUTH_HANG", "FAKE_PLAN", "FAKE_PLAN_TIER", "FAKE_LOGGED_IN"];
 const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
 for (const provider of ["claude-code", "codex"]) {
     const binary = join(root, provider);
@@ -434,8 +434,151 @@ describe("limits.refresh: where a plan stands, asked of the CLI without a turn",
         delete process.env.FAKE_AUTH_HANG;
     });
 
-    // Last: an account whose answer wasn't a local one is remembered while Cavvy runs.
-    test("an answer it can't read keeps the last report; one that isn't a local /usage answer isn't asked for again; an older CLI isn't asked", async () => {
+    test("as time passes with a window connected: the accounts not heard from are asked, one at a time; none without a window", async () => {
+        const { engine, client } = setup();
+        process.env.FAKE_USAGE_TEXT = weekly(33);
+        process.env.FAKE_USAGE_DELAY_MS = "150";
+        // Work was last heard from long enough ago, Personal a moment ago, Default never.
+        engine.limitsReported(report("claude-code", "work", 40, Date.now() - limitTiming.everyMs - 1000), false);
+        engine.limitsReported(report("claude-code", "personal", 40), false);
+        engine.clients.clear();
+        await engine.limitsTick();
+        expect(usageRuns()).toHaveLength(0);
+        engine.clients.add(client);
+        await engine.limitsTick();
+        expect(usageRuns().map((r) => /\/accounts\/claude-code\/(\w+)$/.exec(r.claudeConfigDir ?? "")?.[1] ?? "default").sort()).toEqual(["default", "work"]);
+        let open = 0, most = 0;
+        for (const l of lines().filter((l) => l.usage || l.usageEnd)) {
+            open += l.usage ? 1 : -1;
+            most = Math.max(most, open);
+        }
+        expect(most).toBe(1);
+        const got = (await engine.handle(client, "limits.get", {})).filter((l) => l.provider === "claude-code");
+        expect(got.find((l) => l.accountId === "work")!.windows.find((w) => w.id === "seven_day")!.usedPercent).toBe(33);
+        expect(got.find((l) => l.accountId === "personal")!.windows.map((w) => w.usedPercent)).toEqual([40]);
+        // Heard from now: the next tick asks nobody.
+        await engine.limitsTick();
+        expect(usageRuns()).toHaveLength(2);
+        await engine.stop();
+    });
+
+    test("a check that says nothing is asked again sooner once, then at the usual pace, and the log says why once", async () => {
+        rmSync(usageLog, { force: true });
+        rmSync(join(iso.home, "limits.json"), { force: true });
+        process.env.FAKE_LOG = usageLog;
+        const said: string[] = [];
+        const engine = new Engine({ log: (m) => said.push(m) });
+        const client = { send: () => undefined, subs: new Set<string>() };
+        engine.clients.add(client);
+        const saved = { ...limitTiming };
+        try {
+            // As 2.1.332 answers when it has no figures: its own answer, with no limits in it.
+            process.env.FAKE_USAGE_TEXT = "Estimated cost:        $0.0000\nTotal duration (API):  0s";
+            for (const id of ["default", "personal"]) engine.limitsReported(report("claude-code", id, 40), false);
+            engine.limitsReported(report("claude-code", "work", 40, Date.now() - limitTiming.everyMs - 1000), false);
+            await engine.limitsTick();
+            expect(usageRuns()).toHaveLength(1);
+            // Not at once.
+            await engine.limitsTick();
+            expect(usageRuns()).toHaveLength(1);
+            // Once, when the shorter wait is over.
+            limitTiming.retryMs = 0;
+            await engine.limitsTick();
+            expect(usageRuns()).toHaveLength(2);
+            await engine.limitsTick();
+            expect(usageRuns()).toHaveLength(2);
+            expect(said.filter((m) => m.includes("Claude Code"))).toEqual(["Plan limits of Claude Code · Work weren't read: /usage listed no limits"]);
+            // The last report stands, and an answer later is taken.
+            expect((await engine.handle(client, "limits.get", {})).find((l) => l.provider === "claude-code" && l.accountId === "work")!.windows[0]!.usedPercent).toBe(40);
+            process.env.FAKE_USAGE_TEXT = weekly(12);
+            await engine.handle(client, "limits.refresh", { plans: work, force: true });
+            expect((await engine.handle(client, "limits.get", {})).find((l) => l.provider === "claude-code" && l.accountId === "work")!.windows.find((w) => w.id === "seven_day")!.usedPercent).toBe(12);
+        } finally {
+            Object.assign(limitTiming, saved);
+            await engine.stop();
+        }
+    });
+
+    test("Refresh asks an account that was just heard from; opening usage doesn't", async () => {
+        const { engine, client } = setup();
+        process.env.FAKE_USAGE_TEXT = weekly(7);
+        engine.limitsReported(report("claude-code", "work", 40), false);
+        await engine.handle(client, "limits.refresh", { plans: work });
+        expect(usageRuns()).toHaveLength(0);
+        await engine.handle(client, "limits.refresh", { plans: work, force: true });
+        expect(usageRuns()).toHaveLength(1);
+        await engine.stop();
+    });
+
+    test("a plan that changed: its name follows when usage is opened, not asked for again at once unless Refresh asks", async () => {
+        const { engine, events, client } = setup();
+        process.env.FAKE_USAGE_TEXT = weekly(7);
+        const plan = async () => (await engine.handle(client, "accounts.list", { provider: "claude-code" })).find((a) => a.id === "work")!.plan;
+        await engine.handle(client, "limits.refresh", { plans: work });
+        expect(await plan()).toBe("max");
+        expect(events.filter((e) => e.type === "models.changed")).toHaveLength(1);
+        // Upgraded since.
+        process.env.FAKE_PLAN_TIER = "max_20x";
+        await engine.handle(client, "limits.refresh", { plans: work });
+        expect(await plan()).toBe("max");
+        await engine.handle(client, "limits.refresh", { plans: work, force: true });
+        expect(await plan()).toBe("ultra");
+        expect(events.filter((e) => e.type === "models.changed")).toHaveLength(2);
+        // The same plan again is no news.
+        await engine.handle(client, "limits.refresh", { plans: work, force: true });
+        expect(events.filter((e) => e.type === "models.changed")).toHaveLength(2);
+        // Time passing asks where the plan stands, not what it's called.
+        const asked = () => lines().filter((l) => l.argv?.[0] === "auth").length;
+        const before = asked();
+        engine.limitsReported(report("claude-code", "work", 40, Date.now() + 1), false);
+        Object.assign(limitTiming, { everyMs: 0 });
+        try {
+            await engine.limitsTick();
+        } finally {
+            Object.assign(limitTiming, { everyMs: 10 * 60_000 });
+        }
+        expect(asked()).toBe(before);
+        await engine.stop();
+    });
+
+    test("in the background a window that has reset is no reason to ask; a request during a running check still gets its plan read", async () => {
+        const { engine, client } = setup();
+        process.env.FAKE_USAGE_TEXT = weekly(5);
+        const at = Date.now();
+        for (const id of ["default", "personal"]) engine.limitsReported(report("claude-code", id, 40), false);
+        engine.limitsReported({ provider: "claude-code", accountId: "work", windows: [{ id: "five_hour", label: "5-hour", usedPercent: 90, resetsAt: at + 30 }, { id: "seven_day", label: "Weekly", usedPercent: 50, resetsAt: reset.getTime() }], at }, false);
+        await Bun.sleep(60);
+        await engine.limitsTick();
+        expect(usageRuns()).toHaveLength(0);
+        // Opened while a check that doesn't ask for the plan runs: asked for after it.
+        process.env.FAKE_USAGE_DELAY_MS = "300";
+        Object.assign(limitTiming, { everyMs: 0 });
+        try {
+            const tick = engine.limitsTick();
+            await waitFor(() => usageRuns().some((r) => /\/work$/.test(r.claudeConfigDir ?? "")));
+            await engine.handle(client, "limits.refresh", { plans: work });
+            await tick;
+        } finally {
+            Object.assign(limitTiming, { everyMs: 10 * 60_000 });
+        }
+        expect((await engine.handle(client, "accounts.list", { provider: "claude-code" })).find((a) => a.id === "work")!.plan).toBe("max");
+        await engine.stop();
+    });
+
+    test("an account signed in since it was last asked: Refresh reads that and asks for its limits in the same go", async () => {
+        const { engine, client } = setup();
+        process.env.FAKE_USAGE_TEXT = weekly(9);
+        process.env.FAKE_LOGGED_IN = "0";
+        await engine.handle(client, "limits.refresh", { plans: work });
+        expect(usageRuns()).toHaveLength(0);
+        delete process.env.FAKE_LOGGED_IN;
+        await engine.handle(client, "limits.refresh", { plans: work, force: true });
+        expect(usageRuns()).toHaveLength(1);
+        await engine.stop();
+    });
+
+    // Last: an account whose answer wasn't /usage's own is remembered while Cavvy runs.
+    test("an answer it can't read keeps the last report; one that isn't /usage's own isn't asked for again, one with an error is; an older CLI isn't asked", async () => {
         const { engine, client } = setup();
         engine.limitsReported(report("claude-code", "personal", 40, Date.now() - 10 * 60_000), false);
         const plans = [{ provider: "claude-code", accountId: "personal" }];
@@ -452,9 +595,18 @@ describe("limits.refresh: where a plan stands, asked of the CLI without a turn",
         expect(usageRuns()).toHaveLength(0);
         delete process.env.FAKE_CLAUDE_CLI_VERSION;
         await second.engine.stop();
-        // Answered by the model, with an error, or in a shape not known: asked once, then not again (a new server
-        // check each time, so the throttle isn't what stops it).
-        for (const [account, key, value] of [["work", "FAKE_USAGE_MODEL", "1"], ["personal", "FAKE_USAGE_ERROR", "1"], ["default", "FAKE_USAGE_SHAPE", "other"]] as const) {
+        // Its own answer with an error says nothing this time: it's asked again (a new server check each time, so
+        // the throttle isn't what would stop it).
+        process.env.FAKE_USAGE_ERROR = "1";
+        for (const runs of [1, 1]) {
+            const s = setup();
+            await s.engine.handle(s.client, "limits.refresh", { plans: [{ provider: "claude-code", accountId: "personal" }] });
+            expect(usageRuns()).toHaveLength(runs);
+            await s.engine.stop();
+        }
+        delete process.env.FAKE_USAGE_ERROR;
+        // Answered by the model, or in a shape not known: asked once, then not again.
+        for (const [account, key, value] of [["work", "FAKE_USAGE_MODEL", "1"], ["default", "FAKE_USAGE_SHAPE", "other"]] as const) {
             process.env[key] = value;
             for (const runs of [1, 0]) {
                 const s = setup();
