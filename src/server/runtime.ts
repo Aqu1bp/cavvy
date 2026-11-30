@@ -19,7 +19,6 @@ import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync } from "fs";
-import { lstat } from "fs/promises";
 import { basename, join } from "path";
 import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
@@ -93,7 +92,7 @@ import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit"
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
 import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
-import { callText, lastMoved, MADE_SLACK_MS, madeBy, madeWorktrees, ownedPath, sameMade, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
+import { callText, lastMoved, MADE_SLACK_MS, madeBy, madeWorktrees, ownedPath, sameMade, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import type {
     AgentRun,
@@ -3293,7 +3292,7 @@ export class Runtime {
         this.patchBlock(call.id, patch, this.toolTurn.get(call.id));
         this.noteShell(call, d?.summary);
         const b = this.blockIn(this.toolTurn.get(call.id), call.id) as ToolBlock | undefined;
-        this.noteMade(call, result, durationMs);
+        this.noteMade(call, result, durationMs, b);
         this.ui.write({ t: "tool", id: call.id, summary: patch.summary, diff: patch.diff, diagnostics: patch.diagnostics, durationMs, approval: b?.approval, sandboxed: b?.sandboxed, images: patch.images, imageKeys: patch.imageKeys, job: b?.job, at: Date.now() });
         if (call.name === "TodoWrite") this.setState({ todos: this.toolState.todos.map((t) => ({ ...t })) });
         // A Task's result is its sub-agent's report (a delegated task's comes when it settles), and so is a Skill's
@@ -3477,7 +3476,7 @@ export class Runtime {
                 }
                 this.op({ op: "agent.block.patch", id, blockId: e.call.id, patch });
                 this.noteShell(e.call, d?.summary);
-                this.noteMade(e.call, e.result, e.durationMs);
+                this.noteMade(e.call, e.result, e.durationMs, this.view.agents.find((x) => x.id === id)?.blocks.find((x): x is ToolBlock => x.t === "tool" && x.id === e.call.id));
                 // Its own sub-agent's call: the result is that one's report, as a Task's (or a Skill's) in a turn is (one still working only says it started).
                 const sub = reportsAgent(e.call.name, e.result.isError) ? this.view.agents.find((x) => x.id === e.call.id && x.parentId === id) : undefined;
                 if (sub && sub.status !== "running" && sub.status !== "waiting") this.agentPatch(sub.id, { report: redact(withoutActionsNote(e.result.content)) });
@@ -3619,42 +3618,50 @@ export class Runtime {
             const owned = made.map((m) => m.path);
             let latest: string | undefined;
             if (made.length) {
-                const moved = await Promise.all(made.map(lastMoved));
-                latest = made[moved.indexOf(Math.max(...moved))]!.path;
+                const moved = await Promise.all(made.map((m) => lastMoved(m.made)));
+                latest = owned[moved.indexOf(Math.max(...moved))];
             }
             const path = await this.turnSnapshots()?.workedIn(made.length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
-            const w = path === undefined || this.closed ? undefined : this.worktreeAt(path);
-            if (!w || (this.workingIn && this.workingIn.path !== w.path)) return undefined;
-            return ownedPath(owned, w.path) ? { ...w, owned: true } : w;
+            if (path === undefined || this.closed) return undefined;
+            // One it made, as git's files for it have it (no git run); another, as `git worktree list` does.
+            const mine = made.find((m) => ownedPath([m.made.path], path));
+            const w = mine ? { ...mine.now, owned: true as const } : this.worktreeAt(path);
+            return w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined;
         } catch {
             return undefined;
         }
     }
 
-    /** The worktrees the session made (noteMade, backfillMade) that are still there, as they were made: its own. */
-    private async owned(): Promise<MadeWorktree[]> {
+    /**
+     * The worktrees the session made (noteMade, backfillMade) that are still there, as they were made: its own, each as
+     * it is now. Not one whose folder was deleted (git lists it till it's pruned), or is another's now.
+     */
+    private async owned(): Promise<{ path: string; made: MadeWorktree; now: WorkingIn }[]> {
         if (!this.session.made.length) return [];
         const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
         const mine = made.filter((w) => this.session.made.some((m) => sameMade(m, w)));
-        // Git keeps one whose folder was deleted listed until it's pruned: not one to show.
-        const there = await Promise.all(mine.map((w) => lstat(join(w.path, ".git")).then(() => true, () => false)));
-        return mine.filter((_, i) => there[i]);
+        const now = await Promise.all(mine.map(worktreeNow));
+        return mine.flatMap((w, i) => (now[i] ? [{ path: w.path, made: w, now: now[i]! }] : []));
     }
 
     /**
      * A call of the session's (or a sub-agent's) ended: the worktrees made while it ran that it names are the session's
      * (worktree-owners.ts), kept with it. Read from git's folder for them (no git run), again only once one was added.
      */
-    private noteMade(call: ToolCallPart, result: ToolResult, durationMs: number) {
-        // While it ran: from when it began (after any question about it), as its duration says. One refused ran for none.
+    private noteMade(call: ToolCallPart, result: ToolResult, durationMs: number, block: ToolBlock | undefined) {
+        // One refused never ran. One that ran: from when it began (after any question about it: its block's start is
+        // then), as its duration says (some backends count the wait for an answer in it).
+        if (block?.status === "denied") return;
         const end = Date.now();
-        const start = end - (Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0);
+        const start = Math.max(end - (Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0), Math.min(block?.startedAt ?? 0, end));
         void madeWorktrees(this.ws.cwd).then((made) => {
             if (this.closed) return;
             const fresh = made.filter((w) => !this.session.made.some((m) => sameMade(m, w)));
             if (!fresh.length) return;
-            // The header follows at the turn's end (showWorkingIn).
-            for (const w of madeBy(fresh, [{ start, end, text: () => callText(call.input, result.content) }])) this.session.addMade(w.path, w.at);
+            const mine = madeBy(fresh, [{ start, end, text: () => callText(call.input, result.content) }]);
+            for (const w of mine) this.session.addMade(w.path, w.at);
+            // Where its work is may be there now (no git run for one it made).
+            if (mine.length) this.updateWorkedIn();
         }, () => undefined);
     }
 
@@ -3667,7 +3674,8 @@ export class Runtime {
         if (this.session.madeScanned || this.closed) return;
         const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
         if (this.closed || this.session.madeScanned) return;
-        const todo = made.filter((w) => w.at >= this.session.meta.createdAt - MADE_SLACK_MS && !this.session.made.some((m) => sameMade(m, w)));
+        // Made since it was: a fork's copied calls (from before) don't make it the fork's.
+        const todo = made.filter((w) => w.at >= this.session.meta.createdAt && !this.session.made.some((m) => sameMade(m, w)));
         if (!todo.length) return;
         // Built from its logs: its earlier turns are built after the latest (buildEarlier).
         await this.earlierBuilt;
@@ -3675,29 +3683,30 @@ export class Runtime {
         const earliest = Math.min(...todo.map((w) => w.at));
         const covers = (t: { startedAt?: number; endedAt?: number }) => t.startedAt !== undefined && todo.some((w) => w.at >= t.startedAt! - MADE_SLACK_MS && w.at <= (t.endedAt ?? Date.now()) + MADE_SLACK_MS);
         const calls: CallWindow[] = [];
-        const take = (blocks: readonly Block[], turnEnd: number | undefined) => {
+        const take = (blocks: readonly Block[], turnStart: number | undefined, turnEnd: number | undefined) => {
             for (const b of blocks) {
-                if (b.t !== "tool") continue;
-                // As it ran (noteMade): from its start, or (built again from the logs: none) its end in the GUI log, for its duration.
+                if (b.t !== "tool" || b.status === "denied") continue;
+                // As it ran (noteMade): from its start, or (built again from the logs: none) its end in the GUI log, for
+                // its duration; else (that log not read) its turn's.
                 const ended = b.startedAt === undefined ? this.ui.tools.get(b.id)?.at : undefined;
-                const start = b.startedAt ?? (ended !== undefined && b.durationMs !== undefined ? ended - b.durationMs : undefined);
+                const start = b.startedAt ?? (ended !== undefined && b.durationMs !== undefined ? ended - b.durationMs : turnStart);
                 if (start === undefined) continue;
-                const end = b.durationMs !== undefined ? start + b.durationMs : (turnEnd ?? start);
+                const end = b.startedAt === undefined && ended === undefined ? (turnEnd ?? start) : b.durationMs !== undefined ? start + b.durationMs : (turnEnd ?? start);
                 calls.push({ start, end, text: () => callText(b.input, [b.title, b.summary, b.output].filter(Boolean).join("\n")) });
             }
         };
         for (const t of this.view.turns) {
             if (!covers(t)) continue;
-            take(this.whole(t).blocks, t.endedAt);
-            for (const a of this.view.agents) if (a.turnId === t.id) take(this.agentFull(a).blocks, t.endedAt);
+            take(this.whole(t).blocks, t.startedAt, t.endedAt);
+            for (const a of this.view.agents) if (a.turnId === t.id) take(this.agentFull(a).blocks, t.startedAt, t.endedAt);
         }
         // A long session's earlier turns the open didn't read: looked at in the store, back to the first one made.
         if (this.store?.partial) {
             const got = this.store.peekEarlier(covers, (h) => (h.endedAt ?? h.startedAt ?? Infinity) >= earliest - MADE_SLACK_MS);
-            const ended = new Map(got.heads.map((h) => [h.head.id, h.head.endedAt]));
+            const turns = new Map(got.heads.map((h) => [h.head.id, h.head]));
             try {
-                for (const h of got.heads) take(this.store.get<Turn>(h.at, h.len).blocks, h.head.endedAt);
-                for (const a of got.agents) if (a.at !== undefined && a.len !== undefined) take(this.store.get<AgentRun>(a.at, a.len).blocks, ended.get(a.head.turnId));
+                for (const h of got.heads) take(this.store.get<Turn>(h.at, h.len).blocks, h.head.startedAt, h.head.endedAt);
+                for (const a of got.agents) if (a.at !== undefined && a.len !== undefined) take(this.store.get<AgentRun>(a.at, a.len).blocks, turns.get(a.head.turnId)?.startedAt, turns.get(a.head.turnId)?.endedAt);
             } catch {
                 return;
             }

@@ -13,7 +13,7 @@ const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { Session } = await import("../src/agent/session");
 const { storedFirst } = await import("../src/server/runtime");
-const { madeWorktrees, madeBy, namesWorktree, commonDirOf, lastMoved } = await import("../src/agent/worktree-owners");
+const { madeWorktrees, madeBy, namesWorktree, commonDirOf, lastMoved, worktreeNow } = await import("../src/agent/worktree-owners");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
 
@@ -104,9 +104,19 @@ describe("madeWorktrees", () => {
         const committed = Date.now();
         git(join(base, "wt-b"), "commit", "-q", "--allow-empty", "-m", "work");
         expect(await lastMoved(b)).toBeGreaterThanOrEqual(committed - 50);
+        // As it is now, from git's files: its branch, or detached its commit; not once its folder is another repository.
+        expect(await worktreeNow(b)).toEqual({ path: join(base, "wt-b"), branch: "feat/b" });
+        git(join(base, "wt-b"), "checkout", "-q", "--detach");
+        expect(await worktreeNow(b)).toEqual({ path: join(base, "wt-b"), head: git(join(base, "wt-b"), "rev-parse", "HEAD") });
+        git(join(base, "wt-b"), "checkout", "-q", "feat/b");
         // One removed is gone from it.
         git(main, "worktree", "remove", join(base, "wt-a"));
         expect((await madeWorktrees(main)).map((w) => w.branch)).toEqual(["feat/b"]);
+        // Its folder deleted and another repository made there (git lists it till it's pruned): not that worktree.
+        rmSync(join(base, "wt-b"), { recursive: true, force: true });
+        mkdirSync(join(base, "wt-b"));
+        git(join(base, "wt-b"), "init", "-q");
+        expect(await worktreeNow(b)).toBeUndefined();
         // Outside a repository: none.
         expect(await madeWorktrees(realpathSync(iso.home))).toEqual([]);
     });

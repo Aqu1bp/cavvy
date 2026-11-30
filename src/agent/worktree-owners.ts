@@ -119,6 +119,22 @@ async function readEntries(dir: string): Promise<{ list: MadeWorktree[]; partial
     return { list, partial };
 }
 
+/**
+ * The worktree as it is now, from git's files for it (no git run): its branch (or detached, its commit); undefined once
+ * its folder is gone or is no longer that worktree (its .git names another entry).
+ */
+export async function worktreeNow(w: MadeWorktree): Promise<{ path: string; branch?: string; head?: string } | undefined> {
+    try {
+        const named = /^gitdir: (.+?)\r?\n?$/.exec(await small(join(w.path, ".git")))?.[1];
+        if (!named || resolve(w.path, named) !== resolve(w.gitDir)) return undefined;
+        const head = (await small(join(w.gitDir, "HEAD"))).trim();
+        const branch = /^ref: refs\/heads\/(.+)$/.exec(head)?.[1];
+        return { path: w.path, ...(branch ? { branch } : /^[0-9a-f]{40,64}$/.test(head) ? { head } : {}) };
+    } catch {
+        return undefined;
+    }
+}
+
 /** When something last moved the worktree's HEAD (a commit, a checkout: its reflog file's time), or else when it was made. */
 export async function lastMoved(w: MadeWorktree): Promise<number> {
     const st = await lstat(join(w.gitDir, "logs", "HEAD")).catch(() => undefined);
