@@ -696,6 +696,18 @@ describe("tasks.start", () => {
         expect(note).toContain("That session has also suggested this to the user, each as its own card: “Fix the settings page typo”. Don't suggest it again from here.");
         // Not its own, which it's doing.
         expect(note).not.toContain(`card: “${first!.title}”`);
+        // One started from that session isn't off limits for good: only while it's worked on.
+        const pair = await suggestingSession();
+        expect((pair as any).toolState.suggest.suggest({ title: "Fix the settings page typo", prompt: "Fix it.", why: "Settings says Recieve." }, "call-typo")).toEqual({ ok: true });
+        const [uno, two] = pair.snapshot().state.suggestions!;
+        await call("session.suggestion", { id: pair.id, suggestionId: two!.id, action: "claim" });
+        await call("session.suggestion", { id: pair.id, suggestionId: two!.id, action: "started", started: { sessionId: "20260101-000000-abcdef", title: two!.title, cwd: project } });
+        const begun = await call<StartTaskResult>("tasks.start", params(pair, uno!));
+        const nextBegun = engine.runtimes.get(begun.sessionId!)!;
+        await until(() => nextBegun.session.messageCount > 0);
+        const begunNote = JSON.stringify(nextBegun.session.messages.find((m) => m.role === "user")!.content);
+        expect(begunNote).toContain("Started from that session, and worked on in its own session: “Fix the settings page typo”. Suggest it again only if that work is finished and the problem is still there.");
+        expect(begunNote).not.toContain("has also suggested");
         // A title with a character that can't be seen: spelled out, as the card shows it.
         const hidden = await suggestingSession();
         expect((hidden as any).toolState.suggest.suggest({ title: "Tidy the \u202ereadme", prompt: "Tidy it.", why: "It's untidy." }, "call-hidden")).toEqual({ ok: true });

@@ -4218,8 +4218,8 @@ export class Runtime {
     private toldSuggested = new Set<string>();
 
     /** Suggestions of `session`'s its agent already knows of, by another note (a started task's: engine.ts). */
-    knowsSuggestionsOf(session: string) {
-        for (const k of this.engine.suggestedIn(this.ws.cwd)) if (k.session === session) this.toldSuggested.add(`${k.session}#${k.id}`);
+    knowsSuggestions(session: string, ids: string[]) {
+        for (const id of ids) this.toldSuggested.add(`${session}#${id}`);
     }
 
     /**
