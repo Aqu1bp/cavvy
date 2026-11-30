@@ -12,6 +12,7 @@ const { gitArgv, gitEnv } = await import("../src/util/git");
 const { trustFolder } = await import("../src/config/trust");
 const { isInside } = await import("../src/util/files");
 const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
+const { madeWorktrees } = await import("../src/agent/worktree-owners");
 afterAll(() => iso.cleanup());
 
 test("containment accepts dot-prefixed directory names while rejecting parent and sibling escapes", () => {
@@ -201,6 +202,9 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
         const s = await own("again");
         try {
             const base = git(s.main, "rev-parse", "HEAD").trim();
+            // Its own (#395's records, as a new chat's is): its own again once it's made again, a new entry of Git's.
+            const first = (await madeWorktrees(s.main)).find((w) => w.path === s.wt)!;
+            s.engine.runtimes.get(s.id)!.session.addMade(first.path, first.at);
             expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true, unused: true })).toMatchObject({ removed: true });
             await s.call("session.archive", { archived: false });
             await s.call("session.open");
@@ -208,6 +212,8 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
             expect(git(s.wt, "symbolic-ref", "--short", "HEAD").trim()).toBe(s.branch);
             expect(git(s.wt, "rev-parse", "HEAD").trim()).toBe(base);
             expect(readMarker(s.wt)).toMatchObject({ branch: s.branch, base });
+            const again = (await madeWorktrees(s.main)).find((w) => w.path === s.wt)!;
+            expect(s.engine.runtimes.get(s.id)!.session.made).toContainEqual({ path: s.wt, at: again.at });
         } finally { await s.engine.stop(); }
         // Its branch made again with other work: not taken over; opening says why.
         const t = await own("taken");

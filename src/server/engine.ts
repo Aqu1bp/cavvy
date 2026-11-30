@@ -69,7 +69,7 @@ import { billingOf, parseRunRequest, startRun, type RunHost, type RunRecord } fr
 import { readRegular } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
 import { holderOf } from "../agent/turn-places";
-import { madeWorktrees, sameMade, type MadeWorktree } from "../agent/worktree-owners";
+import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
@@ -573,7 +573,7 @@ export class Engine {
     private implementing = new Set<string>();
     private archiving = new Set<string>();
     /** Worktrees being made again as their sessions open (putBackWorktree), by session. */
-    private puttingBack = new Map<string, Promise<void>>();
+    private puttingBack = new Map<string, Promise<{ path: string; at?: number }>>();
     private purgeTimer?: ReturnType<typeof setInterval>;
     /** Wakes snoozed sessions: the one timer, set for the next one due (snooze.ts). */
     private readonly alarm = new Alarm({ now: () => this.now(), fire: () => this.sweep(), maxDelayMs: ALARM_MAX_MS });
@@ -2483,29 +2483,27 @@ export class Engine {
     /** A session's folder, live or from its file, and the file (for whether another process has it open). */
     /**
      * A session whose worktree was removed with nothing in it as it was archived: its worktree made again, as it was,
-     * before it's opened (after Undo, say). What it was made as (its Git entry's time, for #395's records), if it was.
+     * before it's opened (after Undo, say). Its folder and Git entry's time (for #395's records), until it's opened.
      */
-    private async putBackWorktree(id: string): Promise<{ path: string; at: number } | undefined> {
-        const removed = readStore().unusedRemoved?.[id];
-        if (!removed) return undefined;
-        const { cwd } = this.sessionWhere(id);
-        if (isDir(cwd) || !within(removed.path)(cwd)) return undefined;
+    private async putBackWorktree(id: string): Promise<{ path: string; at?: number } | undefined> {
         let run = this.puttingBack.get(id);
         if (!run) {
-            run = restoreWorktree(removed, this.o.log).finally(() => this.puttingBack.delete(id));
+            const removed = readStore().unusedRemoved?.[id];
+            if (!removed || !within(removed.path)(this.sessionWhere(id).cwd)) return undefined;
+            const back = async () => {
+                if (!isDir(removed.path)) await restoreWorktree(removed, this.o.log);
+                const made = (await madeWorktrees(removed.main).catch((): MadeWorktree[] => [])).find((w) => w.path === removed.path);
+                return { path: removed.path, at: made?.at };
+            };
+            run = back().finally(() => this.puttingBack.delete(id));
             this.puttingBack.set(id, run);
         }
         try {
-            await run;
+            return await run;
         } catch (e) {
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
             throw new RpcError(`This session's worktree was removed when it was archived, and couldn't be made again: ${(e as Error).message} The conversation is saved.`, "folder_missing");
         }
-        updateStore((s) => {
-            if (s.unusedRemoved) delete s.unusedRemoved[id];
-        });
-        const made = (await madeWorktrees(removed.main).catch((): MadeWorktree[] => [])).find((w) => w.path === removed.path);
-        return made && { path: made.path, at: made.at };
     }
 
     private sessionWhere(id: string): { cwd: string; file?: string } {
@@ -4127,8 +4125,13 @@ export class Engine {
                 const loaded = this.runtimes.has(id);
                 const back = loaded ? undefined : await this.putBackWorktree(id);
                 const rt = this.openSession(id);
-                // Its own again (#395's records): the worktree made again is a new entry of Git's.
-                if (back && rt.session.made.some((m) => m.path === back.path) && !rt.session.made.some((m) => sameMade(m, back))) rt.session.addMade(back.path, back.at);
+                if (back) {
+                    // Its own again (#395's records): the worktree made again is a new entry of Git's.
+                    if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) rt.session.addMade(back.path, back.at);
+                    updateStore((s) => {
+                        if (s.unusedRemoved) delete s.unusedRemoved[id];
+                    });
+                }
                 // What's waiting to go out goes to the windows that have it open now, before this one is among them: one
                 // back after a drop (since) is sent it in what it missed (resume), and would have it twice otherwise.
                 if (loaded) rt.flush();
