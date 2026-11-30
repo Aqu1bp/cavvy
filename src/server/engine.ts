@@ -73,7 +73,7 @@ import { holderOf } from "../agent/turn-places";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
-import { maskKey, redact } from "../util/redact";
+import { maskKey, redact, redactPrefix } from "../util/redact";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
@@ -4085,7 +4085,8 @@ export class Engine {
             case "session.create": {
                 const opts = { model: optStr(p.model), mode: p.mode };
                 if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
-                const about = typeof p.worktree?.about === "string" ? p.worktree.about.slice(0, 20_000) : "";
+                // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
+                const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
                 const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts) : await this.createSession(str(p.cwd, "cwd"), opts);
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;

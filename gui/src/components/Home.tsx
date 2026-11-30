@@ -108,9 +108,11 @@ export function Home() {
     const info = () => (app.homeCwd ? inspected() : undefined);
     // Its server says a new session here can have a worktree of its own (an older one doesn't): the Branch row's default.
     // Known once inspected (a first message waits for it: state/actions.ts send).
+    // Not known while the folder couldn't be inspected (asked again on reconnecting, or picking it again).
     createEffect(() => {
-        if (inspected.loading || !app.homeCwd) return;
-        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(info()?.ownWorktree) });
+        const i = info();
+        if (inspected.loading || !app.homeCwd || !i) return;
+        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree) });
     });
     // Claude Code / Codex on this computer that aren't turned on yet: the user's own plan, one click away.
     const clis = () => (homeOn() !== undefined ? [] : app.providers.filter((p) => p.agentCli?.installed && !p.configured));

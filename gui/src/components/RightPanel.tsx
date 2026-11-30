@@ -122,7 +122,7 @@ function useFolderChanges(handle: () => SessionHandle) {
 const openChanges = (h: SessionHandle) => {
     const w = whereWorks(h.view.state)?.path;
     if (w) setReview({ worktree: w });
-    else openReview(undefined, "session");
+    else openReview(undefined, h.view.state.ownBranch ? "branch" : "session");
 };
 
 /** Each view's name, at the head of its pane. */

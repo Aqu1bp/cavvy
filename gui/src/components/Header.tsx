@@ -211,8 +211,9 @@ function ChangesChip(p: { handle: SessionHandle }) {
                             // There: on what the session changed there.
                             // There, on the view counted there (the reader picks it).
                             else if (w) setReview({ worktree: w });
-                            // The view it counts: This session (Uncommitted until it has something to show).
-                            else openReview(undefined, "session");
+                            // The view it counts: its branch, in a worktree it made on a branch of its own (ownBranch); else This
+                            // session (Uncommitted until it has something to show).
+                            else openReview(undefined, p.handle.view.state.ownBranch ? "branch" : "session");
                         }}
                     >
                         <FileDiff size={15} />

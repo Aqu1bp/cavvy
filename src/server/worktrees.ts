@@ -922,13 +922,16 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
     const branch = `${prefix}${name}`;
     const kept = o.name !== undefined && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]) !== undefined;
     const base = kept ? { label: branch } : pickBase(cwd, o.baseRef ?? "head");
+    // The commit a new branch starts at: one Git made at it, for a checkout that then failed, goes again (below).
+    const start = kept ? undefined : runGit(cwd, ["rev-parse", "--verify", "--quiet", `${base.ref ?? "HEAD"}^{commit}`])?.trim();
     let made;
     try {
         made = await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
     } catch (e) {
-        // Git makes the branch before the folder: one it made for a checkout that then failed goes again (it was free).
-        const left = kept ? undefined : runGit(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])?.trim();
-        if (left && !(e instanceof RpcError && (e.code === "branch_exists" || e.code === "branch_in_use"))) deleteBranchAtBase(repo.main, branch, left);
+        // Git makes the branch before the folder. Only where it would have (the name was free, and isn't taken now by a
+        // worktree), and only while it's still at that commit (deleteBranchAtBase compares and deletes).
+        const inUse = () => runGit(cwd, ["worktree", "list", "--porcelain"])?.includes(`branch refs/heads/${branch}\n`) !== false;
+        if (start && !(e instanceof RpcError && (e.code === "branch_exists" || e.code === "branch_in_use")) && !inUse()) deleteBranchAtBase(repo.main, branch, start);
         if (e instanceof RpcError && e.code === "branch_in_use") throw new RpcError(`${branch} is checked out in another worktree. Pick another name, or work there.`, "branch_in_use");
         if (e instanceof RpcError && e.code === "bad_base" && !base.ref && !kept) throw new RpcError("This repository has no commits yet, so there's nothing to check out. Make a first commit, then try again.", "bad_base");
         throw e;
