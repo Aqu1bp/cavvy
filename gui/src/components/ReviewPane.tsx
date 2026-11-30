@@ -730,13 +730,22 @@ function DiffReader(p: { handle: SessionHandle }) {
     // Which folder, view and base: the session's own, or another worktree's (lib/worktree-work.ts); kept per session while the app runs.
     // First opened while the agent works in another worktree: that one.
     // Or, when it hasn't moved, the one the session's latest changes are in (SessionState.workedIn).
-    const agentIn = () => whereWorks(p.handle.view.state)?.path;
-    const workedHere = () => p.handle.view.state.workedIn && "session";
-    // Not opened before: This session (Uncommitted until it has something to show).
-    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: "session" }, agentIn(), undefined, workedHere());
+    // Memos: a new workedIn for the same worktree (its branch renamed) isn't a move.
+    const agentIn = createMemo(() => whereWorks(p.handle.view.state)?.path);
+    const workedHere = createMemo(() => p.handle.view.state.workedIn && "session");
+    // Not opened before: This session (Uncommitted until it has something to show). A worktree's This session left
+    // open where the session's changes no longer are (a rewind took them): where they are now.
+    const stale = saved?.worktree !== undefined && saved.scope === "session" && saved.worktree !== p.handle.view.state.workedIn?.path;
+    const start: ReviewPlace = saved && !stale ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent(stale ? { scope: saved!.own?.scope ?? "session", base: saved!.own?.base } : { scope: "session" }, agentIn(), undefined, workedHere());
     const [place, setPlace] = createSignal<ReviewPlace>(opened(start, review()));
-    // The agent moving while the reader is open: it follows.
-    createEffect(on(agentIn, (now, was) => setPlace((c) => followAgent(c, now, was, untrack(workedHere))), { defer: true }));
+    // The agent moving while the reader is open, or its first changes where it moved: it follows. Only a move takes the
+    // reader from another worktree the user is looking at. Where it was is kept from the start (a deferred `on` doesn't).
+    let was = untrack(agentIn);
+    createEffect(on([agentIn, workedHere], ([now, scope]) => {
+        const from = was;
+        was = now;
+        setPlace((c) => (now === from && c.worktree !== now ? c : followAgent(c, now, from, scope)));
+    }, { defer: true }));
     const scope = () => place().scope;
     const base = () => place().base;
     /** Another worktree being looked at; undefined for the session's own folder. */

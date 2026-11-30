@@ -90,11 +90,12 @@ export function requestWorktree(cur: ReviewPlace, worktree: string, scope: Revie
 
 /**
  * The agent moved (whereWorks): into another worktree, the reader goes there, on what the session changed there
- * (`scope`) or its branch; back to the session's own folder, the reader leaves the worktree it moved out of (`was`)
- * and comes back too. Another worktree the user picked stays.
+ * (`scope`) or its branch, and between the two as the session's changes there come and go (a rewind); back to the
+ * session's own folder, the reader leaves the worktree it moved out of (`was`) and comes back too. Another worktree the
+ * user picked stays.
  */
 export function followAgent(cur: ReviewPlace, now: string | undefined, was: string | undefined, scope?: "session"): ReviewPlace {
-    if (now !== undefined) return now === cur.worktree ? cur : requestWorktree(cur, now, scope);
+    if (now !== undefined) return now !== cur.worktree ? requestWorktree(cur, now, scope) : cur.scope === (scope ? "branch" : "session") ? { ...cur, scope: scope ?? "branch" } : cur;
     return was !== undefined && cur.worktree === was ? pickWorktree(cur, undefined) : cur;
 }
 

@@ -232,6 +232,12 @@ describe("the reader's choice of worktree", () => {
         const there = followAgent(own, TMP, undefined, "session");
         expect(there).toEqual({ worktree: TMP, scope: "session", base: undefined, own: { scope: "last-turn", base: "origin/main" } });
         expect(pickScope(pickScope(there, "branch"), "session")).toEqual(there);
+        // Moved there first (on its branch), then changed files there: on what it changed, from the branch it followed.
+        const moved = followAgent(own, TMP, undefined);
+        expect(followAgent(moved, TMP, TMP, "session")).toEqual({ ...moved, scope: "session" });
+        expect(followAgent(pickScope(moved, "uncommitted"), TMP, TMP, "session").scope).toBe("uncommitted");
+        // Still there, its changes there rewound away: back to the branch.
+        expect(followAgent({ ...moved, scope: "session" }, TMP, TMP)).toEqual(moved);
         // Its changes back in its own folder: home, with the session's own view.
         expect(followAgent(there, undefined, TMP)).toEqual({ scope: "last-turn", base: "origin/main" });
     });

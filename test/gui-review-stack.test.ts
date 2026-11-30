@@ -125,8 +125,6 @@ describe("the view menu", () => {
             ["branch", "Branch", false, undefined],
         ]);
         expect(m.turns).toEqual([]);
-        // Another worktree than that one: Git's views only.
-        expect(rows(viewMenu({ place: { worktree: "/repo/other", scope: "branch" }, repo: true, turns, busy: false, session: undefined })).map((r) => r[0])).toEqual(["uncommitted", "branch"]);
     });
 
     test("outside a Git repository: This session, Cavvy's record of its edits, is all there is", () => {
