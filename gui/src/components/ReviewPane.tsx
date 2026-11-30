@@ -34,7 +34,7 @@ import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
 import { BasePicker, CommitPicker } from "./BasePicker";
 import { facts, rankedWorktrees, ReviewWorktreePicker, usable, workNamed, worktreeLabel } from "./ReviewWorktreePicker";
-import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, requestWorktree, worktreeWork, type ReviewPlace, type WorktreeWork } from "../lib/worktree-work";
+import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, requestWorktree, whereWorks, worktreeWork, type ReviewPlace, type WorktreeWork } from "../lib/worktree-work";
 import { Spinner } from "./ui/bits";
 import { Menu } from "./ui/Menu";
 import "../styles/review.css";
@@ -721,18 +721,22 @@ function DiffReader(p: { handle: SessionHandle }) {
     const asksOwn = (r: ReturnType<typeof review>) => Boolean(r && r.worktree === undefined && (r.scope || r.turnId !== undefined || r.path));
     const opened = (c: ReviewPlace, r: ReturnType<typeof review>): ReviewPlace => {
         // A turn's card naming another worktree it worked in: that worktree, on what the turn did there (or its branch).
-        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope === "turn" && r.turnId !== undefined);
+        // A turn's card: what the turn did there. Else what the session did there, where its latest changes are (the
+        // header's), or the branch.
+        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope ?? (r.worktree === p.handle.view.state.workedIn?.path ? "session" : undefined));
         const here = asksOwn(r) ? pickWorktree(c, undefined) : c;
         return r?.scope ? pickScope(here, r.scope) : here;
     };
     // Which folder, view and base: the session's own, or another worktree's (lib/worktree-work.ts); kept per session while the app runs.
     // First opened while the agent works in another worktree: that one.
-    const agentIn = () => p.handle.view.state.workingIn?.path;
+    // Or, when it hasn't moved, the one the session's latest changes are in (SessionState.workedIn).
+    const agentIn = () => whereWorks(p.handle.view.state)?.path;
+    const workedHere = () => p.handle.view.state.workedIn && "session";
     // Not opened before: This session (Uncommitted until it has something to show).
-    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: "session" }, agentIn(), undefined);
+    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: "session" }, agentIn(), undefined, workedHere());
     const [place, setPlace] = createSignal<ReviewPlace>(opened(start, review()));
     // The agent moving while the reader is open: it follows.
-    createEffect(on(agentIn, (now, was) => setPlace((c) => followAgent(c, now, was)), { defer: true }));
+    createEffect(on(agentIn, (now, was) => setPlace((c) => followAgent(c, now, was, untrack(workedHere))), { defer: true }));
     const scope = () => place().scope;
     const base = () => place().base;
     /** Another worktree being looked at; undefined for the session's own folder. */
@@ -767,7 +771,8 @@ function DiffReader(p: { handle: SessionHandle }) {
     createEffect(() => lastView.set(id(), { scope: scope(), base: base(), turnId: turnId(), commit: commitSha(), worktree: worktree(), own: place().own }));
 
     /** The view picked, as shown: This session is Uncommitted until the server says it has something to show (an older server never does). */
-    const viewScope = (): ReviewScope => shownFor(scope(), sessionShown(id()));
+    // Another worktree's This session is offered only where the session changed files (viewMenu).
+    const viewScope = (): ReviewScope => (away() ? scope() : shownFor(scope(), sessionShown(id())));
     const gitScope = (): GitScope => (viewScope() === "cavvy" ? "uncommitted" : (viewScope() as GitScope));
     const commitOf = () => (gitScope() === "commit" ? commitSha() : undefined);
     const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf);
@@ -1008,7 +1013,7 @@ function DiffReader(p: { handle: SessionHandle }) {
         const b = git()?.base?.ref ?? git()?.defaultBase;
         if (b) setSeenBase(b);
     });
-    const menu = createMemo(() => viewMenu({ place: place(), turnId: turnId(), repo: !noRepo(), reason: git()?.reason, turns: git()?.turns, busy: p.handle.view.state.busy, branch: git()?.head ? branchLabel() : undefined, base: git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase ?? seenBase(), session: sessionShown(id()) }));
+    const menu = createMemo(() => viewMenu({ place: place(), turnId: turnId(), repo: !noRepo(), reason: git()?.reason, turns: git()?.turns, busy: p.handle.view.state.busy, branch: git()?.head ? branchLabel() : undefined, base: git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase ?? seenBase(), session: away() ? worktree() === p.handle.view.state.workedIn?.path || undefined : sessionShown(id()) }));
     /** The branch of the worktree looked at, for the chip and the notice. */
     const awayBranch = () => {
         const w = worktree();

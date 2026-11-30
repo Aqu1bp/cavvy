@@ -849,6 +849,32 @@ export class TurnSnapshots {
         return this.turns.get(turnId)?.places?.find((p) => same(p.path));
     }
 
+    /**
+     * The other worktree the session's latest work is in: the one its last turn that changed anything changed most,
+     * when that turn changed nothing of its own folder's. Only places summed up from where the turn began (`from`).
+     */
+    workedIn(): string | undefined {
+        for (const t of this.shown().reverse()) {
+            if (!t.end) continue;
+            const theirs = new Set(t.notOurs ?? []);
+            if (t.changed?.some((p) => !theirs.has(p))) return undefined;
+            const there = (t.places ?? []).filter((p) => p.from && p.files);
+            if (there.length) return there.reduce((a, b) => (b.files! > a.files! ? b : a)).path;
+        }
+        return undefined;
+    }
+
+    /**
+     * What the session did in another worktree, by the folder `same` says is its: from where its first turn there began,
+     * the files its turns there changed. Turns there not summed up so (older records, as workedIn) are passed over.
+     */
+    async sessionIn(same: (path: string) => boolean): Promise<{ from: string; paths: string[] } | undefined> {
+        await this.settled();
+        const places = this.shown().flatMap((t) => (t.end ? (t.places ?? []).filter((p) => p.from && p.paths && same(p.path)) : []));
+        if (!places.length) return undefined;
+        return { from: places[0]!.from!, paths: [...new Set(places.flatMap((p) => p.paths!))] };
+    }
+
     /** The session's turns, as the review pane lists them: not those the conversation was rewound to before. */
     shown(): SnapshotTurn[] {
         return this.list().filter((t) => !t.rewound);
@@ -3113,7 +3139,8 @@ export class TurnSnapshots {
             const differs = await this.compare({ ...from, end }, deadline);
             // Only what its turns changed (finish: repository-relative, as compare's), when each of them recorded that.
             const during = ended.filter((t) => t.id >= from.id && t.id <= to.id);
-            const changed = during.every((t) => t.changed) ? new Set(during.flatMap((t) => t.changed!)) : undefined;
+            // Not what other sessions' edits wrote meanwhile (notOurs): theirs, as on each turn's card.
+            const changed = during.every((t) => t.changed) ? new Set(during.flatMap((t) => { const theirs = new Set(t.notOurs ?? []); return t.changed!.filter((p) => !theirs.has(p)); })) : undefined;
             const all = changed ? differs.filter((c) => changed.has(c.path)) : differs;
             if (!changed) {
                 out.incomplete = true;

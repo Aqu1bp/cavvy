@@ -107,12 +107,26 @@ describe("the view menu", () => {
     });
 
     test("another worktree: Uncommitted and Branch only, no turns", () => {
-        const m = viewMenu({ place: { worktree: "/repo/wt", scope: "branch" }, repo: true, turns, busy: false, session: true });
+        // The reader has no This session there (ReviewPane), whatever its own folder has.
+        const m = viewMenu({ place: { worktree: "/repo/wt", scope: "branch" }, repo: true, turns, busy: false, session: undefined });
         expect(rows(m)).toEqual([
             ["uncommitted", "Uncommitted", false, undefined],
             ["branch", "Branch", true, undefined],
         ]);
         expect(m.turns).toEqual([]);
+    });
+
+    test("the worktree the session's latest changes are in has This session too, before Git's views", () => {
+        // The reader says so for that worktree (ReviewPane): what its own folder has doesn't matter there.
+        const m = viewMenu({ place: { worktree: "/repo/wt", scope: "session" }, repo: true, turns, busy: false, session: true });
+        expect(rows(m)).toEqual([
+            ["session", "This session", true, undefined],
+            ["uncommitted", "Uncommitted", false, undefined],
+            ["branch", "Branch", false, undefined],
+        ]);
+        expect(m.turns).toEqual([]);
+        // Another worktree than that one: Git's views only.
+        expect(rows(viewMenu({ place: { worktree: "/repo/other", scope: "branch" }, repo: true, turns, busy: false, session: undefined })).map((r) => r[0])).toEqual(["uncommitted", "branch"]);
     });
 
     test("outside a Git repository: This session, Cavvy's record of its edits, is all there is", () => {
