@@ -567,9 +567,21 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
  */
 export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number, mark?: ReflogMark, brought = false): Promise<{ files: Set<string>; commits: number }> {
     const files = new Set<string>();
-    const log = await readRegular(join(w.gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
-    if (!log?.buf) return { files, commits: 0 };
-    const marked = mark && mark.gitDir === w.gitDir && Number.isSafeInteger(mark.size) && mark.size >= 0 && mark.size <= log.buf.length ? mark.size : undefined;
+    const moves = await movesWhile(w.gitDir, spans, mark, brought);
+    for (const [a, b] of moves.slice(0, MAX_MOVES)) {
+        const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", a, b, "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
+        if (r && !r.code && !r.cut) for (const f of r.out.toString("utf-8").split("\0")) if (f) files.add(f);
+    }
+    return { files, commits: moves.length };
+}
+/**
+ * A git dir's HEAD moves while any of `spans` ran, or after `mark` (committedWhile), as [before, after]: its own commits,
+ * or (`brought`) the rest. Read from the reflog's file: no git is run.
+ */
+export async function movesWhile(gitDir: string, spans: readonly (readonly [number, number])[], mark?: ReflogMark, brought = false): Promise<[string, string][]> {
+    const log = await readRegular(join(gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
+    if (!log?.buf) return [];
+    const marked = mark && mark.gitDir === gitDir && Number.isSafeInteger(mark.size) && mark.size >= 0 && mark.size <= log.buf.length ? mark.size : undefined;
     // To the second it began and the one it ended in (not the next: another's commit then isn't its).
     const last = Math.max(...spans.map(([, b]) => Math.floor(b / 1000)));
     const during = (at: number) => (marked !== undefined ? at <= last : spans.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000)));
@@ -579,12 +591,9 @@ export async function committedWhile(w: Checked, spans: readonly (readonly [numb
         if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || !during(Number(m[3])) || COMMITTING.test(line.slice(m[0].length)) === brought) continue;
         moves.push([m[1]!, m[2]!]);
     }
-    for (const [a, b] of moves.slice(0, MAX_MOVES)) {
-        const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", a, b, "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
-        if (r && !r.code && !r.cut) for (const f of r.out.toString("utf-8").split("\0")) if (f) files.add(f);
-    }
-    return { files, commits: moves.length };
+    return moves;
 }
+
 /** A reflog entry that makes a commit of its own (its message's start): not a merge, pull or rebase (others' work brought in), nor a move. */
 const COMMITTING = /^(?:commit(?: \((?:amend|initial|cherry-pick)\))?|cherry-pick|revert):/;
 /** Commits read for one turn, at most. */

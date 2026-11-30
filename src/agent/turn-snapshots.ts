@@ -18,7 +18,7 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, committedWhile, eachLimited, headAt, holderOf, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { changedSince, committedWhile, movesWhile, eachLimited, headAt, holderOf, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -932,20 +932,20 @@ export class TurnSnapshots {
         if (!found) {
             const root = t.start.root ?? this.root!;
             const deadline = Date.now() + 10_000;
+            const spans: [number, number][] = [[t.startedAt, t.endedAt ?? t.startedAt]];
             found = (async () => {
-                const w = await this.checkedAt(root, folder, deadline);
-                return w ? (await committedWhile(w, [[t.startedAt, t.endedAt ?? t.startedAt]], deadline, undefined, true)).files : new Set<string>();
+                // Its reflog read first (its git dir as its .git names it: no git run); checked and read further only for
+                // a turn something was brought in during, which few are.
+                const listed = (await worktreeListOf(root).get(root, deadline)) ?? [];
+                const at = listed.find((x) => x.path === folder) ?? listed.find((x) => canonical(x.path) === canonical(folder));
+                const mark = at && (await reflogMark(at));
+                if (!mark || !(await movesWhile(mark.gitDir, spans, undefined, true)).length) return new Set<string>();
+                const w = await this.checks.check(root, at);
+                return w ? (await committedWhile(w, spans, deadline, undefined, true)).files : new Set<string>();
             })().catch(() => new Set<string>());
             this.brought.set(key, found);
         }
         return found;
-    }
-
-    /** A folder of the repository at `root` (its own top, or one of its worktrees), checked as a worktree (turn-places). */
-    private async checkedAt(root: string, folder: string, deadline: number): Promise<Checked | undefined> {
-        const listed = (await worktreeListOf(root).get(root, deadline)) ?? [];
-        const w = listed.find((x) => x.path === folder) ?? listed.find((x) => canonical(x.path) === canonical(folder));
-        return w && this.checks.check(root, w);
     }
 
     /** The session's turns, as the review pane lists them: not those the conversation was rewound to before. */
