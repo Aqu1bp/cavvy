@@ -848,6 +848,40 @@ describe("what's already suggested in the repository", () => {
         expect(row()?.suggested).toBeUndefined();
     });
 
+    test("deleted, its suggestions don't count; put back, they do again, with nothing opened", async () => {
+        const a = await suggestingSession();
+        const b = await engine.createSession(project, { mode: "acceptEdits" });
+        await b.ready;
+        const row = () => engine.listSessions(500).find((s) => s.id === a.id);
+        await call("session.delete", { id: a.id });
+        expect((engine as any).suggestedIn(project)).toEqual([]);
+        expect(suggest(b, TITLE, "b1")).toEqual({ ok: true });
+        await call("session.suggestion", { id: b.id, suggestionId: "b1", action: "dismissed" });
+        await call("session.restore", { id: a.id });
+        expect(engine.runtimes.has(a.id)).toBe(false);
+        expect(row()).toMatchObject({ live: false, suggested: 1 });
+        expect((engine as any).suggestedIn(project).filter((k: any) => k.session === a.id)).toHaveLength(1);
+    });
+
+    test("its CLI compacting by itself mid-turn: its agent is told its own again", async () => {
+        const a = await suggestingSession();
+        // As Claude Code and Codex say it (a notice, not a compaction of Cavvy's).
+        (a as any).onEvent({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
+        await a.send("carry on");
+        await until(() => notes(a).some((n) => n.startsWith("carry on")) && a.idle);
+        expect(notes(a).find((n) => n.startsWith("carry on"))).toContain(`“${TITLE}” (waiting). Don't suggest it again.`);
+    });
+
+    test("a session renamed: the others are told its card's place by the new name", async () => {
+        const a = await suggestingSession();
+        a.rename("Auth clean-up");
+        const b = await engine.createSession(project, { mode: "acceptEdits" });
+        await b.ready;
+        await b.send("hello there");
+        await idle(b);
+        expect(notes(b)[0]).toContain(`“${TITLE}” (waiting, in the session “Auth clean-up”)`);
+    });
+
     test("after a compaction its agent is told its own again, once", async () => {
         const a = await suggestingSession();
         await call("session.compact", { id: a.id });
