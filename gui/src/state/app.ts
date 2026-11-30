@@ -1689,10 +1689,10 @@ let watchingEditor = false;
 /**
  * Asks where plans stand now (limits.refresh), for `sessionId`'s machine: when their usage is opened (the rail's
  * card, Settings → Usage). The answers come as `limits` events; a check that fails leaves what's shown. The server
- * skips an account reported or checked a moment ago.
+ * skips an account reported or checked a moment ago, unless `force` (Refresh) asks anyway.
  */
-export function checkLimits(sessionId?: string, plans?: { provider: string; accountId?: string }[]): Promise<void> {
-    return rpcFor(sessionId).call("limits.refresh", plans ? { plans } : {}).then(() => undefined, () => undefined);
+export function checkLimits(sessionId?: string, plans?: { provider: string; accountId?: string }[], force = false): Promise<void> {
+    return rpcFor(sessionId).call("limits.refresh", { ...(plans ? { plans } : {}), ...(force ? { force } : {}) }).then(() => undefined, () => undefined);
 }
 
 export async function refreshLimits() {

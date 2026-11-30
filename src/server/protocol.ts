@@ -808,6 +808,12 @@ export interface WorkingIn {
     branch?: string;
     /** Its commit, when it's on none (detached HEAD). */
     head?: string;
+    /**
+     * SessionState.workedIn: the session made it on a branch of its own from the main branch (worktree-owners.ts), so
+     * that branch is the session's work: counted whole against the main branch, not as the session's files there. Left
+     * out by older servers.
+     */
+    owned?: true;
 }
 
 export interface SessionState {
@@ -2939,10 +2945,13 @@ export interface Methods {
     "settings.update": { params: { patch: GuiSettings }; result: GuiSettings };
     /** The agent CLIs' plan limits known so far: the last ones saved before the server started, then any newer report. */
     "limits.get": { params: Record<string, never>; result: PlanLimits[] };
-    /** Asks the CLIs where these plans stand now (all turned on, without `plans`); what's new comes as `limits` events. */
     /** The model each alias was last served as, by CLI and account (ServedModel). */
     "served.get": { params: Record<string, never>; result: ServedModel[] };
-    "limits.refresh": { params: { plans?: { provider: string; accountId?: string }[] }; result: null };
+    /**
+     * Asks the CLIs where these plans stand now (all turned on, without `plans`), and what plan each account is on;
+     * what's new comes as `limits` events (a plan's name, as `models.changed`). `force`: also those just reported or asked.
+     */
+    "limits.refresh": { params: { plans?: { provider: string; accountId?: string }[]; force?: boolean }; result: null };
     /** Tokens and cost per provider and model, from the session transcripts. */
     /** `brief`: without `buckets`, for another machine adding this one's to its own. */
     "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
