@@ -82,7 +82,7 @@ import { answerAttachments, attachedLabel, attachedPrompt, fileSaver, toWire, ty
 import { followUpDefault, loadQueue, saveQueue, type FollowUp } from "../agent/queue-store";
 import { RpcError } from "./rpc-error";
 import { fileDiff, textOf as bufText, trimInput } from "./diffs";
-import { gitChanges, gitLog } from "./git-changes";
+import { gitChanges, gitLog, replyLines } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
 import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
 import { sessionInPlace, turnInPlace } from "../agent/turn-places";
@@ -5488,8 +5488,8 @@ export class Runtime {
      * What git says changed in the session's folder, whoever changed it; or, with `worktree`, in another
      * worktree of its repository (only one `git worktree list` reports: never any other folder).
      */
-    async gitChanges(req: { scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean }): Promise<GitChangesInfo> {
-        const { worktree, pathToken, baseToken, ...rest } = req;
+    async gitChanges(req: { scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean; lines?: number; summary?: boolean }): Promise<GitChangesInfo> {
+        const { worktree, pathToken, baseToken, lines, summary, ...rest } = req;
         let other: { real: string; gitDir: string } | undefined;
         let place: TurnPlace | undefined;
         let worked: { from: string; paths: string[] } | undefined;
@@ -5528,7 +5528,8 @@ export class Runtime {
                 info = await gitChanges(other.real, { ...scoped, ...(place.paths ? { only: place.paths } : {}), path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
                 info = turnInPlace(info, place, rest.turnId!);
             } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, this.turnSnapshots());
-            return this.gitHandles.shown(info, root);
+            // Cut to what was asked for only as it's sent: the diff made (and kept, and shared) is the whole one.
+            return this.gitHandles.shown(rest.path === undefined ? replyLines(info, { lines, summary }) : info, root);
         } catch (e) {
             throw redactedError(e);
         }

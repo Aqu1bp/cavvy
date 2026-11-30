@@ -90,7 +90,7 @@ type Listed = { path: string; change: Change; added: number; removed: number; ki
  */
 function useFolderChanges(handle: () => SessionHandle) {
     const away = () => whereWorks(handle().view.state)?.path;
-    const [git] = useGitChanges(handle, () => (away() ? workView(handle().view.state) : defaultView(handle().id)), () => undefined, () => undefined, away);
+    const [git] = useGitChanges(handle, () => (away() ? workView(handle().view.state) : defaultView(handle().id)), () => undefined, () => undefined, away, undefined, { summary: true });
     // Only asked for outside a repository, where git has nothing to say. On a yes or no, not on
     // git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
