@@ -3323,6 +3323,8 @@ export class Runtime {
 
     private compacted(summary: string, idle?: boolean, kept?: boolean) {
         const current = this.turnId;
+        // What its agent was told is already suggested, and the calls that made its own, went with what was compacted.
+        this.toldSuggested.clear();
         // Claude Code or Codex compacting its own context leaves this session's history as it is.
         if (!this.backendModel()) {
             // Every turn's archived: those not read from the store yet too.
@@ -4193,6 +4195,8 @@ export class Runtime {
         this.suggestCap.n++;
         this.turnSuggested.push(id);
         this.session.setSuggestion({ id, ...s, at: Date.now(), state: "pending", ...this.session.suggestionAt() });
+        // Its agent made it: it has the call in front of it.
+        this.toldSuggested.add(`${this.id}#${id}`);
         this.suggestionsChanged();
         return { ok: true };
     }
@@ -4203,39 +4207,32 @@ export class Runtime {
         this.engine.sessionChanged(this);
     }
 
-    /** What its agent has been told is already suggested (tellSuggested): `session#id@segment`. */
+    /**
+     * What its agent knows is already suggested, as `session#id`: what it was told (tellSuggested) and what it made
+     * itself. Emptied by a compaction, its CLI's own too, which takes both out of its context.
+     */
     private toldSuggested = new Set<string>();
 
     /** Suggestions of `session`'s its agent already knows of, by another note (a started task's: engine.ts). */
     knowsSuggestionsOf(session: string) {
-        const seg = this.session.segments;
-        for (const k of this.engine.suggestedIn(this.ws.cwd)) if (k.session === session) this.toldSuggested.add(`${k.session}#${k.id}@${seg}`);
+        for (const k of this.engine.suggestedIn(this.ws.cwd)) if (k.session === session) this.toldSuggested.add(`${k.session}#${k.id}`);
     }
 
     /**
      * Before a prompt goes to its agent: what's already suggested in its repository that it doesn't know of, as a note
-     * beside the prompt. The other sessions' (each once), and its own from before a compaction, which took the calls
-     * that made them out of its context. Nothing to tell, nothing sent.
+     * beside the prompt. The other sessions' (each once), and after a compaction or in a session opened again, its
+     * own. Nothing to tell, nothing sent.
      */
     private tellSuggested() {
         if (!this.agent || !this.toolState.suggest || this.guestOf !== undefined || this.settings().suggestTasks === false) return;
         // Its own are kept as they change; a session opened from its file says them again here (a compare, no write).
         this.engine.suggestionsKept(this);
-        const seg = this.session.segments;
-        const made = new Map([...this.session.suggestions.values()].map((r) => [r.id, r.seg]));
+        // Not the one this session was started to do.
         const own = this.session.meta.suggestedBy?.key;
-        const news = this.engine.suggestedIn(this.ws.cwd).filter((k) => {
-            // Made by this agent since its last compaction: it has the call in front of it.
-            if (k.session === this.id && made.get(k.id) === seg) return false;
-            // The one this session was started to do.
-            if (own === `${k.session}#${k.id}`) return false;
-            return !this.toldSuggested.has(`${k.session}#${k.id}@${seg}`);
-        });
+        const news = this.engine.suggestedIn(this.ws.cwd).filter((k) => own !== `${k.session}#${k.id}` && !this.toldSuggested.has(`${k.session}#${k.id}`));
         const note = knownNote(news);
         if (!note) return;
-        for (const k of news) this.toldSuggested.add(`${k.session}#${k.id}@${seg}`);
-        // Bounded: one told long ago and compacted away is told again, so only what this conversation can still hold is kept.
-        if (this.toldSuggested.size > 2000) this.toldSuggested = new Set([...this.toldSuggested].slice(-1000));
+        for (const k of news) this.toldSuggested.add(`${k.session}#${k.id}`);
         this.agent.addReminder(note);
     }
 
