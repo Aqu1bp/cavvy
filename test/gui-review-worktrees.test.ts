@@ -212,34 +212,35 @@ describe("the reader's choice of worktree", () => {
         expect(menu(home, 1).turns[0]!.on).toBe(true);
     });
 
-    test("follows the agent: into the worktree it moved to, on its branch; back home when it leaves that one, not from one the user picked", () => {
+    test("follows the session: into the worktree it works in, on what it changed there; back home when it leaves that one, not from one the user picked", () => {
         const there = followAgent(own, TMP, undefined);
-        expect(there).toEqual({ worktree: TMP, scope: "branch", own: { scope: "last-turn", base: "origin/main" } });
-        // Already there (the reader opened on it): unchanged, whatever view the user moved to.
+        expect(there).toEqual({ worktree: TMP, scope: "session", base: undefined, own: { scope: "last-turn", base: "origin/main" } });
+        // Already there (the reader opened on it): unchanged, whatever view the user moved to; This session can be picked again.
         const uncommitted = pickScope(there, "uncommitted");
         expect(followAgent(uncommitted, TMP, undefined)).toBe(uncommitted);
+        expect(pickScope(uncommitted, "session")).toEqual(there);
         // Moving on to another: that one.
         expect(followAgent(there, NESTED, TMP).worktree).toBe(NESTED);
         // Leaving it: home, with the session's own view.
         expect(followAgent(there, undefined, TMP)).toEqual({ scope: "last-turn", base: "origin/main" });
-        // The user looks at another worktree than the one the agent left: it stays.
+        // The user looks at another worktree than the one the session left: it stays.
         const picked = pickWorktree(own, NESTED);
         expect(followAgent(picked, undefined, TMP)).toBe(picked);
         expect(followAgent(own, undefined, undefined)).toBe(own);
     });
 
-    test("follows where the session's latest changes are: that worktree on what the session changed there, and This session can be picked there", () => {
-        const there = followAgent(own, TMP, undefined, "session");
-        expect(there).toEqual({ worktree: TMP, scope: "session", base: undefined, own: { scope: "last-turn", base: "origin/main" } });
-        expect(pickScope(pickScope(there, "branch"), "session")).toEqual(there);
-        // Moved there first (on its branch), then changed files there: on what it changed, from the branch it followed.
-        const moved = followAgent(own, TMP, undefined);
-        expect(followAgent(moved, TMP, TMP, "session")).toEqual({ ...moved, scope: "session" });
+    test("what's counted where the session works: what it changed there once that's recorded, else the worktree's branch; the reader follows that", async () => {
+        const { workView } = await import("../gui/src/lib/working-in");
+        const a = { path: TMP, branch: "feat/web" };
+        expect(workView({ workingIn: a })).toBe("branch");
+        expect(workView({ workingIn: a, workedIn: a })).toBe("session");
+        const moved = followAgent(own, TMP, undefined, "branch");
+        expect(moved.scope).toBe("branch");
+        // Its changes there come in: the reader moves from the branch to them, and back if they go (a rewind).
+        expect(followAgent(moved, TMP, TMP, "session").scope).toBe("session");
+        expect(followAgent({ ...moved, scope: "session" }, TMP, TMP, "branch").scope).toBe("branch");
+        // A view the user picked there stays.
         expect(followAgent(pickScope(moved, "uncommitted"), TMP, TMP, "session").scope).toBe("uncommitted");
-        // Still there, its changes there rewound away: back to the branch.
-        expect(followAgent({ ...moved, scope: "session" }, TMP, TMP)).toEqual(moved);
-        // Its changes back in its own folder: home, with the session's own view.
-        expect(followAgent(there, undefined, TMP)).toEqual({ scope: "last-turn", base: "origin/main" });
     });
 
     test("the header puts the session where its latest changes are, else where the agent works", () => {

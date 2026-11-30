@@ -1384,6 +1384,8 @@ export class Runtime {
     }
 
     private initialState(): SessionState {
+        // Where the session's latest work is: read once the view is up (its old turns' calls may be read for it).
+        queueMicrotask(() => this.updateWorkedIn());
         const branch = gitBranch(this.ws.cwd);
         return {
             id: this.id,
@@ -1395,7 +1397,6 @@ export class Runtime {
             trusted: this.ws.trusted,
             branch,
             ...(this.workingIn ? { workingIn: this.workingIn } : {}),
-            ...((worked) => (worked ? { workedIn: worked } : {}))(this.workedIn()),
             mode: this.mode,
             accounts: { "claude-code": this.session.accountId("claude-code"), codex: this.session.accountId("codex") },
             bypassAllowed: this.bypassAllowed(),
@@ -3607,14 +3608,30 @@ export class Runtime {
      * The other worktree the session's latest work is in (SessionState.workedIn), as it is now; undefined once it's gone,
      * and while the agent works in another one (it moved there after: the header names that one).
      */
-    private workedIn(): WorkingIn | undefined {
+    private async workedIn(): Promise<WorkingIn | undefined> {
         try {
-            const path = TurnSnapshots.for(this.session, this.ws.cwd)?.workedIn();
-            const w = path === undefined ? undefined : this.worktreeAt(path);
+            const path = await this.turnSnapshots()?.workedIn();
+            const w = path === undefined || this.closed ? undefined : this.worktreeAt(path);
             return w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined;
         } catch {
             return undefined;
         }
+    }
+
+    /** Asked again since: an earlier answer is let go. */
+    private workedInAsked = 0;
+    /** SessionState.workedIn read again (as the header shows the branches), set once it's known. */
+    private updateWorkedIn() {
+        const asked = ++this.workedInAsked;
+        void this.workedIn().then((worked) => {
+            if (asked !== this.workedInAsked || this.closed || !this.view) return;
+            if (JSON.stringify(worked) !== JSON.stringify(this.view.state.workedIn)) this.setState({ workedIn: worked });
+        });
+    }
+
+    /** The session's turn snapshots (none before it's saved). */
+    private turnSnapshots(): TurnSnapshots | undefined {
+        return TurnSnapshots.for(this.session, this.ws.cwd);
     }
 
     /** The other worktree the agent works in (SessionState.workingIn), as last shown. */
@@ -3690,11 +3707,10 @@ export class Runtime {
         this.session.setWorkdir(w?.path);
         const patch: Partial<SessionState> = {};
         if (JSON.stringify(w) !== JSON.stringify(this.view.state.workingIn)) patch.workingIn = w;
-        const worked = this.workedIn();
-        if (JSON.stringify(worked) !== JSON.stringify(this.view.state.workedIn)) patch.workedIn = worked;
         const branch = gitBranch(this.ws.cwd);
         if (branch !== this.view.state.branch) patch.branch = branch;
         if (Object.keys(patch).length) this.setState(patch);
+        this.updateWorkedIn();
     }
 
     // -----------------------------------------------------------------------
@@ -5482,11 +5498,8 @@ export class Runtime {
             if (!w.current) {
                 // A turn of this session's in another worktree: what it recorded doing there (TurnPlace). Turns' snapshots are of its own folder.
                 if (rest.scope === "last-turn") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
-                // What the session changed there, over its turns there (SessionState.workedIn).
-                if (rest.scope === "session") {
-                    worked = await TurnSnapshots.for(this.session, this.ws.cwd)?.sessionIn((path) => sameFolder(path, w.real));
-                    if (!worked) throw new RpcError("This session didn't change files in this worktree.", "not_found");
-                }
+                // What the session changed there, over its turns there (SessionState.workedIn): nothing, where none did.
+                if (rest.scope === "session") worked = (await this.turnSnapshots()?.sessionIn((path) => sameFolder(path, w.real))) ?? { from: "", paths: [] };
                 if (rest.scope === "turn") {
                     place = await TurnSnapshots.for(this.session, this.ws.cwd)?.placeOf(rest.turnId!, (path) => sameFolder(path, w.real));
                     if (!place) throw new RpcError("That turn didn't work in this worktree.", "not_found");
@@ -5503,16 +5516,18 @@ export class Runtime {
             if (other && place?.frozen) {
                 // As the turn left its files there, kept as it ended.
                 info = await TurnSnapshots.for(this.session, this.ws.cwd)!.placeDiff(place, rest.turnId!, other.real, { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full });
+            } else if (other && worked && !worked.paths.length) {
+                info = { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0 };
             } else if (other && worked) {
                 // From where its first turn there began, only the files its turns there changed.
-                info = await gitChanges(other.real, { scope: "branch", from: worked.from, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
+                info = await gitChanges(other.real, { scope: "branch", from: worked.from, only: worked.paths, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
                 info = sessionInPlace(info, worked.paths);
             } else if (other && place) {
                 // From where it stood as the turn began, only the turn's files; one the turn made: its branch.
                 const scoped = place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base };
-                info = await gitChanges(other.real, { ...scoped, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
+                info = await gitChanges(other.real, { ...scoped, ...(place.paths ? { only: place.paths } : {}), path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
                 info = turnInPlace(info, place, rest.turnId!);
-            } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, TurnSnapshots.for(this.session, this.ws.cwd));
+            } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, this.turnSnapshots());
             return this.gitHandles.shown(info, root);
         } catch (e) {
             throw redactedError(e);

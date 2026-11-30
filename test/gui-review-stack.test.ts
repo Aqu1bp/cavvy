@@ -107,7 +107,7 @@ describe("the view menu", () => {
     });
 
     test("another worktree: Uncommitted and Branch only, no turns", () => {
-        // The reader has no This session there (ReviewPane), whatever its own folder has.
+        // Where the reader doesn't say This session can be had (an older server's answers): Git's views.
         const m = viewMenu({ place: { worktree: "/repo/wt", scope: "branch" }, repo: true, turns, busy: false, session: undefined });
         expect(rows(m)).toEqual([
             ["uncommitted", "Uncommitted", false, undefined],
