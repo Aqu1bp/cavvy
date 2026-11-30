@@ -8,6 +8,7 @@
 
 import type { ConnectResult, MachineOverview, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, ServerEvent, ServerSyncStatus, SessionSummary } from "../server/protocol";
 import { SUGGEST_LIMITS } from "../agent/suggestions";
+import { lendKind, type Lendable } from "../tools/lent";
 import { openBoundedSocket, type BoundedSocket } from "./bounded-socket";
 import type { SyncRunResult } from "./sync-state";
 
@@ -113,11 +114,14 @@ const MAX_PER_MINUTE = 32 * 1024 * 1024;
 const DONE_PER_MINUTE = 6;
 const ASKS_PER_MINUTE = 12;
 const KINDS = ["done", "permission", "question", "plan", "error"] as const;
-/** What a call is answered when this machine lends nothing (now). */
-const NOT_LENT: LentResult = { text: "Your Mac's Simulator isn't available now: it's turned off in Cavvy's settings there, or Xcode isn't set up.", isError: true };
-/** Calls of what this machine lends that one server may have running here at once. */
-const LENT_AT_ONCE = 4;
-/** What one call's input may hold, as text: a device's name, a tap, a few lines to type. */
+/** What a call is answered when this machine isn't lending that kind of tool now. */
+const NOT_LENT: Record<Lendable, LentResult> = {
+    simulator: { text: "Your Mac's Simulator isn't available now: it's turned off in Cavvy's settings there, or Xcode isn't set up.", isError: true },
+    browser: { text: "Your Mac's browser isn't available now: the desktop app isn't open, or browser lending is turned off in Cavvy's settings there.", isError: true },
+};
+/** Calls of each lent kind that one server may have running here at once (browser sized for several concurrent agent loops). */
+const LENT_AT_ONCE: Record<Lendable, number> = { simulator: 4, browser: 16 };
+/** What one call's input may hold, as text: a device's name, a tap, a few lines to type, a script to evaluate. */
 const LENT_INPUT = 16 * 1024;
 /** Answers to those that may wait to go out to a server that's slow to take them: a few screenshots' worth. */
 const LENT_UNSENT = 32 * 1024 * 1024;
@@ -193,6 +197,8 @@ export class MachineWatch {
             lends?: () => string[];
             /** This machine's own default permission mode: what its lent tools are held to there (tools/lent.ts lentMode). */
             lendMode?: () => string;
+            /** The server's sessions whose pages are open in this machine's browser now. */
+            browsing?: () => string[];
             /** Brings the server level with this machine's files and state (sync.ts, sync-state.ts). */
             sync?: (ask: (method: string, params: Record<string, unknown>) => Promise<unknown>) => Promise<SyncRunResult | void>;
             /**
@@ -608,6 +614,23 @@ export class MachineWatch {
     }
     private relendNow?: () => void;
 
+    /**
+     * Said again only if it changed since it was last said: what this machine lends can change without the app hearing
+     * of it (settings.json edited by hand). Checked when a window looks at one of the server's sessions.
+     */
+    relendIfChanged() {
+        if (this.ws?.open && this.lentSaid !== `${(this.o.lends?.() ?? []).join()} ${this.o.lendMode?.() ?? "default"}`) this.relendNow?.();
+    }
+    /** What the server was last told this machine lends, and under which mode. */
+    private lentSaid?: string;
+
+    /** Tells the server whether this Mac currently has lent browser tabs open for `sessionId` (for other viewers). */
+    setBrowsing(sessionId: string, open: boolean) {
+        if (this.ws?.open && this.state === "connected") {
+            this.ws.send(JSON.stringify({ id: this.nextId++, method: "offers.browsing", params: { sessionId, open } }));
+        }
+    }
+
     stop() {
         this.stopped = true;
         clearTimeout(this.installTimer);
@@ -690,7 +713,7 @@ export class MachineWatch {
         before?.close();
         let listed = false;
         /** Calls of tools this machine lends that are running here, by the server's id for each. */
-        const lending = new Map<string, AbortController>();
+        const lending = new Map<string, { stop: AbortController; kind: Lendable }>();
         /** The mode this machine last told the server its lent calls are held to (offers.set). */
         let sentMode: string | undefined;
         /** Requests from the server about sessions elsewhere (peers.call) being answered now. */
@@ -708,20 +731,20 @@ export class MachineWatch {
         /** Both lists are in, or the archived one is slow to come: the list is told. */
         let told: ReturnType<typeof setTimeout> | undefined;
         const answerTo = (callId: string, r: LentResult) => void (ws.open && ws.send(JSON.stringify({ id: this.nextId++, method: "offers.result", params: { callId, ...r } })));
-        // What this machine lends changed while connected (the Simulator turned off or on in its settings): the server
-        // is told now. Turned off, the calls still waiting here (for the user's answer, say) are answered and given up:
-        // nothing is left asking for what can't run.
+        // What this machine lends changed while connected (Simulator or browser turned off/on, desktop app detached): the
+        // server is told now. For any kind turned off, calls of that kind still waiting here are answered and given up.
         this.relendNow = () => {
             if (!listed || !this.o.lend) return;
             const kinds = this.o.lends?.() ?? [];
-            if (!kinds.length) {
-                for (const [callId, stop] of lending) {
-                    answerTo(callId, NOT_LENT);
-                    stop.abort();
+            for (const [callId, entry] of [...lending]) {
+                if (!kinds.includes(entry.kind)) {
+                    answerTo(callId, NOT_LENT[entry.kind]);
+                    entry.stop.abort();
+                    lending.delete(callId);
                 }
-                lending.clear();
             }
             if (ws.open) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
+            this.lentSaid = `${kinds.join()} ${sentMode}`;
         };
         const timeout = setTimeout(() => ws.close(), REPLY_MS);
         const heard = (text: string) => {
@@ -750,6 +773,9 @@ export class MachineWatch {
                 ws.send(JSON.stringify({ id: 2, method: "sessions.list", params: { limit: HEARD, archived: true } }));
                 const kinds = this.o.lends?.() ?? [];
                 if (kinds.length && this.o.lend) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
+                this.lentSaid = kinds.length && this.o.lend ? `${kinds.join()} ${sentMode}` : ` ${this.o.lendMode?.() ?? "default"}`;
+                // And the sessions whose pages are open here still: the server forgot them with the connection before.
+                if (kinds.includes("browser") && this.o.lend) for (const sessionId of this.o.browsing?.() ?? []) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.browsing", params: { sessionId, open: true } }));
                 this.resync();
                 // What was changed here while it was away.
                 void this.flush();
@@ -808,19 +834,28 @@ export class MachineWatch {
                 if (!this.o.lend || typeof ev.callId !== "string" || ev.callId.length > 100 || lending.has(ev.callId)) return;
                 const callId = ev.callId;
                 const answer = (r: LentResult) => answerTo(callId, r);
+                // Removed here, its connection only finishing up (keys being taken off it): nothing more runs for it.
+                if (this.forgotten) return answer({ text: `${this.name} was removed from the user's Mac, so nothing more runs there.`, isError: true });
                 const session = ev.session && typeof ev.session === "object" ? ev.session : ({} as { id?: unknown; title?: unknown });
                 if (typeof ev.tool !== "string" || typeof session.id !== "string" || !/^[\w.-]{1,120}$/.test(session.id)) return answer({ text: "That call isn't one your Mac takes.", isError: true });
                 const input = ev.input && typeof ev.input === "object" && !Array.isArray(ev.input) ? ev.input : {};
                 if (JSON.stringify(input).length > LENT_INPUT) return answer({ text: "That call's input is too long for your Mac to take.", isError: true });
-                // Only so many at once: a server gone wrong can't have calls here without end.
-                if (lending.size >= LENT_AT_ONCE) return answer({ text: `Your Mac is still on ${LENT_AT_ONCE} other calls from this machine (it may be waiting for the user's answer there). Wait for them, then try again.`, isError: true });
-                // What's lent may have changed since the connection was made (the Simulator turned off there): said, so
-                // sessions there stop being offered what can't run.
+                const toolName = ev.tool.slice(0, 100);
+                const kind = lendKind(toolName);
+                if (!kind) return answer({ text: `${toolName.slice(0, 40)} isn't something your Mac lends.`, isError: true });
+                // Only so many at once per kind: a server gone wrong can't have calls here without end.
+                const limit = LENT_AT_ONCE[kind];
+                let activeOfKind = 0;
+                for (const entry of lending.values()) if (entry.kind === kind) activeOfKind++;
+                if (activeOfKind >= limit) return answer({ text: `Your Mac is still on ${limit} other calls from this machine (it may be waiting for the user's answer there). Wait for them, then try again.`, isError: true });
+                // What's lent may have changed since the connection was made (turned off or desktop host detached): said,
+                // so sessions there stop being offered what can't run.
                 const kinds = this.o.lends?.() ?? [];
-                if (!kinds.length) {
-                    // The answer first: saying nothing is lent ends every call this machine still has there.
-                    answer(NOT_LENT);
-                    return void ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
+                if (!kinds.includes(kind)) {
+                    // The answer first: saying it's no longer lent ends every call of that kind this machine still has there.
+                    answer(NOT_LENT[kind]);
+                    ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
+                    return void (this.lentSaid = `${kinds.join()} ${sentMode}`);
                 }
                 // A server older than the mode it decides lent calls under: it may have let one through that this
                 // machine's own mode would ask about.
@@ -830,12 +865,15 @@ export class MachineWatch {
                 const mode = (this.o.lendMode?.() ?? "default");
                 if (ev.mode !== mode) {
                     answer({ text: "Your Mac's permission mode just changed. Call it again.", isError: true });
-                    if (mode !== sentMode) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = mode) } }));
+                    if (mode !== sentMode) {
+                        ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = mode) } }));
+                        this.lentSaid = `${kinds.join()} ${sentMode}`;
+                    }
                     return;
                 }
                 const stop = new AbortController();
-                lending.set(callId, stop);
-                const call: LentCall = { tool: ev.tool.slice(0, 100), input, session: { id: session.id, title: cut(session.title, 80) } };
+                lending.set(callId, { stop, kind });
+                const call: LentCall = { tool: toolName, input, session: { id: session.id, title: cut(session.title, 80) } };
                 void this.o
                     .lend(call, stop.signal)
                     .catch((e): LentResult => ({ text: `It couldn't be run on your Mac: ${cut((e as Error).message, 300)}`, isError: true }))
@@ -864,7 +902,7 @@ export class MachineWatch {
                         reply(r);
                     });
             } else if (ev.type === "offers.cancel") {
-                if (typeof ev.callId === "string") lending.get(ev.callId)?.abort();
+                if (typeof ev.callId === "string") lending.get(ev.callId)?.stop.abort();
             }
         };
         const ws = openBoundedSocket({
@@ -888,7 +926,7 @@ export class MachineWatch {
                 clearTimeout(timeout);
                 clearTimeout(told);
                 // Whoever asked can't be answered any more.
-                for (const stop of lending.values()) stop.abort();
+                for (const entry of lending.values()) entry.stop.abort();
                 lending.clear();
                 if (this.ws !== ws) return;
                 // Nor can what a window asked of a session there be answered.

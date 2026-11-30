@@ -177,10 +177,11 @@ export interface Settings {
     lsp?: false | { enabled?: boolean; servers?: Record<string, LspServerConfig> };
     /**
      * The browser agents drive and the GUI's Browser pane shows (src/browser). `enabled` (default true) offers the Browser tools;
-     * `executable`, a Chrome, Chromium, Edge or Brave to run instead of the one found, and `headless: false` (to watch it in its own
-     * window while debugging) count from user settings alone: a project mustn't choose what gets launched.
+     * `executable`, a Chrome, Chromium, Edge or Brave to run instead of the one found, `headless: false` (to watch it in its own
+     * window while debugging), and `lend` (default true; whether the desktop app lends its browser to servers) count from user
+     * settings alone: a project mustn't choose what gets launched or lent.
      */
-    browser?: { enabled?: boolean; executable?: string; headless?: boolean };
+    browser?: { enabled?: boolean; executable?: string; headless?: boolean; lend?: boolean };
     /** Xcode's iOS simulators, which agents drive and the GUI's Simulator pane shows (src/simulator). `enabled` (default true) offers the Simulator tools. */
     simulator?: { enabled?: boolean };
     /** Plugins turned on or off at this scope, by "name@marketplace" (src/plugins). */
@@ -198,9 +199,9 @@ export interface Settings {
 }
 
 /** The browser settings, with anything malformed (a hand edit) replaced by its default. */
-export function browserSettings(s: Settings): { enabled: boolean; executable?: string; headless: boolean } {
+export function browserSettings(s: Settings): { enabled: boolean; executable?: string; headless: boolean; lend: boolean } {
     const b = typeof s.browser === "object" && s.browser !== null ? s.browser : {};
-    return { enabled: b.enabled !== false, ...(typeof b.executable === "string" && b.executable.trim() ? { executable: b.executable.trim() } : {}), headless: b.headless !== false };
+    return { enabled: b.enabled !== false, ...(typeof b.executable === "string" && b.executable.trim() ? { executable: b.executable.trim() } : {}), headless: b.headless !== false, lend: b.lend !== false };
 }
 
 /** The worktree settings, with anything malformed (a hand edit) replaced by its default. */
@@ -556,7 +557,7 @@ function mergeBrowser(merged: Settings, layers: Settings[], user: Settings) {
     const own = typeof user.browser === "object" && user.browser !== null ? user.browser : {};
     const off = layers.some((l) => typeof l.browser === "object" && l.browser !== null && l.browser.enabled === false);
     const { executable } = browserSettings(user);
-    const browser = { ...(off ? { enabled: false } : own.enabled !== undefined ? { enabled: own.enabled } : {}), ...(executable ? { executable } : {}), ...(typeof own.headless === "boolean" ? { headless: own.headless } : {}) };
+    const browser = { ...(off ? { enabled: false } : own.enabled !== undefined ? { enabled: own.enabled } : {}), ...(executable ? { executable } : {}), ...(typeof own.headless === "boolean" ? { headless: own.headless } : {}), ...(typeof own.lend === "boolean" ? { lend: own.lend } : {}) };
     if (Object.keys(browser).length) merged.browser = browser;
 }
 

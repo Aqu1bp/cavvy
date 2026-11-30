@@ -205,7 +205,7 @@ describe("the reader's choice of worktree", () => {
         expect(menu(there).views.find((v) => v.on)?.scope).toBe("branch");
         expect(menu(there).turns).toEqual([]);
         expect(pickScope(there, "turn")).toBe(there);
-        expect(menu(there).views.filter((v) => v.disabled).map((v) => v.scope)).toEqual(["last-turn", "cavvy"]);
+        expect(menu(there).views.map((v) => v.scope)).toEqual(["uncommitted", "branch"]);
         // Back to This session: the turn it was on.
         const home = pickWorktree(pickScope(there, "uncommitted"), undefined);
         expect(home).toEqual({ scope: "turn", base: "origin/main" });

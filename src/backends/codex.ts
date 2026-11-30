@@ -1734,7 +1734,8 @@ export class CodexTurn {
         if (!open || !id) return;
         open.sub = sub;
         this.items.set(id, open);
-        const e: AgentEvent = { type: "tool_start", call: { type: "tool_call", id, name: open.name, input: open.input }, title: open.title };
+        // A change of several files: every one it writes (renames' both ends), for where the turn worked (agent.ts editedBy).
+        const e: AgentEvent = { type: "tool_start", call: { type: "tool_call", id, name: open.name, input: open.input }, title: open.title, ...(open.changes && writtenPaths(open.changes).length > 1 ? { files: writtenPaths(open.changes) } : {}) };
         if (sub) this.subEmit(sub, e);
         else this.sink.emit(e);
         const approval = this.pendingApprovals.get(id);
@@ -1835,7 +1836,8 @@ export class CodexTurn {
         const name = typeof item.agentPath === "string" ? (item.agentPath.split("/").filter(Boolean).pop() ?? "") : "";
         const label = this.labels.get(thread) ?? subAgentLabel(name.replace(/[_-]+/g, " "));
         const open: OpenItem = { name: "Task", input: { description: label, prompt: "" }, title: `Task(${label})`, started: Date.now(), sub };
-        const e: AgentEvent = { type: "tool_start", call: { type: "tool_call", id, name: open.name, input: open.input }, title: open.title };
+        // A change of several files: every one it writes (renames' both ends), for where the turn worked (agent.ts editedBy).
+        const e: AgentEvent = { type: "tool_start", call: { type: "tool_call", id, name: open.name, input: open.input }, title: open.title, ...(open.changes && writtenPaths(open.changes).length > 1 ? { files: writtenPaths(open.changes) } : {}) };
         if (sub) this.subEmit(sub, e);
         else this.sink.emit(e);
         // Over at once, as a spawn call is; then what its sub-agent did shows under it.

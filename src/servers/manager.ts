@@ -20,6 +20,7 @@ import { ServerBusy, setUpServer, type SetupProgress } from "./install";
 import { probeServer } from "./remote";
 import { NotSetUp, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, StoppedThere } from "./service";
 import { hostOf, offeredHostKey, printable, SshError, trustHostKey, type OfferedHostKey } from "./ssh";
+import { SocksForward, type BrowserProxy } from "./socks";
 import { draftServer, getServer, listServers, removeServer, requireServer, saveServer, ServerError, thisDesktop, type ServerEntry } from "./store";
 import { syncedWatchTargets, syncTo } from "./sync";
 import { describeSyncRun, syncAllTo, type SyncRunResult } from "./sync-state";
@@ -116,6 +117,8 @@ export class ServerLinks {
     /** The key each unknown host offered, by the server's name: what `trust` saves is what was shown. */
     private offered = new Map<string, { entry: ServerEntry; key: OfferedHostKey }>();
 
+    /** Each server's SOCKS5 forward for lent browser tabs, started on first tab and stopped when none remain. */
+    private socks = new Map<string, SocksForward>();
     /** Each server's sessions, watched from here once a window asks for them (watchAll). */
     private watches = new Map<string, MachineWatch>();
     /** Servers whose sessions changed, told together a moment later. */
@@ -141,6 +144,7 @@ export class ServerLinks {
             /** What this machine lends its servers' sessions (src/tools/lent.ts), and the running of one call of it. */
             lends?: () => string[];
             lendMode?: () => string;
+            browsing?: (name: string) => string[];
             lend?: (name: string, call: LentCall, signal: AbortSignal) => Promise<LentResult>;
             /** This machine's skills and commands are kept on its servers (src/servers/sync.ts): the user's own machine. */
             sync?: boolean;
@@ -181,6 +185,7 @@ export class ServerLinks {
                 notice: (n) => this.o.onNotice?.(name, n),
                 lends: this.o.lends,
                 lendMode: this.o.lendMode,
+                browsing: this.o.browsing && (() => this.o.browsing!(name)),
                 lend: this.o.lend && ((call, signal) => this.o.lend!(name, call, signal)),
                 sync: this.o.sync ? (ask) => this.syncFor(name, ask) : undefined,
                 peers: this.o.peers && ((op, params) => this.o.peers!(name, op, params)),
@@ -232,6 +237,11 @@ export class ServerLinks {
     /** This machine asks its user something for a session on a server (it lends it a tool), or no longer does: its row there says it waits. */
     asking(name: string, id: string, on: boolean) {
         this.watches.get(name)?.setAsking(id, on);
+    }
+
+    /** Tells server `name` whether this Mac currently has lent browser tabs open for `sessionId`. */
+    browsing(name: string, sessionId: string, open: boolean) {
+        this.watches.get(name)?.setBrowsing(sessionId, open);
     }
 
     private tell(name: string) {
@@ -651,6 +661,8 @@ export class ServerLinks {
      * (a server that doesn't answer takes ssh ten seconds or more to say so, and its sign-ins end by themselves).
      */
     async remove(name: string): Promise<null> {
+        this.socks.get(name)?.stop();
+        this.socks.delete(name);
         // Synced with this machine and reachable now: its keys are taken off it first, by the connection there is,
         // while the list already goes without it. One out of reach keeps them (and is told when it's put back).
         const w = this.watches.get(name);
@@ -692,9 +704,23 @@ export class ServerLinks {
         return new Map([...this.watches].filter(([, w]) => w.overview().state === "connected"));
     }
 
-    /** What this machine lends changed (its Simulator turned off or on): each server it's connected to is told now. */
+    /** What this machine lends changed (Simulator or browser turned off/on, desktop app connected/detached): each server hears now. */
+    relendIfChanged(name: string) {
+        this.watches.get(name)?.relendIfChanged();
+    }
+
     relend() {
         for (const w of this.watches.values()) w.relend();
+    }
+
+    /** SOCKS5 proxy provider for a server's lent browser tabs: started on demand and stopped when none remain. */
+    socksProxy(name: string): BrowserProxy {
+        let f = this.socks.get(name);
+        if (!f) {
+            f = new SocksForward(() => requireServer(name));
+            this.socks.set(name, f);
+        }
+        return f;
     }
 
     /**
@@ -984,6 +1010,8 @@ export class ServerLinks {
     async stopAll() {
         this.stopped = true;
         this.unwatchSynced();
+        for (const f of this.socks.values()) f.stop();
+        this.socks.clear();
         for (const w of this.watches.values()) w.stop();
         this.watches.clear();
         for (const t of this.told.values()) clearTimeout(t);

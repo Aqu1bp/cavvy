@@ -609,9 +609,10 @@ test("the app looks at who holds the keyboard as each thing the agent does goes 
     expect(host).toContain("if (tab.agentKeys || tab.theirs || Date.now() - tab.agentAt > STRAY_KEY_MS) return false;");
     // Kept until the window has the keyboard again, then sent in order.
     expect(host).toContain("if (!tab.wc.isDestroyed() && tab.wc.focusedFrame && Date.now() - since < STRAY_WAIT_MS) return this.sendStray(tab, since);");
-    // Kept for as long as the pages' layer is up, which only the desktop app loads.
+    // Kept for as long as the pages' layer is up, which only the desktop app loads (in a window on a server too: a
+    // server's session can have its pages on this Mac).
     expect(readFileSync(join(import.meta.dir, "../gui/src/components/BrowserHostLayer.tsx"), "utf8")).toContain("onCleanup(keepFocus(electron!));");
-    expect(readFileSync(join(import.meta.dir, "../gui/src/App.tsx"), "utf8")).toContain('if (isElectron && !machine) void import("./components/BrowserHostLayer")');
+    expect(readFileSync(join(import.meta.dir, "../gui/src/App.tsx"), "utf8")).toContain('if (isElectron) void import("./components/BrowserHostLayer")');
 });
 
 test("keys a page took for the agent go to the page the person is typing in, if it has the keyboard again", () => {
@@ -697,5 +698,5 @@ test("closing Find in page gives the keyboard back to where the person was in th
     const close = tools.slice(tools.indexOf("const closeFind = () => {"));
     expect(close.indexOf('electron?.browserPageFocus?.(key, "restore")')).toBeGreaterThan(close.indexOf("webview()?.focus();"));
     const pane = readFileSync(join(import.meta.dir, "../gui/src/components/BrowserPane.tsx"), "utf8");
-    expect(pane).toMatch(/command\("goto", \{ url, tab: tab\(\)\?\.id \}\);(?:\s*\/\/[^\n]*)*\s*if \(native\) pageView\(\)\?\.focus\(\);\s*else keyboard\?\.focus/);
+    expect(pane).toMatch(/command\("goto", \{ url, tab: tab\(\)\?\.id \}\);(?:\s*\/\/[^\n]*)*\s*if \(native\(\)\) pageView\(\)\?\.focus\(\);\s*else keyboard\?\.focus/);
 });
