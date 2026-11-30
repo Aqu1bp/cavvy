@@ -13,7 +13,7 @@ import type { SessionHandle } from "../state/app";
 import { app, awayMachine, machineFor, reportError, revealsIn, rpc, toast } from "../state/app";
 import { setPrefs } from "../state/prefs";
 import { inspectorPane, panelFull, review, setInspectorPane, setMcpOpen, setPanelFull, setReview } from "../state/ui";
-import { newSession, openReview, openWorktreeReview } from "../state/actions";
+import { newSession, openReview } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { copyText, revealPath } from "../lib/platform";
 import { tildify } from "../lib/format";
@@ -120,7 +120,7 @@ function useFolderChanges(handle: () => SessionHandle) {
 /** The diff reader on the view these changes are of: This session (Uncommitted until it has something to show, Cavvy's own record outside a repository), where the session works. */
 const openChanges = (h: SessionHandle) => {
     const w = whereWorks(h.view.state)?.path;
-    if (w) openWorktreeReview(w);
+    if (w) setReview({ worktree: w, scope: "session" });
     else openReview(undefined, "session");
 };
 

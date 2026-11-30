@@ -229,14 +229,11 @@ function ViewMenu(p: {
     return (
         <>
             <button ref={anchor} class="select rv-view" aria-haspopup="menu" aria-expanded={open()} aria-label="Which changes" title={p.away ? `${p.label} in ${p.away}` : "Which changes"} onClick={() => setOpen(!open())}>
-                <Show when={p.away} fallback={<span class="select-value">{p.label}</span>}>
-                    {(b) => (
-                        <>
-                            <GitBranch size={13} class="rv-view-icon" />
-                            <span class="select-value mono">{b()}</span>
-                        </>
-                    )}
+                {/* The view, as in the session's folder; another worktree's marked so (the note below names it). */}
+                <Show when={p.away}>
+                    <GitBranch size={13} class="rv-view-icon" />
                 </Show>
+                <span class="select-value">{p.label}</span>
                 <ChevronDown size={13} class="select-caret" />
             </button>
             <Menu label="Which changes" class="menu-wide rv-view-menu" open={open()} anchor={() => anchor} onClose={() => setOpen(false)} placement="bottom" align="start" width={336} maxHeight={680}>
@@ -720,9 +717,9 @@ function DiffReader(p: { handle: SessionHandle }) {
     /** A request for a file or a view (a turn's Review changes, the side panel's files) is about the session's own folder, unless it names another worktree. */
     const asksOwn = (r: ReturnType<typeof review>) => Boolean(r && r.worktree === undefined && (r.scope || r.turnId !== undefined || r.path));
     const opened = (c: ReviewPlace, r: ReturnType<typeof review>): ReviewPlace => {
-        // A turn's card naming another worktree it worked in: that worktree, on what the turn did there (or its branch).
-        // The header's or the side panel's, where the session works: on what the session did there.
-        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope ?? (r.worktree === agentIn() ? "session" : undefined));
+        // A turn's card naming another worktree it worked in: that worktree, on what the turn did there (or its branch);
+        // the header's or the side panel's: on what the session did there.
+        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope);
         const here = asksOwn(r) ? pickWorktree(c, undefined) : c;
         return r?.scope ? pickScope(here, r.scope) : here;
     };
@@ -731,8 +728,10 @@ function DiffReader(p: { handle: SessionHandle }) {
     // Or, when it hasn't moved, the one the session's latest changes are in (SessionState.workedIn). A memo: a new
     // workedIn for the same worktree (its branch renamed) isn't a move.
     const agentIn = createMemo(() => whereWorks(p.handle.view.state)?.path);
-    // Not opened before: This session (Uncommitted until it has something to show).
-    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: "session" }, agentIn(), undefined);
+    // Not opened before: This session (Uncommitted until it has something to show). A worktree's This session left open
+    // where the session no longer works (it moved, or a rewind took its changes there): where it works now.
+    const stale = saved?.worktree !== undefined && saved.scope === "session" && saved.worktree !== agentIn();
+    const start: ReviewPlace = saved && !stale ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent(stale ? { scope: saved!.own?.scope ?? "session", base: saved!.own?.base } : { scope: "session" }, agentIn(), undefined);
     const [place, setPlace] = createSignal<ReviewPlace>(opened(start, review()));
     // The session moving while the reader is open: it follows. Where it was is kept from the start (a deferred `on` doesn't).
     let was = untrack(agentIn);
@@ -1201,7 +1200,7 @@ function DiffReader(p: { handle: SessionHandle }) {
                                 Viewing <code>{awayBranch()}</code>, read-only.
                             </span>
                             <button class="link-btn" onClick={() => chooseWorktree(undefined)}>
-                                Back to this session
+                                Back to the session's folder
                             </button>
                         </div>
                     </Show>

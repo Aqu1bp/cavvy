@@ -8,7 +8,7 @@ import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, Gi
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, machineFor, reportError, rpc, toast } from "../state/app";
-import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, openWorktreeReview, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
+import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs, setPrefs } from "../state/prefs";
 import { agentFocus, gitModule, homeHeld, terminalOpen, setTerminalOpen, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
@@ -204,8 +204,8 @@ function ChangesChip(p: { handle: SessionHandle }) {
                         onClick={() => {
                             const w = workingIn();
                             if (review()) setReview(undefined);
-                            // There: on what the session changed there (the reader picks it), else its branch.
-                            else if (w) openWorktreeReview(w);
+                            // There: on what the session changed there.
+                            else if (w) setReview({ worktree: w, scope: "session" });
                             // The view it counts: This session (Uncommitted until it has something to show).
                             else openReview(undefined, "session");
                         }}

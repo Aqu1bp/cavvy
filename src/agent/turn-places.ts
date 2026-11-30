@@ -13,7 +13,7 @@
 
 import { createHash } from "crypto";
 import { lstatSync, realpathSync } from "fs";
-import { lstat, open, realpath } from "fs/promises";
+import { lstat, realpath } from "fs/promises";
 import { dirname, join, posix, relative, resolve } from "path";
 import { git, gitChanges, readRegular, readRegularSync } from "../server/git-changes";
 import type { GitChangesInfo, TurnPlace } from "../server/protocol";
@@ -21,9 +21,8 @@ import { sameFolder } from "../server/session-worktrees";
 import { normalPath, worktreeOf } from "../server/worktree-agents";
 
 /**
- * Worktrees marked as a turn begins (where each one's reflog ends), at most. The rest are still looked at as it ends,
- * when it reached them: from where their HEAD was by their reflog's times (headAt), and as there already when they were
- * made before it began (madeBefore).
+ * Worktrees marked as a turn begins (where each one's reflog ends, kept with the turn), at most. The rest listed then are
+ * still looked at as it ends, when it reached them: from where their HEAD was by their reflog's times (headAt).
  */
 export const MAX_PLACES = 16;
 /**
@@ -559,25 +558,6 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
         return { gitDir, size: st ? st.size : 0 };
     } catch {
         return undefined;
-    }
-}
-
-/**
- * Whether a worktree was made before `startedAt` (Date.now()), by its reflog's first entry; undefined when there's no
- * telling (no reflog). For one a turn reached that wasn't marked as it began (past MAX_PLACES).
- */
-export async function madeBefore(w: Checked, startedAt: number): Promise<boolean | undefined> {
-    const fh = await open(join(w.gitDir, "logs", "HEAD"), "r").catch(() => undefined);
-    if (!fh) return undefined;
-    try {
-        const buf = Buffer.alloc(1024);
-        const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-        const m = REFLOG_LINE.exec(buf.subarray(0, bytesRead).toString("utf-8").split("\n", 1)[0]! + "\t");
-        return m ? Number(m[3]) < Math.floor(startedAt / 1000) : undefined;
-    } catch {
-        return undefined;
-    } finally {
-        await fh.close().catch(() => {});
     }
 }
 

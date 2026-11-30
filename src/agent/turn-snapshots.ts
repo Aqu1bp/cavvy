@@ -18,7 +18,7 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, eachLimited, holderOf, madeBefore, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { changedSince, eachLimited, holderOf, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -618,6 +618,8 @@ function knownIn(root: string): Map<string, KnownFile> {
 export class TurnSnapshots {
     private turns = new Map<number, SnapshotTurn>();
     private active?: SnapshotTurn;
+    /** The worktrees listed as each turn began (by its start capture; not saved): the ones not marked then were there too. */
+    private listedAt = new WeakMap<TurnCapture, Set<string>>();
     private root?: string;
     private algo: "sha1" | "sha256" = "sha1";
     private known = new Map<string, KnownFile>();
@@ -1311,6 +1313,7 @@ export class TurnSnapshots {
         });
         const after = Object.fromEntries(marked.map((w, i) => [w.path, tokens[i]!]));
         captured.places = after;
+        if (whole) this.listedAt.set(captured, new Set(listed.map((w) => w.path)));
         // Where a turn starts: where each one's commits stood, for what it commits there to be told from what was there.
         if (whole) {
             const marks = await eachLimited(marked, 4, reflogMark);
@@ -1325,10 +1328,9 @@ export class TurnSnapshots {
             const made = new Set(reachedPlaces(candidates, folders, [...reached.made]).map((w) => w.path));
             // Where it wrote, or a worktree it made: new since it began, or its HEAD, branch or staging moved, or any of its
             // files changed since. A new one it only moved into is another's (made by another session meanwhile).
-            const startedAt = this.active!.startedAt;
-            // Not marked as it began (past MAX_PLACES): there already if it was made before then, else new.
-            const unmarked = new Set(await eachLimited(candidates.filter((w) => !(w.path in before)), 4, async (w) => ((await madeBefore(w, startedAt)) ? w.path : "")));
-            const wasOf = (w: Worktree) => (w.path in before ? before[w.path] : unmarked.has(w.path) ? THERE : undefined);
+            // Not marked as it began (past MAX_PLACES): there already if it was listed then, else new; no telling, not looked at.
+            const listedThen = this.listedAt.get(start);
+            const wasOf = (w: Worktree) => (w.path in before ? before[w.path] : !listedThen ? UNKNOWN : listedThen.has(w.path) ? THERE : undefined);
             const changed = await eachLimited(candidates, 4, async (w) => {
                 const was = wasOf(w), now = after[w.path];
                 if (was === UNKNOWN || now === UNKNOWN) return false;
@@ -1351,6 +1353,7 @@ export class TurnSnapshots {
                     const at = holder(p);
                     if (at && at.rel && !at.rel.startsWith("..")) files.set(at.folder, (files.get(at.folder) ?? new Set()).add(at.rel));
                 }
+                const startedAt = this.active!.startedAt;
                 // Where its reflog ended as the turn began; a worktree new since then, from its first entry (where it was made).
                 const mark = (w: Checked) => {
                     if (wasOf(w) === undefined) return { gitDir: w.gitDir, size: 0 };
