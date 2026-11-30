@@ -9,7 +9,7 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeCwdAfter, homeKey, inspectedFor, ownWorktreeFor, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshModels, refreshProjects, refreshProviders, refreshSessions, refreshSettings, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeCwdAfter, homeKey, ownWorktreeAt, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshModels, refreshProjects, refreshProviders, refreshSessions, refreshSettings, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
@@ -353,12 +353,11 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
                 return false;
             }
             if (!opts.to) {
-                const on = at?.there?.on;
-                if (!(await inspectedFor(cwd, on))) {
-                    toast("Still checking this folder. Try again.", "warn");
+                own = await ownWorktreeAt(cwd, at ?? {});
+                if (own === undefined) {
+                    toast("Couldn't check this folder. Try again.", "warn");
                     return false;
                 }
-                own = ownWorktreeFor(cwd, on);
             }
             // Check before creating a session, so a typo on Home doesn't start one.
             const command = opts.literal ? undefined : slashName(text);

@@ -1395,10 +1395,18 @@ export function ownWorktreeFor(cwd: string | undefined, on: string | undefined):
     return ownOffered(cwd, on) && homeDirect() !== homeKey(cwd!, on);
 }
 export const homeOwnWorktree = () => ownWorktreeFor(app.homeCwd, homeOn());
-/** Whether `cwd` on `on` has been inspected (what it offers is known), after waiting up to 15 s for it. */
-export async function inspectedFor(cwd: string, on: string | undefined): Promise<boolean> {
-    for (let i = 0; i < 300 && homeInspected()?.key !== homeKey(cwd, on); i++) await new Promise((r) => setTimeout(r, 50));
-    return homeInspected()?.key === homeKey(cwd, on);
+/**
+ * Whether a session sent from `cwd` on Home's machine as it was (`at`) gets a worktree of its own: as Home inspected the
+ * folder, or asked of its machine now when Home hasn't yet. Undefined when that can't be told.
+ */
+export async function ownWorktreeAt(cwd: string, at: HomeAt): Promise<boolean | undefined> {
+    const key = homeKey(cwd, at.there?.on);
+    if (homeInspected()?.key !== key) {
+        const info = await (at.there?.link ?? rpc).call("projects.inspect", { path: cwd }).catch(() => undefined);
+        if (!info) return undefined;
+        if (homeInspected()?.key !== key) setHomeInspected({ key, own: Boolean(info.ownWorktree) });
+    }
+    return ownWorktreeFor(cwd, at.there?.on);
 }
 
 /**

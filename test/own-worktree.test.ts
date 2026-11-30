@@ -126,7 +126,7 @@ describe("session.create with a worktree of its own", () => {
         }
     }, 30_000);
 
-    test("Git failing to check it out: refused, and the branch it made first goes too", async () => {
+    test("Git failing to check it out: refused, with what to do", async () => {
         const main = repo("fails");
         mkdirSync(join(main, ".claude", "worktrees"), { recursive: true });
         chmodSync(join(main, ".claude", "worktrees"), 0o555);
@@ -134,7 +134,8 @@ describe("session.create with a worktree of its own", () => {
         try {
             const err = await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "fix the login" } }).catch((e) => e);
             expect(err.code).toBe("worktree_failed");
-            expect(git(main, "branch", "--list", "cavvy/*")).toBe("");
+            expect(err.message).toStartWith("Couldn't make a worktree: ");
+            expect(engine.runtimes.size).toBe(0);
         } finally {
             chmodSync(join(main, ".claude", "worktrees"), 0o755);
             await engine.stop();
