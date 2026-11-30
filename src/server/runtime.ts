@@ -3624,7 +3624,8 @@ export class Runtime {
                 const moved = await Promise.all(ownBranch.map((m) => lastMoved(m.made)));
                 latest = ownBranch[moved.indexOf(Math.max(...moved))]!.path;
             }
-            const path = await this.turnSnapshots()?.workedIn(made.length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
+            // Once it's made one (even one removed since), only those it made count.
+            const path = await this.turnSnapshots()?.workedIn(this.session.made.length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
             if (path === undefined || this.closed) return undefined;
             // One it made, as git's files for it have it (no git run): its branch counted whole where it's of its own
             // (owned), else what the session changed there. Another, as `git worktree list` has it.

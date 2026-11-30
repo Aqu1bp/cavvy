@@ -194,7 +194,8 @@ function named(text: string, name: string, part: RegExp): boolean {
 export async function onBranchOfItsOwn(w: MadeWorktree, branch: string): Promise<boolean> {
     const common = dirname(dirname(w.gitDir));
     const first = /^0+ ([0-9a-f]{40,64}) .*?> (\d+) [+-]\d{4}/.exec(await firstLine(join(common, "logs", "refs", "heads", branch)))?.slice(1);
-    if (!first || Number(first[1]) * 1000 < w.at - 1000) return false;
+    // To the second: one made in the second before the worktree's counts.
+    if (!first || Number(first[1]) < Math.floor(w.at / 1000) - 1) return false;
     return (await mainTips(common)).has(first[0]!) || (await committedIn(w)).has(first[0]!);
 }
 
@@ -223,7 +224,7 @@ const tips = new Map<string, { stamp: string; tips: Promise<Set<string>> }>();
 /** Every commit the main branch was at, by its reflogs: main, master, the remote's, and what origin/HEAD names. Read again once one changes. */
 async function mainTips(common: string): Promise<Set<string>> {
     const originHead = /^ref: refs\/remotes\/(.+?)\r?\n?$/.exec(await small(join(common, "refs", "remotes", "origin", "HEAD")).catch(() => ""))?.[1];
-    const refs = [...new Set(["refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master", ...(originHead ? [`refs/remotes/${originHead}`] : [])])];
+    const refs = [...new Set(["refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/remotes/origin/HEAD", ...(originHead ? [`refs/remotes/${originHead}`] : [])])];
     const logs = refs.map((r) => join(common, "logs", r));
     const stamps = await Promise.all(logs.map((l) => lstat(l).then((st) => `${st.ino}:${st.size}:${st.mtimeMs}`, () => "-")));
     const stamp = stamps.join("|");
@@ -233,9 +234,10 @@ async function mainTips(common: string): Promise<Set<string>> {
         const out = new Set<string>();
         for (const l of logs) {
             const r = await readRegular(l, REFLOG_MAX).catch(() => undefined);
+            // Where each entry moved it from and to (the first left after expiry starts from one).
             for (const line of r?.buf?.toString("utf-8").split("\n") ?? []) {
-                const sha = /^[0-9a-f]+ ([0-9a-f]{40,64}) /.exec(line)?.[1];
-                if (sha) out.add(sha);
+                const m = /^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) /.exec(line);
+                for (const sha of m ? [m[1]!, m[2]!] : []) if (!/^0+$/.test(sha)) out.add(sha);
             }
         }
         return out;
