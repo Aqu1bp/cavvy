@@ -1,4 +1,4 @@
-// The thumbnail worker (gui/src/lib/thumbnail.ts): started for the first job, let go of a while after the
+// The thumbnail worker (gui/src/lib/thumbnail-pool.ts): started for the first job, let go of a while after the
 // last one finishes, and started again for the next.
 
 import { afterAll, expect, test } from "bun:test";
@@ -35,7 +35,7 @@ Object.assign(globalThis, {
     setTimeout: (fn: () => void, ms?: number) => (++nextTimer, ms === 60_000 && timers.set(nextTimer, fn), nextTimer),
     clearTimeout: (id?: number) => void (id !== undefined && timers.delete(id)),
 });
-const { thumbnail } = await import("../gui/src/lib/thumbnail");
+const { thumbnail } = await import("../gui/src/lib/thumbnail-pool");
 afterAll(() => Object.assign(globalThis, saved));
 
 const runTimers = () => {
