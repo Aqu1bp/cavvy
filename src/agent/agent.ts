@@ -4375,17 +4375,21 @@ export function writesOf(call: { id?: string; name: string; input?: Record<strin
 
 /**
  * Where an agent CLI works after one of its saved calls (an old turn's, TurnSnapshots.pastWork): in the worktree
- * EnterWorktree made or entered (as its output names it, else `worktrees`/its name), back in `own` after ExitWorktree,
+ * EnterWorktree made or entered (the folder Cavvy's was given, else as its output names it, else `worktrees`/its name),
+ * back in `own` after ExitWorktree,
  * or where a Claude Code command that begins with `cd <folder> &&` went, when that's inside `own` (its shell stays there).
  * Undefined: where it was.
  */
-export function movedTo(call: { name: string; input?: Record<string, unknown>; output?: string; status?: string }, here: string, own: string, worktrees?: string): string | undefined {
+export function movedTo(call: { name: string; input?: Record<string, unknown>; output?: string; status?: string }, here: string, own: string, worktrees?: () => string | undefined): string | undefined {
     if (call.status !== "ok") return undefined;
     if (call.name === "ExitWorktree") return own;
     if (call.name === "EnterWorktree") {
-        const named = /(\/[^\s'"`]*\/\.claude\/worktrees\/[^\s'"`/]+)/.exec(call.output ?? "")?.[1];
+        if (typeof call.input?.path === "string" && call.input.path.trim()) return resolve(here, call.input.path);
+        const named = /(\/[^\s'"`“”‘’]*\/\.claude\/worktrees\/[^\s'"`“”‘’/]+)/.exec(call.output ?? "")?.[1];
+        if (named) return named;
         const name = typeof call.input?.name === "string" && /^[\w.-]+$/.test(call.input.name) ? call.input.name : undefined;
-        return named ?? (worktrees && name ? join(worktrees, name) : undefined);
+        const dir = name && worktrees?.();
+        return dir ? join(dir, name) : undefined;
     }
     if (call.name !== "Bash") return undefined;
     const m = /^\s*cd\s+("[^"$`]*"|'[^']*'|[^\s;&|$`'"]+)\s*&&/.exec(String(call.input?.command ?? ""));

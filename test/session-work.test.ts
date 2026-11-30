@@ -157,10 +157,13 @@ test("an old turn with no calls to go by keeps what it recorded", async () => {
 
 test("where an old turn's CLI worked after each call: into the worktree it entered, back out, and where Claude Code's shell stayed", async () => {
     const { movedTo } = await import("../src/agent/agent");
-    const own = "/repo", wts = "/repo/.claude/worktrees";
+    const own = "/repo", wts = () => "/repo/.claude/worktrees";
     const ok = (name: string, input: Record<string, unknown>, output = "") => ({ name, input, output, status: "ok" });
     expect(movedTo(ok("EnterWorktree", {}, "Created worktree at /repo/.claude/worktrees/brave-fox on branch worktree-brave-fox"), own, own, wts)).toBe("/repo/.claude/worktrees/brave-fox");
     expect(movedTo(ok("EnterWorktree", { name: "pricing" }), own, own, wts)).toBe("/repo/.claude/worktrees/pricing");
+    // As Claude Code words it (its quotes aren't the path's), and Cavvy's own, into an existing one by its folder.
+    expect(movedTo(ok("EnterWorktree", { name: "wt" }, "Created worktree at “/repo/.claude/worktrees/wt” on branch “worktree-wt”."), own, own, wts)).toBe("/repo/.claude/worktrees/wt");
+    expect(movedTo(ok("EnterWorktree", { path: "../sibling" }), own, own, wts)).toBe("/sibling");
     expect(movedTo({ ...ok("EnterWorktree", { name: "x" }), status: "error" }, own, own, wts)).toBeUndefined();
     expect(movedTo(ok("ExitWorktree", {}), "/repo/.claude/worktrees/x", own, wts)).toBe(own);
     // A command that begins by moving: its shell stays there, inside the session's folder only.

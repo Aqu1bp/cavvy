@@ -3610,6 +3610,8 @@ export class Runtime {
      */
     private async workedIn(): Promise<WorkingIn | undefined> {
         try {
+            // Its earlier turns first: an old one's work is read from them (pastCalls).
+            await this.earlierBuilt?.catch(() => undefined);
             const path = await this.turnSnapshots()?.workedIn();
             const w = path === undefined || this.closed ? undefined : this.worktreeAt(path);
             return w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined;
@@ -3638,6 +3640,8 @@ export class Runtime {
 
     /** Where the agent CLI worked as each past turn began, by its turn's id: walked once, from the session's start (movedTo). */
     private pastHere?: Map<string, string>;
+    /** The repository's .claude/worktrees ("" when there's none), once asked (pastCalls). */
+    private managedWorktrees?: string;
 
     /**
      * A past turn's writing calls, its sub-agents' too, by its snapshot id (TurnSnapshots.history): each read from where
@@ -3647,13 +3651,20 @@ export class Runtime {
         if (this.closed || !this.view) return undefined;
         const t = this.view.turns.find((x) => x.snapshotId === snapshotId);
         if (!t) return undefined;
+        // Not until its earlier turns are in (they're built after it opens): where it worked depends on them.
+        if (this.earlierBuilt) return undefined;
         const own = this.ws.cwd;
-        let worktrees: string | undefined;
-        try {
-            worktrees = join(mainCheckoutOf(own), ".claude", "worktrees");
-        } catch {
-            worktrees = undefined;
-        }
+        // Where EnterWorktree makes them: asked only when one of its calls needs it, once.
+        const worktrees = () => {
+            if (this.managedWorktrees === undefined) {
+                try {
+                    this.managedWorktrees = join(mainCheckoutOf(own), ".claude", "worktrees");
+                } catch {
+                    this.managedWorktrees = "";
+                }
+            }
+            return this.managedWorktrees || undefined;
+        };
         if (!this.pastHere) {
             this.pastHere = new Map();
             let here = own;
@@ -3663,19 +3674,24 @@ export class Runtime {
             }
         }
         const out: PastCall[] = [];
+        // An edit is its only once it ran (not denied, not failed); a command's folder, with when it ran, if not denied.
         const add = (b: ToolBlock, here?: string) => {
-            if (runsAgent(b.name)) return;
+            if (runsAgent(b.name) || b.status === "denied") return;
             const w = writesOf(b, here);
-            if (!w.files.length && !w.named.length) return;
-            out.push(b.startedAt === undefined ? { files: w.files, named: [] } : { ...w, at: b.startedAt, until: b.startedAt + (b.durationMs ?? 0) });
+            const files = b.status === "ok" ? w.files : [];
+            const named = b.startedAt === undefined ? [] : w.named;
+            if (files.length || named.length) out.push({ files, named, ...(b.startedAt !== undefined ? { at: b.startedAt, until: b.startedAt + (b.durationMs ?? 0) } : {}) });
         };
         let here = this.pastHere.get(t.id) ?? own;
+        // Where each sub-agent began: where its caller worked when it called it (by the call's id, the agent's).
+        const began = new Map<string, string>();
         for (const b of this.whole(t).blocks) {
             if (b.t !== "tool") continue;
+            if (runsAgent(b.name)) began.set(b.id, here);
             add(b, here);
             here = movedTo(b, here, own, worktrees) ?? here;
         }
-        for (const a of this.view.agents) if (a.turnId === t.id) for (const b of this.agentFull(a).blocks) if (b.t === "tool") add(b);
+        for (const a of this.view.agents) if (a.turnId === t.id) for (const b of this.agentFull(a).blocks) if (b.t === "tool") add(b, began.get(a.id) ?? this.pastHere.get(t.id) ?? own);
         return out;
     }
 
@@ -5544,7 +5560,10 @@ export class Runtime {
                 // A turn of this session's in another worktree: what it recorded doing there (TurnPlace). Turns' snapshots are of its own folder.
                 if (rest.scope === "last-turn") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
                 // What the session changed there, over its turns there (SessionState.workedIn): nothing, where none did.
-                if (rest.scope === "session") worked = (await this.turnSnapshots()?.sessionIn((path) => sameFolder(path, w.real))) ?? { from: "", paths: [] };
+                if (rest.scope === "session") {
+                    await this.earlierBuilt?.catch(() => undefined);
+                    worked = (await this.turnSnapshots()?.sessionIn((path) => sameFolder(path, w.real))) ?? { from: "", paths: [] };
+                }
                 if (rest.scope === "turn") {
                     place = await TurnSnapshots.for(this.session, this.ws.cwd)?.placeOf(rest.turnId!, (path) => sameFolder(path, w.real));
                     if (!place) throw new RpcError("That turn didn't work in this worktree.", "not_found");
@@ -5558,6 +5577,8 @@ export class Runtime {
         if (baseToken !== undefined) rest.base = this.gitHandles.resolve("ref", root, baseToken);
         try {
             let info: GitChangesInfo;
+            // The session's own This session: an old turn's work is read from its earlier turns, in once they're built.
+            if (!other && rest.scope === "session") await this.earlierBuilt?.catch(() => undefined);
             if (other && place?.frozen) {
                 // As the turn left its files there, kept as it ended.
                 info = await TurnSnapshots.for(this.session, this.ws.cwd)!.placeDiff(place, rest.turnId!, other.real, { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full });
