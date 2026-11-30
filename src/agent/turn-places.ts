@@ -495,9 +495,10 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     const info = mine.length ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
     if (mine.length && (!info?.repo || !info.base)) return place;
     const ours = info?.files ?? [];
-    // Past the list's cap (more than 300 of its own): those it picked, kept and counted too.
+    // Past the list's cap (more than 300 of its own): every one of those it picked that differs, names only (none read).
     const listed = new Set(ours.map((f) => f.path));
-    const past = info?.more ? mine.filter((p) => !listed.has(p)) : [];
+    const all = info?.more ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine, names: true }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
+    const past = (all?.allNames ?? []).filter((p) => !listed.has(p) && mine.includes(p));
     place.from = from;
     place.files = ours.length + (info?.more ?? 0);
     place.added = ours.reduce((n, f) => n + f.added, 0);
