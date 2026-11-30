@@ -95,7 +95,7 @@ export function BranchChip(p: { handle: SessionHandle; branch?: string; worktree
             }
         >
             {(w) => (
-                <button class="main-branch" title={withShortcut(`${workingBranch(w())}, in the worktree ${tildify(w().path, app.hello?.homeDir)}. Branches`, "app:switchBranch")} onClick={open}>
+                <button class="main-branch" title={withShortcut(`${workingBranch(w())}, in the worktree ${tildify(w().path, app.hello?.homeDir)}. Branches`, "app:switchBranch")} aria-label={`Branch ${workingBranch(w())}, in another worktree. Branches`} onClick={open}>
                     <FolderGit2 size={12} />
                     <span class="mono">{workingBranch(w())}</span>
                 </button>

@@ -170,8 +170,7 @@ function resumeCommand(id: string, cwd: string | undefined): string {
 /**
  * What changed where the agent works, as the diff reader shows it when no view is picked: in the session's folder,
  * This session's count once a turn has finished, else Uncommitted's (or Cavvy's own record of its edits outside a
- * repository); in another worktree, what the session changed there (SessionState.workedIn), else (the agent moved
- * there, and hasn't yet) its branch against the main branch. Opens (and closes) the diff reader there.
+ * repository); in another worktree (whereWorks), what the session changed there, nothing where it changed nothing. Opens (and closes) the diff reader there.
  */
 function ChangesChip(p: { handle: SessionHandle }) {
     // The diff reader is the focused session's: the other pane's chip isn't pressed.
@@ -179,7 +178,7 @@ function ChangesChip(p: { handle: SessionHandle }) {
     const reading = () => pane.focused() && !!review();
     const workingIn = () => whereWorks(p.handle.view.state)?.path;
     // The view the reader opens on when none was picked: This session (there, or here), the worktree's branch, or Uncommitted.
-    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? (p.handle.view.state.workedIn ? "session" : "branch") : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn);
+    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? "session" : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn);
     // Only asked for outside a repository, where git has nothing to say.
     // On a yes or no, not on git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);

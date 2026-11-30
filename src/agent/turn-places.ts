@@ -13,14 +13,18 @@
 
 import { createHash } from "crypto";
 import { lstatSync, realpathSync } from "fs";
-import { lstat, realpath } from "fs/promises";
+import { lstat, open, realpath } from "fs/promises";
 import { dirname, join, posix, relative, resolve } from "path";
 import { git, gitChanges, readRegular, readRegularSync } from "../server/git-changes";
 import type { GitChangesInfo, TurnPlace } from "../server/protocol";
 import { sameFolder } from "../server/session-worktrees";
 import { normalPath, worktreeOf } from "../server/worktree-agents";
 
-/** Worktrees marked and summed up per turn, at most: past this many, the rest go unseen. */
+/**
+ * Worktrees marked as a turn begins (where each one's reflog ends), at most. The rest are still looked at as it ends,
+ * when it reached them: from where their HEAD was by their reflog's times (headAt), and as there already when they were
+ * made before it began (madeBefore).
+ */
 export const MAX_PLACES = 16;
 /**
  * The diff reader's answer for a worktree, as a turn's place there (summarize): only the turn's files, when it kept
@@ -172,7 +176,7 @@ export function nearby(all: readonly Worktree[], own: string): Worktree[] {
     if (!main) return [];
     const others = all.filter((w) => w.path !== own);
     const inside = (w: Worktree) => w.main || within(w.path, main.path);
-    return [...others.filter(inside), ...others.filter((w) => !inside(w))].slice(0, MAX_PLACES);
+    return [...others.filter(inside), ...others.filter((w) => !inside(w))];
 }
 
 /** The repository-relative folders of `places` inside `root`, as the snapshot's file list names them (with and without the slash). */
@@ -555,6 +559,25 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
         return { gitDir, size: st ? st.size : 0 };
     } catch {
         return undefined;
+    }
+}
+
+/**
+ * Whether a worktree was made before `startedAt` (Date.now()), by its reflog's first entry; undefined when there's no
+ * telling (no reflog). For one a turn reached that wasn't marked as it began (past MAX_PLACES).
+ */
+export async function madeBefore(w: Checked, startedAt: number): Promise<boolean | undefined> {
+    const fh = await open(join(w.gitDir, "logs", "HEAD"), "r").catch(() => undefined);
+    if (!fh) return undefined;
+    try {
+        const buf = Buffer.alloc(1024);
+        const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+        const m = REFLOG_LINE.exec(buf.subarray(0, bytesRead).toString("utf-8").split("\n", 1)[0]! + "\t");
+        return m ? Number(m[3]) < Math.floor(startedAt / 1000) : undefined;
+    } catch {
+        return undefined;
+    } finally {
+        await fh.close().catch(() => {});
     }
 }
 

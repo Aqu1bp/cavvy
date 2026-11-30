@@ -5482,11 +5482,8 @@ export class Runtime {
             if (!w.current) {
                 // A turn of this session's in another worktree: what it recorded doing there (TurnPlace). Turns' snapshots are of its own folder.
                 if (rest.scope === "last-turn") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
-                // What the session changed there, over its turns there (SessionState.workedIn).
-                if (rest.scope === "session") {
-                    worked = await TurnSnapshots.for(this.session, this.ws.cwd)?.sessionIn((path) => sameFolder(path, w.real));
-                    if (!worked) throw new RpcError("This session didn't change files in this worktree.", "not_found");
-                }
+                // What the session changed there, over its turns there (SessionState.workedIn): nothing, where none did.
+                if (rest.scope === "session") worked = (await TurnSnapshots.for(this.session, this.ws.cwd)?.sessionIn((path) => sameFolder(path, w.real))) ?? { from: "", paths: [] };
                 if (rest.scope === "turn") {
                     place = await TurnSnapshots.for(this.session, this.ws.cwd)?.placeOf(rest.turnId!, (path) => sameFolder(path, w.real));
                     if (!place) throw new RpcError("That turn didn't work in this worktree.", "not_found");
@@ -5503,6 +5500,8 @@ export class Runtime {
             if (other && place?.frozen) {
                 // As the turn left its files there, kept as it ended.
                 info = await TurnSnapshots.for(this.session, this.ws.cwd)!.placeDiff(place, rest.turnId!, other.real, { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full });
+            } else if (other && worked && !worked.paths.length) {
+                info = { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0 };
             } else if (other && worked) {
                 // From where its first turn there began, only the files its turns there changed.
                 info = await gitChanges(other.real, { scope: "branch", from: worked.from, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });

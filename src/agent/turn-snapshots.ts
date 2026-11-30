@@ -18,7 +18,7 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, eachLimited, holderOf, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { changedSince, eachLimited, holderOf, madeBefore, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -1300,7 +1300,10 @@ export class TurnSnapshots {
         // Only folders that really are those worktrees are read (one swapped for a link isn't); the rest go unmarked.
         const verify = (ws: readonly Worktree[]) => eachLimited(ws, 4, (w) => this.checks.check(root, w)).then((all) => all.filter((w): w is Checked => w !== undefined));
         const candidates = await verify(reachedOnes);
-        const marked: Worktree[] = whole ? (lazy ? listed : await verify(listed)) : candidates;
+        // As a turn begins, the first MAX_PLACES (each one's token and where its reflog ends, kept with the turn); the
+        // others it reaches are looked at as it ends all the same (madeBefore, headAt).
+        const first = listed.slice(0, MAX_PLACES);
+        const marked: Worktree[] = whole ? (lazy ? first : await verify(first)) : candidates;
         const byPath = new Map(candidates.map((w) => [w.path, w]));
         const tokens = await eachLimited(marked, 4, (w) => {
             const c = byPath.get(w.path) ?? (lazy ? undefined : (w as Checked));
@@ -1322,8 +1325,12 @@ export class TurnSnapshots {
             const made = new Set(reachedPlaces(candidates, folders, [...reached.made]).map((w) => w.path));
             // Where it wrote, or a worktree it made: new since it began, or its HEAD, branch or staging moved, or any of its
             // files changed since. A new one it only moved into is another's (made by another session meanwhile).
+            const startedAt = this.active!.startedAt;
+            // Not marked as it began (past MAX_PLACES): there already if it was made before then, else new.
+            const unmarked = new Set(await eachLimited(candidates.filter((w) => !(w.path in before)), 4, async (w) => ((await madeBefore(w, startedAt)) ? w.path : "")));
+            const wasOf = (w: Worktree) => (w.path in before ? before[w.path] : unmarked.has(w.path) ? THERE : undefined);
             const changed = await eachLimited(candidates, 4, async (w) => {
-                const was = before[w.path], now = after[w.path];
+                const was = wasOf(w), now = after[w.path];
                 if (was === UNKNOWN || now === UNKNOWN) return false;
                 if (!wrote.has(w.path) && !made.has(w.path)) return false;
                 if (was === undefined) return true;
@@ -1344,10 +1351,9 @@ export class TurnSnapshots {
                     const at = holder(p);
                     if (at && at.rel && !at.rel.startsWith("..")) files.set(at.folder, (files.get(at.folder) ?? new Set()).add(at.rel));
                 }
-                const startedAt = this.active!.startedAt;
                 // Where its reflog ended as the turn began; a worktree new since then, from its first entry (where it was made).
                 const mark = (w: Checked) => {
-                    if (before[w.path] === undefined) return { gitDir: w.gitDir, size: 0 };
+                    if (wasOf(w) === undefined) return { gitDir: w.gitDir, size: 0 };
                     const m = start.reflogs?.[w.path];
                     return m && typeof m.gitDir === "string" && typeof m.size === "number" ? m : undefined;
                 };

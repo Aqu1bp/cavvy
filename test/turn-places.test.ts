@@ -153,6 +153,37 @@ test("a worktree outside the folder counts once the turn reached it, and only th
     expect((await snapshots.changes({ scope: "turn", turnId: 2 })).places?.map((p) => p.branch)).toEqual(["agent/outside"]);
 });
 
+test("with more worktrees than are marked as a turn begins, one past them it works in counts too, from where it stood then", async () => {
+    const { MAX_PLACES } = await import("../src/agent/turn-places");
+    const { cwd, wt, snapshots } = setup();
+    // Made a while ago (the reflog says when), and the last one with work of its own since: listed after the marked ones.
+    const old = (path: string, args: string[]) => {
+        const env = gitEnv();
+        for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
+        const r = Bun.spawnSync(gitArgv([...IDENTITY, ...args]), { cwd: path, env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z", GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z" }, stdout: "pipe", stderr: "pipe" });
+        if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+    };
+    const names = Array.from({ length: MAX_PLACES + 2 }, (_, i) => `w${String(i).padStart(2, "0")}`);
+    for (const n of names) old(cwd, ["worktree", "add", "-q", "-b", `agent/${n}`, wt(n)]);
+    const far = names.at(-1)!;
+    write(wt(far), "earlier.txt", "before the session\n");
+    old(wt(far), ["add", "-A"]);
+    old(wt(far), ["commit", "-q", "-m", "Earlier"]);
+    const startHead = git(wt(far), ["rev-parse", "HEAD"]).trim();
+    await snapshots.begin(1, "work in the last one, and make another");
+    snapshots.reach([join(wt(far), "a.txt"), wt("fresh")]);
+    write(wt(far), "a.txt", "one\ntwo\nthree\n");
+    git(cwd, ["worktree", "add", "-q", "-b", "agent/fresh", wt("fresh")]);
+    work(wt("fresh"), "fresh");
+    await snapshots.end();
+    const places = (await snapshots.changes({ scope: "turn", turnId: 1 })).places ?? [];
+    // The far one: from where its HEAD was as the turn began, only the turn's file (not its earlier commit).
+    expect(places.find((p) => p.branch === `agent/${far}`)).toMatchObject({ from: startHead, files: 1, added: 1, removed: 0 });
+    // The one made during it: from where it was made.
+    expect(places.find((p) => p.branch === "agent/fresh")).toMatchObject({ files: 2 });
+    expect(places).toHaveLength(2);
+});
+
 test("a worktree an agent made outside the folder during the turn counts", async () => {
     const { base, cwd, snapshots } = setup();
     const outside = join(base, "made-meanwhile");

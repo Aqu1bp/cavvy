@@ -42,8 +42,8 @@ export function worktreeWork(
 }
 
 /**
- * Where the header puts the session: the worktree its latest changes are in (SessionState.workedIn, what it changed
- * there is counted), else the one the agent works in (its branch is).
+ * Where the header, the side panel and the diff reader put the session: the worktree its latest changes are in
+ * (SessionState.workedIn), else the one the agent works in; what's counted there is what the session changed there.
  */
 export const whereWorks = (s: { workingIn?: WorkingIn; workedIn?: WorkingIn }) => s.workedIn ?? s.workingIn;
 
@@ -89,13 +89,12 @@ export function requestWorktree(cur: ReviewPlace, worktree: string, scope: Revie
 }
 
 /**
- * The agent moved (whereWorks): into another worktree, the reader goes there, on what the session changed there
- * (`scope`) or its branch, and between the two as the session's changes there come and go (a rewind); back to the
- * session's own folder, the reader leaves the worktree it moved out of (`was`) and comes back too. Another worktree the
- * user picked stays.
+ * The session moved (whereWorks): into another worktree, the reader goes there, on what the session changed there;
+ * back to the session's own folder, the reader leaves the worktree it moved out of (`was`) and comes back too. Another
+ * worktree the user picked stays.
  */
-export function followAgent(cur: ReviewPlace, now: string | undefined, was: string | undefined, scope?: "session"): ReviewPlace {
-    if (now !== undefined) return now !== cur.worktree ? requestWorktree(cur, now, scope) : cur.scope === (scope ? "branch" : "session") ? { ...cur, scope: scope ?? "branch" } : cur;
+export function followAgent(cur: ReviewPlace, now: string | undefined, was: string | undefined): ReviewPlace {
+    if (now !== undefined) return now === cur.worktree ? cur : requestWorktree(cur, now, "session");
     return was !== undefined && cur.worktree === was ? pickWorktree(cur, undefined) : cur;
 }
 
