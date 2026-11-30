@@ -280,6 +280,8 @@ export interface EngineClient {
     lentShown?: Set<string>;
     /** It shows the other machines' sessions (servers.overview): it's told how they change, and what they have to say. */
     watching?: boolean;
+    /** Its window is on another machine, across a network (HelloResult.far). */
+    far?: boolean;
 }
 
 
@@ -3986,7 +3988,7 @@ export class Engine {
                     : await import("../servers/store")
                           .then((m) => m.listServers().length)
                           .catch(() => 0);
-                return { version: APP_VERSION, protocol: PROTOCOL_VERSION, home: cavvyHome(), platform: process.platform, homeDir: homedir(), user, host: hostname().replace(/\.local$/, ""), startCwd, ...(servers ? { servers } : {}) } satisfies HelloResult;
+                return { version: APP_VERSION, protocol: PROTOCOL_VERSION, home: cavvyHome(), platform: process.platform, homeDir: homedir(), user, host: hostname().replace(/\.local$/, ""), startCwd, ...(servers ? { servers } : {}), ...(client.far ? { far: true } : {}) } satisfies HelloResult;
             }
             case "keybindings.get":
                 return { path: keybindingsPath(), ...readKeybindings() } satisfies KeybindingsFile;

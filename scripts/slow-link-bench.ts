@@ -10,6 +10,8 @@
 // for the connection to be back), up to a minute; how often the connection was lost meanwhile is counted.
 //
 //   bun scripts/slow-link-bench.ts [--rtt 300] [--kbps 400] [--runs 3] [--json out.json]
+//   bun run gui:build && bun scripts/slow-link-bench.ts --serve      the same server, link and sessions, for a window to
+//                                                                    try by hand: open the printed link
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
@@ -25,6 +27,7 @@ const RTT = Number(arg("--rtt", "300"));
 const KBPS = Number(arg("--kbps", "400"));
 const RUNS = Number(arg("--runs", "3"));
 const OUT = args.includes("--json") ? arg("--json", "") : undefined;
+const SERVE = args.includes("--serve");
 const GIVE_UP_MS = 60_000;
 
 const iso = isolate();
@@ -72,6 +75,7 @@ saveServer(entry);
 // Stopped partway (Ctrl+C, or a failure): the pretend server's Cavvy goes too.
 const bail = (why: unknown) => {
     if (why instanceof Error) log(`failed: ${why.stack ?? why.message}`);
+    fake.link();
     void stopRemote(entry)
         .catch(() => undefined)
         .finally(() => {
@@ -183,6 +187,8 @@ async function turn(id: string, text: string) {
 }
 const main = (await setup.call("session.create", { cwd: project, mode: "bypassPermissions" })).state.id as string;
 for (const t of ["tooldemo", "streamdemo", "cmdrows", "tooldemo", "streamdemo", "repeats", "tooldemo", "streamdemo"]) await turn(main, t);
+// For a window to try: an image the model looked at (390 KB), which its row shows small.
+if (SERVE) await turn(main, `readimage ${join(import.meta.dir, "..", "design", "logo", "preview.png")}`);
 for (let i = 0; i < 60; i++) {
     const s = (await setup.call("session.create", { cwd: project, mode: "bypassPermissions" })).state.id as string;
     await setup.call("session.send", { id: s, text: `a short question number ${i}` });
@@ -194,6 +200,21 @@ log(`${sessionCount} sessions there`);
 
 // From here on the link is slow; the tunnel is made again so that it is.
 fake.link({ rttMs: RTT, kbps: KBPS });
+if (SERVE) {
+    here.close();
+    await mine.stop();
+    const token = "slow-link-demo-token";
+    const shown = await startServer({ token, port: Number(arg("--port", "4620")), serverBuilds: source, staticDir: join(import.meta.dir, "..", "gui", "dist") });
+    // And the server's own page, through a tunnel of its own, as `cavvy gui --server` opens it: this checkout's GUI there.
+    const { cpSync } = await import("fs");
+    cpSync(join(import.meta.dir, "..", "gui", "dist"), join(fake.home, ".cavvy", "server", "current", "gui"), { recursive: true, force: true });
+    const { ServerLink } = await import("../src/servers/connect");
+    const far = new ServerLink(entry);
+    await far.start();
+    const at = far.state.state === "connected" ? `http://127.0.0.1:${far.state.localPort}/#code=${far.state.pairing.code}` : "(not connected)";
+    log(`\n  open:   http://127.0.0.1:${shown.port}/#token=${token}\n  or the server's own page: ${at}\n  the server's link: ${RTT} ms, ${KBPS} kbit/s. Ctrl+C ends it.\n`);
+    await new Promise(() => {});
+}
 const linkBytes = () => {
     let up = 0;
     let down = 0;
@@ -343,6 +364,8 @@ if (OUT) writeFileSync(OUT, JSON.stringify({ rttMs: RTT, kbps: KBPS, runs: RUNS,
 
 here.close();
 await mine.stop().catch(() => undefined);
+// Stopped over a fast link: over the slow one it can take longer than ssh is given, and be left running.
+fake.link();
 await stopRemote(entry).catch(() => undefined);
 mock.stop();
 fake.cleanup();

@@ -196,7 +196,7 @@ export function awayMachine(sessionId: string | undefined): string | undefined {
 /** Whether what's asked about `sessionId` crosses a network: it's on a server, or the window is. */
 export function overLink(sessionId: string): boolean {
     const on = awayMachine(sessionId);
-    return on !== undefined ? on !== "" : machine !== undefined;
+    return on !== undefined ? on !== "" : machine !== undefined || app.hello?.far === true;
 }
 /** A new session from `sessionId` (its project, New session while it's shown) goes on its machine: this is it, when that isn't the window's. */
 export function machineFor(sessionId: string | undefined): { machine?: string } | undefined {

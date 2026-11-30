@@ -2464,6 +2464,8 @@ export interface HelloResult {
     startCwd?: string;
     /** How many servers this Cavvy knows (src/servers), when it has any: a window then shows them beside its own sessions. */
     servers?: number;
+    /** The window asking is on another machine, across a network (`cavvy gui --server`): it asks for less at a time. */
+    far?: boolean;
 }
 
 /** How late the server ran what was due, in ms, since `since` (ms since the epoch): over that many ticks, and the worst. */
