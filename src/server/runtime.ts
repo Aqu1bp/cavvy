@@ -5641,10 +5641,11 @@ export class Runtime {
             } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, this.turnSnapshots());
             // A turn of a session that made worktrees lists only those (and the main checkout, shared): another's it
             // ran beside isn't its work.
-            // One it made and removed since was its own as the turn ran.
+            // One it made and removed since was its own as the turn ran. One that's gone and that it has no record of
+            // (removed before an old session's calls were read for what they made) stays: who made it can't be told.
             if (!other && info.places?.length && this.session.made.length) {
                 const made = this.session.made.map((m) => m.path);
-                info = { ...info, places: info.places.filter((p) => p.main || ownedPath(made, p.path)) };
+                info = { ...info, places: info.places.filter((p) => p.main || ownedPath(made, p.path) || !existsSync(p.path)) };
             }
             // Cut to what was asked for only as it's sent: the diff made (and kept, and shared) is the whole one.
             return this.gitHandles.shown(rest.path === undefined ? replyLines(info, { lines, summary }) : info, root);

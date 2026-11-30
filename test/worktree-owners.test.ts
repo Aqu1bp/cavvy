@@ -273,6 +273,11 @@ describe("a session's own worktrees", () => {
             const info2 = await other.rt.gitChanges({ scope: "turn", turnId: t2.id });
             expect(info2.places.map((p: { branch: string }) => p.branch)).toEqual(["feat/theirs"]);
             expect(other.rt.session.made).toEqual([]);
+
+            // Gone, with no record of it: who made it can't be told any more (an old session's, removed before its
+            // calls were read), so the first session's card lists it again, as main did.
+            git(main, "worktree", "remove", "--force", theirs);
+            expect((await rt.gitChanges({ scope: "turn", turnId: turn.id })).places.map((p: { branch: string }) => p.branch).sort()).toEqual(["feat/own", "feat/theirs"]);
         } finally {
             await engine.stop();
         }
