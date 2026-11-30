@@ -2767,14 +2767,19 @@ export class Engine {
             // reminder: nothing in it is read as the user's, its @mentions included).
             // As this machine names that session: on another one, by that machine's name.
             const from = origin.machine && !origin.session.includes("/") ? `${origin.machine}/${origin.session}` : origin.session;
-            const note = [`This task was suggested by the agent in session ${from} (“${origin.title}”) while it worked on something else; the user started it. To ask that agent what it saw, you can send a message to session ${from} (SendToSession, or send_to_session among Cavvy's tools); it may be refused.`];
+            const note = [`This task was suggested by the agent in session ${from} (“${quotedTitle(origin.title)}”) while it worked on something else; the user started it. To ask that agent what it saw, you can send a message to session ${from} (SendToSession, or send_to_session among Cavvy's tools); it may be refused.`];
             // What that session has put to the user besides this one (waiting, started or dismissed): each has its card
             // there, so it isn't suggested again from here. Known when that session is on this machine.
             const own = origin.key.slice(origin.session.length + 1);
-            const others = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").map((r) => `“${quotedTitle(r.title)}”`).slice(-SUGGEST_LIMITS.pending) : [];
+            const listed = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").slice(-SUGGEST_LIMITS.pending) : [];
+            const said = (rs: typeof listed) => rs.map((r) => `“${quotedTitle(r.title)}”`).join(", ");
+            // One that was started may come up again once that work is done, as the tool allows: the others not.
+            const others = listed.filter((r) => r.state !== "started");
+            const begun = listed.filter((r) => r.state === "started");
             // Told here: not again by what every session in the repository is told (Runtime.tellSuggested).
-            if (suggester) next.knowsSuggestionsOf(suggester.id);
-            if (others.length) note.push(`That session has also suggested ${others.length === 1 ? "this" : "these"} to the user, each as its own card: ${others.join(", ")}. Don't suggest ${others.length === 1 ? "it" : "them"} again from here.`);
+            if (suggester) next.knowsSuggestions(suggester.id, listed.map((r) => r.id));
+            if (others.length) note.push(`That session has also suggested ${others.length === 1 ? "this" : "these"} to the user, each as its own card: ${said(others)}. Don't suggest ${others.length === 1 ? "it" : "them"} again from here.`);
+            if (begun.length) note.push(`Started from that session, and worked on in ${begun.length === 1 ? "its" : "their"} own ${begun.length === 1 ? "session" : "sessions"}: ${said(begun)}. Suggest ${begun.length === 1 ? "it" : "one"} again only if that work is finished and the problem is still there.`);
             // The suggester's prompt names the checkout it worked in.
             const top = made && gitRoot(cwd);
             if (made && top) note.push(`You're working in a new worktree of ${top}, at ${made.path}: paths in ${top} outside this worktree mean the same files here.`);
