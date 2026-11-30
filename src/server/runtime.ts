@@ -4230,7 +4230,7 @@ export class Runtime {
         // Not the one this session was started to do.
         const own = this.session.meta.suggestedBy?.key;
         const news = this.engine.suggestedIn(this.ws.cwd).filter((k) => own !== `${k.session}#${k.id}` && !this.toldSuggested.has(`${k.session}#${k.id}`));
-        const note = knownNote(news);
+        const note = knownNote(news, this.id);
         if (!note) return;
         for (const k of news) this.toldSuggested.add(`${k.session}#${k.id}`);
         this.agent.addReminder(note);

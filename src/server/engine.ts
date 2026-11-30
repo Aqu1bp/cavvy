@@ -335,12 +335,20 @@ function runOutcome(rt: Runtime): RunOutcome {
     return rt.lastTurnStatus === "done" ? "done" : "stopped";
 }
 
+/** How many suggestions wait for the user in each session, as last kept (suggestionsKept) and while they still count. */
+function waitingBySession(store: GuiStore): Map<string, number> {
+    const out = new Map<string, number>();
+    const since = Date.now() - SUGGEST_LIMITS.knownMs;
+    for (const k of store.suggested ?? []) if (k.state === "pending" && k.at >= since) out.set(k.session, (out.get(k.session) ?? 0) + 1);
+    return out;
+}
+
 /** The store's lists as sets, for asking about many sessions at once. */
-type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string> };
+type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string>; /** Suggestions waiting for the user, by session (GuiStore.suggested): a row's count while its session isn't open. */ waiting: Map<string, number> };
 let listsOf: { store: GuiStore; lists: StoreLists } | undefined;
 function storeLists(store: GuiStore): StoreLists {
     // The store read is frozen and kept until the file changes: so are these.
-    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []) } };
+    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []), waiting: waitingBySession(store) } };
     return listsOf.lists;
 }
 
@@ -1396,7 +1404,7 @@ export class Engine {
         const out = new Map<string, SessionSummary>();
         // Only the list asked for is read: the other side of `archived` grows with history.
         for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived && !this.decidingTasks.has(s.id) })) {
-            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, run: runs.get(s.id), ...snoozeOf(s.id, lists) });
+            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, run: runs.get(s.id), ...(lists.waiting.get(s.id) ? { suggested: lists.waiting.get(s.id) } : {}), ...snoozeOf(s.id, lists) });
         }
         // A suggested task's session with only its refused prompt (in its composer): listed, though nothing's said in it
         // (the list is cut to `limit` below, as the rest are). One deleted since, or listed as any other now (something
@@ -1884,6 +1892,8 @@ export class Engine {
         this.runtimes.set(rt.id, rt);
         // A start of one of its suggestions left halfway: started, if a session here took it, or waiting again.
         rt.settleStarting((key) => (this.startingTasks.has(key) ? "running" : this.taskStartedFor(key)));
+        // What it suggested, as it is now: for the other sessions in its repository, and for its row while it isn't open.
+        this.suggestionsKept(rt);
         // Deleted a moment ago and put back: its side chat comes back with it.
         const kept = this.closedSideChats.get(id);
         if (kept?.deleted && this.runtimes.get(kept.rt.id) === kept.rt) {
@@ -2490,7 +2500,7 @@ export class Engine {
      */
     suggestionsKept(rt: Runtime) {
         if (rt.side || rt.guest) return;
-        const now = knownOf(projectOf(rt.ws.cwd), rt.id, rt.session.suggestions.values());
+        const now = knownOf(projectOf(rt.ws.cwd), rt.id, rt.session.suggestions.values(), rt.title);
         const had = (readStore().suggested ?? []).filter((k) => k.session === rt.id);
         if (JSON.stringify(had) === JSON.stringify(now)) return;
         const since = Date.now() - SUGGEST_LIMITS.knownMs;
