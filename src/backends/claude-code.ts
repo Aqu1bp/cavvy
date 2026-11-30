@@ -301,6 +301,11 @@ export function claudeFastModeVersion(version: unknown): boolean {
     return claudeVersionAtLeast(version, 205);
 }
 
+/** `--thinking-display` came in 2.1.94: an earlier CLI refuses to start with it. */
+export function claudeThinkingSummaryVersion(version: unknown): boolean {
+    return claudeVersionAtLeast(version, 94);
+}
+
 export function claudeVersionAtLeast(version: unknown, minPatch: number): boolean {
     if (typeof version !== "string") return false;
     const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
@@ -413,6 +418,7 @@ export class ClaudeCodeBackend implements AgentBackendClient {
                     .map((x) =>
                         backendModel(this.def.id, x.value, typeof x.displayName === "string" ? `${x.displayName}${x.resolvedModel && x.resolvedModel !== x.value ? ` (${x.resolvedModel})` : ""}` : undefined, {
                             supportsFastMode: x.supportsFastMode === true && claudeFastModeVersion(m.response.response?.claude_code_version),
+                            summarizesThinking: claudeThinkingSummaryVersion(m.response.response?.claude_code_version),
                             effortLevels: Array.isArray(x.supportedEffortLevels) ? x.supportedEffortLevels : undefined,
                             // Its result says the window; until then, the size it serves the model at.
                             contextWindow: claudeCodeWindow(x.value) ?? claudeCodeWindow(typeof x.resolvedModel === "string" ? x.resolvedModel : undefined),
@@ -2182,6 +2188,8 @@ export function claudeArgs(defId: string, t: ClaudeSpawnSettings, o: { pluginDir
     const a = [...extraArgs(defId), ...STREAM_ARGS, "--include-partial-messages", "--permission-prompt-tool=stdio", "--permission-mode", MODES[t.mode]];
     if (t.model.id !== "default") a.push("--model", t.model.id);
     if (t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort))) a.push("--effort", t.effort);
+    // A summary of its thinking: in -p, Claude Code asks for none (thinking blocks come empty) and ignores showThinkingSummaries.
+    if (t.model.summarizesThinking) a.push("--thinking-display", "summarized");
     if (t.resumeId) a.push("--resume", t.resumeId, ...(t.forkSession ? ["--fork-session"] : []));
     if (t.maxTurns && Number.isFinite(t.maxTurns)) a.push("--max-turns", String(t.maxTurns));
     // Cavvy's tools' instructions too, where none is cut (its MCP server sends Claude Code none: Agent.orchestrator).
