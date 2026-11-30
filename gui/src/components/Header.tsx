@@ -188,7 +188,8 @@ function ChangesChip(p: { handle: SessionHandle }) {
     );
     const changes = () => {
         const g = git();
-        if (!g) return undefined;
+        // Not the answer for where it was before (kept while the new one's asked for).
+        if (!g || g.worktree !== workingIn()) return undefined;
         if (g.repo) return g.error ? undefined : { files: g.files.length + g.more, atLeast: g.moreAtLeast, added: g.added, removed: g.removed };
         const e = edits();
         return e && { files: e.files.length, atLeast: false, added: e.added, removed: e.removed };

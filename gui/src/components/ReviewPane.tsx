@@ -718,8 +718,9 @@ function DiffReader(p: { handle: SessionHandle }) {
     const asksOwn = (r: ReturnType<typeof review>) => Boolean(r && r.worktree === undefined && (r.scope || r.turnId !== undefined || r.path));
     const opened = (c: ReviewPlace, r: ReturnType<typeof review>): ReviewPlace => {
         // A turn's card naming another worktree it worked in: that worktree, on what the turn did there (or its branch);
-        // the header's or the side panel's: on what the session did there.
-        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope);
+        // the header's or the side panel's: on what the session did there, unless it works elsewhere now (a request
+        // brought back from the file viewer): there.
+        if (r?.worktree !== undefined) return r.scope === "session" && r.worktree !== agentIn() ? followAgent(c, agentIn(), r.worktree) : requestWorktree(c, r.worktree, r.scope);
         const here = asksOwn(r) ? pickWorktree(c, undefined) : c;
         return r?.scope ? pickScope(here, r.scope) : here;
     };

@@ -105,7 +105,8 @@ function useFolderChanges(handle: () => SessionHandle) {
     );
     return createMemo(() => {
         const g = git();
-        if (!g) return undefined;
+        // Not the answer for where the session was before (kept while the new one's asked for).
+        if (!g || g.worktree !== away()) return undefined;
         if (g.repo) {
             const files: Listed[] = g.files.map((f) => ({ path: f.path, change: f.change, added: f.added, removed: f.removed, kind: f.kind, from: f.from, ...(f.pathToken ? { pathToken: f.pathToken } : {}) }));
             return { repo: true, files, count: g.files.length + g.more, more: g.more, atLeast: Boolean(g.moreAtLeast), added: g.added, removed: g.removed, error: g.error };

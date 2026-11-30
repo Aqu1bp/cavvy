@@ -1383,6 +1383,8 @@ export class TurnSnapshots {
                 captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits);
             }
         }
+        // Its start's listing has served: let it go (the turn itself is kept).
+        if (start) this.listedAt.delete(start);
         return captured;
     }
 
