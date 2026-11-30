@@ -495,12 +495,15 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     const info = mine.length ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
     if (mine.length && (!info?.repo || !info.base)) return place;
     const ours = info?.files ?? [];
+    // Past the list's cap (more than 300 of its own): those it picked, kept and counted too.
+    const listed = new Set(ours.map((f) => f.path));
+    const past = info?.more ? mine.filter((p) => !listed.has(p)) : [];
     place.from = from;
-    place.files = ours.length;
+    place.files = ours.length + (info?.more ?? 0);
     place.added = ours.reduce((n, f) => n + f.added, 0);
     place.removed = ours.reduce((n, f) => n + f.removed, 0);
     place.top = [...ours].sort((a, b) => b.added + b.removed - (a.added + a.removed)).slice(0, TOP).map((f) => ({ path: f.path, change: changeOf(f.change), added: f.added, removed: f.removed }));
-    place.paths = ours.map((f) => f.path);
+    place.paths = [...listed, ...past];
     const renamed = ours.filter((f) => f.from !== undefined);
     if (renamed.length) place.renamed = Object.fromEntries(renamed.map((f) => [f.path, f.from!]));
     if (own.commits) place.commits = own.commits;
@@ -545,11 +548,10 @@ export interface ReflogMark {
 export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
     try {
         let gitDir = join(w.path, ".git");
-        if (!w.main) {
-            const named = /^gitdir: (.+?)\r?\n?$/.exec((await gitFile(gitDir)) ?? "")?.[1];
-            if (!named) return undefined;
-            gitDir = resolve(w.path, named);
-        }
+        // A linked worktree's .git names its git dir; a main checkout's may too (its git dir kept elsewhere).
+        const named = /^gitdir: (.+?)\r?\n?$/.exec((await gitFile(gitDir)) ?? "")?.[1];
+        if (named) gitDir = resolve(w.path, named);
+        else if (!w.main) return undefined;
         const st = await lstat(join(gitDir, "logs", "HEAD")).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : undefined));
         if (st === undefined || (st && !st.isFile())) return undefined;
         return { gitDir, size: st ? st.size : 0 };

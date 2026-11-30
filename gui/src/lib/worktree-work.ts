@@ -89,7 +89,8 @@ export function requestWorktree(cur: ReviewPlace, worktree: string, scope: Revie
  * moved out of (`was`) and comes back too. Another worktree the user picked stays.
  */
 export function followAgent(cur: ReviewPlace, now: string | undefined, was: string | undefined, view: "session" | "branch" = "session"): ReviewPlace {
-    if (now !== undefined) return now !== cur.worktree ? requestWorktree(cur, now, view) : (cur.scope === "session" || cur.scope === "branch") && cur.scope !== view ? { ...cur, scope: view } : cur;
+    // Between the two counted views by itself: against the main branch, as the header counts (not a base picked before).
+    if (now !== undefined) return now !== cur.worktree ? requestWorktree(cur, now, view) : (cur.scope === "session" || cur.scope === "branch") && cur.scope !== view ? { ...cur, scope: view, base: undefined } : cur;
     return was !== undefined && cur.worktree === was ? pickWorktree(cur, undefined) : cur;
 }
 

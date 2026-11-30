@@ -738,7 +738,8 @@ function DiffReader(p: { handle: SessionHandle }) {
     createEffect(on([agentIn, counted], ([now, there]) => {
         const from = was;
         was = now;
-        setPlace((c) => followAgent(c, now, from, there));
+        // Where it works hasn't moved (its first changes there are in): the reader moves only if it's looking there.
+        setPlace((c) => (now === from && c.worktree !== now ? c : followAgent(c, now, from, there)));
     }, { defer: true }));
     const scope = () => place().scope;
     const base = () => place().base;
