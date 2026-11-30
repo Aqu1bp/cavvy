@@ -169,7 +169,7 @@ function rowLabel(s: SessionSummary, unread: boolean, picked = false): string {
     return [s.run ? `${runModelName(s.run)} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, suggestedLabel(s), s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
 }
 
-/** Tasks its agent suggested that wait for the user (loaded sessions only): "1 suggested". */
+/** Tasks its agent suggested that wait for the user, whether or not the session is open: "1 suggested". */
 const suggestedLabel = (s: SessionSummary) => (s.suggested ? `${s.suggested} suggested` : undefined);
 
 /** How a row's session is doing, as the design's status glyph says it. */
