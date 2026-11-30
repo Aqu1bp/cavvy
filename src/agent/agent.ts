@@ -4373,33 +4373,37 @@ export function writesOf(call: { id?: string; name: string; input?: Record<strin
     return files.length ? { files, named: [] } : { files: [], named: [...(here ? [here] : []), ...reachedBy(moved.e, here)] };
 }
 
+/** Where an agent CLI works (`here`), and the folder its shell keeps to (`root`): its own, or the worktree it entered. */
+export interface CliAt { here: string; root: string }
+
 /**
  * Where an agent CLI works after one of its saved calls (an old turn's, TurnSnapshots.pastWork): in the worktree
  * EnterWorktree made or entered (the folder Cavvy's was given, else as its output names it, else `worktrees`/its name),
- * back in `own` after ExitWorktree,
- * or where a Claude Code command that begins with `cd <folder>` (alone, or then `&&` or `;`) went, when that's inside `own`
- * (its shell stays there).
+ * back in `own` after ExitWorktree, or, after a Claude Code command that begins with `cd <folder>` (alone, or then `&&`
+ * or `;`), there when that's inside the folder it keeps to, else back there (its shell keeps a move only inside it).
  * Undefined: where it was.
  */
-export function movedTo(call: { name: string; input?: Record<string, unknown>; output?: string; status?: string }, here: string, own: string, worktrees?: () => string | undefined): string | undefined {
+export function movedTo(call: { name: string; input?: Record<string, unknown>; output?: string; status?: string }, at: CliAt, own: string, worktrees?: () => string | undefined): CliAt | undefined {
     if (call.status !== "ok") return undefined;
-    if (call.name === "ExitWorktree") return own;
+    if (call.name === "ExitWorktree") return { here: own, root: own };
     if (call.name === "EnterWorktree") {
-        if (typeof call.input?.path === "string" && call.input.path.trim()) return resolve(here, call.input.path);
+        const into = (dir: string) => ({ here: dir, root: dir });
+        if (typeof call.input?.path === "string" && call.input.path.trim()) return into(resolve(at.here, call.input.path));
         // Quoted whole first (a folder's name can hold a space), then bare.
         const out = call.output ?? "";
         const named = /[“"‘']([^“”"‘’']*\/\.claude\/worktrees\/[^“”"‘’'/]+)[”"’']/.exec(out)?.[1] ?? /(\/[^\s'"`“”‘’]*\/\.claude\/worktrees\/[^\s'"`“”‘’/]+)/.exec(out)?.[1];
-        if (named) return named;
+        if (named) return into(named);
         const name = typeof call.input?.name === "string" && /^[\w.-]+$/.test(call.input.name) ? call.input.name : undefined;
         const dir = name && worktrees?.();
-        return dir ? join(dir, name) : undefined;
+        return dir ? into(join(dir, name)) : undefined;
     }
     if (call.name !== "Bash") return undefined;
     const m = /^\s*cd\s+("[^"$`]*"|'[^']*'|[^\s;&|$`'"]+)\s*(?:&&|;|$)/.exec(String(call.input?.command ?? ""));
     if (!m) return undefined;
     const dir = m[1]!.replace(/^(["'])(.*)\1$/, "$2");
-    const to = isAbsolute(dir) ? dir : resolve(here, dir);
-    return to === own || to.startsWith(own.endsWith("/") ? own : `${own}/`) ? to : undefined;
+    const to = isAbsolute(dir) ? dir : resolve(at.here, dir);
+    const inside = to === at.root || to.startsWith(at.root.endsWith("/") ? at.root : `${at.root}/`);
+    return { here: inside ? to : at.root, root: at.root };
 }
 
 /** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */

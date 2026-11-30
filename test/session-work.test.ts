@@ -158,23 +158,28 @@ test("an old turn with no calls to go by keeps what it recorded", async () => {
 test("where an old turn's CLI worked after each call: into the worktree it entered, back out, and where Claude Code's shell stayed", async () => {
     const { movedTo } = await import("../src/agent/agent");
     const own = "/repo", wts = () => "/repo/.claude/worktrees";
+    const home = { here: own, root: own };
     const ok = (name: string, input: Record<string, unknown>, output = "") => ({ name, input, output, status: "ok" });
-    expect(movedTo(ok("EnterWorktree", {}, "Created worktree at /repo/.claude/worktrees/brave-fox on branch worktree-brave-fox"), own, own, wts)).toBe("/repo/.claude/worktrees/brave-fox");
-    expect(movedTo(ok("EnterWorktree", { name: "pricing" }), own, own, wts)).toBe("/repo/.claude/worktrees/pricing");
-    // As Claude Code words it (its quotes aren't the path's), and Cavvy's own, into an existing one by its folder.
-    expect(movedTo(ok("EnterWorktree", { name: "wt" }, "Created worktree at “/repo/.claude/worktrees/wt” on branch “worktree-wt”."), own, own, wts)).toBe("/repo/.claude/worktrees/wt");
-    expect(movedTo(ok("EnterWorktree", { path: "../sibling" }), own, own, wts)).toBe("/sibling");
-    expect(movedTo(ok("EnterWorktree", { name: "wt" }, "Created worktree at “/home/me/my repo/.claude/worktrees/wt” on branch “worktree-wt”."), own, own, wts)).toBe("/home/me/my repo/.claude/worktrees/wt");
-    expect(movedTo({ ...ok("EnterWorktree", { name: "x" }), status: "error" }, own, own, wts)).toBeUndefined();
-    expect(movedTo(ok("ExitWorktree", {}), "/repo/.claude/worktrees/x", own, wts)).toBe(own);
-    // A command that begins by moving: its shell stays there, inside the session's folder only.
-    expect(movedTo(ok("Bash", { command: "cd /repo/.claude/worktrees/gui && git status" }), own, own, wts)).toBe("/repo/.claude/worktrees/gui");
-    expect(movedTo(ok("Bash", { command: "cd /tmp/elsewhere && ls" }), own, own, wts)).toBeUndefined();
-    expect(movedTo(ok("Bash", { command: "git commit -qam x" }), own, own, wts)).toBeUndefined();
-    expect(movedTo(ok("Bash", { command: "cd /repo/.claude/worktrees/gui" }), own, own, wts)).toBe("/repo/.claude/worktrees/gui");
-    expect(movedTo(ok("Bash", { command: "cd .claude/worktrees/gui; git status" }), own, own, wts)).toBe("/repo/.claude/worktrees/gui");
+    const into = (dir: string) => ({ here: dir, root: dir });
+    expect(movedTo(ok("EnterWorktree", {}, "Created worktree at /repo/.claude/worktrees/brave-fox on branch worktree-brave-fox"), home, own, wts)).toEqual(into("/repo/.claude/worktrees/brave-fox"));
+    expect(movedTo(ok("EnterWorktree", { name: "pricing" }), home, own, wts)).toEqual(into("/repo/.claude/worktrees/pricing"));
+    // As Claude Code words it (its quotes aren't the path's), with a space in it, and Cavvy's own, into an existing one by its folder.
+    expect(movedTo(ok("EnterWorktree", { name: "wt" }, "Created worktree at “/repo/.claude/worktrees/wt” on branch “worktree-wt”."), home, own, wts)).toEqual(into("/repo/.claude/worktrees/wt"));
+    expect(movedTo(ok("EnterWorktree", { name: "wt" }, "Created worktree at “/home/me/my repo/.claude/worktrees/wt” on branch “worktree-wt”."), home, own, wts)).toEqual(into("/home/me/my repo/.claude/worktrees/wt"));
+    expect(movedTo(ok("EnterWorktree", { path: "../sibling" }), home, own, wts)).toEqual(into("/sibling"));
+    expect(movedTo({ ...ok("EnterWorktree", { name: "x" }), status: "error" }, home, own, wts)).toBeUndefined();
+    expect(movedTo(ok("ExitWorktree", {}), into("/repo/.claude/worktrees/x"), own, wts)).toEqual(home);
+    // A command that begins by moving: its shell stays there inside the folder it keeps to.
+    expect(movedTo(ok("Bash", { command: "cd /repo/.claude/worktrees/gui && git status" }), home, own, wts)).toEqual({ here: "/repo/.claude/worktrees/gui", root: own });
+    expect(movedTo(ok("Bash", { command: "cd /repo/.claude/worktrees/gui" }), home, own, wts)).toEqual({ here: "/repo/.claude/worktrees/gui", root: own });
+    expect(movedTo(ok("Bash", { command: "cd .claude/worktrees/gui; git status" }), home, own, wts)).toEqual({ here: "/repo/.claude/worktrees/gui", root: own });
+    // Outside it, it's back there for the next one: in a worktree it entered, a cd to another worktree doesn't stay.
+    const gui = into("/repo/.claude/worktrees/gui");
+    expect(movedTo(ok("Bash", { command: "cd ../core && git push" }), gui, own, wts)).toEqual(gui);
+    expect(movedTo(ok("Bash", { command: "cd /tmp/elsewhere && ls" }), home, own, wts)).toEqual(home);
+    expect(movedTo(ok("Bash", { command: "git commit -qam x" }), home, own, wts)).toBeUndefined();
     // Codex's commands don't keep a shell.
-    expect(movedTo(ok("exec_command", { command: "cd /repo/.claude/worktrees/gui && ls" }), own, own, wts)).toBeUndefined();
+    expect(movedTo(ok("exec_command", { command: "cd /repo/.claude/worktrees/gui && ls" }), home, own, wts)).toBeUndefined();
 });
 
 test("what a command committed while it ran is to the second it ended in, not another's commit the second after", async () => {
@@ -191,7 +196,7 @@ test("what a command committed while it ran is to the second it ended in, not an
     const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).trim();
     const checked = { path: wt, real: realpathSync(wt), gitDir, branch: "feat/web" };
     // The command ran from t to t + 900 ms: its commit, not the one in the next second.
-    expect([...(await committedWhile(checked, [[t, t + 900]], Date.now() + 10_000))]).toEqual(["mine.ts"]);
+    expect([...(await committedWhile(checked, [[t, t + 900]], Date.now() + 10_000)).files]).toEqual(["mine.ts"]);
 });
 
 test("an old call saved without its time (a CLI's own transcript) still counts the files it edited", async () => {
@@ -263,4 +268,35 @@ test("a worktree's changes for just some files list them all, however many other
     expect(all.files.some((f) => f.path === "zz-mine.ts")).toBe(false);
     const mine = await gitChanges(wt, { scope: "branch", from, only: ["zz-mine.ts"] });
     expect(mine.files.map((f) => f.path)).toEqual(["zz-mine.ts"]);
+});
+
+test("a turn that fast-forwards its worktree to main counts its own commit only (no merge commit to leave out)", async () => {
+    const { cwd, snapshots } = setup();
+    const ff = join(cwd, ".claude", "worktrees", "ff");
+    git(cwd, ["worktree", "add", "-q", "-b", "feat/ff", ff]);
+    write(cwd, "main-only.ts", "export const fromMain = 1;\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Main's work"]);
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "catch up with main, then fix");
+    snapshots.reach([ff]);
+    git(ff, ["merge", "-q", "--ff-only", "main"]);
+    write(ff, "fix.ts", "export const fix = 1;\n");
+    git(ff, ["add", "fix.ts"]);
+    git(ff, ["commit", "-q", "-m", "Its fix"]);
+    await snapshots.end();
+    const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.find((p) => p.path === ff);
+    expect([place?.paths, place?.commits]).toEqual([["fix.ts"], 1]);
+});
+
+test("a turn's file in a worktree counts however many other changes sort before it there", async () => {
+    const { wt, snapshots } = setup();
+    for (let i = 0; i < 305; i++) write(wt, `f${String(i).padStart(3, "0")}.txt`, "x\n");
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "edit one file");
+    snapshots.reach([join(wt, "zz-mine.ts")], "file");
+    write(wt, "zz-mine.ts", "mine\n");
+    await snapshots.end();
+    const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.[0];
+    expect(place?.paths).toEqual(["zz-mine.ts"]);
 });

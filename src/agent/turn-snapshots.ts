@@ -94,8 +94,11 @@ export interface SnapshotTurn {
 
 /** A past turn's writing call, as its session keeps it (writesOf's files and named folders), and when it ran, if it's known. */
 export interface PastCall { files: string[]; named: string[]; at?: number; until?: number }
-/** What an old turn did in a folder, rebuilt (pastWork): the files (relative to it), and in a worktree where it stood then. */
-interface PastIn { files: Set<string>; from?: string }
+/**
+ * What an old turn did in a folder, rebuilt (pastWork): the files (relative to it) its edits wrote, those its commits
+ * changed, both (`files`), and in a worktree where it stood then.
+ */
+interface PastIn { files: Set<string>; edited: Set<string>; committed: Set<string>; from?: string }
 
 export const MAX_SNAPSHOT_STORE_BYTES = 256 * 1024 * 1024;
 /** Past this many versions to keep from the repository's objects, they're copied as one pack (keep). */
@@ -876,9 +879,9 @@ export class TurnSnapshots {
             if (!t.end) continue;
             const old = !t.attributed && (await this.pastWork(t));
             if (old) {
-                // Rebuilt: its own folder's files are only those its calls wrote or committed there.
+                // Rebuilt: its own folder's files are only those its calls wrote (and the turn changed) or committed there.
                 const root = t.start.root ?? this.root;
-                if (root !== undefined && old.get(root)?.files.size) return undefined;
+                if (root !== undefined && this.ownPast(t, old.get(root)).length) return undefined;
                 const there = [...old].filter(([path, e]) => path !== root && e.from);
                 if (there.length) return there.reduce((a, b) => (b[1].files.size > a[1].files.size ? b : a))[0];
                 continue;
@@ -906,6 +909,16 @@ export class TurnSnapshots {
         }
         if (!parts.length) return undefined;
         return { from: parts[0]!.from, paths: [...new Set(parts.flatMap((p) => p.paths))] };
+    }
+
+    /**
+     * An old turn's files in its own folder: those its edits wrote that the turn left changed (one put back within it
+     * isn't), and those its commits changed (a file an earlier turn edited, say).
+     */
+    private ownPast(t: SnapshotTurn, here: PastIn | undefined): string[] {
+        if (!here) return [];
+        const changed = new Set(t.changed ?? []);
+        return [...new Set([...[...here.edited].filter((p) => changed.has(p)), ...here.committed])];
     }
 
     /** What an old turn did in each folder (its own and each worktree), rebuilt once; undefined with no calls to go by. */
@@ -950,9 +963,10 @@ export class TurnSnapshots {
         for (const [folder, e] of found) {
             const w = folder === root ? listed.find((x) => canonical(x.path) === canonical(root)) : others.find((x) => x.path === folder);
             const checked = w && (await this.checks.check(root, w));
-            if (checked && e.ran.length) for (const f of await committedWhile(checked, e.ran, deadline)) e.files.add(f);
-            if (!e.files.size) continue;
-            out.set(folder, { files: e.files, ...(folder !== root && checked ? { from: await headAt(checked, t.startedAt) } : {}) });
+            const committed = checked && e.ran.length ? (await committedWhile(checked, e.ran, deadline)).files : new Set<string>();
+            const files = new Set([...e.files, ...committed]);
+            if (!files.size) continue;
+            out.set(folder, { files, edited: e.files, committed, ...(folder !== root && checked ? { from: await headAt(checked, t.startedAt) } : {}) });
         }
         return out;
     }
@@ -3235,7 +3249,7 @@ export class TurnSnapshots {
             // what its calls wrote or committed here (pastWork), a file it committed after an earlier turn changed it too.
             const own = await Promise.all(during.map(async (t) => {
                 const old = !t.attributed && (await this.pastWork(t));
-                if (old) return [...(old.get(t.start.root ?? this.root!)?.files ?? [])];
+                if (old) return this.ownPast(t, old.get(t.start.root ?? this.root!));
                 const theirs = new Set(t.notOurs ?? []);
                 return t.changed?.filter((p) => !theirs.has(p)) ?? [];
             }));

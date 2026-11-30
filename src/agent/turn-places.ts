@@ -477,20 +477,20 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     const place: TurnPlace = { path: w.path, ...(w.main ? { main: true as const } : {}), ...(w.branch ? { branch: w.branch } : {}) };
     const from = await headAt(w, turn.startedAt, turn.since, turn.mark);
     if (!from) return place;
-    const info = await inTime(gitChanges(w.real, { scope: "branch", from }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
-    if (!info?.repo || !info.base) return place;
-    // An edit makes no commit: commits there during the turn (another session's) aren't its, when it only edited there.
-    const head = turn.files ? undefined : await headOf(w.gitDir);
-    const moved = head?.oid && head.oid !== from;
-    const committed = moved ? await namesBetween(w, from, deadline) : new Set<string>();
-    if (!committed) return place;
-    // Written during the turn and not committed since: what its commits hold is counted by them, not what a merge wrote.
-    const open = moved ? await uncommitted(w, deadline) : undefined;
-    if (moved && !open) return place;
-    const notCommitted = (f: GitChangesInfo["files"][number]) => !open || f.change === "untracked" || open.has(f.path);
-    // Written during the turn: an edit it named that didn't go through left the file as it was.
-    const during = await writtenSince(w, info.files.map((f) => f.path), turn.since, deadline);
-    const ours = info.files.filter((f) => (turn.files ? turn.files.has(f.path) && (during === undefined || during.has(f.path)) : !turn.theirs?.has(f.path) && (committed.has(f.path) || (notCommitted(f) && (during === undefined || during.has(f.path))))));
+    // Its own commits there during it (its reflog: not merges, fast-forwards, pulls or rebases, which bring others' work);
+    // an edit makes none, so commits there during a turn that only edited (another session's) aren't its.
+    const own = turn.files ? { files: new Set<string>(), commits: 0 } : await committedWhile(w, [[turn.startedAt, Date.now()]], deadline, turn.mark);
+    // What's not committed now, read as the diff reader reads it (no repository program runs): written during the turn, its.
+    const open = turn.files ? undefined : await inTime(gitChanges(w.real, { scope: "uncommitted" }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
+    if (!turn.files && !open?.repo) return place;
+    const candidates = turn.files ? [...turn.files] : [...new Set([...own.files, ...open!.files.map((f) => f.path)])];
+    const during = await writtenSince(w, candidates, turn.since, deadline);
+    const written = (p: string) => during === undefined || during.has(p);
+    const mine = candidates.filter((p) => (turn.files ? written(p) : !turn.theirs?.has(p) && (own.files.has(p) || written(p))));
+    // Just those, from where it stood as the turn began: before the list's cap, however much else changed there.
+    const info = mine.length ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
+    if (mine.length && (!info?.repo || !info.base)) return place;
+    const ours = info?.files ?? [];
     place.from = from;
     place.files = ours.length;
     place.added = ours.reduce((n, f) => n + f.added, 0);
@@ -499,27 +499,8 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     place.paths = ours.map((f) => f.path);
     const renamed = ours.filter((f) => f.from !== undefined);
     if (renamed.length) place.renamed = Object.fromEntries(renamed.map((f) => [f.path, f.from!]));
-    if (moved) {
-        const commits = await run(w.real, ["rev-list", "--count", `${from}..HEAD`, "--"], { deadline, pin: w }).catch(() => undefined);
-        const count = Number(commits?.out.toString().trim());
-        if (commits && !commits.code && Number.isSafeInteger(count) && count > 0) place.commits = count;
-    }
+    if (own.commits) place.commits = own.commits;
     return place;
-}
-
-/** The files that differ between two commits (renames as two paths); undefined when git can't say in time. */
-async function namesBetween(w: Checked, from: string, deadline: number): Promise<Set<string> | undefined> {
-    // Its own commits on its branch since then, not merges: what a merge brings in (main's work, say) isn't the turn's.
-    const r = await run(w.real, ["log", "--first-parent", "--no-merges", "--no-renames", "--format=", "--name-only", "-z", `${from}..HEAD`, "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
-    if (!r || r.code || r.cut) return undefined;
-    return new Set(r.out.toString("utf-8").split("\0").map((f) => f.replace(/^\n+/, "")).filter(Boolean));
-}
-
-/** The tracked files that differ from HEAD (staged or not): not committed yet. Undefined when git can't say in time. */
-async function uncommitted(w: Checked, deadline: number): Promise<Set<string> | undefined> {
-    const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
-    if (!r || r.code || r.cut) return undefined;
-    return new Set(r.out.toString("utf-8").split("\0").filter(Boolean));
 }
 
 /**
@@ -574,30 +555,33 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
 }
 
 /**
- * The files a worktree's commits changed while any of `spans` ran (Date.now() times, [from, to]), by its reflog's times
- * (to the second): commits, cherry-picks and reverts; not merges, pulls or rebases (what they bring in is others' work),
- * nor checkouts or resets (a branch switched isn't work). For an old turn's commands (TurnSnapshots.pastWork): what they committed there is theirs.
+ * The files a worktree's own commits changed while any of `spans` ran (Date.now() times, [from, to]), by its reflog's
+ * times (to the second), or after `mark` (where its reflog ended as a turn began) when it's this worktree's: commits,
+ * cherry-picks and reverts; not merges, fast-forwards, pulls or rebases (what they bring in is others' work), nor
+ * checkouts or resets (a branch switched isn't work). And how many commits. A turn's (summarize), or an old turn's
+ * commands' (TurnSnapshots.pastWork).
  */
-export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number): Promise<Set<string>> {
-    const out = new Set<string>();
+export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number, mark?: ReflogMark): Promise<{ files: Set<string>; commits: number }> {
+    const files = new Set<string>();
     const log = await readRegular(join(w.gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
-    if (!log?.buf) return out;
+    if (!log?.buf) return { files, commits: 0 };
+    const marked = mark && mark.gitDir === w.gitDir && Number.isSafeInteger(mark.size) && mark.size >= 0 && mark.size <= log.buf.length ? mark.size : undefined;
     // To the second it began and the one it ended in (not the next: another's commit then isn't its).
     const during = (at: number) => spans.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000));
     const moves: [string, string][] = [];
-    for (const line of log.buf.toString("utf-8").split("\n")) {
+    for (const line of log.buf.subarray(marked ?? 0).toString("utf-8").split("\n")) {
         const m = REFLOG_LINE.exec(line);
-        if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || !during(Number(m[3])) || !COMMITTING.test(line.slice(m[0].length))) continue;
+        if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || (marked === undefined && !during(Number(m[3]))) || !COMMITTING.test(line.slice(m[0].length))) continue;
         moves.push([m[1]!, m[2]!]);
     }
     for (const [a, b] of moves.slice(0, MAX_MOVES)) {
         const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", a, b, "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
-        if (r && !r.code && !r.cut) for (const f of r.out.toString("utf-8").split("\0")) if (f) out.add(f);
+        if (r && !r.code && !r.cut) for (const f of r.out.toString("utf-8").split("\0")) if (f) files.add(f);
     }
-    return out;
+    return { files, commits: moves.length };
 }
 /** A reflog entry that makes a commit of its own (its message's start): not a merge, pull or rebase (others' work brought in), nor a move. */
-const COMMITTING = /^(?:commit(?: \((?:amend|initial)\))?|cherry-pick|revert):/;
+const COMMITTING = /^(?:commit(?: \((?:amend|initial|cherry-pick)\))?|cherry-pick|revert):/;
 /** Commits read for one turn, at most. */
 const MAX_MOVES = 64;
 

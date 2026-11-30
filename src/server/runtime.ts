@@ -20,7 +20,7 @@ import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFro
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync } from "fs";
 import { basename, join } from "path";
-import { Agent, movedTo, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
+import { Agent, movedTo, writesOf, type CliAt, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
 import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan } from "../agent/rewind-files";
@@ -3639,7 +3639,7 @@ export class Runtime {
     }
 
     /** Where the agent CLI worked as each past turn began, by its turn's id: walked once, from the session's start (movedTo). */
-    private pastHere?: Map<string, string>;
+    private pastHere?: Map<string, CliAt>;
     /** The repository's .claude/worktrees ("" when there's none), once asked (pastCalls). */
     private managedWorktrees?: string;
 
@@ -3649,8 +3649,6 @@ export class Runtime {
      */
     private pastCalls(snapshotId: number): PastCall[] | undefined {
         if (this.closed || !this.view) return undefined;
-        const t = this.view.turns.find((x) => x.snapshotId === snapshotId);
-        if (!t) return undefined;
         // Not until its earlier turns are in (they're built after it opens): where it worked depends on them. Those still
         // in the store are read as when the window asks for them.
         if (this.earlierBuilt) return undefined;
@@ -3661,8 +3659,12 @@ export class Runtime {
                 return undefined;
             }
         }
-        // Claude Code moves with its own worktree tools at once; another CLI, by Cavvy's, from its next turn.
-        const atOnce = baseCli(parseModelRef(this.session.model ?? "")?.provider ?? "") === "claude-code";
+        const t = this.view.turns.find((x) => x.snapshotId === snapshotId);
+        if (!t) return undefined;
+        // Claude Code (its own worktree tools) and Cavvy's own agent move at once; another CLI, by Cavvy's tools, from its
+        // next turn. By the session's model: a turn doesn't keep its own.
+        const provider = parseModelRef(this.session.model ?? "")?.provider ?? "";
+        const atOnce = !agentCli(provider) || baseCli(provider) === "claude-code";
         const own = this.ws.cwd;
         // Where EnterWorktree makes them: asked only when one of its calls needs it, once.
         const worktrees = () => {
@@ -3677,17 +3679,17 @@ export class Runtime {
         };
         if (!this.pastHere) {
             this.pastHere = new Map();
-            let here = own;
+            let at: CliAt = { here: own, root: own };
             for (const x of this.view.turns) {
-                this.pastHere.set(x.id, here);
-                let next: string | undefined;
+                this.pastHere.set(x.id, at);
+                let next: CliAt | undefined;
                 for (const b of this.whole(x).blocks) {
                     if (b.t !== "tool") continue;
-                    const to = movedTo(b, here, own, worktrees);
-                    if (to && atOnce) here = to;
+                    const to = movedTo(b, at, own, worktrees);
+                    if (to && atOnce) at = to;
                     else if (to) next = to;
                 }
-                if (next) here = next;
+                if (next) at = next;
             }
         }
         const out: PastCall[] = [];
@@ -3699,16 +3701,17 @@ export class Runtime {
             const named = b.startedAt === undefined ? [] : w.named;
             if (files.length || named.length) out.push({ files, named, ...(b.startedAt !== undefined ? { at: b.startedAt, until: b.startedAt + (b.durationMs ?? 0) } : {}) });
         };
-        let here = this.pastHere.get(t.id) ?? own;
+        const start = this.pastHere.get(t.id) ?? { here: own, root: own };
+        let at = start;
         // Where each sub-agent began: where its caller worked when it called it (by the call's id, the agent's).
         const began = new Map<string, string>();
         for (const b of this.whole(t).blocks) {
             if (b.t !== "tool") continue;
-            if (runsAgent(b.name)) began.set(b.id, here);
-            add(b, here);
-            if (atOnce) here = movedTo(b, here, own, worktrees) ?? here;
+            if (runsAgent(b.name)) began.set(b.id, at.here);
+            add(b, at.here);
+            if (atOnce) at = movedTo(b, at, own, worktrees) ?? at;
         }
-        for (const a of this.view.agents) if (a.turnId === t.id) for (const b of this.agentFull(a).blocks) if (b.t === "tool") add(b, began.get(a.id) ?? this.pastHere.get(t.id) ?? own);
+        for (const a of this.view.agents) if (a.turnId === t.id) for (const b of this.agentFull(a).blocks) if (b.t === "tool") add(b, began.get(a.id) ?? start.here);
         return out;
     }
 
