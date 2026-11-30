@@ -32,7 +32,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "pat
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
-import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
 import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession } from "../config/trust";
 import { fireHooks } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, newSessionId, type Line } from "../agent/session";
@@ -2531,7 +2531,9 @@ export class Engine {
      * its branch without asking.
      */
     private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }): Promise<WorktreeMarker | undefined> {
-        // As the setting is now, not as an open workspace last read it.
+        // As the setting is now, not as an open workspace last read it; asked, not assumed, while a file that could hold
+        // it can't be read.
+        if ((["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
         if (worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
         const marker = readMarker(found.worktree.path);
         if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;

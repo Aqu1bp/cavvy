@@ -212,6 +212,9 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
         const k = await own("kept", { worktree: { cleanup: "ask" } });
         try {
             expect((await k.call<ArchiveOffer>("session.archiveOffer")).unused).toBeUndefined();
+            // A settings file that can't be read could say "ask": asked, not assumed "auto".
+            writeFileSync(join(iso.home, "settings.json"), "{ not json");
+            expect((await k.call<ArchiveOffer>("session.archiveOffer")).unused).toBeUndefined();
         } finally {
             writeFileSync(join(iso.home, "settings.json"), "{}");
             await k.engine.stop();
