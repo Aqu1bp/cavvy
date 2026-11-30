@@ -300,7 +300,8 @@ interface GuiStore extends SnoozeStore, SettleStore {
     unusedRemoved?: Record<string, UnusedRemoved>;
 }
 
-interface UnusedRemoved { main: string; path: string; marker: WorktreeMarker }
+/** `restoredAt`: its Git entry's time once it's made again (putBackWorktree), till its session's opened. */
+interface UnusedRemoved { main: string; path: string; marker: WorktreeMarker; restoredAt?: number }
 
 /** Worktrees removed as unused remembered; an older one's session can't be opened again (its folder's gone), as before. */
 const MAX_UNUSED_REMOVED = 500;
@@ -2490,10 +2491,21 @@ export class Engine {
         if (!run) {
             const removed = readStore().unusedRemoved?.[id];
             if (!removed || !within(removed.path)(this.sessionWhere(id).cwd)) return undefined;
+            const entry = async () => (await madeWorktrees(removed.main).catch((): MadeWorktree[] => [])).find((w) => w.path === removed.path);
             const back = async () => {
-                if (!isDir(removed.path)) await restoreWorktree(removed, this.o.log);
-                const made = (await madeWorktrees(removed.main).catch((): MadeWorktree[] => [])).find((w) => w.path === removed.path);
-                return { path: removed.path, at: made?.at };
+                // Made again before (its session's open failed after, say): that one, not another made in its folder since.
+                if (isDir(removed.path)) {
+                    const at = (await entry())?.at;
+                    if (removed.restoredAt === undefined || at !== removed.restoredAt) throw new RpcError("Another worktree is in its folder now.", "path_exists");
+                    return { path: removed.path, at };
+                }
+                await restoreWorktree(removed, this.o.log);
+                const at = (await entry())?.at;
+                updateStore((s) => {
+                    const r = s.unusedRemoved?.[id];
+                    if (r) r.restoredAt = at;
+                });
+                return { path: removed.path, at };
             };
             run = back().finally(() => this.puttingBack.delete(id));
             this.puttingBack.set(id, run);
