@@ -145,6 +145,12 @@ describe("onBranchOfItsOwn", () => {
         expect(await onBranchOfItsOwn(at("old"), "feat/old")).toBe(false);
         // A new branch, from another's: that one's commits aren't either.
         expect(await onBranchOfItsOwn(at("on-side"), "feat/on-side")).toBe(false);
+        // One made since in its worktree, from a commit made there: its own; from another's commit there: not.
+        git(join(base, "new"), "commit", "-q", "--allow-empty", "-m", "its work");
+        git(join(base, "new"), "checkout", "-q", "-b", "feat/new-2");
+        expect(await onBranchOfItsOwn(at("new"), "feat/new-2")).toBe(true);
+        git(join(base, "on-side"), "checkout", "-q", "-b", "feat/on-side-2");
+        expect(await onBranchOfItsOwn(at("on-side"), "feat/on-side-2")).toBe(false);
     });
 });
 

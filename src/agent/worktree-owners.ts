@@ -185,18 +185,28 @@ function named(text: string, name: string, part: RegExp): boolean {
 }
 
 /**
- * The session made the worktree on a branch of its own, from the main branch: its branch was created as the worktree
- * was (its reflog's first entry, to the second), at a commit the main branch was at (local or the remote's, as their
- * reflogs have it). Then everything on that branch is the session's: the Branch view counts it. Not a worktree on a
- * branch that was there already, nor one detached at another's commit. Read from git's files: no git is run.
+ * The worktree (one the session made) is on a branch of the session's own: made as the worktree was or since (its
+ * reflog's first entry, to the second; `git worktree add -b` makes it just before), from a commit the main branch was
+ * at (local or the remote's, as their reflogs have it) or one committed in this worktree. Then everything on it is the
+ * session's: the Branch view counts it. Not a branch that was there already, nor one from another's commit (another
+ * branch, a detached checkout of one). Read from git's files: no git is run.
  */
 export async function onBranchOfItsOwn(w: MadeWorktree, branch: string): Promise<boolean> {
     const common = dirname(dirname(w.gitDir));
     const first = /^0+ ([0-9a-f]{40,64}) .*?> (\d+) [+-]\d{4}/.exec(await firstLine(join(common, "logs", "refs", "heads", branch)))?.slice(1);
-    // `git worktree add -b` makes the branch just before the worktree; its reflog has the second.
-    const before = first ? w.at - Number(first[1]) * 1000 : NaN;
-    if (!first || !(before >= -1000 && before <= 2000)) return false;
-    return (await mainTips(common)).has(first[0]!);
+    if (!first || Number(first[1]) * 1000 < w.at - 1000) return false;
+    return (await mainTips(common)).has(first[0]!) || (await committedIn(w)).has(first[0]!);
+}
+
+/** The commits made in a worktree (its HEAD's reflog): commits, cherry-picks, reverts, not what a checkout or reset moved it to. */
+async function committedIn(w: MadeWorktree): Promise<Set<string>> {
+    const out = new Set<string>();
+    const r = await readRegular(join(w.gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
+    for (const line of r?.buf?.toString("utf-8").split("\n") ?? []) {
+        const m = /^[0-9a-f]+ ([0-9a-f]{40,64}) [^\t]*\t(.*)$/.exec(line);
+        if (m && /^(?:commit(?: \([^)]*\))?|cherry-pick|revert):/.test(m[2]!)) out.add(m[1]!);
+    }
+    return out;
 }
 
 /** A reflog's first line; none for one too long to read whole (unknown, then). */
