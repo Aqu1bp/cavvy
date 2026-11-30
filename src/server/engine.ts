@@ -84,7 +84,7 @@ import { isReadOnly, type ToolResult } from "../tools/types";
 import type { LentCall, LentResult } from "../servers/watch";
 import { askedModel, peerOps, type PeerHost } from "./session-peers";
 import type { TurnEndReason } from "../agent/agent";
-import { knownOf, SUGGEST_LIMITS, taskSlug, type KnownSuggestion } from "../agent/suggestions";
+import { knownOf, quotedTitle, SUGGEST_LIMITS, taskSlug, type KnownSuggestion } from "../agent/suggestions";
 import { checkMessage, narrowerMode, PeerError, projectOf, type FarPeers } from "../agent/peers";
 import { findMatch } from "../permissions/rules";
 import { getServer, listServers, requireServer, SERVER_NAME } from "../servers/store";
@@ -339,7 +339,7 @@ function runOutcome(rt: Runtime): RunOutcome {
 function waitingBySession(store: GuiStore): Map<string, number> {
     const out = new Map<string, number>();
     const since = Date.now() - SUGGEST_LIMITS.knownMs;
-    for (const k of store.suggested ?? []) if (k.state === "pending" && k.at >= since) out.set(k.session, (out.get(k.session) ?? 0) + 1);
+    for (const k of store.suggested ?? []) if (k.state === "pending" && k.at >= since && !k.trashed) out.set(k.session, (out.get(k.session) ?? 0) + 1);
     return out;
 }
 
@@ -2139,9 +2139,10 @@ export class Engine {
                 keepCliLinks([file]);
                 trashSession(id, flags);
                 trashed = true;
-                // What it suggested no longer counts as suggested for the other sessions in its repository.
+                // What it suggested doesn't count as suggested for the other sessions in its repository while it's in
+                // the trash: kept, for when it's put back (session.restore).
                 if (readStore().suggested?.some((k) => k.session === id)) updateStore((s) => {
-                    s.suggested = (s.suggested ?? []).filter((k) => k.session !== id);
+                    s.suggested = (s.suggested ?? []).map((k) => (k.session === id ? { ...k, trashed: true as const } : k));
                 });
             } finally {
                 release();
@@ -2500,8 +2501,10 @@ export class Engine {
      */
     suggestionsKept(rt: Runtime) {
         if (rt.side || rt.guest) return;
-        const now = knownOf(projectOf(rt.ws.cwd), rt.id, rt.session.suggestions.values(), rt.title);
         const had = (readStore().suggested ?? []).filter((k) => k.session === rt.id);
+        // Nothing suggested, nothing kept: the usual case, asked before every prompt.
+        if (!rt.session.suggestions.size && !had.length) return;
+        const now = knownOf(projectOf(rt.ws.cwd), rt.id, rt.session.suggestions.values(), rt.title);
         if (JSON.stringify(had) === JSON.stringify(now)) return;
         const since = Date.now() - SUGGEST_LIMITS.knownMs;
         updateStore((s) => {
@@ -2515,7 +2518,7 @@ export class Engine {
         if (!all?.length) return [];
         const project = projectOf(cwd);
         const since = Date.now() - SUGGEST_LIMITS.knownMs;
-        return all.filter((k) => k.project === project && k.at >= since);
+        return all.filter((k) => k.project === project && k.at >= since && !k.trashed);
     }
 
     /** The windows each kept refused prompt was sent to (keepRefusedPrompt): each is sent it once. */
@@ -2768,7 +2771,7 @@ export class Engine {
             // What that session has put to the user besides this one (waiting, started or dismissed): each has its card
             // there, so it isn't suggested again from here. Known when that session is on this machine.
             const own = origin.key.slice(origin.session.length + 1);
-            const others = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").map((r) => `“${visible(r.title).text}”`).slice(-SUGGEST_LIMITS.pending) : [];
+            const others = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").map((r) => `“${quotedTitle(r.title)}”`).slice(-SUGGEST_LIMITS.pending) : [];
             // Told here: not again by what every session in the repository is told (Runtime.tellSuggested).
             if (suggester) next.knowsSuggestionsOf(suggester.id);
             if (others.length) note.push(`That session has also suggested ${others.length === 1 ? "this" : "these"} to the user, each as its own card: ${others.join(", ")}. Don't suggest ${others.length === 1 ? "it" : "them"} again from here.`);
@@ -4887,6 +4890,8 @@ export class Engine {
                     if (flags.snoozedUntil !== undefined && flags.snoozedUntil > this.now()) s.snoozed = { ...s.snoozed, [id]: { until: flags.snoozedUntil } };
                     // Brought back: not settled by itself straight away for having been idle.
                     notePlay(s, id, this.now());
+                    // What it suggested counts again, for its row and for the other sessions in its repository.
+                    if (s.suggested?.some((k) => k.session === id)) s.suggested = s.suggested.map(({ trashed, ...k }) => (k.session === id ? k : { ...k, ...(trashed ? { trashed } : {}) }));
                 });
                 if (flags.snoozedUntil !== undefined) this.armAlarm();
                 // In whichever list it's in: without its flags saved, it's back as an active one.

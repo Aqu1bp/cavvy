@@ -2891,6 +2891,8 @@ export class Runtime {
         if (!t || this.closed) return;
         this.session.setTitle(t);
         this.setState({ title: t });
+        // Where its suggestions' cards are, as the other sessions in its repository are told.
+        this.engine.suggestionsKept(this);
         this.engine.sessionChanged(this);
     }
 
@@ -3130,6 +3132,8 @@ export class Runtime {
                 }
                 break;
             case "notice":
+                // Its CLI compacted by itself, mid-turn: what its agent knew is already suggested went with it (compacted()).
+                if (e.data?.compacted) this.toldSuggested.clear();
                 this.notice(e.message, e.level, e.data);
                 break;
             case "peer_message": {
@@ -4229,7 +4233,12 @@ export class Runtime {
         this.engine.suggestionsKept(this);
         // Not the one this session was started to do.
         const own = this.session.meta.suggestedBy?.key;
-        const news = this.engine.suggestedIn(this.ws.cwd).filter((k) => own !== `${k.session}#${k.id}` && !this.toldSuggested.has(`${k.session}#${k.id}`));
+        // As many as one note takes, the latest: the rest with the next prompt.
+        const news = this.engine
+            .suggestedIn(this.ws.cwd)
+            .filter((k) => own !== `${k.session}#${k.id}` && !this.toldSuggested.has(`${k.session}#${k.id}`))
+            .sort((a, b) => a.at - b.at)
+            .slice(-SUGGEST_LIMITS.told);
         const note = knownNote(news, this.id);
         if (!note) return;
         for (const k of news) this.toldSuggested.add(`${k.session}#${k.id}`);
