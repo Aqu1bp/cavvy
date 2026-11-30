@@ -543,6 +543,8 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     mergeBrowser(merged, layers, user);
     // Any layer can turn the simulator off; none can turn it back on.
     if (layers.some((l) => !simulatorEnabled(l))) merged.simulator = { enabled: false };
+    // Nor suggested tasks: the user's switch isn't undone by a project's file, and a project can turn them off for itself.
+    if (layers.some((l) => l.suggestTasks === false)) merged.suggestTasks = false;
     mergeSandbox(merged, layers, user);
     mergeMcpApprovals(merged, trusted ? [user, local] : [user]);
     const unreadable = userFile.unreadable || userFile.empty ? settingsPath("user", cwd) : localFile.unreadable || localFile.empty ? settingsPath("local", cwd) : undefined;
