@@ -37,6 +37,14 @@ export function turnInPlace(info: GitChangesInfo, place: TurnPlace, turnId: numb
     return out;
 }
 
+/** The diff reader's answer for a worktree as the session's work there (TurnSnapshots.sessionIn): only its turns' files. */
+export function sessionInPlace(info: GitChangesInfo, paths: readonly string[]): GitChangesInfo {
+    const ours = new Set(paths);
+    const files = info.files.filter((f) => ours.has(f.path));
+    // Not a base of its own: it's counted from where the session began there, not against a branch.
+    return { ...info, scope: "session", sessionShown: true, base: undefined, files, added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0), more: 0 };
+}
+
 /** The files a place lists, the most lines changed first. */
 const TOP = 6;
 /** A token that couldn't be taken: neither it nor what it's compared with says anything. */
