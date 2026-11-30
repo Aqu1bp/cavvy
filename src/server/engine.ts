@@ -1467,11 +1467,13 @@ export class Engine {
     /**
      * A new session in a worktree of its own: a new branch from the folder's commit (or origin/HEAD, as the
      * `worktree.baseRef` setting says), named from `about` (its first message), made as `cavvy --worktree` makes one.
-     * The folder's trust is asked first; a session that then can't start leaves no worktree behind.
+     * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
+     * start leaves no worktree behind.
      */
     private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId }): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
+        if (!gitRoot(from)) return await this.createSession(from, opts);
         this.checkTrust(from);
         const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
         const { branchPrefix, baseRef } = worktreeSettings(settings);

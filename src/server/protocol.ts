@@ -2697,7 +2697,10 @@ export interface Methods {
     "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
-    /** `worktree`: in a worktree of its own, on a new branch named from `about` (its first message); see ProjectInfo.ownWorktree. */
+    /**
+     * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
+     * a Git repository; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
+     */
     "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */

@@ -1396,18 +1396,11 @@ export function ownWorktreeFor(cwd: string | undefined, on: string | undefined):
 }
 export const homeOwnWorktree = () => ownWorktreeFor(app.homeCwd, homeOn());
 /**
- * Whether a session sent from `cwd` on Home's machine as it was (`at`) gets a worktree of its own: as Home inspected the
- * folder, or asked of its machine now when Home hasn't yet. Undefined when that can't be told.
+ * A session sent from `cwd` on `on` asks for a worktree of its own unless the user picked the folder itself: its server
+ * makes one in a Git repository and works in the folder elsewhere (an older one ignores the ask). What Home shows of it
+ * (homeInspected) doesn't decide it, so a folder not inspected yet, or a server updated since, isn't sent the wrong way.
  */
-export async function ownWorktreeAt(cwd: string, at: HomeAt): Promise<boolean | undefined> {
-    const key = homeKey(cwd, at.there?.on);
-    if (homeInspected()?.key !== key) {
-        const info = await (at.there?.link ?? rpc).call("projects.inspect", { path: cwd }).catch(() => undefined);
-        if (!info) return undefined;
-        if (homeInspected()?.key !== key) setHomeInspected({ key, own: Boolean(info.ownWorktree) });
-    }
-    return ownWorktreeFor(cwd, at.there?.on);
-}
+export const asksOwnWorktree = (cwd: string, on: string | undefined) => homeDirect() !== homeKey(cwd, on);
 
 /**
  * Make a session in `cwd`, on Home's machine as it was when `at` was taken (the user may have moved on since).

@@ -142,15 +142,14 @@ describe("session.create with a worktree of its own", () => {
         }
     });
 
-    test("a folder that isn't a repository: refused, with what to do, and nothing made", async () => {
+    test("a folder that isn't in a repository: the session works in the folder itself, as without it", async () => {
         const plain = join(folders, "plain");
         mkdirSync(plain, { recursive: true });
         const engine = new Engine();
         try {
-            const err = await engine.handle(client(engine), "session.create", { cwd: plain, worktree: { about: "anything" } }).catch((e) => e);
-            expect(err.code).toBe("worktree_failed");
-            expect(err.message).toStartWith("Couldn't make a worktree: ");
-            expect(engine.runtimes.size).toBe(0);
+            const snap = (await engine.handle(client(engine), "session.create", { cwd: plain, worktree: { about: "anything" } })) as SessionSnapshot;
+            expect(snap.state.cwd).toBe(plain);
+            expect((engine.runtimes.get(snap.state.id) as any).session.meta.from).toBeUndefined();
         } finally {
             await engine.stop();
         }
