@@ -93,7 +93,7 @@ import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit"
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
 import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
-import { callText, lastMoved, MADE_SLACK_MS, madeBy, madeWorktrees, ownedPath, sameMade, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
+import { callText, lastMoved, MADE_SLACK_MS, madeBy, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import type {
     AgentRun,
@@ -3617,16 +3617,19 @@ export class Runtime {
             // Where it made worktrees, only those are its own: another's there (its turns ran as that one worked) isn't.
             const made = await this.owned();
             const owned = made.map((m) => m.path);
+            // Where no turn recorded its work: the one on a branch of its own that last moved.
+            const ownBranch = made.filter((m) => m.ownBranch);
             let latest: string | undefined;
-            if (made.length) {
-                const moved = await Promise.all(made.map((m) => lastMoved(m.made)));
-                latest = owned[moved.indexOf(Math.max(...moved))];
+            if (ownBranch.length) {
+                const moved = await Promise.all(ownBranch.map((m) => lastMoved(m.made)));
+                latest = ownBranch[moved.indexOf(Math.max(...moved))]!.path;
             }
             const path = await this.turnSnapshots()?.workedIn(made.length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
             if (path === undefined || this.closed) return undefined;
-            // One it made, as git's files for it have it (no git run); another, as `git worktree list` does.
+            // One it made, as git's files for it have it (no git run): its branch counted whole where it's of its own
+            // (owned), else what the session changed there. Another, as `git worktree list` has it.
             const mine = made.find((m) => ownedPath([m.made.path], path));
-            const w = mine ? { ...mine.now, owned: true as const } : this.worktreeAt(path);
+            const w = mine ? { ...mine.now, ...(mine.ownBranch ? { owned: true as const } : {}) } : this.worktreeAt(path);
             return w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined;
         } catch {
             return undefined;
@@ -3637,12 +3640,13 @@ export class Runtime {
      * The worktrees the session made (noteMade, backfillMade) that are still there, as they were made: its own, each as
      * it is now. Not one whose folder was deleted (git lists it till it's pruned), or is another's now.
      */
-    private async owned(): Promise<{ path: string; made: MadeWorktree; now: WorkingIn }[]> {
+    private async owned(): Promise<{ path: string; made: MadeWorktree; now: WorkingIn; ownBranch: boolean }[]> {
         if (!this.session.made.length) return [];
         const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
         const mine = made.filter((w) => this.session.made.some((m) => sameMade(m, w)));
         const now = await Promise.all(mine.map(worktreeNow));
-        return mine.flatMap((w, i) => (now[i] ? [{ path: w.path, made: w, now: now[i]! }] : []));
+        const own = await Promise.all(mine.map((w, i) => (now[i]?.branch ? onBranchOfItsOwn(w, now[i]!.branch!) : false)));
+        return mine.flatMap((w, i) => (now[i] ? [{ path: w.path, made: w, now: now[i]!, ownBranch: own[i]! }] : []));
     }
 
     /**
@@ -5630,9 +5634,10 @@ export class Runtime {
             } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, this.turnSnapshots());
             // A turn of a session that made worktrees lists only those (and the main checkout, shared): another's it
             // ran beside isn't its work.
-            if (!other && info.places?.length) {
-                const owned = (await this.owned()).map((m) => m.path);
-                if (owned.length) info = { ...info, places: info.places.filter((p) => p.main || ownedPath(owned, p.path)) };
+            // One it made and removed since was its own as the turn ran.
+            if (!other && info.places?.length && this.session.made.length) {
+                const made = this.session.made.map((m) => m.path);
+                info = { ...info, places: info.places.filter((p) => p.main || ownedPath(made, p.path)) };
             }
             // Cut to what was asked for only as it's sent: the diff made (and kept, and shared) is the whole one.
             return this.gitHandles.shown(rest.path === undefined ? replyLines(info, { lines, summary }) : info, root);

@@ -1040,6 +1040,8 @@ export class Session {
             fastMode: this.savedFastMode,
             title: this.title,
             workdir: this.workdir,
+            made: this.made,
+            madeScanned: this.madeScanned,
             goal: this.goal,
             plans: this.plans,
             planLinks: this.planLinks,
@@ -1070,6 +1072,9 @@ export class Session {
         this.fastMode = this.savedFastMode = st.fastMode;
         this.title = st.title;
         this.workdir = st.workdir;
+        // A checkpoint from before these were kept: none (its lines come after it, if any).
+        this.made = st.made ?? [];
+        this.madeScanned = st.madeScanned ?? false;
         this.goal = st.goal;
         this.plans = st.plans;
         this.planLinks = st.planLinks;
@@ -1343,6 +1348,8 @@ interface SessionState {
     fastMode?: boolean;
     title?: string;
     workdir?: string;
+    made?: { path: string; at: number }[];
+    madeScanned?: boolean;
     goal?: GoalRecord;
     plans: PresentedPlan[];
     planLinks: PlanLink[];

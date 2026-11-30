@@ -13,7 +13,7 @@ const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { Session } = await import("../src/agent/session");
 const { storedFirst } = await import("../src/server/runtime");
-const { madeWorktrees, madeBy, namesWorktree, commonDirOf, lastMoved, worktreeNow } = await import("../src/agent/worktree-owners");
+const { madeWorktrees, madeBy, namesWorktree, commonDirOf, lastMoved, worktreeNow, onBranchOfItsOwn } = await import("../src/agent/worktree-owners");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
 
@@ -127,6 +127,27 @@ describe("madeWorktrees", () => {
     });
 });
 
+describe("onBranchOfItsOwn", () => {
+    test("a branch made with the worktree from the main branch; not one there already, nor one from another branch", async () => {
+        const { base, main } = repo("own-branch");
+        git(main, "branch", "feat/old");
+        git(main, "worktree", "add", "-q", "-b", "feat/side", join(base, "side"));
+        git(join(base, "side"), "commit", "-q", "--allow-empty", "-m", "side work");
+        // Branches made a while before their worktrees (a reflog's time is to the second).
+        await Bun.sleep(3100);
+        git(main, "worktree", "add", "-q", "-b", "feat/new", join(base, "new"));
+        git(main, "worktree", "add", "-q", join(base, "old"), "feat/old");
+        git(main, "worktree", "add", "-q", "-b", "feat/on-side", join(base, "on-side"), "feat/side");
+        const made = await madeWorktrees(main);
+        const at = (name: string) => made.find((w) => w.path === join(base, name))!;
+        expect(await onBranchOfItsOwn(at("new"), "feat/new")).toBe(true);
+        // On a branch that was there already: its earlier commits aren't the session's.
+        expect(await onBranchOfItsOwn(at("old"), "feat/old")).toBe(false);
+        // A new branch, from another's: that one's commits aren't either.
+        expect(await onBranchOfItsOwn(at("on-side"), "feat/on-side")).toBe(false);
+    });
+});
+
 describe("madeBy", () => {
     const w = { path: "/r/wt-pricing", at: 10_000, branch: "feat/pricing", gitDir: "/r/.git/worktrees/wt-pricing" };
     test("a worktree made while the call ran, that it names by its folder's or its branch's name", () => {
@@ -144,9 +165,21 @@ describe("madeBy", () => {
         expect(madeBy([w], [call("ls ../wt-pricing", 11_500, 12_000)])).toEqual([]);
     });
 
-    test("a name as a word of its own, not part of a longer one", () => {
-        expect(namesWorktree("cd /r/wt-pricing/src", w)).toBe(true);
+    test("a path that ends at its folder, or its branch, not a folder of that name inside another path", () => {
+        expect(namesWorktree("cd /r/wt-pricing && ls", w)).toBe(true);
         expect(namesWorktree('"../wt-pricing"', w)).toBe(true);
+        expect(namesWorktree("cd /r/wt-pricing/src", { path: "/r/wt-pricing" })).toBe(false);
+        // A generic folder name inside another path (a test run naming gui/src/…) isn't the worktree `src`.
+        const src = { path: "/u/try/src" };
+        expect(namesWorktree("bun test gui/src/lib/picked.test.ts", src)).toBe(false);
+        expect(namesWorktree("git worktree add --detach ../try/src", src)).toBe(true);
+        expect(namesWorktree("git worktree add --detach /u/other/src", src)).toBe(false);
+        // Through a linked folder (/tmp for /private/tmp), and from a variable on.
+        expect(namesWorktree("git worktree add /tmp/x", { path: "/private/tmp/x" })).toBe(true);
+        expect(namesWorktree("M=$TMPDIR/main-base; git worktree add --detach $M", { path: "/var/t/main-base" })).toBe(true);
+        // A variable standing for part of its name; not one that's all of it.
+        expect(namesWorktree("for n in dialogs pages; do git worktree add -b r-$n ../remix-settings-$n; done", { path: "/u/remix-settings-pages" })).toBe(true);
+        expect(namesWorktree("git worktree add $WT", { path: "/u/anything" })).toBe(false);
         expect(namesWorktree("cd /r/wt-pricing-2", w)).toBe(false);
         expect(namesWorktree("cd /r/old-wt-pricing", w)).toBe(false);
         expect(namesWorktree("git switch feat/pricing-v2", { path: "/r/x", branch: "feat/pricing" })).toBe(false);
@@ -195,9 +228,15 @@ describe("a session's own worktrees", () => {
             expect(rt.session.made.map((m: { path: string }) => m.path)).toEqual([join(base, "own")]);
             await until(() => rt.view.state.workedIn !== undefined);
             expect(rt.view.state.workedIn).toEqual({ path: join(base, "own"), branch: "feat/own", owned: true });
+            // One it made detached (to look at a commit): its own, but what's counted there is what it changed.
+            const look = join(base, "look");
+            await send(engine, client(engine), rt, `justrun: git worktree add -q --detach ${look} && echo seen > ${join(look, "seen.txt")}`);
+            await until(() => rt.session.made.length === 2);
+            await until(() => rt.view.state.workedIn?.path === look);
+            expect(rt.view.state.workedIn).toEqual({ path: look, head: git(look, "rev-parse", "HEAD") });
             // Its folder deleted (git lists it till it's pruned): not one to show.
             rmSync(join(base, "own"), { recursive: true, force: true });
-            expect(await rt.owned()).toEqual([]);
+            expect((await rt.owned()).map((o: { path: string }) => o.path)).toEqual([look]);
         } finally {
             await engine.stop();
         }
@@ -218,6 +257,9 @@ describe("a session's own worktrees", () => {
             const turn = rt.turnSnapshots().list().at(-1);
             const info = await rt.gitChanges({ scope: "turn", turnId: turn.id });
             expect(info.places.map((p: { branch: string }) => p.branch)).toEqual(["feat/own"]);
+            // Removed since: it was its own as the turn ran.
+            git(main, "worktree", "remove", "--force", own);
+            expect((await rt.gitChanges({ scope: "turn", turnId: turn.id })).places.map((p: { branch: string }) => p.branch)).toEqual(["feat/own"]);
 
             // One that made none: as before, every worktree it worked in.
             const other = await runIn(engine, main, `echo more > ${join(theirs, "more.txt")}`);

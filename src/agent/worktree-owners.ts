@@ -145,11 +145,35 @@ export async function lastMoved(w: MadeWorktree): Promise<number> {
 }
 
 /**
- * `text` names the worktree: its folder's name, or its branch's, as a word of its own (not part of a longer name: a
- * folder's ends at a slash, a branch's doesn't).
+ * `text` names the worktree: its branch, as a word of its own (a branch's name goes on past a slash); or a path that ends
+ * at its folder (`../wt`, `.claude/worktrees/wt`, `/abs/wt`), not a folder of that name inside another path (`gui/src/lib`).
+ * What the path says before the folder (from the last `.`, `..` or variable on) is where the folder is; a shell variable
+ * in the folder's own name stands for any part of it (`remix-$n`).
  */
 export function namesWorktree(text: string, w: Pick<MadeWorktree, "path" | "branch">): boolean {
-    return named(text, basename(w.path), /[A-Za-z0-9._-]/) || (w.branch !== undefined && named(text, w.branch, /[A-Za-z0-9._/-]/));
+    if (w.branch && named(text, w.branch, /[A-Za-z0-9._/-]/)) return true;
+    const parts = w.path.split("/").filter(Boolean);
+    const folder = parts.pop();
+    if (!folder) return false;
+    for (const token of text.split(/[\s'"`;&|()<>=,:\\]+/)) {
+        const segs = token.replace(/\/+$/, "").split("/");
+        if (!folderIs(segs.at(-1)!, folder)) continue;
+        // The folders it says this one is in, nearest last.
+        const before: string[] = [];
+        for (let i = segs.length - 2; i >= 0 && !["", ".", "..", "~"].includes(segs[i]!) && !segs[i]!.includes("$"); i--) before.unshift(segs[i]!);
+        if (before.length <= parts.length && before.every((p, i) => parts[parts.length - before.length + i] === p)) return true;
+    }
+    return false;
+}
+
+/** `seg` is the folder's name: as it is, or with shell variables standing for some of it (at least 3 characters of it as written). */
+function folderIs(seg: string, folder: string): boolean {
+    if (seg === folder) return true;
+    if (!seg.includes("$")) return false;
+    const VAR = /\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/g;
+    if (seg.replace(VAR, "").length < 3) return false;
+    const pattern = seg.split(VAR).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".+");
+    return new RegExp(`^${pattern}$`).test(folder);
 }
 
 function named(text: string, name: string, part: RegExp): boolean {
@@ -158,6 +182,56 @@ function named(text: string, name: string, part: RegExp): boolean {
         if (!part.test(text[i - 1] ?? "") && !part.test(text[i + name.length] ?? "")) return true;
     }
     return false;
+}
+
+/**
+ * The session made the worktree on a branch of its own, from the main branch: its branch was created as the worktree
+ * was (its reflog's first entry, to the second), at a commit the main branch was at (local or the remote's, as their
+ * reflogs have it). Then everything on that branch is the session's: the Branch view counts it. Not a worktree on a
+ * branch that was there already, nor one detached at another's commit. Read from git's files: no git is run.
+ */
+export async function onBranchOfItsOwn(w: MadeWorktree, branch: string): Promise<boolean> {
+    const common = dirname(dirname(w.gitDir));
+    const first = /^0+ ([0-9a-f]{40,64}) .*?> (\d+) [+-]\d{4}/.exec(await firstLine(join(common, "logs", "refs", "heads", branch)))?.slice(1);
+    // `git worktree add -b` makes the branch just before the worktree; its reflog has the second.
+    const before = first ? w.at - Number(first[1]) * 1000 : NaN;
+    if (!first || !(before >= -1000 && before <= 2000)) return false;
+    return (await mainTips(common)).has(first[0]!);
+}
+
+/** A reflog's first line; none for one too long to read whole (unknown, then). */
+async function firstLine(path: string): Promise<string> {
+    const r = await readRegular(path, 1024 * 1024).catch(() => undefined);
+    const text = r?.buf?.toString("utf-8") ?? "";
+    return text.slice(0, text.indexOf("\n") >>> 0);
+}
+/** Reflogs read: a main branch's, of years of fetches, is a few MB. */
+const REFLOG_MAX = 32 * 1024 * 1024;
+
+const tips = new Map<string, { stamp: string; tips: Promise<Set<string>> }>();
+
+/** Every commit the main branch was at, by its reflogs: main, master, the remote's, and what origin/HEAD names. Read again once one changes. */
+async function mainTips(common: string): Promise<Set<string>> {
+    const originHead = /^ref: refs\/remotes\/(.+?)\r?\n?$/.exec(await small(join(common, "refs", "remotes", "origin", "HEAD")).catch(() => ""))?.[1];
+    const refs = [...new Set(["refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master", ...(originHead ? [`refs/remotes/${originHead}`] : [])])];
+    const logs = refs.map((r) => join(common, "logs", r));
+    const stamps = await Promise.all(logs.map((l) => lstat(l).then((st) => `${st.ino}:${st.size}:${st.mtimeMs}`, () => "-")));
+    const stamp = stamps.join("|");
+    const last = tips.get(common);
+    if (last?.stamp === stamp) return last.tips;
+    const read = (async () => {
+        const out = new Set<string>();
+        for (const l of logs) {
+            const r = await readRegular(l, REFLOG_MAX).catch(() => undefined);
+            for (const line of r?.buf?.toString("utf-8").split("\n") ?? []) {
+                const sha = /^[0-9a-f]+ ([0-9a-f]{40,64}) /.exec(line)?.[1];
+                if (sha) out.add(sha);
+            }
+        }
+        return out;
+    })();
+    tips.set(common, { stamp, tips: read });
+    return read;
 }
 
 /** Of `made`, the worktrees one of `calls` made: made while it ran, and named by it (namesWorktree). */
