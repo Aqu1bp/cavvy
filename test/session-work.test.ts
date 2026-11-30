@@ -171,6 +171,8 @@ test("where an old turn's CLI worked after each call: into the worktree it enter
     expect(movedTo(ok("Bash", { command: "cd /repo/.claude/worktrees/gui && git status" }), own, own, wts)).toBe("/repo/.claude/worktrees/gui");
     expect(movedTo(ok("Bash", { command: "cd /tmp/elsewhere && ls" }), own, own, wts)).toBeUndefined();
     expect(movedTo(ok("Bash", { command: "git commit -qam x" }), own, own, wts)).toBeUndefined();
+    expect(movedTo(ok("Bash", { command: "cd /repo/.claude/worktrees/gui" }), own, own, wts)).toBe("/repo/.claude/worktrees/gui");
+    expect(movedTo(ok("Bash", { command: "cd .claude/worktrees/gui; git status" }), own, own, wts)).toBe("/repo/.claude/worktrees/gui");
     // Codex's commands don't keep a shell.
     expect(movedTo(ok("exec_command", { command: "cd /repo/.claude/worktrees/gui && ls" }), own, own, wts)).toBeUndefined();
 });
@@ -205,4 +207,60 @@ test("an old call saved without its time (a CLI's own transcript) still counts t
     expect(await snapshots.workedIn()).toBe(wt);
     expect((await snapshots.sessionIn((p) => p === wt))?.paths).toEqual(["edited.ts"]);
     expect(cwd).toBeTruthy();
+});
+
+test("a turn that merges main into its worktree counts its own commit, not what the merge brought in", async () => {
+    const { cwd, wt, snapshots } = setup();
+    // Main moves on meanwhile (another session's work).
+    write(cwd, "main-only.ts", "export const fromMain = 1;\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Main's work"]);
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "merge main, then fix");
+    snapshots.reach([wt]);
+    git(wt, ["merge", "-q", "--no-edit", "main"]);
+    write(wt, "fix.ts", "export const fix = 1;\n");
+    git(wt, ["add", "fix.ts"]);
+    git(wt, ["commit", "-q", "-m", "Its fix"]);
+    await snapshots.end();
+    const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.[0];
+    expect(place?.paths).toEqual(["fix.ts"]);
+});
+
+test("an old turn's merge isn't its work; its commit after an earlier turn's edit is, in its own folder too", async () => {
+    const { cwd, wt, snapshots } = setup();
+    write(cwd, "main-only.ts", "export const fromMain = 1;\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Main's work"]);
+    await Bun.sleep(1100);
+    // Turn 1: a command edits a file in its own folder (not named by an edit), uncommitted.
+    await snapshots.begin(1, "edit by a command");
+    const t1 = Date.now();
+    writeFileSync(join(cwd, "a.txt"), "one\ntwo\nby a command\n");
+    await snapshots.end();
+    await Bun.sleep(1100);
+    // Turn 2: it commits that file here, and merges main into the worktree there.
+    await snapshots.begin(2, "commit, and merge main there");
+    const t2 = Date.now();
+    git(cwd, ["commit", "-q", "-am", "Its edit"]);
+    git(wt, ["merge", "-q", "--no-edit", "main"]);
+    await snapshots.end();
+    for (const t of snapshots.list()) { delete t.places; delete t.notOurs; delete t.attributed; }
+    const end = Date.now() + 1000;
+    snapshots.history = (id) => (id === 1 ? [{ files: [], named: [cwd], at: t1, until: t1 + 500 }] : id === 2 ? [{ files: [], named: [cwd], at: t2, until: end }, { files: [], named: [wt], at: t2, until: end }] : undefined);
+    // Its own folder: the file it edited, then committed.
+    expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["a.txt"]);
+    // The worktree: nothing of its own (the merge brought main's work).
+    expect(await snapshots.sessionIn((p) => p === wt)).toBeUndefined();
+});
+
+test("a worktree's changes for just some files list them all, however many others changed there", async () => {
+    const { wt } = setup();
+    const from = git(wt, ["rev-parse", "HEAD"]).trim();
+    for (let i = 0; i < 305; i++) write(wt, `f${String(i).padStart(3, "0")}.txt`, "x\n");
+    write(wt, "zz-mine.ts", "mine\n");
+    const all = await gitChanges(wt, { scope: "branch", from });
+    expect(all.files.some((f) => f.path === "zz-mine.ts")).toBe(false);
+    const mine = await gitChanges(wt, { scope: "branch", from, only: ["zz-mine.ts"] });
+    expect(mine.files.map((f) => f.path)).toEqual(["zz-mine.ts"]);
 });

@@ -4377,7 +4377,8 @@ export function writesOf(call: { id?: string; name: string; input?: Record<strin
  * Where an agent CLI works after one of its saved calls (an old turn's, TurnSnapshots.pastWork): in the worktree
  * EnterWorktree made or entered (the folder Cavvy's was given, else as its output names it, else `worktrees`/its name),
  * back in `own` after ExitWorktree,
- * or where a Claude Code command that begins with `cd <folder> &&` went, when that's inside `own` (its shell stays there).
+ * or where a Claude Code command that begins with `cd <folder>` (alone, or then `&&` or `;`) went, when that's inside `own`
+ * (its shell stays there).
  * Undefined: where it was.
  */
 export function movedTo(call: { name: string; input?: Record<string, unknown>; output?: string; status?: string }, here: string, own: string, worktrees?: () => string | undefined): string | undefined {
@@ -4394,7 +4395,7 @@ export function movedTo(call: { name: string; input?: Record<string, unknown>; o
         return dir ? join(dir, name) : undefined;
     }
     if (call.name !== "Bash") return undefined;
-    const m = /^\s*cd\s+("[^"$`]*"|'[^']*'|[^\s;&|$`'"]+)\s*&&/.exec(String(call.input?.command ?? ""));
+    const m = /^\s*cd\s+("[^"$`]*"|'[^']*'|[^\s;&|$`'"]+)\s*(?:&&|;|$)/.exec(String(call.input?.command ?? ""));
     if (!m) return undefined;
     const dir = m[1]!.replace(/^(["'])(.*)\1$/, "$2");
     const to = isAbsolute(dir) ? dir : resolve(here, dir);

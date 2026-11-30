@@ -5603,12 +5603,12 @@ export class Runtime {
                 info = { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0 };
             } else if (other && worked) {
                 // From where its first turn there began, only the files its turns there changed.
-                info = await gitChanges(other.real, { scope: "branch", from: worked.from, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
+                info = await gitChanges(other.real, { scope: "branch", from: worked.from, only: worked.paths, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
                 info = sessionInPlace(info, worked.paths);
             } else if (other && place) {
                 // From where it stood as the turn began, only the turn's files; one the turn made: its branch.
                 const scoped = place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base };
-                info = await gitChanges(other.real, { ...scoped, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
+                info = await gitChanges(other.real, { ...scoped, ...(place.paths ? { only: place.paths } : {}), path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
                 info = turnInPlace(info, place, rest.turnId!);
             } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, this.turnSnapshots());
             return this.gitHandles.shown(info, root);

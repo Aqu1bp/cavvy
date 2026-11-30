@@ -821,12 +821,13 @@ const inflight = new Map<string, Slot<GitChangesInfo>>();
  * `pin`: read `cwd` (a work tree's root, links resolved) with this Git dir and as this work tree,
  * whatever its config says (another worktree, checked by session-worktrees.ts).
  */
-export type GitChangesRequest = { scope: GitScope; base?: string; path?: string; turnId?: number; commit?: string; from?: string } & DiffOptions;
+/** `only`: just these files (relative to the repository's top), before the list's cap: a turn's or a session's in a worktree. */
+export type GitChangesRequest = { scope: GitScope; base?: string; path?: string; turnId?: number; commit?: string; from?: string; only?: readonly string[] } & DiffOptions;
 
 export function gitChanges(cwd: string, req: GitChangesRequest, snapshots?: TurnSnapshots, pin?: { gitDir: string }): Promise<GitChangesInfo> {
     const how = { ignoreWhitespace: req.ignoreWhitespace || undefined, full: (req.full && req.path !== undefined) || undefined };
     const run = () => (req.scope === "commit" ? collectCommit(cwd, req, how) : collect(cwd, req, how));
-    if (pin) return coalesce(inflight, JSON.stringify([cwd, pin.gitDir, req.scope, req.base, req.from, req.path, req.commit, how]), () => pinned.run({ workTree: cwd, gitDir: pin.gitDir }, run));
+    if (pin) return coalesce(inflight, JSON.stringify([cwd, pin.gitDir, req.scope, req.base, req.from, req.path, req.commit, req.only, how]), () => pinned.run({ workTree: cwd, gitDir: pin.gitDir }, run));
     return coalesce(inflight, JSON.stringify([cwd, snapshots?.dir, req.scope, req.base, req.from, req.path, req.turnId, req.commit, how]), async () => {
         if (req.scope === "session") return sessionChanges(cwd, req, how, snapshots);
         if (req.scope === "turn" || req.scope === "last-turn") {
@@ -875,7 +876,7 @@ async function repoRoot(cwd: string, scope: GitScope, deadline: number): Promise
     return root;
 }
 
-async function collect(cwd: string, req: { scope: GitScope; base?: string; from?: string; path?: string }, how: DiffOptions = {}): Promise<GitChangesInfo> {
+async function collect(cwd: string, req: { scope: GitScope; base?: string; from?: string; path?: string; only?: readonly string[] }, how: DiffOptions = {}): Promise<GitChangesInfo> {
     const deadline = Date.now() + DEADLINE_MS;
     const inTime = () => {
         if (Date.now() > deadline) throw tooLong();
@@ -1143,6 +1144,11 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
     // As `git status` lists them: tracked changes, then untracked files.
     const rank = (c: Change) => (c.change === "untracked" ? 1 : 0);
     changes.sort((a, b) => rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    // Just the files asked for, before any is read or the list is cut to MAX_FILES.
+    if (req.only) {
+        const want = new Set(req.only);
+        removeWhere(changes, (c) => !want.has(c.path));
+    }
     inTime();
     // Those not read, now read where they're listed: one back as it was (since git looked) isn't a change, and those
     // after it move up; one gone is deleted.

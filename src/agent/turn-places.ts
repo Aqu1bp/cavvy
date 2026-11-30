@@ -484,9 +484,13 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     const moved = head?.oid && head.oid !== from;
     const committed = moved ? await namesBetween(w, from, deadline) : new Set<string>();
     if (!committed) return place;
+    // Written during the turn and not committed since: what its commits hold is counted by them, not what a merge wrote.
+    const open = moved ? await uncommitted(w, deadline) : undefined;
+    if (moved && !open) return place;
+    const notCommitted = (f: GitChangesInfo["files"][number]) => !open || f.change === "untracked" || open.has(f.path);
     // Written during the turn: an edit it named that didn't go through left the file as it was.
     const during = await writtenSince(w, info.files.map((f) => f.path), turn.since, deadline);
-    const ours = info.files.filter((f) => (turn.files ? turn.files.has(f.path) && (during === undefined || during.has(f.path)) : !turn.theirs?.has(f.path) && (committed.has(f.path) || during === undefined || during.has(f.path))));
+    const ours = info.files.filter((f) => (turn.files ? turn.files.has(f.path) && (during === undefined || during.has(f.path)) : !turn.theirs?.has(f.path) && (committed.has(f.path) || (notCommitted(f) && (during === undefined || during.has(f.path))))));
     place.from = from;
     place.files = ours.length;
     place.added = ours.reduce((n, f) => n + f.added, 0);
@@ -505,7 +509,15 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
 
 /** The files that differ between two commits (renames as two paths); undefined when git can't say in time. */
 async function namesBetween(w: Checked, from: string, deadline: number): Promise<Set<string> | undefined> {
-    const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", from, "HEAD", "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
+    // Its own commits on its branch since then, not merges: what a merge brings in (main's work, say) isn't the turn's.
+    const r = await run(w.real, ["log", "--first-parent", "--no-merges", "--no-renames", "--format=", "--name-only", "-z", `${from}..HEAD`, "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
+    if (!r || r.code || r.cut) return undefined;
+    return new Set(r.out.toString("utf-8").split("\0").map((f) => f.replace(/^\n+/, "")).filter(Boolean));
+}
+
+/** The tracked files that differ from HEAD (staged or not): not committed yet. Undefined when git can't say in time. */
+async function uncommitted(w: Checked, deadline: number): Promise<Set<string> | undefined> {
+    const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
     if (!r || r.code || r.cut) return undefined;
     return new Set(r.out.toString("utf-8").split("\0").filter(Boolean));
 }
@@ -563,8 +575,8 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
 
 /**
  * The files a worktree's commits changed while any of `spans` ran (Date.now() times, [from, to]), by its reflog's times
- * (to the second): commits, merges, cherry-picks, reverts and rebases, not checkouts or resets (a branch switched isn't
- * work). For an old turn's commands (TurnSnapshots.pastWork): what they committed there is theirs.
+ * (to the second): commits, cherry-picks and reverts; not merges, pulls or rebases (what they bring in is others' work),
+ * nor checkouts or resets (a branch switched isn't work). For an old turn's commands (TurnSnapshots.pastWork): what they committed there is theirs.
  */
 export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number): Promise<Set<string>> {
     const out = new Set<string>();
@@ -584,8 +596,8 @@ export async function committedWhile(w: Checked, spans: readonly (readonly [numb
     }
     return out;
 }
-/** A reflog entry that makes a commit (its message's start), not one that only moves HEAD. */
-const COMMITTING = /^(?:(?:commit|merge|cherry-pick|revert|pull)\b|rebase \((?:pick|continue|squash|fixup|reword|edit|merge)\))/;
+/** A reflog entry that makes a commit of its own (its message's start): not a merge, pull or rebase (others' work brought in), nor a move. */
+const COMMITTING = /^(?:commit(?: \((?:amend|initial)\))?|cherry-pick|revert):/;
 /** Commits read for one turn, at most. */
 const MAX_MOVES = 64;
 

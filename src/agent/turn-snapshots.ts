@@ -878,8 +878,7 @@ export class TurnSnapshots {
             if (old) {
                 // Rebuilt: its own folder's files are only those its calls wrote or committed there.
                 const root = t.start.root ?? this.root;
-                const mine = root !== undefined ? old.get(root)?.files : undefined;
-                if (mine && t.changed?.some((p) => mine.has(p))) return undefined;
+                if (root !== undefined && old.get(root)?.files.size) return undefined;
                 const there = [...old].filter(([path, e]) => path !== root && e.from);
                 if (there.length) return there.reduce((a, b) => (b[1].files.size > a[1].files.size ? b : a))[0];
                 continue;
@@ -3233,10 +3232,10 @@ export class TurnSnapshots {
             // Only what its turns changed (finish: repository-relative, as compare's), when each of them recorded that.
             const during = ended.filter((t) => t.id >= from.id && t.id <= to.id);
             // Not what other sessions' edits wrote meanwhile (notOurs): theirs, as on each turn's card. An old turn's, only
-            // what its calls wrote or committed here (pastWork).
+            // what its calls wrote or committed here (pastWork), a file it committed after an earlier turn changed it too.
             const own = await Promise.all(during.map(async (t) => {
                 const old = !t.attributed && (await this.pastWork(t));
-                if (old) return t.changed?.filter((p) => old.get(t.start.root ?? this.root!)?.files.has(p)) ?? [];
+                if (old) return [...(old.get(t.start.root ?? this.root!)?.files ?? [])];
                 const theirs = new Set(t.notOurs ?? []);
                 return t.changed?.filter((p) => !theirs.has(p)) ?? [];
             }));
