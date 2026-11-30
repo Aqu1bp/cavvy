@@ -1299,6 +1299,11 @@ export interface ArchiveOffer {
     removable: boolean;
     /** Why the worktree would be kept. */
     reason?: string;
+    /**
+     * Nothing in it would be lost (no changes, no commits, no ignored files, still at its base), Cavvy made it, and the
+     * `worktree.cleanup` setting is "auto": archiving removes it, and its branch, without asking (session.archive's `unused`).
+     */
+    unused?: true;
 }
 
 export type ArchiveResult =
@@ -2801,7 +2806,8 @@ export interface Methods {
      * would be lost; otherwise it's kept and `kept` says why. Ignored files wait for `deleteIgnored`, as with
      * projects.removeWorktree, and the session isn't archived until then.
      */
-    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string }; result: ArchiveResult | null };
+    /** `unused`: remove the worktree only as ArchiveOffer's `unused` said (checked again: "not_unused" if not), with its branch. */
+    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string; unused?: boolean }; result: ArchiveResult | null };
     "session.archiveOffer": { params: { id: string }; result: ArchiveOffer };
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
