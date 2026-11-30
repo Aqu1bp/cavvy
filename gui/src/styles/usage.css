@@ -311,9 +311,10 @@
     gap: calc(12 * var(--sp));
 }
 
+/* Wide enough for the longest of Claude Code's ("Weekly Sonnet") on one line. */
 .limit-label {
     flex: none;
-    width: calc(72 * var(--sp));
+    width: calc(96 * var(--sp));
 }
 
 .limit-pct {
