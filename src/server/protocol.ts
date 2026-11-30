@@ -1486,6 +1486,11 @@ export interface UsageRow {
     model: string;
     /** On a subscription (an agent CLI on its plan): the cost is what the API would have charged. */
     plan: boolean;
+    /**
+     * Its maker doesn't sell it by the token (Codex's own reviewer), so there is no price to find for it: its row says
+     * so, and it isn't among the models whose price is still to come.
+     */
+    unlisted?: boolean;
     sessions: number;
     inputTokens: number;
     outputTokens: number;
@@ -1501,7 +1506,8 @@ export interface UsageRow {
     estimated?: boolean;
 }
 
-export type UsageSource = "claude-code" | "codex" | "api";
+/** Whose usage: Claude Code's or Codex's own records, another sign-in CLI on its plan ("plans": Antigravity, Grok, OpenCode), or a key's. */
+export type UsageSource = "claude-code" | "codex" | "plans" | "api";
 export interface UsageCostTypes { input: number; cacheRead: number; cacheWrite: number; output: number; unallocated: number }
 export interface UsageTotals {
     inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;
@@ -1651,8 +1657,12 @@ export interface ChangesInfo {
     tracked: boolean;
 }
 
-/** Uncommitted: the working tree against HEAD. Branch: against where this branch left its base. Commit: one commit against its (first) parent. */
-export type GitScope = "uncommitted" | "branch" | "commit" | "last-turn" | "turn";
+/**
+ * Uncommitted: the working tree against HEAD. Branch: against where this branch left its base. Commit: one commit against its (first) parent.
+ * Session: what changed in the session's own folder during its recorded turns, each file from the first one's start to the
+ * last finished one's end (older servers refuse it).
+ */
+export type GitScope = "uncommitted" | "branch" | "commit" | "last-turn" | "turn" | "session";
 
 /** A commit, as the review pane lists them (newest first). Subject and author are redacted. */
 export interface GitLogEntry {
@@ -1711,8 +1721,15 @@ export interface GitChangesInfo extends ChangesInfo {
     moreAtLeast?: boolean;
     /** A turn's: the other worktrees of the repository it worked in (TurnPlace), as they were when it ended. */
     places?: TurnPlace[];
+    /** A turn's: who else in this app worked in the session's own folder while it ran: some of its files may be theirs. */
+    others?: TurnOther[];
     /** Commit scope: the commit shown. */
     commit?: GitLogEntry;
+    /**
+     * The session's own folder's answers: whether the "session" scope has something to show (a recorded turn has
+     * finished). Left out by older servers, which refuse that scope: the app then doesn't offer it.
+     */
+    sessionShown?: boolean;
 }
 
 /**
@@ -1723,16 +1740,53 @@ export interface GitChangesInfo extends ChangesInfo {
 export interface TurnPlace {
     /** The worktree's folder, as `git worktree list` gives it. */
     path: string;
+    /** It's the repository's main checkout, not a worktree added to it. */
+    main?: true;
     branch?: string;
     /** The branch it's compared with. */
     base?: string;
     files?: number;
     added?: number;
     removed?: number;
-    /** Commits on it since it left the base. */
+    /** Commits on it since it left the base, or (with `from`) since the turn began. */
     commits?: number;
     /** The files with the most lines changed, the most first. `pathToken`: the name hides a registered value (GitFileDiff.pathToken). */
     top?: { path: string; change: "added" | "modified" | "deleted"; added: number; removed: number; pathToken?: string }[];
+    /**
+     * A worktree that was there before the turn: the commit its HEAD was at as the turn began. Its counts are of what
+     * changed since then in the turn's files only, not of its whole branch (`base` is unset then).
+     */
+    from?: string;
+    /** With `from`: the turn's files there (relative to it), for its review to show just them. Kept on the server: never sent. */
+    paths?: string[];
+    /**
+     * With `from`: each of those files as it was when the turn began (`o`) and as the turn left it (`n`), [mode, blob],
+     * kept in the session's store: its review shows them so, whatever later turns do there. Kept on the server: never sent.
+     */
+    frozen?: Record<string, { o?: [string, string]; n?: [string, string]; f?: string }>;
+    /** With `from`: the turn's renamed files there, each to the path it had before. Kept on the server: never sent. */
+    renamed?: Record<string, string>;
+    /**
+     * Who else in this app worked there while the turn ran (another session, or a sub-agent of one), where what the turn
+     * did there can't be told from what they did (it ran a command there): some of its files may be theirs.
+     */
+    others?: TurnOther[];
+}
+
+/**
+ * Who else wrote in a folder while a turn ran: `who`, the ones whose writes there can't be told from the turn's (they
+ * ran commands); `files`, the files the others' edits named there (absolute), which are theirs.
+ */
+export interface OthersIn {
+    who: TurnOther[];
+    files: string[];
+}
+
+/** Another session of this app, or one of its sub-agents (`agentId`), as it was named then. */
+export interface TurnOther {
+    sessionId: string;
+    agentId?: string;
+    label: string;
 }
 
 /** A confirmation snapshot; the server rechecks the destination and HEAD before publishing. */
@@ -2029,6 +2083,8 @@ export interface BrowserState {
     error?: string;
     tabs: BrowserTabInfo[];
     active?: number;
+    /** On a server: this session's pages are open on the user's Mac (for viewers other than the lending Mac). */
+    onMac?: boolean;
 }
 
 /** What the pane's address bar and tab strip can ask for. */
@@ -2093,12 +2149,16 @@ export type SimulatorCommand = "select" | "boot" | "shutdown" | "take_control";
 export interface LentSession {
     /** There's something to lend it: this machine has simulators, and lends them. */
     offered: boolean;
-    /** The session here its calls run in, once there is one: what simulator.* is asked of, and session.respond answers. */
+    /** This machine lends its desktop app's browser to servers. */
+    browserOffered?: boolean;
+    /** The session here its calls run in, once there is one: what simulator.* and browser.* are asked of, and session.respond answers. */
     id?: string;
     /** What it waits for the user to allow here. */
     asks: Interaction[];
     /** Where its simulator would stand, while there's no session here for it: what the pane shows until the user or the agent uses one. */
     state?: SimulatorState;
+    /** Where its browser stands on this Mac (idle while offered with no session yet, or the guest session's BrowserState). */
+    browserState?: BrowserState;
 }
 
 /**
@@ -2436,14 +2496,17 @@ export interface Methods {
      * server sent it (offers.call).
      */
     "offers.set": { params: { kinds: string[]; mode?: string }; result: null };
+    "offers.browsing": { params: { sessionId: string; open: boolean }; result: null };
     "offers.result": { params: { callId: string; text: string; isError?: boolean; images?: { type: "image"; mediaType: string; data: string }[] }; result: null };
     /**
      * Only the user's own machine takes this, from its windows: what it has for a session on one of its servers
-     * that's lent its tools. `open`: the user started or chose a device in that session's Simulator pane, so there's one from now on.
+     * that's lent its tools. `open`: make a session here for it (`true` or `"simulator"` for the Simulator; `"browser"` for the browser).
      */
-    "offers.session": { params: { name: string; sessionId: string; title?: string; open?: boolean }; result: LentSession };
+    "offers.session": { params: { name: string; sessionId: string; title?: string; open?: boolean | "simulator" | "browser" }; result: LentSession };
     /** The same machine, to the same windows: the sessions on that server it asks its user something for right now. */
     "offers.asking": { params: { name: string }; result: { sessionId: string; lent: LentSession }[] };
+    /** Moves a server session's tabs from the server's Chrome to this Mac's desktop browser (same URLs and active tab). */
+    "offers.moveBrowser": { params: { name: string; sessionId: string; title?: string; urls: string[]; active?: number }; result: { id: string; state: BrowserState } };
     /**
      * Only a server takes these, from the user's own machine (src/servers/sync.ts, sync-state.ts): files
      * (skills, commands, agents, memory, themes, keybindings) and structured state (settings, remote plugins,

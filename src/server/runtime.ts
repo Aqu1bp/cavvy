@@ -20,7 +20,7 @@ import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFro
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync } from "fs";
 import { basename, join } from "path";
-import { Agent, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
+import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
 import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan } from "../agent/rewind-files";
@@ -36,6 +36,7 @@ import { expandCommand, pluginCommandFor, slashCommand } from "../commands/custo
 import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
 import { MODE_INFO, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
+import { getServer } from "../servers/store";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { SessionSignIns, signInAction, signInAsks, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
 import { SERVER_TOOL_NAMES, SERVER_TOOLS, servedServerName } from "../tools/server-tools";
@@ -83,7 +84,8 @@ import { RpcError } from "./rpc-error";
 import { fileDiff, textOf as bufText, trimInput } from "./diffs";
 import { gitChanges, gitLog } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
-import { sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
+import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
+import { turnInPlace } from "../agent/turn-places";
 import { excludeManagedWorktrees, mainCheckoutOf } from "./worktrees";
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
@@ -99,6 +101,7 @@ import type {
     Block,
     ChangesInfo,
     GitChangesInfo,
+    TurnPlace,
     SessionWorktreeInfo,
     GitCommitHead,
     GitCommitInfo,
@@ -745,7 +748,7 @@ export class Runtime {
         private engine: Engine,
         readonly ws: Workspace,
         session: Session,
-        opts: { mode?: PermissionMode; resumed: boolean; side?: SideChatOrigin },
+        opts: { mode?: PermissionMode; resumed: boolean; guestOf?: string; side?: SideChatOrigin },
     ) {
         this.session = session;
         this.side = opts.side;
@@ -791,8 +794,31 @@ export class Runtime {
         this.workingIn = session.workdir ? this.worktreeAt(session.workdir) : undefined;
         this.placeAgent(parseModelRef(session.model ?? "")?.provider);
         this.toolState.background!.onChange(() => this.syncBackground());
+        if (opts.guestOf !== undefined) {
+            this.lentTo = opts.guestOf;
+            this.toolState.forAnother = true;
+        }
+        // Its pages were on the user's Mac, which went away while it wasn't open here: its agent's next call is told (browser-tools.ts).
+        if (engine.takeMacBrowserLost(this.id)) this.toolState.lentBrowserLost = "";
         // The browser exists from the start, so the window hears of the first page the agent opens (it makes no process until then).
-        this.toolState.browser = new BrowserSession({ root: ws.cwd, settings: () => this.settings(), refuse: (url, approved) => this.checker.urlRefusal(url, approved), far: engine.away });
+        // For a guest session lending this Mac's browser to a server: no file: URLs, a profile of that server's own (its
+        // entry here: a server removed and another added under its name starts with no cookies, one put back with Undo
+        // keeps them), and all traffic proxied through the server's SOCKS5 forward.
+        this.toolState.browser = new BrowserSession({
+            root: ws.cwd,
+            settings: () => this.settings(),
+            refuse: (url, approved) => this.checker.urlRefusal(url, approved),
+            far: engine.away,
+            ...(opts.guestOf !== undefined
+                ? {
+                      allowFile: false,
+                      profile: lentProfile(opts.guestOf),
+                      proxy: engine.serverProxy(opts.guestOf),
+                      onInUse: () => engine.guestTouched(this),
+                      pool: { idleMs: engine.guestIdleMs },
+                  }
+                : {}),
+        });
         this.toolState.browser.onChange(() => this.engine.sendBrowser(this.id, this.browser.state()));
         // So does the simulator, so the window hears when the agent starts or uses one (it starts nothing until then).
         this.toolState.simulator = new SimulatorSession({ settings: () => this.settings() });
@@ -2741,6 +2767,7 @@ export class Runtime {
             listings: () => this.engine.listings,
             host: {
                 emit: (e) => this.onEvent(e),
+                othersWorkingIn: (folders, since, all, until) => this.engine.othersIn(this, folders, since, all, until),
                 askPermission: (req) => this.askPermission(req),
                 saveRules: (rules, scope) => {
                     try {
@@ -3579,6 +3606,37 @@ export class Runtime {
 
     /** The other worktree the agent works in (SessionState.workingIn), as last shown. */
     private workingIn?: WorkingIn;
+
+    /**
+     * Where this session's calls, and its sub-agents', may have written since `since` (Date.now()), by the calls that
+     * ran at some point since then (writesOf): another session's turn says so when it's where that turn worked too.
+     */
+    writesSince(since: number, until = Infinity): { own: { files: string[]; named: string[] }; agents: { id: string; label: string; files: string[]; named: string[] }[] } {
+        // Running at some point since then: begun since, still running, or ended since (a long command begun before).
+        const ran = (b: Block): b is ToolBlock => b.t === "tool" && b.startedAt !== undefined && b.startedAt <= until && (b.status === "running" || ((b.status === "ok" || b.status === "error") && (b.startedAt >= since || (b.durationMs !== undefined && b.startedAt + b.durationMs >= since))));
+        const own = { files: [] as string[], named: [] as string[] };
+        const here = this.workingIn?.path ?? this.ws.cwd;
+        for (let i = this.view.turns.length - 1; i >= 0; i--) {
+            const t = this.view.turns[i]!;
+            // Turns end in order: one that ended before then, and those before it, ran nothing since.
+            if (t.endedAt !== undefined && t.endedAt < since) break;
+            // A sub-agent's call is its work, counted from its own steps.
+            for (const b of t.blocks) {
+                if (!ran(b) || runsAgent(b.name)) continue;
+                const w = writesOf(b, here);
+                own.files.push(...w.files);
+                own.named.push(...w.named);
+            }
+        }
+        const agents: { id: string; label: string; files: string[]; named: string[] }[] = [];
+        for (const a of this.view.agents) {
+            if (a.replayed || (a.endedAt !== undefined && a.endedAt < since)) continue;
+            const w = a.blocks.map((b) => (ran(b) ? writesOf(b) : { files: [], named: [] }));
+            const files = w.flatMap((x) => x.files), named = w.flatMap((x) => x.named);
+            if (files.length || named.length) agents.push({ id: a.id, label: a.description || "Sub-agent", files, named });
+        }
+        return { own, agents };
+    }
 
     /** The folders the session is open in: its own, and the worktree its agent works in, if it moved to one. */
     get folders(): string[] {
@@ -5396,11 +5454,16 @@ export class Runtime {
     async gitChanges(req: { scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean }): Promise<GitChangesInfo> {
         const { worktree, pathToken, baseToken, ...rest } = req;
         let other: { real: string; gitDir: string } | undefined;
+        let place: TurnPlace | undefined;
         if (worktree !== undefined) {
             const w = await sessionWorktree(this.ws.cwd, worktree);
             if (!w.current) {
-                // Turns are snapshots of the session's own folder.
-                if (rest.scope === "turn" || rest.scope === "last-turn") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
+                // A turn of this session's in another worktree: what it recorded doing there (TurnPlace). Turns' snapshots are of its own folder.
+                if (rest.scope === "last-turn" || rest.scope === "session") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
+                if (rest.scope === "turn") {
+                    place = await TurnSnapshots.for(this.session, this.ws.cwd)?.placeOf(rest.turnId!, (path) => sameFolder(path, w.real));
+                    if (!place) throw new RpcError("That turn didn't work in this worktree.", "not_found");
+                }
                 other = w;
             }
         }
@@ -5409,7 +5472,16 @@ export class Runtime {
         if (pathToken !== undefined) rest.path = this.gitHandles.resolve("path", root, pathToken);
         if (baseToken !== undefined) rest.base = this.gitHandles.resolve("ref", root, baseToken);
         try {
-            const info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, TurnSnapshots.for(this.session, this.ws.cwd));
+            let info: GitChangesInfo;
+            if (other && place?.frozen) {
+                // As the turn left its files there, kept as it ended.
+                info = await TurnSnapshots.for(this.session, this.ws.cwd)!.placeDiff(place, rest.turnId!, other.real, { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full });
+            } else if (other && place) {
+                // From where it stood as the turn began, only the turn's files; one the turn made: its branch.
+                const scoped = place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base };
+                info = await gitChanges(other.real, { ...scoped, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
+                info = turnInPlace(info, place, rest.turnId!);
+            } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, TurnSnapshots.for(this.session, this.ws.cwd));
             return this.gitHandles.shown(info, root);
         } catch (e) {
             throw redactedError(e);
@@ -5972,7 +6044,8 @@ export class Runtime {
     async lend(tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; isError?: boolean; images?: ImagePart[] }> {
         await this.ready.catch(() => undefined);
         const agent = this.agent;
-        if (!agent) return { text: "Cavvy on your Mac has no model set up yet, which it needs before it lends its Simulator. Ask the user to set one up there.", isError: true };
+        // The browser's answer begins as its other "not now" answers do: the session there then uses its own (browser-tools.ts).
+        if (!agent) return { text: tool.name.startsWith("Browser") ? "Your Mac's browser isn't available now: Cavvy there has no model set up yet." : "Cavvy on your Mac has no model set up yet, which it needs before it lends its Simulator. Ask the user to set one up there.", isError: true };
         this.lending++;
         this.lastLent = Date.now();
         try {
@@ -6058,4 +6131,10 @@ export class Runtime {
             await this.saveTurns(logs);
         }
     }
+}
+
+/** The browser profile a server's sessions use on this Mac: its name, and when this entry for it was added. */
+export function lentProfile(server: string): string {
+    const added = getServer(server)?.addedAt;
+    return added ? `server:${server}:${added}` : `server:${server}`;
 }

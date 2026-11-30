@@ -53,6 +53,18 @@ class Channel implements CdpTransport {
     }
 }
 
+export interface OpenChannelOptions {
+    /** SOCKS5 proxy on 127.0.0.1 for a lent server browser (set on the Electron session before any load). */
+    proxy?: string;
+    /** Block file: URLs in the Electron session (lent server browsers must never read Mac files). */
+    noFiles?: boolean;
+}
+
+export interface HostedChromeProcess extends ChromeProcess {
+    /** Updates the channel's proxy if its local SOCKS port changed after a reconnect. */
+    setProxy?(proxy: string): void;
+}
+
 export class DesktopHost {
     readonly channels = new Map<string, Channel>();
 
@@ -62,11 +74,11 @@ export class DesktopHost {
         this.socket.send(JSON.stringify(msg));
     }
 
-    /** A browser for one project: `profile` names its cookies and storage, kept between runs. */
-    open(profile: string): ChromeProcess {
+    /** A browser for one project (or server): `profile` names its cookies and storage, kept between runs. */
+    open(profile: string, opts?: OpenChannelOptions): HostedChromeProcess {
         const channel = new Channel(crypto.randomUUID(), this);
         this.channels.set(channel.id, channel);
-        this.write({ channel: channel.id, open: { profile } });
+        this.write({ channel: channel.id, open: { profile, ...(opts?.proxy ? { proxy: opts.proxy } : {}), ...(opts?.noFiles ? { noFiles: true } : {}) } });
         const exited = new Promise<void>((resolve) => channel.onEnd(resolve));
         return {
             // Not a process of ours: nothing signals it. It ends with its channel.
@@ -76,6 +88,9 @@ export class DesktopHost {
             exitCode: null,
             exited,
             stop: async () => channel.close(),
+            setProxy: (proxy: string) => {
+                if (!channel.ended) this.write({ channel: channel.id, proxy });
+            },
         };
     }
 
@@ -99,10 +114,27 @@ export class DesktopHost {
 }
 
 let current: DesktopHost | undefined;
+const hostListeners = new Set<() => void>();
 
 /** The desktop app's browser, while the app is connected. */
 export function desktopHost(): DesktopHost | undefined {
     return current;
+}
+
+/** Called when the desktop app's browser host attaches or detaches. Returns how to unsubscribe. */
+export function onDesktopHostChange(fn: () => void): () => void {
+    hostListeners.add(fn);
+    return () => hostListeners.delete(fn);
+}
+
+function notifyHostChange() {
+    for (const fn of [...hostListeners]) {
+        try {
+            fn();
+        } catch {
+            // ignore
+        }
+    }
 }
 
 /** The app connected: it hosts the browsers from now on (a newer connection replaces an older one). */
@@ -110,10 +142,14 @@ export function attachDesktopHost(socket: HostSocket): DesktopHost {
     const previous = current;
     current = new DesktopHost(socket);
     previous?.gone();
+    notifyHostChange();
     return current;
 }
 
 export function detachDesktopHost(host: DesktopHost) {
     host.gone();
-    if (current === host) current = undefined;
+    if (current === host) {
+        current = undefined;
+        notifyHostChange();
+    }
 }

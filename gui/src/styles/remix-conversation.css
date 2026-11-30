@@ -400,11 +400,9 @@ span.tool-target {
     font-weight: 600;
 }
 
-/* Its colour, size and weight are the card's to say (--ec-*): a limit with nothing to decide is a quiet line. */
 .errcard-what {
-    color: var(--ec-text, inherit);
-    font-size: var(--ec-size, calc(15 * var(--sp)));
-    font-weight: var(--ec-weight, 600);
+    font-size: calc(15 * var(--sp));
+    font-weight: 600;
     letter-spacing: -0.01em;
 }
 
@@ -420,16 +418,28 @@ span.tool-target {
     margin-top: calc(8 * var(--sp));
 }
 
-/* A limit with nothing to decide (no other account, no wait to call off), or an earlier one: a line, not a card. */
-:is(.errcard-limit:not(:has(.errcard-detail, .errcard-actions)), .errcard[data-retried]) {
-    --ec-mark: var(--text-3);
-    --ec-text: var(--text-2);
-    --ec-size: calc(13.5 * var(--sp));
-    --ec-weight: 450;
-    margin: 0;
+/* A plan's limit isn't an error of the turn's: a quiet line, with what there is to do about it (another account, the
+   wait to call off) under it. No card, and clear of the reply's actions above it. */
+.errcard.errcard-limit {
+    /* Its mark in the colour of things that wait on you; the words as the reply's own. */
+    --ec-mark: var(--amber);
+    margin: calc(10 * var(--sp)) 0 0;
     padding: 0;
     background: none;
     box-shadow: none;
+}
+
+/* An earlier one, said again since: greyed, it's the latest that counts. */
+.errcard.errcard-limit[data-retried] {
+    --ec-mark: var(--text-3);
+}
+
+.errcard-limit[data-retried] .errcard-what {
+    color: var(--text-2);
+}
+
+.errcard-limit .errcard-what {
+    font-weight: 500;
 }
 
 :where(.convo-wrap, .dock, .br-float, .rw, .viewer, .agentview) .stopped {
@@ -1149,15 +1159,6 @@ span.tool-target {
     padding: 0 calc(8 * var(--sp));
     font-size: calc(12 * var(--sp));
     border-radius: var(--radius-s);
-}
-
-.errcard-limit {
-    background: var(--amber-soft);
-    box-shadow: inset 0 0 0 1px var(--amber-line);
-}
-
-.errcard-limit {
-    --ec-mark: var(--amber);
 }
 
 /* ---------- rules ---------- */

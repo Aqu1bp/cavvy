@@ -1,9 +1,11 @@
-import { createResource, createSignal } from "solid-js";
-import type { ChangesInfo, GitChangesInfo, GitScope } from "@shared/protocol";
+import { batch, createMemo, createResource, createSignal } from "solid-js";
+import { createStore } from "solid-js/store";
+import type { ChangesInfo, GitChangesInfo, GitScope, Turn } from "@shared/protocol";
 import { coalesce, type Slot } from "@shared/coalesce";
 import type { SessionHandle } from "./app";
 import { app, connFor, reportError, rpc } from "./app";
 import { prefs } from "./prefs";
+import { defaultScope, refusesScope, sessionShownBy } from "../lib/review-stack";
 
 /** The review pane's views: what git says changed, or only what Cavvy's edit tools did. */
 export type ReviewScope = GitScope | "cavvy";
@@ -54,15 +56,43 @@ export function fetchGitChanges(id: string, scope: GitScope, base?: string, path
         rpc
             // Undefined ones aren't sent; the server takes a commit only for the Commit view.
             .call("session.gitChanges", { id, scope, ...(base ? baseParam(base) : {}), ...(pathToken !== undefined ? { pathToken } : { path }), turnId, worktree, commit: more.commit, full: more.full, ignoreWhitespace: ws })
-            .catch((e): GitView => ({ repo: true, scope, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, error: e instanceof Error ? e.message : String(e) }))
+            .catch((e): GitView => {
+                // An older server than the one that said This session has something to show: back to Uncommitted, as before.
+                if (scope === "session" && refusesScope(e)) setSessionShown(id, undefined);
+                return { repo: true, scope, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, error: e instanceof Error ? e.message : String(e) };
+            })
             // Which folder the answer is of travels with it: a view switching folders shows the last answer until the next one comes.
-            .then((v): GitView => (worktree !== undefined ? { ...v, worktree } : v)),
+            .then((v): GitView => (worktree !== undefined ? { ...v, worktree } : v))
+            .then((v) => {
+                const shown = sessionShownBy(v);
+                if (shown !== undefined) setSessionShown(id, shown);
+                return v;
+            }),
     );
 }
 
+/**
+ * Whether each session's This session view has something to show, as its server last said (GitChangesInfo.sessionShown),
+ * by session id. A server that never says (an older one, which can't show it) leaves it unset: the reader keeps to
+ * Uncommitted there, as it did, and doesn't offer the view.
+ */
+const [sessionShownOf, setSessionShown] = createStore<Record<string, boolean | undefined>>({});
+export const sessionShown = (id: string): boolean | undefined => sessionShownOf[id];
+
+/** The view the diff reader, the title bar's chip and the side panel's count show when none is picked: This session once it has something to show, else Uncommitted. */
+export const defaultView = (id: string): GitScope => defaultScope(sessionShown(id));
+
+/** The last turn that's no longer running: This session changes only when it does (a turn ends, a rewind takes turns away). */
+function lastEnded(turns: readonly Turn[]): string | undefined {
+    for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.status !== "running") return turns[i]!.id;
+    return undefined;
+}
+
 const [outside, setOutside] = createSignal(0);
+/** Refresh asked for (or a commit made): This session is read again on it, not on the rest of changedOutside(). */
+const [refreshed, setRefreshed] = createSignal(0);
 /** Refresh every mounted git view after a user commits. */
-export const refreshGitChanges = () => setOutside((n) => n + 1);
+export const refreshGitChanges = () => batch(() => (setOutside((n) => n + 1), setRefreshed((n) => n + 1)));
 let watching = false;
 
 /**
@@ -87,12 +117,14 @@ export function changedOutside(): number {
 
 /**
  * Git's view of a session's folder, or of another `worktree` of its repository; fetched again as edits land,
- * when a turn starts or ends (its side chat's too), and on changedOutside().
+ * when a turn starts or ends (its side chat's too), and on changedOutside(). This session's, only as a turn
+ * ends (or a rewind takes some away) and on Refresh: nothing a turn streams changes it.
  */
 export function useGitChanges(handle: () => SessionHandle, scope: () => GitScope = () => "uncommitted", base: () => string | undefined = () => undefined, turnId: () => number | undefined = () => undefined, worktree: () => string | undefined = () => undefined, commit: () => string | undefined = () => undefined) {
+    const ended = createMemo(() => (scope() === "session" ? lastEnded(handle().view.turns) : undefined));
     return createResource(
         // `side`: its side chat's turns change the same folder (and it needn't be on screen): read again as one starts and ends.
-        () => sessionReadReady(handle()) && { id: handle().id, scope: scope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commit(), ws: prefs.reviewIgnoreWhitespace, n: handle().view.state.filesChanged, busy: handle().view.state.busy, side: handle().view.state.sideChat?.status, outside: changedOutside() },
+        () => sessionReadReady(handle()) && (scope() === "session" ? { id: handle().id, scope: scope(), ws: prefs.reviewIgnoreWhitespace, ended: ended(), refreshed: refreshed() } : { id: handle().id, scope: scope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commit(), ws: prefs.reviewIgnoreWhitespace, n: handle().view.state.filesChanged, busy: handle().view.state.busy, side: handle().view.state.sideChat?.status, outside: changedOutside() }),
         ({ id, scope, base, turnId, worktree, commit }) => fetchGitChanges(id, scope, base, undefined, turnId, worktree, undefined, { commit }),
     );
 }

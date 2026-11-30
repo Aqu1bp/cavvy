@@ -91,6 +91,7 @@ import { lostNote, SessionBackground, type BackgroundTaskInfo } from "./backgrou
 import { SECRET_INSTRUCTIONS, secretTools, secretToolTitle } from "./secret-tools";
 import { readFile } from "fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "path";
+import { homedir } from "os";
 import { shellWords, toolPaths } from "../server/worktree-agents";
 import { BashTool } from "../tools/bash";
 import { LspManager, DIAGNOSED_TOOLS, MAX_FILE_CHARS } from "../lsp/manager";
@@ -116,7 +117,7 @@ import {
 import { isTrusted, trustedByUser } from "../config/trust";
 import { deniedWithin } from "../permissions/rules";
 import { canonical, expandPath, isInside } from "../util/files";
-import type { NoticeData, PlanLimits, StoppedTask } from "../server/protocol";
+import type { NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
 import type { NativeGoal } from "./goal";
 import { cavvyCompactAt, outputReserve } from "../backends/compact-at";
 import { endLeftRunning, leftNotice } from "../util/session-processes";
@@ -133,7 +134,7 @@ export type AgentEvent =
     | { type: "tool_call_delta"; id: string; partial: string }
     | { type: "server_tool"; name: string; detail: string }
     | { type: "assistant"; message: AssistantMessage; /** Full text of this answer, including linked continuations. */ answer?: string }
-    | { type: "tool_start"; call: ToolCallPart; title: string; tool?: Tool<any>; autoApproved?: string }
+    | { type: "tool_start"; call: ToolCallPart; title: string; tool?: Tool<any>; autoApproved?: string; /** Every file an edit of several writes, when its input names only one (Codex's). */ files?: string[] }
     | { type: "tool_progress"; id: string; text: string }
     | { type: "tool_approved"; id: string; reason: string; sandboxed?: boolean }
     | { type: "tool_end"; call: ToolCallPart; result: ToolResult; durationMs: number; /** Its title now, when what it did was only known at its end (a backend's web search). */ title?: string }
@@ -197,6 +198,12 @@ export interface PermissionResponse {
 
 export interface AgentHost {
     emit(e: AgentEvent): void;
+    /**
+     * Who else in this app wrote in each of `folders` (other sessions, their sub-agents) from `since` (Date.now()) on,
+     * a path counted for the deepest of `all` (the repository's worktrees) holding it: a turn's changes card says so
+     * where its own work there can't be told from theirs (TurnSnapshots.others).
+     */
+    othersWorkingIn?(folders: string[], since: number, all: string[], until?: number): Map<string, OthersIn>;
     /** Missing in non-interactive mode: anything that needs approval is denied. */
     askPermission?(req: PermissionRequest): Promise<PermissionResponse>;
     /** Persist "don't ask again" rules. */
@@ -614,6 +621,8 @@ export class Agent {
             this.state.fileHistory = FileHistory.for(o.session);
             // The session's own folder's, wherever its agent works now (a worktree it moved to, kept when the session was reopened).
             this.turnSnapshots = TurnSnapshots.for(o.session, this.state.projectRoot);
+            const others = o.host.othersWorkingIn?.bind(o.host);
+            if (this.turnSnapshots && others) this.turnSnapshots.others = others;
             // Language servers start on the first edit they handle and outlive this Agent (a model switch makes a new one).
             const root = this.state.projectRoot;
             this.state.lsp ??= new LspManager({ root, settings: o.settings, trusted: () => userTrusts(root) });
@@ -1336,6 +1345,9 @@ export class Agent {
     /** Where the agent works now, as it last said (AgentEvent cwd): an agent CLI's can differ from the folder it started in. */
     private workingAt?: string;
 
+    /** Where each of its sub-agents works (by its call's id), as it last said or was started in: its commands run there. */
+    private subCwd = new Map<string, string>();
+
     /**
      * Where the open turn reaches, for its snapshot to tell the worktrees it worked in from ones that only changed
      * meanwhile (TurnSnapshots.reach): the folder the agent works in, and what its tool calls name (a relative path
@@ -1345,13 +1357,25 @@ export class Agent {
         const snapshots = this.turnSnapshots;
         if (!snapshots) return;
         if (e.type === "cwd") {
+            // Working there isn't changing it: only what its writing calls do there is (a CLI says where it works at
+            // each turn's start, and moves for a read-only `cd`).
             this.workingAt = e.cwd;
-            snapshots.reach([e.cwd]);
         } else if (e.type === "tool_start") {
             const here = this.workingAt ?? this.state.cwd;
-            if (!readsOnly(e)) snapshots.reach([here, ...reachedBy(e, here)]);
+            // A sub-agent's launch writes nothing itself (its own steps say where it worked), nor does moving to a worktree.
+            if (!readsOnly(e) && !SPAWNS_AGENT.has(e.call.name) && !MOVES.has(e.call.name)) reachFrom(snapshots, e, here);
         } else if (e.type === "subagent") {
-            snapshots.reach(reachedBy(e.event));
+            // Its own folder (as it says, or as it was started in): where its commands run.
+            let inner = e.event, id = e.parentId;
+            // Without one said, it works where the agent that started it does (the nearest that said).
+            let at = this.subCwd.get(id) ?? this.workingAt ?? this.state.cwd;
+            while (inner.type === "subagent") {
+                id = inner.parentId;
+                inner = inner.event;
+                at = this.subCwd.get(id) ?? at;
+            }
+            if (inner.type === "cwd") this.subCwd.set(id, inner.cwd);
+            else if (inner.type === "tool_start" && !readsOnly(inner) && !SPAWNS_AGENT.has(inner.call.name) && !MOVES.has(inner.call.name)) reachFrom(snapshots, inner, at);
         }
     }
 
@@ -3670,9 +3694,9 @@ export class Agent {
         }
 
         // A tool another machine lends: no freer than that machine's own default (tools/lent.ts).
-        const lender = lentMode(tool.name);
+        const lender = lentMode(tool.name, this.state);
         // Read with it: what the reviewer or the user allows from here on was decided under this one.
-        if (lender) this.lentDecided.set(call, lentAs());
+        if (lender) this.lentDecided.set(call, lentAs(tool.name));
         const mode = lender ? narrowerMode(this.o.mode.get(), lender) : this.o.mode.get();
         let decision = this.o.checker.check(tool, input, mode, this.state.cwd, { memoryDir: this.o.memoryDir });
         if (decision.behavior === "deny") return { result: this.errorResult(call, decision.reason ?? "Permission denied", undefined, quiet) };
@@ -4016,14 +4040,15 @@ export class Agent {
         if (def.isolation === "worktree") {
             try {
                 worktree = await createAgentWorktree({ cwd: this.state.cwd, projectRoot: this.state.projectRoot, agent: def.name });
-                // Its turn reaches the worktree its sub-agent works in (whose calls may name paths relative to it).
-                this.turnSnapshots?.reach([worktree.path]);
+                // Its turn made the worktree its sub-agent works in: a place of its own (whose calls may name paths relative to it).
+                this.turnSnapshots?.make([worktree.path]);
             } catch (e) {
                 return fail(`Couldn't create a git worktree for the ${def.name} agent (it has isolation: worktree): ${redact((e as Error).message ?? String(e))}`);
             }
         }
         const cwd = worktree?.cwd ?? this.state.cwd;
         const projectRoot = worktree?.projectRoot ?? this.state.projectRoot;
+        this.subCwd.set(callId, cwd);
 
         let servers: AgentServers | undefined;
         if (def.mcpServers?.length && backend) notes.push(`mcpServers apply to agents ${APP_TITLE} runs itself; on ${getProvider(model.provider)?.name ?? model.provider} it has the session's servers.`);
@@ -4149,7 +4174,10 @@ export class Agent {
                 emit: (e) => {
                     if (e.type === "notice" && e.level === "error") lastError = e.message;
                     // What its own sub-agents do (Codex's, say) is named as theirs, under this one, as they ask.
-                    parentHost.emit({ type: "subagent", parentId: callId, label, event: e.type === "subagent" ? { ...e, label: nestedAgentLabel(label, e.label) } : e });
+                    const step: AgentEvent = { type: "subagent", parentId: callId, label, event: e.type === "subagent" ? { ...e, label: nestedAgentLabel(label, e.label) } : e };
+                    // Where it writes is the turn's work as much as the parent's own calls.
+                    this.noteReach(step);
+                    parentHost.emit(step);
                 },
                 // A stopped sub-agent's prompt is withdrawn (declined), so it can stop rather than wait for an answer.
                 // A backend's own sub-agent (one of Codex's) asks as itself, under this one.
@@ -4319,19 +4347,90 @@ export function readOnlyBackendMode(mode: PermissionMode, provider: string): Per
 /** A call that only reads (Read, Grep, a read-only command, as the permission check takes them): it can't have changed a worktree it names. */
 function readsOnly(e: Extract<AgentEvent, { type: "tool_start" }>): boolean {
     const tool = e.tool;
-    if (!tool) return false;
     const input = (e.call.input ?? {}) as Record<string, unknown>;
     try {
+        // An agent CLI's calls come by name alone (Claude Code's, Codex's and ACP agents' are shown as Cavvy's tools).
+        if (!tool) return CLI_READS.has(e.call.name) || (SHELL_TOOL.test(e.call.name) && typeof input.command === "string" && isReadOnlyCommand(input.command));
         return tool.category === "read" || isReadOnly(tool, input) || (tool.name === "Bash" && isReadOnlyCommand(String(input.command ?? "")));
     } catch {
         return false;
     }
 }
 
+/**
+ * Where a recorded call (a transcript's tool block) may have written, as a turn's reach counts it (reachFrom): none
+ * for one that only reads; an edit's file; anything else's folder (`here`, when known) and the paths it names. For
+ * telling who else wrote in a folder while a turn ran (Engine.othersIn).
+ */
+export function writesOf(call: { id?: string; name: string; input?: Record<string, unknown>; category?: string }, here?: string): { files: string[]; named: string[] } {
+    const none = { files: [], named: [] };
+    if (call.category === "read" || call.category === "network" || SPAWNS_AGENT.has(call.name) || MOVES.has(call.name)) return none;
+    const e: Extract<AgentEvent, { type: "tool_start" }> = { type: "tool_start", call: { type: "tool_call", id: call.id ?? "", name: call.name, input: call.input ?? {} }, title: call.name };
+    if (readsOnly(e)) return none;
+    const moved = ranIn(e, here);
+    here = moved.here;
+    const files = editedBy(moved.e, here);
+    return files.length ? { files, named: [] } : { files: [], named: [...(here ? [here] : []), ...reachedBy(moved.e, here)] };
+}
+
+/** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */
+const CLI_READS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "BashOutput", "TaskOutput", "TodoWrite", "ToolSearch"]);
+
+/** The calls that start a sub-agent (Cavvy's, Claude Code's). */
+const SPAWNS_AGENT = new Set(["Task", "Agent", DELEGATE_TOOL]);
+
+/**
+ * Where a command runs: a shell command that begins by moving (`cd <folder> && …`, as Codex shows one run elsewhere) runs
+ * there, the rest of it read from there (the call, without the move).
+ */
+function ranIn(e: Extract<AgentEvent, { type: "tool_start" }>, here?: string): { e: Extract<AgentEvent, { type: "tool_start" }>; here?: string } {
+    const command = (e.call.input as { command?: unknown } | undefined)?.command;
+    if (!SHELL_TOOL.test(e.call.name) || typeof command !== "string") return { e, here };
+    const m = /^\s*cd\s+("[^"$`]*"|'[^']*'|[^\s;&|$`'"]+)\s*&&\s*/.exec(command);
+    if (!m) return { e, here };
+    const dir = m[1]!.replace(/^(["'])(.*)\1$/, "$2");
+    const at = isAbsolute(dir) ? dir : here ? resolve(here, dir) : undefined;
+    return { e: { ...e, call: { ...e.call, input: { ...(e.call.input as Record<string, unknown>), command: command.slice(m[0].length) } } }, here: at ?? here };
+}
+
+/** The calls that only move the agent to another worktree: they write nothing there. */
+const MOVES = new Set(["EnterWorktree", "ExitWorktree"]);
+
+/** The tools that write one file, at the path they name: what they change is that file and nothing else. */
+const FILE_EDITS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+
+/**
+ * What a writing call reaches (TurnSnapshots.reach): a file edit, just its file; anything else, the folder it runs in
+ * (`here`, when known) and every path it names, since what it changes there can't be told from its input.
+ */
+function reachFrom(snapshots: TurnSnapshots, e: Extract<AgentEvent, { type: "tool_start" }>, here?: string) {
+    ({ e, here } = ranIn(e, here));
+    const files = editedBy(e, here);
+    if (files.length) snapshots.reach(files, "file");
+    else snapshots.reach([...(here ? [here] : []), ...reachedBy(e, here)]);
+}
+
+/** The files a call that writes just them names (FILE_EDITS), absolute or relative to `here`. */
+function editedBy(e: AgentEvent, here?: string): string[] {
+    if (e.type !== "tool_start" || !FILE_EDITS.has(e.call.name)) return [];
+    const input = (e.call.input ?? {}) as Record<string, unknown>;
+    const out: string[] = [];
+    // One change of several files (Codex's): all of them.
+    const many = e.files ?? [];
+    for (const v of [...["file_path", "notebook_path", "filePath", "path"].map((k) => input[k]), ...many]) {
+        if (typeof v !== "string" || !v) continue;
+        // As the file tools take it: ~/… is the home folder.
+        if (v.startsWith("~/")) out.push(join(homedir(), v.slice(2)));
+        else if (v.startsWith("~")) continue;
+        else if (isAbsolute(v)) out.push(v);
+        else if (here) out.push(resolve(here, v));
+    }
+    return out;
+}
+
 /** The paths a tool call names (absolute, or relative to `here` when that's known), a sub-agent's nested ones too; none for one that only reads. */
 function reachedBy(e: AgentEvent, here?: string): string[] {
     if (e.type === "subagent") return reachedBy(e.event);
-    if (e.type === "cwd") return [e.cwd];
     if (e.type !== "tool_start" || readsOnly(e)) return [];
     const input = (e.call.input ?? {}) as Record<string, unknown>;
     const out = toolPaths({ name: e.call.name, input }, undefined, here);

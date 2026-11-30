@@ -21,10 +21,23 @@ export function costOf(usage: Usage, model: ModelInfo | undefined): CostEstimate
     return { usd, estimated: true, unknown: false };
 }
 
+/**
+ * A fast (priority) turn of a model with no fast price listed is priced at twice its standard price: what every
+ * GPT-6 and GPT-5.6 model's listed fast price is (fast-mode.ts). A guess, said as one in Usage ("~"); only for
+ * those families, whose newer models no price list gives a fast rate for.
+ */
+export function fastPriceGuessed(model: ModelInfo | undefined): boolean {
+    return Boolean(model?.pricing && !model.fastPricing && /^gpt-(6|5\.6)/.test(model.id));
+}
+
 /** Per-token-type list prices. Thresholds use the whole prompt, before splitting
  * its components, so every part of a long-context request uses the same tier. */
 export function usageCostParts(usage: Usage, model: ModelInfo | undefined) {
     let p = usage.fastMode ? (promptTokens(usage) > 272_000 ? model?.fastPricingLong ?? model?.fastPricing : model?.fastPricing) : model?.pricing;
+    if (usage.fastMode && !p && fastPriceGuessed(model)) {
+        const base = promptTokens(usage) > (model!.longContextThreshold ?? 272_000) && model!.pricingLong ? model!.pricingLong : model!.pricing!;
+        p = { input: base.input * 2, output: base.output * 2, ...(base.cacheRead !== undefined ? { cacheRead: base.cacheRead * 2 } : {}), ...(base.cacheWrite !== undefined ? { cacheWrite: base.cacheWrite * 2 } : {}) };
+    }
     if (!usage.fastMode && model?.pricingLong && promptTokens(usage) > (model.longContextThreshold ?? 200_000)) p = model.pricingLong;
     // Historical Sonnet 4/4.5 long-context rates. Newer models have flat rates.
     if (!usage.fastMode && p && model?.provider === "anthropic" && /^claude-sonnet-4(?:-5)?(?:-20\d{6})?$/.test(model.id) && promptTokens(usage) > 200_000) {

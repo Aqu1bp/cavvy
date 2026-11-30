@@ -325,6 +325,129 @@ describe("per-turn snapshots", () => {
         expect(reopened.shown().map((t) => t.id)).toEqual([201, 204]);
     });
 
+    test("the session's view: from the first turn's start to the last finished one's end, committed or not, changed back not listed", async () => {
+        const { cwd, dir, snapshots } = setup({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" });
+        const paths = async () => (await snapshots.changes({ scope: "session" })).files.map((f) => [f.path, f.added, f.removed]);
+        // Nothing finished yet: nothing to show, and it says so.
+        expect(snapshots.sessionShown()).toBe(false);
+        expect(await snapshots.changes({ scope: "session" })).toMatchObject({ scope: "session", repo: true, snapshotAvailable: false, files: [] });
+        await snapshots.begin(1, "first");
+        write(cwd, "a.txt", "a, edited\n");
+        write(cwd, "c.txt", "c, for now\n");
+        expect(snapshots.sessionShown()).toBe(false);
+        // Its end asked for: counted as finished at once (what reads the view waits for it).
+        const ended = snapshots.end();
+        expect(snapshots.sessionShown()).toBe(true);
+        await ended;
+        expect(await paths()).toEqual([["a.txt", 1, 1], ["c.txt", 1, 1]]);
+        // Committed between turns: still the session's.
+        git(cwd, ["add", "a.txt"]);
+        git(cwd, ["commit", "-q", "-m", "Turn 1"]);
+        await snapshots.begin(2, "second");
+        write(cwd, "b.txt", "b, edited\n");
+        write(cwd, "c.txt", "c\n");
+        await snapshots.end();
+        const view = await snapshots.changes({ scope: "session" });
+        expect(view).toMatchObject({ scope: "session", snapshotAvailable: true, incomplete: false, turns: [{ id: 1 }, { id: 2 }] });
+        expect(view.files.map((f) => f.path)).toEqual(["a.txt", "b.txt"]);
+        // One file of it, by itself, with every line.
+        expect((await snapshots.changes({ scope: "session", path: "b.txt", full: true })).files.map((f) => f.path)).toEqual(["b.txt"]);
+        // A turn under way isn't in it until it ends.
+        await snapshots.begin(3, "third");
+        write(cwd, "d.txt", "new\n");
+        expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["a.txt", "b.txt"]);
+        await snapshots.end();
+        expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["a.txt", "b.txt", "d.txt"]);
+        // As saved.
+        const reopened = new TurnSnapshots(dir, cwd);
+        expect((await reopened.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["a.txt", "b.txt", "d.txt"]);
+        expect(reopened.sessionShown()).toBe(true);
+    });
+
+    test("the session's view lists what its turns changed, not what changed only between them", async () => {
+        const { cwd, snapshots } = setup({ "src/a.txt": "a\n", "src/b.txt": "b\n", "c.txt": "c\n" });
+        await snapshots.begin(1, "first");
+        write(cwd, "src/a.txt", "a, by the turn\n");
+        await snapshots.end();
+        // Between the turns, you (or a pull): one file the turn changed, one it didn't, committed.
+        write(cwd, "src/a.txt", "a, by you\n");
+        write(cwd, "src/b.txt", "b, by you\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Between turns"]);
+        await snapshots.begin(2, "second");
+        write(cwd, "c.txt", "c, by the turn\n");
+        await snapshots.end();
+        const view = await snapshots.changes({ scope: "session" });
+        expect(view).toMatchObject({ incomplete: false, more: 0 });
+        expect(view.files.map((f) => f.path)).toEqual(["c.txt", "src/a.txt"]);
+        // Still from the first turn's start to the last one's end.
+        const a = view.files.find((f) => f.path === "src/a.txt")!;
+        expect(a.hunks.flatMap((h) => h.lines).map((l) => `${l.t} ${l.text}`)).toEqual(["del a", "add a, by you"]);
+    });
+
+    test("the session's view read in a process that hasn't captured anything yet (the server restarted) still has every version", async () => {
+        const { cwd, dir, snapshots } = setup({ "src/a.txt": "a\n", "src/b.txt": "b\n" });
+        await snapshots.begin(1, "first");
+        write(cwd, "src/a.txt", "a, by the turn\n");
+        await snapshots.end();
+        // Changed and committed between the turns, in the folder both turns touch: that version is only the repository's.
+        write(cwd, "src/a.txt", "a, by you\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Between turns"]);
+        await snapshots.begin(2, "second");
+        write(cwd, "src/b.txt", "b, by the turn\n");
+        await snapshots.end();
+        // A fresh process: nothing of this one's (where the repository is, the trees read) carries over.
+        const script = `const { TurnSnapshots } = await import(${JSON.stringify(join(import.meta.dir, "../src/agent/turn-snapshots.ts"))});
+            const v = await new TurnSnapshots(${JSON.stringify(dir)}, ${JSON.stringify(cwd)}).changes({ scope: "session" });
+            console.log(JSON.stringify({ incomplete: v.incomplete, notes: v.notes, files: v.files.map((f) => [f.path, f.note ?? null, f.hunks.flatMap((h) => h.lines).map((l) => l.t + " " + l.text)]) }));`;
+        const run = Bun.spawnSync([process.execPath, "-e", script], { cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
+        expect(run.stderr.toString()).toBe("");
+        const cold = JSON.parse(run.stdout.toString());
+        expect(cold).toEqual({
+            incomplete: false,
+            notes: [],
+            files: [
+                ["src/a.txt", null, ["del a", "add a, by you"]],
+                ["src/b.txt", null, ["del b", "add b, by the turn"]],
+            ],
+        });
+    });
+
+    test("the session's view leaves out turns a rewind took away, and none left is nothing to show", async () => {
+        const { cwd, snapshots } = setup({ "a.txt": "before\n" });
+        for (const id of [301, 302, 303]) {
+            await snapshots.begin(id, `prompt ${id}`);
+            write(cwd, `${id}.txt`, `turn ${id}\n`);
+            await snapshots.end();
+        }
+        expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["301.txt", "302.txt", "303.txt"]);
+        snapshots.rewound(302);
+        const view = await snapshots.changes({ scope: "session" });
+        expect(view.files.map((f) => f.path)).toEqual(["301.txt"]);
+        expect(view.turns?.map((t) => t.id)).toEqual([301]);
+        snapshots.rewound(301);
+        expect(snapshots.sessionShown()).toBe(false);
+        expect(await snapshots.changes({ scope: "session" })).toMatchObject({ snapshotAvailable: false, files: [], turns: [] });
+    });
+
+    test("the session's view starts at the first turn with a whole snapshot, and says it's incomplete", async () => {
+        const { cwd, dir, snapshots } = setup({ "a.txt": "a\n", "b.txt": "b\n" });
+        await snapshots.begin(1, "first");
+        write(cwd, "a.txt", "a, edited\n");
+        await snapshots.end();
+        await snapshots.begin(2, "second");
+        write(cwd, "b.txt", "b, edited\n");
+        await snapshots.end();
+        // The first turn's start without a tree (its capture ran out of time, say).
+        const [first, second] = snapshots.list();
+        writeFileSync(join(dir, "turn-snapshots.jsonl"), [{ ...first!, changed: undefined, start: { ...first!.start, tree: undefined, incomplete: true } }, second].map((r) => JSON.stringify(r)).join("\n") + "\n");
+        const view = await new TurnSnapshots(dir, cwd).changes({ scope: "session" });
+        expect(view).toMatchObject({ snapshotAvailable: true, incomplete: true });
+        expect(view.files.map((f) => f.path)).toEqual(["b.txt"]);
+        expect(view.notes?.join(" ")).toContain("this starts at turn 2");
+    });
+
     test("closing right after a turn waits for its end, which is kept", async () => {
         const { cwd, dir, snapshots } = setup({ "a.txt": "before\n" });
         await snapshots.begin(1, "Edit");

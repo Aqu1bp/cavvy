@@ -34,7 +34,7 @@ export const [gitDialog, setGitDialog] = createSignal<{ kind: "branch" | "pr"; c
 export const gitModule = () => import("../components/GitBranches");
 export const openGit = (open: "openBranches" | "openPullRequests") => void gitModule().then((m) => m[open]());
 /** The files the review pane listed when Commit was clicked; the Commit dialog picks from them. */
-export const [commitRequest, setCommitRequest] = createSignal<{ id: string; paths: string[] } | undefined>();
+export const [commitRequest, setCommitRequest] = createSignal<{ id: string; paths?: string[] } | undefined>();
 /** The browser's folder picker; `then` gets undefined when it's cancelled. */
 /** `link`: the machine whose folders it shows, when that isn't the window's (Home on another machine). */
 export const [folderPickerOpen, setFolderPickerOpen] = createSignal<{ then: (path: string | undefined) => void; title?: string; action?: string; start?: string; link?: Rpc } | undefined>();

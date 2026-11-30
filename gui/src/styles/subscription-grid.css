@@ -103,6 +103,13 @@
     color: var(--red);
 }
 
+/* Install that opens the CLI's install page: the arrow says it leaves the app. */
+.sg-install-link {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(4 * var(--sp));
+}
+
 /* This computer's own card for the provider (accounts, turning it off), over the grid. */
 .sg-manage {
     margin-left: auto;

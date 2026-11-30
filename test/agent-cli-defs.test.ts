@@ -43,6 +43,11 @@ test("Antigravity's CLI: over ACP, with its own skills, and effort in its model 
     expect(d.caps).toMatchObject({ steering: "between-tool-rounds", steersAttachments: ["image", "text", "pdf"], images: true, pdfs: true, live: { model: true, effort: false, mode: "per-turn" }, backgroundTasks: false, fork: false, compact: "command", hooks: "none", mcpAttach: "none", skills: "own", resolvesUnknownCommands: false, importSessions: false, usageLogs: false });
 });
 
+test("Antigravity has an installer, so Settings and a synced server can install it (without one, sync skips it)", () => {
+    // Google's own, fetched whole before it runs, as Codex's is.
+    expect(agentCli("antigravity")!.cli.installCommand).toBe('script="$(curl -fsSL https://antigravity.google/cli/install.sh)" && printf "%s\\n" "$script" | bash');
+});
+
 test("the defs' capabilities agree with the branches they will replace", () => {
     for (const d of AGENT_CLIS) {
         expect(d.caps.pdfs).toBe(providerReadsPdf({ id: d.id, kind: "agent" }));

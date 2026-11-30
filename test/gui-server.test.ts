@@ -454,6 +454,9 @@ describe("connecting", () => {
             expect(live.state.filesChanged).toBe(2);
             expect((await rt.gitChanges({ scope: "turn", turnId: snapshotIds[0] })).files.map((f) => f.path)).toEqual(["first.txt"]);
             expect((await rt.gitChanges({ scope: "last-turn" })).files.map((f) => f.path)).toEqual(["second.txt"]);
+            // The session's view: both turns, and every answer of its folder says it has something to show.
+            expect((await rt.gitChanges({ scope: "session" })).files.map((f) => f.path)).toEqual(["first.txt", "second.txt"]);
+            expect((await rt.gitChanges({ scope: "uncommitted" })).sessionShown).toBe(true);
 
             await engine.handle(c, "session.close", { id });
             const reopened = (await engine.handle(c, "session.open", { id })) as SessionSnapshot;
