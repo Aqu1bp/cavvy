@@ -929,12 +929,14 @@ describe("coalescing", () => {
         const rail = coalesce(slots, "k", run, "turn 3 ended");
         // Something changed meanwhile: a run after it, as before.
         const later = coalesce(slots, "k", run, "turn 4 ended");
+        // And back as it was (a file already counted edited again): not the run that began before it, the one after.
+        const back = coalesce(slots, "k", run, "turn 3 ended");
         expect(runs).toBe(1);
         release();
         expect([await pane, await rail]).toEqual([1, 1]);
         await tick();
         release();
-        expect(await later).toBe(2);
+        expect([await later, await back]).toEqual([2, 2]);
         expect(runs).toBe(2);
     });
 });

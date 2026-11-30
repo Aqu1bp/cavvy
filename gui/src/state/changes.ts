@@ -61,14 +61,14 @@ const FIRST_LINES = 2000;
  * it. `summary`: the files and their counts only, no lines (a count, a list), which a whole answer asked for the
  * same reason also gives.
  */
-export function fetchGitChanges(id: string, scope: GitScope, base?: string, path?: string, turnId?: number, worktree?: string, pathToken?: string, more: { commit?: string; full?: boolean; why?: string; summary?: boolean } = {}): Promise<GitView> {
+export function fetchGitChanges(id: string, scope: GitScope, base?: string, path?: string, turnId?: number, worktree?: string, pathToken?: string, more: { commit?: string; full?: boolean; why?: string; summary?: boolean; first?: boolean } = {}): Promise<GitView> {
     const ws = prefs.reviewIgnoreWhitespace;
     const key = (summary: boolean) => JSON.stringify([id, scope, base, path, turnId, worktree, pathToken, more.commit, more.full, ws, ...(summary ? ["summary"] : [])]);
     const whole = more.summary && more.why !== undefined ? asked.get(key(false)) : undefined;
-    if (whole && whole.why === more.why) return whole.running;
-    // Over a network, the reader's list comes with its first lines only; on this computer, with all it can carry.
-    const lines = path === undefined && !more.summary && overLink(id) ? FIRST_LINES : undefined;
-    return coalesce(asked, key(!!more.summary), () =>
+    if (whole && whole.why === more.why && !whole.queued) return whole.running;
+    // Over a network, the reader's list (`first`) comes with its first lines only; on this computer, with all it can carry.
+    const lines = more.first && path === undefined && !more.summary && overLink(id) ? FIRST_LINES : undefined;
+    return coalesce(asked, key(!!more.summary) + (lines ? " first" : ""), () =>
         rpc
             // Undefined ones aren't sent; the server takes a commit only for the Commit view.
             .call("session.gitChanges", { id, scope, ...(base ? baseParam(base) : {}), ...(pathToken !== undefined ? { pathToken } : { path }), turnId, worktree, commit: more.commit, full: more.full, ignoreWhitespace: ws, lines, summary: more.summary || undefined })
@@ -137,13 +137,13 @@ export function changedOutside(): number {
  * when a turn starts or ends (its side chat's too), and on changedOutside(). This session's, only as a turn
  * ends (or a rewind takes some away) and on Refresh: nothing a turn streams changes it.
  */
-/** `summary`: for what shows only which files changed and how much (GitChangesInfo without lines). */
-export function useGitChanges(handle: () => SessionHandle, scope: () => GitScope = () => "uncommitted", base: () => string | undefined = () => undefined, turnId: () => number | undefined = () => undefined, worktree: () => string | undefined = () => undefined, commit: () => string | undefined = () => undefined, o: { summary?: boolean } = {}) {
+/** `summary`: for what shows only which files changed and how much (GitChangesInfo without lines). `first`: the reader's, its first lines only over a network (fetchGitChanges). */
+export function useGitChanges(handle: () => SessionHandle, scope: () => GitScope = () => "uncommitted", base: () => string | undefined = () => undefined, turnId: () => number | undefined = () => undefined, worktree: () => string | undefined = () => undefined, commit: () => string | undefined = () => undefined, o: { summary?: boolean; first?: boolean } = {}) {
     const ended = createMemo(() => (scope() === "session" ? lastEnded(handle().view.turns) : undefined));
     return createResource(
         // `side`: its side chat's turns change the same folder (and it needn't be on screen): read again as one starts and ends.
         () => sessionReadReady(handle()) && (scope() === "session" ? { id: handle().id, scope: scope(), worktree: worktree(), ws: prefs.reviewIgnoreWhitespace, ended: ended(), refreshed: refreshed() } : { id: handle().id, scope: scope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commit(), ws: prefs.reviewIgnoreWhitespace, n: handle().view.state.filesChanged, busy: handle().view.state.busy, side: handle().view.state.sideChat?.status, outside: changedOutside() }),
-        (asked) => fetchGitChanges(asked.id, asked.scope, "base" in asked ? asked.base : undefined, undefined, "turnId" in asked ? asked.turnId : undefined, asked.worktree, undefined, { commit: "commit" in asked ? asked.commit : undefined, why: JSON.stringify(asked), summary: o.summary }),
+        (asked) => fetchGitChanges(asked.id, asked.scope, "base" in asked ? asked.base : undefined, undefined, "turnId" in asked ? asked.turnId : undefined, asked.worktree, undefined, { commit: "commit" in asked ? asked.commit : undefined, why: JSON.stringify(asked), summary: o.summary, first: o.first }),
     );
 }
 

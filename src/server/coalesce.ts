@@ -17,8 +17,9 @@ export interface Slot<T> {
 export function coalesce<T>(slots: Map<string, Slot<T>>, key: string, run: () => Promise<T>, why?: string): Promise<T> {
     const slot = slots.get(key);
     if (!slot) return start(slots, key, run, why);
-    // Asked for the same reason as the one running (two views opened together on the same state): its answer is theirs.
-    if (why !== undefined && slot.why === why) return slot.running;
+    // Asked for the same reason as the one running (two views opened together on the same state): its answer is theirs,
+    // unless a run after it is due already (the state moved on and back meanwhile): that one's.
+    if (why !== undefined && slot.why === why && !slot.queued) return slot.running;
     const settled = slot.running.then(
         () => undefined,
         () => undefined,

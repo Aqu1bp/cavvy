@@ -107,7 +107,11 @@ function rememberPort(name: string, port: number) {
 
 /** Forgets the port (the server is removed). */
 export function forgetPort(name: string) {
-    rmSync(portFile(name), { force: true });
+    try {
+        rmSync(portFile(name), { force: true });
+    } catch {
+        // Only a head start, and a wrong one is found out.
+    }
 }
 
 const STDERR_TAIL = 8000;
@@ -322,8 +326,10 @@ export class ServerLink {
         const signal = this.stopping.signal;
         // The tunnel is made while signing in, to the port Cavvy there listened on last time: each is a connection of
         // its own (a round trip after round trip to make, on a slow link seconds), and Cavvy mostly listens where it did.
-        const guess = knownPort(this.entry.name);
-        const early = guess === undefined ? undefined : await Tunnel.start(this.entry, guess, this.port);
+        // Only on a port of its own, before any window has been given one: a window coming back to the one it had is
+        // never led to whatever listens on that port there now, before signing in has said it's Cavvy's.
+        const guess = this.port === undefined ? knownPort(this.entry.name) : undefined;
+        const early = guess === undefined ? undefined : await Tunnel.start(this.entry, guess);
         let pairing: Pairing;
         try {
             pairing = await pairOverSsh(this.entry, { ...thisDesktop(), client: this.client }, { signal, resume });

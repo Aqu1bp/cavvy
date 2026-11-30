@@ -568,6 +568,8 @@ function FileCard(p: {
     createEffect(() => {
         const r = full();
         if (r?.file) setGot(r.file);
+        // Not another listing's lines in place of why this one's didn't come (another view's, kept by the same card).
+        else if (r?.error) setGot(undefined);
     });
     const shown = (): Row => (p.file.deferred ? (got() ?? p.file) : p.file);
     // The lines its diff leaves out, opened run by run: the whole file is fetched at the first, and kept while the diff
@@ -784,7 +786,7 @@ function DiffReader(p: { handle: SessionHandle }) {
     const viewScope = (): ReviewScope => (away() ? scope() : shownFor(scope(), sessionShown(id())));
     const gitScope = (): GitScope => (viewScope() === "cavvy" ? "uncommitted" : (viewScope() as GitScope));
     const commitOf = () => (gitScope() === "commit" ? commitSha() : undefined);
-    const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf);
+    const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf, { first: true });
 
     // The repository's worktrees: listed once, and again each time the view menu opens, on Refresh, and when the
     // worktree looked at fails to load, so one that's been removed falls back to the session's folder.
