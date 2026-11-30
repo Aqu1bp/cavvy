@@ -92,8 +92,8 @@ export interface SnapshotTurn {
     attributed?: true;
 }
 
-/** A past turn's writing call, as its session keeps it (writesOf's files and named folders), and when it ran. */
-export interface PastCall { files: string[]; named: string[]; at: number; until: number }
+/** A past turn's writing call, as its session keeps it (writesOf's files and named folders), and when it ran, if it's known. */
+export interface PastCall { files: string[]; named: string[]; at?: number; until?: number }
 /** What an old turn did in a folder, rebuilt (pastWork): the files (relative to it), and in a worktree where it stood then. */
 interface PastIn { files: Set<string>; from?: string }
 
@@ -914,7 +914,11 @@ export class TurnSnapshots {
         // No calls to go by here (no server set them): not kept, so one that's set later is asked.
         if (!this.history) return Promise.resolve(undefined);
         let work = this.past.get(t.id);
-        if (!work) this.past.set(t.id, (work = this.rebuild(t).catch(() => undefined)));
+        if (!work) {
+            this.past.set(t.id, (work = this.rebuild(t).catch(() => undefined)));
+            // Its calls not to be had yet (a turn not loaded): asked again next time.
+            void work.then((found) => found || this.past.delete(t.id));
+        }
         return work;
     }
 
@@ -940,7 +944,7 @@ export class TurnSnapshots {
             }
             for (const n of c.named) {
                 const h = holder(n);
-                if (h) at(h.folder).ran.push([c.at, c.until]);
+                if (h && c.at !== undefined) at(h.folder).ran.push([c.at, c.until ?? c.at]);
             }
         }
         const out = new Map<string, PastIn>();

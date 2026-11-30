@@ -4373,6 +4373,28 @@ export function writesOf(call: { id?: string; name: string; input?: Record<strin
     return files.length ? { files, named: [] } : { files: [], named: [...(here ? [here] : []), ...reachedBy(moved.e, here)] };
 }
 
+/**
+ * Where an agent CLI works after one of its saved calls (an old turn's, TurnSnapshots.pastWork): in the worktree
+ * EnterWorktree made or entered (as its output names it, else `worktrees`/its name), back in `own` after ExitWorktree,
+ * or where a Claude Code command that begins with `cd <folder> &&` went, when that's inside `own` (its shell stays there).
+ * Undefined: where it was.
+ */
+export function movedTo(call: { name: string; input?: Record<string, unknown>; output?: string; status?: string }, here: string, own: string, worktrees?: string): string | undefined {
+    if (call.status !== "ok") return undefined;
+    if (call.name === "ExitWorktree") return own;
+    if (call.name === "EnterWorktree") {
+        const named = /(\/[^\s'"`]*\/\.claude\/worktrees\/[^\s'"`/]+)/.exec(call.output ?? "")?.[1];
+        const name = typeof call.input?.name === "string" && /^[\w.-]+$/.test(call.input.name) ? call.input.name : undefined;
+        return named ?? (worktrees && name ? join(worktrees, name) : undefined);
+    }
+    if (call.name !== "Bash") return undefined;
+    const m = /^\s*cd\s+("[^"$`]*"|'[^']*'|[^\s;&|$`'"]+)\s*&&/.exec(String(call.input?.command ?? ""));
+    if (!m) return undefined;
+    const dir = m[1]!.replace(/^(["'])(.*)\1$/, "$2");
+    const to = isAbsolute(dir) ? dir : resolve(here, dir);
+    return to === own || to.startsWith(own.endsWith("/") ? own : `${own}/`) ? to : undefined;
+}
+
 /** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */
 const CLI_READS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "BashOutput", "TaskOutput", "TodoWrite", "ToolSearch"]);
 

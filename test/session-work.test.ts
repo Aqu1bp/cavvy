@@ -154,3 +154,51 @@ test("an old turn with no calls to go by keeps what it recorded", async () => {
     // No history (no server told it): the record as it is.
     expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["a.txt"]);
 });
+
+test("where an old turn's CLI worked after each call: into the worktree it entered, back out, and where Claude Code's shell stayed", async () => {
+    const { movedTo } = await import("../src/agent/agent");
+    const own = "/repo", wts = "/repo/.claude/worktrees";
+    const ok = (name: string, input: Record<string, unknown>, output = "") => ({ name, input, output, status: "ok" });
+    expect(movedTo(ok("EnterWorktree", {}, "Created worktree at /repo/.claude/worktrees/brave-fox on branch worktree-brave-fox"), own, own, wts)).toBe("/repo/.claude/worktrees/brave-fox");
+    expect(movedTo(ok("EnterWorktree", { name: "pricing" }), own, own, wts)).toBe("/repo/.claude/worktrees/pricing");
+    expect(movedTo({ ...ok("EnterWorktree", { name: "x" }), status: "error" }, own, own, wts)).toBeUndefined();
+    expect(movedTo(ok("ExitWorktree", {}), "/repo/.claude/worktrees/x", own, wts)).toBe(own);
+    // A command that begins by moving: its shell stays there, inside the session's folder only.
+    expect(movedTo(ok("Bash", { command: "cd /repo/.claude/worktrees/gui && git status" }), own, own, wts)).toBe("/repo/.claude/worktrees/gui");
+    expect(movedTo(ok("Bash", { command: "cd /tmp/elsewhere && ls" }), own, own, wts)).toBeUndefined();
+    expect(movedTo(ok("Bash", { command: "git commit -qam x" }), own, own, wts)).toBeUndefined();
+    // Codex's commands don't keep a shell.
+    expect(movedTo(ok("exec_command", { command: "cd /repo/.claude/worktrees/gui && ls" }), own, own, wts)).toBeUndefined();
+});
+
+test("what a command committed while it ran is to the second it ended in, not another's commit the second after", async () => {
+    const { committedWhile } = await import("../src/agent/turn-places");
+    const { wt } = setup();
+    // Seconds after the setup's own commits, so only these two are near the command's time.
+    const t = Math.floor(Date.now() / 1000) * 1000 + 5000;
+    write(wt, "mine.ts", "1\n");
+    git(wt, ["add", "mine.ts"]);
+    gitAt(wt, ["commit", "-q", "-m", "Mine"], new Date(t + 500));
+    write(wt, "theirs.ts", "1\n");
+    git(wt, ["add", "theirs.ts"]);
+    gitAt(wt, ["commit", "-q", "-m", "Theirs"], new Date(t + 1500));
+    const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).trim();
+    const checked = { path: wt, real: realpathSync(wt), gitDir, branch: "feat/web" };
+    // The command ran from t to t + 900 ms: its commit, not the one in the next second.
+    expect([...(await committedWhile(checked, [[t, t + 900]], Date.now() + 10_000))]).toEqual(["mine.ts"]);
+});
+
+test("an old call saved without its time (a CLI's own transcript) still counts the files it edited", async () => {
+    const { cwd, wt, snapshots } = setup();
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "edit in web");
+    writeFileSync(join(wt, "edited.ts"), "1\n");
+    await snapshots.end();
+    const turn = snapshots.list()[0]!;
+    delete turn.places;
+    delete turn.attributed;
+    snapshots.history = (id) => (id === 1 ? [{ files: [join(wt, "edited.ts")], named: [] }] : undefined);
+    expect(await snapshots.workedIn()).toBe(wt);
+    expect((await snapshots.sessionIn((p) => p === wt))?.paths).toEqual(["edited.ts"]);
+    expect(cwd).toBeTruthy();
+});

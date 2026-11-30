@@ -570,7 +570,8 @@ export async function committedWhile(w: Checked, spans: readonly (readonly [numb
     const out = new Set<string>();
     const log = await readRegular(join(w.gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
     if (!log?.buf) return out;
-    const during = (at: number) => spans.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.ceil(b / 1000));
+    // To the second it began and the one it ended in (not the next: another's commit then isn't its).
+    const during = (at: number) => spans.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000));
     const moves: [string, string][] = [];
     for (const line of log.buf.toString("utf-8").split("\n")) {
         const m = REFLOG_LINE.exec(line);

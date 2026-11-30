@@ -20,7 +20,7 @@ import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFro
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync } from "fs";
 import { basename, join } from "path";
-import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
+import { Agent, movedTo, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
 import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan } from "../agent/rewind-files";
@@ -3636,17 +3636,47 @@ export class Runtime {
         return s;
     }
 
-    /** A past turn's writing calls, its sub-agents' too, by its snapshot id (TurnSnapshots.history). */
+    /** Where the agent CLI worked as each past turn began, by its turn's id: walked once, from the session's start (movedTo). */
+    private pastHere?: Map<string, string>;
+
+    /**
+     * A past turn's writing calls, its sub-agents' too, by its snapshot id (TurnSnapshots.history): each read from where
+     * the CLI worked then. A call saved without its time (from a CLI's own transcript) keeps only the files it edited.
+     */
     private pastCalls(snapshotId: number): PastCall[] | undefined {
         if (this.closed || !this.view) return undefined;
         const t = this.view.turns.find((x) => x.snapshotId === snapshotId);
         if (!t) return undefined;
-        const blocks = [...this.whole(t).blocks, ...this.view.agents.filter((a) => a.turnId === t.id).flatMap((a) => this.agentFull(a).blocks)];
-        return blocks.flatMap((b) => {
-            if (b.t !== "tool" || b.startedAt === undefined || runsAgent(b.name)) return [];
-            const w = writesOf(b, this.ws.cwd);
-            return w.files.length || w.named.length ? [{ ...w, at: b.startedAt, until: b.startedAt + (b.durationMs ?? 0) }] : [];
-        });
+        const own = this.ws.cwd;
+        let worktrees: string | undefined;
+        try {
+            worktrees = join(mainCheckoutOf(own), ".claude", "worktrees");
+        } catch {
+            worktrees = undefined;
+        }
+        if (!this.pastHere) {
+            this.pastHere = new Map();
+            let here = own;
+            for (const x of this.view.turns) {
+                this.pastHere.set(x.id, here);
+                for (const b of this.whole(x).blocks) if (b.t === "tool") here = movedTo(b, here, own, worktrees) ?? here;
+            }
+        }
+        const out: PastCall[] = [];
+        const add = (b: ToolBlock, here?: string) => {
+            if (runsAgent(b.name)) return;
+            const w = writesOf(b, here);
+            if (!w.files.length && !w.named.length) return;
+            out.push(b.startedAt === undefined ? { files: w.files, named: [] } : { ...w, at: b.startedAt, until: b.startedAt + (b.durationMs ?? 0) });
+        };
+        let here = this.pastHere.get(t.id) ?? own;
+        for (const b of this.whole(t).blocks) {
+            if (b.t !== "tool") continue;
+            add(b, here);
+            here = movedTo(b, here, own, worktrees) ?? here;
+        }
+        for (const a of this.view.agents) if (a.turnId === t.id) for (const b of this.agentFull(a).blocks) if (b.t === "tool") add(b);
+        return out;
     }
 
     /** The other worktree the agent works in (SessionState.workingIn), as last shown. */
