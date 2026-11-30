@@ -561,6 +561,33 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
     }
 }
 
+/**
+ * The files a worktree's commits changed while any of `spans` ran (Date.now() times, [from, to]), by its reflog's times
+ * (to the second): commits, merges, cherry-picks, reverts and rebases, not checkouts or resets (a branch switched isn't
+ * work). For an old turn's commands (TurnSnapshots.pastWork): what they committed there is theirs.
+ */
+export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number): Promise<Set<string>> {
+    const out = new Set<string>();
+    const log = await readRegular(join(w.gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
+    if (!log?.buf) return out;
+    const during = (at: number) => spans.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.ceil(b / 1000));
+    const moves: [string, string][] = [];
+    for (const line of log.buf.toString("utf-8").split("\n")) {
+        const m = REFLOG_LINE.exec(line);
+        if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || !during(Number(m[3])) || !COMMITTING.test(line.slice(m[0].length))) continue;
+        moves.push([m[1]!, m[2]!]);
+    }
+    for (const [a, b] of moves.slice(0, MAX_MOVES)) {
+        const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", a, b, "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
+        if (r && !r.code && !r.cut) for (const f of r.out.toString("utf-8").split("\0")) if (f) out.add(f);
+    }
+    return out;
+}
+/** A reflog entry that makes a commit (its message's start), not one that only moves HEAD. */
+const COMMITTING = /^(?:(?:commit|merge|cherry-pick|revert|pull)\b|rebase \((?:pick|continue|squash|fixup|reword|edit|merge)\))/;
+/** Commits read for one turn, at most. */
+const MAX_MOVES = 64;
+
 /** A reflog line: the commit before, the commit after, who, when (seconds) and the zone. */
 const REFLOG_LINE = /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [^\t]*> (\d+) [+-]\d{4}\t/;
 const REFLOG_MAX = 16 * 1024 * 1024;

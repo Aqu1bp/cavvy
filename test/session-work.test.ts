@@ -23,6 +23,15 @@ function git(cwd: string, args: string[]): string {
     return r.stdout.toString();
 }
 
+/** As git(), at `date` (its commit's and reflog entry's time). */
+function gitAt(cwd: string, args: string[], date: Date) {
+    const env = gitEnv();
+    for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
+    const stamp = date.toISOString();
+    const r = Bun.spawnSync(gitArgv([...IDENTITY, ...args]), { cwd, env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_COMMITTER_DATE: stamp, GIT_AUTHOR_DATE: stamp }, stdout: "pipe", stderr: "pipe" });
+    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+}
+
 function write(dir: string, path: string, body: string) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), body);
@@ -69,14 +78,14 @@ test("the session view leaves out what another session's edits wrote in its fold
     expect(session.files.map((f) => f.path)).toEqual(["a.txt"]);
     expect([session.added, session.removed]).toEqual([1, 0]);
     // Its work is in its own folder.
-    expect(snapshots.workedIn()).toBeUndefined();
+    expect(await snapshots.workedIn()).toBeUndefined();
 });
 
 test("work only in another worktree: that's where the session's work is, counted from where its first turn there began, its files only", async () => {
     const { cwd, wt, snapshots } = setup();
     const startHead = git(wt, ["rev-parse", "HEAD"]).trim();
     await turn(snapshots, 1, [join(wt, "web.txt")]);
-    expect(snapshots.workedIn()).toBe(wt);
+    expect(await snapshots.workedIn()).toBe(wt);
     // A later turn there, and a file someone else changed there in between: the session's files, from the first turn on.
     write(wt, "other.txt", "not this session's\n");
     await turn(snapshots, 2, [join(wt, "page.txt")]);
@@ -92,17 +101,56 @@ test("work only in another worktree: that's where the session's work is, counted
     // A turn that changes nothing leaves it where it was.
     await snapshots.begin(3, "explain");
     await snapshots.end();
-    expect(snapshots.workedIn()).toBe(wt);
+    expect(await snapshots.workedIn()).toBe(wt);
     // Back in its own folder: there.
     await turn(snapshots, 4, [join(cwd, "a.txt")]);
-    expect(snapshots.workedIn()).toBeUndefined();
+    expect(await snapshots.workedIn()).toBeUndefined();
     // Rewound to before that turn: the worktree again.
     snapshots.rewound(4);
-    expect(snapshots.workedIn()).toBe(wt);
+    expect(await snapshots.workedIn()).toBe(wt);
 });
 
 test("a turn that changed its own folder and a worktree: its own folder", async () => {
     const { cwd, wt, snapshots } = setup();
     await turn(snapshots, 1, [join(cwd, "a.txt"), join(wt, "web.txt")]);
-    expect(snapshots.workedIn()).toBeUndefined();
+    expect(await snapshots.workedIn()).toBeUndefined();
+});
+
+test("an old turn (recorded before turns kept whose work was whose) is rebuilt from its calls: its edits, and what its commands committed while they ran", async () => {
+    const { cwd, wt, snapshots } = setup();
+    const startHead = git(wt, ["rev-parse", "HEAD"]).trim();
+    // A turn's work comes seconds after the setup, and its commits after its start (the reflog's times are in seconds).
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "work in web");
+    const editAt = Date.now();
+    // Its edit names a file in the worktree; its command there commits another.
+    writeFileSync(join(wt, "edited.ts"), "export const edited = 1;\n");
+    write(wt, "committed.ts", "export const committed = 1;\n");
+    git(wt, ["add", "committed.ts"]);
+    gitAt(wt, ["commit", "-q", "-m", "Its own commit"], new Date(Date.now() + 2000));
+    // Meanwhile another session edits the shared folder: nothing of this session's calls names it.
+    writeFileSync(join(cwd, "a.txt"), "theirs\n");
+    await snapshots.end();
+    // As an older build left it: no places, nothing marked as others', not attributed.
+    const turn = snapshots.list()[0]!;
+    delete turn.places;
+    delete turn.notOurs;
+    delete turn.attributed;
+    const until = Date.now() + 5000;
+    snapshots.history = (id) => (id === 1 ? [
+        { files: [join(wt, "edited.ts")], named: [], at: editAt, until: editAt },
+        { files: [], named: [wt], at: editAt - 1000, until },
+    ] : undefined);
+    expect(await snapshots.workedIn()).toBe(wt);
+    expect(await snapshots.sessionIn((p) => p === wt)).toEqual({ from: startHead, paths: expect.arrayContaining(["edited.ts", "committed.ts"]) });
+    // Its own folder: not the other session's edit.
+    expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual([]);
+});
+
+test("an old turn with no calls to go by keeps what it recorded", async () => {
+    const { cwd, snapshots } = setup();
+    await turn(snapshots, 1, [join(cwd, "a.txt")]);
+    delete snapshots.list()[0]!.attributed;
+    // No history (no server told it): the record as it is.
+    expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["a.txt"]);
 });

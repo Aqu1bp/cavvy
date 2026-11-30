@@ -18,7 +18,7 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, eachLimited, holderOf, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { changedSince, committedWhile, eachLimited, headAt, holderOf, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -85,7 +85,17 @@ export interface SnapshotTurn {
     notOurs?: string[];
     /** The conversation was rewound to before it: no longer one of the session's turns, though what it recorded is kept. */
     rewound?: true;
+    /**
+     * Its places and the others' edits were looked for wherever it reached (every worktree). A turn recorded before
+     * couldn't tell its own work from others': what it did is rebuilt from its calls (TurnSnapshots.pastWork).
+     */
+    attributed?: true;
 }
+
+/** A past turn's writing call, as its session keeps it (writesOf's files and named folders), and when it ran. */
+export interface PastCall { files: string[]; named: string[]; at: number; until: number }
+/** What an old turn did in a folder, rebuilt (pastWork): the files (relative to it), and in a worktree where it stood then. */
+interface PastIn { files: Set<string>; from?: string }
 
 export const MAX_SNAPSHOT_STORE_BYTES = 256 * 1024 * 1024;
 /** Past this many versions to keep from the repository's objects, they're copied as one pack (keep). */
@@ -618,6 +628,10 @@ function knownIn(root: string): Map<string, KnownFile> {
 export class TurnSnapshots {
     private turns = new Map<number, SnapshotTurn>();
     private active?: SnapshotTurn;
+    /** A past turn's calls, by its id: set by the session's server, for turns recorded before `attributed` (pastWork). */
+    history?: (turnId: number) => PastCall[] | undefined;
+    /** Old turns' work, rebuilt once (pastWork): their records and calls don't change. */
+    private past = new Map<number, Promise<Map<string, PastIn> | undefined>>();
     /** The worktrees listed as each turn began (by its start capture; not saved): the ones not marked then were there too. */
     private listedAt = new WeakMap<TurnCapture, Set<string>>();
     private root?: string;
@@ -745,6 +759,7 @@ export class TurnSnapshots {
                 if (r.others !== undefined && !validOthers(r.others)) delete r.others;
                 if (r.notOurs !== undefined && !(Array.isArray(r.notOurs) && r.notOurs.every((f: unknown) => typeof f === "string" && safePath(f)))) delete r.notOurs;
                 if (r.rewound !== undefined && r.rewound !== true) delete r.rewound;
+                if (r.attributed !== undefined && r.attributed !== true) delete r.attributed;
                 this.turns.set(r.id, { ...r, version: 2 });
             } catch { /* A crash may leave the last line torn. */ }
         }
@@ -855,9 +870,20 @@ export class TurnSnapshots {
      * The other worktree the session's latest work is in: the one its last turn that changed anything changed most,
      * when that turn changed nothing of its own folder's. Only places summed up from where the turn began (`from`).
      */
-    workedIn(): string | undefined {
+    async workedIn(): Promise<string | undefined> {
+        await this.settled();
         for (const t of this.shown().reverse()) {
             if (!t.end) continue;
+            const old = !t.attributed && (await this.pastWork(t));
+            if (old) {
+                // Rebuilt: its own folder's files are only those its calls wrote or committed there.
+                const root = t.start.root ?? this.root;
+                const mine = root !== undefined ? old.get(root)?.files : undefined;
+                if (mine && t.changed?.some((p) => mine.has(p))) return undefined;
+                const there = [...old].filter(([path, e]) => path !== root && e.from);
+                if (there.length) return there.reduce((a, b) => (b[1].files.size > a[1].files.size ? b : a))[0];
+                continue;
+            }
             const theirs = new Set(t.notOurs ?? []);
             if (t.changed?.some((p) => !theirs.has(p))) return undefined;
             const there = (t.places ?? []).filter((p) => p.from && p.files);
@@ -868,13 +894,64 @@ export class TurnSnapshots {
 
     /**
      * What the session did in another worktree, by the folder `same` says is its: from where its first turn there began,
-     * the files its turns there changed. Turns there not summed up so (older records, as workedIn) are passed over.
+     * the files its turns there changed (an old turn's rebuilt from its calls). Turns there not summed up so are passed over.
      */
     async sessionIn(same: (path: string) => boolean): Promise<{ from: string; paths: string[] } | undefined> {
         await this.settled();
-        const places = this.shown().flatMap((t) => (t.end ? (t.places ?? []).filter((p) => p.from && p.paths && same(p.path)) : []));
-        if (!places.length) return undefined;
-        return { from: places[0]!.from!, paths: [...new Set(places.flatMap((p) => p.paths!))] };
+        const parts: { from: string; paths: readonly string[] }[] = [];
+        for (const t of this.shown()) {
+            if (!t.end) continue;
+            const old = !t.attributed && (await this.pastWork(t));
+            if (old) for (const [path, e] of old) if (e.from && same(path)) parts.push({ from: e.from, paths: [...e.files] });
+            if (!old) for (const p of t.places ?? []) if (p.from && p.paths && same(p.path)) parts.push({ from: p.from, paths: p.paths });
+        }
+        if (!parts.length) return undefined;
+        return { from: parts[0]!.from, paths: [...new Set(parts.flatMap((p) => p.paths))] };
+    }
+
+    /** What an old turn did in each folder (its own and each worktree), rebuilt once; undefined with no calls to go by. */
+    private pastWork(t: SnapshotTurn): Promise<Map<string, PastIn> | undefined> {
+        // No calls to go by here (no server set them): not kept, so one that's set later is asked.
+        if (!this.history) return Promise.resolve(undefined);
+        let work = this.past.get(t.id);
+        if (!work) this.past.set(t.id, (work = this.rebuild(t).catch(() => undefined)));
+        return work;
+    }
+
+    /**
+     * An old turn's work, from its calls (history): in each folder, the files its edits wrote, and where its commands ran,
+     * the files committed there while one ran. Not what others did there meanwhile, nor what its commands changed without
+     * committing (no telling it from others'). A worktree's from where its HEAD was as the turn began.
+     */
+    private async rebuild(t: SnapshotTurn): Promise<Map<string, PastIn> | undefined> {
+        const calls = this.history?.(t.id);
+        const root = t.start.root ?? this.root;
+        if (!calls || !root) return undefined;
+        const deadline = Date.now() + 10_000;
+        const listed = (await worktreeListOf(root).get(root, deadline)) ?? [];
+        const others = nearby(listed, root);
+        const holder = holderOf([root, ...others.map((w) => w.path)]);
+        const found = new Map<string, { files: Set<string>; ran: [number, number][] }>();
+        const at = (folder: string) => found.get(folder) ?? found.set(folder, { files: new Set(), ran: [] }).get(folder)!;
+        for (const c of calls) {
+            for (const f of c.files) {
+                const h = holder(f);
+                if (h?.rel && !h.rel.startsWith("..")) at(h.folder).files.add(h.rel);
+            }
+            for (const n of c.named) {
+                const h = holder(n);
+                if (h) at(h.folder).ran.push([c.at, c.until]);
+            }
+        }
+        const out = new Map<string, PastIn>();
+        for (const [folder, e] of found) {
+            const w = folder === root ? listed.find((x) => canonical(x.path) === canonical(root)) : others.find((x) => x.path === folder);
+            const checked = w && (await this.checks.check(root, w));
+            if (checked && e.ran.length) for (const f of await committedWhile(checked, e.ran, deadline)) e.files.add(f);
+            if (!e.files.size) continue;
+            out.set(folder, { files: e.files, ...(folder !== root && checked ? { from: await headAt(checked, t.startedAt) } : {}) });
+        }
+        return out;
     }
 
     /** The session's turns, as the review pane lists them: not those the conversation was rewound to before. */
@@ -1142,6 +1219,7 @@ export class TurnSnapshots {
         const own = captured.ownEdits && new Set(captured.ownEdits);
         if (captured.alsoHere?.length && !(own && turn.changed?.every((p) => own.has(p)))) turn.others = captured.alsoHere;
         if (captured.notOurs?.length) turn.notOurs = captured.notOurs;
+        turn.attributed = true;
         delete captured.worked;
         delete captured.alsoHere;
         delete captured.ownEdits;
@@ -3150,8 +3228,15 @@ export class TurnSnapshots {
             const differs = await this.compare({ ...from, end }, deadline);
             // Only what its turns changed (finish: repository-relative, as compare's), when each of them recorded that.
             const during = ended.filter((t) => t.id >= from.id && t.id <= to.id);
-            // Not what other sessions' edits wrote meanwhile (notOurs): theirs, as on each turn's card.
-            const changed = during.every((t) => t.changed) ? new Set(during.flatMap((t) => { const theirs = new Set(t.notOurs ?? []); return t.changed!.filter((p) => !theirs.has(p)); })) : undefined;
+            // Not what other sessions' edits wrote meanwhile (notOurs): theirs, as on each turn's card. An old turn's, only
+            // what its calls wrote or committed here (pastWork).
+            const own = await Promise.all(during.map(async (t) => {
+                const old = !t.attributed && (await this.pastWork(t));
+                if (old) return t.changed?.filter((p) => old.get(t.start.root ?? this.root!)?.files.has(p)) ?? [];
+                const theirs = new Set(t.notOurs ?? []);
+                return t.changed?.filter((p) => !theirs.has(p)) ?? [];
+            }));
+            const changed = during.every((t) => t.changed) ? new Set(own.flat()) : undefined;
             const all = changed ? differs.filter((c) => changed.has(c.path)) : differs;
             if (!changed) {
                 out.incomplete = true;
