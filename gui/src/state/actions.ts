@@ -758,8 +758,13 @@ export async function archive(id: string, archived: boolean) {
             // Nothing in it to lose: removed with it, without asking. Anything changed since it was looked at: asked.
             if (offer.unused && offer.removable) {
                 const r = await rpc.call("session.archive", { id, archived: true, removeWorktree: true, unused: true }).catch((e) => (e instanceof RpcError && e.code === "not_unused" ? undefined : (reportError(e), null)));
-                if (r === null) return;
+                if (r === null) return false;
                 if (r?.archived) return archivedWithWorktree(id, r);
+                // Changed since: asked, with what's in it now.
+                const now = await rpc.call("session.archiveOffer", { id }).catch(() => offer);
+                if (!now.worktree) return setArchived(id, archived);
+                setArchiveRequest({ id, title, offer: now });
+                return;
             }
             setArchiveRequest({ id, title, offer });
             return;

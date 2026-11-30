@@ -2498,7 +2498,11 @@ export class Engine {
         // Its own side chat (open, or closed and kept for Undo) goes with it: not another session.
         if ([...this.runtimes.values()].some((r) => r.id !== id && r.side?.of !== id && inside(r.ws.cwd))) return { reason: "Another open session works in this worktree, so it stays.", code: "shared" };
         if (wt.locked !== undefined) return { reason: `The worktree is locked${wt.locked ? ` (${wt.locked})` : ""}.`, code: "locked" };
-        if (o.unpushed === false) return undefined;
+        return o.unpushed === false ? undefined : await this.unpushedKeep(cwd, wt);
+    }
+
+    /** Commits at the worktree's HEAD no remote branch has keep it. */
+    private async unpushedKeep(cwd: string, wt: WorktreeInfo): Promise<{ reason: string; code: string } | undefined> {
         try {
             const why = await unpushedReason({ path: cwd, worktree: wt.path });
             return why ? { reason: why, code: "unpushed" } : undefined;
@@ -2517,7 +2521,7 @@ export class Engine {
         const kept = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: false });
         if (kept) return { worktree, removable: false, reason: kept.reason };
         if (await this.unusedWorktree(id, cwd, found).catch(() => undefined)) return { worktree, removable: true, unused: true };
-        const keep = await this.keepReason(client, id, file, cwd, found.worktree);
+        const keep = await this.unpushedKeep(cwd, found.worktree);
         return keep ? { worktree, removable: false, reason: keep.reason } : { worktree, removable: true };
     }
 
@@ -2527,8 +2531,8 @@ export class Engine {
      * its branch without asking.
      */
     private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }): Promise<WorktreeMarker | undefined> {
-        const settings = this.workspaces.get(cwd)?.settings ?? loadSettings(cwd, { trusted: isTrusted(cwd) });
-        if (worktreeSettings(settings).cleanup !== "auto") return undefined;
+        // As the setting is now, not as an open workspace last read it.
+        if (worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
         const marker = readMarker(found.worktree.path);
         if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;
         const rt = this.runtimes.get(id);
