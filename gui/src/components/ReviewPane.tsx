@@ -228,7 +228,7 @@ function ViewMenu(p: {
     );
     return (
         <>
-            <button ref={anchor} class="select rv-view" aria-haspopup="menu" aria-expanded={open()} aria-label="Which changes" title={p.away ? `${p.label} in ${p.away}` : "Which changes"} onClick={() => setOpen(!open())}>
+            <button ref={anchor} class="select rv-view" aria-haspopup="menu" aria-expanded={open()} aria-label={`Which changes: ${p.label}`} title={p.away ? `${p.label} in ${p.away}` : "Which changes"} onClick={() => setOpen(!open())}>
                 {/* The view, as in the session's folder; another worktree's marked so (the note below names it). */}
                 <Show when={p.away}>
                     <GitBranch size={13} class="rv-view-icon" />
@@ -720,7 +720,7 @@ function DiffReader(p: { handle: SessionHandle }) {
         // A turn's card naming another worktree it worked in: that worktree, on what the turn did there (or its branch);
         // the header's or the side panel's: on what the session did there, unless it works elsewhere now (a request
         // brought back from the file viewer): there.
-        if (r?.worktree !== undefined) return r.scope === "session" && r.worktree !== agentIn() ? followAgent(c, agentIn(), r.worktree) : requestWorktree(c, r.worktree, r.scope);
+        if (r?.worktree !== undefined) return r.scope !== "session" || r.worktree === agentIn() ? requestWorktree(c, r.worktree, r.scope) : agentIn() !== undefined ? requestWorktree(c, agentIn()!, "session") : pickWorktree(c, undefined);
         const here = asksOwn(r) ? pickWorktree(c, undefined) : c;
         return r?.scope ? pickScope(here, r.scope) : here;
     };

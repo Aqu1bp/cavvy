@@ -1109,6 +1109,8 @@ export class TurnSnapshots {
         this.stopWarming = undefined;
         clearTimeout(this.warmTimer);
         const turn: SnapshotTurn = { ...this.active!, end: captured, endedAt: Date.now() };
+        // Its start's listing has served (its end is marked): let it go, as the turn itself is kept.
+        this.listedAt.delete(turn.start);
         this.active = undefined;
         return turn;
     }
@@ -1383,8 +1385,6 @@ export class TurnSnapshots {
                 captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits);
             }
         }
-        // Its start's listing has served: let it go (the turn itself is kept).
-        if (start) this.listedAt.delete(start);
         return captured;
     }
 

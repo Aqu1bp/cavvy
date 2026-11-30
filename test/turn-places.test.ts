@@ -182,6 +182,13 @@ test("with more worktrees than are marked as a turn begins, one past them it wor
     // The one made during it: from where it was made.
     expect(places.find((p) => p.branch === "agent/fresh")).toMatchObject({ files: 2 });
     expect(places).toHaveLength(2);
+    // The next prompt's capture taken while this turn still runs (and that prompt then held): this turn's is still its own.
+    await snapshots.begin(2, "again in the last one");
+    snapshots.reach([join(wt(far), "b.txt")], "file");
+    write(wt(far), "b.txt", "b\n");
+    await snapshots.prepare();
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "turn", turnId: 2 })).places?.map((p) => [p.branch, p.files])).toEqual([[`agent/${far}`, 1]]);
 });
 
 test("a worktree an agent made outside the folder during the turn counts", async () => {
