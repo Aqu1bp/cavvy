@@ -13,7 +13,7 @@ const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { Session } = await import("../src/agent/session");
 const { storedFirst } = await import("../src/server/runtime");
-const { madeWorktrees, madeBy, namesWorktree, commonDirOf } = await import("../src/agent/worktree-owners");
+const { madeWorktrees, madeBy, namesWorktree, commonDirOf, lastMoved } = await import("../src/agent/worktree-owners");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
 
@@ -97,6 +97,13 @@ describe("madeWorktrees", () => {
         expect((await madeWorktrees(join(main, "src"))).map((w) => w.branch).sort()).toEqual(["feat/a", "feat/b"]);
         expect(await commonDirOf(join(base, "wt-a"))).toBe(join(main, ".git"));
         expect((await madeWorktrees(join(base, "wt-a"))).length).toBe(2);
+        // When its HEAD last moved: a commit there, after it was made.
+        const b = (await madeWorktrees(main)).find((w) => w.branch === "feat/b")!;
+        expect(await lastMoved(b)).toBeGreaterThanOrEqual(b.at);
+        await Bun.sleep(20);
+        const committed = Date.now();
+        git(join(base, "wt-b"), "commit", "-q", "--allow-empty", "-m", "work");
+        expect(await lastMoved(b)).toBeGreaterThanOrEqual(committed - 50);
         // One removed is gone from it.
         git(main, "worktree", "remove", join(base, "wt-a"));
         expect((await madeWorktrees(main)).map((w) => w.branch)).toEqual(["feat/b"]);
@@ -106,7 +113,7 @@ describe("madeWorktrees", () => {
 });
 
 describe("madeBy", () => {
-    const w = { path: "/r/wt-pricing", at: 10_000, branch: "feat/pricing" };
+    const w = { path: "/r/wt-pricing", at: 10_000, branch: "feat/pricing", gitDir: "/r/.git/worktrees/wt-pricing" };
     test("a worktree made while the call ran, that it names by its folder's or its branch's name", () => {
         const call = (text: string, start = 9_000, end = 11_000) => ({ start, end, text: () => text });
         expect(madeBy([w], [call("git worktree add ../wt-pricing -b x")])).toEqual([w]);

@@ -12,6 +12,8 @@ export interface MadeWorktree {
     at: number;
     /** The branch it's on now. */
     branch?: string;
+    /** Its own git dir (its entry in <common>/worktrees). */
+    gitDir: string;
 }
 
 /** A call of the session's (its sub-agents' too): when it ran (ms), and its input and result as text (asked for only when needed). */
@@ -107,7 +109,7 @@ async function readEntries(dir: string): Promise<{ list: MadeWorktree[]; partial
                 continue;
             }
             const head = /^ref: refs\/heads\/(.+?)\r?\n?$/.exec(await small(join(entry, "HEAD")).catch(() => ""))?.[1];
-            list.push({ path: dirname(resolve(entry, gitdir)), at, ...(head ? { branch: head } : {}) });
+            list.push({ path: dirname(resolve(entry, gitdir)), at, ...(head ? { branch: head } : {}), gitDir: entry });
         } catch {
             // Not a worktree's entry, or half made: read again next time.
             partial = true;
@@ -122,6 +124,12 @@ async function madeAt(entry: string): Promise<number | undefined> {
     const log = await small(join(entry, "logs", "HEAD")).catch(() => "");
     const s = /^[0-9a-f]+ [0-9a-f]+ .*?> (\d+) [+-]\d{4}/.exec(log)?.[1];
     return s ? Number(s) * 1000 : undefined;
+}
+
+/** When something last moved the worktree's HEAD (a commit, a checkout: its reflog file's time), or else when it was made. */
+export async function lastMoved(w: MadeWorktree): Promise<number> {
+    const st = await lstat(join(w.gitDir, "logs", "HEAD")).catch(() => undefined);
+    return Math.max(w.at, st?.isFile() ? st.mtimeMs : 0);
 }
 
 /** `text` names the worktree: its folder's name, or its branch's, as a word of its own (not part of a longer name). */
