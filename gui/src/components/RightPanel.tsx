@@ -17,7 +17,7 @@ import { newSession, openReview } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { copyText, revealPath } from "../lib/platform";
 import { tildify } from "../lib/format";
-import { workingBranch } from "../lib/worktree-work";
+import { whereWorks, workingBranch, workView } from "../lib/working-in";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
 import { tabName, type Change, type InspectorPane } from "../lib/inspector";
 import { Menu } from "./ui/Menu";
@@ -86,10 +86,11 @@ type Listed = { path: string; change: Change; added: number; removed: number; ki
 /**
  * What changed in the folder, as the diff reader shows it when no view is picked: This session's changes once a turn
  * has finished, else Git's uncommitted changes, whoever made them; or Cavvy's own record of its edits outside a
- * repository. The files open the diff reader on that view.
+ * repository. Where the session works in another worktree (whereWorks), what it changed there, as the header counts.
  */
 function useFolderChanges(handle: () => SessionHandle) {
-    const [git] = useGitChanges(handle, () => defaultView(handle().id));
+    const away = () => whereWorks(handle().view.state)?.path;
+    const [git] = useGitChanges(handle, () => (away() ? workView(handle().view.state) : defaultView(handle().id)), () => undefined, () => undefined, away);
     // Only asked for outside a repository, where git has nothing to say. On a yes or no, not on
     // git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
@@ -104,7 +105,8 @@ function useFolderChanges(handle: () => SessionHandle) {
     );
     return createMemo(() => {
         const g = git();
-        if (!g) return undefined;
+        // Not the answer for where the session was before (kept while the new one's asked for).
+        if (!g || g.worktree !== away()) return undefined;
         if (g.repo) {
             const files: Listed[] = g.files.map((f) => ({ path: f.path, change: f.change, added: f.added, removed: f.removed, kind: f.kind, from: f.from, ...(f.pathToken ? { pathToken: f.pathToken } : {}) }));
             return { repo: true, files, count: g.files.length + g.more, more: g.more, atLeast: Boolean(g.moreAtLeast), added: g.added, removed: g.removed, error: g.error };
@@ -116,8 +118,12 @@ function useFolderChanges(handle: () => SessionHandle) {
     });
 }
 
-/** The diff reader on the view these changes are of: This session (Uncommitted until it has something to show, Cavvy's own record outside a repository). */
-const openChanges = () => openReview(undefined, "session");
+/** The diff reader on the view these changes are of: This session (Uncommitted until it has something to show, Cavvy's own record outside a repository), where the session works. */
+const openChanges = (h: SessionHandle) => {
+    const w = whereWorks(h.view.state)?.path;
+    if (w) setReview({ worktree: w });
+    else openReview(undefined, "session");
+};
 
 /** Each view's name, at the head of its pane. */
 const TITLES: Record<InspectorPane, string> = { changes: "Changes", agents: "Agents", commands: "Commands", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
@@ -176,7 +182,7 @@ function PanelRail(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
     const current = () => (p.reviewing ? (review()?.file ? undefined : "changes") : inspectorPane());
     // Changes is the diff reader itself; the other icons are the panel's panes.
     const show = (pane: InspectorPane) => batch(() => {
-        if (pane === "changes") return openChanges();
+        if (pane === "changes") return openChanges(p.handle);
         setReview(undefined);
         setInspectorPane(pane);
         setPrefs("panel", true);
