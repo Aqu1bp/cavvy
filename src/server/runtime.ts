@@ -3664,7 +3664,10 @@ export class Runtime {
         // Claude Code (its own worktree tools) and Cavvy's own agent move at once; another CLI, by Cavvy's tools, from its
         // next turn. By the session's model: a turn doesn't keep its own.
         const provider = parseModelRef(this.session.model ?? "")?.provider ?? "";
-        const atOnce = !agentCli(provider) || baseCli(provider) === "claude-code";
+        const claudeCode = baseCli(provider) === "claude-code";
+        const atOnce = !agentCli(provider) || claudeCode;
+        // A cd kept by the shell, as Claude Code keeps it (movedTo); Cavvy's own Bash keeps it by its own rules: not followed.
+        const moved = (b: ToolBlock, at: CliAt) => (b.name === "Bash" && !claudeCode ? undefined : movedTo(b, at, own, worktrees));
         const own = this.ws.cwd;
         // Where EnterWorktree makes them: asked only when one of its calls needs it, once.
         const worktrees = () => {
@@ -3685,7 +3688,7 @@ export class Runtime {
                 let next: CliAt | undefined;
                 for (const b of this.whole(x).blocks) {
                     if (b.t !== "tool") continue;
-                    const to = movedTo(b, at, own, worktrees);
+                    const to = moved(b, at);
                     if (to && atOnce) at = to;
                     else if (to) next = to;
                 }
@@ -3709,7 +3712,7 @@ export class Runtime {
             if (b.t !== "tool") continue;
             if (runsAgent(b.name)) began.set(b.id, at.here);
             add(b, at.here);
-            if (atOnce) at = movedTo(b, at, own, worktrees) ?? at;
+            if (atOnce) at = moved(b, at) ?? at;
         }
         for (const a of this.view.agents) if (a.turnId === t.id) for (const b of this.agentFull(a).blocks) if (b.t === "tool") add(b, began.get(a.id) ?? start.here);
         return out;

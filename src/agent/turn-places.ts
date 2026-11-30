@@ -455,6 +455,8 @@ const changeOf = (c: GitChangesInfo["files"][number]["change"]): NonNullable<Tur
 export interface TurnInPlace {
     /** When the turn began (Date.now()), for the worktree's record of where its HEAD was. */
     startedAt: number;
+    /** When it ended (its end was asked for): a commit there after it isn't its. */
+    endedAt?: number;
     /** When it began on the file system's clock (TurnCapture.since): a file written after it changed during the turn. */
     since?: bigint;
     /** Where its reflog ended as the turn began (reflogMark). */
@@ -479,11 +481,12 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     if (!from) return place;
     // Its own commits there during it (its reflog: not merges, fast-forwards, pulls or rebases, which bring others' work);
     // an edit makes none, so commits there during a turn that only edited (another session's) aren't its.
-    const own = turn.files ? { files: new Set<string>(), commits: 0 } : await committedWhile(w, [[turn.startedAt, Date.now()]], deadline, turn.mark);
+    const own = turn.files ? { files: new Set<string>(), commits: 0 } : await committedWhile(w, [[turn.startedAt, turn.endedAt ?? Date.now()]], deadline, turn.mark);
     // What's not committed now, read as the diff reader reads it (no repository program runs): written during the turn, its.
     const open = turn.files ? undefined : await inTime(gitChanges(w.real, { scope: "uncommitted" }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
     if (!turn.files && !open?.repo) return place;
-    const candidates = turn.files ? [...turn.files] : [...new Set([...own.files, ...open!.files.map((f) => f.path)])];
+    // A file moved: both its names (from where the turn began, the old one may read as deleted).
+    const candidates = turn.files ? [...turn.files] : [...new Set([...own.files, ...open!.files.flatMap((f) => (f.from !== undefined ? [f.path, f.from] : [f.path]))])];
     const during = await writtenSince(w, candidates, turn.since, deadline);
     const written = (p: string) => during === undefined || during.has(p);
     const mine = candidates.filter((p) => (turn.files ? written(p) : !turn.theirs?.has(p) && (own.files.has(p) || written(p))));
@@ -556,7 +559,8 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
 
 /**
  * The files a worktree's own commits changed while any of `spans` ran (Date.now() times, [from, to]), by its reflog's
- * times (to the second), or after `mark` (where its reflog ended as a turn began) when it's this worktree's: commits,
+ * times (to the second), or after `mark` (where its reflog ended as a turn began) when it's this worktree's, to the end
+ * of the spans: commits,
  * cherry-picks and reverts; not merges, fast-forwards, pulls or rebases (what they bring in is others' work), nor
  * checkouts or resets (a branch switched isn't work). And how many commits. A turn's (summarize), or an old turn's
  * commands' (TurnSnapshots.pastWork).
@@ -567,11 +571,12 @@ export async function committedWhile(w: Checked, spans: readonly (readonly [numb
     if (!log?.buf) return { files, commits: 0 };
     const marked = mark && mark.gitDir === w.gitDir && Number.isSafeInteger(mark.size) && mark.size >= 0 && mark.size <= log.buf.length ? mark.size : undefined;
     // To the second it began and the one it ended in (not the next: another's commit then isn't its).
-    const during = (at: number) => spans.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000));
+    const last = Math.max(...spans.map(([, b]) => Math.floor(b / 1000)));
+    const during = (at: number) => (marked !== undefined ? at <= last : spans.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000)));
     const moves: [string, string][] = [];
     for (const line of log.buf.subarray(marked ?? 0).toString("utf-8").split("\n")) {
         const m = REFLOG_LINE.exec(line);
-        if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || (marked === undefined && !during(Number(m[3]))) || !COMMITTING.test(line.slice(m[0].length))) continue;
+        if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || !during(Number(m[3])) || !COMMITTING.test(line.slice(m[0].length))) continue;
         moves.push([m[1]!, m[2]!]);
     }
     for (const [a, b] of moves.slice(0, MAX_MOVES)) {

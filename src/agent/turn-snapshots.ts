@@ -1468,7 +1468,7 @@ export class TurnSnapshots {
                 }
                 // Others' edits there are theirs: off its list.
                 const theirs = (w: Worktree) => new Set((who?.get(w.path)?.files ?? []).map((p) => holder(p)).filter((h) => h?.folder === w.path).map((h) => h!.rel).filter((p) => !files.get(w.path)?.has(p)));
-                captured.worked = await eachLimited(worked, 4, (w) => summarize(w, until, { startedAt, since: from, mark: mark(w), files: loose.has(w.path) ? undefined : files.get(w.path), theirs: theirs(w) }));
+                captured.worked = await eachLimited(worked, 4, (w) => summarize(w, until, { startedAt, endedAt, since: from, mark: mark(w), files: loose.has(w.path) ? undefined : files.get(w.path), theirs: theirs(w) }));
                 for (const [i, place] of captured.worked.entries()) {
                     const them = who?.get(place.path)?.who;
                     if (them?.length) place.others = them.slice(0, 8);
