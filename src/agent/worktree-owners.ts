@@ -2,8 +2,9 @@
 // worktree it made is its own: the header, the side panel and the diff reader count its branch, and a turn's card
 // lists only those (docs/git.md). Read from git's own folder for them (<common git dir>/worktrees): no git is run.
 
-import { lstat, readdir, readFile } from "fs/promises";
+import { lstat, readdir } from "fs/promises";
 import { basename, dirname, join, resolve } from "path";
+import { readRegular } from "../server/git-changes";
 
 /** A linked worktree of a repository, and when it was made (ms). */
 export interface MadeWorktree {
@@ -63,18 +64,18 @@ async function findCommonDir(cwd: string): Promise<string | undefined> {
     }
 }
 
+/** A small regular file's text (not following a link, nor waiting on a pipe); thrown otherwise. */
 async function small(path: string): Promise<string> {
-    const buf = await readFile(path);
-    if (buf.length > SMALL) throw new Error("Too big.");
-    return buf.toString("utf-8");
+    const r = await readRegular(path, SMALL);
+    if (!r?.buf) throw new Error("Not a small file.");
+    return r.buf.toString("utf-8");
 }
 
 const listed = new Map<string, { stamp: string; list: Promise<MadeWorktree[]> }>();
 
 /**
  * The linked worktrees of the repository `cwd` is in, each with when it was made: its entry's commondir file, which
- * `git worktree add` writes once (else its HEAD's first reflog entry, to the second). Read again only once an entry was
- * added or removed (the worktrees folder's time).
+ * `git worktree add` writes once. Read again only once an entry was added or removed (the worktrees folder's time).
  */
 export async function madeWorktrees(cwd: string): Promise<MadeWorktree[]> {
     const common = await commonDirOf(cwd);
@@ -103,13 +104,13 @@ async function readEntries(dir: string): Promise<{ list: MadeWorktree[]; partial
         const entry = join(dir, e.name);
         try {
             const gitdir = (await small(join(entry, "gitdir"))).replace(/\r?\n$/, "");
-            const at = gitdir ? await madeAt(entry) : undefined;
-            if (!gitdir || at === undefined) {
+            const made = gitdir ? await lstat(join(entry, "commondir")).catch(() => undefined) : undefined;
+            if (!gitdir || !made?.isFile()) {
                 partial = true;
                 continue;
             }
             const head = /^ref: refs\/heads\/(.+?)\r?\n?$/.exec(await small(join(entry, "HEAD")).catch(() => ""))?.[1];
-            list.push({ path: dirname(resolve(entry, gitdir)), at, ...(head ? { branch: head } : {}), gitDir: entry });
+            list.push({ path: dirname(resolve(entry, gitdir)), at: Math.floor(made.mtimeMs), ...(head ? { branch: head } : {}), gitDir: entry });
         } catch {
             // Not a worktree's entry, or half made: read again next time.
             partial = true;
@@ -118,31 +119,27 @@ async function readEntries(dir: string): Promise<{ list: MadeWorktree[]; partial
     return { list, partial };
 }
 
-async function madeAt(entry: string): Promise<number | undefined> {
-    const st = await lstat(join(entry, "commondir")).catch(() => undefined);
-    if (st?.isFile()) return Math.floor(st.mtimeMs);
-    const log = await small(join(entry, "logs", "HEAD")).catch(() => "");
-    const s = /^[0-9a-f]+ [0-9a-f]+ .*?> (\d+) [+-]\d{4}/.exec(log)?.[1];
-    return s ? Number(s) * 1000 : undefined;
-}
-
 /** When something last moved the worktree's HEAD (a commit, a checkout: its reflog file's time), or else when it was made. */
 export async function lastMoved(w: MadeWorktree): Promise<number> {
     const st = await lstat(join(w.gitDir, "logs", "HEAD")).catch(() => undefined);
     return Math.max(w.at, st?.isFile() ? st.mtimeMs : 0);
 }
 
-/** `text` names the worktree: its folder's name, or its branch's, as a word of its own (not part of a longer name). */
+/**
+ * `text` names the worktree: its folder's name, or its branch's, as a word of its own (not part of a longer name: a
+ * folder's ends at a slash, a branch's doesn't).
+ */
 export function namesWorktree(text: string, w: Pick<MadeWorktree, "path" | "branch">): boolean {
-    const names = [basename(w.path), w.branch].filter((n): n is string => Boolean(n));
-    return names.some((n) => {
-        for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) {
-            if (!NAME_CHAR.test(text[i - 1] ?? "") && !NAME_CHAR.test(text[i + n.length] ?? "")) return true;
-        }
-        return false;
-    });
+    return named(text, basename(w.path), /[A-Za-z0-9._-]/) || (w.branch !== undefined && named(text, w.branch, /[A-Za-z0-9._/-]/));
 }
-const NAME_CHAR = /[A-Za-z0-9._-]/;
+
+function named(text: string, name: string, part: RegExp): boolean {
+    if (!name) return false;
+    for (let i = text.indexOf(name); i >= 0; i = text.indexOf(name, i + 1)) {
+        if (!part.test(text[i - 1] ?? "") && !part.test(text[i + name.length] ?? "")) return true;
+    }
+    return false;
+}
 
 /** Of `made`, the worktrees one of `calls` made: made while it ran, and named by it (namesWorktree). */
 export function madeBy(made: readonly MadeWorktree[], calls: readonly CallWindow[]): MadeWorktree[] {

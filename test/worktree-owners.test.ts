@@ -135,11 +135,14 @@ describe("madeBy", () => {
         expect(namesWorktree("cd /r/wt-pricing-2", w)).toBe(false);
         expect(namesWorktree("cd /r/old-wt-pricing", w)).toBe(false);
         expect(namesWorktree("git switch feat/pricing-v2", { path: "/r/x", branch: "feat/pricing" })).toBe(false);
+        // A branch's name goes on past a slash; a folder's ends there.
+        expect(namesWorktree("git switch feat/pricing/v2", { path: "/r/x", branch: "feat/pricing" })).toBe(false);
+        expect(namesWorktree("git push origin feat/pricing", { path: "/r/x", branch: "feat/pricing" })).toBe(true);
     });
 });
 
 describe("Session.addMade", () => {
-    test("is written once, read back, and taken by a fork", () => {
+    test("is written once and read back; a fork doesn't take the original's", () => {
         const { main } = repo("records");
         const s = Session.create(main);
         s.push({ role: "user", content: [{ type: "text", text: "hi" }] });
@@ -151,7 +154,7 @@ describe("Session.addMade", () => {
         expect(again.madeScanned).toBe(true);
         expect(readFileSync(s.path, "utf-8").split("\n").filter((l) => l.includes('"made"')).length).toBe(1);
         const copy = again.fork({ persist: false });
-        expect(copy.made).toEqual([{ path: "/r/wt", at: 5 }]);
+        expect(copy.made).toEqual([]);
         s.release();
         again.release();
         copy.release();
@@ -177,6 +180,9 @@ describe("a session's own worktrees", () => {
             expect(rt.session.made.map((m: { path: string }) => m.path)).toEqual([join(base, "own")]);
             await until(() => rt.view.state.workedIn !== undefined);
             expect(rt.view.state.workedIn).toEqual({ path: join(base, "own"), branch: "feat/own", owned: true });
+            // Its folder deleted (git lists it till it's pruned): not one to show.
+            rmSync(join(base, "own"), { recursive: true, force: true });
+            expect(await rt.owned()).toEqual([]);
         } finally {
             await engine.stop();
         }
@@ -206,6 +212,33 @@ describe("a session's own worktrees", () => {
             expect(other.rt.session.made).toEqual([]);
         } finally {
             await engine.stop();
+        }
+    }, 30_000);
+
+    test("a session from before this was noted, built again from its logs, is matched from its calls' times there", async () => {
+        const { base, main } = repo("backfill-logs");
+        const own = join(base, "own");
+        const engine = new Engine();
+        let id: string;
+        try {
+            const r = await runIn(engine, main, `git worktree add -q -b feat/own ${own} && echo ours > ${join(own, "ours.txt")}`, (rt) => (rt.noteMade = () => undefined));
+            id = r.id;
+            expect(r.rt.session.made).toEqual([]);
+            await engine.handle(r.c, "session.close", { id });
+        } finally {
+            await engine.stop();
+        }
+        const again = new Engine();
+        try {
+            await again.handle(client(again), "session.open", { id: id! });
+            const rt = again.runtimes.get(id!)! as any;
+            // Its calls as built from the logs: no start of their own.
+            expect(rt.store).toBeUndefined();
+            expect(rt.view.turns.flatMap((t: any) => t.blocks).find((b: any) => b.t === "tool")?.startedAt).toBeUndefined();
+            await until(() => rt.session.madeScanned);
+            expect(rt.session.made.map((m: { path: string }) => m.path)).toEqual([own]);
+        } finally {
+            await again.stop();
         }
     }, 30_000);
 

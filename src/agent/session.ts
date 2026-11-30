@@ -436,9 +436,6 @@ export class Session {
         if (this.title) copy.setTitle(this.title);
         // Where the conversation was: the copy goes on there (its agent CLI's forked thread does too).
         if (this.workdir) copy.setWorkdir(this.workdir);
-        // The worktrees it made: the copy goes on from the same conversation.
-        for (const m of this.made) copy.addMade(m.path, m.at);
-        if (this.madeScanned) copy.setMadeScanned();
         if (this.summary !== undefined) copy.compact(this.summary, []);
         for (const message of this.messages) copy.push(structuredClone(message));
         if (opts.shareBackends) for (const [provider, b] of this.backends) {

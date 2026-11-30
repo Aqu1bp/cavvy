@@ -19,6 +19,7 @@ import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync } from "fs";
+import { lstat } from "fs/promises";
 import { basename, join } from "path";
 import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
@@ -3292,7 +3293,7 @@ export class Runtime {
         this.patchBlock(call.id, patch, this.toolTurn.get(call.id));
         this.noteShell(call, d?.summary);
         const b = this.blockIn(this.toolTurn.get(call.id), call.id) as ToolBlock | undefined;
-        this.noteMade(call, result, durationMs, b?.startedAt);
+        this.noteMade(call, result, durationMs);
         this.ui.write({ t: "tool", id: call.id, summary: patch.summary, diff: patch.diff, diagnostics: patch.diagnostics, durationMs, approval: b?.approval, sandboxed: b?.sandboxed, images: patch.images, imageKeys: patch.imageKeys, job: b?.job, at: Date.now() });
         if (call.name === "TodoWrite") this.setState({ todos: this.toolState.todos.map((t) => ({ ...t })) });
         // A Task's result is its sub-agent's report (a delegated task's comes when it settles), and so is a Skill's
@@ -3476,7 +3477,7 @@ export class Runtime {
                 }
                 this.op({ op: "agent.block.patch", id, blockId: e.call.id, patch });
                 this.noteShell(e.call, d?.summary);
-                this.noteMade(e.call, e.result, e.durationMs, (this.view.agents.find((x) => x.id === id)?.blocks.find((x) => x.id === e.call.id) as ToolBlock | undefined)?.startedAt);
+                this.noteMade(e.call, e.result, e.durationMs);
                 // Its own sub-agent's call: the result is that one's report, as a Task's (or a Skill's) in a turn is (one still working only says it started).
                 const sub = reportsAgent(e.call.name, e.result.isError) ? this.view.agents.find((x) => x.id === e.call.id && x.parentId === id) : undefined;
                 if (sub && sub.status !== "running" && sub.status !== "waiting") this.agentPatch(sub.id, { report: redact(withoutActionsNote(e.result.content)) });
@@ -3634,23 +3635,26 @@ export class Runtime {
     private async owned(): Promise<MadeWorktree[]> {
         if (!this.session.made.length) return [];
         const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
-        return made.filter((w) => this.session.made.some((m) => sameMade(m, w)));
+        const mine = made.filter((w) => this.session.made.some((m) => sameMade(m, w)));
+        // Git keeps one whose folder was deleted listed until it's pruned: not one to show.
+        const there = await Promise.all(mine.map((w) => lstat(join(w.path, ".git")).then(() => true, () => false)));
+        return mine.filter((_, i) => there[i]);
     }
 
     /**
      * A call of the session's (or a sub-agent's) ended: the worktrees made while it ran that it names are the session's
      * (worktree-owners.ts), kept with it. Read from git's folder for them (no git run), again only once one was added.
      */
-    private noteMade(call: ToolCallPart, result: ToolResult, durationMs: number, startedAt: number | undefined) {
+    private noteMade(call: ToolCallPart, result: ToolResult, durationMs: number) {
+        // While it ran: from when it began (after any question about it), as its duration says. One refused ran for none.
         const end = Date.now();
-        const start = Math.min(startedAt ?? end, end - (Number.isFinite(durationMs) ? durationMs : 0));
+        const start = end - (Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0);
         void madeWorktrees(this.ws.cwd).then((made) => {
             if (this.closed) return;
             const fresh = made.filter((w) => !this.session.made.some((m) => sameMade(m, w)));
             if (!fresh.length) return;
-            const mine = madeBy(fresh, [{ start, end, text: () => callText(call.input, result.content) }]);
-            for (const w of mine) this.session.addMade(w.path, w.at);
-            if (mine.length) this.updateWorkedIn();
+            // The header follows at the turn's end (showWorkingIn).
+            for (const w of madeBy(fresh, [{ start, end, text: () => callText(call.input, result.content) }])) this.session.addMade(w.path, w.at);
         }, () => undefined);
     }
 
@@ -3665,14 +3669,21 @@ export class Runtime {
         if (this.closed || this.session.madeScanned) return;
         const todo = made.filter((w) => w.at >= this.session.meta.createdAt - MADE_SLACK_MS && !this.session.made.some((m) => sameMade(m, w)));
         if (!todo.length) return;
+        // Built from its logs: its earlier turns are built after the latest (buildEarlier).
+        await this.earlierBuilt;
+        if (this.closed) return;
         const earliest = Math.min(...todo.map((w) => w.at));
         const covers = (t: { startedAt?: number; endedAt?: number }) => t.startedAt !== undefined && todo.some((w) => w.at >= t.startedAt! - MADE_SLACK_MS && w.at <= (t.endedAt ?? Date.now()) + MADE_SLACK_MS);
         const calls: CallWindow[] = [];
         const take = (blocks: readonly Block[], turnEnd: number | undefined) => {
             for (const b of blocks) {
-                if (b.t !== "tool" || b.startedAt === undefined) continue;
-                const end = b.durationMs !== undefined ? b.startedAt + b.durationMs : (turnEnd ?? b.startedAt);
-                calls.push({ start: b.startedAt, end, text: () => callText(b.input, [b.title, b.summary, b.output].filter(Boolean).join("\n")) });
+                if (b.t !== "tool") continue;
+                // As it ran (noteMade): from its start, or (built again from the logs: none) its end in the GUI log, for its duration.
+                const ended = b.startedAt === undefined ? this.ui.tools.get(b.id)?.at : undefined;
+                const start = b.startedAt ?? (ended !== undefined && b.durationMs !== undefined ? ended - b.durationMs : undefined);
+                if (start === undefined) continue;
+                const end = b.durationMs !== undefined ? start + b.durationMs : (turnEnd ?? start);
+                calls.push({ start, end, text: () => callText(b.input, [b.title, b.summary, b.output].filter(Boolean).join("\n")) });
             }
         };
         for (const t of this.view.turns) {
