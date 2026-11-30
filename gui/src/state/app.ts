@@ -1376,18 +1376,29 @@ export function homeAt(): HomeAt {
  * gets no worktree of its own. A key (homeKey), so the same path on another machine isn't it.
  */
 export const [homeDirect, setHomeDirect] = createSignal<string>();
-/** Home's folder, on its machine, whose server offers a new session a worktree of its own (Home sets it as it inspects it). */
-export const [homeOffers, setHomeOffers] = createSignal<string>();
+/**
+ * Home's folder, on its machine (homeKey), as Home last inspected it: whether its server offers a new session there a
+ * worktree of its own (an older one doesn't say).
+ */
+export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean }>();
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
 export const homeKey = (path: string, on: string | undefined) => `${on ?? ""}\n${path}`;
-/** Home's folder offers its next session a worktree of its own. */
-export function homeOwnOffered(): boolean {
-    return Boolean(app.homeCwd && homeOffers() === homeKey(app.homeCwd, homeOn()));
+/** `cwd` on `on` offers its next session a worktree of its own. */
+export function ownOffered(cwd: string | undefined, on: string | undefined): boolean {
+    const i = homeInspected();
+    return Boolean(cwd && i?.own && i.key === homeKey(cwd, on));
 }
-/** The session sent from Home now gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
-export function homeOwnWorktree(): boolean {
-    return homeOwnOffered() && homeDirect() !== homeKey(app.homeCwd!, homeOn());
+export const homeOwnOffered = () => ownOffered(app.homeCwd, homeOn());
+/** A session sent from `cwd` on `on` gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
+export function ownWorktreeFor(cwd: string | undefined, on: string | undefined): boolean {
+    return ownOffered(cwd, on) && homeDirect() !== homeKey(cwd!, on);
+}
+export const homeOwnWorktree = () => ownWorktreeFor(app.homeCwd, homeOn());
+/** Whether `cwd` on `on` has been inspected (what it offers is known), after waiting up to 15 s for it. */
+export async function inspectedFor(cwd: string, on: string | undefined): Promise<boolean> {
+    for (let i = 0; i < 300 && homeInspected()?.key !== homeKey(cwd, on); i++) await new Promise((r) => setTimeout(r, 50));
+    return homeInspected()?.key === homeKey(cwd, on);
 }
 
 /**
@@ -1571,7 +1582,9 @@ export async function activate(id: string | undefined, cwd?: string) {
         const error = safeRenderText(e instanceof Error ? e.message : String(e));
         setApp("opening", { id, visible: true, error: error || "Opening failed. Try again." });
         if (e instanceof RpcError && e.code === "needs_trust" && project) {
-            requestTrust(project, () => { if (current()) void activate(id, project); }, undefined, undefined, rpcFor(id), awayMachine(id));
+            // The folder it works in, which may not be Home's (a worktree of its own outside the project).
+            const own = (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.cwd;
+            requestTrust(own ?? project, () => { if (current()) void activate(id, project); }, undefined, undefined, rpcFor(id), awayMachine(id));
         }
         if (jumpTarget()?.sessionId === id) setJumpTarget(undefined);
     }

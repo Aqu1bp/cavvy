@@ -926,6 +926,9 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
     try {
         made = await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
     } catch (e) {
+        // Git makes the branch before the folder: one it made for a checkout that then failed goes again (it was free).
+        const left = kept ? undefined : runGit(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])?.trim();
+        if (left && !(e instanceof RpcError && (e.code === "branch_exists" || e.code === "branch_in_use"))) deleteBranchAtBase(repo.main, branch, left);
         if (e instanceof RpcError && e.code === "branch_in_use") throw new RpcError(`${branch} is checked out in another worktree. Pick another name, or work there.`, "branch_in_use");
         if (e instanceof RpcError && e.code === "bad_base" && !base.ref && !kept) throw new RpcError("This repository has no commits yet, so there's nothing to check out. Make a first commit, then try again.", "bad_base");
         throw e;

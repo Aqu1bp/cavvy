@@ -1315,7 +1315,8 @@ export class Engine {
         for (const r of readStore().recent ?? []) seen.set(r.path, Math.max(seen.get(r.path) ?? 0, r.at));
         for (const [path, at] of this.usedAt) seen.set(path, Math.max(seen.get(path) ?? 0, at));
         // Projects you've used from the terminal show up too.
-        for (const s of listAllSessions(60)) if (!seen.has(s.cwd)) seen.set(s.cwd, s.updatedAt);
+        // A session in a worktree of its own counts for the project it was started from.
+        for (const s of listAllSessions(60)) if (!seen.has(s.from ?? s.cwd)) seen.set(s.from ?? s.cwd, s.updatedAt);
         return [...seen]
             .sort((a, b) => b[1] - a[1])
             .slice(0, 16)
@@ -1491,6 +1492,9 @@ export class Engine {
             return rt;
         } catch (e) {
             await removeIfPristine({ main: wt.main, path: wt.path, ignoredIsWork: false }, this.o.log).catch(() => undefined);
+            // Trust in the folder it was asked from didn't reach the new checkout (one outside it, from another commit):
+            // trusting that folder again wouldn't help, working in it would.
+            if (e instanceof RpcError && e.code === "needs_trust") throw new RpcError(`Couldn't make a worktree: ${e.message}`, "worktree_failed");
             throw e;
         }
     }

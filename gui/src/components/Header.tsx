@@ -180,7 +180,8 @@ function ChangesChip(p: { handle: SessionHandle }) {
     const reading = () => pane.focused() && !!review();
     const workingIn = () => whereWorks(p.handle.view.state)?.path;
     // The view the reader opens on when none was picked: This session (there, or here), the worktree's branch, or Uncommitted.
-    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? workView(p.handle.view.state) : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn, undefined, { summary: true });
+    // In its own folder, a worktree it made on a branch of its own: that branch.
+    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? workView(p.handle.view.state) : p.handle.view.state.ownBranch ? "branch" : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn, undefined, { summary: true });
     // Only asked for outside a repository, where git has nothing to say.
     // On a yes or no, not on git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);

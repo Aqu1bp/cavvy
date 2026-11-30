@@ -9,7 +9,7 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeCwdAfter, homeKey, homeOwnWorktree, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshModels, refreshProjects, refreshProviders, refreshSessions, refreshSettings, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeCwdAfter, homeKey, inspectedFor, ownWorktreeFor, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshModels, refreshProjects, refreshProviders, refreshSessions, refreshSettings, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
@@ -322,8 +322,8 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     const cwd = opts.to ? opts.to.cwd : app.homeCwd;
     // Home's machine as it is now: checked, made and trusted there, wherever the user goes meanwhile.
     const at = opts.to ? opts.to.at : id ? undefined : homeAt();
-    // In a worktree of its own (Home's Branch choice), as it was when it was sent.
-    const own = opts.to ? opts.to.own : !id && homeOwnWorktree();
+    // In a worktree of its own (Home's Branch choice), as it was when it was sent: once Home knows whether it can be.
+    let own = opts.to?.own;
     let created = false;
     // Still on that Home (the same folder on the same machine): the session made from it is shown.
     const stillHome = () => app.activeId === undefined && app.homeCwd === cwd && homeOn() === at?.there?.on;
@@ -351,6 +351,14 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             if (!cwd) {
                 toast("Choose a project folder first", "warn");
                 return false;
+            }
+            if (!opts.to) {
+                const on = at?.there?.on;
+                if (!(await inspectedFor(cwd, on))) {
+                    toast("Still checking this folder. Try again.", "warn");
+                    return false;
+                }
+                own = ownWorktreeFor(cwd, on);
             }
             // Check before creating a session, so a typo on Home doesn't start one.
             const command = opts.literal ? undefined : slashName(text);
@@ -408,8 +416,9 @@ async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
         return await createSession(cwd, at, own);
     } catch (e) {
         if (e instanceof RpcError && e.code === "needs_trust") {
-            // The message stays in the input box; send it again once the folder is trusted.
-            requestTrust(cwd, requestComposerFocus, undefined, undefined, link, at.there?.on);
+            // The message stays in the input box; send it again once the folder is trusted (the one that needs it: the
+            // repository's main checkout, say, for the Git configuration a new worktree's checkout runs).
+            requestTrust(e.folder ?? cwd, requestComposerFocus, undefined, undefined, link, at.there?.on);
             return undefined;
         }
         // The message stays in the box too: sent again, it goes to the folder itself if that's picked.

@@ -198,7 +198,7 @@ export function sidebarEntries(sessions: readonly SessionSummary[], archived: re
             groups.set(cwd, group);
         }
         for (const [cwd, group] of groups) {
-            const name = group[0]!.run || group[0]!.from ? basename(cwd) : group[0]!.projectName;
+            const name = group[0]!.run ? basename(cwd) : group[0]!.projectName;
             const machine = group[0]!.machine;
             if (folded.has(cwd)) entries.push({ key: `project:${cwd}`, kind: "project", cwd, name, machine, collapsed: true, ids: group.map((s) => s.id) });
             else {

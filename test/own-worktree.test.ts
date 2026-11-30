@@ -3,7 +3,7 @@
 // it was started from.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, join } from "path";
 import { isolate } from "./helpers/isolate";
@@ -58,6 +58,7 @@ async function until(fn: () => boolean, ms = 15_000) {
 describe("sessionWorktreeName", () => {
     test("a few telling words of the message; secrets and key-like words left out; none when nothing's left", () => {
         expect(sessionWorktreeName("Can you please fix the login redirect on Safari?")).toBe("fix-login-redirect-safari");
+        expect(sessionWorktreeName("What does the readme say about setup?")).toBe("readme-say-about-setup");
         expect(sessionWorktreeName("Rotate sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 in the deploy config")).toBe("rotate-deploy-config");
         expect(sessionWorktreeName("can you help?")).toBeUndefined();
         expect(sessionWorktreeName("¿Qué tal? 日本語")).toBe("que-tal");
@@ -114,14 +115,31 @@ describe("session.create with a worktree of its own", () => {
                 await Bun.sleep(20);
             }
             expect(git(snap.state.cwd, "log", "-1", "--format=%s")).toBe("todo");
-            await until(() => rt.view.state.workedIn !== undefined);
-            expect(rt.view.state.workedIn).toMatchObject({ path: snap.state.cwd, owned: true });
+            // Its own folder isn't another worktree: its branch is counted there (SessionState.ownBranch).
+            await until(() => rt.view.state.ownBranch === true);
+            expect(rt.view.state.ownBranch).toBe(true);
+            expect(rt.view.state.workedIn).toBeUndefined();
             const info = await rt.gitChanges({ scope: "branch" });
             expect(info.files.map((f: { path: string }) => f.path)).toEqual(["todo.txt"]);
         } finally {
             await engine.stop();
         }
     }, 30_000);
+
+    test("Git failing to check it out: refused, and the branch it made first goes too", async () => {
+        const main = repo("fails");
+        mkdirSync(join(main, ".claude", "worktrees"), { recursive: true });
+        chmodSync(join(main, ".claude", "worktrees"), 0o555);
+        const engine = new Engine();
+        try {
+            const err = await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "fix the login" } }).catch((e) => e);
+            expect(err.code).toBe("worktree_failed");
+            expect(git(main, "branch", "--list", "cavvy/*")).toBe("");
+        } finally {
+            chmodSync(join(main, ".claude", "worktrees"), 0o755);
+            await engine.stop();
+        }
+    });
 
     test("a folder that isn't a repository: refused, with what to do, and nothing made", async () => {
         const plain = join(folders, "plain");

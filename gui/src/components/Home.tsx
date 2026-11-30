@@ -6,7 +6,7 @@
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Check, ChevronDown, FolderOpen, KeyRound, ShieldQuestion } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
-import { app, homeKey, homeOn, homeProjects, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeOffers } from "../state/app";
+import { app, homeKey, homeOn, homeProjects, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected } from "../state/app";
 import { chooseProject, connectCli, homeJumped, openProject, trustAndContinue } from "../state/actions";
 import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab, shellLayout } from "../state/ui";
 import { sp } from "../state/prefs";
@@ -107,9 +107,10 @@ export function Home() {
     // No folder (none chosen yet, or none on the machine Home came back to): what the last one was isn't this one's.
     const info = () => (app.homeCwd ? inspected() : undefined);
     // Its server says a new session here can have a worktree of its own (an older one doesn't): the Branch row's default.
+    // Known once inspected (a first message waits for it: state/actions.ts send).
     createEffect(() => {
-        const i = info();
-        setHomeOffers(i?.ownWorktree && i.path === app.homeCwd ? homeKey(i.path, homeOn()) : undefined);
+        if (inspected.loading || !app.homeCwd) return;
+        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(info()?.ownWorktree) });
     });
     // Claude Code / Codex on this computer that aren't turned on yet: the user's own plan, one click away.
     const clis = () => (homeOn() !== undefined ? [] : app.providers.filter((p) => p.agentCli?.installed && !p.configured));

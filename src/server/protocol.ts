@@ -841,6 +841,11 @@ export interface SessionState {
      * header names it, with what the session changed there.
      */
     workedIn?: WorkingIn;
+    /**
+     * The session's own folder is a worktree it made on a branch of its own (a new chat's own worktree): that branch's
+     * Branch view is its work, and what the title bar, the side panel and the diff reader count there.
+     */
+    ownBranch?: true;
     model?: ModelSummary;
     /** The model id the CLI said it served for the model (an alias's resolution, on the session's account); unset until its first usage. */
     servedModel?: string;

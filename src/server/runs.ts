@@ -67,7 +67,7 @@ export function promptSlug(text: string): string {
 }
 
 /** Words that say nothing of the work: how a request starts ("can you please fix the…"). */
-const FILLER = new Set("a an the and or but so to of in on at for with from by as is are be it its this that these those there here i im me my we our us you your please pls can could would will should may might let lets do does did just now then also hey hi hello ok okay want need help some any".split(" "));
+const FILLER = new Set("a an the and or but so to of in on at for with from by as is are be it its this that these those there here i im me my we our us you your please pls can could would will should may might let lets do does did just now then also hey hi hello ok okay want need help some any what how why when where which who".split(" "));
 
 /** A session's own worktree's name, from its first message: a few telling words (as promptSlug's), or none. */
 export function sessionWorktreeName(text: string): string | undefined {

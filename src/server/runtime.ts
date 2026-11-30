@@ -3612,10 +3612,16 @@ export class Runtime {
      * The other worktree the session's latest work is in (SessionState.workedIn), as it is now; undefined once it's gone,
      * and while the agent works in another one (it moved there after: the header names that one).
      */
-    private async workedIn(): Promise<WorkingIn | undefined> {
+    /** `ownBranch`: SessionState.ownBranch. */
+    private async workedIn(): Promise<{ worked?: WorkingIn; ownBranch?: true }> {
         try {
             // Where it made worktrees, only those are its own: another's there (its turns ran as that one worked) isn't.
-            const made = await this.owned();
+            const all = await this.owned();
+            // The one it works in itself (a new chat's own worktree) isn't another worktree: its branch is its work, if of its own.
+            const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+            const isHome = (m: { path: string }) => isInside(this.ws.cwd, m.path) || isInside(real(this.ws.cwd), real(m.path));
+            const home = all.some((m) => m.ownBranch && isHome(m)) ? { ownBranch: true as const } : {};
+            const made = all.filter((m) => !isHome(m));
             const owned = made.map((m) => m.path);
             // Where no turn recorded its work: the one on a branch of its own that last moved.
             const ownBranch = made.filter((m) => m.ownBranch);
@@ -3626,20 +3632,14 @@ export class Runtime {
             }
             // Once it's made one (even one removed since), only those it made count.
             const path = await this.turnSnapshots()?.workedIn(this.session.made.length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
-            if (this.closed) return undefined;
-            // Its own folder a worktree it made on a branch of its own (one made with the session): that branch is its work.
-            if (path === undefined) {
-                const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
-                const home = made.find((m) => m.ownBranch && (isInside(this.ws.cwd, m.path) || isInside(real(this.ws.cwd), real(m.path))));
-                return home && !this.workingIn ? { ...home.now, owned: true } : undefined;
-            }
+            if (path === undefined || this.closed) return home;
             // One it made, as git's files for it have it (no git run): its branch counted whole where it's of its own
             // (owned), else what the session changed there. Another, as `git worktree list` has it.
             const mine = made.find((m) => ownedPath([m.made.path], path));
             const w = mine ? { ...mine.now, ...(mine.ownBranch ? { owned: true as const } : {}) } : this.worktreeAt(path);
-            return w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined;
+            return { worked: w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined, ...home };
         } catch {
-            return undefined;
+            return {};
         }
     }
 
@@ -3734,9 +3734,10 @@ export class Runtime {
     /** SessionState.workedIn read again (as the header shows the branches), set once it's known. */
     private updateWorkedIn() {
         const asked = ++this.workedInAsked;
-        void this.workedIn().then((worked) => {
+        void this.workedIn().then(({ worked, ownBranch }) => {
             if (asked !== this.workedInAsked || this.closed || !this.view) return;
             if (JSON.stringify(worked) !== JSON.stringify(this.view.state.workedIn)) this.setState({ workedIn: worked });
+            if (ownBranch !== this.view.state.ownBranch) this.setState({ ownBranch });
         });
     }
 
