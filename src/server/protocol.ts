@@ -829,6 +829,12 @@ export interface SessionState {
     branch?: string;
     /** The other worktree of the session's repository the agent works in now; unset while it works in the session's own folder. */
     workingIn?: WorkingIn;
+    /**
+     * The other worktree the session's latest work is in (TurnSnapshots.workedIn), when its last turn that changed
+     * anything changed it there and not in its own folder, unless the agent works in another one (workingIn): the
+     * header names it, with what the session changed there.
+     */
+    workedIn?: WorkingIn;
     model?: ModelSummary;
     /** The model id the CLI said it served for the model (an alias's resolution, on the session's account); unset until its first usage. */
     servedModel?: string;

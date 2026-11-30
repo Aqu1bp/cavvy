@@ -41,6 +41,12 @@ export function worktreeWork(
     return out;
 }
 
+/**
+ * Where the header puts the session: the worktree its latest changes are in (SessionState.workedIn, what it changed
+ * there is counted), else the one the agent works in (its branch is).
+ */
+export const whereWorks = (s: { workingIn?: WorkingIn; workedIn?: WorkingIn }) => s.workedIn ?? s.workingIn;
+
 /** The branch of the worktree the agent works in (SessionState.workingIn), as the header names it. */
 export const workingBranch = (w: WorkingIn) => w.branch || (w.head ? `Detached · ${w.head.slice(0, 7)}` : "Worktree");
 
@@ -59,7 +65,7 @@ export interface ReviewPlace {
 }
 
 /** The views another worktree has: Git's. Turns and Cavvy's edits are the session's own folder's. */
-export const OTHER_WORKTREE_SCOPES: ReadonlySet<ReviewScope> = new Set(["uncommitted", "branch", "commit"]);
+export const OTHER_WORKTREE_SCOPES: ReadonlySet<ReviewScope> = new Set(["session", "uncommitted", "branch", "commit"]);
 
 /**
  * Looking at `worktree` (undefined: the session's own folder). Another worktree opens on its branch,
@@ -74,20 +80,22 @@ export function pickWorktree(cur: ReviewPlace, worktree: string | undefined): Re
 }
 
 /**
- * Asked to look at `worktree` (a turn's card naming where it worked): that worktree on its branch against the main
- * branch, as the card counted it, even when it's the one already looked at in another view or against another base.
+ * Asked to look at `worktree` (a turn's card naming where it worked, the header): that worktree on its branch against
+ * the main branch, or on what a turn or the session did there, even when it's the one already looked at in another
+ * view or against another base.
  */
-export function requestWorktree(cur: ReviewPlace, worktree: string, turn = false): ReviewPlace {
-    return { ...pickWorktree(cur, worktree), scope: turn ? "turn" : "branch", base: undefined };
+export function requestWorktree(cur: ReviewPlace, worktree: string, scope: ReviewScope = "branch"): ReviewPlace {
+    return { ...pickWorktree(cur, worktree), scope, base: undefined };
 }
 
 /**
- * The agent moved (SessionState.workingIn): into another worktree, the reader goes there, on its branch; back to the
+ * The agent moved (whereWorks): into another worktree, the reader goes there, on what the session changed there
+ * (`scope`) or its branch, and between the two as the session's changes there come and go (a rewind); back to the
  * session's own folder, the reader leaves the worktree it moved out of (`was`) and comes back too. Another worktree the
  * user picked stays.
  */
-export function followAgent(cur: ReviewPlace, now: string | undefined, was: string | undefined): ReviewPlace {
-    if (now !== undefined) return now === cur.worktree ? cur : requestWorktree(cur, now);
+export function followAgent(cur: ReviewPlace, now: string | undefined, was: string | undefined, scope?: "session"): ReviewPlace {
+    if (now !== undefined) return now !== cur.worktree ? requestWorktree(cur, now, scope) : cur.scope === (scope ? "branch" : "session") ? { ...cur, scope: scope ?? "branch" } : cur;
     return was !== undefined && cur.worktree === was ? pickWorktree(cur, undefined) : cur;
 }
 

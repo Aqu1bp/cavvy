@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "url";
 import type { AgentRun, Block } from "../src/server/protocol";
 import { agentsByWorktree, agentWorktree, commandPaths, normalPath, shellWords, toolPaths, worktreeOf } from "../src/server/worktree-agents";
-import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, workingBranch, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
+import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, whereWorks, workingBranch, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
 import { viewMenu } from "../gui/src/lib/review-stack";
 
 const HOME = "/Users/me";
@@ -226,6 +226,29 @@ describe("the reader's choice of worktree", () => {
         const picked = pickWorktree(own, NESTED);
         expect(followAgent(picked, undefined, TMP)).toBe(picked);
         expect(followAgent(own, undefined, undefined)).toBe(own);
+    });
+
+    test("follows where the session's latest changes are: that worktree on what the session changed there, and This session can be picked there", () => {
+        const there = followAgent(own, TMP, undefined, "session");
+        expect(there).toEqual({ worktree: TMP, scope: "session", base: undefined, own: { scope: "last-turn", base: "origin/main" } });
+        expect(pickScope(pickScope(there, "branch"), "session")).toEqual(there);
+        // Moved there first (on its branch), then changed files there: on what it changed, from the branch it followed.
+        const moved = followAgent(own, TMP, undefined);
+        expect(followAgent(moved, TMP, TMP, "session")).toEqual({ ...moved, scope: "session" });
+        expect(followAgent(pickScope(moved, "uncommitted"), TMP, TMP, "session").scope).toBe("uncommitted");
+        // Still there, its changes there rewound away: back to the branch.
+        expect(followAgent({ ...moved, scope: "session" }, TMP, TMP)).toEqual(moved);
+        // Its changes back in its own folder: home, with the session's own view.
+        expect(followAgent(there, undefined, TMP)).toEqual({ scope: "last-turn", base: "origin/main" });
+    });
+
+    test("the header puts the session where its latest changes are, else where the agent works", () => {
+        const a = { path: TMP, branch: "feat/web" }, b = { path: NESTED, branch: "feat/api" };
+        expect(whereWorks({})).toBeUndefined();
+        expect(whereWorks({ workedIn: a })).toBe(a);
+        expect(whereWorks({ workingIn: a, workedIn: a })).toBe(a);
+        // Moved to another worktree (where the server sends no workedIn till the session changes something there).
+        expect(whereWorks({ workingIn: b })).toBe(b);
     });
 
     test("the header's name for where the agent works: its branch, else its commit", () => {

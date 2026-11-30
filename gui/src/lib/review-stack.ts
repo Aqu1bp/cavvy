@@ -31,9 +31,8 @@ export const VIEWS: Record<Exclude<ReviewScope, "turn">, { label: string }> = {
     cavvy: { label: "This session" },
 };
 
-/** The menu's Changes, in order. Commit is the Branch view's commit picker's; another worktree has Git's two. */
+/** The menu's Changes, in order. Commit is the Branch view's commit picker's. */
 const MENU: ViewItem["scope"][] = ["session", "uncommitted", "branch"];
-const AWAY_MENU: ViewItem["scope"][] = ["uncommitted", "branch"];
 
 /**
  * Whether This session has something to show, as the session's server said on its folder's last answer
@@ -90,17 +89,18 @@ export interface TurnItem {
 }
 
 /**
- * The view menu's Changes and Recorded turns. Another worktree has Git's views only (turns and This
- * session are the session's own folder's); outside a Git repository This session, Cavvy's record of
- * its edits, is all there is. This session is offered once the server has said whether it has
- * something to show (`session`: GitChangesInfo.sessionShown; an older server never does). The turn
- * under way (the last, not ended, while the session works) shows its changes once it ends.
+ * The view menu's Changes and Recorded turns. Another worktree has no turns (they're the session's own
+ * folder's); outside a Git repository This session, Cavvy's record of its edits, is all there is. This
+ * session is offered once the server has said whether it has something to show (`session`:
+ * GitChangesInfo.sessionShown; an older server never does), and in another worktree only where the
+ * session's latest changes are (SessionState.workedIn). The turn under way (the last, not ended, while
+ * the session works) shows its changes once it ends.
  */
 export function viewMenu(o: { place: ReviewPlace; turnId?: number; repo: boolean; reason?: string; turns?: readonly RecordedTurn[]; busy: boolean; branch?: string; base?: string; session?: boolean }): { views: ViewItem[]; turns: TurnItem[] } {
     const away = o.place.worktree !== undefined;
     if (!o.repo && !away) return { views: [{ scope: "cavvy", label: VIEWS.cavvy.label, on: true }], turns: [] };
     const shown = away ? o.place.scope : shownFor(o.place.scope, o.session);
-    const rows = away ? AWAY_MENU : MENU.filter((s) => s !== "session" || o.session !== undefined);
+    const rows = MENU.filter((s) => s !== "session" || o.session !== undefined);
     const views = rows.map((scope): ViewItem => {
         const disabled = scope === "session" && !o.session ? "Nothing recorded yet" : undefined;
         const desc = disabled ?? (scope === "branch" && o.base ? `vs ${o.base}` : undefined);
