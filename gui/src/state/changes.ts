@@ -58,14 +58,11 @@ const FIRST_LINES = 2000;
 
 /**
  * `why`: what the folder was in when this was asked for (useGitChanges); views asking for the same while it runs share
- * it. `summary`: the files and their counts only, no lines (a count, a list), which a whole answer asked for the
- * same reason also gives.
+ * it. `summary`: the files and their counts only, no lines (a count, a list).
  */
 export function fetchGitChanges(id: string, scope: GitScope, base?: string, path?: string, turnId?: number, worktree?: string, pathToken?: string, more: { commit?: string; full?: boolean; why?: string; summary?: boolean; first?: boolean } = {}): Promise<GitView> {
     const ws = prefs.reviewIgnoreWhitespace;
     const key = (summary: boolean) => JSON.stringify([id, scope, base, path, turnId, worktree, pathToken, more.commit, more.full, ws, ...(summary ? ["summary"] : [])]);
-    const whole = more.summary && more.why !== undefined ? asked.get(key(false)) : undefined;
-    if (whole && whole.why === more.why && !whole.queued) return whole.running;
     // Over a network, the reader's list (`first`) comes with its first lines only; on this computer, with all it can carry.
     const lines = more.first && path === undefined && !more.summary && overLink(id) ? FIRST_LINES : undefined;
     return coalesce(asked, key(!!more.summary) + (lines ? " first" : ""), () =>

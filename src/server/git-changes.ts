@@ -1640,7 +1640,7 @@ export function replyLines(info: GitChangesInfo, o: { lines?: number; summary?: 
         // Once one is left out, so are the rest: the reader shows them in order, and asks for them in order.
         cut = true;
         const { truncated: _, ...rest } = f;
-        return o.summary ? { ...rest, hunks: [] } : { ...rest, hunks: [], deferred: true };
+        return o.summary ? { ...rest, hunks: [] } : { ...rest, hunks: [], deferred: true, at: f.hunks[0]!.newStart };
     });
     return cut ? { ...info, files } : info;
 }

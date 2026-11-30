@@ -53,10 +53,12 @@ try {
         return [useGitChanges(() => handle), useGitChanges(() => handle), useGitChanges(() => handle, undefined, undefined, undefined, undefined, undefined, { summary: true })] as const;
     });
     await settle();
-    // Opened together on the same state: one answer for all three, with its lines (the reader's), on this computer all of them.
-    assert.equal(asked.length, 1);
+    // Opened together on the same state: one answer for the two that show lines (on this computer, all of them), and
+    // the count's own, without lines.
+    assert.equal(asked.length, 2);
     assert.equal(asked[0]!.summary, undefined);
     assert.equal(asked[0]!.lines, undefined);
+    assert.equal(asked[1]!.summary, true);
     for (const go of held.splice(0)) go();
     await settle();
     await settle();

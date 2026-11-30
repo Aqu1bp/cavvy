@@ -1696,6 +1696,8 @@ export interface GitFileDiff extends FileDiff {
     pathToken?: string;
     /** Lines in the new side, when there are hunks: whether there's more of the file after the last one. */
     lines?: number;
+    /** Left out of a reply cut short (session.gitChanges' `lines`): where its first change is in the new side. */
+    at?: number;
 }
 
 /** What git says changed in a session's folder, whoever changed it. */

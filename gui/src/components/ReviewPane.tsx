@@ -45,7 +45,7 @@ export { openFinder } from "./FileFinder";
 /** The file viewer (Go to file, Search in project): in the diff reader's place, its own chunk. */
 const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
 
-type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines">>;
+type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at">>;
 /** A file here: by its handle when its name was shown redacted (two can show the same name), else by name. */
 const key = (f: Row) => f.pathToken ?? f.path;
 
@@ -1133,7 +1133,7 @@ function DiffReader(p: { handle: SessionHandle }) {
             // The editor opens files in the session's folders only (fs.open confines it); another worktree's file can be revealed in Finder.
             onOpen={own() && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => void openInEditor(absolute(f().path), undefined, { gitToken: f().pathToken }) : undefined}
             // The viewer reads the session's folder as it is now: not another worktree's file, a deleted one, or a commit's.
-            onView={own() && !commitOf() && !f().pathToken && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => viewFile(f().path, f().hunks[0]?.newStart) : undefined}
+            onView={own() && !commitOf() && !f().pathToken && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => viewFile(f().path, f().hunks[0]?.newStart ?? f().at) : undefined}
             onReveal={revealsIn(id()) ? () => void (f().pathToken ? openInEditor("", undefined, { gitToken: f().pathToken, editor: "finder" }) : revealPath(absolute(f().path))).catch(reportError) : undefined}
             full={fetchFull}
             whole={shownScope() !== "cavvy" ? (x) => fetchFull(x, true) : undefined}

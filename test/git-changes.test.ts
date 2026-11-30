@@ -954,6 +954,8 @@ describe("a reply cut to what's shown", () => {
             ["c", 0, true, 5],
         ]);
         expect(r.files[1].truncated).toBeUndefined();
+        // Where each left out starts, for View file before its lines come.
+        expect(r.files.map((f: any) => f.at)).toEqual([undefined, 1, 1]);
     });
 
     test("a summary has no lines at all, and nothing to fetch; within the budget, the reply is the same one", () => {
