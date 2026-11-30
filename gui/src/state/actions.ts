@@ -773,7 +773,7 @@ export async function archive(id: string, archived: boolean) {
     return setArchived(id, archived);
 }
 
-/** Undo brings the session back, never a removed worktree. */
+/** Undo brings the session back. A worktree removed with nothing in it is made again as the session opens (the server's putBackWorktree); one removed with the user's go-ahead stays removed. */
 export async function setArchived(id: string, archived: boolean, said = "Session archived") {
     try {
         await rpc.call("session.archive", { id, archived });

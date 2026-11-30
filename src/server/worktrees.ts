@@ -1001,6 +1001,28 @@ export function deleteBranchAtBase(main: string, branch: string, base: string): 
     return runGit(main, [...NO_HOOKS, "update-ref", "-d", `refs/heads/${branch}`, base]) !== undefined;
 }
 
+/**
+ * Makes a worktree removed with nothing in it again, as it was: in the same folder, on its branch at the commit it
+ * started from (made again, or the one still there at that commit), with its marker. Throws an RpcError saying why
+ * it can't.
+ */
+export async function restoreWorktree(o: { main: string; path: string; marker: WorktreeMarker }, log?: Log): Promise<void> {
+    const { main, path, marker } = o;
+    const folder = defaultFolder(marker.name);
+    if (join(main, WORKTREES_DIR, folder) !== path) throw new RpcError(`${path} isn't where Cavvy makes worktrees.`, "path_outside");
+    if (!isDir(main)) throw new RpcError(`Its repository, ${main}, is gone.`, "not_found");
+    const at = await runGitAsync(main, ["rev-parse", "--verify", "--quiet", `refs/heads/${marker.branch}^{commit}`], CREATE_TIMEOUT_MS);
+    const kept = at.code === 0 ? at.stdout.trim() : undefined;
+    if (kept && kept !== marker.base) throw new RpcError(`A branch named ${marker.branch} is there again, with other work on it.`, "branch_exists");
+    await createWorktree({ path: main, branch: marker.branch, folder, base: marker.base }, log, { existingBranch: Boolean(kept) });
+    try {
+        writeMarker(path, marker);
+    } catch (e) {
+        // Without it the worktree is never cleaned up automatically, which is the safe side.
+        logFailure(log, "couldn't mark the worktree", String(e));
+    }
+}
+
 /** Removes the worktree (Git refuses if anything uncommitted is there) and, when it was never moved, its branch. */
 export async function removeSessionWorktree(o: { plan: Removal; marker: WorktreeMarker; work: WorktreeWork; inUse?: (path: string) => boolean }, log?: Log): Promise<{ removed: boolean; branchDeleted: boolean; changed?: boolean }> {
     // A commit made since it was looked at (by a SessionEnd hook, another terminal) keeps it: on a

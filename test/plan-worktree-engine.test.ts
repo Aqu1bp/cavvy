@@ -11,7 +11,7 @@ const { Session } = await import("../src/agent/session");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 const { trustFolder } = await import("../src/config/trust");
 const { isInside } = await import("../src/util/files");
-const { enterSessionWorktree } = await import("../src/server/worktrees");
+const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
 afterAll(() => iso.cleanup());
 
 test("containment accepts dot-prefixed directory names while rejecting parent and sibling escapes", () => {
@@ -195,6 +195,29 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
             expect(await local.call<ArchiveOffer>("session.archiveOffer")).toMatchObject({ removable: true, unused: true });
             expect(await local.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true, unused: true })).toMatchObject({ archived: true, removed: true });
         } finally { await local.engine.stop(); }
+    });
+
+    test("opened again (after Undo, say), its worktree is made again as it was", async () => {
+        const s = await own("again");
+        try {
+            const base = git(s.main, "rev-parse", "HEAD").trim();
+            expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true, unused: true })).toMatchObject({ removed: true });
+            await s.call("session.archive", { archived: false });
+            await s.call("session.open");
+            expect(existsSync(s.wt)).toBe(true);
+            expect(git(s.wt, "symbolic-ref", "--short", "HEAD").trim()).toBe(s.branch);
+            expect(git(s.wt, "rev-parse", "HEAD").trim()).toBe(base);
+            expect(readMarker(s.wt)).toMatchObject({ branch: s.branch, base });
+        } finally { await s.engine.stop(); }
+        // Its branch made again with other work: not taken over; opening says why.
+        const t = await own("taken");
+        try {
+            expect(await t.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true, unused: true })).toMatchObject({ removed: true });
+            git(t.main, "commit", "--allow-empty", "-qm", "other work");
+            git(t.main, "branch", t.branch);
+            await expect(t.call("session.open")).rejects.toMatchObject({ code: "folder_missing", message: expect.stringContaining("is there again") });
+            expect(existsSync(t.wt)).toBe(false);
+        } finally { await t.engine.stop(); }
     });
 
     test("anything in it, or a cleanup setting other than auto: not unused, and asked as before", async () => {
