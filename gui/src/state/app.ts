@@ -1446,25 +1446,15 @@ function slowOn(conn: Rpc, slow: boolean) {
     else slowConns.delete(conn);
     setApp("slowRequest", slowConns.size > 0);
 }
-/** Machines whose models and settings are about to be asked for (linked). */
-const listedOn = new Set<string>();
 
 /** `id`, a session of machine `on`'s, is opened here over `link` from now on. */
 function linked(id: string, on: string | undefined, link: Rpc) {
     away.set(id, link);
     awayOn.set(id, on ?? "");
     setAwayCount((n) => n + 1);
-    // After the session itself is asked for (it's what's waited on): on a slow link, what's asked first comes first.
-    const where = on ?? "";
-    if (!listedOn.has(where)) {
-        listedOn.add(where);
-        setTimeout(() => {
-            listedOn.delete(where);
-            if (!(where in machineModels)) machineModelsAgain(where, link);
-            // And its settings: Home on it (a new session from this one) starts with them.
-            if (!(where in machineSettings)) machineSettingsAgain(where, link);
-        });
-    }
+    if (!((on ?? "") in machineModels)) machineModelsAgain(on ?? "", link);
+    // And its settings: Home on it (a new session from this one) starts with them.
+    if (!((on ?? "") in machineSettings)) machineSettingsAgain(on ?? "", link);
     tellShown();
 }
 
