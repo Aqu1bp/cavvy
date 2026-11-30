@@ -150,6 +150,16 @@ describe("session.create with a worktree of its own", () => {
             const snap = (await engine.handle(client(engine), "session.create", { cwd: plain, worktree: { about: "anything" } })) as SessionSnapshot;
             expect(snap.state.cwd).toBe(plain);
             expect((engine.runtimes.get(snap.state.id) as any).session.meta.from).toBeUndefined();
+            // Made a repository since it was looked at: as Git says now.
+            const later = join(folders, "later");
+            mkdirSync(later, { recursive: true });
+            expect(engine.inspectProject(later).git).toBe(false);
+            git(later, "init", "-b", "main");
+            writeFileSync(join(later, "readme.txt"), "hi\n");
+            git(later, "add", "-A");
+            git(later, "commit", "-m", "first");
+            const own = (await engine.handle(client(engine), "session.create", { cwd: later, worktree: { about: "add docs" } })) as SessionSnapshot;
+            expect(own.state.cwd).toBe(join(later, ".claude", "worktrees", "add-docs"));
         } finally {
             await engine.stop();
         }

@@ -1473,15 +1473,20 @@ export class Engine {
     private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId }): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
-        if (!gitRoot(from)) return await this.createSession(from, opts);
         this.checkTrust(from);
         const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
         const { branchPrefix, baseRef } = worktreeSettings(settings);
-        const wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef }, this.o.log).catch((e) => {
-            // Trust is asked as for the folder itself; anything else, the window offers to work in the folder instead.
+        let wt;
+        try {
+            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef }, this.o.log);
+        } catch (e) {
+            // Trust is asked as for the folder itself.
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
+            // Not in a Git repository (as Git says now: one made there since it was looked at counts): the folder itself.
+            if (e instanceof RpcError && e.code === "not_git") return await this.createSession(from, opts);
+            // Anything else: the window offers to work in the folder instead.
             throw new RpcError(`Couldn't make a worktree: ${redact((e as Error)?.message ?? String(e))}`, "worktree_failed");
-        });
+        }
         // The folder as the user left it: opened without its configuration, or trusted (the same files, in a worktree
         // that isn't inside it), for this run, as the terminal carries it.
         if (this.declined.has(from)) this.declined.add(wt.cwd);
