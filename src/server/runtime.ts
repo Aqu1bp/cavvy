@@ -3651,8 +3651,18 @@ export class Runtime {
         if (this.closed || !this.view) return undefined;
         const t = this.view.turns.find((x) => x.snapshotId === snapshotId);
         if (!t) return undefined;
-        // Not until its earlier turns are in (they're built after it opens): where it worked depends on them.
+        // Not until its earlier turns are in (they're built after it opens): where it worked depends on them. Those still
+        // in the store are read as when the window asks for them.
         if (this.earlierBuilt) return undefined;
+        if (this.unread) {
+            try {
+                this.readStored();
+            } catch {
+                return undefined;
+            }
+        }
+        // Claude Code moves with its own worktree tools at once; another CLI, by Cavvy's, from its next turn.
+        const atOnce = baseCli(parseModelRef(this.session.model ?? "")?.provider ?? "") === "claude-code";
         const own = this.ws.cwd;
         // Where EnterWorktree makes them: asked only when one of its calls needs it, once.
         const worktrees = () => {
@@ -3670,7 +3680,14 @@ export class Runtime {
             let here = own;
             for (const x of this.view.turns) {
                 this.pastHere.set(x.id, here);
-                for (const b of this.whole(x).blocks) if (b.t === "tool") here = movedTo(b, here, own, worktrees) ?? here;
+                let next: string | undefined;
+                for (const b of this.whole(x).blocks) {
+                    if (b.t !== "tool") continue;
+                    const to = movedTo(b, here, own, worktrees);
+                    if (to && atOnce) here = to;
+                    else if (to) next = to;
+                }
+                if (next) here = next;
             }
         }
         const out: PastCall[] = [];
@@ -3689,7 +3706,7 @@ export class Runtime {
             if (b.t !== "tool") continue;
             if (runsAgent(b.name)) began.set(b.id, here);
             add(b, here);
-            here = movedTo(b, here, own, worktrees) ?? here;
+            if (atOnce) here = movedTo(b, here, own, worktrees) ?? here;
         }
         for (const a of this.view.agents) if (a.turnId === t.id) for (const b of this.agentFull(a).blocks) if (b.t === "tool") add(b, began.get(a.id) ?? this.pastHere.get(t.id) ?? own);
         return out;

@@ -4385,7 +4385,9 @@ export function movedTo(call: { name: string; input?: Record<string, unknown>; o
     if (call.name === "ExitWorktree") return own;
     if (call.name === "EnterWorktree") {
         if (typeof call.input?.path === "string" && call.input.path.trim()) return resolve(here, call.input.path);
-        const named = /(\/[^\s'"`“”‘’]*\/\.claude\/worktrees\/[^\s'"`“”‘’/]+)/.exec(call.output ?? "")?.[1];
+        // Quoted whole first (a folder's name can hold a space), then bare.
+        const out = call.output ?? "";
+        const named = /[“"‘']([^“”"‘’']*\/\.claude\/worktrees\/[^“”"‘’'/]+)[”"’']/.exec(out)?.[1] ?? /(\/[^\s'"`“”‘’]*\/\.claude\/worktrees\/[^\s'"`“”‘’/]+)/.exec(out)?.[1];
         if (named) return named;
         const name = typeof call.input?.name === "string" && /^[\w.-]+$/.test(call.input.name) ? call.input.name : undefined;
         const dir = name && worktrees?.();
