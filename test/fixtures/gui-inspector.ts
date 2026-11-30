@@ -157,6 +157,8 @@ function folderChanges(reply: () => Promise<unknown>) {
     const [busy, setBusy] = solid.createSignal(false);
     const use = component(between(panel, "function useFolderChanges(", "function FileRow("), "useFolderChanges", {
         useGitChanges: () => [git],
+        // The session's own folder: no other worktree it works in.
+        whereWorks: () => undefined,
         sessionReadReady: () => true,
         reportError: (e: unknown) => errors.push(e),
         rpc: { call: (method: string) => (calls.push(method), reply()) },
