@@ -16,7 +16,7 @@ import { hostOf, printable, sshFailure, SshError, sshTunnelArgv } from "./ssh";
 import { ServerError, thisDesktop, type ServerEntry } from "./store";
 
 /** A port on this machine nothing listens on right now. */
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
     return new Promise((resolve, reject) => {
         const s = createServer();
         s.once("error", reject);

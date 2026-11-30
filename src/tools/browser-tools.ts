@@ -16,6 +16,7 @@ import { BrowserError, MAX_SIDE, MIN_SIDE, type Page } from "../browser/page";
 import { pageReport } from "../browser/report";
 import { BrowserSession } from "../browser/session";
 import { checkUrl, displayUrl } from "../browser/url-policy";
+import { lent } from "./lent";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
 import { PermissionChecker } from "../permissions/checker";
 import { fitImage } from "../providers/images";
@@ -71,10 +72,15 @@ async function guarded(ctx: ToolContext, fn: (b: BrowserSession) => Promise<Tool
 }
 
 /** The URL to open, by the URL policy; the policy is also checked in validate, before anyone is asked. */
-function addressOf(url: string, root: string): string {
-    const checked = checkUrl(url, root);
+function addressOf(url: string, root: string, allowFile = true): string {
+    const checked = checkUrl(url, root, { allowFile });
     if (!checked.ok) throw new BrowserError(checked.error);
     return checked.url;
+}
+
+/** Refuses non-opening calls when a lent browser on the Mac has no open tabs (e.g. after sitting idle). */
+function requireLentTab(b: BrowserSession, ctx: ToolContext) {
+    if (ctx.state.forAnother && b.tabCount === 0) throw new BrowserError("No page is open in the browser on your Mac. Call BrowserNavigate with a URL to open one.");
 }
 
 const short = (text: string, n = 60) => {
@@ -143,7 +149,7 @@ action: goto (default; needs url), back, forward, reload, new_tab (url optional)
         if (!NAVIGATIONS.includes(action)) return `Unknown action "${String(action)}"`;
         if ((action === "goto" || action === "new_tab") && (input.url !== undefined || action === "goto")) {
             if (typeof input.url !== "string" || !input.url.trim()) return "goto needs a url";
-            const checked = checkUrl(input.url, ctx.state.projectRoot);
+            const checked = checkUrl(input.url, ctx.state.projectRoot, { allowFile: !ctx.state.forAnother });
             if (!checked.ok) return checked.error;
         }
         if ((action === "switch_tab" || action === "close_tab") && input.tab === undefined) return `${action} needs a tab number`;
@@ -158,7 +164,7 @@ action: goto (default; needs url), back, forward, reload, new_tab (url optional)
     run: (input, ctx) =>
         guarded(ctx, async (b) => {
             const action = input.action ?? "goto";
-            const url = input.url !== undefined ? addressOf(input.url, ctx.state.projectRoot) : undefined;
+            const url = input.url !== undefined ? addressOf(input.url, ctx.state.projectRoot, !ctx.state.forAnother) : undefined;
             if (action === "list_tabs") return { content: b.tabsText() };
             if (action === "switch_tab") {
                 await b.switchTab(input.tab!);
@@ -170,6 +176,7 @@ action: goto (default; needs url), back, forward, reload, new_tab (url optional)
                 await b.closeTab(input.tab!);
                 return { content: `Closed tab ${input.tab}.\n${b.tabsText()}` };
             }
+            if (action !== "goto" && action !== "new_tab") requireLentTab(b, ctx);
             let page: Page;
             if (action === "new_tab") {
                 page = await b.openTab("agent");
@@ -219,6 +226,7 @@ export const BrowserSnapshotTool: Tool<{ tab?: number; screenshot?: boolean }> =
     enabled: ({ settings }) => browserAvailable(settings),
     run: (input, ctx) =>
         guarded(ctx, async (b) => {
+            requireLentTab(b, ctx);
             const page = await b.page(input.tab);
             return page.exclusive(async () => {
                 const content = await pageReport(b, page);
@@ -312,13 +320,21 @@ Returns what changed on the page (or the new outline), including anything the us
         // The element as the last snapshot named it ("button "Save""), from a tab that's open; never starts a browser.
         const page = ctx?.state?.browser?.peek(input.tab);
         const found = input.ref ? page?.refs.resolve(input.ref) : undefined;
-        const el = found && "entry" in found ? `${found.entry.role}${found.entry.name ? ` ${JSON.stringify(short(found.entry.name, 60))}` : ""}` : input.ref ? input.ref : typeof input.x === "number" ? `at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
+        // A page on the user's Mac: as the Mac's last outline named it.
+        const shown = ctx?.state?.lentBrowser;
+        const lentTab = input.tab ?? shown?.tab;
+        const lent = !page && input.ref ? shown?.names?.get(`${lentTab}:${input.ref}`) : undefined;
+        // The card names this tab's element: the call, once allowed, runs there, whatever's read meanwhile (lendableBrowser).
+        if (lent && input.tab === undefined && lentTab !== undefined && ctx?.state) pinLent(ctx.state, lentPinKey(input as unknown as Record<string, unknown>, ctx.callId), lentTab);
+        const el = found && "entry" in found ? `${found.entry.role}${found.entry.name ? ` ${JSON.stringify(short(found.entry.name, 60))}` : ""}` : lent ? lent : input.ref ? input.ref : typeof input.x === "number" ? `at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
         const quoted = (t: string | undefined) => JSON.stringify(short(redact(t ?? ""), 80));
         const summary = actSummary(input, el, quoted);
-        return { summary, ...(page?.url ? { body: displayUrl(page.url) } : {}) };
+        const url = page?.url ?? (ctx?.state?.lentBrowser?.active ? ctx.state.lentBrowser.lastUrl : undefined);
+        return { summary, ...(url ? { body: displayUrl(url) } : {}) };
     },
     run: (input, ctx) =>
         guarded(ctx, async (b) => {
+            requireLentTab(b, ctx);
             const page = await b.page(input.tab);
             if (!OBSERVING.has(input.action)) arriving(ctx);
             return page.exclusive(async () => {
@@ -447,6 +463,7 @@ export const BrowserScreenshotTool: Tool<{ tab?: number; fullPage?: boolean; ref
     validate: (input) => ([input.fullPage, input.ref, input.selector].filter(Boolean).length > 1 ? "Pass one of fullPage, ref or selector" : undefined),
     run: (input, ctx) =>
         guarded(ctx, async (b) => {
+            requireLentTab(b, ctx);
             const page = await b.page(input.tab);
             // An element is scrolled into view first: that moves the page, which the user may be using.
             const element = Boolean(input.ref || input.selector);
@@ -456,7 +473,8 @@ export const BrowserScreenshotTool: Tool<{ tab?: number; fullPage?: boolean; ref
                 const clip = input.ref ? await boxOf(page, input.ref, ctx.signal) : input.selector ? await boxOfSelector(page, input.selector, ctx.signal) : undefined;
                 const shot = await page.screenshot({ fullPage: input.fullPage, clip });
                 const what = input.ref ? `element ${input.ref}` : input.selector ? `${JSON.stringify(input.selector)}` : input.fullPage ? "the full page" : "the viewport";
-                const file = await saveScreenshot(shot);
+                // Taken for a session on another machine: saved there (keptHereBrowser), not on the Mac as well.
+                const file = ctx.state.forAnother ? undefined : await saveScreenshot(shot);
                 const show = file ? ` Saved as ${file}: to show it to the user, put ${imageMarkdown(file)} in your last message.${element ? "" : SMALL_IN_CHAT}` : "";
                 return { content: `Screenshot of ${what} of tab [${b.idOf(page)}] (${shot.width}×${shot.height} CSS pixels) at ${displayUrl(page.url)}.${show}`, images: [{ type: "image", mediaType: shot.mediaType, data: shot.data }], display: { summary: `${shot.width}×${shot.height}` } };
             });
@@ -486,6 +504,7 @@ export const BrowserEvalTool: Tool<{ expression: string; tab?: number }> = {
     },
     run: (input, ctx) =>
         guarded(ctx, async (b) => {
+            requireLentTab(b, ctx);
             const page = await b.page(input.tab);
             arriving(ctx);
             return page.exclusive(async () => {
@@ -514,6 +533,7 @@ export const BrowserLogsTool: Tool<{ tab?: number; kind?: "console" | "network" 
     enabled: ({ settings }) => browserAvailable(settings),
     run: (input, ctx) =>
         guarded(ctx, async (b) => {
+            requireLentTab(b, ctx);
             const page = await b.page(input.tab);
             const content = formatLogs(input.kind ?? "all", page.console, page.network);
             page.console.unseenErrors = 0;
@@ -532,12 +552,212 @@ export const BROWSER_TOOL_HEADINGS: Record<string, string> = {
     BrowserEval: "Run JavaScript in a page",
 };
 
-export const BROWSER_TOOLS: Tool<any>[] = [BrowserNavigateTool, BrowserSnapshotTool, BrowserActTool, BrowserScreenshotTool, BrowserEvalTool, BrowserLogsTool];
+/** Whether a session's browser calls should route to the user's Mac right now. */
+export function browserLentFor(state: Pick<ToolContext["state"], "lends" | "browser">): boolean {
+    return Boolean(state.lends && lent("browser") && !(state.browser && state.browser.tabCount > 0));
+}
 
-/** Whether the tools are offered: the setting is on, and there is a browser to run (looked for at most every half minute). */
-function browserAvailable(settings: Settings): boolean {
+/** Extracts the current page's URL from a browser tool's report header (`Tab [1] ... http://... — loaded`), if present. */
+function urlFromReport(text: string): string | undefined {
+    const m = /^Tab \[\d+\](?: "(?:[^"\\]|\\.)*")? (https?:\/\/\S+) — /m.exec(text);
+    return m?.[1];
+}
+
+/** Most element names kept from the Mac's reports for one session: an outline holds a few hundred at most. */
+const MAX_LENT_NAMES = 2000;
+/** The tools whose answer is the page's outline, or what changed in it (pageReport, diff.ts). */
+const OUTLINING = new Set(["BrowserNavigate", "BrowserSnapshot", "BrowserAct"]);
+
+/**
+ * The elements an outline from the Mac names (`- button "Save" [e4]`, src/browser/ax.ts), kept by tab
+ * (`<tab>:<ref>`): the page is there, so this server can't look a ref up when it asks about a click. A whole outline
+ * replaces what its tab had (refs start again with a new page); what changed adds to it, and what's gone from the page
+ * (the diff's last section) isn't read. Only whole outline lines count, not text a page shows that looks like one.
+ */
+export function keepLentNames(text: string, names = new Map<string, string>()): Map<string, string> {
+    const tab = Number(/^Tab \[(\d+)\]/m.exec(text)?.[1]);
+    if (!Number.isInteger(tab)) return names;
+    const lines = text.split("\n");
+    const diff = lines.some((l) => l.startsWith("Changed since the last snapshot"));
+    if (!diff && lines.some((l) => /^\s*- \S/.test(l))) for (const key of [...names.keys()]) if (key.startsWith(`${tab}:`)) names.delete(key);
+    for (const line of lines) {
+        if (line === "Gone:") break;
+        const m = /^(?:[+ ] )?\s*- ([a-zA-Z]+)(?: ("(?:[^"\\]|\\.)*"))? \[(e\d+)\](?: |$)/.exec(line);
+        if (!m) continue;
+        let name: string | undefined;
+        try {
+            name = m[2] ? (JSON.parse(m[2]) as string) : undefined;
+        } catch {
+            continue;
+        }
+        const key = `${tab}:${m[3]}`;
+        names.delete(key);
+        names.set(key, `${m[1]}${name ? ` ${JSON.stringify(short(name, 60))}` : ""}`);
+    }
+    // The oldest go first (a Map keeps the order things were set in).
+    for (const key of names.keys()) {
+        if (names.size <= MAX_LENT_NAMES) break;
+        names.delete(key);
+    }
+    return names;
+}
+
+/** Most calls asked about and not run yet whose tab is kept (lentPins): one per approval card. */
+const MAX_LENT_PINS = 50;
+
+/**
+ * A call as it's asked about and as it runs: its id, which both have (Agent: the card and the run of one call); without
+ * one, what it asks for, whichever copy of its input each has.
+ */
+export function lentPinKey(input: Record<string, unknown>, callId?: string): string {
+    if (callId) return `call:${callId}`;
+    const { tab: _, ...rest } = input;
+    return JSON.stringify(Object.keys(rest).sort().map((k) => [k, rest[k]]));
+}
+
+function pinLent(state: ToolContext["state"], key: string, tab: number) {
+    const pins = (state.lentPins ??= new Map());
+    pins.delete(key);
+    pins.set(key, tab);
+    for (const k of pins.keys()) {
+        if (pins.size <= MAX_LENT_PINS) break;
+        pins.delete(k);
+    }
+}
+
+/** Plain-words message when the browser on the Mac went away and nothing is open now. */
+export function macBrowserGoneMessage(lastUrl?: string): string {
+    const was = lastUrl ? ` (last address: ${displayUrl(lastUrl)})` : "";
+    return `The browser on your Mac is gone and nothing is open now${was}. Call BrowserNavigate with a URL to open a page in this server's browser.`;
+}
+
+/** Saves a BrowserScreenshot image returned by the Mac on this server, so the chat here can show it. */
+export async function keptHereBrowser(r: ToolResult, element = false): Promise<ToolResult> {
+    const image = r.images?.[0];
+    if (!image) return r;
+    const said = r.content.replace(/ Saved as [^\n]*? in your last message\.(?: The chat draws a whole window[^\n]*)?/, "");
+    const file = await saveScreenshot({ ...image, width: Number(/(\d+)×\d+/.exec(said)?.[1]) || 0 }).catch(() => undefined);
+    return { ...r, content: file ? `${said} Saved as ${file}: to show it to the user, put ${imageMarkdown(file)} in your last message.${element ? "" : SMALL_IN_CHAT}` : said };
+}
+
+/**
+ * On a server lent the user's Mac's browser (src/tools/lent.ts), routes calls to the Mac whenever the Mac lends the
+ * browser and this session has no tab open in the server's own Chrome. Handles fallback if the Mac goes away.
+ */
+function lendableBrowser(tool: Tool<any>): Tool<any> {
+    const { run, validate } = tool;
+    return {
+        ...tool,
+        ...(validate
+            ? {
+                  validate(input: any, ctx: ToolContext) {
+                      if (browserLentFor(ctx.state)) {
+                          // Check URL policy with allowFile: false before asking permission or sending to the Mac.
+                          if (tool.name === "BrowserNavigate") {
+                              const action = input.action ?? "goto";
+                              if (!NAVIGATIONS.includes(action)) return `Unknown action "${String(action)}"`;
+                              if ((action === "goto" || action === "new_tab") && (input.url !== undefined || action === "goto")) {
+                                  if (typeof input.url !== "string" || !input.url.trim()) return "goto needs a url";
+                                  const checked = checkUrl(input.url, ctx.state.projectRoot, { allowFile: false });
+                                  if (!checked.ok) return checked.error;
+                              }
+                              if ((action === "switch_tab" || action === "close_tab") && input.tab === undefined) return `${action} needs a tab number`;
+                              if (action === "resize") {
+                                  for (const side of [input.width, input.height]) if (!Number.isInteger(side) || side! < MIN_SIDE || side! > MAX_SIDE) return `resize needs width and height between ${MIN_SIDE} and ${MAX_SIDE}`;
+                              }
+                              return undefined;
+                          }
+                          return validate.call(tool, input, ctx);
+                      }
+                      return validate.call(tool, input, ctx);
+                  },
+              }
+            : {}),
+        async run(input: any, ctx: ToolContext) {
+            if (browserLentFor(ctx.state)) {
+                const there = ctx.state.lends!;
+                ctx.state.lentBrowserLost = undefined;
+                const hadActive = ctx.state.lentBrowser?.active === true;
+                const prevUrl = ctx.state.lentBrowser?.lastUrl;
+                const reqUrl = tool.name === "BrowserNavigate" && typeof input?.url === "string" && /^https?:/i.test(input.url.trim()) ? input.url.trim() : undefined;
+                // A ref names an element of the outline the agent read last, which the approval card named it from: acted on
+                // in that tab, not whichever is showing on the Mac now (the person may have switched).
+                // The tab its approval card named, if one was shown; else the last outline's.
+                const key = tool.name === "BrowserAct" && input?.ref !== undefined && input?.tab === undefined ? lentPinKey(input, ctx.callId) : undefined;
+                const carded = key !== undefined ? ctx.state.lentPins?.get(key) : undefined;
+                if (key !== undefined) ctx.state.lentPins?.delete(key);
+                const tab = carded ?? (key !== undefined ? ctx.state.lentBrowser?.tab : undefined);
+                const pinned = tab !== undefined ? { ...input, tab } : input;
+                let r = await there.call(tool.name, pinned as Record<string, unknown>, ctx.signal, ctx.lentAs);
+                if (tool.name === "BrowserScreenshot") r = await keptHereBrowser(r, Boolean(input?.ref || input?.selector));
+                if (!r.isError) {
+                    if (tool.name === "BrowserNavigate" && input?.action === "close_tab" && r.content.includes("No tabs are open.")) {
+                        ctx.state.lentBrowser = undefined;
+                    } else {
+                        const seen = urlFromReport(r.content) ?? reqUrl ?? prevUrl;
+                        const kept = ctx.state.lentBrowser?.names;
+                        // A page's outline (not a list of tabs): its tab is the one the agent reads refs from now.
+                        const action = tool.name === "BrowserNavigate" ? (input?.action ?? "goto") : undefined;
+                        const outlined = OUTLINING.has(tool.name) && action !== "list_tabs" && action !== "close_tab";
+                        const names = outlined ? keepLentNames(r.content, kept) : kept;
+                        const tab = outlined ? Number(/^Tab \[(\d+)\]/m.exec(r.content)?.[1]) : NaN;
+                        // That tab closed, the one shown next is the Mac's to say: no card names an element until an outline does.
+                        const keptTab = ctx.state.lentBrowser?.tab;
+                        const lastTab = Number.isInteger(tab) ? tab : action === "close_tab" && input?.tab === keptTab ? undefined : keptTab;
+                        ctx.state.lentBrowser = { active: true, ...(seen ? { lastUrl: seen } : {}), ...(names ? { names } : {}), ...(lastTab !== undefined ? { tab: lastTab } : {}) };
+                    }
+                } else if (!lent("browser") || r.content.startsWith("Your Mac's browser isn't available now")) {
+                    // The Mac disconnected or stopped lending mid-call: mark lost so a subsequent non-navigate call
+                    // won't silently open about:blank in the server's Chrome, and report the last address if known.
+                    ctx.state.lentBrowser = undefined;
+                    // Nothing of this session's was there: the Mac can't take it now, so it opens here, as when it isn't lent.
+                    if (!hadActive && !prevUrl) return run.call(tool, input, ctx);
+                    ctx.state.lentBrowserLost = reqUrl ?? prevUrl ?? "";
+                    r = { ...r, content: macBrowserGoneMessage(reqUrl ?? prevUrl) };
+                }
+                return r;
+            }
+            // Mac is no longer lending, or session has local tabs. If pages were on the Mac when it went away:
+            if (ctx.state.lentBrowser?.active || ctx.state.lentBrowserLost !== undefined) {
+                const wasUnreported = ctx.state.lentBrowser?.active === true;
+                const lastUrl = ctx.state.lentBrowser?.lastUrl ?? (ctx.state.lentBrowserLost || undefined);
+                const action = tool.name === "BrowserNavigate" ? (input?.action ?? "goto") : undefined;
+                const opensPage = tool.name === "BrowserNavigate" && (action === "goto" || action === "new_tab");
+                if (!opensPage) {
+                    ctx.state.lentBrowser = undefined;
+                    ctx.state.lentBrowserLost = lastUrl ?? "";
+                    return { content: macBrowserGoneMessage(lastUrl), isError: true };
+                }
+                // Next navigate opens in the server's own Chrome.
+                ctx.state.lentBrowser = undefined;
+                ctx.state.lentBrowserLost = undefined;
+                const local = await run.call(tool, input, ctx);
+                if (wasUnreported && !local.isError) {
+                    const was = lastUrl ? ` (was at ${displayUrl(lastUrl)})` : "";
+                    return { ...local, content: `The browser on your Mac went away${was}; opened in this server's browser instead.\n\n${local.content}` };
+                }
+                return local;
+            }
+            return run.call(tool, input, ctx);
+        },
+    };
+}
+
+/** The browser tools as they run where the browser is: what a machine that lends them runs (Engine.lend). */
+export const OWN_BROWSER_TOOLS: Tool<any>[] = [BrowserNavigateTool, BrowserSnapshotTool, BrowserActTool, BrowserScreenshotTool, BrowserEvalTool, BrowserLogsTool];
+
+export const BROWSER_TOOLS: Tool<any>[] = OWN_BROWSER_TOOLS.map(lendableBrowser);
+
+/** Whether the tools are offered: the setting is on, and there is a browser to run (local, desktop host, or lent by the Mac). */
+export function browserAvailable(settings: Settings): boolean {
     const s = browserSettings(settings);
-    return s.enabled && (desktopHost() !== undefined || cachedChrome(s.executable).ok);
+    return s.enabled && (desktopHost() !== undefined || lent("browser") || cachedChrome(s.executable).ok);
+}
+
+/** Whether this Mac lends its desktop app browser to connected servers. */
+export function browserToLend(settings: Settings): boolean {
+    const s = browserSettings(settings);
+    return s.enabled && s.lend && desktopHost() !== undefined;
 }
 
 const SERVED_NAMES: Record<string, Tool<any>> = Object.fromEntries(BROWSER_TOOLS.map((t, i) => [BROWSER_SERVER_TOOLS[i]!, t]));

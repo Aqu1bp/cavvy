@@ -3,13 +3,12 @@
 // it. A person using the page takes the tab from the agent (until they hand it back). The page is sized to the pane.
 
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { ArrowLeft, ArrowRight, Check, Plus, RotateCw, X } from "lucide-solid";
+import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, awayMachine, connOn, reportError, rpcFor } from "../state/app";
-import { adoptBrowserState, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
+import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
 import { panelHold, settingsTab } from "../state/ui";
-import { electron, machine } from "../lib/platform";
 import type { Follow } from "../lib/follow-box";
 import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
 import type { BrowserImageFrame } from "@shared/browser-wire";
@@ -36,12 +35,25 @@ function decode(data: string | Uint8Array<ArrayBuffer>): Promise<ImageBitmap> {
  * The pane of a session's browser. One on another machine than the window's (a server's, in a window on this computer)
  * is watched over that machine's connection (the panel is made again for each session: App).
  */
+const [lentLoaded, setLentLoaded] = createSignal(false);
+
+/** A server's session: what this computer lends it is loaded first (lib/lent.ts), so the pane asks the right machine. */
 export function BrowserPane(p: { handle: SessionHandle }) {
+    const away = () => awayMachine(p.handle.id) !== undefined;
+    createEffect(() => away() && !lentLoaded() && void import("../lib/lent").then(() => setLentLoaded(true), reportError));
+    return (
+        <Show when={!away() || lentLoaded()}>
+            <Pane handle={p.handle} />
+        </Show>
+    );
+}
+
+function Pane(p: { handle: SessionHandle }) {
     const id = () => p.handle.id;
     const its = awayMachine(p.handle.id);
-    // The desktop app shows this computer's pages in views of its own; a server's are pictures sent from there, as in a browser.
-    const native = electron !== undefined && !machine && its === undefined;
-    const stream = rpcFor(p.handle.id).browserStream();
+    // Real Chromium view on this Mac (local session, or a server session lent this Mac's browser); else streamed pictures.
+    const native = () => br.native(id());
+    const stream = br.stream?.(id) ?? rpcFor(id()).browserStream();
     const [connected, setConnected] = createSignal(stream.state === "open");
     const state = () => browserState(id());
     const tab = () => currentTab(state());
@@ -64,6 +76,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     let frame: Size | undefined;
     let sized: Size | undefined;
     const [draft, setDraft] = createSignal<string>();
+    const [movingToMac, setMovingToMac] = createSignal(false);
     const [hasPicture, setHasPicture] = createSignal(false);
     const [dialogText, setDialogText] = createSignal("");
     const [visible, setVisible] = createSignal(document.visibilityState === "visible");
@@ -139,10 +152,10 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     // Watching: the server sizes the page to the pane and streams it while the pane shows.
 
     // Once the session is open on its machine again after a reconnect: watched before, it's refused there.
-    const watching = () => visible() && !settingsTab() && connOn(its) === "open" && connected() && p.handle.ready();
+    const watching = () => visible() && !settingsTab() && connOn(its) === "open" && (native() || connected()) && p.handle.ready();
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const watch = () => {
-        if (native) return;
+        if (native()) return;
         const size = paneSize(boxSize());
         if (size.width < 1 || size.height < 1) return;
         sized = size;
@@ -196,10 +209,20 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         bitmap = undefined;
     });
 
-    // Watched again after a reconnect (the server lets go of a window that went away), and not while hidden or covered.
+    // Watched again after a reconnect (the server lets go of a window that went away), and not while hidden, covered, or native.
     createEffect(
-        on(watching, (on) => {
-            if (native) return;
+        on([watching, native], ([on, isNative], was) => {
+            if (isNative) {
+                generation++;
+                cancelInput();
+                void stream.call("browser.unwatch", { id: id() }).catch(() => undefined);
+                return;
+            }
+            // Its pages went back to the server's browser while the pane was up: their pictures, from now on.
+            if (was?.[1] && stream.state !== "open") {
+                setConnected(false);
+                return void stream.connect();
+            }
             if (on) {
                 sized = undefined;
                 watch();
@@ -214,24 +237,28 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     // Another size or zoom from the menu: the page is asked for it, and what's drawn is placed for it.
     createEffect(on(view, () => {
         draw();
-        if (!native && watching()) watch();
+        if (!native() && watching()) watch();
     }, { defer: true }));
 
     // The tab's own page (BrowserHostLayer) is kept over the page box (lib/page-follow.ts, loaded here: only the
     // desktop app has such a page). What moves or hides it besides the box itself: a panel's slide beginning or
-    // ending, another tab, the pane covered or uncovered.
+    // ending, another tab, the pane covered or uncovered. Made again when the pages move to this Mac or back.
     // `grow`: height a bar over the page is about to give back, which the page takes first (giveBack).
     const [grow, setGrow] = createSignal(0);
     let follow: Follow | undefined;
-    if (native) {
-        onMount(() => {
-            void import("../lib/page-follow").then((m) => {
-                if (!disposed) follow = m.followPage(box!, () => (watching() ? tab()?.targetId : undefined), () => !!panelHold()?.slide, () => view()?.device, grow);
-            }, reportError);
-            createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching, view, grow], () => follow?.kick()));
-            onCleanup(() => follow?.stop());
+    createEffect(() => {
+        if (!native()) return;
+        let gone = false;
+        void import("../lib/page-follow").then((m) => {
+            if (!gone && !disposed) follow = m.followPage(box!, () => (watching() ? tab()?.targetId : undefined), () => !!panelHold()?.slide, () => view()?.device, grow);
+        }, reportError);
+        createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching, view, grow], () => follow?.kick()));
+        onCleanup(() => {
+            gone = true;
+            follow?.stop();
+            follow = undefined;
         });
-    }
+    });
     /**
      * A bar over the page (find) closes, giving back `px` of height: in the desktop app the page is given that height
      * first, under the bar, and the bar goes once it has drawn at it. Closed at once, the page drew at the new height a
@@ -242,7 +269,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         const target = tab()?.targetId;
         const mine = ++giving;
         // A device's page keeps its size (drawn a little larger): nothing to wait for. Nor on a headless page's frames.
-        if (!native || !target || !watching() || view()?.device || px <= 0) return close();
+        if (!native() || !target || !watching() || view()?.device || px <= 0) return close();
         setGrow(px);
         // The follow places it on the next frame, at that height; then it's drawn at it.
         requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -386,6 +413,11 @@ export function BrowserPane(p: { handle: SessionHandle }) {
 
     const call = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => stream.call("browser.command", { id: id(), command: c, ...extra }).then((s) => adoptBrowserState(id(), s), reportError);
     const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => void call(c, extra);
+    const moveToMac = () => {
+        if (movingToMac() || !br.move) return;
+        setMovingToMac(true);
+        void br.move(id()).catch(reportError).finally(() => setMovingToMac(false));
+    };
     /** A new tab, the address bar ready for where it goes (as a browser's own new tab is). */
     const newTab = () => {
         address?.focus();
@@ -403,7 +435,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         setDraft(undefined);
         if (url?.trim()) command("goto", { url, tab: tab()?.id });
         // The keyboard to the page, as a browser's address bar gives it: in the desktop app that's the page's own view.
-        if (native) pageView()?.focus();
+        if (native()) pageView()?.focus();
         else keyboard?.focus({ preventScroll: true });
     };
     // `list`: the list the person picked in, as this pane had it (another may have been opened since, from elsewhere).
@@ -492,6 +524,11 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                         <Kbd keys="⇧+Esc" />
                     </Show>
                 </form>
+                <Show when={br.canMove?.(id())}>
+                    <button class="hb sm" aria-label="Run on this Mac" title="Run on this Mac" disabled={movingToMac()} onClick={moveToMac}>
+                        <Laptop size={14} />
+                    </button>
+                </Show>
                 {tools.menu()}
             </div>
             <Show when={agentUsing()}>
@@ -501,8 +538,8 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                 </div>
             </Show>
             {tools.bars()}
-            <div class="br-view" ref={box} data-device={view()?.device ? "" : undefined} data-wait={!native && tab() ? (!hasPicture() ? "load" : !connected() ? "reconnect" : undefined) : undefined}>
-                <Show when={!native}>
+            <div class="br-view" ref={box} data-device={view()?.device ? "" : undefined} data-wait={!native() && tab() ? (!hasPicture() ? "load" : !connected() ? "reconnect" : undefined) : undefined}>
+                <Show when={!native()}>
                     <canvas
                         ref={canvas}
                         class="br-canvas"
@@ -541,16 +578,16 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                         }}
                     />
                 </Show>
-                <Show when={!native && tab() && (!connected() || !hasPicture())}>
+                <Show when={!native() && tab() && (!connected() || !hasPicture())}>
                     <div class="br-status" role="status">{connected() ? "Loading page…" : "Reconnecting browser…"}</div>
                 </Show>
                 <Show when={!tab()}>
                     <div class="blank">
-                        <Show when={status() === "starting"}>
+                        <Show when={status() === "starting" && !state()?.onMac}>
                             <Spinner size={16} class="blank-spinner" />
                         </Show>
-                        <p class="blank-title">{status() === "unavailable" ? "No browser to run" : status() === "starting" ? "Starting the browser…" : status() === "crashed" ? "The browser stopped" : "No page open"}</p>
-                        <Show when={(status() === "unavailable" || status() === "crashed") && state()?.error}>
+                        <p class="blank-title">{state()?.onMac ? "This page is open on your Mac." : status() === "unavailable" ? "No browser to run" : status() === "starting" ? "Starting the browser…" : status() === "crashed" ? "The browser stopped" : "No page open"}</p>
+                        <Show when={!state()?.onMac && (status() === "unavailable" || status() === "crashed") && state()?.error}>
                             {(error) => <p class="br-fix selectable">{error()}</p>}
                         </Show>
                     </div>

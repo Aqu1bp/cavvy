@@ -14,7 +14,7 @@ import { app, awayMachine, machineFor, reportError, revealsIn, rpc, toast } from
 import { setPrefs } from "../state/prefs";
 import { inspectorPane, panelFull, review, setInspectorPane, setMcpOpen, setPanelFull, setReview } from "../state/ui";
 import { newSession, openReview } from "../state/actions";
-import { sessionReadReady, useGitChanges } from "../state/changes";
+import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { copyText, revealPath } from "../lib/platform";
 import { tildify } from "../lib/format";
 import { workingBranch } from "../lib/worktree-work";
@@ -84,11 +84,12 @@ function WorkspaceButton(p: { handle: SessionHandle }) {
 type Listed = { path: string; change: Change; added: number; removed: number; kind?: GitFileDiff["kind"]; from?: string; pathToken?: string };
 
 /**
- * What changed in the folder: Git's uncommitted changes, whoever made them, or Cavvy's own
- * record of its edits outside a repository. The files open the diff reader.
+ * What changed in the folder, as the diff reader shows it when no view is picked: This session's changes once a turn
+ * has finished, else Git's uncommitted changes, whoever made them; or Cavvy's own record of its edits outside a
+ * repository. The files open the diff reader on that view.
  */
 function useFolderChanges(handle: () => SessionHandle) {
-    const [git] = useGitChanges(handle);
+    const [git] = useGitChanges(handle, () => defaultView(handle().id));
     // Only asked for outside a repository, where git has nothing to say. On a yes or no, not on
     // git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
@@ -115,10 +116,8 @@ function useFolderChanges(handle: () => SessionHandle) {
     });
 }
 
-type FolderChanges = ReturnType<ReturnType<typeof useFolderChanges>>;
-
-/** The diff reader on these changes: git's uncommitted view, or (outside a repository) Cavvy's own record. */
-const openChanges = (c: FolderChanges, path?: string, token?: string) => openReview(path, c?.repo === false ? "cavvy" : "uncommitted", undefined, token);
+/** The diff reader on the view these changes are of: This session (Uncommitted until it has something to show, Cavvy's own record outside a repository). */
+const openChanges = () => openReview(undefined, "session");
 
 /** Each view's name, at the head of its pane. */
 const TITLES: Record<InspectorPane, string> = { changes: "Changes", agents: "Agents", commands: "Commands", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
@@ -143,12 +142,9 @@ function usePanelWork(handle: () => SessionHandle) {
     const tasks = createMemo(() => backgroundOf(handle().view.state));
     const agents = createMemo(() => uncleared(handle().id, agentRows(tasks(), handle().view.agents)));
     const commands = createMemo(() => uncleared(handle().id, commandRows(tasks())));
-    // What the agent does in the browser is told even while the pane isn't showing (a dot on its icon).
-    // Asked again once the session is open again on its machine (its connection came back).
-    createEffect(on([() => handle().id, () => handle().ready()], ([id, ready]) => void (ready && loadBrowserState(id).catch(() => undefined))));
-    // And on the simulator, whose view shows only on a Mac with Xcode.
-    // Another machine's session: what this computer lends it is asked of first (lib/lent.ts).
-    createEffect(on([() => handle().id, () => handle().ready()], ([id, ready]) => void (ready && (awayMachine(id) === undefined ? Promise.resolve() : import("../lib/lent")).then(() => loadSimulatorState(id)).catch(() => undefined))));
+    // What the agent does in the browser and simulator is told even while the pane isn't showing (a dot on its icon).
+    // Another machine's session: what this computer lends it is loaded first (lib/lent.ts).
+    createEffect(on([() => handle().id, () => handle().ready()], ([id, ready]) => void (ready && (awayMachine(id) === undefined ? Promise.resolve() : import("../lib/lent")).then(() => (void loadBrowserState(id).catch(() => undefined), void loadSimulatorState(id).catch(() => undefined))))));
     return { changes, agents, commands };
 }
 
@@ -180,7 +176,7 @@ function PanelRail(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
     const current = () => (p.reviewing ? (review()?.file ? undefined : "changes") : inspectorPane());
     // Changes is the diff reader itself; the other icons are the panel's panes.
     const show = (pane: InspectorPane) => batch(() => {
-        if (pane === "changes") return openChanges(changes());
+        if (pane === "changes") return openChanges();
         setReview(undefined);
         setInspectorPane(pane);
         setPrefs("panel", true);

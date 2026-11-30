@@ -56,9 +56,11 @@ export interface FakeServer {
     trust(host: string): void;
     knownHosts(): string;
     /** Every ssh command line so far. */
-    calls(): { opts: Record<string, string>; flags: string[]; separated: boolean; dest: string; command?: string; forward?: string }[];
+    calls(): { opts: Record<string, string>; flags: string[]; separated: boolean; dest: string; command?: string; forward?: string; dynamic?: string }[];
     /** Ends the tunnel that's up, as a dropped connection would. */
     dropTunnel(): boolean;
+    /** Ends the SOCKS5 forward that's up, as a dropped connection would. */
+    dropSocks(): boolean;
     /**
      * Connections started from now on are slow to be made: each waits, signed in and with nothing run yet, until
      * `release()`. After `only()`, ones started later go straight through while those already waiting still wait.
@@ -260,6 +262,15 @@ export function fakeSsh(o: { systemd?: boolean; mac?: boolean } = {}): FakeServe
             try {
                 process.kill(Number(readFileSync(join(dir, "tunnel.pid"), "utf-8")), "SIGKILL");
                 rmSync(join(dir, "tunnel.pid"), { force: true });
+                return true;
+            } catch {
+                return false;
+            }
+        },
+        dropSocks() {
+            try {
+                process.kill(Number(readFileSync(join(dir, "socks.pid"), "utf-8")), "SIGKILL");
+                rmSync(join(dir, "socks.pid"), { force: true });
                 return true;
             } catch {
                 return false;

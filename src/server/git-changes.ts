@@ -811,6 +811,9 @@ function boolConfig(v: string | undefined, fallback: boolean): boolean {
     return !/^(false|no|off|0)$/i.test(v.trim());
 }
 
+/** A whole commit id, SHA-1 or SHA-256. */
+const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 /** Walks under way, so a pane and a panel asking at once share one, and one asking mid-walk gets the next. */
 const inflight = new Map<string, Slot<GitChangesInfo>>();
 
@@ -818,21 +821,29 @@ const inflight = new Map<string, Slot<GitChangesInfo>>();
  * `pin`: read `cwd` (a work tree's root, links resolved) with this Git dir and as this work tree,
  * whatever its config says (another worktree, checked by session-worktrees.ts).
  */
-export type GitChangesRequest = { scope: GitScope; base?: string; path?: string; turnId?: number; commit?: string } & DiffOptions;
+export type GitChangesRequest = { scope: GitScope; base?: string; path?: string; turnId?: number; commit?: string; from?: string } & DiffOptions;
 
 export function gitChanges(cwd: string, req: GitChangesRequest, snapshots?: TurnSnapshots, pin?: { gitDir: string }): Promise<GitChangesInfo> {
     const how = { ignoreWhitespace: req.ignoreWhitespace || undefined, full: (req.full && req.path !== undefined) || undefined };
     const run = () => (req.scope === "commit" ? collectCommit(cwd, req, how) : collect(cwd, req, how));
-    if (pin) return coalesce(inflight, JSON.stringify([cwd, pin.gitDir, req.scope, req.base, req.path, req.commit, how]), () => pinned.run({ workTree: cwd, gitDir: pin.gitDir }, run));
-    return coalesce(inflight, JSON.stringify([cwd, snapshots?.dir, req.scope, req.base, req.path, req.turnId, req.commit, how]), async () => {
+    if (pin) return coalesce(inflight, JSON.stringify([cwd, pin.gitDir, req.scope, req.base, req.from, req.path, req.commit, how]), () => pinned.run({ workTree: cwd, gitDir: pin.gitDir }, run));
+    return coalesce(inflight, JSON.stringify([cwd, snapshots?.dir, req.scope, req.base, req.from, req.path, req.turnId, req.commit, how]), async () => {
+        if (req.scope === "session") return sessionChanges(cwd, req, how, snapshots);
         if (req.scope === "turn" || req.scope === "last-turn") {
-            if (snapshots) return snapshots.changes({ scope: req.scope, turnId: req.turnId, path: req.path, ...how });
+            if (snapshots) return { ...(await snapshots.changes({ scope: req.scope, turnId: req.turnId, path: req.path, ...how })), sessionShown: snapshots.sessionShown() };
             const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
-            return { ...notRepo(req.scope, "No snapshot was recorded for this turn."), repo: top.code === 0, incomplete: true, snapshotAvailable: false, notes: ["No snapshot was recorded for this turn."] };
+            return { ...notRepo(req.scope, "No snapshot was recorded for this turn."), repo: top.code === 0, incomplete: true, snapshotAvailable: false, notes: ["No snapshot was recorded for this turn."], sessionShown: false };
         }
         const result = await run();
-        return { ...result, turns: snapshots?.shown().map(({ id, prompt, startedAt, endedAt }) => ({ id, prompt, startedAt, endedAt })) };
+        return { ...result, turns: snapshots?.shown().map(({ id, prompt, startedAt, endedAt }) => ({ id, prompt, startedAt, endedAt })), sessionShown: snapshots?.sessionShown() ?? false };
     });
+}
+
+/** The session's view: what its recorded turns changed, from the first one's start to the last finished one's end (TurnSnapshots). */
+async function sessionChanges(cwd: string, req: GitChangesRequest, how: DiffOptions, snapshots: TurnSnapshots | undefined): Promise<GitChangesInfo> {
+    if (snapshots) return { ...(await snapshots.changes({ scope: "session", path: req.path, ...how })), sessionShown: snapshots.sessionShown() };
+    const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
+    return { repo: top.code === 0, scope: "session", files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, snapshotAvailable: false, notes: ["No turn of this session was recorded."], sessionShown: false };
 }
 
 function notRepo(scope: GitScope, reason: string): GitChangesInfo {
@@ -864,7 +875,7 @@ async function repoRoot(cwd: string, scope: GitScope, deadline: number): Promise
     return root;
 }
 
-async function collect(cwd: string, req: { scope: GitScope; base?: string; path?: string }, how: DiffOptions = {}): Promise<GitChangesInfo> {
+async function collect(cwd: string, req: { scope: GitScope; base?: string; from?: string; path?: string }, how: DiffOptions = {}): Promise<GitChangesInfo> {
     const deadline = Date.now() + DEADLINE_MS;
     const inTime = () => {
         if (Date.now() > deadline) throw tooLong();
@@ -897,7 +908,14 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; path?
 
     let baseSha = headSha;
     let base: GitChangesInfo["base"];
-    if (req.scope === "branch") {
+    if (req.scope === "branch" && req.from !== undefined) {
+        // From a commit rather than where the branch left another: what's changed since a turn began (turn-places.ts).
+        if (!OID_RE.test(req.from)) throw new RpcError("That isn't a commit.", "invalid");
+        const at = await git(root, ["rev-parse", "-q", "--verify", `${req.from}^{commit}`], { deadline });
+        if (at.code !== 0 || trimNl(at.out) !== req.from) throw new RpcError("That commit isn't in this repository any more.", "not_found");
+        baseSha = req.from;
+        base = { ref: req.from.slice(0, 12), sha: req.from };
+    } else if (req.scope === "branch") {
         const name = req.base ?? refs.default;
         if (!name) throw new RpcError("There's no main branch to compare with. Pick a base branch.", "invalid");
         if (name.startsWith("-") || !refs.full.has(name)) throw new RpcError(`“${name.slice(0, 200)}” isn't a branch in this repository.`, "invalid");
