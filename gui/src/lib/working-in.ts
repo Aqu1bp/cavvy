@@ -8,8 +8,11 @@ import type { WorkingIn } from "@shared/protocol";
  * (SessionState.workedIn), else the one the agent works in; what's counted there: workView.
  */
 export const whereWorks = (s: { workingIn?: WorkingIn; workedIn?: WorkingIn }) => s.workedIn ?? s.workingIn;
-/** The view counted there: what the session changed there once that's recorded (workedIn), else the worktree's branch. */
-export const workView = (s: { workedIn?: WorkingIn }): "session" | "branch" => (s.workedIn ? "session" : "branch");
+/**
+ * The view counted there: the worktree's branch, where the session made that worktree (its branch is its work) or
+ * nothing of it is recorded there; else what the session changed there (workedIn).
+ */
+export const workView = (s: { workedIn?: WorkingIn }): "session" | "branch" => (s.workedIn && !s.workedIn.owned ? "session" : "branch");
 
 /** The branch of the worktree the agent works in (SessionState.workingIn), as the header names it. */
 export const workingBranch = (w: WorkingIn) => w.branch || (w.head ? `Detached · ${w.head.slice(0, 7)}` : "Worktree");

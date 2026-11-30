@@ -856,15 +856,16 @@ export class TurnSnapshots {
 
     /**
      * The other worktree the session's latest work is in: the one its last turn that did anything changed most there,
-     * when that turn changed nothing of its own folder's (turnWork).
+     * when that turn changed nothing of its own folder's (turnWork). `owned`: only the worktrees it says are the
+     * session's count (those it made: worktree-owners.ts); others its turns ran beside are left out.
      */
-    async workedIn(): Promise<string | undefined> {
+    async workedIn(owned?: (path: string) => boolean): Promise<string | undefined> {
         await this.settled();
         for (const t of this.shown().reverse()) {
             if (!t.end) continue;
             const w = await this.turnWork(t);
             if (w.own.length) return undefined;
-            const there = [...w.places].filter(([, p]) => p.files.length);
+            const there = [...w.places].filter(([path, p]) => p.files.length && (!owned || owned(path)));
             if (there.length) return there.reduce((a, b) => (b[1].files.length > a[1].files.length ? b : a))[0];
         }
         return undefined;

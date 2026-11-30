@@ -92,6 +92,7 @@ import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit"
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
 import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
+import { callText, MADE_SLACK_MS, madeBy, madeWorktrees, ownedPath, sameMade, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import type {
     AgentRun,
@@ -1384,8 +1385,8 @@ export class Runtime {
     }
 
     private initialState(): SessionState {
-        // Where the session's latest work is: read once the view is up (its old turns' calls may be read for it).
-        queueMicrotask(() => this.updateWorkedIn());
+        // Where the session's latest work is: read once the view is up, after the worktrees its old calls made (backfillMade).
+        queueMicrotask(() => void this.backfillMade().finally(() => this.updateWorkedIn()));
         const branch = gitBranch(this.ws.cwd);
         return {
             id: this.id,
@@ -3291,6 +3292,7 @@ export class Runtime {
         this.patchBlock(call.id, patch, this.toolTurn.get(call.id));
         this.noteShell(call, d?.summary);
         const b = this.blockIn(this.toolTurn.get(call.id), call.id) as ToolBlock | undefined;
+        this.noteMade(call, result, durationMs, b?.startedAt);
         this.ui.write({ t: "tool", id: call.id, summary: patch.summary, diff: patch.diff, diagnostics: patch.diagnostics, durationMs, approval: b?.approval, sandboxed: b?.sandboxed, images: patch.images, imageKeys: patch.imageKeys, job: b?.job, at: Date.now() });
         if (call.name === "TodoWrite") this.setState({ todos: this.toolState.todos.map((t) => ({ ...t })) });
         // A Task's result is its sub-agent's report (a delegated task's comes when it settles), and so is a Skill's
@@ -3474,6 +3476,7 @@ export class Runtime {
                 }
                 this.op({ op: "agent.block.patch", id, blockId: e.call.id, patch });
                 this.noteShell(e.call, d?.summary);
+                this.noteMade(e.call, e.result, e.durationMs, (this.view.agents.find((x) => x.id === id)?.blocks.find((x) => x.id === e.call.id) as ToolBlock | undefined)?.startedAt);
                 // Its own sub-agent's call: the result is that one's report, as a Task's (or a Skill's) in a turn is (one still working only says it started).
                 const sub = reportsAgent(e.call.name, e.result.isError) ? this.view.agents.find((x) => x.id === e.call.id && x.parentId === id) : undefined;
                 if (sub && sub.status !== "running" && sub.status !== "waiting") this.agentPatch(sub.id, { report: redact(withoutActionsNote(e.result.content)) });
@@ -3610,12 +3613,81 @@ export class Runtime {
      */
     private async workedIn(): Promise<WorkingIn | undefined> {
         try {
-            const path = await this.turnSnapshots()?.workedIn();
+            // Where it made worktrees, only those are its own: another's there (its turns ran as that one worked) isn't.
+            const owned = await this.owned();
+            const path = await this.turnSnapshots()?.workedIn(owned.length ? (p) => ownedPath(owned, p) : undefined);
             const w = path === undefined || this.closed ? undefined : this.worktreeAt(path);
-            return w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined;
+            if (!w || (this.workingIn && this.workingIn.path !== w.path)) return undefined;
+            return ownedPath(owned, w.path) ? { ...w, owned: true } : w;
         } catch {
             return undefined;
         }
+    }
+
+    /** The worktrees the session made (noteMade, backfillMade) that are still there, as they were made: its own. */
+    private async owned(): Promise<string[]> {
+        if (!this.session.made.length) return [];
+        const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
+        return made.filter((w) => this.session.made.some((m) => sameMade(m, w))).map((w) => w.path);
+    }
+
+    /**
+     * A call of the session's (or a sub-agent's) ended: the worktrees made while it ran that it names are the session's
+     * (worktree-owners.ts), kept with it. Read from git's folder for them (no git run), again only once one was added.
+     */
+    private noteMade(call: ToolCallPart, result: ToolResult, durationMs: number, startedAt: number | undefined) {
+        const end = Date.now();
+        const start = Math.min(startedAt ?? end, end - (Number.isFinite(durationMs) ? durationMs : 0));
+        void madeWorktrees(this.ws.cwd).then((made) => {
+            if (this.closed) return;
+            const fresh = made.filter((w) => !this.session.made.some((m) => sameMade(m, w)));
+            if (!fresh.length) return;
+            const mine = madeBy(fresh, [{ start, end, text: () => callText(call.input, result.content) }]);
+            for (const w of mine) this.session.addMade(w.path, w.at);
+            if (mine.length) this.updateWorkedIn();
+        }, () => undefined);
+    }
+
+    /**
+     * Once, for a session from before worktrees were recorded as they were made (noteMade): its saved calls matched with
+     * the worktrees made while they ran, the same way. Only turns that ran as one was made are read; nothing's written
+     * for a session none was made during.
+     */
+    private async backfillMade() {
+        if (this.session.madeScanned || this.closed) return;
+        const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
+        if (this.closed || this.session.madeScanned) return;
+        const todo = made.filter((w) => w.at >= this.session.meta.createdAt - MADE_SLACK_MS && !this.session.made.some((m) => sameMade(m, w)));
+        if (!todo.length) return;
+        const earliest = Math.min(...todo.map((w) => w.at));
+        const covers = (t: { startedAt?: number; endedAt?: number }) => t.startedAt !== undefined && todo.some((w) => w.at >= t.startedAt! - MADE_SLACK_MS && w.at <= (t.endedAt ?? Date.now()) + MADE_SLACK_MS);
+        const calls: CallWindow[] = [];
+        const take = (blocks: readonly Block[], turnEnd: number | undefined) => {
+            for (const b of blocks) {
+                if (b.t !== "tool" || b.startedAt === undefined) continue;
+                const end = b.durationMs !== undefined ? b.startedAt + b.durationMs : (turnEnd ?? b.startedAt);
+                calls.push({ start: b.startedAt, end, text: () => callText(b.input, [b.title, b.summary, b.output].filter(Boolean).join("\n")) });
+            }
+        };
+        for (const t of this.view.turns) {
+            if (!covers(t)) continue;
+            take(this.whole(t).blocks, t.endedAt);
+            for (const a of this.view.agents) if (a.turnId === t.id) take(this.agentFull(a).blocks, t.endedAt);
+        }
+        // A long session's earlier turns the open didn't read: looked at in the store, back to the first one made.
+        if (this.store?.partial) {
+            const got = this.store.peekEarlier(covers, (h) => (h.endedAt ?? h.startedAt ?? Infinity) >= earliest - MADE_SLACK_MS);
+            const ended = new Map(got.heads.map((h) => [h.head.id, h.head.endedAt]));
+            try {
+                for (const h of got.heads) take(this.store.get<Turn>(h.at, h.len).blocks, h.head.endedAt);
+                for (const a of got.agents) if (a.at !== undefined && a.len !== undefined) take(this.store.get<AgentRun>(a.at, a.len).blocks, ended.get(a.head.turnId));
+            } catch {
+                return;
+            }
+        }
+        if (this.closed) return;
+        for (const w of madeBy(todo, calls)) this.session.addMade(w.path, w.at);
+        this.session.setMadeScanned();
     }
 
     /** Asked again since: an earlier answer is let go. */
@@ -5528,6 +5600,12 @@ export class Runtime {
                 info = await gitChanges(other.real, { ...scoped, ...(place.paths ? { only: place.paths } : {}), path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
                 info = turnInPlace(info, place, rest.turnId!);
             } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, this.turnSnapshots());
+            // A turn of a session that made worktrees lists only those (and the main checkout, shared): another's it
+            // ran beside isn't its work.
+            if (!other && info.places?.length) {
+                const owned = await this.owned();
+                if (owned.length) info = { ...info, places: info.places.filter((p) => p.main || ownedPath(owned, p.path)) };
+            }
             return this.gitHandles.shown(info, root);
         } catch (e) {
             throw redactedError(e);

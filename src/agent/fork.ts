@@ -60,6 +60,9 @@ const COPIED: Record<Line["t"], boolean> = {
     worked: false,
     // The worktree the conversation had moved to by the cut: the fork goes on there (an agent CLI's next turn says where it is).
     workdir: true,
+    // The worktrees its calls made by the cut: the fork's conversation made them too.
+    made: true,
+    madeScanned: true,
 };
 
 const REMINDERS = /<system-reminder>[\s\S]*?<\/system-reminder>/g;

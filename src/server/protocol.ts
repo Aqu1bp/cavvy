@@ -808,6 +808,11 @@ export interface WorkingIn {
     branch?: string;
     /** Its commit, when it's on none (detached HEAD). */
     head?: string;
+    /**
+     * SessionState.workedIn: the session made it (worktree-owners.ts), so its branch is the session's work: counted
+     * whole against the main branch, not as the session's files there. Left out by older servers.
+     */
+    owned?: true;
 }
 
 export interface SessionState {
