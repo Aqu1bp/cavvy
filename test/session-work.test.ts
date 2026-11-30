@@ -226,3 +226,15 @@ test("a turn that merges another branch into its own folder: what the merge brou
     await snapshots.end();
     expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["a.txt"]);
 });
+
+test("a command's uncommitted file counts however many uncommitted files sort before it there (not its)", async () => {
+    const { wt, snapshots } = setup();
+    for (let i = 0; i < 305; i++) write(wt, `f${String(i).padStart(3, "0")}.txt`, "x\n");
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "run a command there");
+    snapshots.reach([wt]);
+    write(wt, "zz-mine.ts", "mine\n");
+    await snapshots.end();
+    const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.[0];
+    expect(place?.paths).toEqual(["zz-mine.ts"]);
+});

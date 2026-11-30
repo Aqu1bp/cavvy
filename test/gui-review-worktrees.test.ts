@@ -229,6 +229,20 @@ describe("the reader's choice of worktree", () => {
         expect(followAgent(own, undefined, undefined)).toBe(own);
     });
 
+    test("what's counted where the session works: what it changed there once that's recorded, else the worktree's branch; the reader follows that", async () => {
+        const { workView } = await import("../gui/src/lib/working-in");
+        const a = { path: TMP, branch: "feat/web" };
+        expect(workView({ workingIn: a })).toBe("branch");
+        expect(workView({ workingIn: a, workedIn: a })).toBe("session");
+        const moved = followAgent(own, TMP, undefined, "branch");
+        expect(moved.scope).toBe("branch");
+        // Its changes there come in: the reader moves from the branch to them, and back if they go (a rewind).
+        expect(followAgent(moved, TMP, TMP, "session").scope).toBe("session");
+        expect(followAgent({ ...moved, scope: "session" }, TMP, TMP, "branch").scope).toBe("branch");
+        // A view the user picked there stays.
+        expect(followAgent(pickScope(moved, "uncommitted"), TMP, TMP, "session").scope).toBe("uncommitted");
+    });
+
     test("the header puts the session where its latest changes are, else where the agent works", () => {
         const a = { path: TMP, branch: "feat/web" }, b = { path: NESTED, branch: "feat/api" };
         expect(whereWorks({})).toBeUndefined();

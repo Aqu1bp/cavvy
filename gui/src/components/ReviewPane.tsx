@@ -34,7 +34,7 @@ import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
 import { BasePicker, CommitPicker } from "./BasePicker";
 import { facts, rankedWorktrees, ReviewWorktreePicker, usable, workNamed, worktreeLabel } from "./ReviewWorktreePicker";
-import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, requestWorktree, whereWorks, worktreeWork, type ReviewPlace, type WorktreeWork } from "../lib/worktree-work";
+import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, requestWorktree, whereWorks, workView, worktreeWork, type ReviewPlace, type WorktreeWork } from "../lib/worktree-work";
 import { Spinner } from "./ui/bits";
 import { Menu } from "./ui/Menu";
 import "../styles/review.css";
@@ -718,8 +718,8 @@ function DiffReader(p: { handle: SessionHandle }) {
     const asksOwn = (r: ReturnType<typeof review>) => Boolean(r && r.worktree === undefined && (r.scope || r.turnId !== undefined || r.path));
     const opened = (c: ReviewPlace, r: ReturnType<typeof review>): ReviewPlace => {
         // A turn's card naming another worktree it worked in: that worktree, on what the turn did there (or its branch);
-        // the header's or the side panel's: on what the session did there (every worktree has This session).
-        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope);
+        // the header's or the side panel's, where the session works: on the view counted there (workView).
+        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope ?? (r.worktree === agentIn() ? counted() : undefined));
         const here = asksOwn(r) ? pickWorktree(c, undefined) : c;
         return r?.scope ? pickScope(here, r.scope) : here;
     };
@@ -728,15 +728,17 @@ function DiffReader(p: { handle: SessionHandle }) {
     // Or, when it hasn't moved, the one the session's latest changes are in (SessionState.workedIn). A memo: a new
     // workedIn for the same worktree (its branch renamed) isn't a move.
     const agentIn = createMemo(() => whereWorks(p.handle.view.state)?.path);
+    // The view counted there (workView): memos, so only a change moves the reader.
+    const counted = createMemo(() => workView(p.handle.view.state));
     // Not opened before: This session (Uncommitted until it has something to show).
-    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: "session" }, agentIn(), undefined);
+    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: "session" }, agentIn(), undefined, counted());
     const [place, setPlace] = createSignal<ReviewPlace>(opened(start, review()));
     // The session moving while the reader is open: it follows. Where it was is kept from the start (a deferred `on` doesn't).
     let was = untrack(agentIn);
-    createEffect(on(agentIn, (now) => {
+    createEffect(on([agentIn, counted], ([now, there]) => {
         const from = was;
         was = now;
-        setPlace((c) => followAgent(c, now, from));
+        setPlace((c) => followAgent(c, now, from, there));
     }, { defer: true }));
     const scope = () => place().scope;
     const base = () => place().base;

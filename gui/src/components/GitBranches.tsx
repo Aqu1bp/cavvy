@@ -6,7 +6,7 @@ import { createEffect, createMemo, createResource, createSignal, For, on, Show }
 import { syncReadSkipped } from "../lib/branch-sync";
 import { ArrowDown, ArrowUp, CloudDownload, FolderGit2, GitBranch, GitPullRequest, Search } from "lucide-solid";
 import type { GitBranchEntry, GitBranchList, GitPrListInfo, GitPrWorktree, GitSyncInfo, WorkingIn } from "@shared/protocol";
-import { workingBranch } from "../lib/worktree-work";
+import { workingBranch } from "../lib/working-in";
 import { RpcError } from "../lib/rpc";
 import type { SessionHandle } from "../state/app";
 import { activate, app, connFor, createSession, handleFor, homeAt, linkedMachine, machineFor, machineOf, requestTrust, rpc, setApp, toast, type HomeAt } from "../state/app";

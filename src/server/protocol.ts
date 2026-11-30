@@ -1701,6 +1701,8 @@ export interface GitFileDiff extends FileDiff {
 /** What git says changed in a session's folder, whoever changed it. */
 export interface GitChangesInfo extends ChangesInfo {
     files: GitFileDiff[];
+    /** Asked with `names` (server-side only): every changed path, a moved file's old one too, uncapped and unread. */
+    allNames?: string[];
     /** false: not a Git repository (or Git can't read it); `reason` says why. */
     repo: boolean;
     reason?: string;

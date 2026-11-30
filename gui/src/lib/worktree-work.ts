@@ -41,14 +41,9 @@ export function worktreeWork(
     return out;
 }
 
-/**
- * Where the header, the side panel and the diff reader put the session: the worktree its latest changes are in
- * (SessionState.workedIn), else the one the agent works in; what's counted there is what the session changed there.
- */
-export const whereWorks = (s: { workingIn?: WorkingIn; workedIn?: WorkingIn }) => s.workedIn ?? s.workingIn;
-
-/** The branch of the worktree the agent works in (SessionState.workingIn), as the header names it. */
-export const workingBranch = (w: WorkingIn) => w.branch || (w.head ? `Detached · ${w.head.slice(0, 7)}` : "Worktree");
+// What the title bar and the side panel need of where the session works, in a module of their own (the rest here
+// loads with the diff reader).
+export { whereWorks, workingBranch, workView } from "./working-in";
 
 // ---------------------------------------------------------------------------
 // The reader's choice
@@ -89,12 +84,12 @@ export function requestWorktree(cur: ReviewPlace, worktree: string, scope: Revie
 }
 
 /**
- * The session moved (whereWorks): into another worktree, the reader goes there, on what the session changed there;
- * back to the session's own folder, the reader leaves the worktree it moved out of (`was`) and comes back too. Another
- * worktree the user picked stays.
+ * The session moved (whereWorks): into another worktree, the reader goes there, on the view counted there (workView),
+ * and from one of those to the other as that changes; back to the session's own folder, the reader leaves the worktree it
+ * moved out of (`was`) and comes back too. Another worktree the user picked stays.
  */
-export function followAgent(cur: ReviewPlace, now: string | undefined, was: string | undefined): ReviewPlace {
-    if (now !== undefined) return now === cur.worktree ? cur : requestWorktree(cur, now, "session");
+export function followAgent(cur: ReviewPlace, now: string | undefined, was: string | undefined, view: "session" | "branch" = "session"): ReviewPlace {
+    if (now !== undefined) return now !== cur.worktree ? requestWorktree(cur, now, view) : (cur.scope === "session" || cur.scope === "branch") && cur.scope !== view ? { ...cur, scope: view } : cur;
     return was !== undefined && cur.worktree === was ? pickWorktree(cur, undefined) : cur;
 }
 

@@ -17,7 +17,7 @@ import { newSession, openReview } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { copyText, revealPath } from "../lib/platform";
 import { tildify } from "../lib/format";
-import { whereWorks, workingBranch } from "../lib/worktree-work";
+import { whereWorks, workingBranch, workView } from "../lib/working-in";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
 import { tabName, type Change, type InspectorPane } from "../lib/inspector";
 import { Menu } from "./ui/Menu";
@@ -90,7 +90,7 @@ type Listed = { path: string; change: Change; added: number; removed: number; ki
  */
 function useFolderChanges(handle: () => SessionHandle) {
     const away = () => whereWorks(handle().view.state)?.path;
-    const [git] = useGitChanges(handle, () => (away() ? "session" : defaultView(handle().id)), () => undefined, () => undefined, away);
+    const [git] = useGitChanges(handle, () => (away() ? workView(handle().view.state) : defaultView(handle().id)), () => undefined, () => undefined, away);
     // Only asked for outside a repository, where git has nothing to say. On a yes or no, not on
     // git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
@@ -121,7 +121,7 @@ function useFolderChanges(handle: () => SessionHandle) {
 /** The diff reader on the view these changes are of: This session (Uncommitted until it has something to show, Cavvy's own record outside a repository), where the session works. */
 const openChanges = (h: SessionHandle) => {
     const w = whereWorks(h.view.state)?.path;
-    if (w) setReview({ worktree: w, scope: "session" });
+    if (w) setReview({ worktree: w });
     else openReview(undefined, "session");
 };
 

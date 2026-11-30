@@ -18,7 +18,7 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, committedWhile, movesWhile, eachLimited, headAt, holderOf, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { changedSince, committedWhile, movesWhile, eachLimited, holderOf, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -1102,7 +1102,7 @@ export class TurnSnapshots {
             // No turn starts here: only the worktrees this one reached are looked at.
             const captured = await this.marks(await this.capture(true, wroteNothing(reached)), reached, false, at);
             if (this.stopped) return;
-            const ended = this.close(captured ?? { incomplete: true, notes: ["The repository is no longer available."], skipped: pathMap(), durationMs: 0 });
+            const ended = this.close(captured ?? { incomplete: true, notes: ["The repository is no longer available."], skipped: pathMap(), durationMs: 0 }, at);
             // Queued now, before this resolves: settled() finds it.
             finished = this.record(() => this.finish(ended));
         }).then(() => finished).finally(() => { this.ending--; });
@@ -1175,11 +1175,12 @@ export class TurnSnapshots {
     }
 
     /** The open turn, ended at `captured`: no longer the one that's open, compared and kept by `finish`. */
-    private close(captured: TurnCapture): SnapshotTurn {
+    /** `endedAt`: when its end was asked for (end), not when its capture was done: what moves after it isn't the turn's. */
+    private close(captured: TurnCapture, endedAt = Date.now()): SnapshotTurn {
         this.stopWarming?.();
         this.stopWarming = undefined;
         clearTimeout(this.warmTimer);
-        const turn: SnapshotTurn = { ...this.active!, end: captured, endedAt: Date.now() };
+        const turn: SnapshotTurn = { ...this.active!, end: captured, endedAt };
         // Its start's listing has served (its end is marked): let it go, as the turn itself is kept.
         this.listedAt.delete(turn.start);
         this.active = undefined;
@@ -1376,7 +1377,7 @@ export class TurnSnapshots {
         const verify = (ws: readonly Worktree[]) => eachLimited(ws, 4, (w) => this.checks.check(root, w)).then((all) => all.filter((w): w is Checked => w !== undefined));
         const candidates = await verify(reachedOnes);
         // As a turn begins, the first MAX_PLACES (each one's token and where its reflog ends, kept with the turn); the
-        // others it reaches are looked at as it ends all the same (madeBefore, headAt).
+        // others it reaches are looked at as it ends all the same (listed then: there already; headAt).
         const first = listed.slice(0, MAX_PLACES);
         const marked: Worktree[] = whole ? (lazy ? first : await verify(first)) : candidates;
         const byPath = new Map(candidates.map((w) => [w.path, w]));

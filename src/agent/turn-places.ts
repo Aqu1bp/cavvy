@@ -36,7 +36,8 @@ export function turnInPlace(info: GitChangesInfo, place: TurnPlace, turnId: numb
     out.files = info.files.filter((f) => ours.has(f.path));
     out.added = out.files.reduce((n, f) => n + f.added, 0);
     out.removed = out.files.reduce((n, f) => n + f.removed, 0);
-    out.more = 0;
+    // Asked for just its files (only): what's past the list's cap is still its.
+    out.more = info.more;
     return out;
 }
 
@@ -45,7 +46,7 @@ export function sessionInPlace(info: GitChangesInfo, paths: readonly string[]): 
     const ours = new Set(paths);
     const files = info.files.filter((f) => ours.has(f.path));
     // Not a base of its own: it's counted from where the session began there, not against a branch.
-    return { ...info, scope: "session", sessionShown: true, base: undefined, files, added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0), more: 0 };
+    return { ...info, scope: "session", sessionShown: true, base: undefined, files, added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0), more: info.more };
 }
 
 /** The files a place lists, the most lines changed first. */
@@ -483,10 +484,10 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     // an edit makes none, so commits there during a turn that only edited (another session's) aren't its.
     const own = turn.files ? { files: new Set<string>(), commits: 0 } : await committedWhile(w, [[turn.startedAt, turn.endedAt ?? Date.now()]], deadline, turn.mark);
     // What's not committed now, read as the diff reader reads it (no repository program runs): written during the turn, its.
-    const open = turn.files ? undefined : await inTime(gitChanges(w.real, { scope: "uncommitted" }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
+    // Every one of them (not a list cut at its first 300), names only; a file moved, both its names.
+    const open = turn.files ? undefined : await inTime(gitChanges(w.real, { scope: "uncommitted", names: true }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
     if (!turn.files && !open?.repo) return place;
-    // A file moved: both its names (from where the turn began, the old one may read as deleted).
-    const candidates = turn.files ? [...turn.files] : [...new Set([...own.files, ...open!.files.flatMap((f) => (f.from !== undefined ? [f.path, f.from] : [f.path]))])];
+    const candidates = turn.files ? [...turn.files] : [...new Set([...own.files, ...(open!.allNames ?? [])])];
     const during = await writtenSince(w, candidates, turn.since, deadline);
     const written = (p: string) => during === undefined || during.has(p);
     const mine = candidates.filter((p) => (turn.files ? written(p) : !turn.theirs?.has(p) && (own.files.has(p) || written(p))));
@@ -562,8 +563,8 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
  * times (to the second), or after `mark` (where its reflog ended as a turn began) when it's this worktree's, to the end
  * of the spans: commits,
  * cherry-picks and reverts; not merges, fast-forwards, pulls or rebases (what they bring in is others' work), nor
- * checkouts or resets (a branch switched isn't work). And how many commits. A turn's (summarize), or an old turn's
- * commands' (TurnSnapshots.pastWork). `brought`: the other way round, what those others brought in (TurnSnapshots.turnWork).
+ * checkouts or resets (a branch switched isn't work). And how many commits. A turn's (summarize). `brought`: the other
+ * way round, what those others brought in (TurnSnapshots.turnWork).
  */
 export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number, mark?: ReflogMark, brought = false): Promise<{ files: Set<string>; commits: number }> {
     const files = new Set<string>();
