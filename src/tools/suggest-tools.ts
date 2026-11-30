@@ -49,6 +49,8 @@ export const SuggestTaskTool: Tool<Input> = {
     readOnly: true,
     description: DESCRIPTION,
     parameters: SCHEMA,
+    // The user's switch (Settings): off, it isn't offered to any model, and a call from one that still has it is refused.
+    enabled: ({ settings }) => settings.suggestTasks !== false,
     title: (i) => `SuggestTask(${titleOf(i as Record<string, unknown>)})`,
     validate: (input, ctx) => inputError(input as Record<string, unknown>, ctx),
     async run(input, ctx) {

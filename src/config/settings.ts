@@ -112,6 +112,8 @@ export interface Settings {
     signIns?: unknown[];
     /** Show model reasoning/thinking text when the provider returns it. */
     showThinking?: boolean;
+    /** Agents suggest tasks as cards (src/tools/suggest-tools.ts). False turns it off; on, the default, is stored as unset. */
+    suggestTasks?: boolean;
     /** Upper bound for max output tokens per response. */
     maxOutputTokens?: number;
     /** Web search backend: auto picks the first available. */
