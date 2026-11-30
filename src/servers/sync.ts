@@ -306,6 +306,19 @@ export function syncedFor(from = ""): Record<string, string> {
     return readRecord().by[from] ?? {};
 }
 
+/** sync.files' answer: what `from` gave this server, or null when it's what `digest` (filesDigest) says it has already. */
+export function syncedAnswer(from: string | undefined, digest?: unknown): Record<string, string> | null {
+    const given = syncedFor(from);
+    return typeof digest === "string" && digest === filesDigest(Object.entries(given)) ? null : given;
+}
+
+/** One hash of a set of synced files (path to sha): the same on both machines when there's nothing to send. */
+export function filesDigest(files: Iterable<[string, string]>): string {
+    const h = createHash("sha256");
+    for (const [path, sha] of [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) h.update(`${path}\0${sha}\n`);
+    return h.digest("hex");
+}
+
 /** A computer signed out of this server for good: what it sent no longer keeps a file here. */
 export function forgetSyncedFiles(from: string) {
     const r = readRecord();
@@ -465,7 +478,9 @@ export interface SyncFilesResult {
 export async function syncTo(ask: (method: string, params: Record<string, unknown>) => Promise<unknown>, o: { basic?: boolean } = {}): Promise<SyncFilesResult> {
     // A server whose sync hasn't been turned on gets only what every server always had: skills and commands.
     const mine = localSyncFiles(o.basic ? BASIC_PATH : undefined);
-    const theirs = await ask("sync.files", {});
+    // Asked with what this machine has: a server that has the same says so (null) instead of listing it all again.
+    const theirs = await ask("sync.files", { digest: filesDigest([...mine.values()].map((f) => [f.path, f.sha])) });
+    if (theirs === null) return { written: 0, removed: 0 };
     const given = theirs && typeof theirs === "object" ? (theirs as Record<string, unknown>) : {};
     const send = [...mine.values()].filter((f) => given[f.path] !== f.sha);
     // Gone here, not just left out of this scan (too many or too big, unreadable a moment): gone there.

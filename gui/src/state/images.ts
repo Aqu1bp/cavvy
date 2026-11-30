@@ -12,7 +12,7 @@ import { RpcError } from "../lib/rpc";
 import { thumbnail } from "../lib/thumbnail";
 import { fromBase64, previewOf, type ImageAttachment } from "../lib/attachments";
 import { UrlLeases } from "../lib/object-urls";
-import { handleFor, rpc } from "./app";
+import { handleFor, overLink, rpc } from "./app";
 import { sessionReadReady } from "./changes";
 
 /** The session can be asked: connected, and reopened after a reconnect (asking before that is refused with not_open). */
@@ -82,13 +82,16 @@ export function toolImage(sessionId: string, key: string): Promise<PromptImage &
 export function toolThumb(sessionId: string, key: string): Promise<string> {
     const k = `${sessionId}\0${key}`;
     const whole = tools.peek(k);
-    return toolThumbs.get(k, () => (whole ?? rpc.call("session.toolImage", { id: sessionId, key }).then(async (i) => [await withThumb(i)])).then((a) => [a[0]!.thumb])).then((a) => a[0]!);
+    // Across a network, the server makes it (a few KB, where the image is a few MB): the viewer asks for the image.
+    const thumb = !whole && overLink(sessionId);
+    return toolThumbs.get(k, () => (whole ?? rpc.call("session.toolImage", { id: sessionId, key, ...(thumb ? { thumb } : {}) }).then(async (i) => [await withThumb(i)])).then((a) => [a[0]!.thumb])).then((a) => a[0]!);
 }
 
 /** A prompt's images as thumbnails, fetched by where it is and kept by what they are. Rejects when they're gone. */
 export function promptImages(sessionId: string, pos: NonNullable<Turn["pos"]>, imagesKey: string): Promise<PromptImage[]> {
+    const thumb = overLink(sessionId);
     return prompts.get(promptKey(sessionId, imagesKey), () =>
-        rpc.call("session.promptImages", { id: sessionId, seg: pos.seg, index: pos.index }).then(async (r) => (await Promise.all(r.images.map(withThumb))).map(thumbOnly)),
+        rpc.call("session.promptImages", { id: sessionId, seg: pos.seg, index: pos.index, ...(thumb ? { thumb } : {}) }).then(async (r) => (await Promise.all(r.images.map(withThumb))).map(thumbOnly)),
     );
 }
 

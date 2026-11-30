@@ -34,7 +34,7 @@ import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
 import { BasePicker, CommitPicker } from "./BasePicker";
 import { facts, rankedWorktrees, ReviewWorktreePicker, usable, workNamed, worktreeLabel } from "./ReviewWorktreePicker";
-import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, requestWorktree, whereWorks, worktreeWork, type ReviewPlace, type WorktreeWork } from "../lib/worktree-work";
+import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, requestWorktree, whereWorks, workView, worktreeWork, type ReviewPlace, type WorktreeWork } from "../lib/worktree-work";
 import { Spinner } from "./ui/bits";
 import { Menu } from "./ui/Menu";
 import "../styles/review.css";
@@ -45,7 +45,7 @@ export { openFinder } from "./FileFinder";
 /** The file viewer (Go to file, Search in project): in the diff reader's place, its own chunk. */
 const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
 
-type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines">>;
+type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at">>;
 /** A file here: by its handle when its name was shown redacted (two can show the same name), else by name. */
 const key = (f: Row) => f.pathToken ?? f.path;
 
@@ -228,15 +228,12 @@ function ViewMenu(p: {
     );
     return (
         <>
-            <button ref={anchor} class="select rv-view" aria-haspopup="menu" aria-expanded={open()} aria-label="Which changes" title={p.away ? `${p.label} in ${p.away}` : "Which changes"} onClick={() => setOpen(!open())}>
-                <Show when={p.away} fallback={<span class="select-value">{p.label}</span>}>
-                    {(b) => (
-                        <>
-                            <GitBranch size={13} class="rv-view-icon" />
-                            <span class="select-value mono">{b()}</span>
-                        </>
-                    )}
+            <button ref={anchor} class="select rv-view" aria-haspopup="menu" aria-expanded={open()} aria-label={`Which changes: ${p.label}`} title={p.away ? `${p.label} in ${p.away}` : "Which changes"} onClick={() => setOpen(!open())}>
+                {/* The view, as in the session's folder; another worktree's marked so (the note below names it). */}
+                <Show when={p.away}>
+                    <GitBranch size={13} class="rv-view-icon" />
                 </Show>
+                <span class="select-value">{p.label}</span>
                 <ChevronDown size={13} class="select-caret" />
             </button>
             <Menu label="Which changes" class="menu-wide rv-view-menu" open={open()} anchor={() => anchor} onClose={() => setOpen(false)} placement="bottom" align="start" width={336} maxHeight={680}>
@@ -568,6 +565,8 @@ function FileCard(p: {
     createEffect(() => {
         const r = full();
         if (r?.file) setGot(r.file);
+        // Not another listing's lines in place of why this one's didn't come (another view's, kept by the same card).
+        else if (r?.error) setGot(undefined);
     });
     const shown = (): Row => (p.file.deferred ? (got() ?? p.file) : p.file);
     // The lines its diff leaves out, opened run by run: the whole file is fetched at the first, and kept while the diff
@@ -720,31 +719,29 @@ function DiffReader(p: { handle: SessionHandle }) {
     /** A request for a file or a view (a turn's Review changes, the side panel's files) is about the session's own folder, unless it names another worktree. */
     const asksOwn = (r: ReturnType<typeof review>) => Boolean(r && r.worktree === undefined && (r.scope || r.turnId !== undefined || r.path));
     const opened = (c: ReviewPlace, r: ReturnType<typeof review>): ReviewPlace => {
-        // A turn's card naming another worktree it worked in: that worktree, on what the turn did there (or its branch).
-        // A turn's card: what the turn did there. Else what the session did there, where its latest changes are (the
-        // header's), or the branch.
-        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope ?? (r.worktree === p.handle.view.state.workedIn?.path ? "session" : undefined));
+        // A turn's card naming another worktree it worked in: that worktree, on what the turn did there (or its branch);
+        // the header's or the side panel's, where the session works: on the view counted there (workView).
+        if (r?.worktree !== undefined) return requestWorktree(c, r.worktree, r.scope ?? (r.worktree === agentIn() ? counted() : undefined));
         const here = asksOwn(r) ? pickWorktree(c, undefined) : c;
         return r?.scope ? pickScope(here, r.scope) : here;
     };
     // Which folder, view and base: the session's own, or another worktree's (lib/worktree-work.ts); kept per session while the app runs.
     // First opened while the agent works in another worktree: that one.
-    // Or, when it hasn't moved, the one the session's latest changes are in (SessionState.workedIn).
-    // Memos: a new workedIn for the same worktree (its branch renamed) isn't a move.
+    // Or, when it hasn't moved, the one the session's latest changes are in (SessionState.workedIn). A memo: a new
+    // workedIn for the same worktree (its branch renamed) isn't a move.
     const agentIn = createMemo(() => whereWorks(p.handle.view.state)?.path);
-    const workedHere = createMemo(() => p.handle.view.state.workedIn && "session");
-    // Not opened before: This session (Uncommitted until it has something to show). A worktree's This session left
-    // open where the session's changes no longer are (a rewind took them): where they are now.
-    const stale = saved?.worktree !== undefined && saved.scope === "session" && saved.worktree !== p.handle.view.state.workedIn?.path;
-    const start: ReviewPlace = saved && !stale ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent(stale ? { scope: saved!.own?.scope ?? "session", base: saved!.own?.base } : { scope: "session" }, agentIn(), undefined, workedHere());
+    // The view counted there (workView): memos, so only a change moves the reader.
+    const counted = createMemo(() => workView(p.handle.view.state));
+    // Not opened before: This session (Uncommitted until it has something to show).
+    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: "session" }, agentIn(), undefined, counted());
     const [place, setPlace] = createSignal<ReviewPlace>(opened(start, review()));
-    // The agent moving while the reader is open, or its first changes where it moved: it follows. Only a move takes the
-    // reader from another worktree the user is looking at. Where it was is kept from the start (a deferred `on` doesn't).
+    // The session moving while the reader is open: it follows. Where it was is kept from the start (a deferred `on` doesn't).
     let was = untrack(agentIn);
-    createEffect(on([agentIn, workedHere], ([now, scope]) => {
+    createEffect(on([agentIn, counted], ([now, there]) => {
         const from = was;
         was = now;
-        setPlace((c) => (now === from && c.worktree !== now ? c : followAgent(c, now, from, scope)));
+        // Where it works hasn't moved (its first changes there are in): the reader moves only if it's looking there.
+        setPlace((c) => (now === from && c.worktree !== now ? c : followAgent(c, now, from, there)));
     }, { defer: true }));
     const scope = () => place().scope;
     const base = () => place().base;
@@ -784,7 +781,7 @@ function DiffReader(p: { handle: SessionHandle }) {
     const viewScope = (): ReviewScope => (away() ? scope() : shownFor(scope(), sessionShown(id())));
     const gitScope = (): GitScope => (viewScope() === "cavvy" ? "uncommitted" : (viewScope() as GitScope));
     const commitOf = () => (gitScope() === "commit" ? commitSha() : undefined);
-    const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf);
+    const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf, { first: true });
 
     // The repository's worktrees: listed once, and again each time the view menu opens, on Refresh, and when the
     // worktree looked at fails to load, so one that's been removed falls back to the session's folder.
@@ -1022,7 +1019,7 @@ function DiffReader(p: { handle: SessionHandle }) {
         const b = git()?.base?.ref ?? git()?.defaultBase;
         if (b) setSeenBase(b);
     });
-    const menu = createMemo(() => viewMenu({ place: place(), turnId: turnId(), repo: !noRepo(), reason: git()?.reason, turns: git()?.turns, busy: p.handle.view.state.busy, branch: git()?.head ? branchLabel() : undefined, base: git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase ?? seenBase(), session: away() ? worktree() === p.handle.view.state.workedIn?.path || undefined : sessionShown(id()) }));
+    const menu = createMemo(() => viewMenu({ place: place(), turnId: turnId(), repo: !noRepo(), reason: git()?.reason, turns: git()?.turns, busy: p.handle.view.state.busy, branch: git()?.head ? branchLabel() : undefined, base: git()?.base?.ref ?? baseLabel() ?? git()?.defaultBase ?? seenBase(), session: away() || sessionShown(id()) }));
     /** The branch of the worktree looked at, for the chip and the notice. */
     const awayBranch = () => {
         const w = worktree();
@@ -1131,7 +1128,7 @@ function DiffReader(p: { handle: SessionHandle }) {
             // The editor opens files in the session's folders only (fs.open confines it); another worktree's file can be revealed in Finder.
             onOpen={own() && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => void openInEditor(absolute(f().path), undefined, { gitToken: f().pathToken }) : undefined}
             // The viewer reads the session's folder as it is now: not another worktree's file, a deleted one, or a commit's.
-            onView={own() && !commitOf() && !f().pathToken && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => viewFile(f().path, f().hunks[0]?.newStart) : undefined}
+            onView={own() && !commitOf() && !f().pathToken && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => viewFile(f().path, f().hunks[0]?.newStart ?? f().at) : undefined}
             onReveal={revealsIn(id()) ? () => void (f().pathToken ? openInEditor("", undefined, { gitToken: f().pathToken, editor: "finder" }) : revealPath(absolute(f().path))).catch(reportError) : undefined}
             full={fetchFull}
             whole={shownScope() !== "cavvy" ? (x) => fetchFull(x, true) : undefined}
@@ -1206,7 +1203,7 @@ function DiffReader(p: { handle: SessionHandle }) {
                                 Viewing <code>{awayBranch()}</code>, read-only.
                             </span>
                             <button class="link-btn" onClick={() => chooseWorktree(undefined)}>
-                                Back to this session
+                                Back to the session's folder
                             </button>
                         </div>
                     </Show>

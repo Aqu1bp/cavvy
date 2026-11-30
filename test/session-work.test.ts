@@ -23,6 +23,15 @@ function git(cwd: string, args: string[]): string {
     return r.stdout.toString();
 }
 
+/** As git(), at `date` (its commit's and reflog entry's time). */
+function gitAt(cwd: string, args: string[], date: Date) {
+    const env = gitEnv();
+    for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
+    const stamp = date.toISOString();
+    const r = Bun.spawnSync(gitArgv([...IDENTITY, ...args]), { cwd, env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_COMMITTER_DATE: stamp, GIT_AUTHOR_DATE: stamp }, stdout: "pipe", stderr: "pipe" });
+    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+}
+
 function write(dir: string, path: string, body: string) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), body);
@@ -69,14 +78,14 @@ test("the session view leaves out what another session's edits wrote in its fold
     expect(session.files.map((f) => f.path)).toEqual(["a.txt"]);
     expect([session.added, session.removed]).toEqual([1, 0]);
     // Its work is in its own folder.
-    expect(snapshots.workedIn()).toBeUndefined();
+    expect(await snapshots.workedIn()).toBeUndefined();
 });
 
 test("work only in another worktree: that's where the session's work is, counted from where its first turn there began, its files only", async () => {
     const { cwd, wt, snapshots } = setup();
     const startHead = git(wt, ["rev-parse", "HEAD"]).trim();
     await turn(snapshots, 1, [join(wt, "web.txt")]);
-    expect(snapshots.workedIn()).toBe(wt);
+    expect(await snapshots.workedIn()).toBe(wt);
     // A later turn there, and a file someone else changed there in between: the session's files, from the first turn on.
     write(wt, "other.txt", "not this session's\n");
     await turn(snapshots, 2, [join(wt, "page.txt")]);
@@ -92,17 +101,161 @@ test("work only in another worktree: that's where the session's work is, counted
     // A turn that changes nothing leaves it where it was.
     await snapshots.begin(3, "explain");
     await snapshots.end();
-    expect(snapshots.workedIn()).toBe(wt);
+    expect(await snapshots.workedIn()).toBe(wt);
     // Back in its own folder: there.
     await turn(snapshots, 4, [join(cwd, "a.txt")]);
-    expect(snapshots.workedIn()).toBeUndefined();
+    expect(await snapshots.workedIn()).toBeUndefined();
     // Rewound to before that turn: the worktree again.
     snapshots.rewound(4);
-    expect(snapshots.workedIn()).toBe(wt);
+    expect(await snapshots.workedIn()).toBe(wt);
+});
+
+test("a session that made worktrees: only those count, its own folder as a turn from #390 on recorded it, else the one last at work", async () => {
+    const { cwd, wt, snapshots } = setup();
+    const other = join(dirname(cwd), "other");
+    git(cwd, ["worktree", "add", "-q", "-b", "feat/other", other]);
+    // It worked in another's worktree; it made `wt`, though no turn of its recorded work there (an older record).
+    await turn(snapshots, 1, [join(other, "x.txt")]);
+    const owned = { has: (p: string) => p === wt, latest: wt };
+    expect(await snapshots.workedIn()).toBe(other);
+    expect(await snapshots.workedIn(owned)).toBe(wt);
+    // A turn recorded before #390 that changed its own folder: its edits there can't be told from others'.
+    await turn(snapshots, 2, [join(cwd, "a.txt")]);
+    delete snapshots.list().find((t) => t.id === 2)!.start.reflogs;
+    expect(await snapshots.workedIn(owned)).toBe(wt);
+    // One from #390 on: its own folder.
+    await turn(snapshots, 3, [join(cwd, "b.txt")]);
+    expect(await snapshots.workedIn(owned)).toBeUndefined();
+    // Then work recorded in the one it made: there.
+    await turn(snapshots, 4, [join(wt, "web.txt")]);
+    expect(await snapshots.workedIn({ has: (p) => p === wt })).toBe(wt);
 });
 
 test("a turn that changed its own folder and a worktree: its own folder", async () => {
     const { cwd, wt, snapshots } = setup();
     await turn(snapshots, 1, [join(cwd, "a.txt"), join(wt, "web.txt")]);
-    expect(snapshots.workedIn()).toBeUndefined();
+    expect(await snapshots.workedIn()).toBeUndefined();
+});
+
+test("what a command committed while it ran is to the second it ended in, not another's commit the second after", async () => {
+    const { committedWhile } = await import("../src/agent/turn-places");
+    const { wt } = setup();
+    // Seconds after the setup's own commits, so only these two are near the command's time.
+    const t = Math.floor(Date.now() / 1000) * 1000 + 5000;
+    write(wt, "mine.ts", "1\n");
+    git(wt, ["add", "mine.ts"]);
+    gitAt(wt, ["commit", "-q", "-m", "Mine"], new Date(t + 500));
+    write(wt, "theirs.ts", "1\n");
+    git(wt, ["add", "theirs.ts"]);
+    gitAt(wt, ["commit", "-q", "-m", "Theirs"], new Date(t + 1500));
+    const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).trim();
+    const checked = { path: wt, real: realpathSync(wt), gitDir, branch: "feat/web" };
+    // The command ran from t to t + 900 ms: its commit, not the one in the next second.
+    expect([...(await committedWhile(checked, [[t, t + 900]], Date.now() + 10_000)).files]).toEqual(["mine.ts"]);
+});
+
+test("a turn that merges main into its worktree counts its own commit, not what the merge brought in", async () => {
+    const { cwd, wt, snapshots } = setup();
+    // Main moves on meanwhile (another session's work).
+    write(cwd, "main-only.ts", "export const fromMain = 1;\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Main's work"]);
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "merge main, then fix");
+    snapshots.reach([wt]);
+    git(wt, ["merge", "-q", "--no-edit", "main"]);
+    write(wt, "fix.ts", "export const fix = 1;\n");
+    git(wt, ["add", "fix.ts"]);
+    git(wt, ["commit", "-q", "-m", "Its fix"]);
+    await snapshots.end();
+    const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.[0];
+    expect(place?.paths).toEqual(["fix.ts"]);
+});
+
+test("a worktree's changes for just some files list them all, however many others changed there", async () => {
+    const { wt } = setup();
+    const from = git(wt, ["rev-parse", "HEAD"]).trim();
+    for (let i = 0; i < 305; i++) write(wt, `f${String(i).padStart(3, "0")}.txt`, "x\n");
+    write(wt, "zz-mine.ts", "mine\n");
+    const all = await gitChanges(wt, { scope: "branch", from });
+    expect(all.files.some((f) => f.path === "zz-mine.ts")).toBe(false);
+    const mine = await gitChanges(wt, { scope: "branch", from, only: ["zz-mine.ts"] });
+    expect(mine.files.map((f) => f.path)).toEqual(["zz-mine.ts"]);
+});
+
+test("a turn that fast-forwards its worktree to main counts its own commit only (no merge commit to leave out)", async () => {
+    const { cwd, snapshots } = setup();
+    const ff = join(cwd, ".claude", "worktrees", "ff");
+    git(cwd, ["worktree", "add", "-q", "-b", "feat/ff", ff]);
+    write(cwd, "main-only.ts", "export const fromMain = 1;\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Main's work"]);
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "catch up with main, then fix");
+    snapshots.reach([ff]);
+    git(ff, ["merge", "-q", "--ff-only", "main"]);
+    write(ff, "fix.ts", "export const fix = 1;\n");
+    git(ff, ["add", "fix.ts"]);
+    git(ff, ["commit", "-q", "-m", "Its fix"]);
+    await snapshots.end();
+    const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.find((p) => p.path === ff);
+    expect([place?.paths, place?.commits]).toEqual([["fix.ts"], 1]);
+});
+
+test("a turn's file in a worktree counts however many other changes sort before it there", async () => {
+    const { wt, snapshots } = setup();
+    for (let i = 0; i < 305; i++) write(wt, `f${String(i).padStart(3, "0")}.txt`, "x\n");
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "edit one file");
+    snapshots.reach([join(wt, "zz-mine.ts")], "file");
+    write(wt, "zz-mine.ts", "mine\n");
+    await snapshots.end();
+    const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.[0];
+    expect(place?.paths).toEqual(["zz-mine.ts"]);
+});
+
+test("a turn recorded from #390 on keeps what it recorded in a worktree (a command's uncommitted edit too), less what a merge brought in", async () => {
+    const { cwd, wt, snapshots } = setup();
+    write(cwd, "main-only.ts", "export const fromMain = 1;\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Main's work"]);
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "merge main, and edit by a command");
+    snapshots.reach([wt]);
+    git(wt, ["merge", "-q", "--no-edit", "main"]);
+    write(wt, "by-command.ts", "1\n");
+    await snapshots.end();
+    const turn = snapshots.list()[0]!;
+    // As #390's build recorded it: its place has every file written there during it, the merged one too.
+    turn.places = [{ path: wt, branch: "feat/web", from: turn.places?.[0]?.from ?? git(wt, ["rev-parse", "HEAD~1"]).trim(), files: 2, paths: ["main-only.ts", "by-command.ts"] }];
+    expect(await snapshots.workedIn()).toBe(wt);
+    expect((await snapshots.sessionIn((p) => p === wt))?.paths).toEqual(["by-command.ts"]);
+});
+
+test("a turn that merges another branch into its own folder: what the merge brought in isn't its, its own edit is", async () => {
+    const { cwd, snapshots } = setup();
+    git(cwd, ["checkout", "-q", "-b", "other"]);
+    write(cwd, "theirs.ts", "export const theirs = 1;\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Their work"]);
+    git(cwd, ["checkout", "-q", "main"]);
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "merge, then edit");
+    git(cwd, ["merge", "-q", "--no-edit", "other"]);
+    snapshots.reach([join(cwd, "a.txt")], "file");
+    writeFileSync(join(cwd, "a.txt"), "one\ntwo\nmine\n");
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["a.txt"]);
+});
+
+test("a command's uncommitted file counts however many uncommitted files sort before it there (not its)", async () => {
+    const { wt, snapshots } = setup();
+    for (let i = 0; i < 305; i++) write(wt, `f${String(i).padStart(3, "0")}.txt`, "x\n");
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "run a command there");
+    snapshots.reach([wt]);
+    write(wt, "zz-mine.ts", "mine\n");
+    await snapshots.end();
+    const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.[0];
+    expect(place?.paths).toEqual(["zz-mine.ts"]);
 });

@@ -217,6 +217,8 @@ export interface ModelInfo {
     supportsReasoning?: boolean;
     /** Explicit provider/catalog capability; never inferred from reasoning effort. */
     supportsFastMode?: boolean;
+    /** Claude Code: its thinking can come as a summary (`--thinking-display`, 2.1.94 and later), not left empty. */
+    summarizesThinking?: boolean;
     /** Provider service tier to request for fast mode (Codex catalog). */
     fastModeTier?: string;
     fastPricing?: ModelInfo["pricing"];

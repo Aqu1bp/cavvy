@@ -13,7 +13,7 @@ import { dirname, join, relative, sep } from "path";
 import { cavvyHome, ensureDir } from "../config/paths";
 import { loadScope } from "../config/settings";
 import { compareBuilds, thisBuild, thisBuildTime, UNKNOWN_BUILD, type BuildSource } from "./build";
-import { exchangeCode, ServerLink, type LinkState } from "./connect";
+import { exchangeCode, forgetPort, ServerLink, type LinkState } from "./connect";
 import { countCopied, describeCopy, describeLeft, planCopy, sendCopy } from "./copy";
 import type { HostCheck } from "./host";
 import { ServerBusy, setUpServer, type SetupProgress } from "./install";
@@ -675,6 +675,7 @@ export class ServerLinks {
             this.o.onOverview?.({ name, state: "removed", sessions: [] });
         }
         const entry = removeServer(name);
+        forgetPort(name);
         this.removed.set(name, entry);
         if (this.watching) this.watchAll();
         const takeBack = leaving ? Promise.race([leaving.syncNow((ask) => syncAllTo(ask, { includeSecrets: false })).catch(() => undefined), new Promise((r) => setTimeout(r, 20_000))]).finally(() => leaving.stop()) : Promise.resolve();

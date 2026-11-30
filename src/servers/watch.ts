@@ -84,6 +84,13 @@ const IDLE_RETRY_MS = 300_000;
 /** What a reply is waited for. */
 const REPLY_MS = 20_000;
 /**
+ * The first one, the list of its sessions, which comes behind whatever else the link is busy with (a window's diff,
+ * on a slow link half a minute): not given up on, and the server signed in to again, while it's on its way.
+ */
+const FIRST_REPLY_MS = 60_000;
+/** What's sent is given this long on top, a byte at a time at a slow phone link's pace (16 KB a second). */
+const SLOW_BYTES_PER_MS = 16;
+/**
  * A server's own words are its to choose: only so much of each is kept, and only so many sessions heard of (this
  * many in play, as many archived: what a window lists of its own machine).
  */
@@ -485,11 +492,13 @@ export class MachineWatch {
         if (!ws?.open || this.state !== "connected") return Promise.reject(new Error(`${this.name} isn't connected.`));
         if (this.calls.size >= MAX_CALLS) return Promise.reject(new Error(`${this.name} is still busy. Try again.`));
         const id = this.nextId++;
+        const message = JSON.stringify({ id, method, params });
         return new Promise((resolve, reject) => {
+            // A large one (files synced, 4 MB at a time) takes a while to send before there's any answer.
             const timer = setTimeout(() => {
                 this.calls.delete(id);
                 reject(new Error(`${this.name} didn't answer.`));
-            }, ms);
+            }, ms + message.length / SLOW_BYTES_PER_MS);
             (timer as { unref?: () => void }).unref?.();
             this.calls.set(id, {
                 timer,
@@ -504,7 +513,7 @@ export class MachineWatch {
                     resolve(result);
                 },
             });
-            ws.send(JSON.stringify({ id, method, params }));
+            ws.send(message);
         });
     }
 
@@ -743,7 +752,7 @@ export class MachineWatch {
             if (ws.open) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
             this.lentSaid = `${kinds.join()} ${sentMode}`;
         };
-        const timeout = setTimeout(() => ws.close(), REPLY_MS);
+        const timeout = setTimeout(() => ws.close(), FIRST_REPLY_MS);
         const heard = (text: string) => {
             if (this.ws !== ws) return;
             let msg: { id?: unknown; result?: unknown; event?: ServerEvent } | null;

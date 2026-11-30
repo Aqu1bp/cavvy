@@ -8,7 +8,7 @@ import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, Gi
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, machineFor, reportError, rpc, toast } from "../state/app";
-import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, openWorktreeReview, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
+import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs, setPrefs } from "../state/prefs";
 import { agentFocus, gitModule, homeHeld, terminalOpen, setTerminalOpen, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
@@ -20,7 +20,7 @@ import { RunSwitcher } from "./RunSwitcher";
 import { ProjectScripts } from "./ProjectScripts";
 import { keyText, shortcut, withShortcut } from "../state/keybindings";
 import { promptPreview } from "../lib/review-comments";
-import { whereWorks } from "../lib/worktree-work";
+import { whereWorks, workView } from "../lib/working-in";
 import { besideInFront, besideReads, closePane, usePane } from "../state/split";
 
 /** The branch with its upstream counts, opening the branch dialog: a chunk of its own (GitBranches.tsx). */
@@ -170,8 +170,9 @@ function resumeCommand(id: string, cwd: string | undefined): string {
 /**
  * What changed where the agent works, as the diff reader shows it when no view is picked: in the session's folder,
  * This session's count once a turn has finished, else Uncommitted's (or Cavvy's own record of its edits outside a
- * repository); in another worktree, what the session changed there (SessionState.workedIn), else (the agent moved
- * there, and hasn't yet) its branch against the main branch. Opens (and closes) the diff reader there.
+ * repository); in another worktree (whereWorks), that worktree's branch against the main branch where the session
+ * made it (or nothing of it is recorded there), else what the session changed there (workView). Opens (and closes) the
+ * diff reader there.
  */
 function ChangesChip(p: { handle: SessionHandle }) {
     // The diff reader is the focused session's: the other pane's chip isn't pressed.
@@ -179,7 +180,7 @@ function ChangesChip(p: { handle: SessionHandle }) {
     const reading = () => pane.focused() && !!review();
     const workingIn = () => whereWorks(p.handle.view.state)?.path;
     // The view the reader opens on when none was picked: This session (there, or here), the worktree's branch, or Uncommitted.
-    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? (p.handle.view.state.workedIn ? "session" : "branch") : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn);
+    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? workView(p.handle.view.state) : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn, undefined, { summary: true });
     // Only asked for outside a repository, where git has nothing to say.
     // On a yes or no, not on git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
@@ -189,7 +190,8 @@ function ChangesChip(p: { handle: SessionHandle }) {
     );
     const changes = () => {
         const g = git();
-        if (!g) return undefined;
+        // Not the answer for where it was before (kept while the new one's asked for).
+        if (!g || g.worktree !== workingIn()) return undefined;
         if (g.repo) return g.error ? undefined : { files: g.files.length + g.more, atLeast: g.moreAtLeast, added: g.added, removed: g.removed };
         const e = edits();
         return e && { files: e.files.length, atLeast: false, added: e.added, removed: e.removed };
@@ -205,8 +207,9 @@ function ChangesChip(p: { handle: SessionHandle }) {
                         onClick={() => {
                             const w = workingIn();
                             if (review()) setReview(undefined);
-                            // There: on what the session changed there (the reader picks it), else its branch.
-                            else if (w) openWorktreeReview(w);
+                            // There: on what the session changed there.
+                            // There, on the view counted there (the reader picks it).
+                            else if (w) setReview({ worktree: w });
                             // The view it counts: This session (Uncommitted until it has something to show).
                             else openReview(undefined, "session");
                         }}

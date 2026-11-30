@@ -7,7 +7,7 @@ import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { applySync, localSyncFiles, readSynced, syncablePath, syncedFor, syncedWatchTargets, syncTo } = await import("../src/servers/sync");
+const { applySync, localSyncFiles, readSynced, syncablePath, syncedAnswer, syncedFor, syncedWatchTargets, syncTo } = await import("../src/servers/sync");
 
 afterAll(() => iso.cleanup());
 
@@ -18,10 +18,11 @@ const put = (path: string, text: string) => {
 };
 /** A server's home, and a sync to it over a pretend connection that runs its side here. */
 const server = tempDir("cavvy-sync-home-");
-const sent: { method: string; params: any }[] = [];
+const sent: { method: string; params: any; answer?: unknown }[] = [];
 const ask = async (method: string, params: any) => {
-    sent.push({ method, params });
-    if (method === "sync.files") return syncedFor();
+    const asked: (typeof sent)[number] = { method, params };
+    sent.push(asked);
+    if (method === "sync.files") return (asked.answer = syncedAnswer(undefined, params.digest));
     return applySync(params.files, params.remove, server);
 };
 
@@ -85,10 +86,15 @@ test("a server gets this machine's skills and commands, not a file that holds a 
     expect(readFileSync(join(server, ".cavvy/skills/review/SKILL.md"), "utf-8")).toContain("Review it.");
     expect(readFileSync(join(server, ".claude/skills/ship/SKILL.md"), "utf-8")).toContain("Ship it.");
     expect(existsSync(join(server, ".cavvy/skills/deploy"))).toBe(false);
-    // Level now: the next sync only asks what it has.
+    // Level now: the next sync only asks whether the server has what it has, and is told yes without the list.
     sent.length = 0;
     await syncTo(ask);
     expect(sent.map((s) => s.method)).toEqual(["sync.files"]);
+    expect(sent[0]!.answer).toBeNull();
+    // A server from before that answer (it lists them whatever it's asked): the same comes of it.
+    sent.length = 0;
+    await syncTo(async (method, params) => (method === "sync.files" ? syncedFor() : ask(method, params)));
+    expect(sent.map((s) => s.method)).toEqual([]);
 
     // Changed here: changed there. Deleted here: deleted there, folder and all.
     put(join(iso.home, "skills", "review", "SKILL.md"), "Review it twice.");

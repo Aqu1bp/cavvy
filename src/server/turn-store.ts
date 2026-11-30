@@ -270,6 +270,41 @@ export class TurnStore {
         return { heads, agents };
     }
 
+    /**
+     * Of the turns before those read so far (read, readEarlier), the ones `want` picks, with their sub-agents: from the
+     * last back, while `more` says go on. Read only: readEarlier goes on from where it was. None when the index can't be read.
+     */
+    peekEarlier(want: (head: TurnHead) => boolean, more: (head: TurnHead) => boolean): { heads: StoredTurn[]; agents: StoredAgent[] } {
+        const index = this.index;
+        const heads: StoredTurn[] = [];
+        const agents: StoredAgent[] = [];
+        if (!index) return { heads, agents };
+        // A turn's sub-agents follow it in the index: read back, they come first.
+        const after: StoredAgent[] = [];
+        try {
+            linesFromEnd(index.fd, (line) => {
+                if (!line) return true;
+                const l = JSON.parse(line) as IndexLine;
+                if (l.k === "a") {
+                    const { k: _k, keep: _keep, ...a } = l;
+                    after.push(a);
+                    return true;
+                }
+                if (l.k !== "t") return true;
+                if (want(l.head)) {
+                    heads.push({ head: l.head, at: l.at, len: l.len });
+                    agents.push(...after.filter((a) => a.head.turnId === l.head.id));
+                }
+                after.length = 0;
+                return more(l.head);
+            }, INDEX_CHUNK, index.end);
+        } catch {
+            return { heads: [], agents: [] };
+        }
+        heads.reverse();
+        return { heads, agents };
+    }
+
     /** Turns of its index are still to be read (readEarlier). */
     get partial(): boolean {
         return this.index !== undefined;

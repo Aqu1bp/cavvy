@@ -32,6 +32,7 @@ const { stopTiming } = await import("../src/backends/cli");
 const { backendActionsNote, stoppedTasksNotice } = await import("../src/agent/agent");
 const { withoutActionsNote } = await import("../src/server/history");
 const { backgroundTiming } = await import("../src/backends/claude-code");
+const { claudeThinkingSummaryVersion } = await import("../src/backends/claude-code");
 const { forkSession, forkCut } = await import("../src/agent/fork");
 const { framedText, pdfPlaceholder } = await import("../src/providers/files");
 const { WakeQueue } = await import("../src/agent/wakes");
@@ -270,6 +271,7 @@ describe("agent providers", () => {
         expect(claude.models[0]!.effortLevels).toEqual(["low", "high"]);
         expect(claude.models[0]!.supportsFastMode).toBe(true);
         expect(claude.models[1]!.supportsFastMode).toBe(false);
+        expect(claude.models.every((m) => m.summarizesThinking)).toBe(true);
         const args = starts().find((s) => s.argv.includes("--no-session-persistence"))!.argv;
         expect(args).toContain("--strict-mcp-config");
         expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
@@ -303,6 +305,19 @@ describe("agent providers", () => {
 });
 
 describe("Claude Code backend", () => {
+    test("its thinking comes as a summary where the CLI can say so: an older one would refuse the flag", async () => {
+        for (const v of ["2.1.93", "2.0.999", "1.9.999", undefined, "garbage"]) expect(claudeThinkingSummaryVersion(v)).toBe(false);
+        for (const v of ["2.1.94", "2.1.332", "2.2.0", "3.0.0"]) expect(claudeThinkingSummaryVersion(v)).toBe(true);
+        const display = () => {
+            const args = starts().at(-1)!.argv as string[];
+            return args.includes("--thinking-display") ? args[args.indexOf("--thinking-display") + 1] : undefined;
+        };
+        await (await makeAgent({ provider: "claude-code", model: { summarizesThinking: true } })).run("hi");
+        expect(display()).toBe("summarized");
+        await (await makeAgent({ provider: "claude-code" })).run("hi");
+        expect(display()).toBeUndefined();
+    });
+
     test("a turn: streamed text, a permission prompt with a preview, the edit, and the session record", async () => {
         const { run, events, asked, session, agent } = await makeAgent({ provider: "claude-code", trusted: true, ask: () => ({ allow: true }) });
         expect(await run("write the file")).toBe("done");
