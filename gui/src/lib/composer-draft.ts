@@ -39,7 +39,8 @@ function putStashes(key: string, list: Draft[]) {
     setStashChanges((n) => n + 1);
 }
 
-export function createComposerDraft(key: () => string, wasDeleted: (key: string) => boolean = () => false) {
+/** `quiet`: keys whose deletion clears what's kept under them only (lib/drafts.ts delete's `ifKept`). */
+export function createComposerDraft(key: () => string, wasDeleted: (key: string) => boolean = () => false, quiet: (key: string) => boolean = () => false) {
     const [draft, setDraft] = createSignal<Draft>(empty());
     let disposed = false;
     const shows = (k: string) => !disposed && key() === k;
@@ -59,7 +60,7 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         if (!wasDeleted(key) && (draft().text.trim() || draft().attachments.length)) composerDrafts.set(key, draft());
         else composerDrafts.delete(key);
         if (wasDeleted(key)) {
-            composerStorage.delete(key);
+            composerStorage.delete(key, quiet(key));
             composerStashes.delete(key);
         }
     };

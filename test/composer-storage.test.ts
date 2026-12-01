@@ -348,13 +348,13 @@ test("a sent message remembered in the same millisecond its cleared draft was sa
     expect(createComposerStorage(() => disk, () => now).history("a")).toEqual([]);
 });
 
-test("deleting a key with nothing kept under it writes nothing, so it can't crowd out real entries", () => {
+test("a quiet delete of a key with nothing kept under it writes nothing, so it can't crowd out real entries", () => {
     const disk = storage();
     const state = createComposerStorage(() => disk);
     state.setDraft("a", "kept");
     state.flush();
     const before = disk.writes;
-    for (let i = 0; i < 150; i++) state.delete(`a#card:${i}`);
+    for (let i = 0; i < 150; i++) state.delete(`a#card:${i}`, true);
     state.flush();
     expect(disk.writes).toBe(before);
     expect(createComposerStorage(() => disk).draft("a")).toBe("kept");

@@ -106,7 +106,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     };
     // In a split (state/split.ts), focus and the pickers opened from the keyboard are the focused pane's.
     const pane = usePane();
-    const draft = createComposerDraft(draftKey, draftGone);
+    // Each window showing a card clears its answer when the card goes: no marker needed against another's edit.
+    const draft = createComposerDraft(draftKey, draftGone, (key) => key.includes(CARD));
     const { text, setText, attachments, setAttachments } = draft;
     const [menu, setMenu] = createSignal<MenuItem[]>([]);
     const [menuSel, setMenuSel] = createSignal(0);
