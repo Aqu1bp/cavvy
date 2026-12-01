@@ -91,3 +91,10 @@
     color: var(--red);
     font-size: calc(12 * var(--sp));
 }
+
+/* The path asked for isn't a folder: said at the list's top, in line with its rows. */
+.fpick-path-error {
+    flex: none;
+    margin: calc(4 * var(--sp)) calc(9 * var(--sp));
+    overflow-wrap: anywhere;
+}

@@ -1,24 +1,44 @@
 // Cavvy's own folder panel, everywhere (the desktop app too: never the system's), browsing the file system of the
-// machine the folder is for. New folder makes one where it's looking, as the system's panel could.
+// machine the folder is for. New folder makes one where it's looking, as the system's panel could. The button opens
+// the folder the path field names (lib/folder-pick.ts): a path typed there needn't be gone to first.
 
 import { createEffect, createResource, createSignal, For, on, Show } from "solid-js";
 import { ArrowUp, Folder, FolderPlus, Home as HomeIcon } from "lucide-solid";
 import { app, rpc } from "../state/app";
 import { folderPickerOpen, setFolderPickerOpen } from "../state/ui";
+import { folderWanted, listClick } from "../lib/folder-pick";
 import { Dialog } from "./ui/Dialog";
 import "../styles/folder-picker.css";
 
+type Listing = { path: string; parent?: string; dirs: string[] } | undefined;
+
 export function FolderPicker() {
+    let field: HTMLInputElement | undefined;
     const [path, setPath] = createSignal("");
     const [typed, setTyped] = createSignal("");
     // New folder: the name being typed (undefined: not naming one), what went wrong, and whether it's being made.
     const [naming, setNaming] = createSignal<string>();
     const [nameError, setNameError] = createSignal<string>();
     const [making, setMaking] = createSignal(false);
+    // Why the path asked for (typed, or the one it started at) can't be shown or opened.
+    const [pathError, setPathError] = createSignal<string>();
+    // The typed path is being checked before it's opened.
+    const [opening, setOpening] = createSignal(false);
     const link = () => folderPickerOpen()?.link ?? rpc;
-    const [listing] = createResource(
+    const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    const [listing] = createResource<Listing, string>(
         () => (app.conn === "open" && folderPickerOpen() ? path() || "~" : undefined),
-        (p) => link().call("fs.dirs", { path: p }).catch(() => undefined),
+        // A path that isn't a folder: said so, with the last folder still listed and the field left as typed.
+        async (p, info): Promise<Listing> => {
+            try {
+                const l = await link().call("fs.dirs", { path: p });
+                setPathError(undefined);
+                return l;
+            } catch (e) {
+                setPathError(said(e));
+                return info.value;
+            }
+        },
     );
     const stopNaming = () => {
         setNaming(undefined);
@@ -27,10 +47,12 @@ export function FolderPicker() {
     createEffect(
         on(folderPickerOpen, (o) => {
             stopNaming();
+            setPathError(undefined);
+            entered = undefined;
             if (o) setPath(o.start ?? (app.homeCwd ? app.homeCwd.replace(/\/[^/]+\/?$/, "") || "~" : "~"));
         }),
     );
-    createEffect(on(listing, (l) => l && setTyped(l.path)));
+    createEffect(on(listing, (l) => l && !pathError() && setTyped(l.path)));
     // Somewhere else: a name half-typed for the last folder isn't carried there.
     createEffect(on(path, stopNaming, { defer: true }));
     const choose = (p: string | undefined) => {
@@ -39,6 +61,36 @@ export function FolderPicker() {
         request?.then(p);
     };
     const close = () => choose(undefined);
+    // The folder the last click in the list went into: a double-click's second click opens it (lib/folder-pick.ts).
+    let entered: string | undefined;
+    const onList = (e: MouseEvent) => {
+        const row = (e.target as Element).closest<HTMLElement>("[data-dir]")?.dataset.dir;
+        const does = listClick(entered, { count: e.detail, row });
+        entered = does.entered;
+        if (does.open) choose(does.open);
+        else if (does.go) setPath(does.go);
+    };
+    const wanted = () => folderWanted({ typed: typed(), listed: listing()?.path, going: path(), loading: listing.loading });
+    /** The button: the folder the field names, checked first when it isn't the one listed. */
+    const open = async () => {
+        const want = wanted();
+        const request = folderPickerOpen();
+        if (!want || opening()) return;
+        if (!want.check) return choose(want.path);
+        setOpening(true);
+        try {
+            const there = await link().call("fs.dirs", { path: want.path });
+            // Closed meanwhile (Cancel, Escape): nothing opens.
+            if (folderPickerOpen() === request) choose(there.path);
+        } catch (e) {
+            if (folderPickerOpen() !== request) return;
+            setPathError(said(e));
+            // Back in the field, to put the path right.
+            field?.focus();
+        } finally {
+            setOpening(false);
+        }
+    };
     /** Made where it's looking, then gone into: "Open this folder" opens it. */
     const make = async () => {
         const where = listing()?.path;
@@ -51,7 +103,7 @@ export function FolderPicker() {
             stopNaming();
             setPath(made.path);
         } catch (e) {
-            setNameError(e instanceof Error ? e.message : String(e));
+            setNameError(said(e));
         } finally {
             setMaking(false);
         }
@@ -76,7 +128,7 @@ export function FolderPicker() {
                     <Show
                         when={naming() !== undefined}
                         fallback={
-                            <button type="button" class="btn btn-primary" disabled={!listing() || making()} onClick={() => choose(listing()!.path)}>
+                            <button type="button" class="btn btn-primary" disabled={!wanted() || making() || opening()} onClick={() => void open()}>
                                 {folderPickerOpen()?.action ?? "Open this folder"}
                             </button>
                         }
@@ -95,9 +147,10 @@ export function FolderPicker() {
                 <button type="button" class="icon-btn" aria-label="Up" title="Up" disabled={!listing()?.parent} onClick={() => listing()?.parent && setPath(listing()!.parent!)}>
                     <ArrowUp size={15} />
                 </button>
-                <input autofocus aria-label="Folder path" class="input mono fpick-path" value={typed()} onInput={(e) => setTyped(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && setPath(typed())} spellcheck={false} autocapitalize="off" />
+                <input ref={field} autofocus aria-label="Folder path" class="input mono fpick-path" aria-invalid={Boolean(pathError()) || undefined} value={typed()} onInput={(e) => (setTyped(e.currentTarget.value), setPathError(undefined))} onKeyDown={(e) => e.key === "Enter" && typed().trim() && setPath(typed().trim())} spellcheck={false} autocapitalize="off" />
             </div>
-            <div class="fpick-list" role="listbox" aria-label="Folders">
+            <div class="fpick-list" role="listbox" aria-label="Folders" onClick={onList}>
+                <Show when={pathError()}>{(m) => <p class="fpick-error fpick-path-error" role="alert">{m()}</p>}</Show>
                 <Show when={naming() !== undefined}>
                     <div class="fpick-new">
                         <div class="fpick-row fpick-naming">
@@ -126,9 +179,9 @@ export function FolderPicker() {
                     </div>
                 </Show>
                 <Show when={!listing.loading} fallback={<p class="fpick-empty">Loading…</p>}>
-                    <For each={listing()?.dirs} fallback={<Show when={naming() === undefined}><p class="fpick-empty">No folders here.</p></Show>}>
+                    <For each={listing()?.dirs} fallback={<Show when={naming() === undefined && listing()}><p class="fpick-empty">No folders here.</p></Show>}>
                         {(d) => (
-                            <button type="button" role="option" aria-selected={false} class="fpick-row" onClick={() => setPath(`${listing()!.path}/${d}`)} onDblClick={() => choose(`${listing()!.path}/${d}`)}>
+                            <button type="button" role="option" aria-selected={false} class="fpick-row" data-dir={`${listing()!.path}/${d}`}>
                                 <Folder size={15} />
                                 <span class="truncate">{d}</span>
                             </button>
