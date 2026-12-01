@@ -20,6 +20,7 @@ import type {
     ProviderClient,
     StreamEvent,
     TextPart,
+    TodoItem,
     ToolCallPart,
     ToolResultPart,
     Usage,
@@ -2974,7 +2975,7 @@ export class Agent {
         if (r.reason === "error") throw new Error(r.error ?? "Compaction failed");
         this.contextTokens = 0;
         this.cache = undefined;
-        this.emit({ type: "compact_end", summary: `${getProvider(provider)?.name ?? provider} compacted its own context.`, ...(opts.idle ? { idle: true } : {}) });
+        this.emit({ type: "compact_end", summary: "", ...(opts.idle ? { idle: true } : {}) });
         if (ownHooks && !this.o.isSubagent) void this.hooks("PostCompact", { trigger: opts.auto ? "auto" : "manual", compact_summary: "" });
         // Claude Code runs SessionStart (compact) itself (backendOwnedHooks); Cavvy runs it for Codex, and the memory files' InstructionsLoaded on both.
         if (!this.o.isSubagent) void (baseCli(provider) === "claude-code" ? instructionsLoadedHooks(this.o.settings(), this.session, "compact", this.state.cwd, (msg, level = "warn") => this.emit({ type: "notice", level, message: msg }), this.hookServices()) : this.compacted());
@@ -3042,6 +3043,11 @@ export class Agent {
         if (e.type === "tool_end") this.backendRequestAt = Date.now();
         e = redactBackendEvent(e);
         this.noteServedCall(e, this.servedMain);
+        // The CLI's own to-do list (Claude Code's TodoWrite, Antigravity's steps): the session's steps, as Cavvy's own TodoWrite's are.
+        if (e.type === "tool_end" && e.call.name === "TodoWrite" && !e.result.isError) {
+            const todos = todoItems((e.call.input as { todos?: unknown } | undefined)?.todos);
+            if (todos) this.state.todos = todos;
+        }
         // A command of the CLI's own whose output says something isn't signed in: Cavvy can't add to what its model read, so the pointer follows as news.
         if (e.type === "tool_end" && e.call.name === `mcp__${MCP_SERVER_NAME}__request_sign_in`) this.askedToSignIn((e.call.input as { target?: unknown } | undefined)?.target);
         if (e.type === "tool_end" && e.call.name === "Bash") {
@@ -4344,6 +4350,17 @@ const BACKEND_SUBAGENT = `You are working as a sub-agent of ${APP_TITLE}: anothe
 const BACKEND_READ_ONLY = "This task is read-only: read, search and run read-only commands, but don't change any files, and don't run tests, builds or scripts; those will be refused. Report what should be changed or run instead.";
 
 /** Stands in for a backend tool Cavvy has no tool of its own for (rules still match its name). */
+/** A CLI's TodoWrite list as the session's to-dos; undefined when it isn't one. */
+function todoItems(v: unknown): TodoItem[] | undefined {
+    if (!Array.isArray(v)) return undefined;
+    const out: TodoItem[] = [];
+    for (const t of v) {
+        if (!t || typeof t.content !== "string" || !["pending", "in_progress", "completed"].includes(t.status)) return undefined;
+        out.push({ content: t.content, status: t.status, ...(typeof t.activeForm === "string" ? { activeForm: t.activeForm } : {}) });
+    }
+    return out;
+}
+
 function backendTool(name: string, title?: string, readOnly = false): Tool<any> {
     return {
         name,

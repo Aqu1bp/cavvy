@@ -67,7 +67,11 @@ let holdCommands = false;
 let holdSend: Promise<void> | undefined;
 const commentStore = createReviewCommentStore(() => undefined);
 const noop = () => undefined;
-const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "InteractionTab", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
+const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
+/** The box as the request card over it sees it (lib/card-answer.ts): the card stands in for the dock. */
+const ComposerBoxContext = solid.createContext<any>();
+let cardBox: any;
+const InteractionTab = () => void (cardBox = solid.useContext(ComposerBoxContext));
 /** What the Steps strip was given: the session it's in and that session's view (StepsTray.tsx decides when it shows). */
 const stepsTrays: { sessionId: string; view: any }[] = [];
 const StepsTray = (p: { sessionId: string; view: any }) => void stepsTrays.push(p);
@@ -91,7 +95,7 @@ const [homeCwd, setHomeCwd] = solid.createSignal("/workspace");
 const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [] };
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
-const deps = { ...solid, ...components, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
+const deps = { ...solid, ...components, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
     comparePicks, setComparePicks, startRun: runSheet.startRun,
     splitComments, takesComments, withComments, plural, setReview: noop,
     aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),
@@ -581,6 +585,46 @@ assert.equal(list.scrollTop, 20);
     assert.equal(ta.props.value, "left one", "the sent prompt cleared, then the steer");
     input("");
     tick();
+}
+// A card that takes the box's words (a question's own answer): Enter answers it, not the agent, and the box clears.
+{
+    input("half a prompt");
+    setAsks([{ kind: "question", id: "q1" }]);
+    await Bun.sleep(0);
+    assert.ok(cardBox, "the card gets the box");
+    const answered: string[] = [];
+    const offer = (id: string) => cardBox.offer({ id, placeholder: "Type your own answer…", send: "Answer", attach: false, answer: async (t: string) => (answered.push(t), true) });
+    let end = offer("q1");
+    assert.equal(ta.props.placeholder, "Type your own answer…");
+    assert.equal(ta.props.value, "", "an unfinished prompt waits under the card's answer");
+    // A review comment waiting for the next message is no answer: an empty box sends nothing.
+    commentStore.add("c", { id: "pending", path: "a.ts", start: { side: "new", line: 1 }, end: { side: "new", line: 1 }, text: "Later", snippet: "@@ -1,1 +1,1 @@\n+x", created: 1 });
+    key("Enter");
+    await Bun.sleep(0);
+    assert.deepEqual(answered, [], "nothing went to the card");
+    const before = sends;
+    input("!green tea");
+    key("Enter");
+    await Bun.sleep(0);
+    assert.deepEqual(answered, ["!green tea"], "a leading ! is part of the answer");
+    assert.equal(sends, before, "nothing went to the agent");
+    assert.equal(ta.props.value, "");
+    // Skipped with words typed: they don't come back for the next card, or as a message.
+    input("for q1 only");
+    setAsks([{ kind: "question", id: "q2" }]);
+    end();
+    end = offer("q2");
+    assert.equal(ta.props.value, "", "the next card starts empty");
+    // A queued message handed back to edit isn't put in the answer: it's in the session's draft, under the card's.
+    setHandedBack({ text: "queued one" });
+    await Bun.sleep(0);
+    assert.equal(ta.props.value, "", "not in the card's answer");
+    // Gone, the box sends to the agent again, with the prompt as it was.
+    end();
+    setAsks([]);
+    assert.notEqual(ta.props.placeholder, "Type your own answer…");
+    assert.equal(ta.props.value, "queued one\nhalf a prompt", "the prompt as it was, with the handed-back message");
+    input("");
 }
 // Home switches folders without replacing its draft or waiting for commands.list.
 setSession(undefined);

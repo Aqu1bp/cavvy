@@ -4066,6 +4066,13 @@ export class Runtime {
             it.heading = req.preview?.summary ? redact(req.preview.summary) : tool.name === "StartSession" ? "Start a session" : "Send a message to another session";
             if (req.preview?.body) it.command = redact(req.preview.body);
             if (suggestions.length) it.options.push({ id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
+        } else if (tool.name === "Workflow") {
+            // An agent CLI's workflow (Antigravity's run_workflow): the script it would run, as a command's card shows it.
+            it.heading = "Run a workflow";
+            const script = [input.Script, input.script, input.ScriptPath, input.scriptPath].find((v) => typeof v === "string" && v.trim());
+            if (script) it.command = redact(String(script));
+            const what = [input.Description, input.description].find((v) => typeof v === "string" && v.trim());
+            if (what) it.description = redact(String(what));
         } else if (tool.category === "mcp") {
             // Its own name in words ("Create issue"), and the server it's from.
             const m = /^mcp__(.+?)__(.+)$/.exec(tool.name);

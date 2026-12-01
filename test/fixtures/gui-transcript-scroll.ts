@@ -157,6 +157,8 @@ const renews = new Map<string, () => (() => void) | void>();
 const resets = new Map<string, () => void>();
 /** The work log each turn was last drawn with open or not (TurnView's workOpen), by turn id. */
 const workOpen = new Map<string, boolean>();
+/** Whether each turn's work stays open as it ends (TurnView's keepWorkOpen), by turn id. */
+const keepOpen = new Map<string, () => boolean>();
 /** What the conversation let go of (state/app.ts forgetEarlier): how many turns it kept each time. */
 const forgets: number[] = [];
 const scope = {
@@ -225,6 +227,7 @@ const scope = {
     TurnView: (p: any) => {
         restoredOpen ||= p.workOpen;
         workOpen.set(p.turn.id, p.workOpen);
+        keepOpen.set(p.turn.id, p.keepWorkOpen);
         workToggles.set(p.turn.id, p.onToggleWork);
         const n = create("article"); n.props["data-turn"] = p.turn.id;
         if (p.gone) goneOf.set(p.turn.id, p.gone);
@@ -718,6 +721,24 @@ try {
     assert.equal(top, bottom(), "and growth after it glides as it does when following");
     glides.forEach((g) => g.anim.cancel()); live.view.turns[44]!.status = "done";
     turnHeights.clear(); dispose();
+    // A row opened at the end while the view glides there ("Latest"): the press stops the glide first, and the reader
+    // still opened it from the end, so the turn folds as it ends.
+    live.view.turns[44]!.status = "running"; turnHeights.set("turn-44", 1200);
+    dispose = mount(live); resize(); flush();
+    scroller().props.onWheel({ deltaY: -100 }); scroll(bottom() - 1500);
+    button("jump").props.onClick();
+    scroll(bottom() - 120);
+    const glidingRow = turn("turn-44").children[0];
+    glidingRow.props["aria-expanded"] = false;
+    glidingRow.closest = (selector: string) => (selector.includes("aria-expanded") ? glidingRow : null);
+    scroller().props.onPointerDown({ target: glidingRow });
+    scroller().listeners.click?.({ type: "click", target: glidingRow });
+    turnHeights.set("turn-44", 2400);
+    scroller().props.onClick?.({ type: "click", target: glidingRow });
+    resize(); flush();
+    assert.equal(keepOpen.get("turn-44")!(), false, "a row opened mid-glide to the end: the turn still folds as it ends");
+    glides.forEach((g) => g.anim.cancel()); live.view.turns[44]!.status = "done";
+    turnHeights.clear(); dispose();
     // A short conversation, all of it in view, still running: a row opened makes it overflow (the end isn't
     // followed while it's read); folded again, it all fits, and no scroll event can come to say the end is in
     // view. It follows the end again, as a scroll there would, and later growth is followed.
@@ -736,8 +757,8 @@ try {
     };
     press(1800);
     assert.ok(button("jump"), "opened past the view's end: not followed");
-    // The turn's end folding its work meanwhile (TurnView keeps it open for the reader, keepWorkOpen): nothing of
-    // what's read moves, no fold glide.
+    assert.equal(keepOpen.get("turn-1")!(), false, "away only because a row opened at the end: the turn still folds as it ends");
+    // The turn's end folding its work meanwhile: nothing of what's read moves, no fold glide.
     const readOpen = top, movesBefore = glides.length;
     onFolds.get("turn-1")!(turn("turn-1"), () => {});
     assert.deepEqual([top, glides.length], [readOpen, movesBefore], "a row the reader opened isn't moved by the fold");
@@ -749,6 +770,7 @@ try {
     scroll(0);
     scroller().props.onWheel({ deltaY: -3 });
     assert.ok(button("jump"));
+    assert.equal(keepOpen.get("turn-1")!(), true, "read away from the end by the reader: the turn's work stays open as it ends");
     turnHeights.set("turn-1", 300); resize(); flush();
     assert.equal(button("jump"), undefined, "with nothing left to scroll, the end is followed");
     viewportHeight = 500;

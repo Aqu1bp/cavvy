@@ -180,9 +180,9 @@
 /* ---------- code ---------- */
 
 .codeblock {
+    border: 1px solid var(--line);
     border-radius: calc(10 * var(--sp));
     background: var(--code-bg);
-    box-shadow: inset 0 0 0 1px var(--line);
     overflow: hidden;
 }
 
@@ -331,9 +331,9 @@ span.tool-target {
 }
 
 .tool-card {
+    border: 1px solid var(--line);
     border-radius: calc(9 * var(--sp));
     background: var(--code-bg);
-    box-shadow: inset 0 0 0 1px var(--line);
     overflow: hidden;
 }
 
@@ -763,7 +763,7 @@ span.tool-target {
     overflow-wrap: anywhere;
 }
 
-.cmd-out {
+pre.cmd-out {
     border-top: 0;
     padding-top: 0;
     max-height: calc(300 * var(--sp));
@@ -882,9 +882,9 @@ span.tool-target {
     display: flex;
     flex-direction: column;
     margin-top: calc(6 * var(--sp));
+    border: 1px solid var(--line);
     border-radius: calc(9 * var(--sp));
     background: var(--surface);
-    box-shadow: inset 0 0 0 1px var(--line);
     overflow: hidden;
 }
 
@@ -1234,9 +1234,9 @@ span.tool-target {
 /* ---------- changes card ---------- */
 
 .chg {
+    border: 1px solid var(--line);
     border-radius: calc(10 * var(--sp));
     background: var(--surface);
-    box-shadow: inset 0 0 0 1px var(--line);
     overflow: hidden;
 }
 
@@ -1464,20 +1464,7 @@ span.tool-target {
     accent-color: var(--accent);
 }
 
-.md-image {
-    display: block;
-    width: min(100%, calc(440 * var(--sp)));
-    border-radius: calc(9 * var(--sp));
-    overflow: hidden;
-    box-shadow: 0 0 0 1px var(--line);
-}
-
-.md-image img {
-    display: block;
-    width: 100%;
-}
-
-/* Request cards above the message box. One look for all six kinds; amber edge, red for danger. */
+/* Request cards above the message box. One look for all six kinds: an amber edge, the same all round; red for danger. */
 
 .dock {
     position: relative;
@@ -1487,13 +1474,13 @@ span.tool-target {
     padding: calc(12 * var(--sp)) calc(14 * var(--sp));
     border-radius: calc(10 * var(--sp));
     background: var(--surface);
-    box-shadow: inset 0 0 0 1px var(--amber-line), inset 3px 0 0 var(--amber-strong), var(--shadow-composer);
+    box-shadow: inset 0 0 0 1px var(--amber-line), var(--shadow-composer);
     outline: none;
     animation: rise-in 0.2s var(--ease);
 }
 
 .dock[data-danger] {
-    box-shadow: inset 0 0 0 1px var(--red-line), inset 3px 0 0 var(--red), var(--shadow-composer);
+    box-shadow: inset 0 0 0 1px var(--red-line), var(--shadow-composer);
 }
 
 .dock-head {
@@ -1627,8 +1614,8 @@ span.tool-target {
 .dock-options {
     display: flex;
     flex-direction: column;
+    border: 1px solid var(--line);
     border-radius: var(--radius-m);
-    box-shadow: inset 0 0 0 1px var(--line);
     overflow: hidden;
 }
 
@@ -1715,16 +1702,13 @@ span.tool-target {
 
 /* secret */
 
-/* .dock-field: a question's answer and its attach button, laid out as the secret's field and its eye. */
-.dock-secret,
-.dock-field {
+.dock-secret {
     display: flex;
     align-items: center;
     gap: calc(4 * var(--sp));
 }
 
-.dock-secret .input,
-.dock-field .input {
+.dock-secret .input {
     flex: 1;
 }
 
@@ -1864,17 +1848,6 @@ span.tool-target {
     -webkit-text-security: disc;
 }
 
-/* Feedback: a textarea (Shift+Enter is a new line), one line high like the design's field until it's longer. */
-textarea.dock-input {
-    height: auto;
-    min-height: 0;
-    max-height: calc(120 * var(--sp));
-    padding: calc(7 * var(--sp)) calc(10 * var(--sp));
-    line-height: calc(18 * var(--sp));
-    resize: none;
-    field-sizing: content;
-}
-
 /* A question's options scroll in a short window (the card is capped: composer.css .ask), the rest stays in sight. */
 .dock > .dock-options,
 .dock-q > .dock-options {
@@ -1883,17 +1856,9 @@ textarea.dock-input {
     overflow-y: auto;
 }
 
-/* Files dropped on a question go with its answer: the card is the drop target. */
+/* A question's parts are the card's own rows. */
 .dock-q {
     display: contents;
-}
-
-.dock:has(.dock-q.dragging) {
-    box-shadow: inset 0 0 0 1.5px var(--accent), var(--shadow-composer);
-}
-
-.dock-attached {
-    flex: none;
 }
 
 /* A CLI's prompt, typed into: its own text, the caret after it. */

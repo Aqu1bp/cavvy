@@ -94,7 +94,7 @@ test("it's part of the servers code: the window's own code only leaves room for 
     // One card at a time: each takes the number keys and Esc, so two showing would both be answered by one press.
     const composer = read("components/Composer.tsx");
     expect(composer.split("<InteractionTab ").length).toBe(3);
-    expect(composer).toContain("when={far.asks?.(p.sessionId ?? \"\")}\n                fallback={");
+    expect(composer).toContain("when={far.asks?.(p.sessionId ?? \"\")}\n                    fallback={");
 });
 
 test("Esc doesn't stop the turn of a session this computer asks something for: the card is what it answers", () => {
