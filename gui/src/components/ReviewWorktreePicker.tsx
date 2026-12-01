@@ -1,16 +1,16 @@
 // Which worktree the diff reader looks at: the session's own folder, or
 // another worktree of its repository (one an agent works in, say). Each is
-// marked with what's working in it, its branch's lead on the main branch and
-// when it was last committed. The reader's view menu lists the first few
-// (rankedWorktrees); this is every one, searchable like BasePicker's list,
-// opened from the menu's "Every worktree…".
+// marked with what's working in it, how far its branch is ahead of and behind
+// the main branch and when it was last committed. The reader's view menu lists
+// the first few (rankedWorktrees); this is every one, searchable like
+// BasePicker's list, opened from the menu's "Every worktree…".
 
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
 import { Bot, Check, MessageSquare, Search } from "lucide-solid";
 import type { SessionWorktreeInfo } from "@shared/protocol";
 import { app } from "../state/app";
 import { plural, since, tildify } from "../lib/format";
-import type { WorktreeWork } from "../lib/worktree-work";
+import { worktreeStanding, type WorktreeWork } from "../lib/worktree-work";
 import { Dialog } from "./ui/Dialog";
 
 /** Work named per row; the rest are counted. */
@@ -27,10 +27,11 @@ function where(w: SessionWorktreeInfo, main: SessionWorktreeInfo | undefined): s
 /** Usable: its folder is there and git can read it. */
 export const usable = (w: SessionWorktreeInfo) => w.exists && w.prunable === undefined;
 
-/** "3 ahead of origin/main · committed 5m ago" */
+/** "3 commits ahead of origin/main · committed 5m ago" */
 export function facts(w: SessionWorktreeInfo): string {
     const parts: string[] = [];
-    if (w.ahead !== undefined && w.base) parts.push(w.ahead ? `${plural(w.ahead, "commit")} ahead of ${w.base}` : `Even with ${w.base}`);
+    const standing = worktreeStanding(w);
+    if (standing) parts.push(standing);
     if (w.committedAt) parts.push(`committed ${since(w.committedAt)}${since(w.committedAt) === "now" ? "" : " ago"}`);
     if (!w.exists) parts.push("Folder missing");
     else if (w.prunable !== undefined) parts.push(`Unavailable${w.prunable ? `: ${w.prunable}` : ""}`);

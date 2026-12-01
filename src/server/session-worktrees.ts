@@ -10,7 +10,7 @@ import type { SessionWorktreeInfo, WorktreeInfo } from "./protocol";
 import { RpcError } from "./rpc-error";
 import { listWorktrees } from "./worktrees";
 
-/** Worktrees whose lead and last commit are looked up (each is a git call or two); the rest are listed bare. */
+/** Worktrees whose distance from the main branch and last commit are looked up (each is a git call or two); the rest are listed bare. */
 const MAX_DETAILED = 60;
 /** Git calls at once. */
 const PARALLEL = 6;
@@ -112,7 +112,7 @@ export function workingWorktree(cwd: string, folder: string): WorktreeInfo | und
     return inner && !inner.current ? inner : undefined;
 }
 
-/** The repository's worktrees, each with how far its HEAD is ahead of the main branch and when it was committed. */
+/** The repository's worktrees, each with how far its HEAD is ahead of and behind the main branch and when it was committed. */
 export async function sessionWorktrees(cwd: string): Promise<SessionWorktreeInfo[]> {
     const all = listed(cwd);
     const own = all.find((w) => w.current) ?? all.find((w) => w.main);
@@ -130,16 +130,19 @@ export async function sessionWorktrees(cwd: string): Promise<SessionWorktreeInfo
         while (next < todo.length) {
             const w = todo[next++]!;
             try {
-                const [ahead, when] = await Promise.all([
-                    base ? git(own.path, ["rev-list", "--count", `${base.ref}..${w.head}`, "--"]) : undefined,
+                const [counts, when] = await Promise.all([
+                    // Both sides in one call: the base's commits it lacks, then its own.
+                    base ? git(own.path, ["rev-list", "--count", "--left-right", `${base.ref}...${w.head}`, "--"]) : undefined,
                     // The commit object itself: nothing to format, so no signature check or other program.
                     git(own.path, ["cat-file", "commit", w.head!]),
                 ]);
-                if (base && ahead?.code === 0) {
-                    const n = Number(ahead.out.toString().trim());
-                    if (Number.isSafeInteger(n)) {
+                const m = base && counts?.code === 0 ? /^(\d+)\s+(\d+)$/.exec(counts.out.toString().trim()) : null;
+                if (base && m) {
+                    const [behind, ahead] = [Number(m[1]), Number(m[2])];
+                    if (Number.isSafeInteger(behind) && Number.isSafeInteger(ahead)) {
                         w.base = base.name;
-                        w.ahead = n;
+                        w.ahead = ahead;
+                        w.behind = behind;
                     }
                 }
                 const t = when.code === 0 ? committerTime(when.out.toString("utf-8")) : undefined;
