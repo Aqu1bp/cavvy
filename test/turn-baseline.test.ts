@@ -2,10 +2,10 @@
 // Every case asserts that all four surfaces — header chip (session summary), session view, turn card (turn summary),
 // and Turn N view — agree on files, +added / −removed counts, diff hunks, and set-aside notes.
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, realpathSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { isolate } from "./helpers/isolate";
-import { mergeText3, setAsideLine } from "../src/agent/turn-baseline";
+import { mergeText3, readReflogEntries, setAsideLine } from "../src/agent/turn-baseline";
 
 const iso = isolate();
 const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
@@ -1014,7 +1014,7 @@ describe("table of cases — all four surfaces agree", () => {
             notes: [`May include merged-in lines in ${secret}.ts.`],
             startMark: { gitDir: "/tmp/.git", size: 10 },
             endMark: { gitDir: "/tmp/.git", size: 20 },
-            resets: { [`${"a".repeat(40)}:${"b".repeat(40)}`]: true },
+            resets: { [`${"a".repeat(40)}:${"b".repeat(40)}`]: "apply" as const },
         };
         const baseInfo = { repo: true, scope: "branch" as const, files: [{ path: "a.ts", status: "modified" as const, change: "modified" as const, added: 1, removed: 0, hunks: [] }], added: 1, removed: 0, tracked: true, bases: [], more: 0 };
         const fallback = turnInPlace(baseInfo, place, 1);
@@ -1029,5 +1029,73 @@ describe("table of cases — all four surfaces agree", () => {
         expect("startMark" in shownPlace).toBe(false);
         expect("endMark" in shownPlace).toBe(false);
         expect("resets" in shownPlace).toBe(false);
+    });
+
+    test("34. readReflogEntries honors endMark without startMark, skipped oversized file in main folder isn't hard-reset, ambiguous reset replays warning in sessionInDiff, chmod+x filtered file stays filter-safe, and unfrozen placeFallbackDiff transports baseline", async () => {
+        // (a) S4: endMark honored independently when startMark is missing.
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a0\n", "other.txt": "o0\n", ".gitattributes": "*.dat filter=lfs\n", "f.dat": "f0\n" });
+        const gitDir = git(cwd, ["rev-parse", "--absolute-git-dir"]).out.trim();
+        write(cwd, "a.txt", "a1\n");
+        git(cwd, ["commit", "-q", "-am", "C1"]);
+        const markAfterC1 = { gitDir, size: Bun.file(join(gitDir, "logs", "HEAD")).size };
+        write(cwd, "a.txt", "a2\n");
+        git(cwd, ["commit", "-q", "-am", "C2"]);
+        const beforeC2 = await readReflogEntries(gitDir, { end: markAfterC1, spans: [[Date.now() - 60_000, Date.now() + 60_000]] });
+        expect(beforeC2.some((e) => e.msg.includes("C1"))).toBe(true);
+        expect(beforeC2.some((e) => e.msg.includes("C2"))).toBe(false);
+
+        // (b) S10: main folder soft reset when oversized file is skipped in closing capture isn't misclassified as hard reset.
+        const { cwd: bigCwd, snapshots: bigSnaps } = setupRepo({ "k.txt": "k1\n" });
+        writeFileSync(join(bigCwd, "big.bin"), Buffer.alloc(10 * 1024 * 1024 + 64, 0x43));
+        git(bigCwd, ["add", "big.bin"]);
+        git(bigCwd, ["commit", "-q", "-m", "Add big"]);
+        await bigSnaps.begin(1, "mixed reset with skipped big file");
+        git(bigCwd, ["reset", "--mixed", "-q", "HEAD~1"]);
+        write(bigCwd, "k.txt", "k1\nk2\n");
+        await bigSnaps.end();
+        const bigTurn = await bigSnaps.changes({ scope: "turn", turnId: 1 });
+        expect(bigTurn.setAside).toBeUndefined();
+        expect(bigTurn.notes).toContain("May include changes from a reset.");
+
+        // (c) S13: ambiguous reset warning replays into linked-worktree sessionInDiff.
+        const wtAmb = join(cwd, ".claude", "worktrees", "wt-amb-replay");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-amb-replay", wtAmb]);
+        write(wtAmb, "a.txt", "v2\n");
+        git(wtAmb, ["commit", "-q", "-am", "v2"]);
+        await snapshots.begin(1, "ambiguous reset in wt");
+        snapshots.reach([wtAmb]);
+        git(wtAmb, ["reset", "--hard", "-q", "HEAD~1"]);
+        write(wtAmb, "a.txt", "v3\n");
+        await snapshots.end();
+        const wtAmbGitDir = git(wtAmb, ["rev-parse", "--absolute-git-dir"]).out.trim();
+        const ambSess = await snapshots.sessionInDiff({ real: realpathSync(wtAmb), gitDir: wtAmbGitDir }, (p) => p === wtAmb, {});
+        expect(ambSess.notes).toContain("May include changes from a reset.");
+
+        // (d) S15 & S16: filtered file with chmod +x declines freeze, preserves mode-change filter-safe note,
+        // and placeFallbackDiff still transports the fast-forward on other.txt so incoming lines aren't leaked.
+        const wtFilt = join(cwd, ".claude", "worktrees", "wt-filt-mode");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-filt-mode", wtFilt]);
+        write(cwd, "other.txt", "o0\nfrom-main-1\nfrom-main-2\nfrom-main-3\n");
+        git(cwd, ["commit", "-q", "-am", "Main other"]);
+        await snapshots.begin(2, "ff other + edit other + chmod+x filtered f.dat");
+        snapshots.reach([wtFilt]);
+        git(wtFilt, ["merge", "-q", "--ff-only", "main"]);
+        write(wtFilt, "other.txt", "o0\nfrom-main-1\nfrom-main-2\nfrom-main-3\nmine\n");
+        write(wtFilt, "f.dat", "edited-f\n");
+        chmodSync(join(wtFilt, "f.dat"), 0o755);
+        await snapshots.end();
+
+        const t2 = snapshots.list().find((t) => t.id === 2)!;
+        const p2 = t2.places?.find((p) => p.path === wtFilt);
+        expect(p2).toBeDefined();
+        expect(p2!.frozen).toBeUndefined();
+        const wtFiltGitDir = git(wtFilt, ["rev-parse", "--absolute-git-dir"]).out.trim();
+        const fb = await snapshots.placeFallbackDiff(p2!, 2, { real: realpathSync(wtFilt), gitDir: wtFiltGitDir }, {});
+        expect(fb.setAside).toBe("Excludes changes from a merge.");
+        const otherFile = fb.files.find((f) => f.path === "other.txt");
+        expect([otherFile?.added, otherFile?.removed]).toEqual([1, 0]);
+        const datFile = fb.files.find((f) => f.path === "f.dat");
+        expect(datFile?.hunks).toEqual([]);
+        expect(datFile?.note).toContain("100644 → 100755");
     });
 });

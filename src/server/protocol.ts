@@ -1929,8 +1929,8 @@ export interface TurnPlace {
     startMark?: { gitDir: string; size: number };
     /** Where the worktree's HEAD reflog ended as the turn ended: for exact span slicing. Kept on the server: never sent. */
     endMark?: { gitDir: string; size: number };
-    /** Recorded reset mode decisions (`base:theirs` -> true if applied/hard, false if skipped/soft). Kept on the server: never sent. */
-    resets?: Record<string, boolean>;
+    /** Recorded reset mode decisions (`base:theirs` -> apply/skip/ambiguous). Kept on the server: never sent. */
+    resets?: Record<string, "apply" | "skip" | "ambiguous">;
 }
 
 /**

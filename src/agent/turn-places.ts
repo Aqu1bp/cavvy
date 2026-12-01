@@ -21,7 +21,7 @@ import { MAX_SNAPSHOT_BYTES } from "./checkpoints";
 import type { GitChangesInfo, TurnPlace } from "../server/protocol";
 import { sameFolder } from "../server/session-worktrees";
 import { normalPath, worktreeOf } from "../server/worktree-agents";
-import { classifyReflogMoves, diffTreeEntries, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BroughtMove, type ReflogRange } from "./turn-baseline";
+import { classifyReflogMoves, diffTreeEntries, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BroughtMove, type ReflogRange, type ResetDecision } from "./turn-baseline";
 
 /**
  * Worktrees marked as a turn begins (where each one's reflog ends, kept with the turn), at most. The rest listed then are
@@ -589,7 +589,7 @@ export async function transportedPlaceDiff(
         endMark?: ReflogMark;
         spans?: readonly (readonly [number, number])[];
         ranges?: readonly ReflogRange[];
-        resetDecisions?: ReadonlyMap<string, boolean>;
+        resetDecisions?: ReadonlyMap<string, ResetDecision>;
         moves?: readonly BroughtMove[];
         ownCommits?: readonly [string, string][];
         path?: string;
@@ -597,7 +597,7 @@ export async function transportedPlaceDiff(
         full?: boolean;
         deadline: number;
     },
-): Promise<{ info: GitChangesInfo; entries?: Map<string, { old?: Entry; now?: Entry }>; bufs?: Map<string, Buffer>; unreadable?: Set<string>; resets?: Record<string, boolean> } | undefined> {
+): Promise<{ info: GitChangesInfo; entries?: Map<string, { old?: Entry; now?: Entry }>; bufs?: Map<string, Buffer>; unreadable?: Set<string>; resets?: Record<string, ResetDecision> } | undefined> {
     let moves = o.moves;
     let ownCommits = o.ownCommits;
     if (moves === undefined) {
@@ -669,7 +669,8 @@ export async function transportedPlaceDiff(
         candidates.push({ path: p, old, now, fromCommit: !!b?.fromCommit });
     }
 
-    const eolCheck = candidates.filter((c) => !c.note && c.old && c.now && c.old.mode === c.now.mode);
+    const isFileMode = (m?: string) => m === "100644" || m === "100755";
+    const eolCheck = candidates.filter((c) => !c.note && c.old && c.now && isFileMode(c.old.mode) && isFileMode(c.now.mode));
     const drop = new Set<string>();
     const overrideOld = new Map<string, Entry>();
     const overrideNow = new Map<string, Entry>();
@@ -683,10 +684,11 @@ export async function transportedPlaceDiff(
                 const committed = transported.ownCommitBlobs?.get(c.path);
                 if (committed && !sameEntry(c.old, committed)) {
                     overrideNow.set(c.path, committed);
-                } else if (!c.fromCommit) {
-                    // Unrelated filtered file edited uncommitted: keep listed with a filter-safe note rather than diffing
-                    // raw smudged working-tree bytes against the repository's stored blob.
-                    c.note = "Uses a repository filter or encoding and may have changed on disk. Its diff isn't shown, because comparing it would mean running that filter.";
+                } else if (!c.fromCommit || c.old!.mode !== c.now!.mode) {
+                    // Unrelated filtered file (or mode change on a filtered file) edited uncommitted: keep listed with a
+                    // filter-safe note rather than diffing raw smudged working-tree bytes against the repository's stored blob.
+                    const modeNote = c.old!.mode !== c.now!.mode ? `Mode changed (${c.old!.mode} → ${c.now!.mode}). ` : "";
+                    c.note = `${modeNote}Uses a repository filter or encoding and may have changed on disk. Its diff isn't shown, because comparing it would mean running that filter.`;
                     diskUnreadable.add(c.path);
                 } else {
                     drop.add(c.path);
@@ -705,7 +707,7 @@ export async function transportedPlaceDiff(
                     if (!oldBuf || !nowBuf) continue;
                     const lfOld = normalizeLf(oldBuf);
                     const lfNow = normalizeLf(nowBuf);
-                    if (lfOld.equals(lfNow)) {
+                    if (lfOld.equals(lfNow) && c.old!.mode === c.now!.mode) {
                         drop.add(c.path);
                     } else {
                         if (!lfOld.equals(oldBuf)) {

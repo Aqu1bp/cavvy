@@ -5809,10 +5809,12 @@ export class Runtime {
             } else if (other && rest.scope === "session") {
                 // What the session changed there over its turns there, transported across any merges/pulls/rebases/checkouts/resets.
                 info = (await this.turnSnapshots()?.sessionInDiff(other, (path) => sameFolder(path, other.real), { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full })) ?? { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0 };
+            } else if (other && place?.from) {
+                // Live fallback when the turn's place wasn't frozen: still transports across the turn's recorded reflog range.
+                info = await TurnSnapshots.for(this.session, this.ws.cwd)!.placeFallbackDiff(place, rest.turnId!, other, { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full });
             } else if (other && place) {
-                // From where it stood as the turn began, only the turn's files; one the turn made: its branch.
-                const scoped = place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base };
-                info = await gitChanges(other.real, { ...scoped, ...(place.paths ? { only: place.paths } : {}), path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
+                // A worktree the turn made (no `from`): its whole branch against `place.base`.
+                info = await gitChanges(other.real, { scope: "branch", base: place.base, ...(place.paths ? { only: place.paths } : {}), path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
                 info = turnInPlace(info, place, rest.turnId!);
             } else if (other) {
                 // A new chat's own worktree against the main branch: from the commit it was made at, as its session counts it.

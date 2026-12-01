@@ -13,13 +13,13 @@ import { deflateSync, inflateSync } from "zlib";
 import { randomBytes } from "crypto";
 import { FileHistory, MAX_SNAPSHOT_BYTES, canonical } from "./checkpoints";
 import type { Session } from "./session";
-import { blobId, blobs, git, gitEnvironment, readRegular, readRegularSync, render, statusGuard, WorkTree, type Change, type Entry } from "../server/git-changes";
+import { blobId, blobs, git, gitChanges, gitEnvironment, readRegular, readRegularSync, render, statusGuard, WorkTree, type Change, type Entry } from "../server/git-changes";
 import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, placeBaselines, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
-import { classifyReflogMoves, nonByteComparable, normalizeLf, readReflogEntries, reflogStamp, sameEntry, setAsideLine, transportBaseline, type BaselineEntry } from "./turn-baseline";
+import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, placeBaselines, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { classifyReflogMoves, nonByteComparable, normalizeLf, readReflogEntries, reflogStamp, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type ResetDecision } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -276,7 +276,7 @@ function validPlaces(value: unknown): value is TurnPlace[] {
         && (p.notes === undefined || (Array.isArray(p.notes) && p.notes.every((n: unknown) => typeof n === "string")))
         && (p.startMark === undefined || validReflogMark(p.startMark))
         && (p.endMark === undefined || validReflogMark(p.endMark))
-        && (p.resets === undefined || (!!p.resets && typeof p.resets === "object" && !Array.isArray(p.resets) && Object.values(p.resets).every((v) => typeof v === "boolean")))
+        && (p.resets === undefined || (!!p.resets && typeof p.resets === "object" && !Array.isArray(p.resets) && Object.values(p.resets).every((v) => v === "apply" || v === "skip" || v === "ambiguous")))
         && (p.frozen === undefined || (!!p.frozen && typeof p.frozen === "object" && Object.entries(p.frozen).every(([f, v]: [string, any]) => safePath(f) && !!v && (v.f === undefined || (typeof v.f === "string" && safePath(v.f))) && [v.o, v.n].every((e) => e === undefined || (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && OID.test(e[1]))))))
         && (p.renamed === undefined || (!!p.renamed && typeof p.renamed === "object" && Object.entries(p.renamed).every(([a, b]) => safePath(a) && typeof b === "string" && safePath(b))))
         && (p.top === undefined || (Array.isArray(p.top) && p.top.every((f: any) => !!f && typeof f.path === "string" && ["added", "modified", "deleted"].includes(f.change) && count(f.added) && count(f.removed)))));
@@ -870,6 +870,47 @@ export class TurnSnapshots {
         return out;
     }
 
+    /**
+     * Live fallback for a turn's place in another worktree when its frozen snapshot could not be kept:
+     * transports the baseline across that turn's recorded reflog range and reset decisions so incoming history
+     * stays excluded; if transport is unavailable, avoids claiming incoming changes were excluded.
+     */
+    async placeFallbackDiff(
+        place: TurnPlace,
+        turnId: number,
+        w: { real: string; gitDir: string },
+        req: { path?: string; ignoreWhitespace?: boolean; full?: boolean },
+    ): Promise<GitChangesInfo> {
+        await this.settled();
+        const deadline = Date.now() + 20_000;
+        const turn = this.turns.get(turnId);
+        const checked: Checked = { path: place.path, real: w.real, gitDir: w.gitDir, main: !!place.main, branch: place.branch };
+        const ranges = [{
+            start: place.startMark ?? turn?.start.reflogs?.[place.path],
+            end: place.endMark,
+            span: turn ? ([turn.startedAt, turn.endedAt ?? turn.startedAt] as const) : undefined,
+        }];
+        const resetDecisions = new Map<string, ResetDecision>();
+        if (place.resets) for (const [k, v] of Object.entries(place.resets)) resetDecisions.set(`0:${k}`, v);
+        const result = place.from
+            ? await transportedPlaceDiff(checked, {
+                from: place.from,
+                paths: place.paths ?? [],
+                ranges,
+                resetDecisions: resetDecisions.size ? resetDecisions : undefined,
+                path: req.path,
+                ignoreWhitespace: req.ignoreWhitespace,
+                full: req.full,
+                deadline,
+            })
+            : undefined;
+        if (result) return turnInPlace(result.info, place, turnId);
+        const fallback = await gitChanges(w.real, { ...(place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base }), ...(place.paths ? { only: place.paths } : {}), path: req.path, ignoreWhitespace: req.ignoreWhitespace, full: req.full }, undefined, { gitDir: w.gitDir });
+        const out = turnInPlace(fallback, { ...place, setAside: undefined }, turnId);
+        if (place.setAside) out.notes = [...new Set([...(out.notes ?? []), "Live diff may include incoming changes."])];
+        return out;
+    }
+
     /** A turn's place (TurnPlace) in another worktree, by the folder `same` says is its; once the turn's end is in. */
     async placeOf(turnId: number, same: (path: string) => boolean): Promise<TurnPlace | undefined> {
         await this.settled();
@@ -960,7 +1001,7 @@ export class TurnSnapshots {
             end: place.endMark,
             span: [turn.startedAt, turn.endedAt ?? turn.startedAt] as const,
         }));
-        const resetDecisions = new Map<string, boolean>();
+        const resetDecisions = new Map<string, ResetDecision>();
         for (let i = 0; i < included.length; i++) {
             const r = included[i]!.place.resets;
             if (r) for (const [k, v] of Object.entries(r)) resetDecisions.set(`${i}:${k}`, v);
@@ -1150,6 +1191,10 @@ export class TurnSnapshots {
                                 getStart,
                                 getEnd,
                                 readEnv: this.readEnv(),
+                                isUnreadable: (p, ri) => {
+                                    const te = (ri !== undefined ? trackedTurns[ri]?.end : undefined) ?? end;
+                                    return Object.hasOwn(te.skipped, p);
+                                },
                                 storedAsIs: (ps, dl) => this.storedAsIs([...ps], dl),
                                 deadline,
                             });

@@ -80,6 +80,8 @@ export interface BaselineEntry {
     conflict?: boolean;
 }
 
+export type ResetDecision = "apply" | "skip" | "ambiguous";
+
 export interface TransportResult {
     /** Updated baseline for every path touched by any applied external transition. */
     baseline: Map<string, BaselineEntry>;
@@ -91,8 +93,8 @@ export interface TransportResult {
     conflicts: string[];
     /** True when a reset to an ancestor could not be distinguished between `--soft`/`--mixed` and `--hard`. */
     ambiguousReset?: boolean;
-    /** Recorded reset mode decisions (`base:theirs` -> true if applied/hard, false if skipped/soft). */
-    resets?: Record<string, boolean>;
+    /** Recorded reset mode decisions (`base:theirs` -> apply/skip/ambiguous). */
+    resets?: Record<string, ResetDecision>;
     /** Paths committed by the turn's own commits (after external moves) — used for filtered files that can't be byte-compared. */
     ownCommitBlobs?: Map<string, Entry>;
 }
@@ -132,14 +134,16 @@ export async function readReflogEntries(
 
     const readRange = (start: ReflogMark | undefined, end: ReflogMark | undefined, spans: readonly (readonly [number, number])[] | undefined, seen?: Set<number>, rangeIndex?: number): ReflogEntry[] => {
         const hasStart = validMark(start);
-        const hasEnd = hasStart && validMark(end) && end!.size >= start!.size;
+        const hasEnd = validMark(end) && (!hasStart || end!.size >= start!.size);
         if (hasStart && hasEnd && start!.size === end!.size) return [];
         const baseOff = hasStart ? start!.size : 0;
         const limit = hasEnd ? end!.size : buf.length;
+        const firstSec = spans?.length ? Math.min(...spans.map(([a]) => Math.floor(a / 1000))) : undefined;
         const lastSec = spans?.length ? Math.max(...spans.map(([, b]) => Math.floor(b / 1000))) : undefined;
         const inSpan = (at: number) => {
-            if (hasEnd) return true;
+            if (hasStart && hasEnd) return true;
             if (hasStart) return lastSec === undefined || at <= lastSec;
+            if (hasEnd) return firstSec === undefined || at >= firstSec;
             return !!spans?.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000));
         };
         const out: ReflogEntry[] = [];
@@ -485,8 +489,8 @@ export async function transportBaseline(o: {
     getEnd: (paths: readonly string[], rangeIndex?: number) => Promise<Map<string, Entry | undefined>>;
     readEnv: Record<string, string>;
     extraBlobs?: ReadonlyMap<string, Buffer>;
-    isUnreadable?: (path: string) => boolean;
-    resetDecisions?: ReadonlyMap<string, boolean>;
+    isUnreadable?: (path: string, rangeIndex?: number) => boolean;
+    resetDecisions?: ReadonlyMap<string, ResetDecision>;
     storedAsIs: (paths: readonly string[], deadline: number) => Promise<Set<string>>;
     pin?: { gitDir: string; real: string };
     deadline: number;
@@ -496,7 +500,7 @@ export async function transportBaseline(o: {
     const applied: MoveKind[] = [];
     const conflicts = new Set<string>();
     let ambiguousReset = false;
-    const resets: Record<string, boolean> = {};
+    const resets: Record<string, ResetDecision> = {};
     const blobCache = new Map<string, Buffer>();
 
     const loadBlobs = async (oids: readonly string[], env: Record<string, string>): Promise<void> => {
@@ -532,10 +536,11 @@ export async function transportBaseline(o: {
             const decided = o.resetDecisions?.get(`${move.rangeIndex ?? ""}:${resetKey}`);
             if (decided !== undefined) {
                 resets[resetKey] = decided;
-                if (!decided) continue;
+                if (decided === "ambiguous") ambiguousReset = true;
+                if (decided !== "apply") continue;
             } else {
                 const ended = await o.getEnd(paths, move.rangeIndex);
-                const readable = paths.filter((p) => !o.isUnreadable?.(p));
+                const readable = paths.filter((p) => !o.isUnreadable?.(p, move.rangeIndex));
                 let matchesTarget = 0;
                 let matchesSource = 0;
                 for (const p of readable) {
@@ -546,7 +551,7 @@ export async function transportBaseline(o: {
                 }
                 if (matchesTarget === 0) {
                     if (matchesSource > 0) {
-                        resets[resetKey] = false;
+                        resets[resetKey] = "skip";
                         continue;
                     }
                     // Every readable reset path differs from both source and target (e.g. a single affected file edited after reset):
@@ -584,16 +589,16 @@ export async function transportBaseline(o: {
                         compared++;
                     }
                     if (compared > 0 && distSource < distTarget) {
-                        resets[resetKey] = false;
+                        resets[resetKey] = "skip";
                         continue;
                     }
                     if ((compared === 0 || distTarget === distSource) && (await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin))) {
                         ambiguousReset = true;
-                        resets[resetKey] = false;
+                        resets[resetKey] = "ambiguous";
                         continue;
                     }
                 }
-                resets[resetKey] = true;
+                resets[resetKey] = "apply";
             }
         }
 
