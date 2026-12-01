@@ -219,8 +219,9 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
     const pickFolder = async () => {
         const at = on();
         const k = awayKey(on());
-        // On another machine with no folder of its own yet: that machine's home (the picker's own start is this one's).
-        const start = cwd() || (k === undefined ? undefined : "~");
+        // With no folder of its own yet on a machine the suggesting session isn't on: that machine's home (the picker's
+        // own start is beside the session in view, a path on its machine).
+        const start = cwd() || (k === undefined && awayKey(suggesterOn()) === undefined ? undefined : "~");
         const dir =
             k === undefined
                 ? await chooseFolder({ start, title: "Choose a folder" })

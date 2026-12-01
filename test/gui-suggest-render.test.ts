@@ -75,7 +75,10 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
         listsOn: () => ({}),
         machineOf: () => o.machine,
         modelsKnownOn: () => true,
-        chooseFolder: async () => undefined,
+        chooseFolder: async (ask: any) => {
+            folderAsks.push(ask);
+            return undefined;
+        },
         setFolderPickerOpen: (ask: any) => {
             folderAsks.push(ask);
             ask.then(undefined);
@@ -108,7 +111,7 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
                 return {};
             },
         },
-        Menu: () => ({}),
+        Menu: (p: any) => p.children,
         Spinner: () => ({}),
         Toggle: (p: any) => {
             toggle.props = p;
@@ -220,6 +223,20 @@ test("on a server, the folder picker opens at the card's folder there, or that m
         } finally {
             c.dispose();
         }
+    }
+});
+
+test("a server session's card moved to this computer opens the folder picker at home, not at the server's path", async () => {
+    const c = card({ machine: "box", cwd: "/srv/app" });
+    try {
+        // The first item of "Runs on": this computer.
+        c.byClass("menu-item")!.props.onClick();
+        c.byClass("sg-folder")!.props.onClick();
+        for (let i = 0; i < 50 && !c.folderAsks.length; i++) await Bun.sleep(1);
+        expect(c.folderAsks[0]?.start).toBe("~");
+        expect(c.folderAsks[0]?.link).toBeUndefined();
+    } finally {
+        c.dispose();
     }
 });
 
