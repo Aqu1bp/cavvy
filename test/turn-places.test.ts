@@ -67,6 +67,37 @@ test("a turn that works in a worktree inside the folder lists it as a place: wha
     expect(info.files).toEqual([]);
 });
 
+test("a worktree inside the folder that was committed with it (git add -A) is still a place of its own, not contents left out", async () => {
+    const { cwd, wt, snapshots } = setup(["home"]);
+    // As `git add -A` leaves it: the worktree's folder in the index, as a submodule would be.
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Everything"]);
+    expect(git(cwd, ["ls-files", "-s", ".claude/worktrees/home"])).toStartWith("160000 ");
+    for (const id of [1, 2]) {
+        await snapshots.begin(id, "work there");
+        snapshots.reach([join(wt("home"), "a.txt")]);
+        write(wt("home"), "a.txt", `one\ntwo\n${id}\n`);
+        git(wt("home"), ["commit", "-q", "-am", `Work ${id}`]);
+        await snapshots.end();
+        const info = await snapshots.changes({ scope: "turn", turnId: id });
+        expect(info.places?.map((p) => [p.branch, p.files, p.commits])).toEqual([["agent/home", 1, 1]]);
+        expect(info.incomplete).toBe(false);
+        expect(info.notes ?? []).toEqual([]);
+    }
+    // A repository of its own there is still said to be left out.
+    mkdirSync(join(cwd, "vendor"));
+    git(join(cwd, "vendor"), ["init", "-q"]);
+    write(cwd, "vendor/inner.txt", "inner\n");
+    git(join(cwd, "vendor"), ["add", "-A"]);
+    git(join(cwd, "vendor"), ["commit", "-q", "-m", "Inner"]);
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "With a repository inside"]);
+    write(cwd, "vendor/inner.txt", "changed\n");
+    await snapshots.begin(3, "next");
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "turn", turnId: 3 })).notes).toEqual(["Not captured: vendor: Submodule or nested repository contents are not captured."]);
+});
+
 test("only what the turn worked in: an untouched worktree isn't listed, one made during the turn is", async () => {
     const { cwd, wt, snapshots } = setup(["idle", "busy"]);
     write(wt("idle"), "before.txt", "dirty before the turn\n");

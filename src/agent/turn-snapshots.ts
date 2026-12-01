@@ -2375,7 +2375,8 @@ export class TurnSnapshots {
             }
             if (d.kind === KIND.missing) { if (d.tracked) remove(path, d.special); continue; }
             if (d.special === "gitlink") {
-                if (d.kind === KIND.dir) skip(path, st, "Submodule or nested repository contents are not captured.");
+                // Not one of the repository's own worktrees, committed as though a submodule: a place of its own.
+                if (d.kind === KIND.dir && !this.nested.has(path)) skip(path, st, "Submodule or nested repository contents are not captured.");
                 remove(path);
                 continue;
             }
