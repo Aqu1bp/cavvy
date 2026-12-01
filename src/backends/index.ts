@@ -1,7 +1,7 @@
 // Agent backends: which program runs each one.
 
 import { accountEnv } from "../providers/accounts";
-import { loadAgentSecrets } from "../providers/agent-env";
+import { cliEnv, loadAgentSecrets } from "../providers/agent-env";
 import type { ProviderDef } from "../providers/registry";
 import type { AgentBackendClient } from "./types";
 import { ClaudeCodeBackend, claudeStatus, claudeUsage, describeClaudeAuth } from "./claude-code";
@@ -10,6 +10,7 @@ import type { PlanLimits } from "../server/protocol";
 import { findCli } from "./cli";
 import { agentCli, baseCli } from "./defs";
 import { AcpBackend, acpStatus } from "./acp/backend";
+import { acpAgent } from "./acp/agents";
 
 export function createBackend(def: ProviderDef): AgentBackendClient {
     switch (agentCli(def.id)?.protocol) {
@@ -68,7 +69,7 @@ export async function checkAgentPlan(providerId: string, signal?: AbortSignal, a
 
 /**
  * Where an account's plan limits stand now, without a turn, from the CLI itself: Codex's account/rateLimits/read
- * (all of the account's limits: `full`), Claude Code's `/usage` (`statusUnsaid`). Undefined when the CLI has no such check, or
+ * (all of the account's limits: `full`), Claude Code's `/usage` (`statusUnsaid`), Antigravity's `/usage` (`full`). Undefined when the CLI has no such check, or
  * its answer couldn't be read (`why` is told the reason, where one is known).
  */
 export async function checkPlanLimits(providerId: string, signal?: AbortSignal, accountId?: string, why?: (reason: string) => void): Promise<{ limits: PlanLimits; full: boolean; statusUnsaid?: boolean } | undefined> {
@@ -81,6 +82,15 @@ export async function checkPlanLimits(providerId: string, signal?: AbortSignal, 
             // Its text doesn't say whether a window is at its limit.
             const limits = await claudeUsage(providerId, signal, accountId, why);
             return limits && { limits, full: false, statusUnsaid: true };
+        }
+        case "acp": {
+            // Its default sign-in only (an ACP agent has no accounts of Cavvy's); every group's limits, each time.
+            const own = acpAgent(providerId).planLimits;
+            const bin = own && findCli(providerId, agentCli(providerId)!.cli);
+            if (!own || !bin) return undefined;
+            await loadAgentSecrets(providerId);
+            const limits = await own(bin, signal, cliEnv(providerId), why);
+            return limits && { limits: { ...limits, provider: providerId }, full: true };
         }
         default:
             return undefined;

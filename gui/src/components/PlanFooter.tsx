@@ -7,6 +7,7 @@ import { setSettingsTab } from "../state/ui";
 import { prefs } from "../state/prefs";
 import { now } from "../lib/clock";
 import { foldOrder, planFit, railFoot, type RailPlan } from "../lib/rail-plans";
+import { windowWords } from "../lib/limits";
 import { heldOrder, planKey } from "../lib/plan-card";
 import { Menu } from "./ui/Menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -104,7 +105,7 @@ function PlanRow(p: { plans: RailPlan[]; check: () => void }) {
                                 {plan.pct}<small>%</small>
                             </span>
                         </Show>
-                        <Show when={solo() && !bare() && (plan.reached ? plan.lifts && `· resets ${plan.lifts}` : plan.window && `· ${plan.window.toLowerCase()}`)}>{(w) => <span class="plan-reset">{w()}</span>}</Show>
+                        <Show when={solo() && !bare() && (plan.reached ? plan.lifts && `· resets ${plan.lifts}` : plan.window && `· ${windowWords(plan.window)}`)}>{(w) => <span class="plan-reset">{w()}</span>}</Show>
                     </span>
                 )}</For>
                 {/* Always there, to be measured: out of the row (and unseen) while nothing is folded. */}
@@ -131,14 +132,15 @@ export function PlanCardPlans(p: { plans: RailPlan[] }) {
                     <Show when={plan.asOf}>{(at) => <span class="plan-asof">{at()}</span>}</Show>
                 </header>
                 <Show when={plan.note}>{(n) => <p class="plan-note">{n()}</p>}</Show>
-                <For each={plan.windows} fallback={<p class="plan-empty">Usage shows after a turn</p>}>{(w) => (
+                <For each={plan.windows} fallback={<p class="plan-empty">Usage shows after a turn</p>}>{(w, i) => (<>
+                    <Show when={w.group && w.group !== plan.windows[i() - 1]?.group}><p class="plan-group">{w.group}</p></Show>
                     <div class="plan-row">
                         <span class="plan-label">{w.label}</span>
                         <span class="bar" data-tone={toneOf(w)} aria-hidden="true"><i style={{ width: `${w.reached ? 100 : w.pct ?? 0}%` }} /></span>
                         <span class="plan-value num" data-tone={toneOf(w)}>{w.reached ? "Full" : w.pct !== undefined ? `${w.pct}%` : "–"}</span>
                         <Show when={w.reset ? `Reset ${w.reset}` : w.resets && `Resets ${w.resets}`}>{(r) => <span class="plan-resets" title={r()}>{r()}</span>}</Show>
                     </div>
-                )}</For>
+                </>)}</For>
             </section>
         )}</For>
     );

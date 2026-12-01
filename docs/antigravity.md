@@ -36,13 +36,19 @@ Cavvy can run Google's Antigravity CLI (`agy`) with your Antigravity plan, the w
 - **Titles.** `agy` can't answer a one-off request, so with no `smallModel` set, a session is named after its first prompt.
 - Usage is recorded in tokens only. It's covered by your plan, so no dollar cost is recorded.
 
+## Plan limits
+
+Antigravity's plan has a weekly and a 5-hour limit for each group of models (Gemini; Claude and GPT), and a group's models share them. Cavvy asks `agy -p /usage --output-format json`, which agy 1.5.20 answers by itself with no turn and no tokens, and `agy models` to know which models each group names. It asks when the rail's plan card or Settings → Usage opens, and every ten minutes while a window is connected, as for Claude Code (subscriptions.md). Each check starts agy for about 8 seconds (about 200 MB, measured). agy refuses a model name that doesn't exist before it runs `/usage`, so Cavvy can't guard it that way: it checks the answer instead, and an answer that isn't `/usage`'s own (a turn, or tokens used) isn't read, and agy isn't asked again until Cavvy restarts.
+
+The rail shows the fullest limit that still lets turns run ("13% of the Gemini 5-hour limit"). A group whose limit is used up stops its own models only: it's said in amber ("Gemini limit reached, resets 11:49 AM"), and a session on one of its models says so. Once every group has a limit used up, the plan is at its limit, in red, until the first group's lifts.
+
 ## The agent's credentials
 
 Cavvy never reads, copies or stores Antigravity's sign-in. It starts your installed `agy` with the same environment as any child process, minus Cavvy's own provider keys, and doesn't offer it Cavvy's file system or terminal over ACP. Whether it's signed in comes from what `agy models` prints. Signing in and out (`/logout` inside `agy`) is Antigravity's own.
 
 ## What isn't available
 
-- Several accounts, and plan limits.
+- Several accounts.
 - Cavvy's permission rules and hooks on the agent's own tool calls (they run on calls of Cavvy's tools).
 - Importing its conversations, and its usage logs.
 - One-off requests (titles, goal checks, summaries): set `smallModel` to another provider's model.

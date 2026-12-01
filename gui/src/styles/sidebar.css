@@ -862,6 +862,14 @@
     color: var(--text-2);
 }
 
+/* A model group's name above its windows (Antigravity's "Gemini"). */
+.plan-card .plan-group {
+    margin-top: calc(4 * var(--sp));
+    padding-left: calc(21 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(11.5 * var(--sp));
+}
+
 .plan-value {
     text-align: right;
     font-weight: 500;
