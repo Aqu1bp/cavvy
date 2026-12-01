@@ -186,9 +186,10 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
     test("a new chat doesn't take the folder of one removed as unused; one whose trust was its own is so again, made again", async () => {
         const s = await own("reserve", undefined, true, true);
         try {
-            // Made from someone else's code (a fork's pull request): its trust is its own.
+            // Made from someone else's code (a fork's pull request): its trust is its own, though the user has trusted it.
             trustOwnOnly(s.wt);
-            expect(othersCode(s.wt)).toBe(true);
+            trustFolder(s.wt);
+            expect(othersCode(s.wt)).toBe(false);
             expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true, unused: true })).toMatchObject({ removed: true });
             // A new chat whose first words give the same name: not that folder.
             const next = await s.engine.handle(s.client, "session.create", { cwd: s.main, worktree: { about: "reserve" } }) as SessionSnapshot;

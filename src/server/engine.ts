@@ -33,7 +33,7 @@ import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
 import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
-import { forgetTrustInside, isTrusted, othersCode, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustUntilExit } from "../config/trust";
+import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustIsOwn, trustUntilExit } from "../config/trust";
 import { fireHooks } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
@@ -2699,7 +2699,7 @@ export class Engine {
             const untouched = unused ? await this.unusedWorktree(id, cwd, found).catch(() => undefined) : undefined;
             if (unused && !untouched) throw new RpcError("Something changed in this session's worktree.", "not_unused");
             // Removing it forgets that its trust is its own: kept with it, for when it's made again.
-            const ownTrust = untouched && othersCode(wt) ? { ownTrust: true as const } : {};
+            const ownTrust = untouched && trustIsOwn(wt) ? { ownTrust: true as const } : {};
             const keep = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: !untouched });
             if (keep) return done(false, keep.reason, keep.code);
             const rt = this.runtimes.get(id);
