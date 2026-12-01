@@ -55,8 +55,8 @@ test("an MCP server approved in the main checkout is approved in its session wor
     expect(mcpFingerprint({ ...server, args: ["other.js"] }, wt)).not.toBe(mcpFingerprint(server, main));
     // Declared in the main checkout, run in a worktree: where it runs counts, as it is.
     expect(mcpFingerprint({ ...server, cwd: wt }, main)).not.toBe(mcpFingerprint(server, main));
-    // In the worktree, pinned to the main checkout's src or relative to the worktree: not the same server.
-    expect(mcpFingerprint({ ...server, cwd: join(main, "src") }, wt)).not.toBe(mcpFingerprint({ ...server, cwd: "src" }, wt));
+    // Pinned to a folder in the main checkout: the same approval from the main checkout and its worktrees, as it runs there.
+    expect(mcpFingerprint({ ...server, cwd: join(main, "src") }, wt)).toBe(mcpFingerprint({ ...server, cwd: join(main, "src") }, main));
 });
 
 test("other worktrees, and a folder that only looks like one, keep their own", async () => {

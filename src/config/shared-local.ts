@@ -113,13 +113,10 @@ export function localFolderOf(path: string): string {
 
 /**
  * A folder a server runs in (`p`), for its approval, declared in the worktree `s` maps: inside it, the same place in
- * the main checkout; in the main checkout itself, said to be (from a worktree it isn't where the worktree's own copy
- * would run: an entry pinned there and one relative to the worktree aren't the same); anywhere else, as it is.
+ * the main checkout; anywhere else (the main checkout itself, named outright), as it is, as the main checkout has it.
  */
 export function runPlace(p: string, s: { worktree: string; main: string } | undefined): string {
     if (!s) return p;
     const wt = real(s.worktree);
-    const main = real(s.main);
-    if (isInside(p, wt)) return join(main, relative(wt, p));
-    return isInside(p, main) ? `main checkout: ${p}` : p;
+    return isInside(p, wt) ? join(real(s.main), relative(wt, p)) : p;
 }
