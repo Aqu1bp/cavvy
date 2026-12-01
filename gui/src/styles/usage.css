@@ -311,9 +311,17 @@
     gap: calc(12 * var(--sp));
 }
 
+/* Wide enough for the longest of Claude Code's ("Weekly Sonnet") on one line. */
 .limit-label {
     flex: none;
-    width: calc(72 * var(--sp));
+    width: calc(96 * var(--sp));
+}
+
+/* A model group's name above its windows (Antigravity's "Gemini"). */
+.limit-group {
+    padding: calc(10 * var(--sp)) calc(14 * var(--sp)) 0;
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
 }
 
 .limit-pct {

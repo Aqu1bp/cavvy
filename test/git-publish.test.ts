@@ -120,6 +120,12 @@ test("fake gh creates editable draft PR after local push, redacts prefill and ou
     expect((await gitPrState(cwd))?.state).toBe("merged");
 });
 
+test("on no branch there's no pull request to look for: none, not an error", async () => {
+    const { cwd } = repo(true);
+    git(cwd, "checkout", "-q", "--detach");
+    expect(await gitPrState(cwd)).toBeUndefined();
+});
+
 test("unauthenticated gh offers compare and refuses PR creation before push", async () => {
     const { cwd, state } = repo(true); process.env.FAKE_PUBLISH_MODE = "unauthenticated";
     const preview = await gitPublishInfo(cwd);

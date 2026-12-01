@@ -34,6 +34,8 @@ export interface SessionMeta {
     forkOf?: ForkOrigin;
     /** Started by another session's agent (src/agent/peers.ts StartSession): its id. Such a session can't start more. */
     startedBy?: string;
+    /** The folder it was started from, when Cavvy made it a worktree of its own there: the project it's listed under. */
+    from?: string;
 }
 
 export interface ForkOrigin {
@@ -143,7 +145,11 @@ export type Line =
     /** `model` refused a request for the images of the messages at `indexes` (see refuseImages). Older versions skip these lines. */
     | { t: "imagesRefused"; model: string; indexes: number[] }
     /** The other worktree of its repository the agent works in now (it entered one); null when it's back in the session's folder. Older versions skip these lines. */
-    | { t: "workdir"; path: string | null };
+    | { t: "workdir"; path: string | null }
+    /** A worktree its calls made (worktree-owners.ts): its folder, and when git made it (ms). Older versions skip these lines. */
+    | { t: "made"; path: string; at: number }
+    /** Its calls from before worktrees were recorded as they were made have been matched with them (Runtime.backfillMade). */
+    | { t: "madeScanned" };
 
 /**
  * Where an imported session came from. It stays in the file for good, so the
@@ -245,6 +251,8 @@ export interface SessionSummary {
     model?: string;
     /** Its last turn didn't finish: stopped, or cut off (Cavvy quit or stopped while it worked). */
     stopped?: true;
+    /** SessionMeta.from. */
+    from?: string;
 }
 
 /** A new session's id: when it was made, and a random suffix. */
@@ -367,6 +375,10 @@ export class Session {
     planLinks: PlanLink[] = [];
     /** The other worktree of its repository the agent works in now (setWorkdir), as last written; unset in the session's own folder. */
     workdir?: string;
+    /** The worktrees its calls made (addMade), in the order it made them. */
+    made: { path: string; at: number }[] = [];
+    /** Its earlier calls were matched with the worktrees made then (setMadeScanned). */
+    madeScanned = false;
     /** Where each native thread lives (its home, and that home's history), separate from the public resume map. */
     private backendPlaces = new Map<string, AccountPlace>();
     /** Native threads set aside for their places (ParkedBackend). */
@@ -674,6 +686,20 @@ export class Session {
         if (this.workdir === path) return;
         this.workdir = path;
         this.write({ t: "workdir", path: path ?? null });
+    }
+
+    /** Its calls made the worktree at `path` (made at `at`, ms). Written once. */
+    addMade(path: string, at: number) {
+        if (this.made.some((m) => m.path === path && m.at === at)) return;
+        this.made.push({ path, at });
+        this.write({ t: "made", path, at });
+    }
+
+    /** Its earlier calls were matched with the worktrees made while they ran: not again. */
+    setMadeScanned() {
+        if (this.madeScanned) return;
+        this.madeScanned = true;
+        this.write({ t: "madeScanned" });
     }
 
     /** Keep a note of how the current turn ended (redacted, like everything written), with what it is (NoticeData). */
@@ -1018,6 +1044,8 @@ export class Session {
             fastMode: this.savedFastMode,
             title: this.title,
             workdir: this.workdir,
+            made: this.made,
+            madeScanned: this.madeScanned,
             goal: this.goal,
             plans: this.plans,
             planLinks: this.planLinks,
@@ -1048,6 +1076,9 @@ export class Session {
         this.fastMode = this.savedFastMode = st.fastMode;
         this.title = st.title;
         this.workdir = st.workdir;
+        // A checkpoint from before these were kept: none (its lines come after it, if any).
+        this.made = st.made ?? [];
+        this.madeScanned = st.madeScanned ?? false;
         this.goal = st.goal;
         this.plans = st.plans;
         this.planLinks = st.planLinks;
@@ -1116,7 +1147,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it
@@ -1225,6 +1256,8 @@ export class Session {
             else if (l.t === "fastMode" && typeof l.enabled === "boolean") s.fastMode = s.savedFastMode = l.enabled;
             else if (l.t === "title") s.title = l.title;
             else if (l.t === "workdir") s.workdir = typeof l.path === "string" && l.path ? l.path : undefined;
+            else if (l.t === "made" && typeof l.path === "string" && l.path && typeof l.at === "number" && !s.made.some((m) => m.path === l.path && m.at === l.at)) s.made.push({ path: l.path, at: l.at });
+            else if (l.t === "madeScanned") s.madeScanned = true;
             else if (l.t === "goal") s.goal = validGoal(l.goal);
             else if (l.t === "imagesRefused" && typeof l.model === "string" && Array.isArray(l.indexes)) {
                 for (const i of l.indexes) if (typeof i === "number" && s.messages[i]) markRefused(s.messages[i]!, l.model);
@@ -1319,6 +1352,8 @@ interface SessionState {
     fastMode?: boolean;
     title?: string;
     workdir?: string;
+    made?: { path: string; at: number }[];
+    madeScanned?: boolean;
     goal?: GoalRecord;
     plans: PresentedPlan[];
     planLinks: PlanLink[];
@@ -1782,6 +1817,7 @@ function lastOf(m: Message, before?: SessionHead["last"]): SessionHead["last"] {
 
 interface SessionHead {
     cwd?: string;
+    from?: string;
     title?: string;
     /** The model it last used ("provider:id"). */
     model?: string;
@@ -1997,7 +2033,10 @@ function readHeadLine(raw: string, head: SessionHead) {
     } catch {
         return;
     }
-    if (l.t === "meta") head.cwd = l.cwd;
+    if (l.t === "meta") {
+        head.cwd = l.cwd;
+        if (typeof l.from === "string") head.from = l.from;
+    }
     else if (l.t === "title") head.title = l.title;
     else if (l.t === "model") head.model = l.model;
     else if (l.t === "worked" && typeof l.at === "number" && Number.isFinite(l.at)) head.workedAt = Math.max(head.workedAt ?? -Infinity, l.at);
@@ -2197,6 +2236,7 @@ export function listAllSessions(limit = 200, o: { match?: (s: SessionSummary) =>
             messages: head.count,
             model: head.model,
             ...(head.last === "stopped" || head.last === "open" ? { stopped: true as const } : {}),
+            ...(head.from ? { from: head.from } : {}),
         };
         return !o.match || o.match(s) ? s : undefined;
     }, o.maxRead, o.capped);

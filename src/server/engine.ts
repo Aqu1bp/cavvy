@@ -20,7 +20,7 @@ import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
 import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
-import { mergeLimits, type MergeHow } from "../backends/limits";
+import { limitAccountLabel, mergeLimits, type MergeHow } from "../backends/limits";
 import { Terminals } from "./terminals";
 import { deleteScript, findScript, findSetupScript, listScripts, markUsed, reorderScripts, saveScript } from "./scripts";
 import { checkGrant, SetupTickets, setupTrusted } from "./setup";
@@ -32,8 +32,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "pat
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
-import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
-import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession } from "../config/trust";
+import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustIsOwn, trustUntilExit } from "../config/trust";
 import { fireHooks } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
@@ -63,16 +63,17 @@ import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials
 import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
 import { gitRoot, gitBranch } from "../util/git";
-import { createWorktreeWithHooks, currentBase, ignoredWaiting, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, runRemoval, suggestBranch, unpushedReason, type Removal } from "./worktrees";
+import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runRemoval, suggestBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
-import { billingOf, parseRunRequest, startRun, type RunHost, type RunRecord } from "./runs";
+import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
 import { readRegular } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
 import { holderOf } from "../agent/turn-places";
+import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
-import { maskKey, redact } from "../util/redact";
+import { maskKey, redact, redactPrefix } from "../util/redact";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
@@ -228,8 +229,14 @@ const RECENT_CLI_MS = 2 * 60_000;
 const UNLOAD_AFTER_MS = 30_000;
 /** How long a closed side chat can be brought back (the toast's Undo, which waits while it's pointed at). */
 const SIDE_CHAT_UNDO_MS = 60_000;
-/** A plan reported or checked this recently isn't asked again (refreshLimits): a check costs Claude Code a process of its own for a few seconds. Changeable for tests. */
-export const limitTiming = { freshMs: 3 * 60_000 };
+/**
+ * When plans are asked where they stand (refreshLimits): a check costs Claude Code a process of its own for a few
+ * seconds. `freshMs`: one reported or checked this recently isn't asked again when its usage is opened. While a
+ * window is connected, every `tickMs` the accounts whose oldest figure (or last check) is `everyMs` old are asked,
+ * one at a time; after a check that said nothing, once more `retryMs` later (a computer just awake, not online
+ * yet), then every `everyMs` again. Changeable for tests.
+ */
+export const limitTiming = { freshMs: 3 * 60_000, everyMs: 10 * 60_000, retryMs: 2 * 60_000, tickMs: 60_000 };
 /** A plan check (Engine.refreshPlan): queued, then running; stopped by `abort`. */
 interface LimitJob {
     provider: string;
@@ -238,6 +245,15 @@ interface LimitJob {
 }
 /** Plan checks that run at once, across accounts (each of Claude Code's is a process of a few hundred MB). */
 const LIMIT_CHECKS_AT_ONCE = 2;
+/** How a plan is asked where it stands (Engine.refreshLimits). */
+interface PlanCheck {
+    /** How old the account's oldest figure, or its last check, must be for it to be asked: limitTiming.freshMs unless given. */
+    olderThan?: number;
+    /** Its sign-in and plan are asked for too (a plan changed since: its name), when last asked limitTiming.everyMs ago. */
+    status?: boolean;
+    /** Nobody asked (limitsTick): a window that has reset since is no reason to ask, as the meter shows a reset by itself. */
+    background?: boolean;
+}
 /** Deleted sessions older than a week are purged at start and this often. */
 const PURGE_EVERY_MS = 60 * 60 * 1000;
 /** How long without a turn running before the server hands memory back (idleNow). */
@@ -295,7 +311,16 @@ interface GuiStore extends SnoozeStore, SettleStore {
     settled?: string[];
     /** Sessions started together from one prompt (runs.start), newest first. */
     runs?: RunRecord[];
+    /** Worktrees removed with nothing in them as their sessions were archived (archiveAndRemove), by session, oldest first: made again as the session's opened. */
+    unusedRemoved?: Record<string, UnusedRemoved>;
 }
+
+/** `restoredAt`: its Git entry's time once it's made again (putBackWorktree), till its session's opened. */
+/** `ownTrust`: its trust was its own (someone else's code: trustOwnOnly), and is again once it's made again. */
+interface UnusedRemoved { main: string; path: string; marker: WorktreeMarker; restoredAt?: number; ownTrust?: true }
+
+/** Worktrees removed as unused remembered; an older one's session can't be opened again (its folder's gone), as before. */
+const MAX_UNUSED_REMOVED = 500;
 
 /** Runs remembered; an older run's sessions are listed on their own. */
 const MAX_RUNS = 50;
@@ -493,6 +518,12 @@ export class Engine {
     readonly titles = new TitleQueue();
     readonly clients = new Set<EngineClient>();
     readonly workspaces = new Map<string, Workspace>();
+
+    /** `cwd`'s settings changed: each open folder that reads its local file (a worktree made for a session shares its main checkout's) again. */
+    localSettingsChanged(cwd: string) {
+        const file = paths.localSettings(cwd);
+        for (const ws of this.workspaces.values()) if (ws.cwd === cwd || paths.localSettings(ws.cwd) === file) ws.reload();
+    }
     readonly runtimes = new Map<string, Runtime>();
     /** Forks being made (forkSession): a call on one waits until it's made, and fails as making it did. */
     private forking = new Map<string, Promise<Runtime>>();
@@ -564,7 +595,10 @@ export class Engine {
     /** Sessions whose plan is being taken to a worktree, and sessions being archived with theirs: one at a time each. */
     private implementing = new Set<string>();
     private archiving = new Set<string>();
+    /** Worktrees being made again as their sessions open (putBackWorktree), by session. */
+    private puttingBack = new Map<string, Promise<{ path: string; at?: number }>>();
     private purgeTimer?: ReturnType<typeof setInterval>;
+    private limitTimer?: ReturnType<typeof setInterval>;
     /** Wakes snoozed sessions: the one timer, set for the next one due (snooze.ts). */
     private readonly alarm = new Alarm({ now: () => this.now(), fire: () => this.sweep(), maxDelayMs: ALARM_MAX_MS });
     private now(): number {
@@ -635,6 +669,9 @@ export class Engine {
         this.sweep();
         this.purgeTimer = setInterval(() => purgeTrash(), PURGE_EVERY_MS);
         this.purgeTimer.unref?.();
+        // Plans are kept current while a window is there to show them (limitsTick).
+        this.limitTimer = setInterval(() => void this.limitsTick(), limitTiming.tickMs);
+        this.limitTimer.unref?.();
     }
 
     /**
@@ -742,6 +779,7 @@ export class Engine {
         for (const pending of this.openingTerminals.values()) pending.cancelled = true;
         const terminalsStopped = this.terminals.stop();
         clearInterval(this.purgeTimer);
+        clearInterval(this.limitTimer);
         this.alarm.stop();
         clearTimeout(this.shrinkTimer);
         this.stopKeybindings?.();
@@ -1198,6 +1236,7 @@ export class Engine {
             askTrust: exists && !found.length && !this.declined.has(p) && !trustedByUser(p),
             branch: git ? gitBranch(p) : undefined,
             git,
+            ...(git ? { ownWorktree: true as const } : {}),
             openedAt: readStore().recent?.find((r) => r.path === p)?.at,
         };
     }
@@ -1218,16 +1257,22 @@ export class Engine {
         return this.inspectProject(p);
     }
 
+    /** What in the folder can run commands; refused (needs_trust) while the user hasn't trusted it or opened it without. */
+    private checkTrust(p: string): string[] {
+        const found = projectConfigSummary(p);
+        if (!isTrusted(p) && found.length && !this.declined.has(p)) {
+            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
+        }
+        return found;
+    }
+
     workspaceFor(cwd: string): Workspace {
         const p = resolve(cwd);
         if ([...this.removing].some((dir) => within(dir)(p))) throw new RpcError(`${p} is being removed.`, "busy");
         const existing = this.workspaces.get(p);
         if (existing) return existing;
         let trusted = isTrusted(p);
-        const found = projectConfigSummary(p);
-        if (!trusted && found.length && !this.declined.has(p)) {
-            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
-        }
+        const found = this.checkTrust(p);
         if (!trusted && !found.length) {
             // Nothing to protect yet; rules the user adds later this run come from them.
             trustForSession(p);
@@ -1307,7 +1352,8 @@ export class Engine {
         for (const r of readStore().recent ?? []) seen.set(r.path, Math.max(seen.get(r.path) ?? 0, r.at));
         for (const [path, at] of this.usedAt) seen.set(path, Math.max(seen.get(path) ?? 0, at));
         // Projects you've used from the terminal show up too.
-        for (const s of listAllSessions(60)) if (!seen.has(s.cwd)) seen.set(s.cwd, s.updatedAt);
+        // A session in a worktree of its own counts for the project it was started from.
+        for (const s of listAllSessions(60)) if (!seen.has(s.from ?? s.cwd)) seen.set(s.from ?? s.cwd, s.updatedAt);
         return [...seen]
             .sort((a, b) => b[1] - a[1])
             .slice(0, 16)
@@ -1340,7 +1386,7 @@ export class Engine {
         return {
             id: rt.id,
             cwd: rt.ws.cwd,
-            projectName: basename(rt.ws.cwd) || rt.ws.cwd,
+            projectName: basename(rt.session.meta.from ?? rt.ws.cwd) || rt.ws.cwd,
             title: rt.title ?? rt.firstPrompt()?.replace(/\s+/g, " ").slice(0, 120) ?? "New session",
             createdAt: rt.session.meta.createdAt,
             // Its file's time can be a moment later (a turn's end, saved once the turn is put away).
@@ -1356,6 +1402,7 @@ export class Engine {
             settled: lists.settled.has(rt.id),
             model: rt.session.model,
             live: true,
+            ...(rt.session.meta.from ? { from: rt.session.meta.from } : {}),
             run: run ? { ...run, outcome: runOutcome(rt) } : undefined,
             ...snoozeOf(rt.id, lists),
         };
@@ -1368,7 +1415,7 @@ export class Engine {
         const out = new Map<string, SessionSummary>();
         // Only the list asked for is read: the other side of `archived` grows with history.
         for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived })) {
-            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, run: runs.get(s.id), ...snoozeOf(s.id, lists) });
+            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.from ?? s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, ...(s.from ? { from: s.from } : {}), run: runs.get(s.id), ...snoozeOf(s.id, lists) });
         }
         for (const rt of this.runtimes.values()) {
             if (rt.guest || rt.side || (!rt.session.messageCount && !rt.busy) || arch.has(rt.id) !== archived) continue;
@@ -1435,22 +1482,68 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
         const session = Session.create(p);
         // Kept in its first line, so it lasts through compaction and restarts (StartSession's bound on chains).
         if (opts.startedBy) session.meta.startedBy = opts.startedBy;
+        if (opts.from) session.meta.from = opts.from;
         // Apply inherited selections before Runtime starts model setup; native threads stay fresh.
         for (const [provider, id] of Object.entries(opts.accounts ?? {})) session.setAccount(provider, id);
         const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.defaultMode(ws);
         const rt = new Runtime(this, ws, session, { mode, resumed: false, guestOf: opts.guestOf });
         this.runtimes.set(rt.id, rt);
-        if (!opts.unlisted) this.remember(p);
+        if (!opts.unlisted) this.remember(opts.from ?? p);
         await rt.ready.catch(() => undefined);
         if (opts.model) await rt.setModel(opts.model);
         return rt;
+    }
+
+    /**
+     * A new session in a worktree of its own: on no branch (its agent makes one, OWN_WORKTREE_NOTE), at the folder's
+     * commit (or origin/HEAD, as the `worktree.baseRef` setting says), named from `about` (its first message), where
+     * `cavvy --worktree` puts one.
+     * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
+     * start leaves no worktree behind.
+     */
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId }): Promise<Runtime> {
+        const from = resolve(expandHome(cwd));
+        if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
+        this.checkTrust(from);
+        const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
+        const { branchPrefix, baseRef } = worktreeSettings(settings);
+        let wt;
+        try {
+            // Not in the folder of one removed as unused: opened again, that one's made again there (putBackWorktree).
+            const removed = Object.values(readStore().unusedRemoved ?? {}).map((r) => r.path);
+            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef, detached: true, reserved: removed }, this.o.log);
+        } catch (e) {
+            // Trust is asked as for the folder itself.
+            if (e instanceof RpcError && e.code === "needs_trust") throw e;
+            // Not in a Git repository (as Git says now: one made there since it was looked at counts): the folder itself.
+            if (e instanceof RpcError && e.code === "not_git") return await this.createSession(from, opts);
+            // Anything else: the window offers to work in the folder instead.
+            throw new RpcError(`Couldn't make a worktree: ${redact((e as Error)?.message ?? String(e))}`, "worktree_failed");
+        }
+        // The folder as the user left it: opened without its configuration, or trusted (the same files, in a worktree
+        // that isn't inside it), for this run, as the terminal carries it.
+        if (this.declined.has(from)) this.declined.add(wt.cwd);
+        else if (trustedByUser(from) && !isTrusted(wt.cwd) && wt.sameFolder && baseRef === "head") trustUntilExit(wt.cwd);
+        try {
+            const rt = await this.createSession(wt.cwd, { ...opts, from });
+            // Its own, as a worktree one of its calls made is: the header counts its branch.
+            const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
+            if (made) rt.addOwnWorktree(made.path, made.at);
+            return rt;
+        } catch (e) {
+            await removeIfPristine({ main: wt.main, path: wt.path, ignoredIsWork: false }, this.o.log).catch(() => undefined);
+            // Trust in the folder it was asked from didn't reach the new checkout (one outside it, from another commit):
+            // trusting that folder again wouldn't help, working in it would.
+            if (e instanceof RpcError && e.code === "needs_trust") throw new RpcError(`Couldn't make a worktree: ${e.message}`, "worktree_failed");
+            throw e;
+        }
     }
 
     /** Each session's wake memory (wakes.ts WakeMemory), kept while the server runs: closing a session doesn't lift Esc or the hourly limit. */
@@ -1825,7 +1918,7 @@ export class Engine {
         let rt: Runtime;
         try {
             // Its worktree removed, say: its tools, shells and hooks would all fail there.
-            if (!isDir(session.meta.cwd)) throw new RpcError(`This session's folder, ${session.meta.cwd}, no longer exists (if it was a worktree, it was removed; its branch is still in the repository). The conversation is saved, but it can't be opened without its folder.`, "folder_missing");
+            if (!isDir(session.meta.cwd)) throw new RpcError(`This session's folder, ${session.meta.cwd}, no longer exists. The conversation is saved, but it can't be opened without its folder.`, "folder_missing");
             const ws = this.workspaceFor(session.meta.cwd);
             rt = new Runtime(this, ws, session, { mode: this.defaultMode(ws), resumed: true });
         } catch (e) {
@@ -1883,8 +1976,15 @@ export class Engine {
         // Nothing of it was ever saved (only a ! command ran in it, say): there's no file to open it from again,
         // so the windows that list it are told it's gone, not left with a row that opens nothing.
         if (!existsSync(rt.session.path)) this.broadcast({ type: "sessions.remove", id });
+        const own = rt.session.meta.from && !rt.session.messages.length && rt.session.made.some((m) => within(m.path)(rt.ws.cwd));
         const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides])
-            .then(() => undefined)
+            .then(async () => {
+                if (!own) return;
+                // Closed: its folders no longer hold the worktree (removeWorktree's check), while opening it again
+                // still waits for this.
+                if (this.closing.get(id) === done) this.closingIn.delete(id);
+                await this.removeOrphan(id, rt.session.path, rt.ws.cwd).catch(() => undefined);
+            })
             .finally(() => {
                 if (this.closing.get(id) === done) {
                     this.closing.delete(id);
@@ -1894,6 +1994,19 @@ export class Engine {
         this.closing.set(id, done);
         this.closingIn.set(id, rt.folders);
         return done;
+    }
+
+    /**
+     * Made in a worktree of its own and never saved (its window went away as it was made): nothing lists it or can
+     * open it again, so once it's closed its worktree goes, as an unused one does when archived (unusedWorktree).
+     */
+    private async removeOrphan(id: string, file: string, cwd: string): Promise<void> {
+        const found = managedWorktreeOf(cwd);
+        const unused = async () => !existsSync(file) && found !== undefined && (await this.unusedWorktree(id, cwd, found)) !== undefined;
+        if (!found || !(await unused())) return;
+        await this.removeWorktree(cwd, found.worktree.path, undefined, async () => {
+            if (!(await unused())) throw new RpcError("Something changed in this session's worktree, so it stays.", "not_unused");
+        });
     }
 
     private unloadLater(id: string) {
@@ -2471,6 +2584,41 @@ export class Engine {
     // Archiving a session in a managed worktree, and removing the worktree with it
 
     /** A session's folder, live or from its file, and the file (for whether another process has it open). */
+    /**
+     * A session whose worktree was removed with nothing in it as it was archived: its worktree made again, as it was,
+     * before it's opened (after Undo, say). Its folder and Git entry's time (for #395's records), until it's opened.
+     */
+    /** Nothing to put back: undefined at once, so an open with none goes on before anything else can (a delete). */
+    private putBackWorktree(id: string): Promise<{ path: string; at?: number }> | undefined {
+        let run = this.puttingBack.get(id);
+        if (!run) {
+            const removed = readStore().unusedRemoved?.[id];
+            if (!removed || !within(removed.path)(this.sessionWhere(id).cwd)) return undefined;
+            const entry = async () => (await madeWorktrees(removed.main).catch((): MadeWorktree[] => [])).find((w) => w.path === removed.path);
+            const back = async () => {
+                // Made again before (its session's open failed after, say): that one, not another made in its folder since.
+                if (isDir(removed.path)) {
+                    const at = (await entry())?.at;
+                    if (removed.restoredAt === undefined || at !== removed.restoredAt) throw new RpcError("Something else is in its folder now.", "path_exists");
+                    return { path: removed.path, at };
+                }
+                await restoreWorktree(removed, this.o.log);
+                const at = (await entry())?.at;
+                updateStore((s) => {
+                    const r = s.unusedRemoved?.[id];
+                    if (r) r.restoredAt = at;
+                });
+                return { path: removed.path, at };
+            };
+            run = back().finally(() => this.puttingBack.delete(id));
+            this.puttingBack.set(id, run);
+        }
+        return run.catch((e) => {
+            if (e instanceof RpcError && e.code === "needs_trust") throw e;
+            throw new RpcError(`This session's worktree was removed when it was archived, and couldn't be made again: ${(e as Error).message} The conversation is saved.`, "folder_missing");
+        });
+    }
+
     private sessionWhere(id: string): { cwd: string; file?: string } {
         const rt = this.runtimes.get(id);
         const file = findSessionAnywhere(id);
@@ -2486,7 +2634,8 @@ export class Engine {
      * still working or open elsewhere, a lock, and commits no remote branch has.
      * Changes in the worktree are Git's to refuse, at removal.
      */
-    private async keepReason(client: EngineClient, id: string, file: string | undefined, cwd: string, wt: WorktreeInfo): Promise<{ reason: string; code: string } | undefined> {
+    /** `unpushed: false`: commits aren't looked at (an unused worktree has none of its own). */
+    private async keepReason(client: EngineClient, id: string, file: string | undefined, cwd: string, wt: WorktreeInfo, o: { unpushed?: boolean } = {}): Promise<{ reason: string; code: string } | undefined> {
         const rt = this.runtimes.get(id);
         if (rt && !rt.idle) return { reason: "This session is still working, or waiting for you. Stop it, or let it finish, to remove its worktree.", code: "running" };
         if ([...this.clients].some((c) => c !== client && c.subs.has(id))) return { reason: "This session is open in another window. Close it there to remove its worktree.", code: "open_elsewhere" };
@@ -2497,6 +2646,11 @@ export class Engine {
         // Its own side chat (open, or closed and kept for Undo) goes with it: not another session.
         if ([...this.runtimes.values()].some((r) => r.id !== id && r.side?.of !== id && inside(r.ws.cwd))) return { reason: "Another open session works in this worktree, so it stays.", code: "shared" };
         if (wt.locked !== undefined) return { reason: `The worktree is locked${wt.locked ? ` (${wt.locked})` : ""}.`, code: "locked" };
+        return o.unpushed === false ? undefined : await this.unpushedKeep(cwd, wt);
+    }
+
+    /** Commits at the worktree's HEAD no remote branch has keep it. */
+    private async unpushedKeep(cwd: string, wt: WorktreeInfo): Promise<{ reason: string; code: string } | undefined> {
         try {
             const why = await unpushedReason({ path: cwd, worktree: wt.path });
             return why ? { reason: why, code: "unpushed" } : undefined;
@@ -2512,8 +2666,31 @@ export class Engine {
         const found = isDir(cwd) ? managedWorktreeOf(cwd) : undefined;
         if (!found) return { removable: false };
         const worktree = { path: found.worktree.path, branch: found.worktree.branch, main: found.main };
-        const keep = await this.keepReason(client, id, file, cwd, found.worktree);
+        const kept = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: false });
+        if (kept) return { worktree, removable: false, reason: kept.reason };
+        if (await this.unusedWorktree(id, cwd, found).catch(() => undefined)) return { worktree, removable: true, unused: true };
+        const keep = await this.unpushedKeep(cwd, found.worktree);
         return keep ? { worktree, removable: false, reason: keep.reason } : { worktree, removable: true };
+    }
+
+    /**
+     * The worktree the session works in, if nothing in it would be lost (no changes, no commits of its own, no ignored
+     * files, still at its base), Cavvy made it (its marker), and `worktree.cleanup` is "auto": its marker, to remove it and
+     * its branch without asking.
+     */
+    private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }): Promise<WorktreeMarker | undefined> {
+        // As the setting is now, not as an open workspace last read it; asked, not assumed, while a file that could hold
+        // it can't be read.
+        if ((["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
+        if (worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
+        const marker = readMarker(found.worktree.path);
+        if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;
+        // Another session works there, an archived one too (opened again, it needs the folder): asked, not removed.
+        if (listAllSessions(Infinity, { match: (s) => s.id !== id && within(found.worktree.path)(s.cwd) }).length) return undefined;
+        const rt = this.runtimes.get(id);
+        const others = [...[...this.runtimes.values()].filter((r) => r !== rt && r.side?.of !== id).flatMap((r) => r.folders), ...[...this.closingIn.values()].flat(), ...heldSessionFolders()];
+        const { work } = await worktreeWork({ main: found.main, path: found.worktree.path, marker, inUse: (dir) => others.some(within(dir)) }, this.o.log);
+        return isPristine(work) ? marker : undefined;
     }
 
     /**
@@ -2526,7 +2703,8 @@ export class Engine {
      * the window that asked, is closed properly first: removal refuses while
      * one is open there.
      */
-    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string): Promise<ArchiveResult> {
+    /** `unused`: only as archiveOffer's `unused` said, checked again: else nothing's done (`code` "not_unused"), and the window asks. */
+    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string, unused?: boolean): Promise<ArchiveResult> {
         if (this.archiving.has(id)) throw new RpcError("This session is already being archived.", "busy");
         this.archiving.add(id);
         try {
@@ -2539,7 +2717,12 @@ export class Engine {
                 this.setFlag(id, "archived", true);
                 return { archived: true, removed, kept, code, worktree: wt, main: found.main, closed };
             };
-            const keep = await this.keepReason(client, id, file, cwd, found.worktree);
+            // Its branch goes too, only while it's still where it started (deleteBranchAtBase): nothing on it to lose, pushed or not.
+            const untouched = unused ? await this.unusedWorktree(id, cwd, found).catch(() => undefined) : undefined;
+            if (unused && !untouched) throw new RpcError("Something changed in this session's worktree.", "not_unused");
+            // Removing it forgets that its trust is its own: kept with it, for when it's made again.
+            const ownTrust = untouched && trustIsOwn(wt) ? { ownTrust: true as const } : {};
+            const keep = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: !untouched });
             if (keep) return done(false, keep.reason, keep.code);
             const rt = this.runtimes.get(id);
             // As removal will see it, but with this session not counting yet: it's still open, and only closed once nothing needs asking.
@@ -2569,7 +2752,9 @@ export class Engine {
             }
             try {
                 const r = await this.removeWorktree(cwd, wt, deleteIgnored, async () => {
-                    const why = await unpushedReason({ path: cwd, worktree: wt });
+                    // Unused: checked again here, with the folder reserved (worktreeWork's HEAD and branch at its base).
+                    if (untouched && !(await this.unusedWorktree(id, cwd, found).catch(() => undefined))) throw new RpcError("Something changed in this session's worktree, so it stays.", "not_unused");
+                    const why = untouched ? undefined : await unpushedReason({ path: cwd, worktree: wt });
                     if (why) throw new RpcError(why, "unpushed");
                     // Closing the runtime and checking Git both yield: another saved session may have
                     // been restored meanwhile. Check all sessions while new opens are reserved out.
@@ -2577,6 +2762,16 @@ export class Engine {
                     if (other) throw new RpcError(`“${other.title}” also works in this worktree, so it stays.`, "shared");
                 });
                 if (!r.removed) return done(false, "Its ignored files changed while you were deciding, so it was kept. Remove it from the worktree picker to see them again.", "ignored_changed");
+                if (untouched) {
+                    if (untouched.branch !== undefined) deleteBranchAtBase(found.main, untouched.branch, untouched.base);
+                    // Opened again, it's made again (putBackWorktree).
+                    updateStore((s) => {
+                        const list = { ...s.unusedRemoved };
+                        delete list[id];
+                        list[id] = { main: found.main, path: wt, marker: untouched, ...ownTrust };
+                        s.unusedRemoved = Object.fromEntries(Object.entries(list).slice(-MAX_UNUSED_REMOVED));
+                    });
+                }
                 return done(true);
             } catch (e) {
                 if (e instanceof RpcError) return done(false, e.message, e.code);
@@ -2599,6 +2794,9 @@ export class Engine {
         if (prev && prev.at > limits.at) return;
         const merged = mergeLimits(prev, limits, partial, o);
         this.limits.set(key, merged);
+        // Heard from: its checks that said nothing are behind it.
+        this.limitMisses.delete(key);
+        this.limitWhy.delete(key);
         this.saveLimits();
         this.broadcast({ type: "limits", limits: merged });
     }
@@ -2643,6 +2841,11 @@ export class Engine {
     /** Plan checks queued or running (limits.refresh), and when each account's last one started: by planLimitKey. */
     private limitJobs = new Map<string, LimitJob>();
     private limitAsked = new Map<string, number>();
+    /** When each account's sign-in and plan were last asked for. */
+    private statusAsked = new Map<string, number>();
+    /** Each account's checks in a row that said nothing, and the reason last logged for it. */
+    private limitMisses = new Map<string, number>();
+    private limitWhy = new Map<string, string>();
     /** Every check not settled yet, including one stopped by its account's removal: the server waits for them as it stops. */
     private limitUnsettled = new Set<Promise<void>>();
     /** Checks running now, and those waiting for one of the LIMIT_CHECKS_AT_ONCE places. */
@@ -2651,52 +2854,104 @@ export class Engine {
 
     /**
      * Where the plans stand now, asked of the CLIs without a turn (checkPlanLimits): when their usage is opened (the
-     * rail's card, Settings → Usage). `plans`: those accounts, else every account of each CLI turned on. An account
-     * has one check at a time (asked again meanwhile, that one answers), and isn't asked again while the oldest
-     * figure shown for it (or its last check) is a few minutes old, unless one of its windows has reset since. A
-     * couple of checks run at a time (Claude Code's take a process of a few hundred MB each). What a check can't
-     * read leaves the last report.
+     * rail's card, Settings → Usage), and as time passes while a window is connected (limitsTick). `plans`: those
+     * accounts, else every account of each CLI turned on. An account has one check at a time (asked again meanwhile,
+     * that one answers), and isn't asked again while the oldest figure shown for it (or its last check) is a few
+     * minutes old (PlanCheck.olderThan), unless, when its usage is opened, one of its windows has reset since. A couple of checks run at a time
+     * (Claude Code's take a process of a few hundred MB each). What a check can't read leaves the last report.
      */
-    refreshLimits(plans?: { provider: string; accountId?: string }[]): Promise<void> {
-        const which = plans ?? AGENT_CLIS.filter((d) => readAgentConfig(d.id)).flatMap((d) => cliAccounts(d.id).filter((a) => !a.invalid).map((a) => ({ provider: d.id, accountId: a.id })));
-        return Promise.all(which.map((p) => this.refreshPlan(p.provider, p.accountId ?? "default"))).then(() => undefined);
+    refreshLimits(plans?: { provider: string; accountId?: string }[], o: PlanCheck = {}): Promise<void> {
+        return Promise.all((plans ?? this.planAccounts()).map((p) => this.refreshPlan(p.provider, p.accountId ?? "default", o))).then(() => undefined);
+    }
+
+    /** Every account of each CLI turned on. */
+    private planAccounts(): { provider: string; accountId: string }[] {
+        return AGENT_CLIS.filter((d) => readAgentConfig(d.id)).flatMap((d) => cliAccounts(d.id).filter((a) => !a.invalid).map((a) => ({ provider: d.id, accountId: a.id })));
+    }
+
+    private limitsTicking = false;
+
+    /**
+     * Plans kept current while a window is connected to show them: each account whose oldest figure shown (or
+     * last check) is limitTiming.everyMs old is asked, one after another (in the background, one process at a
+     * time). One whose windows all came with a turn since isn't asked; one with a window its turns don't report
+     * (another model's) is, as that figure would go stale. After a check that said nothing, once more
+     * limitTiming.retryMs later, then at the usual pace again. Every limitTiming.tickMs.
+     */
+    async limitsTick(): Promise<void> {
+        if (this.limitsTicking || this.stopping || !this.clients.size) return;
+        this.limitsTicking = true;
+        try {
+            for (const p of this.planAccounts()) {
+                if (this.stopping || !this.clients.size) break;
+                const again = this.limitMisses.get(planLimitKey(p.provider, p.accountId)) === 1;
+                await this.refreshPlan(p.provider, p.accountId, { olderThan: again ? limitTiming.retryMs : limitTiming.everyMs, background: true });
+            }
+        } finally {
+            this.limitsTicking = false;
+        }
+    }
+
+    /** Whether an account's CLI reports plan limits and is turned on, and the account exists. */
+    private planKnown(provider: string, accountId: string): boolean {
+        const def = agentCli(provider);
+        if (!def || def.caps.planLimits === "none" || !readAgentConfig(provider) || this.stopping) return false;
+        return this.hasAccount(provider, accountId);
     }
 
     /** Whether an account's plan can be checked now: its CLI reports limits and is turned on, the account exists and isn't signed out or on an API key. */
     private limitCheckable(provider: string, accountId: string): boolean {
-        const def = agentCli(provider);
-        if (!def || def.caps.planLimits === "none" || !readAgentConfig(provider) || this.stopping) return false;
-        if (!this.hasAccount(provider, accountId)) return false;
+        if (!this.planKnown(provider, accountId)) return false;
         const status = this.accountStatus.get(`${provider}:${accountId}`);
         return !(status?.signedIn === false || status?.apiKey);
     }
 
-    private refreshPlan(provider: string, accountId: string): Promise<void> {
-        if (!this.limitCheckable(provider, accountId)) return Promise.resolve();
+    private refreshPlan(provider: string, accountId: string, o: PlanCheck = {}): Promise<void> {
+        if (!this.planKnown(provider, accountId)) return Promise.resolve();
         const key = planLimitKey(provider, accountId);
-        // Queued or running: that check answers this too.
+        // Queued or running: that check answers this too, and what it didn't cover (the plan's name, a forced check) is asked after it.
         const current = this.limitJobs.get(key);
-        if (current) return current.done;
+        if (current) return current.done.then(() => this.refreshPlan(provider, accountId, o));
         const now = Date.now();
         const prev = this.limits.get(key);
         const since = Math.max(prev ? reportedOf(prev, now) : 0, this.limitAsked.get(key) ?? 0);
-        if (now - since < limitTiming.freshMs && !prev?.windows.some((w) => w.resetsAt !== undefined && w.resetsAt > since && w.resetsAt <= now)) return Promise.resolve();
+        const reset = !o.background && prev?.windows.some((w) => w.resetsAt !== undefined && w.resetsAt > since && w.resetsAt <= now);
+        const stale = !(now - since < (o.olderThan ?? limitTiming.freshMs) && !reset);
+        const statusDue = Boolean(o.status) && now - (this.statusAsked.get(key) ?? 0) >= (o.olderThan ?? limitTiming.everyMs);
+        if (!(stale && this.limitCheckable(provider, accountId)) && !statusDue) return Promise.resolve();
         const abort = new AbortController();
         const stop = () => abort.abort();
         this.planChecks.signal.addEventListener("abort", stop, { once: true });
         const job: LimitJob = { provider, abort, done: Promise.resolve() };
         let placed = false;
-        // Still wanted: not stopped (the account removed, the CLI turned off, the server stopping), and still checkable.
-        const wanted = () => !abort.signal.aborted && this.limitJobs.get(key) === job && this.limitCheckable(provider, accountId);
+        // Still this account's check: not stopped (the account removed, the CLI turned off, the server stopping).
+        const alive = () => !abort.signal.aborted && this.limitJobs.get(key) === job && this.planKnown(provider, accountId);
+        // And its limits still wanted: not signed out, or on an API key, by what its status says now.
+        const wanted = () => alive() && this.limitCheckable(provider, accountId);
         job.done = this.limitPlace(abort.signal)
-            .then((got): ReturnType<typeof checkPlanLimits> | undefined => {
+            .then(async (got): Promise<void> => {
                 placed = got;
-                if (!got || !wanted()) return undefined;
+                if (!got) return;
+                if (statusDue && alive()) {
+                    this.statusAsked.set(key, Date.now());
+                    try {
+                        const { status, limits } = await checkAgentPlan(provider, abort.signal, accountId);
+                        if (!alive()) return;
+                        if (this.noteStatus(provider, accountId, status)) this.broadcast({ type: "models.changed" });
+                        // Codex on a plan says where its limits stand from the same app-server.
+                        if (limits) return this.limitsReported(limits, false, true);
+                    } catch {
+                        // Left as it was.
+                    }
+                }
+                // By what its status says now: an account signed in since is asked in the same go.
+                if (!stale || !wanted()) return;
                 this.limitAsked.set(key, Date.now());
-                return checkPlanLimits(provider, abort.signal, accountId);
-            })
-            .then((r): void => {
-                if (r && wanted()) this.limitsReported(r.limits, false, { full: r.full, statusUnsaid: r.statusUnsaid });
+                let why: string | undefined;
+                const r = await checkPlanLimits(provider, abort.signal, accountId, (reason) => (why = reason)).catch((e) => void (why = (e as Error).message));
+                if (!wanted()) return;
+                if (r) this.limitsReported(r.limits, false, { full: r.full, statusUnsaid: r.statusUnsaid });
+                else this.limitMissed(provider, accountId, why);
             })
             .catch(() => undefined)
             .finally(() => {
@@ -2708,6 +2963,15 @@ export class Engine {
         this.limitJobs.set(key, job);
         this.limitUnsettled.add(job.done);
         return job.done;
+    }
+
+    /** A check that said nothing: counted (limitsTick asks once more, sooner), and why goes in the log, once for each reason. */
+    private limitMissed(provider: string, accountId: string, why = "no answer") {
+        const key = planLimitKey(provider, accountId);
+        this.limitMisses.set(key, (this.limitMisses.get(key) ?? 0) + 1);
+        if (this.limitWhy.get(key) === why) return;
+        this.limitWhy.set(key, why);
+        this.log(`Plan limits of ${limitAccountLabel(provider, accountId)} weren't read: ${why.slice(0, 200)}`);
     }
 
     private hasAccount(provider: string, accountId: string): boolean {
@@ -2743,7 +3007,7 @@ export class Engine {
         const key = planLimitKey(provider, accountId);
         this.limitJobs.get(key)?.abort.abort();
         this.limitJobs.delete(key);
-        this.limitAsked.delete(key);
+        for (const m of [this.limitAsked, this.statusAsked, this.limitMisses, this.limitWhy]) m.delete(key);
     }
 
     /** A CLI turned off: its checks are stopped. */
@@ -2768,6 +3032,7 @@ export class Engine {
             const changed = await Promise.all(checks.map(async ({ provider, id }) => {
                 if (this.stopping) return false;
                 try {
+                    this.statusAsked.set(planLimitKey(provider, id), Date.now());
                     const { status, limits } = await checkAgentPlan(provider, this.planChecks.signal, id);
                     if (this.stopping) return false;
                     if (limits) this.limitsReported(limits, false, true);
@@ -4037,7 +4302,11 @@ export class Engine {
                 // Awaited: it can reject before its first await (see providers.setKey below).
                 return await this.searchSessions(client, str(p.query, "query"), num(p.limit, 50), typeof p.archived === "boolean" ? p.archived : undefined, p.rest === true, typeof p.others === "string" && p.others ? p.others.slice(0, 100) : undefined);
             case "session.create": {
-                const rt = await this.createSession(str(p.cwd, "cwd"), { model: optStr(p.model), mode: p.mode });
+                const opts = { model: optStr(p.model), mode: p.mode };
+                if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
+                // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
+                const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
+                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts) : await this.createSession(str(p.cwd, "cwd"), opts);
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;
             }
@@ -4045,7 +4314,16 @@ export class Engine {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);
                 const loaded = this.runtimes.has(id);
+                const putting = loaded ? undefined : this.putBackWorktree(id);
+                const back = putting && (await putting);
                 const rt = this.openSession(id);
+                if (back) {
+                    // Its own again (#395's records): the worktree made again is a new entry of Git's.
+                    if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) rt.session.addMade(back.path, back.at);
+                    updateStore((s) => {
+                        if (s.unusedRemoved) delete s.unusedRemoved[id];
+                    });
+                }
                 // What's waiting to go out goes to the windows that have it open now, before this one is among them: one
                 // back after a drop (since) is sent it in what it missed (resume), and would have it twice otherwise.
                 if (loaded) rt.flush();
@@ -4164,7 +4442,7 @@ export class Engine {
                 }) : [];
                 const attached: AttachedPart[] = [...images, ...checkFiles(p.files, fileSaver(rt.ws.cwd, rt.id))];
                 checkMedia(attached);
-                this.remember(rt.ws.cwd);
+                this.remember(rt.session.meta.from ?? rt.ws.cwd);
                 // Set aside, it's back in play once you send to it.
                 // Snoozed, the same: it's being worked with now.
                 const store = readStore();
@@ -4407,7 +4685,7 @@ export class Engine {
                     const { cwd } = this.sessionWhere(id);
                     if ([...this.removing].some((dir) => within(dir)(cwd))) throw new RpcError("This session's worktree is being removed. Wait for removal to finish before restoring it.", "busy");
                 }
-                if (key === "archived" && on && p.removeWorktree === true) return await this.archiveAndRemove(client, id, optText(p.deleteIgnored, "deleteIgnored", 128));
+                if (key === "archived" && on && p.removeWorktree === true) return await this.archiveAndRemove(client, id, optText(p.deleteIgnored, "deleteIgnored", 128), p.unused === true);
                 this.setFlag(id, key, on);
                 return null;
             }
@@ -5105,7 +5383,8 @@ export class Engine {
                 return [...this.served.values()];
             case "limits.refresh": {
                 const plans = Array.isArray(p.plans) ? p.plans.slice(0, 20).filter((x: any) => x && typeof x.provider === "string" && x.provider.length <= 60 && (x.accountId === undefined || (typeof x.accountId === "string" && x.accountId.length <= 100))).map((x: any) => ({ provider: x.provider as string, accountId: x.accountId as string | undefined })) : undefined;
-                await this.refreshLimits(plans);
+                // A person asked (their usage opened, or its Refresh, which asks whatever was just said): the plan's name too.
+                await this.refreshLimits(plans, { status: true, ...(p.force === true ? { olderThan: 0 } : {}) });
                 return null;
             }
             case "usage.summary": {

@@ -193,8 +193,8 @@ export function updateHomeSettings(patch: Partial<GuiSettings>): Promise<GuiSett
 export function awayMachine(sessionId: string | undefined): string | undefined {
     return sessionId !== undefined ? awayOn.get(sessionId) : homeOn();
 }
-/** Whether what's asked about `sessionId` crosses a network: it's on a server, or the window is. */
-export function overLink(sessionId: string): boolean {
+/** Whether what's asked about `sessionId` (none: Home's) crosses a network: it's on a server, or the window is. */
+export function overLink(sessionId: string | undefined): boolean {
     const on = awayMachine(sessionId);
     return on !== undefined ? on !== "" : machine !== undefined || app.hello?.far === true;
 }
@@ -211,6 +211,10 @@ export function awayUnopened(id: string | undefined): boolean {
 export function homeCwdAfter(id: string): string | undefined {
     return awayOn.has(id) || awayUnopened(id) ? (app.projects[0]?.path ?? app.hello?.startCwd) : app.homeCwd;
 }
+/** The folder Home goes to from a session: the project it was started from, for one in a worktree Cavvy made it there. */
+export function homeFolderOf(id: string, cwd: string): string {
+    return (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.from ?? cwd;
+}
 /** A session made on another machine from one of its sessions opened here (a fork, a plan carried out): on there too. */
 export function sameMachine(from: string, made: string) {
     const link = away.get(from);
@@ -221,20 +225,46 @@ export function sameMachine(from: string, made: string) {
 }
 /** The last row the pointer came to (warmFor): coming to it again asks nothing more. */
 let warmed: string | undefined;
+let warmTimer: ReturnType<typeof setTimeout> | undefined;
+/** How long the pointer rests on a row before its session is fetched: longer than passing over it on the way elsewhere. */
+const WARM_OPEN_MS = 120;
 /**
  * The pointer is on a session's row: one of another machine's, its machine is connected to now, so a click opens it
- * without waiting for that too (an address and a sign-in, then the connection: rounds trips before its own).
+ * without waiting for that too (an address and a sign-in, then the connection: rounds trips before its own). Across a
+ * network, the session itself is fetched too once the pointer rests there: the click shows it at once, where it waited
+ * a round trip and its turns (on a phone's link, a second and more).
  */
 export function warmFor(id: string) {
-    if (id === warmed || away.has(id)) return;
+    if (id === warmed) return;
     warmed = id;
+    clearTimeout(warmTimer);
+    if (handles.has(id) || openingNow.has(id)) return;
     const at = app.sessions.find((s) => s.id === id);
-    if (!at || at.machine === machine) return;
+    if (!at) return;
+    const elsewhere = at.machine !== machine;
     const on = at.machine;
-    void linkFor(on).catch(() => {
-        // Not reached: it isn't kept trying for a row only pointed at. A click tries again, and says why.
-        if (![...awayOn.values()].includes(on ?? "") && !heldLinks.has(on ?? "")) dropLink(on);
-    });
+    const reached =
+        elsewhere && !away.has(id)
+            ? linkFor(on).then(
+                  () => true,
+                  () => {
+                      // Not reached: it isn't kept trying for a row only pointed at. A click tries again, and says why.
+                      if (![...awayOn.values()].includes(on ?? "") && !heldLinks.has(on ?? "")) dropLink(on);
+                      return false;
+                  },
+              )
+            : Promise.resolve(true);
+    // This window's own, on this computer: opened as quickly when it's clicked.
+    if (!elsewhere && !overLink(id)) return;
+    warmTimer = setTimeout(
+        () =>
+            void reached.then((ok) => {
+                if (!ok || warmed !== id || handles.has(id)) return;
+                // Failing here says nothing: the click asks again, and says why.
+                void (elsewhere ? openBeside(id) : openSession(id)).catch(() => undefined);
+            }),
+        WARM_OPEN_MS,
+    );
 }
 
 /** Whether Finder can show `sessionId`'s files: they're on this computer, and so is the window. */
@@ -1367,11 +1397,45 @@ export function homeAt(): HomeAt {
     return { there: h && { on: h.on, link: h.link }, mode: homeModeOf() };
 }
 
-/** Make a session in `cwd`, on Home's machine as it was when `at` was taken (the user may have moved on since). */
-export async function createSession(cwd: string, at: HomeAt = homeAt()): Promise<SessionHandle> {
+/**
+ * Home's folder, on its machine, that the user picked in the Branch menu to work in as it is: the next session there
+ * gets no worktree of its own. A key (homeKey), so the same path on another machine isn't it.
+ */
+export const [homeDirect, setHomeDirect] = createSignal<string>();
+/**
+ * Home's folder, on its machine (homeKey), as Home last inspected it: whether its server offers a new session there a
+ * worktree of its own (an older one doesn't say).
+ */
+export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean }>();
+/** A worktree of its own being made for the session sent from Home. */
+export const [homeMaking, setHomeMaking] = createSignal(false);
+export const homeKey = (path: string, on: string | undefined) => `${on ?? ""}\n${path}`;
+/** `cwd` on `on` offers its next session a worktree of its own. */
+export function ownOffered(cwd: string | undefined, on: string | undefined): boolean {
+    const i = homeInspected();
+    return Boolean(cwd && i?.own && i.key === homeKey(cwd, on));
+}
+export const homeOwnOffered = () => ownOffered(app.homeCwd, homeOn());
+/** A session sent from `cwd` on `on` gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
+export function ownWorktreeFor(cwd: string | undefined, on: string | undefined): boolean {
+    return ownOffered(cwd, on) && homeDirect() !== homeKey(cwd!, on);
+}
+export const homeOwnWorktree = () => ownWorktreeFor(app.homeCwd, homeOn());
+/**
+ * A session sent from `cwd` on `on` asks for a worktree of its own unless the user picked the folder itself: its server
+ * makes one in a Git repository and works in the folder elsewhere (an older one ignores the ask). What Home shows of it
+ * (homeInspected) doesn't decide it, so a folder not inspected yet, or a server updated since, isn't sent the wrong way.
+ */
+export const asksOwnWorktree = (cwd: string, on: string | undefined) => homeDirect() !== homeKey(cwd, on);
+
+/**
+ * Make a session in `cwd`, on Home's machine as it was when `at` was taken (the user may have moved on since).
+ * `own`: in a worktree of its own there, named from what it's about (its first message).
+ */
+export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string }): Promise<SessionHandle> {
     // From Home on another machine: made there, and opened here as one of its sessions is.
     const { there, mode } = at;
-    const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode });
+    const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}) });
     if (there) {
         away.set(snap.state.id, there.link);
         awayOn.set(snap.state.id, there.on);
@@ -1486,7 +1550,7 @@ export async function activate(id: string | undefined, cwd?: string) {
         batch(() => {
             setApp("activeId", id);
             setApp("opening", undefined);
-            if (cached.view.state.cwd) setApp("homeCwd", cached.view.state.cwd);
+            if (cached.view.state.cwd) setApp("homeCwd", homeFolderOf(cached.id, cached.view.state.cwd));
             markSeen(cached.id);
         });
         return;
@@ -1499,7 +1563,8 @@ export async function activate(id: string | undefined, cwd?: string) {
     batch(() => {
         setApp("activeId", id);
         setApp("opening", id ? { id, visible: false, error: undefined } : undefined);
-        const where = (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.cwd ?? cwd;
+        const row = app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id);
+        const where = row?.from ?? row?.cwd ?? cwd;
         if (where) setApp("homeCwd", where);
     });
     if (!id) return;
@@ -1518,7 +1583,7 @@ export async function activate(id: string | undefined, cwd?: string) {
         if (!current()) return;
         batch(() => {
             setApp("opening", undefined);
-            if (h.view.state.cwd) setApp("homeCwd", h.view.state.cwd);
+            if (h.view.state.cwd) setApp("homeCwd", homeFolderOf(id, h.view.state.cwd));
             markSeen(id);
         });
     } catch (e) {
@@ -1544,7 +1609,10 @@ export async function activate(id: string | undefined, cwd?: string) {
         const error = safeRenderText(e instanceof Error ? e.message : String(e));
         setApp("opening", { id, visible: true, error: error || "Opening failed. Try again." });
         if (e instanceof RpcError && e.code === "needs_trust" && project) {
-            requestTrust(project, () => { if (current()) void activate(id, project); }, undefined, undefined, rpcFor(id), awayMachine(id));
+            // The folder the server names (the repository, for its worktree made again): only trusting it lets Git go on.
+            // Else the folder it works in, which may not be Home's (a worktree of its own outside the project).
+            const own = (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.cwd;
+            requestTrust(e.folder ?? own ?? project, () => { if (current()) void activate(id, project); }, e.folder ? "agent" : undefined, e.folder ? e.message : undefined, rpcFor(id), awayMachine(id));
         }
         if (jumpTarget()?.sessionId === id) setJumpTarget(undefined);
     }
@@ -1663,10 +1731,10 @@ let watchingEditor = false;
 /**
  * Asks where plans stand now (limits.refresh), for `sessionId`'s machine: when their usage is opened (the rail's
  * card, Settings → Usage). The answers come as `limits` events; a check that fails leaves what's shown. The server
- * skips an account reported or checked a moment ago.
+ * skips an account reported or checked a moment ago, unless `force` (Refresh) asks anyway.
  */
-export function checkLimits(sessionId?: string, plans?: { provider: string; accountId?: string }[]): Promise<void> {
-    return rpcFor(sessionId).call("limits.refresh", plans ? { plans } : {}).then(() => undefined, () => undefined);
+export function checkLimits(sessionId?: string, plans?: { provider: string; accountId?: string }[], force = false): Promise<void> {
+    return rpcFor(sessionId).call("limits.refresh", { ...(plans ? { plans } : {}), ...(force ? { force } : {}) }).then(() => undefined, () => undefined);
 }
 
 export async function refreshLimits() {

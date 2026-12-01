@@ -7,7 +7,7 @@ import { createEffect, createMemo, createResource, createSignal, For, lazy, on, 
 import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelBottom, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, machineFor, reportError, rpc, toast } from "../state/app";
+import { app, homeFolderOf, machineFor, reportError, rpc, toast } from "../state/app";
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs, setPrefs } from "../state/prefs";
@@ -170,8 +170,9 @@ function resumeCommand(id: string, cwd: string | undefined): string {
 /**
  * What changed where the agent works, as the diff reader shows it when no view is picked: in the session's folder,
  * This session's count once a turn has finished, else Uncommitted's (or Cavvy's own record of its edits outside a
- * repository); in another worktree (whereWorks), what the session changed there, or (nothing of it recorded there)
- * that worktree's branch against the main branch (workView). Opens (and closes) the diff reader there.
+ * repository); in another worktree (whereWorks), that worktree's branch against the main branch where the session
+ * made it (or nothing of it is recorded there), else what the session changed there (workView). Opens (and closes) the
+ * diff reader there.
  */
 function ChangesChip(p: { handle: SessionHandle }) {
     // The diff reader is the focused session's: the other pane's chip isn't pressed.
@@ -179,7 +180,8 @@ function ChangesChip(p: { handle: SessionHandle }) {
     const reading = () => pane.focused() && !!review();
     const workingIn = () => whereWorks(p.handle.view.state)?.path;
     // The view the reader opens on when none was picked: This session (there, or here), the worktree's branch, or Uncommitted.
-    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? workView(p.handle.view.state) : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn, undefined, { summary: true });
+    // In its own folder, a worktree it made on a branch of its own: that branch.
+    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? workView(p.handle.view.state) : p.handle.view.state.ownBranch ? "branch" : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn, undefined, { summary: true });
     // Only asked for outside a repository, where git has nothing to say.
     // On a yes or no, not on git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
@@ -209,8 +211,9 @@ function ChangesChip(p: { handle: SessionHandle }) {
                             // There: on what the session changed there.
                             // There, on the view counted there (the reader picks it).
                             else if (w) setReview({ worktree: w });
-                            // The view it counts: This session (Uncommitted until it has something to show).
-                            else openReview(undefined, "session");
+                            // The view it counts: its branch, in a worktree it made on a branch of its own (ownBranch); else This
+                            // session (Uncommitted until it has something to show).
+                            else openReview(undefined, p.handle.view.state.ownBranch ? "branch" : "session");
                         }}
                     >
                         <FileDiff size={15} />
@@ -306,7 +309,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                 {(s) => (
                     <>
                         {/* With the rail hidden, the project goes before the title (and starts a session in it). */}
-                        <button class="main-project" title={`New session in ${s().projectName}`} onClick={() => newSession(s().cwd, machineFor(p.handle?.id))}>
+                        <button class="main-project" title={`New session in ${s().projectName}`} onClick={() => newSession(p.handle ? homeFolderOf(p.handle.id, s().cwd) : s().cwd, machineFor(p.handle?.id))}>
                             {s().projectName}
                         </button>
                         <CrumbSep />

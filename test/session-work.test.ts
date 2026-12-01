@@ -110,6 +110,27 @@ test("work only in another worktree: that's where the session's work is, counted
     expect(await snapshots.workedIn()).toBe(wt);
 });
 
+test("a session that made worktrees: only those count, its own folder as a turn from #390 on recorded it, else the one last at work", async () => {
+    const { cwd, wt, snapshots } = setup();
+    const other = join(dirname(cwd), "other");
+    git(cwd, ["worktree", "add", "-q", "-b", "feat/other", other]);
+    // It worked in another's worktree; it made `wt`, though no turn of its recorded work there (an older record).
+    await turn(snapshots, 1, [join(other, "x.txt")]);
+    const owned = { has: (p: string) => p === wt, latest: wt };
+    expect(await snapshots.workedIn()).toBe(other);
+    expect(await snapshots.workedIn(owned)).toBe(wt);
+    // A turn recorded before #390 that changed its own folder: its edits there can't be told from others'.
+    await turn(snapshots, 2, [join(cwd, "a.txt")]);
+    delete snapshots.list().find((t) => t.id === 2)!.start.reflogs;
+    expect(await snapshots.workedIn(owned)).toBe(wt);
+    // One from #390 on: its own folder.
+    await turn(snapshots, 3, [join(cwd, "b.txt")]);
+    expect(await snapshots.workedIn(owned)).toBeUndefined();
+    // Then work recorded in the one it made: there.
+    await turn(snapshots, 4, [join(wt, "web.txt")]);
+    expect(await snapshots.workedIn({ has: (p) => p === wt })).toBe(wt);
+});
+
 test("a turn that changed its own folder and a worktree: its own folder", async () => {
     const { cwd, wt, snapshots } = setup();
     await turn(snapshots, 1, [join(cwd, "a.txt"), join(wt, "web.txt")]);

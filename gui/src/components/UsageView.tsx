@@ -7,9 +7,9 @@ import { app, checkLimits, noModel, refreshLimits, rpc } from "../state/app";
 import { setSettingsTab } from "../state/ui";
 import { now } from "../lib/clock";
 import { plural, tokens } from "../lib/format";
-import { meterOf, planTitle, windowTone } from "../lib/limits";
+import { meterOf, planTitle, resetsBrief, windowTone } from "../lib/limits";
 import { costText, emptyText, liftsAt, rangeLabel, usd } from "../lib/usage-limits";
-import { scopedSummary } from "../lib/rail-plans";
+import { scopedSummary, windowRow } from "../lib/rail-plans";
 import { axisTicks, byAccount, pct, periodName, processed, share, sourceOf, SOURCES, type AccountTotal } from "../lib/usage";
 import { Segmented } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -79,18 +79,21 @@ function PlanLimitsGroup() {
                                 </Show>
                             </div>
                             <For each={m!.windows}>
-                                {(w) => (
+                                {(w, i) => (<>
+                                    <Show when={windowRow(w).group && windowRow(w).group !== windowRow(m!.windows[i() - 1] ?? { label: "" }).group}>
+                                        <div class="limit-group">{windowRow(w).group}</div>
+                                    </Show>
                                     <div class="row limit-row" data-tone={windowTone(w)}>
-                                        <span class="limit-label">{w.label}</span>
+                                        <span class="limit-label">{windowRow(w).label}</span>
                                         {/* At its limit, full (as the rail's card draws it), whatever share the CLI last gave: the figure has that.
                                             One that has reset since the report: empty, as usage started again then. */}
                                         <span class="bar" data-tone={TONE[windowTone(w)]} role="meter" aria-label={`${w.label} limit used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={w.reset ? undefined : barShare(w)} aria-valuetext={w.reset ? `Reset ${w.reset}` : undefined}>
                                             <i style={{ width: `${w.reset ? 0 : barShare(w)}%` }} />
                                         </span>
                                         <span class="limit-pct num">{w.reset ? "" : w.pct !== undefined ? `${w.pct}%` : w.reached ? "Full" : "—"}</span>
-                                        <span class="limit-reset">{w.reset ? `Reset ${w.reset}` : w.resets ? `Resets ${w.resets}` : ""}</span>
+                                        <span class="limit-reset">{w.reset ? `Reset ${w.reset}` : w.resets ? `Resets ${resetsBrief(w.resets)}` : ""}</span>
                                     </div>
-                                )}
+                                </>)}
                             </For>
                         </div>
                     )}
@@ -322,12 +325,12 @@ export function UsageView() {
     const [error, setError] = createSignal("");
     let seq = 0;
     onCleanup(() => { seq++; });
-    const load = async () => {
+    const load = async (force = false) => {
         const mine = ++seq;
         setLoading(true); setError("");
         try {
-            // Where the plans stand now: the CLIs are asked (the server skips what was just reported), then shown.
-            if (view() === "limits") await checkLimits().then(refreshLimits);
+            // Where the plans stand now: the CLIs are asked (the server skips what was just reported, unless Refresh asks), then shown.
+            if (view() === "limits") await checkLimits(undefined, undefined, force).then(refreshLimits);
             else {
                 const asked = days();
                 const r = await rpc.call("usage.summary", { days: asked, first: true });
@@ -352,7 +355,7 @@ export function UsageView() {
             <Segmented label="Usage view" value={view()} options={VIEWS} onChange={setView} />
             <span class="grow" />
             <Show when={view() !== "limits"}><Segmented label="Usage time range" value={String(days())} options={RANGES} onChange={v => { if (Number(v) !== days()) setDays(Number(v) as UsageDays); }} /></Show>
-            <button class="icon-btn" data-tip="Refresh" aria-label={view() === "limits" ? "Refresh limits" : "Refresh usage"} disabled={loading()} onClick={() => void load()}><RotateCw size={14} /></button>
+            <button class="icon-btn" data-tip="Refresh" aria-label={view() === "limits" ? "Refresh limits" : "Refresh usage"} disabled={loading()} onClick={() => void load(true)}><RotateCw size={14} /></button>
         </div>
         <Show when={error()}><div class="card usage-blank" role="alert"><div class="blank"><p class="blank-title">Couldn't read usage</p><p class="usage-blank-sub">{error()}</p><button class="btn btn-sm" onClick={() => void load()}>Try again</button></div></div></Show>
         <Show when={view() === "limits"} fallback={<>

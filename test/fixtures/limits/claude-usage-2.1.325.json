@@ -1,0 +1,8 @@
+{
+  "version": "2.1.325",
+  "at": 1796116929556,
+  "local_command": "usage",
+  "num_turns": 0,
+  "total_cost_usd": 0,
+  "result": "You are currently using your subscription to power your Claude Code usage\n\nCurrent week (all models): 92% used · resets Dec 1 at 8pm (UTC)\nCurrent week (Fable): 67% used · resets Dec 1 at 8pm (UTC)"
+}

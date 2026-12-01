@@ -102,10 +102,11 @@ export function dayOf(s: Pick<SessionSummary, "pinned" | "status" | "updatedAt">
 }
 
 /**
- * The project a session is listed under when grouped by project: a run's own folder, else its folder. On a server,
- * that server's: two machines can each have a folder at one path.
+ * The project a session is listed under when grouped by project: a run's own folder, else the folder it was started
+ * from (a worktree of its own made there), else its folder. On a server, that server's: two machines can each have a
+ * folder at one path.
  */
-export const projectOf = (s: Pick<SessionSummary, "cwd" | "run" | "machine">) => (s.machine ? `${s.machine}\n` : "") + (s.run?.cwd ?? s.cwd);
+export const projectOf = (s: Pick<SessionSummary, "cwd" | "run" | "machine" | "from">) => (s.machine ? `${s.machine}\n` : "") + (s.run?.cwd ?? s.from ?? s.cwd);
 /**
  * Whether what's named (a session, a project heading) is on another machine than the window's: `on.machine` is the
  * server it's on, none for the user's own computer, which in a window on a server is another machine too.
