@@ -1849,7 +1849,11 @@ export interface GitChangesInfo extends ChangesInfo {
     repo: boolean;
     reason?: string;
     scope: GitScope;
-    turns?: { id: number; prompt: string; startedAt: number; endedAt?: number }[];
+    /**
+     * The session's recorded turns, oldest first. For another worktree: those that changed files there, each with its
+     * number in the session (`n`); left out by older servers.
+     */
+    turns?: { id: number; prompt: string; startedAt: number; endedAt?: number; n?: number }[];
     turnId?: number;
     /** Both snapshot trees were available for comparison; an empty diff is authoritative. */
     snapshotAvailable?: boolean;

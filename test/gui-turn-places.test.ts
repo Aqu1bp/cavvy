@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AgentRun, Block, TurnPlace } from "../src/server/protocol";
-import { cardShape, incompleteLine, placeRows, placesTotal, workers } from "../gui/src/lib/turn-places";
+import { cardShape, incompleteLine, placeRows, placeSub, placesTotal, workers } from "../gui/src/lib/turn-places";
 
 const place = (name: string, files: number, o: Partial<TurnPlace> = {}): TurnPlace => ({ path: `/work/repo/.claude/worktrees/${name}`, branch: `agent/${name}`, files, added: files * 10, removed: files, ...o });
 const tool = (id: string, name: string, input: Record<string, unknown>): Block => ({ t: "tool", id, name, title: name, status: "ok", input }) as Block;
@@ -12,6 +12,15 @@ test("the card shows the folder's files, one worktree's files, or a row per plac
     expect(cardShape(undefined, [place("home", 35)])).toBe("worktree");
     expect(cardShape(own, [place("home", 35)])).toBe("places");
     expect(cardShape(undefined, [place("home", 35), place("errors", 7)])).toBe("places");
+});
+
+test("a place's second line: its branch and its commits, the branch not said twice where the folder has its name", () => {
+    expect(placeSub(place("home", 1))).toBe("agent/home");
+    expect(placeSub(place("home", 1, { commits: 2 }))).toBe("agent/home · 2 commits");
+    expect(placeSub(place("wta", 1, { branch: "wta" }))).toBe("");
+    expect(placeSub(place("wta", 1, { branch: "wta", commits: 1 }))).toBe("1 commit");
+    expect(placeSub({ path: "/work/repo", main: true, branch: "main" })).toBe("main");
+    expect(placeSub({ path: "/work/repo/.claude/worktrees/x" })).toBe("");
 });
 
 test("rows: the session's own folder first, then the other places by files, then lines", () => {

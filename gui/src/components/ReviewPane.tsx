@@ -29,7 +29,8 @@ import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
-import { anchorShift, cardAt, foldsSmoothly, oneSided, shownFor, stackRows, viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-stack";
+import { anchorShift, cardAt, foldsSmoothly, oneSided, shownFor, stackRows } from "../lib/review-stack";
+import { viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-menu";
 import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
 import { BasePicker, CommitPicker } from "./BasePicker";
@@ -62,13 +63,11 @@ function fileTag(f: Row): string | undefined {
     return changeOf(f) === "renamed" && f.from ? `Renamed from ${f.from}` : undefined;
 }
 
-/** A view's second line when Cavvy has nothing more particular to say (its base, the commit, why it can't be picked). */
-const BLURB: Record<ViewItem["scope"], string> = {
-    session: "Everything its turns changed",
+/** A view's second line when Cavvy has nothing more particular to say (its base, why it can't be picked): the views the menu lists. */
+const BLURB: Partial<Record<ViewItem["scope"], string>> = {
+    session: "What its turns wrote",
     uncommitted: "The working tree against the last commit",
     branch: "Everything since the branch left its base",
-    commit: "One commit's changes",
-    "last-turn": "What the latest prompt changed",
     cavvy: "What Cavvy's edit tools changed",
 };
 
@@ -823,14 +822,12 @@ function DiffReader(p: { handle: SessionHandle }) {
         ask(undefined);
         setPlace((c) => pickScope(c, v));
     });
-    const chooseTurn = (t: number) => {
-        if (away()) return;
-        batch(() => {
-            ask(undefined);
-            setTurnId(t);
-            setPlace((c) => pickScope(c, "turn"));
-        });
-    };
+    const chooseTurn = (t: number) => batch(() => {
+        ask(undefined);
+        setTurnId(t);
+        // In another worktree: one of the turns that worked there (the menu lists no other).
+        setPlace((c) => (away() ? { ...c, scope: "turn" } : pickScope(c, "turn")));
+    });
     /** What works in each worktree: the sessions in it, and the sub-agents the server found there. */
     const work = () => worktreeWork(listing()?.list ?? [], app.sessions, { home: app.hello?.homeDir, self: id() });
     /** Outside a Git repository, Cavvy's own record is all there is. */

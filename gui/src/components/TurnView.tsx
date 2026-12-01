@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Fold
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, FileDiff as Diff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
 import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
-import { cardShape, incompleteLine, placeName, PLACES_SHOWN, placeRows, placesTotal, sharedLine, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
+import { cardShape, incompleteLine, placeName, PLACES_SHOWN, placeSub, placeRows, placesTotal, sharedLine, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
 import { agentProvider } from "../lib/agent-marks";
 import { liveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
@@ -387,7 +387,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
             return { asked, view };
         });
     });
-    const recorded = () => (snapshot()?.asked === snapshotKey() ? snapshot()?.view : undefined);
+    // What it last said stays while it's asked again (its server away, a refresh): the card doesn't come and go.
+    const recorded = () => (snapshot()?.asked.startsWith(`${p.sessionId}\0${p.turn.snapshotId}\0`) ? snapshot()!.view : undefined);
     // Once, with the session idle: whether the answer came before or after it went idle.
     createEffect(() => {
         if (!p.busy && recorded()?.incomplete && untrack(again) === 0) setAgain(1);
@@ -446,7 +447,6 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
     // Only a place summed up has something to review: one whose summary failed would open its whole branch.
     const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
-    const commits = (n?: number) => (n ? ` · ${plural(n, "commit")}` : "");
     return (
         <Show when={files().length || places().length || incomplete() || setAside()}>
             <div class="chg" data-find-skip>
@@ -559,8 +559,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                                 <span class="truncate place-title" title={tildify(r.own ? p.cwd : r.place.path, app.hello?.homeDir)}>
                                                     {r.own ? "This folder" : placeName(r.place as TurnPlace)}
                                                 </span>
-                                                <Show when={r.own ? p.branch : (r.place as TurnPlace).branch}>
-                                                    {(b) => <span class="truncate place-branch">{b()}{r.own ? "" : commits((r.place as TurnPlace).commits)}</span>}
+                                                <Show when={r.own ? p.branch : placeSub(r.place as TurnPlace)}>
+                                                    {(b) => <span class="truncate place-branch">{b()}</span>}
                                                 </Show>
                                             </span>
                                             <span class="place-who">

@@ -5930,6 +5930,11 @@ export class Runtime {
                 const since = home ? await startCommit(home.made) : undefined;
                 info = await gitChanges(this.ws.cwd, since ? { ...rest, since } : rest, this.turnSnapshots());
             }
+            // Another worktree: the turns that changed files there, to pick among.
+            if (other && rest.path === undefined) {
+                const turns = await this.turnSnapshots()?.turnsIn((path) => sameFolder(path, other.real));
+                if (turns?.length) info = { ...info, turns };
+            }
             // A turn of a session that made worktrees lists only those (and the main checkout, shared): another's it
             // ran beside isn't its work.
             // One it made and removed since was its own as the turn ran. One that's gone and that it has no record of

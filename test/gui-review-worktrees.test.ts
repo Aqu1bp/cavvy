@@ -7,7 +7,7 @@ import { fileURLToPath } from "url";
 import type { AgentRun, Block } from "../src/server/protocol";
 import { agentsByWorktree, agentWorktree, commandPaths, normalPath, shellWords, toolPaths, worktreeOf } from "../src/server/worktree-agents";
 import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, whereWorks, workingBranch, worktreeStanding, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
-import { viewMenu } from "../gui/src/lib/review-stack";
+import { viewLabel, viewMenu } from "../gui/src/lib/review-menu";
 
 const HOME = "/Users/me";
 const MAIN = "/Users/me/repo";
@@ -220,10 +220,14 @@ describe("the reader's choice of worktree", () => {
         const onTurn = pickScope(own, "turn");
         expect(menu(onTurn, 1).turns[0]!.on).toBe(true);
         expect(menu(onTurn, 1).views.some((v) => v.on)).toBe(false);
-        // Another worktree from the menu: its branch, the turns gone, a turn picked there changes nothing.
+        // Another worktree from the menu: its branch, and the turns its answer lists (those that worked there), by
+        // their number in the session; none from a server that lists none.
         const there = pickWorktree(onTurn, TMP);
         expect(menu(there).views.find((v) => v.on)?.scope).toBe("branch");
-        expect(menu(there).turns).toEqual([]);
+        expect(viewMenu({ place: there, repo: true, busy: false }).turns).toEqual([]);
+        const second = { place: { ...there, scope: "turn" as const }, turnId: 7, repo: true, turns: [{ id: 7, prompt: "There", startedAt: 3, endedAt: 4, n: 2 }], busy: false };
+        expect(viewMenu(second).turns.map((t) => [t.label, t.on])).toEqual([["Turn 2", true]]);
+        expect(viewLabel("turn", 7, second.turns)).toBe("Turn 2");
         expect(pickScope(there, "turn")).toBe(there);
         expect(menu(there).views.map((v) => v.scope)).toEqual(["uncommitted", "branch"]);
         // Back to This session: the turn it was on.

@@ -15,6 +15,11 @@ export function placeName(place: Pick<TurnPlace, "path" | "main">): string {
     return place.main ? "Main checkout" : place.path.split("/").filter(Boolean).pop() ?? place.path;
 }
 
+/** A place's second line: its branch, unless its folder is named after it (said once), and its commits. */
+export function placeSub(place: Pick<TurnPlace, "path" | "main" | "branch" | "commits">): string {
+    return [place.branch === placeName(place) ? "" : place.branch, place.commits ? `${place.commits} commit${place.commits === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+}
+
 /** Where a place is, in a sentence: "the main checkout", or a worktree by its branch (its folder's name without one). */
 export function placeWhere(place: Pick<TurnPlace, "path" | "main" | "branch">): string {
     return place.main ? "the main checkout" : place.branch ?? placeName(place);
