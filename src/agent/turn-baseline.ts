@@ -75,6 +75,13 @@ export interface BroughtMove {
     root?: string;
     /** A merge the turn concluded by hand: where both sides changed the same lines, its resolution is the turn's work. */
     byHand?: true;
+    /**
+     * Not a move of HEAD: what changed in the folder between two of a session's turns, as their captures have it
+     * (`base` and `theirs` aren't read). It's nobody's turn's work, so it's carried into the start state as what a
+     * move brings in is, and nothing is said of it. Where it changed lines the session had changed, those stay the
+     * session's (as they are now, against how the session found them).
+     */
+    between?: ReadonlyMap<string, TreeChange>;
 }
 
 /** One file's entry as diff-tree reports it, before and after a commit transition. */
@@ -537,6 +544,8 @@ export async function transportBaseline(o: {
     const blobCache = new Map<string, Buffer>();
     /** Each transported path as the turn began. */
     const startOf = new Map<string, Entry | undefined>();
+    /** The paths a move of HEAD changed (not those only changed between turns). */
+    const moved = new Set<string>();
 
     const loadBlobs = async (oids: readonly string[], env: Record<string, string>): Promise<void> => {
         const missing = [...new Set(oids.filter((id) => !blobCache.has(id) && !syntheticBlobs.has(id) && !o.extraBlobs?.has(id)))];
@@ -551,8 +560,12 @@ export async function transportBaseline(o: {
 
     for (const move of o.moves) {
         if (Date.now() >= o.deadline) break;
-        const incoming = await diffTreeEntries(o.root, move.base, move.theirs, o.deadline, o.pin);
+        const incoming = move.between ?? (await diffTreeEntries(o.root, move.base, move.theirs, o.deadline, o.pin));
         if (!incoming.size) continue;
+        // Between turns both sides are captures of the folder, not commits: read where the session's objects are, and
+        // the side that may be stored converted is the start state's (a commit's, after a move), not the incoming one.
+        const theirEnv = move.between ? o.readEnv : repoEnv;
+        const mixed = (cur: BaselineEntry) => (move.between ? !!cur.fromCommit : !cur.fromCommit);
 
         // For a merge commit (P1 -> M): restrict to paths that actually changed in P1 -> M.
         let restrictDiff: Map<string, TreeChange> | undefined;
@@ -639,7 +652,10 @@ export async function transportBaseline(o: {
             }
         }
 
-        applied.push(move.kind);
+        if (!move.between) {
+            applied.push(move.kind);
+            for (const p of paths) moved.add(p);
+        }
 
         // Initialize baseline entries from start snapshot for any paths not yet seen.
         const unseen = paths.filter((p) => !baseline.has(p));
@@ -669,7 +685,7 @@ export async function transportBaseline(o: {
         const rawDiffers = paths.filter((p) => {
             const cur = baseline.get(p)!;
             const inc = incoming.get(p)!;
-            return !cur.fromCommit && cur.entry && inc.old && cur.entry.mode === inc.old.mode && cur.entry.oid !== inc.old.oid;
+            return mixed(cur) && cur.entry && inc.old && cur.entry.mode === inc.old.mode && cur.entry.oid !== inc.old.oid;
         });
         let asIs: Set<string> | undefined;
         let filtered: Set<string> | undefined;
@@ -682,7 +698,8 @@ export async function transportBaseline(o: {
                 if (eolPaths.length) {
                     const oursOids = eolPaths.map((p) => baseline.get(p)!.entry!.oid);
                     const baseOids = eolPaths.map((p) => incoming.get(p)!.old!.oid);
-                    await Promise.all([loadBlobs(oursOids, o.readEnv), loadBlobs(baseOids, repoEnv)]);
+                    await Promise.all([loadBlobs(oursOids, o.readEnv), loadBlobs(baseOids, theirEnv)]);
+                    if (move.between) await loadBlobs(oursOids, repoEnv);
                 }
             }
         }
@@ -698,23 +715,23 @@ export async function transportBaseline(o: {
 
             if (sameEntry(base, theirs)) continue;
             if (sameEntry(ours, base)) {
-                baseline.set(p, { entry: theirs, fromCommit: true });
+                baseline.set(p, { entry: theirs, fromCommit: !move.between });
                 continue;
             }
             if (sameEntry(ours, theirs)) {
-                baseline.set(p, { entry: ours, buf: cur.buf, fromCommit: true });
+                baseline.set(p, { entry: ours, buf: cur.buf, fromCommit: move.between ? cur.fromCommit : true });
                 continue;
             }
             // Raw working-tree entry differing from commit base only by EOL or filter conversion: treat as matching base.
-            if (!cur.fromCommit && ours && base && ours.mode === base.mode && asIs && !asIs.has(p)) {
+            if (mixed(cur) && ours && base && ours.mode === base.mode && asIs && !asIs.has(p)) {
                 if (filtered?.has(p)) {
-                    baseline.set(p, { entry: theirs, fromCommit: true });
+                    baseline.set(p, { entry: theirs, fromCommit: !move.between });
                     continue;
                 }
                 const oursBuf = getBuf(ours, cur.buf);
                 const baseBuf = getBuf(base);
                 if (oursBuf && baseBuf && normalizeLf(oursBuf).equals(normalizeLf(baseBuf))) {
-                    baseline.set(p, { entry: theirs, fromCommit: true });
+                    baseline.set(p, { entry: theirs, fromCommit: !move.between });
                     continue;
                 }
             }
@@ -736,7 +753,8 @@ export async function transportBaseline(o: {
             if (r?.old && isFileMode(r.old.mode)) commitOids.push(r.old.oid);
             if (r?.now && isFileMode(r.now.mode)) commitOids.push(r.now.oid);
         }
-        await Promise.all([loadBlobs(sessionOids, o.readEnv), loadBlobs(commitOids, repoEnv)]);
+        await Promise.all([loadBlobs(sessionOids, o.readEnv), loadBlobs(commitOids, theirEnv)]);
+        if (move.between) await loadBlobs(sessionOids, repoEnv);
 
         const tryMerge = (base: Entry | undefined, cur: BaselineEntry, theirs: Entry | undefined, eolNorm: boolean, keepOurs = false): BaselineEntry | undefined => {
             if (sameEntry(base, theirs)) return cur;
@@ -765,16 +783,22 @@ export async function transportBaseline(o: {
         for (const p of needMerge) {
             const cur = baseline.get(p)!;
             const inc = incoming.get(p)!;
-            const eolNorm = !cur.fromCommit && !!asIs && !asIs.has(p) && !filtered?.has(p);
+            const eolNorm = mixed(cur) && !!asIs && !asIs.has(p) && !filtered?.has(p);
             let next = tryMerge(inc.old, cur, inc.now, eolNorm);
             // Concluded by hand: what came in beside the lines both changed is set aside; how the turn settled those
             // lines is its work, shown against what was there.
-            if (!next && move.byHand) next = tryMerge(inc.old, cur, inc.now, eolNorm, true);
+            if (!next && (move.byHand || move.between)) next = tryMerge(inc.old, cur, inc.now, eolNorm, true);
             if (!next && restrictDiff) {
                 const r = restrictDiff.get(p);
                 if (r) next = tryMerge(r.old, cur, r.now, eolNorm);
             }
-            if (next) {
+            if (move.between) {
+                // Merged as the folder has it, not as a commit does. A file deleted or put back between turns starts
+                // again from there; one that can't be merged (not text) stays the session's, whole.
+                if (next && !eolNorm) next = { ...next, fromCommit: cur.fromCommit };
+                else if (!next && (!inc.old || !inc.now)) next = { entry: inc.now };
+                if (next) baseline.set(p, next);
+            } else if (next) {
                 baseline.set(p, next);
             } else {
                 baseline.set(p, { ...cur, conflict: true });
@@ -794,7 +818,7 @@ export async function transportBaseline(o: {
     }
 
     // Moves that cancel out (away and back) left nothing out: nothing is said.
-    if (applied.length && !conflicts.size && [...baseline].every(([p, b]) => sameEntry(b.entry, startOf.get(p)))) applied.length = 0;
+    if (applied.length && !conflicts.size && [...moved].every((p) => sameEntry(baseline.get(p)?.entry, startOf.get(p)))) applied.length = 0;
 
     return { baseline, syntheticBlobs, applied, conflicts: [...conflicts].sort(), ...(ambiguousReset ? { ambiguousReset: true } : {}), ...(Object.keys(resets).length ? { resets } : {}), ownCommitBlobs };
 }

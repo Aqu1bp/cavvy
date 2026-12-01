@@ -706,7 +706,7 @@ describe("table of cases — all four surfaces agree", () => {
         });
     });
 
-    test("23. pull between turns does not drop between-turn changes on a file Turn 1 touched", async () => {
+    test("23. what a pull brings in between turns isn't the session's, in a file a turn changed too", async () => {
         const { cwd, snapshots } = setupRepo({ "a.txt": "top\nmid\nbot\n", "b.txt": "b0\n" });
         git(cwd, ["checkout", "-q", "-b", "other"]);
         write(cwd, "a.txt", "from-between\ntop\nmid\nbot\n");
@@ -730,9 +730,44 @@ describe("table of cases — all four surfaces agree", () => {
         await snapshots.end();
 
         const sess = await snapshots.changes({ scope: "session" });
-        // Per docs/git.md: a file a turn changed (a.txt) includes what changed in it between turns (+2), while
-        // between-only.txt is excluded because no turn touched it.
-        expect(sess.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 2, 0], ["b.txt", 1, 0]]);
+        // The session's view is its turns' work: a.txt's line from the merge isn't in it, nor between-only.txt.
+        expect(sess.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0], ["b.txt", 1, 0]]);
+        expect(sess.setAside).toBeUndefined();
+        expect(sess.notes ?? []).toEqual([]);
+        expect([sess.added, sess.removed]).toEqual([2, 0]);
+        // Each turn's card says the same, so the session is their sum.
+        const cards = await Promise.all([1, 2].map((turnId) => snapshots.changes({ scope: "turn", turnId })));
+        expect(cards.map((c) => c.files.map((f) => [f.path, f.added, f.removed]))).toEqual([[["a.txt", 1, 0]], [["b.txt", 1, 0]]]);
+    });
+
+    test("44. between turns, by hand: an edit beside the session's lines, one on them, a deletion, and a later turn's edit of the same file", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "l1\nl2\nl3\nl4\nl5\nl6\n", "gone.txt": "g1\ng2\n", "c.txt": "c1\nc2\nc3\n" });
+
+        // Turn 1: a line at the end of a.txt, a change to c.txt's middle line, a line in gone.txt.
+        await snapshots.begin(1, "edit");
+        write(cwd, "a.txt", "l1\nl2\nl3\nl4\nl5\nl6\nturn1\n");
+        write(cwd, "c.txt", "c1\nturn1\nc3\n");
+        write(cwd, "gone.txt", "g1\ng2\nturn1\n");
+        await snapshots.end();
+
+        // By hand, not committed: a line at the top of a.txt, the session's own line in c.txt rewritten, gone.txt deleted.
+        write(cwd, "a.txt", "hand\nl1\nl2\nl3\nl4\nl5\nl6\nturn1\n");
+        write(cwd, "c.txt", "c1\nhand\nc3\n");
+        rmSync(join(cwd, "gone.txt"));
+
+        // Turn 2: another line at the end of a.txt.
+        await snapshots.begin(2, "edit again");
+        write(cwd, "a.txt", "hand\nl1\nl2\nl3\nl4\nl5\nl6\nturn1\nturn2\n");
+        await snapshots.end();
+
+        const t2 = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(t2.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+        const sess = await snapshots.changes({ scope: "session" });
+        // a.txt: the two turns' lines, not the hand's. c.txt: the line the session changed, as it is now. gone.txt: the
+        // person deleted it, the session didn't.
+        expect(sess.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 2, 0], ["c.txt", 1, 1]]);
+        const a = await snapshots.changes({ scope: "session", path: "a.txt" });
+        expect(JSON.stringify(a.files[0])).not.toContain("hand");
         expect(sess.setAside).toBeUndefined();
     });
 
