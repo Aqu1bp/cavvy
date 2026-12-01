@@ -30,6 +30,10 @@ bun run test ./test/foo.test.ts    # the test files for what you changed; CI run
 
 Anything in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`) reaches both apps by itself. Something you see or click needs a part in each: the terminal's in `src/ui` and `src/commands`, the GUI's in `src/server/runtime.ts` (which plays the role of `src/ui/app.ts`) and `gui/`. Keeping the logic in the core and the two front ends thin keeps them from drifting apart.
 
+## Servers over a slow link
+
+`bun scripts/slow-link-bench.ts` times what a window waits for on a server across a slow network: connecting, the sidebar listing its sessions, opening one, a large diff, and coming back after the connection drops, with the bytes each took. The server is the tests' pretend one (`test/helpers/fake-ssh.ts`), its link as slow as asked: `--rtt 300 --kbps 400` (the default) is a phone on 3G, `--rtt 600 --kbps 150` a bad one. Run it on two checkouts to compare them; `--json` keeps the numbers.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request and every push to `main`: the typechecks, the GUI build, and the test suite split across four machines by `scripts/test-shard.ts` using each file's time from `test/timings.json`. A new file counts as the median file until the timings are refreshed. To refresh them, download a recent `main` run's reports and rewrite the file:

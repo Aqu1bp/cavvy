@@ -20,7 +20,10 @@ import type { GitChangesInfo, TurnPlace } from "../server/protocol";
 import { sameFolder } from "../server/session-worktrees";
 import { normalPath, worktreeOf } from "../server/worktree-agents";
 
-/** Worktrees marked and summed up per turn, at most: past this many, the rest go unseen. */
+/**
+ * Worktrees marked as a turn begins (where each one's reflog ends, kept with the turn), at most. The rest listed then are
+ * still looked at as it ends, when it reached them: from where their HEAD was by their reflog's times (headAt).
+ */
 export const MAX_PLACES = 16;
 /**
  * The diff reader's answer for a worktree, as a turn's place there (summarize): only the turn's files, when it kept
@@ -33,8 +36,17 @@ export function turnInPlace(info: GitChangesInfo, place: TurnPlace, turnId: numb
     out.files = info.files.filter((f) => ours.has(f.path));
     out.added = out.files.reduce((n, f) => n + f.added, 0);
     out.removed = out.files.reduce((n, f) => n + f.removed, 0);
-    out.more = 0;
+    // Asked for just its files (only): what's past the list's cap is still its.
+    out.more = info.more;
     return out;
+}
+
+/** The diff reader's answer for a worktree as the session's work there (TurnSnapshots.sessionIn): only its turns' files. */
+export function sessionInPlace(info: GitChangesInfo, paths: readonly string[]): GitChangesInfo {
+    const ours = new Set(paths);
+    const files = info.files.filter((f) => ours.has(f.path));
+    // Not a base of its own: it's counted from where the session began there, not against a branch.
+    return { ...info, scope: "session", sessionShown: true, base: undefined, files, added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0), more: info.more };
 }
 
 /** The files a place lists, the most lines changed first. */
@@ -164,7 +176,7 @@ export function nearby(all: readonly Worktree[], own: string): Worktree[] {
     if (!main) return [];
     const others = all.filter((w) => w.path !== own);
     const inside = (w: Worktree) => w.main || within(w.path, main.path);
-    return [...others.filter(inside), ...others.filter((w) => !inside(w))].slice(0, MAX_PLACES);
+    return [...others.filter(inside), ...others.filter((w) => !inside(w))];
 }
 
 /** The repository-relative folders of `places` inside `root`, as the snapshot's file list names them (with and without the slash). */
@@ -444,6 +456,8 @@ const changeOf = (c: GitChangesInfo["files"][number]["change"]): NonNullable<Tur
 export interface TurnInPlace {
     /** When the turn began (Date.now()), for the worktree's record of where its HEAD was. */
     startedAt: number;
+    /** When it ended (its end was asked for): a commit there after it isn't its. */
+    endedAt?: number;
     /** When it began on the file system's clock (TurnCapture.since): a file written after it changed during the turn. */
     since?: bigint;
     /** Where its reflog ended as the turn began (reflogMark). */
@@ -466,37 +480,35 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     const place: TurnPlace = { path: w.path, ...(w.main ? { main: true as const } : {}), ...(w.branch ? { branch: w.branch } : {}) };
     const from = await headAt(w, turn.startedAt, turn.since, turn.mark);
     if (!from) return place;
-    const info = await inTime(gitChanges(w.real, { scope: "branch", from }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
-    if (!info?.repo || !info.base) return place;
-    // An edit makes no commit: commits there during the turn (another session's) aren't its, when it only edited there.
-    const head = turn.files ? undefined : await headOf(w.gitDir);
-    const moved = head?.oid && head.oid !== from;
-    const committed = moved ? await namesBetween(w, from, deadline) : new Set<string>();
-    if (!committed) return place;
-    // Written during the turn: an edit it named that didn't go through left the file as it was.
-    const during = await writtenSince(w, info.files.map((f) => f.path), turn.since, deadline);
-    const ours = info.files.filter((f) => (turn.files ? turn.files.has(f.path) && (during === undefined || during.has(f.path)) : !turn.theirs?.has(f.path) && (committed.has(f.path) || during === undefined || during.has(f.path))));
+    // Its own commits there during it (its reflog: not merges, fast-forwards, pulls or rebases, which bring others' work);
+    // an edit makes none, so commits there during a turn that only edited (another session's) aren't its.
+    const own = turn.files ? { files: new Set<string>(), commits: 0 } : await committedWhile(w, [[turn.startedAt, turn.endedAt ?? Date.now()]], deadline, turn.mark);
+    // What's not committed now, read as the diff reader reads it (no repository program runs): written during the turn, its.
+    // Every one of them (not a list cut at its first 300), names only; a file moved, both its names.
+    const open = turn.files ? undefined : await inTime(gitChanges(w.real, { scope: "uncommitted", names: true }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
+    if (!turn.files && !open?.repo) return place;
+    const candidates = turn.files ? [...turn.files] : [...new Set([...own.files, ...(open!.allNames ?? [])])];
+    const during = await writtenSince(w, candidates, turn.since, deadline);
+    const written = (p: string) => during === undefined || during.has(p);
+    const mine = candidates.filter((p) => (turn.files ? written(p) : !turn.theirs?.has(p) && (own.files.has(p) || written(p))));
+    // Just those, from where it stood as the turn began: before the list's cap, however much else changed there.
+    const info = mine.length ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
+    if (mine.length && (!info?.repo || !info.base)) return place;
+    const ours = info?.files ?? [];
+    // Past the list's cap (more than 300 of its own): every one of those it picked that differs, names only (none read).
+    const listed = new Set(ours.map((f) => f.path));
+    const all = info?.more ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine, names: true }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
+    const past = (all?.allNames ?? []).filter((p) => !listed.has(p) && mine.includes(p));
     place.from = from;
-    place.files = ours.length;
+    place.files = ours.length + (info?.more ?? 0);
     place.added = ours.reduce((n, f) => n + f.added, 0);
     place.removed = ours.reduce((n, f) => n + f.removed, 0);
     place.top = [...ours].sort((a, b) => b.added + b.removed - (a.added + a.removed)).slice(0, TOP).map((f) => ({ path: f.path, change: changeOf(f.change), added: f.added, removed: f.removed }));
-    place.paths = ours.map((f) => f.path);
+    place.paths = [...listed, ...past];
     const renamed = ours.filter((f) => f.from !== undefined);
     if (renamed.length) place.renamed = Object.fromEntries(renamed.map((f) => [f.path, f.from!]));
-    if (moved) {
-        const commits = await run(w.real, ["rev-list", "--count", `${from}..HEAD`, "--"], { deadline, pin: w }).catch(() => undefined);
-        const count = Number(commits?.out.toString().trim());
-        if (commits && !commits.code && Number.isSafeInteger(count) && count > 0) place.commits = count;
-    }
+    if (own.commits) place.commits = own.commits;
     return place;
-}
-
-/** The files that differ between two commits (renames as two paths); undefined when git can't say in time. */
-async function namesBetween(w: Checked, from: string, deadline: number): Promise<Set<string> | undefined> {
-    const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", from, "HEAD", "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
-    if (!r || r.code || r.cut) return undefined;
-    return new Set(r.out.toString("utf-8").split("\0").filter(Boolean));
 }
 
 /**
@@ -537,11 +549,10 @@ export interface ReflogMark {
 export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
     try {
         let gitDir = join(w.path, ".git");
-        if (!w.main) {
-            const named = /^gitdir: (.+?)\r?\n?$/.exec((await gitFile(gitDir)) ?? "")?.[1];
-            if (!named) return undefined;
-            gitDir = resolve(w.path, named);
-        }
+        // A linked worktree's .git names its git dir; a main checkout's may too (its git dir kept elsewhere).
+        const named = /^gitdir: (.+?)\r?\n?$/.exec((await gitFile(gitDir)) ?? "")?.[1];
+        if (named) gitDir = resolve(w.path, named);
+        else if (!w.main) return undefined;
         const st = await lstat(join(gitDir, "logs", "HEAD")).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : undefined));
         if (st === undefined || (st && !st.isFile())) return undefined;
         return { gitDir, size: st ? st.size : 0 };
@@ -549,6 +560,48 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
         return undefined;
     }
 }
+
+/**
+ * The files a worktree's own commits changed while any of `spans` ran (Date.now() times, [from, to]), by its reflog's
+ * times (to the second), or after `mark` (where its reflog ended as a turn began) when it's this worktree's, to the end
+ * of the spans: commits,
+ * cherry-picks and reverts; not merges, fast-forwards, pulls or rebases (what they bring in is others' work), nor
+ * checkouts or resets (a branch switched isn't work). And how many commits. A turn's (summarize). `brought`: the other
+ * way round, what those others brought in (TurnSnapshots.turnWork).
+ */
+export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number, mark?: ReflogMark, brought = false): Promise<{ files: Set<string>; commits: number }> {
+    const files = new Set<string>();
+    const moves = await movesWhile(w.gitDir, spans, mark, brought);
+    for (const [a, b] of moves.slice(0, MAX_MOVES)) {
+        const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", a, b, "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
+        if (r && !r.code && !r.cut) for (const f of r.out.toString("utf-8").split("\0")) if (f) files.add(f);
+    }
+    return { files, commits: moves.length };
+}
+/**
+ * A git dir's HEAD moves while any of `spans` ran, or after `mark` (committedWhile), as [before, after]: its own commits,
+ * or (`brought`) the rest. Read from the reflog's file: no git is run.
+ */
+export async function movesWhile(gitDir: string, spans: readonly (readonly [number, number])[], mark?: ReflogMark, brought = false): Promise<[string, string][]> {
+    const log = await readRegular(join(gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
+    if (!log?.buf) return [];
+    const marked = mark && mark.gitDir === gitDir && Number.isSafeInteger(mark.size) && mark.size >= 0 && mark.size <= log.buf.length ? mark.size : undefined;
+    // To the second it began and the one it ended in (not the next: another's commit then isn't its).
+    const last = Math.max(...spans.map(([, b]) => Math.floor(b / 1000)));
+    const during = (at: number) => (marked !== undefined ? at <= last : spans.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000)));
+    const moves: [string, string][] = [];
+    for (const line of log.buf.subarray(marked ?? 0).toString("utf-8").split("\n")) {
+        const m = REFLOG_LINE.exec(line);
+        if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || !during(Number(m[3])) || COMMITTING.test(line.slice(m[0].length)) === brought) continue;
+        moves.push([m[1]!, m[2]!]);
+    }
+    return moves;
+}
+
+/** A reflog entry that makes a commit of its own (its message's start): not a merge, pull or rebase (others' work brought in), nor a move. */
+const COMMITTING = /^(?:commit(?: \((?:amend|initial|cherry-pick)\))?|cherry-pick|revert):/;
+/** Commits read for one turn, at most. */
+const MAX_MOVES = 64;
 
 /** A reflog line: the commit before, the commit after, who, when (seconds) and the zone. */
 const REFLOG_LINE = /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [^\t]*> (\d+) [+-]\d{4}\t/;

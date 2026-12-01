@@ -44,3 +44,29 @@ export function readKept(dir: string, key: string): { mediaType: string; data: s
         return undefined;
     }
 }
+
+/** The box a thumbnail covers: the GUI's (gui/src/lib/thumbnail-size.ts THUMB_BOX). */
+const THUMB_BOX = { width: 240, height: 180 };
+/** Under this, an image is sent as it is: a thumbnail wouldn't be much smaller. */
+const THUMB_FROM_BYTES = 16 * 1024;
+/** Past this many pixels, not decoded here (the providers' own limit, src/providers/images.ts). */
+const THUMB_PIXELS = 50_000_000;
+
+/**
+ * An image as a row shows it, for a window across a network: scaled to cover THUMB_BOX, as a WebP (a 1600×1280
+ * screenshot of 390 KB came to 6.4 KB; a PNG of it, 32 KB). The image itself when it's small already, or can't be
+ * decoded here.
+ */
+export async function thumbOf(i: { mediaType: string; data: string }): Promise<{ mediaType: string; data: string }> {
+    if ((i.data.length * 3) / 4 < THUMB_FROM_BYTES) return i;
+    try {
+        const bytes = Buffer.from(i.data, "base64");
+        const { width, height } = await new Bun.Image(bytes, { maxPixels: THUMB_PIXELS }).metadata();
+        const scale = Math.max(THUMB_BOX.width / width, THUMB_BOX.height / height);
+        if (!(width > 0 && height > 0) || scale >= 1) return i;
+        const out = await new Bun.Image(bytes, { maxPixels: THUMB_PIXELS }).resize(Math.max(1, Math.ceil(width * scale)), Math.max(1, Math.ceil(height * scale)), { fit: "fill" }).webp({ quality: 80 }).bytes();
+        return { mediaType: "image/webp", data: Buffer.from(out).toString("base64") };
+    } catch {
+        return i;
+    }
+}

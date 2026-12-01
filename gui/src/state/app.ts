@@ -193,6 +193,11 @@ export function updateHomeSettings(patch: Partial<GuiSettings>): Promise<GuiSett
 export function awayMachine(sessionId: string | undefined): string | undefined {
     return sessionId !== undefined ? awayOn.get(sessionId) : homeOn();
 }
+/** Whether what's asked about `sessionId` (none: Home's) crosses a network: it's on a server, or the window is. */
+export function overLink(sessionId: string | undefined): boolean {
+    const on = awayMachine(sessionId);
+    return on !== undefined ? on !== "" : machine !== undefined || app.hello?.far === true;
+}
 /** A new session from `sessionId` (its project, New session while it's shown) goes on its machine: this is it, when that isn't the window's. */
 export function machineFor(sessionId: string | undefined): { machine?: string } | undefined {
     const on = awayMachine(sessionId);
@@ -216,20 +221,46 @@ export function sameMachine(from: string, made: string) {
 }
 /** The last row the pointer came to (warmFor): coming to it again asks nothing more. */
 let warmed: string | undefined;
+let warmTimer: ReturnType<typeof setTimeout> | undefined;
+/** How long the pointer rests on a row before its session is fetched: longer than passing over it on the way elsewhere. */
+const WARM_OPEN_MS = 120;
 /**
  * The pointer is on a session's row: one of another machine's, its machine is connected to now, so a click opens it
- * without waiting for that too (an address and a sign-in, then the connection: rounds trips before its own).
+ * without waiting for that too (an address and a sign-in, then the connection: rounds trips before its own). Across a
+ * network, the session itself is fetched too once the pointer rests there: the click shows it at once, where it waited
+ * a round trip and its turns (on a phone's link, a second and more).
  */
 export function warmFor(id: string) {
-    if (id === warmed || away.has(id)) return;
+    if (id === warmed) return;
     warmed = id;
+    clearTimeout(warmTimer);
+    if (handles.has(id) || openingNow.has(id)) return;
     const at = app.sessions.find((s) => s.id === id);
-    if (!at || at.machine === machine) return;
+    if (!at) return;
+    const elsewhere = at.machine !== machine;
     const on = at.machine;
-    void linkFor(on).catch(() => {
-        // Not reached: it isn't kept trying for a row only pointed at. A click tries again, and says why.
-        if (![...awayOn.values()].includes(on ?? "") && !heldLinks.has(on ?? "")) dropLink(on);
-    });
+    const reached =
+        elsewhere && !away.has(id)
+            ? linkFor(on).then(
+                  () => true,
+                  () => {
+                      // Not reached: it isn't kept trying for a row only pointed at. A click tries again, and says why.
+                      if (![...awayOn.values()].includes(on ?? "") && !heldLinks.has(on ?? "")) dropLink(on);
+                      return false;
+                  },
+              )
+            : Promise.resolve(true);
+    // This window's own, on this computer: opened as quickly when it's clicked.
+    if (!elsewhere && !overLink(id)) return;
+    warmTimer = setTimeout(
+        () =>
+            void reached.then((ok) => {
+                if (!ok || warmed !== id || handles.has(id)) return;
+                // Failing here says nothing: the click asks again, and says why.
+                void (elsewhere ? openBeside(id) : openSession(id)).catch(() => undefined);
+            }),
+        WARM_OPEN_MS,
+    );
 }
 
 /** Whether Finder can show `sessionId`'s files: they're on this computer, and so is the window. */
@@ -370,6 +401,8 @@ async function linkMade(name: string | undefined): Promise<Rpc> {
     const link = linkTo(name, home ?? rpc, home, theirs);
     if (!heard.has(link)) {
         heard.add(link);
+        // A reply overdue on it is said as one on the window's own is.
+        link.onSlow((slow) => slowOn(link, slow));
         // This window's own, if it's this computer's connection in a window on a server: heard there by the servers code too.
         if (link === home) link.onEvent((e) => theirs(e, link));
         setLinkStates(on, link.state);
@@ -1455,6 +1488,14 @@ export function forkMakingOf(id: string): string | undefined {
     return forksMaking.get(id);
 }
 
+/** The connections with a reply overdue (Rpc.onSlow): the window's own, and those to other machines its sessions are on. */
+const slowConns = new Set<Rpc>();
+function slowOn(conn: Rpc, slow: boolean) {
+    if (slow) slowConns.add(conn);
+    else slowConns.delete(conn);
+    setApp("slowRequest", slowConns.size > 0);
+}
+
 /** `id`, a session of machine `on`'s, is opened here over `link` from now on. */
 function linked(id: string, on: string | undefined, link: Rpc) {
     away.set(id, link);
@@ -1671,10 +1712,10 @@ let watchingEditor = false;
 /**
  * Asks where plans stand now (limits.refresh), for `sessionId`'s machine: when their usage is opened (the rail's
  * card, Settings → Usage). The answers come as `limits` events; a check that fails leaves what's shown. The server
- * skips an account reported or checked a moment ago.
+ * skips an account reported or checked a moment ago, unless `force` (Refresh) asks anyway.
  */
-export function checkLimits(sessionId?: string, plans?: { provider: string; accountId?: string }[]): Promise<void> {
-    return rpcFor(sessionId).call("limits.refresh", plans ? { plans } : {}).then(() => undefined, () => undefined);
+export function checkLimits(sessionId?: string, plans?: { provider: string; accountId?: string }[], force = false): Promise<void> {
+    return rpcFor(sessionId).call("limits.refresh", { ...(plans ? { plans } : {}), ...(force ? { force } : {}) }).then(() => undefined, () => undefined);
 }
 
 export async function refreshLimits() {
@@ -2009,7 +2050,7 @@ export function start() {
         recheckUpdate();
     });
     window.addEventListener("focus", recheckUpdate);
-    rpc.onSlow((slow) => setApp("slowRequest", slow));
+    rpc.onSlow((slow) => slowOn(rpc, slow));
     rpc.onEvent(onEvent);
     // The server's told what's on screen, so it can wake this window less for what isn't.
     const [hidden, setHidden] = createSignal(document.hidden);

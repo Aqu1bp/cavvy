@@ -51,6 +51,8 @@ function work(s: InstanceType<typeof Session>, n: number) {
     s.setModel(n % 2 ? "mock:m" : "mock:n");
     s.setFastMode(n % 2 === 0);
     s.setWorkdir(`/work/${n}`);
+    s.addMade(`/work/wt-${n}`, n);
+    s.setMadeScanned();
     s.setGoal({ text: `goal ${n}`, setAt: n } as never);
     s.addPlan(`plan-${n}`, `the plan ${n}`);
     // A thread of each CLI, in its home; Codex's set aside (parked) as its account changes.

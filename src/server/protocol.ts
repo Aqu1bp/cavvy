@@ -913,6 +913,12 @@ export interface WorkingIn {
     branch?: string;
     /** Its commit, when it's on none (detached HEAD). */
     head?: string;
+    /**
+     * SessionState.workedIn: the session made it on a branch of its own from the main branch (worktree-owners.ts), so
+     * that branch is the session's work: counted whole against the main branch, not as the session's files there. Left
+     * out by older servers.
+     */
+    owned?: true;
 }
 
 export interface SessionState {
@@ -934,6 +940,12 @@ export interface SessionState {
     branch?: string;
     /** The other worktree of the session's repository the agent works in now; unset while it works in the session's own folder. */
     workingIn?: WorkingIn;
+    /**
+     * The other worktree the session's latest work is in (TurnSnapshots.workedIn), when its last turn that changed
+     * anything changed it there and not in its own folder, unless the agent works in another one (workingIn): the
+     * header names it, with what the session changed there.
+     */
+    workedIn?: WorkingIn;
     model?: ModelSummary;
     /** The model id the CLI said it served for the model (an alias's resolution, on the session's account); unset until its first usage. */
     servedModel?: string;
@@ -1801,11 +1813,15 @@ export interface GitFileDiff extends FileDiff {
     pathToken?: string;
     /** Lines in the new side, when there are hunks: whether there's more of the file after the last one. */
     lines?: number;
+    /** Left out of a reply cut short (session.gitChanges' `lines`): where its first change is in the new side. */
+    at?: number;
 }
 
 /** What git says changed in a session's folder, whoever changed it. */
 export interface GitChangesInfo extends ChangesInfo {
     files: GitFileDiff[];
+    /** Asked with `names` (server-side only): every changed path, a moved file's old one too, uncapped and unread. */
+    allNames?: string[];
     /** false: not a Git repository (or Git can't read it); `reason` says why. */
     repo: boolean;
     reason?: string;
@@ -2571,6 +2587,8 @@ export interface HelloResult {
     startCwd?: string;
     /** How many servers this Cavvy knows (src/servers), when it has any: a window then shows them beside its own sessions. */
     servers?: number;
+    /** The window asking is on another machine, across a network (`cavvy gui --server`): it asks for less at a time. */
+    far?: boolean;
 }
 
 /** How late the server ran what was due, in ms, since `since` (ms since the epoch): over that many ticks, and the worst. */
@@ -2625,7 +2643,8 @@ export interface Methods {
      * (skills, commands, agents, memory, themes, keybindings) and structured state (settings, remote plugins,
      * provider topology, and opt-in Cavvy API keys / MCP secrets).
      */
-    "sync.files": { params: Record<string, never>; result: Record<string, string> };
+    /** `digest`: the asking machine's files (filesDigest); null when this server's are the same. */
+    "sync.files": { params: { digest?: string }; result: Record<string, string> | null };
     "sync.apply": { params: { files: { path: string; data: string; sha: string; exec?: boolean }[]; remove: string[] }; result: { written: number; removed: number } };
     /** `signIns`: also which CLIs there need signing in (needsSignIn), which takes starting each. */
     "sync.state": { params: { signIns?: boolean }; result: { digest?: string; missingClis: string[]; needsSignIn: { provider: string; accountId: string; name: string }[] } };
@@ -2851,7 +2870,11 @@ export interface Methods {
      * `commit`: the commit scope's (HEAD when unset). `ignoreWhitespace`: lines that differ only in whitespace are unchanged.
      * `full`: with a path, that file's diff with every line as context (the review pane's hidden lines).
      */
-    "session.gitChanges": { params: { id: string; scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean }; result: GitChangesInfo };
+    /**
+     * `lines`: at most this many diff lines in the reply, the files past them `deferred` (fetched one by one as they're
+     * shown). `summary`: no lines at all, only which files changed and by how much (a count, a list).
+     */
+    "session.gitChanges": { params: { id: string; scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean; lines?: number; summary?: boolean }; result: GitChangesInfo };
     /** The recent commits of HEAD (of `worktree`, another worktree of the session's repository), newest first. */
     "session.gitLog": { params: { id: string; worktree?: string }; result: { commits: GitLogEntry[]; more: boolean } };
     /** The worktrees of the repository the session's folder is in (none outside one), with their branch's lead on the main branch. */
@@ -2948,8 +2971,9 @@ export interface Methods {
     /** A block of a turn whole: one sent without all of itself (ThinkingBlock.omitted). Null when it's gone. */
     "session.block": { params: { id: string; turnId: string; blockId: string }; result: Block | null };
     /** The images a prompt carried, by its turn's `pos` (TurnPrompt only says how many). */
-    "session.promptImages": { params: { id: string; seg: number; index: number }; result: { images: { mediaType: string; data: string }[] } };
-    "session.toolImage": { params: { id: string; key: string }; result: { mediaType: string; data: string } };
+    /** `thumb`: each as its row shows it (a small WebP), for a window across a network; the images themselves otherwise. */
+    "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean }; result: { images: { mediaType: string; data: string }[] } };
+    "session.toolImage": { params: { id: string; key: string; thumb?: boolean }; result: { mediaType: string; data: string } };
     /** One of the session's schedules: pause, resume, run now, or delete. `found` false: it's gone already. */
     "session.schedule": { params: { id: string; scheduleId: string; action: "pause" | "resume" | "run" | "delete" }; result: { found: boolean } };
     /** Pick up again by itself once the usage limit that stopped the last turn resets (after "Don't continue"). Refused, with why, when it can't. */
@@ -3042,10 +3066,13 @@ export interface Methods {
     "settings.update": { params: { patch: GuiSettings }; result: GuiSettings };
     /** The agent CLIs' plan limits known so far: the last ones saved before the server started, then any newer report. */
     "limits.get": { params: Record<string, never>; result: PlanLimits[] };
-    /** Asks the CLIs where these plans stand now (all turned on, without `plans`); what's new comes as `limits` events. */
     /** The model each alias was last served as, by CLI and account (ServedModel). */
     "served.get": { params: Record<string, never>; result: ServedModel[] };
-    "limits.refresh": { params: { plans?: { provider: string; accountId?: string }[] }; result: null };
+    /**
+     * Asks the CLIs where these plans stand now (all turned on, without `plans`), and what plan each account is on;
+     * what's new comes as `limits` events (a plan's name, as `models.changed`). `force`: also those just reported or asked.
+     */
+    "limits.refresh": { params: { plans?: { provider: string; accountId?: string }[]; force?: boolean }; result: null };
     /** Tokens and cost per provider and model, from the session transcripts. */
     /** `brief`: without `buckets`, for another machine adding this one's to its own. */
     "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };

@@ -4,8 +4,9 @@
 
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
 import { syncReadSkipped } from "../lib/branch-sync";
-import { ArrowDown, ArrowUp, CloudDownload, GitBranch, GitPullRequest, Search } from "lucide-solid";
-import type { GitBranchEntry, GitBranchList, GitPrListInfo, GitPrWorktree, GitSyncInfo } from "@shared/protocol";
+import { ArrowDown, ArrowUp, CloudDownload, FolderGit2, GitBranch, GitPullRequest, Search } from "lucide-solid";
+import type { GitBranchEntry, GitBranchList, GitPrListInfo, GitPrWorktree, GitSyncInfo, WorkingIn } from "@shared/protocol";
+import { workingBranch } from "../lib/working-in";
 import { RpcError } from "../lib/rpc";
 import type { SessionHandle } from "../state/app";
 import { activate, app, connFor, createSession, handleFor, homeAt, linkedMachine, machineFor, machineOf, requestTrust, rpc, setApp, toast, type HomeAt } from "../state/app";
@@ -53,8 +54,11 @@ function Counts(p: { sync?: GitSyncInfo }) {
     );
 }
 
-/** The title bar's branch: a button that opens the branch dialog, with the upstream counts beside the name. */
-export function BranchChip(p: { handle: SessionHandle; branch: string }) {
+/**
+ * The title bar's branch: a button that opens the branch dialog, with the upstream counts beside the name. `worktree`:
+ * the session's work is in another worktree (whereWorks), named instead; the dialog is still the session's folder's.
+ */
+export function BranchChip(p: { handle: SessionHandle; branch?: string; worktree?: WorkingIn }) {
     const st = () => p.handle.view.state;
     // Read when a turn ends (it may have committed), on coming back to the window, and after a Git action here: what
     // moves the counts. Not as a turn starts or as its edits land: uncommitted changes don't move them, and each read
@@ -63,7 +67,8 @@ export function BranchChip(p: { handle: SessionHandle; branch: string }) {
     const [sync, setSync] = createSignal<GitSyncInfo>();
     let asked = 0;
     createEffect(on(
-        () => sessionReadReady(p.handle) && { cwd: st().cwd, id: p.handle.id, branch: p.branch, busy: st().busy, outside: changedOutside(), moved: moved() },
+        // Not while it names another worktree: the counts aren't shown then.
+        () => sessionReadReady(p.handle) && !p.worktree && { cwd: st().cwd, id: p.handle.id, branch: p.branch ?? "", busy: st().busy, outside: changedOutside(), moved: moved() },
         (k, was) => {
             if (!k) return;
             if (syncReadSkipped(k, was || undefined)) return;
@@ -72,17 +77,30 @@ export function BranchChip(p: { handle: SessionHandle; branch: string }) {
         },
     ));
     const words = () => syncWords(sync());
+    const open = () => setGitDialog({ kind: "branch", cwd: st().cwd, sessionId: p.handle.id });
     return (
-        <button
-            class="main-branch"
-            title={withShortcut(`${p.branch}${words() ? ` · ${words()}` : ""}. Switch branch`, "app:switchBranch")}
-            aria-label={`Branch ${p.branch}${words() ? `, ${words()}` : ""}. Switch branch`}
-            onClick={() => setGitDialog({ kind: "branch", cwd: st().cwd, sessionId: p.handle.id })}
+        <Show
+            when={p.worktree}
+            fallback={
+                <button
+                    class="main-branch"
+                    title={withShortcut(`${p.branch}${words() ? ` · ${words()}` : ""}. Switch branch`, "app:switchBranch")}
+                    aria-label={`Branch ${p.branch}${words() ? `, ${words()}` : ""}. Switch branch`}
+                    onClick={open}
+                >
+                    <GitBranch size={12} />
+                    <span class="mono">{p.branch}</span>
+                    <Counts sync={sync()} />
+                </button>
+            }
         >
-            <GitBranch size={12} />
-            <span class="mono">{p.branch}</span>
-            <Counts sync={sync()} />
-        </button>
+            {(w) => (
+                <button class="main-branch" title={withShortcut(`${workingBranch(w())}, in the worktree ${tildify(w().path, app.hello?.homeDir)}. Branches`, "app:switchBranch")} aria-label={`Branch ${workingBranch(w())}, in another worktree. Branches`} onClick={open}>
+                    <FolderGit2 size={12} />
+                    <span class="mono">{workingBranch(w())}</span>
+                </button>
+            )}
+        </Show>
     );
 }
 
@@ -232,10 +250,13 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
             if (wt) {
                 const there = sessionIn(wt);
                 const folder = tildify(wt, app.hello?.homeDir);
+                // Where the header says the session's work is.
+                const ours = p.sessionId ? handleFor(p.sessionId)?.view.state : undefined;
+                const tag = ours?.workedIn?.path === wt ? "This session's changes · " : ours?.workingIn?.path === wt ? "Agent works here · " : "";
                 elsewhere.push({
                     key: `w:${b.name}`,
                     label: b.name,
-                    desc: folder,
+                    desc: tag + folder,
                     action: there ? "Open its session" : "New session there",
                     title: there ? `Open “${there.title}”, in ${folder}` : `New session in ${folder}`,
                     icon: "worktree",

@@ -829,7 +829,9 @@ export function Sidebar() {
                 onPointerLeave={() => setHovered(false)}
                 // Another machine's session: connected to as the pointer comes to it (warmFor), not as it's clicked.
                 onPointerOver={(e) => {
-                    const id = (e.target as HTMLElement | null)?.closest?.("[data-session-id]")?.getAttribute("data-session-id");
+                    // A row in Needs you is marked as that one (data-needs-id).
+                    const row = (e.target as HTMLElement | null)?.closest?.("[data-session-id],[data-needs-id]");
+                    const id = row?.getAttribute("data-session-id") ?? row?.getAttribute("data-needs-id");
                     if (id) warmFor(id);
                 }}>
                 <For each={groupKeys()}>{(gkey) => {

@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on,
 import { isMod, machine, mod } from "../lib/platform";
 import { ArrowUp, CornerDownRight, Database, FileText, Folder, KeyRound, ListEnd, Maximize2, Minimize2, Slash, Sparkles, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, McpResourceInfo, PermissionModeId } from "@shared/protocol";
-import { app, awayMachine, connFor, handleFor, homeDraftKey, homeModeOf, homeSettings, modelsFor, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
+import { app, awayMachine, connFor, handleFor, homeDraftKey, homeModeOf, homeSettings, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
 import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
@@ -44,6 +44,18 @@ import { StepsTray, stepsTrayShown } from "./StepsTray";
 
 /** `mention`: a skill picked from the $ menu, which goes in where the $ is. */
 type MenuItem = { kind: "command"; cmd: CommandInfo; mention?: boolean } | { kind: "file"; path: string } | { kind: "resource"; res: McpResourceInfo };
+
+/** Whether `query`'s characters are in `path` in order, as any file the @ search finds has them (ignoring case). */
+function inOrder(query: string, path: string): boolean {
+    const p = path.toLowerCase();
+    let at = 0;
+    for (const c of query.toLowerCase()) {
+        at = p.indexOf(c, at);
+        if (at < 0) return false;
+        at++;
+    }
+    return true;
+}
 
 /** A mention's own name: `email.ts` of `src/auth/email.ts`, `auth/` of `src/auth/`. */
 const fileName = (path: string) => path.replace(/\/$/, "").split("/").pop()! + (path.endsWith("/") ? "/" : "");
@@ -388,6 +400,15 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const folder = cwd();
         // Home (no session yet) searches its folder's files.
         if (tok && folder) {
+            // Across a network the answer is a round trip away: meanwhile, the rows shown that still match narrow as
+            // you type (the answer then puts in what's best). None left: they stay, as before, rather than blink shut.
+            if (files && overLink(p.sessionId)) {
+                const narrowed = menu().filter((m) => m.kind !== "file" || inOrder(tok.query, m.path));
+                if (narrowed.length < menu().length && narrowed.some((m) => m.kind === "file")) {
+                    setMenu(narrowed);
+                    setMenuSel(0);
+                }
+            }
             // "Searching…" only for a search that's slow: a quick answer opens the menu with its rows.
             if (!typingOn) slowTimer = setTimeout(() => version === mentionVersion && !menu().length && setMenuStatus("loading"), 180);
             const sid = p.sessionId;

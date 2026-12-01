@@ -259,24 +259,38 @@ export function describeClaudeAuth(s: ClaudeStatus): string {
  * no model call (2.1.322: no turns, no cost; about 3.5 s and 360 MB on a 2-core Linux server). It's run with a
  * model that doesn't exist (USAGE_NO_MODEL): `/usage` doesn't need one, and a CLI that sent it to the model instead
  * would fail before any request (2.1.322 refuses an unknown model without an API call). Versions before 2.1.322
- * aren't asked. An account whose answer isn't a local `/usage` one (no `local_command`, a turn or a cost, an
- * error, a shape not known) isn't asked again while Cavvy runs. MCP servers and hooks stay off for it; times come
- * in UTC. Undefined when it can't be read.
+ * aren't asked. An account whose answer isn't `/usage`'s own (no `local_command`, a turn or a cost, a shape not
+ * known) isn't asked again while Cavvy runs. Its own answer with an error, or with no limits in it (2.1.332 signed
+ * out: a session's cost alone), says nothing this time, and is asked for again. MCP servers and hooks stay off for
+ * it; times come in UTC. Undefined when it can't be read: `why` is told the reason, in a few words for the log.
  */
-export async function claudeUsage(providerId = "claude-code", signal?: AbortSignal, accountId?: string): Promise<PlanLimits | undefined> {
+export async function claudeUsage(providerId = "claude-code", signal?: AbortSignal, accountId?: string, why?: (reason: string) => void): Promise<PlanLimits | undefined> {
     const bin = requireCli(providerId, CLAUDE_CLI);
     const refusal = `${bin}\0${accountId ?? "default"}`;
-    if (usageRefused.has(refusal)) return undefined;
+    if (usageRefused.has(refusal)) {
+        why?.(USAGE_REFUSED);
+        return undefined;
+    }
     const env = accountEnv(providerId, accountId);
     const version = await runCli(bin, ["--version"], { signal, timeoutMs: 10_000, env });
-    if (version.stopped) return undefined;
-    if (!claudeVersionAtLeast(/^\s*(\S+)/.exec(version.stdout)?.[1], 322)) return undefined;
+    if (version.stopped) {
+        if (version.stopped === "timeout") why?.("claude --version didn't answer in time");
+        return undefined;
+    }
+    if (!claudeVersionAtLeast(/^\s*(\S+)/.exec(version.stdout)?.[1], 322)) {
+        why?.("Claude Code is older than 2.1.322");
+        return undefined;
+    }
     // Stopped meanwhile (the account removed, the server stopping): /usage isn't started.
     if (signal?.aborted) return undefined;
     const at = Date.now();
     const r = await runCli(bin, ["-p", "/usage", "--model", USAGE_NO_MODEL, "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true })], { signal, timeoutMs: 30_000, cwd: tmpdir(), env: { ...env, TZ: "UTC" } });
     // Stopped (cancelled, out of time: its output may be cut short) or crashed: nothing was said either way.
-    if (r.stopped || signal?.aborted || (r.code !== 0 && !r.stdout.trim())) return undefined;
+    if (r.stopped || signal?.aborted || (r.code !== 0 && !r.stdout.trim())) {
+        if (r.stopped === "timeout") why?.("/usage didn't answer in time");
+        else if (!r.stopped && !signal?.aborted) why?.(`/usage exited with ${r.code}`);
+        return undefined;
+    }
     let j: unknown;
     try {
         j = JSON.parse(r.stdout);
@@ -284,11 +298,20 @@ export async function claudeUsage(providerId = "claude-code", signal?: AbortSign
         j = undefined;
     }
     const o = j && typeof j === "object" ? (j as Record<string, unknown>) : undefined;
-    if (!o || o.local_command !== "usage" || o.num_turns !== 0 || o.total_cost_usd !== 0 || o.is_error !== false || typeof o.result !== "string") {
+    // Not /usage's own answer (sent to a model, or a shape not known): this account isn't asked again.
+    if (!o || o.local_command !== "usage" || o.num_turns !== 0 || o.total_cost_usd !== 0 || typeof o.is_error !== "boolean" || (!o.is_error && typeof o.result !== "string")) {
         usageRefused.add(refusal);
+        why?.(USAGE_REFUSED);
         return undefined;
     }
-    return parseClaudeUsage(o.result, at, accountId ?? "default");
+    // Its own, with an error: nothing was said this time.
+    if (o.is_error) {
+        why?.("/usage answered with an error");
+        return undefined;
+    }
+    const limits = parseClaudeUsage(o.result, at, accountId ?? "default");
+    if (!limits) why?.("/usage listed no limits");
+    return limits;
 }
 
 /** The model `/usage` is run with: none by this name, so nothing can reach a model. */
@@ -296,10 +319,16 @@ export const USAGE_NO_MODEL = "cavvy-usage-no-model";
 
 /** Claude Code binaries and accounts (bin \0 account) whose `/usage` wasn't answered locally. */
 const usageRefused = new Set<string>();
+const USAGE_REFUSED = "/usage wasn't answered by Claude Code itself, so it isn't asked again until Cavvy restarts";
 
 /** Noninteractive fast mode via --settings was added in 2.1.205. */
 export function claudeFastModeVersion(version: unknown): boolean {
     return claudeVersionAtLeast(version, 205);
+}
+
+/** `--thinking-display` came in 2.1.94: an earlier CLI refuses to start with it. */
+export function claudeThinkingSummaryVersion(version: unknown): boolean {
+    return claudeVersionAtLeast(version, 94);
 }
 
 export function claudeVersionAtLeast(version: unknown, minPatch: number): boolean {
@@ -414,6 +443,7 @@ export class ClaudeCodeBackend implements AgentBackendClient {
                     .map((x) =>
                         backendModel(this.def.id, x.value, typeof x.displayName === "string" ? `${x.displayName}${x.resolvedModel && x.resolvedModel !== x.value ? ` (${x.resolvedModel})` : ""}` : undefined, {
                             supportsFastMode: x.supportsFastMode === true && claudeFastModeVersion(m.response.response?.claude_code_version),
+                            summarizesThinking: claudeThinkingSummaryVersion(m.response.response?.claude_code_version),
                             effortLevels: Array.isArray(x.supportedEffortLevels) ? x.supportedEffortLevels : undefined,
                             // Its result says the window; until then, the size it serves the model at.
                             contextWindow: claudeCodeWindow(x.value) ?? claudeCodeWindow(typeof x.resolvedModel === "string" ? x.resolvedModel : undefined),
@@ -2183,6 +2213,8 @@ export function claudeArgs(defId: string, t: ClaudeSpawnSettings, o: { pluginDir
     const a = [...extraArgs(defId), ...STREAM_ARGS, "--include-partial-messages", "--permission-prompt-tool=stdio", "--permission-mode", MODES[t.mode]];
     if (t.model.id !== "default") a.push("--model", t.model.id);
     if (t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort))) a.push("--effort", t.effort);
+    // A summary of its thinking: in -p, Claude Code asks for none (thinking blocks come empty) and ignores showThinkingSummaries.
+    if (t.model.summarizesThinking) a.push("--thinking-display", "summarized");
     if (t.resumeId) a.push("--resume", t.resumeId, ...(t.forkSession ? ["--fork-session"] : []));
     if (t.maxTurns && Number.isFinite(t.maxTurns)) a.push("--max-turns", String(t.maxTurns));
     // Cavvy's tools' instructions too, where none is cut (its MCP server sends Claude Code none: Agent.orchestrator).

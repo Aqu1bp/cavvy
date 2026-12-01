@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "url";
 import type { AgentRun, Block } from "../src/server/protocol";
 import { agentsByWorktree, agentWorktree, commandPaths, normalPath, shellWords, toolPaths, worktreeOf } from "../src/server/worktree-agents";
-import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, workingBranch, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
+import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, whereWorks, workingBranch, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
 import { viewMenu } from "../gui/src/lib/review-stack";
 
 const HOME = "/Users/me";
@@ -212,20 +212,44 @@ describe("the reader's choice of worktree", () => {
         expect(menu(home, 1).turns[0]!.on).toBe(true);
     });
 
-    test("follows the agent: into the worktree it moved to, on its branch; back home when it leaves that one, not from one the user picked", () => {
+    test("follows the session: into the worktree it works in, on what it changed there; back home when it leaves that one, not from one the user picked", () => {
         const there = followAgent(own, TMP, undefined);
-        expect(there).toEqual({ worktree: TMP, scope: "branch", own: { scope: "last-turn", base: "origin/main" } });
-        // Already there (the reader opened on it): unchanged, whatever view the user moved to.
+        expect(there).toEqual({ worktree: TMP, scope: "session", base: undefined, own: { scope: "last-turn", base: "origin/main" } });
+        // Already there (the reader opened on it): unchanged, whatever view the user moved to; This session can be picked again.
         const uncommitted = pickScope(there, "uncommitted");
         expect(followAgent(uncommitted, TMP, undefined)).toBe(uncommitted);
+        expect(pickScope(uncommitted, "session")).toEqual(there);
         // Moving on to another: that one.
         expect(followAgent(there, NESTED, TMP).worktree).toBe(NESTED);
         // Leaving it: home, with the session's own view.
         expect(followAgent(there, undefined, TMP)).toEqual({ scope: "last-turn", base: "origin/main" });
-        // The user looks at another worktree than the one the agent left: it stays.
+        // The user looks at another worktree than the one the session left: it stays.
         const picked = pickWorktree(own, NESTED);
         expect(followAgent(picked, undefined, TMP)).toBe(picked);
         expect(followAgent(own, undefined, undefined)).toBe(own);
+    });
+
+    test("what's counted where the session works: what it changed there once that's recorded, else the worktree's branch; the reader follows that", async () => {
+        const { workView } = await import("../gui/src/lib/working-in");
+        const a = { path: TMP, branch: "feat/web" };
+        expect(workView({ workingIn: a })).toBe("branch");
+        expect(workView({ workingIn: a, workedIn: a })).toBe("session");
+        const moved = followAgent(own, TMP, undefined, "branch");
+        expect(moved.scope).toBe("branch");
+        // Its changes there come in: the reader moves from the branch to them, and back if they go (a rewind).
+        expect(followAgent(moved, TMP, TMP, "session").scope).toBe("session");
+        expect(followAgent({ ...moved, scope: "session" }, TMP, TMP, "branch").scope).toBe("branch");
+        // A view the user picked there stays.
+        expect(followAgent(pickScope(moved, "uncommitted"), TMP, TMP, "session").scope).toBe("uncommitted");
+    });
+
+    test("the header puts the session where its latest changes are, else where the agent works", () => {
+        const a = { path: TMP, branch: "feat/web" }, b = { path: NESTED, branch: "feat/api" };
+        expect(whereWorks({})).toBeUndefined();
+        expect(whereWorks({ workedIn: a })).toBe(a);
+        expect(whereWorks({ workingIn: a, workedIn: a })).toBe(a);
+        // Moved to another worktree (where the server sends no workedIn till the session changes something there).
+        expect(whereWorks({ workingIn: b })).toBe(b);
     });
 
     test("the header's name for where the agent works: its branch, else its commit", () => {

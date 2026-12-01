@@ -4,11 +4,11 @@
 // the terminal, the side panel and the session's menu.
 
 import { createEffect, createMemo, createResource, createSignal, For, lazy, on, Show, Suspense, type JSX } from "solid-js";
-import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, FolderGit2, GitBranch, Hand, History, Minimize2, PanelBottom, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
-import type { SessionSummary, WorkingIn } from "@shared/protocol";
+import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelBottom, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
+import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, machineFor, reportError, rpc, toast } from "../state/app";
-import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, openWorktreeReview, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
+import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs, setPrefs } from "../state/prefs";
 import { agentFocus, gitModule, homeHeld, terminalOpen, setTerminalOpen, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
@@ -20,7 +20,7 @@ import { RunSwitcher } from "./RunSwitcher";
 import { ProjectScripts } from "./ProjectScripts";
 import { keyText, shortcut, withShortcut } from "../state/keybindings";
 import { promptPreview } from "../lib/review-comments";
-import { workingBranch } from "../lib/worktree-work";
+import { whereWorks, workView } from "../lib/working-in";
 import { besideInFront, besideReads, closePane, usePane } from "../state/split";
 
 /** The branch with its upstream counts, opening the branch dialog: a chunk of its own (GitBranches.tsx). */
@@ -166,23 +166,21 @@ function resumeCommand(id: string, cwd: string | undefined): string {
     return `cavvy --server ${quoted} --resume ${id}`;
 }
 
-function workingTitle(w: WorkingIn): string {
-    return `Working in the worktree ${tildify(w.path, app.hello?.homeDir)}`;
-}
 
 /**
  * What changed where the agent works, as the diff reader shows it when no view is picked: in the session's folder,
  * This session's count once a turn has finished, else Uncommitted's (or Cavvy's own record of its edits outside a
- * repository); in another worktree it moved to, its branch against the main branch, committed or not. Opens (and
- * closes) the diff reader there.
+ * repository); in another worktree (whereWorks), that worktree's branch against the main branch where the session
+ * made it (or nothing of it is recorded there), else what the session changed there (workView). Opens (and closes) the
+ * diff reader there.
  */
 function ChangesChip(p: { handle: SessionHandle }) {
     // The diff reader is the focused session's: the other pane's chip isn't pressed.
     const pane = usePane();
     const reading = () => pane.focused() && !!review();
-    const workingIn = () => p.handle.view.state.workingIn?.path;
-    // The view the reader opens on when none was picked: the worktree's branch, This session, or Uncommitted.
-    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? "branch" : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn);
+    const workingIn = () => whereWorks(p.handle.view.state)?.path;
+    // The view the reader opens on when none was picked: This session (there, or here), the worktree's branch, or Uncommitted.
+    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? workView(p.handle.view.state) : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn, undefined, { summary: true });
     // Only asked for outside a repository, where git has nothing to say.
     // On a yes or no, not on git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
@@ -192,7 +190,8 @@ function ChangesChip(p: { handle: SessionHandle }) {
     );
     const changes = () => {
         const g = git();
-        if (!g) return undefined;
+        // Not the answer for where it was before (kept while the new one's asked for).
+        if (!g || g.worktree !== workingIn()) return undefined;
         if (g.repo) return g.error ? undefined : { files: g.files.length + g.more, atLeast: g.moreAtLeast, added: g.added, removed: g.removed };
         const e = edits();
         return e && { files: e.files.length, atLeast: false, added: e.added, removed: e.removed };
@@ -208,7 +207,9 @@ function ChangesChip(p: { handle: SessionHandle }) {
                         onClick={() => {
                             const w = workingIn();
                             if (review()) setReview(undefined);
-                            else if (w) openWorktreeReview(w);
+                            // There: on what the session changed there.
+                            // There, on the view counted there (the reader picks it).
+                            else if (w) setReview({ worktree: w });
                             // The view it counts: This session (Uncommitted until it has something to show).
                             else openReview(undefined, "session");
                         }}
@@ -336,28 +337,18 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                                 {sessionTitle(p.handle)}
                             </h1>
                         </Show>
-                        <Show
-                            when={s().workingIn}
-                            fallback={
-                                <Show when={s().branch}>
-                                    {(b) => {
-                                        const plain = (
-                                            <span class="main-branch" title="Git branch">
-                                                <GitBranch size={12} />
-                                                <span class="mono">{b()}</span>
-                                            </span>
-                                        );
-                                        return <Suspense fallback={plain}><BranchChip handle={p.handle!} branch={b()} /></Suspense>;
-                                    }}
-                                </Show>
-                            }
-                        >
-                            {(w) => (
-                                <span class="main-branch" title={workingTitle(w())}>
-                                    <FolderGit2 size={12} />
-                                    <span class="mono">{workingBranch(w())}</span>
-                                </span>
-                            )}
+                        {/* The session's folder's branch, or the worktree where its work is (whereWorks): either opens the branches. */}
+                        <Show when={whereWorks(s()) || s().branch}>
+                            <Suspense
+                                fallback={
+                                    <span class="main-branch">
+                                        <GitBranch size={12} />
+                                        <span class="mono">{(whereWorks(s()) ?? s()).branch}</span>
+                                    </span>
+                                }
+                            >
+                                <BranchChip handle={p.handle!} branch={s().branch} worktree={whereWorks(s())} />
+                            </Suspense>
                         </Show>
                         <Show when={!s().trusted}>
                             <span class="head-untrusted" title="This folder's own configuration is ignored">
@@ -398,7 +389,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                                 <TerminalSquare size={14} />
                                 <span class="menu-item-name">Copy resume command</span>
                             </button>
-                            <Show when={s().workingIn ? s().workingIn!.branch : s().branch}>
+                            <Show when={(whereWorks(s()) ?? s()).branch}>
                                 {(branch) => (
                                     <button role="menuitem" class="menu-item" onClick={() => void copy(branch(), `Copied ${branch()}`)}>
                                         <GitBranch size={14} />

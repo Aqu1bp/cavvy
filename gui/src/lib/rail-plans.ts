@@ -3,7 +3,7 @@
 
 import type { PlanLimits, ProviderInfo } from "@shared/protocol";
 import { planLimitKey } from "../../../src/server/protocol";
-import { meterOf, planTitle, planTone, resetLabel, scopeName, windowLine, windowTone, type MeterWindow, type PlanTone } from "./limits";
+import { meterOf, planTitle, planTone, resetLabel, resetsBrief, scopeName, windowLine, windowTone, type MeterWindow, type PlanTone } from "./limits";
 
 export { planTone, windowTone, type PlanTone } from "./limits";
 
@@ -152,7 +152,7 @@ export function railFoot(o: {
         // The card's rows: a window that has reset since the report has no figure to show, only when it reset.
         const windows = meter.windows.map((w): RailWindow => {
             const shown = w.pct === undefined ? undefined : Math.min(100, w.pct);
-            return { label: w.label, pct: shown, tone: windowTone(w), reached: w.reached, ...(w.reset ? { reset: w.reset } : w.resets ? { resets: w.resets.replace(/, in .*$/, "") } : {}) };
+            return { label: w.label, pct: shown, tone: windowTone(w), reached: w.reached, ...(w.reset ? { reset: w.reset } : w.resets ? { resets: resetsBrief(w.resets) } : {}) };
         });
         // A limit reached that none of the windows is (only that, or Codex's workspace limit beside
         // windows with room left): a row of its own says so, first.
