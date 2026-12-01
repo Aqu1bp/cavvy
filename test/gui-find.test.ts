@@ -87,7 +87,7 @@ test("find counts a plan's card by its title, not the faded glimpse under it", (
     expect(result.exitCode, result.stderr.toString()).toBe(0);
 });
 
-test("find counts a wake's text only where it's drawn: as the first line of the turn's work", () => {
+test("find counts a wake's text only where it's drawn: the quiet line over its turn's work or reply", () => {
     const result = Bun.spawnSync([process.execPath, "--no-env-file", "-e", String.raw`
         import { expect, mock } from "bun:test";
         mock.module("./src/components/blocks/Activity", () => ({ cardOf: () => undefined }));
@@ -96,8 +96,10 @@ test("find counts a wake's text only where it's drawn: as the first line of the 
         const thought = { t: "thinking", id: "th", text: "Checking the run.", durationMs: 2000 };
         const turn = (prompt, blocks) => ({ id: "turn", status: "done", prompt, blocks });
         const wake = { text: "PR #12: checks passed", wake: true };
-        // A reply alone: no work, so the wake's line isn't drawn anywhere, and isn't counted.
-        expect(findParts(turn(wake, [reply])).map((p) => p.part)).toEqual(["r"]);
+        // A reply alone: the wake's quiet line is over it.
+        expect(findParts(turn(wake, [reply])).map((p) => p.part)).toEqual(["prompt", "r"]);
+        // Nothing drawn (stopped by a limit before anything came): no line for it either.
+        expect(findParts(turn(wake, [])).map((p) => p.part)).toEqual([]);
         // With a step, it's the work log's first line (opened by a match there).
         expect(findParts(turn(wake, [thought, reply])).map((p) => p.part)).toEqual(["prompt", "r"]);
         // Another session's message and the user's own prompt are drawn as themselves.

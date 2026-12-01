@@ -132,9 +132,8 @@ function blockText(b: Block, counted = false): string | undefined {
 
 export function findParts(turn: Turn): { part: string; text: string }[] {
     const out: { part: string; text: string }[] = [];
-    // A wake's text is drawn only as the first line of its turn's work (TurnView wokenBy): with no steps, nowhere.
-    const drawn = !quietWake(turn.prompt) || turn.blocks.some((b) => b.t === "thinking" || b.t === "tool");
-    if (turn.prompt?.text && drawn) {
+    // A wake's text is drawn as a quiet line over what its turn shows (TurnView wokenBy): with nothing, nowhere.
+    if (turn.prompt?.text && (!quietWake(turn.prompt) || turn.blocks.length)) {
         // As drawn: the typed text, then each review comment's text (their markup isn't shown).
         const { text, comments } = splitComments(turn.prompt.text);
         out.push({ part: "prompt", text: [text, ...comments.map((c) => c.text)].filter(Boolean).join("\n") });

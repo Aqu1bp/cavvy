@@ -691,13 +691,14 @@ function TurnViewContent(p: TurnViewProps) {
     // A limit's card takes the place of the turn's earlier "limit reached" (lib/notices.ts).
     const running = () => p.turn.status === "running";
     // A turn a wake started (a watched pull request, a monitor, background work ending), not the user or another
-    // session: no row says so. What woke it is the first line of the turn's work, and folds away with it.
+    // session: no prompt row says so. What woke it is a quiet line, the first of the turn's work (folding away with
+    // it), or over the reply alone when there's no work.
     const quiet = untrack(() => quietWake(p.turn.prompt));
     const wokenBy: NoticeBlock | undefined = quiet ? { t: "notice", id: "prompt", level: "info", text: untrack(() => p.turn.prompt!.text), wake: true } : undefined;
     const items = createMemo(() => {
         // With something after it, a quiet turn's "limit reached" is old news: what came next says how things stand.
         const rows = groupBlocks(quietBlocks(shownBlocks(p.turn.blocks), quiet, p.last));
-        return wokenBy && rows.some(isWorkRow) ? [{ kind: "block" as const, block: wokenBy }, ...rows] : rows;
+        return wokenBy && rows.length ? [{ kind: "block" as const, block: wokenBy }, ...rows] : rows;
     });
     const segs = createMemo(() => workSegments(items()));
     // Nothing of it to show (its CLI was stopped by a limit before it did anything): no gap for it either.
@@ -825,7 +826,7 @@ function TurnViewContent(p: TurnViewProps) {
                             {(t) => <Markdown text={t().text} streaming={writing() && t().id === lastText()} sessionId={p.state.id} find={t().id} class={leaving?.() ? "msg-agent leaving" : "msg-agent"} />}
                         </Match>
                         <Match when={b().t === "thinking" && (b() as ThinkingBlock)}>{(t) => <Show when={!liveThought(t())}><Thinking block={t()} live={false} /></Show>}</Match>
-                        <Match when={b().t === "notice" && (b() as NoticeBlock)}>{(n) => <Notice block={n()} state={p.state} leaving={leaving?.()} row={folds?.()} />}</Match>
+                        <Match when={b().t === "notice" && (b() as NoticeBlock)}>{(n) => <Notice block={n()} state={p.state} leaving={leaving?.()} row={folds?.() || n() === wokenBy} />}</Match>
                         <Match when={b().t === "compact" && (b() as CompactBlock)}>{(c) => <Compacted block={c()} leaving={leaving?.()} />}</Match>
                         <Match when={b().t === "imported" && (b() as ImportedBlock)}>{(c) => <Imported block={c()} />}</Match>
                         <Match when={b().t === "peer" && (b() as PeerBlock)}>{(m) => <PeerQuote from={m().from} in={p.state.id} text={m().text} find={m().id} reveal={findReveal()?.part === m().id} />}</Match>
