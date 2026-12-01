@@ -27,7 +27,7 @@ export interface ComposerBox {
     /** While the card is up, the box's words are its answer. Returns what ends that (the card going). */
     offer(target: CardTarget): () => void;
     /** Sends what's in the box to the card that's up (its Answer, Deny or Send feedback button). */
-    send(): Promise<boolean>;
+    send(): Promise<unknown>;
     /** The cursor to the box, to type the answer. */
     focus(): void;
 }

@@ -512,46 +512,30 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** mod+shift held in the box: the send button shows the other. */
     const [flipped, setFlipped] = createSignal(false);
     const shown = () => followUp(flipped());
-    /** What's in the box, as the answer of the card that's up: cleared once it went, kept if it didn't. */
-    const answerCard = async (): Promise<boolean> => {
-        const target = answering();
-        if (!target || sending() || (!text().trim() && !attachments().length)) return false;
-        if (connFor(p.sessionId) !== "open") return (toast("Not sent: not connected"), false);
-        if (attachments().length && !target.attach) return (toast("This answer can't take files", "warn"), false);
-        setSending(true);
-        const submitted = draft.capture();
-        const ok = await target.answer(submitted.draft.text.trim(), [...submitted.draft.attachments]).catch(() => false);
-        setSending(false);
-        if (ok) {
-            if (draft.holds(submitted)) setExpanded(false);
-            draft.clearSent(submitted);
-            histIdx = -1;
-            requestAnimationFrame(resize);
-        }
-        return ok;
-    };
     const composerBox: ComposerBox = {
-        text: () => text(),
-        attachments: () => attachments(),
+        text,
+        attachments,
         offer: (target) => {
             setCardTarget(() => target);
             return () => setCardTarget((t) => (t === target ? undefined : t));
         },
-        send: answerCard,
+        send: () => submit(),
         focus: () => ta?.focus(),
     };
     const submit = async (opposite = false) => {
-        if (answering()) return void answerCard();
         if (connFor(p.sessionId) !== "open") return toast("Not sent: not connected");
         const t = text();
         if (!canSend() || sending()) return;
+        // The card that's up takes what's in the box as its answer, not the agent.
+        const card = answering();
+        if (card && attachments().length && !card.attach) return toast("This answer can't take files", "warn");
         const picks = runPicks();
         if (picks && (picks.length < 2 || !app.homeCwd)) return toast(picks.length < 2 ? "Pick 2–4 models" : "Choose a project folder first", "warn");
         setSending(true);
         const submitted = draft.capture();
         const { attachments: atts } = submitted.draft;
         const sessionId = p.sessionId;
-        const sentComments = sessionId && !holdsComments() ? [...comments()] : [];
+        const sentComments = sessionId && !card && !holdsComments() ? [...comments()] : [];
         const message = withComments(t, sentComments);
         // A toast retry may finish after Home has unmounted too.
         const resizeAfterSend = whileMounted(() => requestAnimationFrame(resize));
@@ -571,10 +555,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         });
         // A plain message to a session that isn't working: on screen at once, the box cleared, as its turn will be; put
         // back if the send fails.
-        const quick = !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
+        const quick = !card && !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
         if (quick) sent();
         const opening = p.aside && !sessionId ? p.aside.open : undefined;
-        const ok = picks ? await startRun({ path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode() }) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
+        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : picks ? await startRun({ path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode() }) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // Sent: out of the box and the diff. Ones added meanwhile stay for the next message.
             if (sentComments.length) reviewComments.removeSent(id, sentComments);
