@@ -721,6 +721,24 @@ try {
     assert.equal(top, bottom(), "and growth after it glides as it does when following");
     glides.forEach((g) => g.anim.cancel()); live.view.turns[44]!.status = "done";
     turnHeights.clear(); dispose();
+    // A row opened at the end while the view glides there ("Latest"): the press stops the glide first, and the reader
+    // still opened it from the end, so the turn folds as it ends.
+    live.view.turns[44]!.status = "running"; turnHeights.set("turn-44", 1200);
+    dispose = mount(live); resize(); flush();
+    scroller().props.onWheel({ deltaY: -100 }); scroll(bottom() - 1500);
+    button("jump").props.onClick();
+    scroll(bottom() - 120);
+    const glidingRow = turn("turn-44").children[0];
+    glidingRow.props["aria-expanded"] = false;
+    glidingRow.closest = (selector: string) => (selector.includes("aria-expanded") ? glidingRow : null);
+    scroller().props.onPointerDown({ target: glidingRow });
+    scroller().listeners.click?.({ type: "click", target: glidingRow });
+    turnHeights.set("turn-44", 2400);
+    scroller().props.onClick?.({ type: "click", target: glidingRow });
+    resize(); flush();
+    assert.equal(keepOpen.get("turn-44")!(), false, "a row opened mid-glide to the end: the turn still folds as it ends");
+    glides.forEach((g) => g.anim.cancel()); live.view.turns[44]!.status = "done";
+    turnHeights.clear(); dispose();
     // A short conversation, all of it in view, still running: a row opened makes it overflow (the end isn't
     // followed while it's read); folded again, it all fits, and no scroll event can come to say the end is in
     // view. It follows the end again, as a scroll there would, and later growth is followed.

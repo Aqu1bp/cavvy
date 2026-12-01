@@ -699,7 +699,7 @@ button.meter[aria-expanded="true"] {
     overflow-y: auto;
 }
 
-.q-mid:has(.q-attached) .itab-body:has(.q-option:nth-child(2), .q-desc) {
+.q-mid:has(.dock-attached) .itab-body:has(.q-option:nth-child(2), .q-desc) {
     min-height: calc(76 * var(--sp));
 }
 

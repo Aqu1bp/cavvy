@@ -10,7 +10,7 @@ import { commandLabel, commandMeta, firstStep, liveCommand, outputLines } from "
 import { stripAnsi } from "./format";
 import { renderMarkdown } from "./markdown";
 import { splitComments } from "./review-comments";
-import { hasCompactSummary, noticeReads } from "./notices";
+import { hasCompactSummary, noticeReads, quietWake } from "./notices";
 
 /** More than this and the count says "N+". */
 export const MAX_MATCHES = 5000;
@@ -132,7 +132,9 @@ function blockText(b: Block, counted = false): string | undefined {
 
 export function findParts(turn: Turn): { part: string; text: string }[] {
     const out: { part: string; text: string }[] = [];
-    if (turn.prompt?.text) {
+    // A wake's text is drawn only as the first line of its turn's work (TurnView wokenBy): with no steps, nowhere.
+    const drawn = !quietWake(turn.prompt) || turn.blocks.some((b) => b.t === "thinking" || (b.t === "tool" && cardOf(b) !== "plan"));
+    if (turn.prompt?.text && drawn) {
         // As drawn: the typed text, then each review comment's text (their markup isn't shown).
         const { text, comments } = splitComments(turn.prompt.text);
         out.push({ part: "prompt", text: [text, ...comments.map((c) => c.text)].filter(Boolean).join("\n") });

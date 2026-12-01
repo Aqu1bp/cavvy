@@ -690,8 +690,8 @@ function TurnViewContent(p: TurnViewProps) {
     let article: HTMLElement | undefined;
     // A limit's card takes the place of the turn's earlier "limit reached" (lib/notices.ts).
     const running = () => p.turn.status === "running";
-    // The CLI's own turn, reporting on background work (a command, a sub-agent ended): no row says so. What ended is
-    // the first line of the turn's work, and folds away with it.
+    // A turn a wake started (a watched pull request, a monitor, background work ending), not the user or another
+    // session: no row says so. What woke it is the first line of the turn's work, and folds away with it.
     const quiet = untrack(() => quietWake(p.turn.prompt));
     const wokenBy: NoticeBlock | undefined = quiet ? { t: "notice", id: "prompt", level: "info", text: untrack(() => p.turn.prompt!.text), wake: true } : undefined;
     const items = createMemo(() => {
