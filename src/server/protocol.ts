@@ -1434,10 +1434,13 @@ export interface LimitWindow {
     /** When this window was last reported (ms), when it's older than the plan's report (`at`): kept from an earlier one. */
     at?: number;
     /**
-     * Only for one of Claude Code's windows that count some models (Weekly Fable, Opus, Sonnet): the family it covers,
-     * a word of their model ids ("fable"). Reached, it stops those models, not the plan (plan-meter.ts covers).
+     * Only for a window that counts some models: Claude Code's (Weekly Fable, Opus, Sonnet), the family it covers, a
+     * word of their model ids ("fable"); Antigravity's, its model group's name ("Gemini"). Reached, it stops those
+     * models, not the plan (plan-meter.ts covers).
      */
     scope?: string;
+    /** The ids of the models a window of some models counts, when the CLI lists them (Antigravity's groups): exactly those. */
+    models?: string[];
     /**
      * Whether this window's limit is carried past by credits, as the report that named it said:
      * a Codex model's metered limit, a Claude Code rejection's window (PlanLimits.credits is the
