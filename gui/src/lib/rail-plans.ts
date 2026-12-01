@@ -3,7 +3,7 @@
 
 import type { PlanLimits, ProviderInfo } from "@shared/protocol";
 import { planLimitKey } from "../../../src/server/protocol";
-import { meterOf, planTitle, planTone, resetLabel, resetsBrief, scopeName, windowLine, windowRow, windowTone, windowWords, type MeterWindow, type PlanTone } from "./limits";
+import { meterOf, planTitle, planTone, resetLabel, resetsBrief, scopeName, windowLine, windowTone, windowWords, type MeterWindow, type PlanTone } from "./limits";
 
 export { planTone, windowTone, type PlanTone } from "./limits";
 
@@ -93,6 +93,16 @@ export function planFit(o: { room: number; normal: readonly number[]; tight: rea
         if (fits(width(o.tight, o.tightGap, hidden) + o.tightGap + o.more)) break;
     }
     return { tight: true, folded: hidden.size };
+}
+
+/**
+ * A window as a row under its group's heading: a group's (Antigravity's "Gemini 5-hour") as its period ("5-hour")
+ * under the group's name; any other as it is, with no group.
+ */
+export function windowRow(w: Pick<MeterWindow, "label" | "scope" | "models">): { group?: string; label: string } {
+    if (!w.models || !w.scope || !w.label.startsWith(`${w.scope} `)) return { label: w.label };
+    const period = w.label.slice(w.scope.length + 1);
+    return { group: w.scope, label: period.charAt(0).toUpperCase() + period.slice(1) };
 }
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

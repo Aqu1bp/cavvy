@@ -128,16 +128,6 @@ export function windowWords(label: string): string {
     return label.replace(/^(Weekly|Primary|Secondary)\b/, (x) => x.toLowerCase());
 }
 
-/**
- * A window as a row under its group's heading: a group's (Antigravity's "Gemini 5-hour") as its period ("5-hour")
- * under the group's name; any other as it is, with no group.
- */
-export function windowRow(w: Pick<MeterWindow, "label" | "scope" | "models">): { group?: string; label: string } {
-    if (!w.models || !w.scope || !w.label.startsWith(`${w.scope} `)) return { label: w.label };
-    const period = w.label.slice(w.scope.length + 1);
-    return { group: w.scope, label: period.charAt(0).toUpperCase() + period.slice(1) };
-}
-
 /** "5-hour 62% · resets 4:40 PM", "5-hour · reset 9:52 AM" */
 export function windowLine(w: MeterWindow): string {
     if (w.reset) return `${w.label} · reset ${w.reset}`;
