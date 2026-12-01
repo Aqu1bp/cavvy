@@ -97,7 +97,7 @@ import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit"
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
 import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
-import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeByHow, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
+import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeByHow, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeRank, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import type {
     AgentRun,
@@ -2797,6 +2797,7 @@ export class Runtime {
                 emit: (e) => this.onEvent(e),
                 othersWorkingIn: (folders, since, all, until) => this.engine.othersIn(this, folders, since, all, until),
                 anothersWorktrees: (places) => this.anothersWorktrees(places),
+                madeSince: (since) => this.madeSince(since),
                 askPermission: (req) => this.askPermission(req),
                 saveRules: (rules, scope) => {
                     try {
@@ -3707,7 +3708,7 @@ export class Runtime {
         if (block?.status === "denied" || (result.isError && DECLINED.test(result.content.slice(0, 500)))) return;
         const end = Date.now();
         const start = Math.max(end - (Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0), Math.min(block?.startedAt ?? 0, end));
-        void madeWorktrees(this.ws.cwd).then(async (made) => {
+        const noted = madeWorktrees(this.ws.cwd).then(async (made) => {
             if (this.closed) return;
             const fresh = made.filter((w) => !this.session.made.some((m) => sameMade(m, w)));
             if (!fresh.length) return;
@@ -3718,6 +3719,17 @@ export class Runtime {
             // Where its work is may be there now (no git run while it has one it made: the turn's end looks at the rest).
             if (mine.length) void this.owned().then((o) => o.length && this.updateWorkedIn());
         }, () => undefined);
+        this.noting.add(noted);
+        void noted.then(() => this.noting.delete(noted));
+    }
+
+    /** Calls that ended and are still being matched with the worktrees made while they ran (noteMade). */
+    private noting = new Set<Promise<void>>();
+
+    /** The worktrees it made since `since` (ms), once every call that has ended is matched (AgentHost.madeSince). */
+    private async madeSince(since: number): Promise<string[]> {
+        await Promise.all([...this.noting]);
+        return (await this.madeNow()).filter((m) => m.at >= since - MADE_SLACK_MS).map((m) => m.path);
     }
 
     /**
@@ -3776,8 +3788,8 @@ export class Runtime {
 
     /** The worktrees it made that say so themselves by now (claimMade), by their entry, when they were made and how sure. */
     private claimed = new Set<string>();
-    /** The ones it's sure it made (by folder and when): Cavvy made it for the session, or a call asked for it by name. */
-    private madeSure = new Set<string>();
+    /** How much its calls say it made each one (by folder and when; MadeRank). Not kept over a restart: its note is. */
+    private madeRank = new Map<string, MadeRank>();
 
     /**
      * Each worktree the session made says it's this session's (worktree-owners.ts claim), once: another session's turn
@@ -3789,13 +3801,12 @@ export class Runtime {
         const forked = this.session.meta.forkOf?.at;
         const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
         for (const w of made) {
-            const sure = this.madeSure.has(`${w.path}\0${w.at}`);
-            const key = `${w.gitDir}\0${w.at}\0${sure}`;
+            const rank = this.madeRank.get(`${w.path}\0${w.at}`) ?? 1;
+            const key = `${w.gitDir}\0${w.at}\0${rank}`;
             if (this.claimed.has(key) || (forked !== undefined && w.at < forked) || !this.session.made.some((m) => sameMade(m, w))) continue;
             this.claimed.add(key);
-            await claim(w.gitDir, this.id, sure);
             // A session that had taken it for its own (it printed its name) shows where its work is again.
-            if (sure) this.engine.worktreeClaimed(this);
+            if (await claim(w.gitDir, this.id, rank)) this.engine.worktreeClaimed(this);
         }
     }
 
@@ -3805,16 +3816,18 @@ export class Runtime {
     }
 
     /**
-     * The worktrees it made, but those that say another session did (one whose call asked for it by name, where this
-     * session's only printed it): what counts as its own. One that's gone stays its own, as it was.
+     * The worktrees it made, but those that say another session did (one whose calls said so as much or more: it asked
+     * for it by name, where this session's only printed it): what counts as its own. Such a one is off its record for
+     * good, so it isn't its own again once it's removed. One that's gone stays its own, as it was.
      */
     private async madeNow(): Promise<{ path: string; at: number }[]> {
         if (!this.session.made.length) return [];
         const there = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
         const out: { path: string; at: number }[] = [];
-        for (const m of this.session.made) {
+        for (const m of [...this.session.made]) {
             const w = there.find((x) => sameMade(m, x));
-            if (!w || !(await this.madeByAnother(w.gitDir))) out.push(m);
+            if (!w || !(await this.madeByAnother(w.gitDir, this.madeRank.get(`${m.path}\0${m.at}`)))) out.push(m);
+            else this.session.dropMade(m.path, m.at);
         }
         return out;
     }
@@ -3829,22 +3842,22 @@ export class Runtime {
         return out;
     }
 
-    /** The worktree whose entry is `gitDir` says another session made it. */
-    private async madeByAnother(gitDir: string, sure = false): Promise<boolean> {
+    /** The worktree whose entry is `gitDir` says another session made it; `rank`: how much this one's calls say it did. */
+    private async madeByAnother(gitDir: string, rank: MadeRank | 0 = 0): Promise<boolean> {
         const by = await madeBySession(gitDir);
         if (by === undefined || by.id === this.id || by.id === this.side?.of || this.engine.sideChatOf(by.id, this.id)) return false;
-        // One that only printed its name gives way to a session that asked for it.
-        return by.sure || !sure;
+        // The first keeps it, unless this one's calls say more (it asked for it, where the other only printed its name).
+        return by.rank >= rank;
     }
 
     /**
      * Of worktrees made as one of its calls ran and named by it (madeBy), those no other session made first: a call that
      * ran as another session made one, and names it (a message about it, a long command), didn't make it.
      */
-    private async notAnothers(made: { made: MadeWorktree; sure: boolean }[]): Promise<MadeWorktree[]> {
-        const theirs = await Promise.all(made.map((m) => this.madeByAnother(m.made.gitDir, m.sure)));
+    private async notAnothers(made: { made: MadeWorktree; rank: MadeRank }[]): Promise<MadeWorktree[]> {
+        const theirs = await Promise.all(made.map((m) => this.madeByAnother(m.made.gitDir, m.rank)));
         const mine = made.filter((_, i) => !theirs[i]);
-        for (const m of mine) if (m.sure) this.madeSure.add(`${m.made.path}\0${m.made.at}`);
+        for (const m of mine) this.madeRank.set(`${m.made.path}\0${m.made.at}`, m.rank);
         return mine.map((m) => m.made);
     }
 
@@ -3856,7 +3869,7 @@ export class Runtime {
      */
     addOwnWorktree(path: string, at: number) {
         this.session.addMade(path, at);
-        this.madeSure.add(`${path}\0${at}`);
+        this.madeRank.set(`${path}\0${at}`, 3);
         void this.claimMade();
         this.updateWorkedIn();
     }

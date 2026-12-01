@@ -681,6 +681,11 @@ export class TurnSnapshots {
      * committed there is that session's.
      */
     anothers?: (places: readonly { path: string; gitDir: string }[]) => Promise<Set<string>>;
+    /**
+     * The worktrees the session's calls made since a time (AgentHost.madeSince): the turn that ends made those, though
+     * no call of its names one (a script made it, and only what it printed says where).
+     */
+    madeSince?: (since: number) => Promise<string[]>;
     /** Where the open turn worked (reach, enter): only a worktree it reached can be one it worked in. */
     private reached = noReach();
     /** The tree of what's in the private index, while nothing has gone wrong with it. */
@@ -1589,6 +1594,7 @@ export class TurnSnapshots {
         this.ending++;
         return this.record(async () => {
             if (!this.active || this.stopped) return;
+            for (const p of (await this.madeSince?.(this.active.startedAt).catch(() => undefined)) ?? []) if (isAbsolute(p) && reachSize(reached) < MAX_REACHED) reached.made.add(p);
             // No turn starts here: only the worktrees this one reached are looked at.
             const captured = await this.marks(await this.capture(true, wroteNothing(reached)), reached, false, at);
             if (this.stopped) return;

@@ -270,14 +270,52 @@ export function madeBy(made: readonly MadeWorktree[], calls: readonly CallWindow
     return madeByHow(made, calls).map((m) => m.made);
 }
 
-/** madeBy, with whether a call that made it asked for it by name (`sure`), not only printed its name. */
-export function madeByHow(made: readonly MadeWorktree[], calls: readonly CallWindow[]): { made: MadeWorktree; sure: boolean }[] {
+/**
+ * How much a call says its session made a worktree that appeared while it ran, weakest first:
+ * 1, it only printed its name (a script that makes one does);
+ * 2, it asked for it by name;
+ * 3, it asked git to add it (`git worktree add` at its folder, or on its new branch), or Cavvy made it for the session.
+ * A call that listed the worktrees and didn't ask for this one made none: `git worktree list` prints one another
+ * session is making.
+ */
+export type MadeRank = 1 | 2 | 3;
+const LISTS = /\bworktree\s+list\b/;
+
+/** `asked` (a call's input) has git add the worktree: `worktree add [options] <its folder>`, or `-b <its branch>`. */
+function addsWorktree(asked: string, w: Pick<MadeWorktree, "path" | "branch">): boolean {
+    // Each `worktree add`, to where its command ends; its words, quotes and a JSON string's escapes apart.
+    for (const m of asked.matchAll(/\bworktree\s+add\b([^;&|\n]*)/g)) {
+        const words = m[1]!.split(/[\s'"`\\]+/).filter(Boolean);
+        for (let i = 0; i < words.length; i++) {
+            const word = words[i]!;
+            if (word === "-b" || word === "-B") {
+                if (w.branch && words[i + 1] === w.branch) return true;
+                i++;
+            } else if (word === "--reason") i++;
+            else if (!word.startsWith("-")) {
+                // The folder: what follows it is the commit to start from.
+                if (namesWorktree(word, { path: w.path })) return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+/** madeBy, with how much its calls say so (MadeRank): the most any of them does. */
+export function madeByHow(made: readonly MadeWorktree[], calls: readonly CallWindow[]): { made: MadeWorktree; rank: MadeRank }[] {
     const texts = new Map<CallWindow, string>();
     const text = (c: CallWindow) => texts.get(c) ?? (texts.set(c, c.text()), texts.get(c)!);
-    const out: { made: MadeWorktree; sure: boolean }[] = [];
+    const out: { made: MadeWorktree; rank: MadeRank }[] = [];
     for (const w of made) {
-        const by = calls.filter((c) => w.at >= c.start - MADE_SLACK_MS && w.at <= c.end + MADE_SLACK_MS && namesWorktree(text(c), w));
-        if (by.length) out.push({ made: w, sure: by.some((c) => c.asked !== undefined && namesWorktree(c.asked(), w)) });
+        let rank: MadeRank | undefined;
+        for (const c of calls) {
+            if (w.at < c.start - MADE_SLACK_MS || w.at > c.end + MADE_SLACK_MS || !namesWorktree(text(c), w)) continue;
+            const asked = c.asked?.();
+            const how: MadeRank | undefined = asked === undefined ? 1 : addsWorktree(asked, w) ? 3 : namesWorktree(asked, w) ? 2 : LISTS.test(asked) ? undefined : 1;
+            if (how !== undefined && (rank === undefined || how > rank)) rank = how;
+        }
+        if (rank !== undefined) out.push({ made: w, rank });
     }
     return out;
 }
@@ -299,31 +337,32 @@ const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
 /**
  * Notes that session `id` made the worktree whose entry is `gitDir`, for other sessions to know it isn't theirs
- * (madeBySession). `sure`: its call asked for the worktree by name; not sure, the call only printed its name (a
- * listing of worktrees does, of one another session is making). The first to make it keeps it, but one not sure
- * gives way to one that is.
+ * (madeBySession), with how much its calls say so (`rank`). The first to make it keeps it, but gives way to one whose
+ * calls say more. Whether the note is this session's now, written by this call.
  */
-export async function claim(gitDir: string, id: string, sure = true): Promise<void> {
-    if (!SESSION_ID.test(id)) return;
-    const file = join(gitDir, MADE_BY), line = `${id}${sure ? "" : " ?"}\n`;
+export async function claim(gitDir: string, id: string, rank: MadeRank = 3): Promise<boolean> {
+    if (!SESSION_ID.test(id)) return false;
+    const file = join(gitDir, MADE_BY), line = `${id} ${rank}\n`;
     const had = await madeBySession(gitDir);
     // Written only where there's none (a link there isn't followed).
-    if (!had) return void (await writeFile(file, line, { flag: "wx", mode: 0o600 }).catch(() => undefined));
-    if (had.sure || !sure) return;
+    if (!had) return writeFile(file, line, { flag: "wx", mode: 0o600 }).then(() => true, () => false);
+    if (had.rank >= rank) return false;
     // Put in its place whole: never half written, and not through a link left there.
     const next = `${file}.${process.pid}.${Date.now()}`;
     try {
         await writeFile(next, line, { flag: "wx", mode: 0o600 });
         await rename(next, file);
+        return true;
     } catch {
         await rm(next, { force: true }).catch(() => undefined);
+        return false;
     }
 }
 
-/** The session noted as having made the worktree (claim), and whether it was sure; undefined when none is. */
-export async function madeBySession(gitDir: string): Promise<{ id: string; sure: boolean } | undefined> {
-    const m = /^(\S+)( \?)?$/.exec((await small(join(gitDir, MADE_BY)).catch(() => "")).trim());
-    return m && SESSION_ID.test(m[1]!) ? { id: m[1]!, sure: !m[2] } : undefined;
+/** The session noted as having made the worktree (claim), and how much its calls said so; undefined when none is. */
+export async function madeBySession(gitDir: string): Promise<{ id: string; rank: MadeRank } | undefined> {
+    const m = /^(\S+)(?: ([1-3]))?$/.exec((await small(join(gitDir, MADE_BY)).catch(() => "")).trim());
+    return m && SESSION_ID.test(m[1]!) ? { id: m[1]!, rank: m[2] === undefined ? 3 : (Number(m[2]) as MadeRank) } : undefined;
 }
 
 /** `path` is one of `owned` (worktrees' folders as made): as named, or the same folder (sameFolder's test). */

@@ -212,6 +212,11 @@ export interface AgentHost {
      * (worktree-owners.ts claim): a turn counts there only the files its own edits named (TurnSnapshots.anothers).
      */
     anothersWorktrees?(places: readonly { path: string; gitDir: string }[]): Promise<Set<string>>;
+    /**
+     * The folders of the worktrees the session's calls made since `since` (ms), once the calls that have ended are
+     * matched with them: a turn's places, whatever its calls name (TurnSnapshots.madeSince).
+     */
+    madeSince?(since: number): Promise<string[]>;
     /** Missing in non-interactive mode: anything that needs approval is denied. */
     askPermission?(req: PermissionRequest): Promise<PermissionResponse>;
     /** Persist "don't ask again" rules. */
@@ -635,6 +640,8 @@ export class Agent {
             if (this.turnSnapshots && others) this.turnSnapshots.others = others;
             const anothers = o.host.anothersWorktrees?.bind(o.host);
             if (this.turnSnapshots && anothers) this.turnSnapshots.anothers = anothers;
+            const madeSince = o.host.madeSince?.bind(o.host);
+            if (this.turnSnapshots && madeSince) this.turnSnapshots.madeSince = madeSince;
             // Language servers start on the first edit they handle and outlive this Agent (a model switch makes a new one).
             const root = this.state.projectRoot;
             this.state.lsp ??= new LspManager({ root, settings: o.settings, trusted: () => userTrusts(root) });

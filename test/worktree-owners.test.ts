@@ -13,7 +13,7 @@ const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { Session } = await import("../src/agent/session");
 const { storedFirst } = await import("../src/server/runtime");
-const { madeWorktrees, madeBy, namesWorktree, commonDirOf, lastMoved, worktreeNow, onBranchOfItsOwn, claim, madeBySession } = await import("../src/agent/worktree-owners");
+const { madeWorktrees, madeBy, madeByHow, namesWorktree, commonDirOf, lastMoved, worktreeNow, onBranchOfItsOwn, claim, madeBySession } = await import("../src/agent/worktree-owners");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
 
@@ -171,6 +171,39 @@ describe("madeBy", () => {
         expect(madeBy([w], [call("ls ../wt-pricing", 11_500, 12_000)])).toEqual([]);
     });
 
+    test("how much a call says it made it: git asked to add it, asked for by name, only printed; a listing made none", () => {
+        const other = { path: "/r/wt-other", at: 10_000, branch: "feat/other", gitDir: "/r/.git/worktrees/wt-other" };
+        const call = (asked: string, printed = "") => ({ start: 9_000, end: 11_000, text: () => `${asked}\n${printed}`, asked: () => asked });
+        const ranks = (asked: string, printed = "") => madeByHow([w, other], [call(asked, printed)]).map((m) => [m.made.path, m.rank]);
+        expect(ranks('{"command":"git worktree add -q -b feat/pricing ../wt-pricing main && ls ../wt-other"}')).toEqual([["/r/wt-pricing", 3], ["/r/wt-other", 2]]);
+        expect(ranks('{"command":"git worktree add --detach /r/wt-pricing"}')).toEqual([["/r/wt-pricing", 3]]);
+        // Its new branch says which, whatever the folder is written as.
+        expect(ranks('{"command":"git worktree add -b feat/pricing \\"$DIR\\""}', "Preparing worktree (new branch 'feat/pricing')")).toEqual([["/r/wt-pricing", 3]]);
+        // A script made it: only what it printed says where.
+        expect(ranks('{"command":"sh mk.sh"}', "made /r/wt-pricing")).toEqual([["/r/wt-pricing", 1]]);
+        // Named, not added.
+        expect(ranks('{"command":"ls ../wt-pricing"}')).toEqual([["/r/wt-pricing", 2]]);
+        // A listing prints one another session is making.
+        expect(ranks('{"command":"git worktree list"}', "/r  abc1234 [main]\n/r/wt-pricing  abc1234 [feat/pricing]")).toEqual([]);
+    });
+
+    test("the note of who made it goes to the first, but gives way to a call that says more", async () => {
+        const dir = join(realpathSync(tmpdir()), `cavvy-claim-${process.pid}-${Date.now()}`);
+        mkdirSync(dir, { recursive: true });
+        try {
+            expect(await claim(dir, "printed", 1)).toBe(true);
+            expect(await claim(dir, "printed-too", 1)).toBe(false);
+            expect(await madeBySession(dir)).toEqual({ id: "printed", rank: 1 });
+            expect(await claim(dir, "named", 2)).toBe(true);
+            expect(await claim(dir, "added", 3)).toBe(true);
+            expect(await claim(dir, "named", 2)).toBe(false);
+            expect(await claim(dir, "added-too", 3)).toBe(false);
+            expect(await madeBySession(dir)).toEqual({ id: "added", rank: 3 });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     test("a path that ends at its folder, or its branch, not a folder of that name inside another path", () => {
         expect(namesWorktree("cd /r/wt-pricing && ls", w)).toBe(true);
         expect(namesWorktree('"../wt-pricing"', w)).toBe(true);
@@ -209,6 +242,13 @@ describe("Session.addMade", () => {
         expect(readFileSync(s.path, "utf-8").split("\n").filter((l) => l.includes('"made"')).length).toBe(1);
         const copy = again.fork({ persist: false });
         expect(copy.made).toEqual([]);
+        // Another session's after all: off its record, and still off when it's read back.
+        s.addMade("/r/kept", 6);
+        s.dropMade("/r/wt", 5);
+        expect(s.made).toEqual([{ path: "/r/kept", at: 6 }]);
+        const third = Session.load(s.path);
+        expect(third.made).toEqual([{ path: "/r/kept", at: 6 }]);
+        third.release();
         s.release();
         again.release();
         copy.release();
@@ -297,7 +337,7 @@ describe("a session's own worktrees", () => {
             expect(by).toBe(a.id);
             // Kept by the first to make it.
             await claim(entry.gitDir, "another-session");
-            expect(await madeBySession(entry.gitDir)).toEqual({ id: a.id, sure: true });
+            expect(await madeBySession(entry.gitDir)).toEqual({ id: a.id, rank: 3 });
 
             // Another session (it made no worktree) runs a command there that commits: the worktree's session's work, not its.
             const b = await runIn(engine, main, `cd ${own} && echo more > more.txt && git add . && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m more`);
@@ -334,8 +374,8 @@ describe("a session's own worktrees", () => {
             const entry = (await madeWorktrees(main)).find((w) => w.path === own)!;
             let by: Awaited<ReturnType<typeof madeBySession>>;
             const end = Date.now() + 5000;
-            while (!((by = await madeBySession(entry.gitDir))?.id === a.rt.id && by.sure) && Date.now() < end) await Bun.sleep(20);
-            expect(by).toEqual({ id: a.rt.id, sure: true });
+            while (!((by = await madeBySession(entry.gitDir))?.id === a.rt.id && by.rank === 3) && Date.now() < end) await Bun.sleep(20);
+            expect(by).toEqual({ id: a.rt.id, rank: 3 });
             await until(() => a.rt.view.state.workedIn?.path === own && b.rt.view.state.workedIn === undefined);
             expect(a.rt.view.state.workedIn).toEqual({ path: own, branch: "feat/own", owned: true });
             expect(b.rt.view.state.workedIn).toBeUndefined();
