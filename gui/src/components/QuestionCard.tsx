@@ -69,7 +69,8 @@ export default function QuestionCard(p: { sessionId: string; it: QuestionInterac
     });
     return (
         <div class="dock-q">
-            <Head title={p.it.question} sub={!p.it.options.length ? undefined : p.it.multi ? "Pick any that apply" : "Pick one"} />
+            {/* Your own answer is typed in the message box below, which says so only until you type: the card says it too. */}
+            <Head title={p.it.question} sub={!p.it.options.length ? "Type your answer below" : p.it.multi ? "Pick any, or add your own below" : "Pick one, or type your own below"} />
             <Show when={p.it.options.length}>
                 <div class="dock-options" role={p.it.multi ? "group" : "radiogroup"} aria-label={p.it.question}>
                     <For each={p.it.options}>
