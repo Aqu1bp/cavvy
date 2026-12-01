@@ -17,6 +17,7 @@ type AgentEvent = import("../src/agent/agent").AgentEvent;
 type CliEvent = import("../src/backends/live/types").CliEvent;
 type SessionHost = import("../src/backends/types").SessionHost;
 type BackendPermission = import("../src/backends/types").BackendPermission;
+type BackendQuestion = import("../src/backends/types").BackendQuestion;
 type PermissionAnswer = import("../src/backends/types").PermissionAnswer;
 type PermissionMode = import("../src/permissions/modes").PermissionMode;
 type AttachedFiles = import("../src/backends/acp/connection").AttachedFiles;
@@ -88,13 +89,18 @@ interface ReplayOptions {
     files?: AttachedFiles;
     readOnly?: boolean;
     model?: string;
+    /** The recording's agy version (agy-<version>-acp-<name>.jsonl). */
+    version?: string;
+    /** The user's answers to its questions (SessionHost.askQuestions); none: dismissed. */
+    ask?: (qs: BackendQuestion[]) => string[][] | undefined | Promise<string[][] | undefined>;
 }
 
 /** A connection to a recorded agy session, opened in a mode with Gemini 4 Neon at medium effort (what the probes set). */
 async function replay(name: string, o: ReplayOptions = {}) {
-    const rec = new (o.slow ? SlowReplay : o.held ? HeldReplay : o.open ? OpenReplay : Replay)(`agy-1.5.17-acp-${name}`);
+    const rec = new (o.slow ? SlowReplay : o.held ? HeldReplay : o.open ? OpenReplay : Replay)(`agy-${o.version ?? "1.5.17"}-acp-${name}`);
     const events: CliEvent[] = [];
     const asked: BackendPermission[] = [];
+    const questions: BackendQuestion[][] = [];
     let mode: PermissionMode = o.mode ?? "default";
     const h: SessionHost = {
         mode: () => mode,
@@ -102,7 +108,10 @@ async function replay(name: string, o: ReplayOptions = {}) {
             asked.push(r);
             return o.answer ? o.answer(r) : { allow: true };
         },
-        askQuestions: async () => undefined,
+        askQuestions: async (qs) => {
+            questions.push(qs);
+            return o.ask ? o.ask(qs) : undefined;
+        },
         approvePlan: async () => ({ approved: false }),
         setMode: () => {},
         usage: () => {},
@@ -134,7 +143,7 @@ async function replay(name: string, o: ReplayOptions = {}) {
     const agentEvents = () => events.flatMap((e) => (e.t === "turn_event" ? [e.event] : []));
     /** The answers sent to its asks, by its own option ids. */
     const replies = () => rec.sent.filter((m) => m.method === undefined && m.result?.outcome).map((m) => m.result.outcome.optionId ?? m.result.outcome.outcome);
-    return { rec, conn, events, agentEvents, asked, turn, replies, setMode: (m: PermissionMode) => (mode = m) };
+    return { rec, conn, events, agentEvents, asked, questions, turn, replies, setMode: (m: PermissionMode) => (mode = m) };
 }
 
 describe("Antigravity 1.5.17 over ACP, recorded", () => {
@@ -281,9 +290,10 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
     test("a steer whose PDF can't be written didn't go: it comes back, and the turn goes on", async () => {
         const steer = new SteerQueue();
         const files: AttachedFiles = { dir: "/dev/null/agy-files", paths: new Set(), count: 0 };
-        const r = await replay("cancel", { steer, files, answer: () => new Promise<PermissionAnswer>(() => {}) });
+        const r = await replay("cancel", { steer, files });
         const { ref } = await r.conn.prompt({ text: "sleep 20", images: [] });
-        while (!r.asked.length) await Bun.sleep(5);
+        // Its command running (allowed): a steer now isn't held for an answer.
+        while (!r.asked.length || (r.conn as any).turn?.tools.values().next().value?.status === "pending") await Bun.sleep(5);
         // One with attachments is the queue's until it goes (SteerMessage.settle), as the desktop app's are.
         const settled: boolean[] = [];
         const m = { text: "Read this too.", images: [], documents: [{ type: "file" as const, kind: "pdf" as const, name: "a.pdf", size: 8, mediaType: "application/pdf" as const, data: Buffer.from("%PDF-1.4").toString("base64") }], settle: async (ok: boolean) => void settled.push(ok) };
@@ -411,7 +421,126 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
     });
 });
 
+describe("Antigravity 1.5.21's own tools over ACP, recorded", () => {
+    const ended = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "tool_end" ? [e] : []));
+    const elicitReplies = (rec: Replay) => rec.sent.filter((m) => m.method === undefined && m.result?.action).map((m) => m.result);
+
+    test("it's offered forms, so its questions come to Cavvy's card instead of ending its turn as text", async () => {
+        const answers = [[["Blue"]], [["Red"], ["Apple", "Plum", "Fig"]], [["Green"]]];
+        const r = await replay("ask", { version: "1.5.21", ask: () => answers.shift() });
+        expect(r.rec.sent.find((m) => m.method === "initialize")?.params.clientCapabilities.elicitation).toEqual({ form: {} });
+        for (let i = 0; i < 4; i++) expect((await r.turn("ask")).reason).toBe("done");
+        expect(r.questions).toEqual([
+            [{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Blue" }], multiSelect: false, attach: true }],
+            [
+                { question: "Pick a colour", options: [{ label: "Red" }, { label: "Blue" }], multiSelect: false, attach: true },
+                { question: "Pick fruits", options: [{ label: "Apple" }, { label: "Pear" }, { label: "Plum" }], multiSelect: true, attach: true },
+            ],
+            [{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Blue" }], multiSelect: false, attach: true }],
+            [{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Blue" }], multiSelect: false, attach: true }],
+        ]);
+        // Choices by their values, what's typed as the question's Other; dismissed, declined.
+        expect(elicitReplies(r.rec)).toEqual([
+            { action: "accept", content: { q1: "2" } },
+            { action: "accept", content: { q1: "1", q2: ["1", "3"], q2_other: "Fig" } },
+            { action: "accept", content: { q1_other: "Green" } },
+            { action: "decline" },
+        ]);
+        // Its rows are Cavvy's question, with what was answered.
+        const asks = ended(r.agentEvents()).filter((e) => e.call.name === "AskUserQuestion");
+        expect(asks.map((e) => e.result.display?.summary)).toEqual(["Blue", "Pick a colour: Red; Pick fruits: Apple, Plum, Fig", "Green", undefined]);
+        expect(asks[0]!.call.input).toEqual({ question: "Red or blue?", questions: [{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Blue" }], multiSelect: false }] });
+        expect(texts(r.agentEvents())).toContain("You answered: Blue.");
+    });
+
+    test("a question waiting when the turn stops: the card's answer doesn't go, and the form is cancelled", async () => {
+        let release!: (a: string[][]) => void;
+        const r = await replay("ask", { version: "1.5.21", ask: () => new Promise((res) => (release = res)) });
+        const { ref } = await r.conn.prompt({ text: "ask", images: [] });
+        while (!r.questions.length) await Bun.sleep(5);
+        await r.conn.interrupt(ref);
+        release([["Blue"]]);
+        for (let i = 0; i < 500 && !r.events.some((e) => e.t === "turn_ended"); i++) await Bun.sleep(5);
+        expect(elicitReplies(r.rec)).toEqual([{ action: "cancel" }]);
+    });
+
+    test("a message to steer with while its question waits stays queued (it refuses a prompt then), and goes once it has the answer", async () => {
+        const steer = new SteerQueue();
+        let release!: (a: string[][]) => void;
+        const r = await replay("ask", { version: "1.5.21", steer, open: true, ask: () => new Promise((res) => (release = res)) });
+        await r.conn.prompt({ text: "ask", images: [] });
+        while (!r.questions.length) await Bun.sleep(5);
+        steer.waiting.push({ text: "Also say kiwi.", images: [], documents: [] });
+        r.conn.steerQueued();
+        await Bun.sleep(50);
+        expect(steer.waiting).toHaveLength(1);
+        expect(r.rec.sent.filter((m) => m.method === "session/prompt")).toHaveLength(1);
+        release([["Blue"]]);
+        for (let i = 0; i < 400 && r.rec.sent.filter((m) => m.method === "session/prompt").length < 2; i++) await Bun.sleep(5);
+        const sent = r.rec.sent;
+        const answered = sent.findIndex((m) => m.method === undefined && m.result?.action === "accept");
+        const steered = sent.findIndex((m) => m.method === "session/prompt" && m.params.prompt[0].text === "Also say kiwi.");
+        expect(answered).toBeGreaterThan(-1);
+        expect(steered).toBeGreaterThan(answered);
+    });
+
+    test("its steps, web search, subagents, tasks and workflow show as the tools that do the same", async () => {
+        const r = await replay("own-tools", { version: "1.5.21", answer: () => ({ allow: false, message: "no", stop: false }) });
+        expect((await r.turn("own tools")).reason).toBe("done");
+        expect(tools(r.agentEvents()).filter((x) => x.startsWith("start"))).toEqual([
+            "start TodoWrite TodoWrite",
+            "start WebSearch WebSearch(agent client protocol)",
+            "start TaskList TaskList",
+            "start DefineAgent DefineAgent(echoer)",
+            "start Agent Agent(OK Echoer)",
+            "start ListAgents ListAgents",
+            "start SendMessage SendMessage(ping)",
+            "start Workflow Workflow(Print hello)",
+        ]);
+        const starts = r.agentEvents().flatMap((e) => (e.type === "tool_start" ? [e.call] : []));
+        expect(starts[0]!.input).toEqual({
+            todos: [
+                { content: "Run initial tool checks", status: "in_progress", activeForm: "Run initial tool checks" },
+                { content: expect.any(String), status: "pending", activeForm: expect.any(String) },
+                { content: expect.any(String), status: "pending", activeForm: expect.any(String) },
+            ],
+        });
+        expect(ended(r.agentEvents())[0]!.result.display).toEqual({ summary: "0/3 done" });
+        expect(starts[1]!.input).toEqual({ query: "agent client protocol" });
+        expect(starts[4]!.input).toEqual({ description: "OK Echoer", prompt: "Reply OK", subagent_type: "echoer" });
+        // Its ask about the workflow: worded as one, with the script it would run.
+        expect(r.asked).toEqual([expect.objectContaining({ native: true, toolName: "Workflow", title: "Workflow(Print hello)", input: expect.objectContaining({ Script: 'print("hello")' }) })]);
+    });
+});
+
 describe("Antigravity's hooks", () => {
+    test("its own tools by name: schedules, tasks and subagents by action; one it doesn't know as its name", () => {
+        const { agyTool } = require("../src/backends/acp/agents") as typeof import("../src/backends/acp/agents");
+        expect(agyTool("schedule", { DurationSeconds: 3600, Prompt: "x" })).toMatchObject({ name: "CronCreate", title: "CronCreate(in 1 hour)" });
+        expect(agyTool("schedule", { CronExpression: "0 9 * * *", Prompt: "x" })).toMatchObject({ name: "CronCreate", title: "CronCreate(0 9 * * *)" });
+        expect(agyTool("manage_task", { Action: "kill", TaskId: "t1" })).toMatchObject({ name: "TaskStop", title: "TaskStop(t1)" });
+        expect(agyTool("manage_task", { Action: "status", TaskId: "t1" })).toMatchObject({ name: "TaskOutput", title: "TaskOutput(t1)" });
+        expect(agyTool("manage_subagents", { Action: "kill", ConversationIds: ["a"] })).toMatchObject({ name: "StopAgents" });
+        expect(agyTool("swarm", { action: "start", title: "Refactor" })).toMatchObject({ name: "Swarm", title: "Swarm(Refactor)" });
+        // Its five statuses as a to-do's three: a skipped or failed step is over, and says which.
+        const steps = ["pending", "in_progress", "done", "skipped", "failed", "unknown"].map((status, i) => ({ title: `s${i}`, status }));
+        expect(agyTool("update_steps", { steps: [...steps, { title: " " }] })).toEqual({
+            name: "TodoWrite",
+            title: "TodoWrite",
+            input: {
+                todos: [
+                    { content: "s0", status: "pending", activeForm: "s0" },
+                    { content: "s1", status: "in_progress", activeForm: "s1" },
+                    { content: "s2", status: "completed", activeForm: "s2" },
+                    { content: "s3 (skipped)", status: "completed", activeForm: "s3" },
+                    { content: "s4 (failed)", status: "completed", activeForm: "s4" },
+                    { content: "s5", status: "pending", activeForm: "s5" },
+                ],
+            },
+        });
+        expect(agyTool("read_file", { Path: "a" })).toBeUndefined();
+    });
+
     test("its def: over `agy acp`, skills of its own, effort in its model ids", () => {
         expect(AGY).toMatchObject({ protocol: "acp", acpArgs: ["acp"], caps: { skills: "own", live: { model: true, effort: false, mode: "per-turn" }, pdfs: true, compact: "command" } });
         // Cavvy's skills are pasted for it, but one of a name it lists is its own, and goes as typed.
