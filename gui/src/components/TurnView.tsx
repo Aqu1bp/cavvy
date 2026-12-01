@@ -392,11 +392,14 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     createEffect(() => {
         if (!p.busy && recorded()?.incomplete && untrack(again) === 0) setAgain(1);
     });
-    const captured = () => recorded()?.repo && recorded()?.turnId === p.turn.snapshotId && !recorded()?.error;
+    const ok = () => {
+        const r = recorded();
+        return r?.repo && r.turnId === p.turn.snapshotId && !r.error ? r : undefined;
+    };
     // The turn's own edits, but those in another worktree it worked in: that worktree's row has them.
     const edits = createMemo(() => {
         // Each edit is the deepest folder's that holds it: this folder's, though it's inside a main checkout listed too.
-        const folders = [p.cwd, ...(captured() ? recorded()?.places ?? [] : []).map((w) => w.path)];
+        const folders = [p.cwd, ...(ok()?.places ?? []).map((w) => w.path)];
         const home = app.hello?.homeDir;
         const at = (path: string) => (path.startsWith("/") ? path : home && path.startsWith("~/") ? `${home}/${path.slice(2)}` : `${p.cwd}/${path.replace(/^\.\//, "")}`);
         const holder = (path: string) => folders.filter((d) => path.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
@@ -404,34 +407,41 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     });
     // The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
     // the repository): then those edits.
-    const snapshotDiff = () => captured() && recorded()?.snapshotAvailable && !(recorded()!.files.length === 0 && !recorded()!.more && edits().length > 0);
-    const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? recorded()!.files : edits());
+    const snapshotDiff = () => {
+        const r = ok();
+        return !!r?.snapshotAvailable && !(r.files.length === 0 && !r.more && edits().length > 0);
+    };
+    const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : edits());
     /**
      * The snapshot was read and found nothing of the turn's edits (they're where Git doesn't look): they're shown from
      * the edits themselves, with no view of them to review, so a file opens in the editor.
      */
-    const editsOnly = () => !!captured() && !!recorded()?.snapshotAvailable && !snapshotDiff();
+    const editsOnly = () => !!ok()?.snapshotAvailable && !snapshotDiff();
+    const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
     const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
-    const reviewTurn = () => captured() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken);
+    const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
     const [all, setAll] = createSignal(false);
     // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
-    const places = () => (captured() ? (recorded()?.places ?? []).filter((w) => w.files !== 0 || w.commits) : []);
-    const setAside = () => (captured() ? recorded()?.setAside : undefined);
+    const places = () => (ok()?.places ?? []).filter((w) => w.files !== 0 || w.commits);
+    const setAside = () => ok()?.setAside;
     // Who worked where is read from each one's calls: a turn sent folded hasn't all of them (long commands), nor its
     // sub-agents' steps. Asked for when there's more than its own folder to say it of.
     createEffect(() => {
         if (places().length && p.turn.folded) void loadTurn(handleFor(p.sessionId), p.turn.id);
     });
-    const own = createMemo<OwnPlace | undefined>(() => (files().length ? { files: files().length + (snapshotDiff() ? recorded()?.more ?? 0 : 0), ...total() } : undefined));
+    const own = createMemo<OwnPlace | undefined>(() => (files().length ? { files: files().length + (snapshotDiff() ? ok()?.more ?? 0 : 0), ...total() } : undefined));
     const shape = () => cardShape(own(), places());
     const rows = createMemo(() => placeRows(own(), places()));
     const who = createMemo(() => workers(places(), { turnId: p.turn.id, agents: p.agents, blocks: p.turn.blocks, home: app.hello?.homeDir, provider: (a) => agentProvider(a, p.provider, p.agents), own: p.provider }));
     const [allPlaces, setAllPlaces] = createSignal(false);
-    const incomplete = () => (captured() && recorded()?.incomplete ? incompleteLine(recorded()?.notes) : undefined);
+    const incomplete = () => {
+        const r = ok();
+        return r && (r.incomplete || r.notes?.length) ? incompleteLine(r.notes, !!r.incomplete) : undefined;
+    };
     const one = () => places()[0]!;
     // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
-    const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? recorded()?.others : undefined);
+    const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
     // What the turn did in another worktree it was already there for; one it made, its branch.
     const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
     // Only a place summed up has something to review: one whose summary failed would open its whole branch.
@@ -442,7 +452,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
             <div class="chg" data-find-skip>
                 <Switch>
                     {/* Its own folder: the files, as before. */}
-                    <Match when={shape() === "files" && (files().length || incomplete())}>
+                    <Match when={shape() === "files" && (files().length || ok()?.incomplete)}>
                         <header class="chg-head">
                             <span class="chg-title">{!snapshotDiff() && !files().length ? "Turn snapshot incomplete" : plural(own()?.files ?? 0, "changed file")}</span>
                             <Show when={files().length}>
@@ -460,7 +470,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                             <For each={all() ? files() : files().slice(0, FILES_SHOWN)}>
                                 {(f) => (
                                     <li class="chg-file">
-                                        <button class="chg-file-main" onClick={() => (editsOnly() ? void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken }) : reviewChanges(f.path, f.pathToken))}>
+                                        <button class="chg-file-main" onClick={() => (editsOnly() ? openFile(f) : reviewChanges(f.path, f.pathToken))}>
                                             <SplitPath path={f.path} cwd={p.cwd} />
                                             <Show when={f.status === "added"}>
                                                 <span class="tag">new</span>
@@ -471,7 +481,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                         </button>
                                         <Stat {...f} />
                                         <Show when={f.status !== "deleted"}>
-                                            <button class="icon-btn icon-btn-sm open-editor" title="Open in editor" aria-label={`Open ${f.path} in editor`} onClick={() => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken })}>
+                                            <button class="icon-btn icon-btn-sm open-editor" title="Open in editor" aria-label={`Open ${f.path} in editor`} onClick={() => openFile(f)}>
                                                 <ExternalLink size={13} />
                                             </button>
                                         </Show>

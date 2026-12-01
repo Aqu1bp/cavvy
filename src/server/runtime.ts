@@ -90,7 +90,7 @@ import { fileDiff, textOf as bufText, trimInput } from "./diffs";
 import { gitChanges, gitLog, replyLines } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
 import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
-import { turnInPlace } from "../agent/turn-places";
+import { applyVisiblePlaces, turnInPlace } from "../agent/turn-places";
 import { excludeManagedWorktrees, mainCheckoutOf, readMarker } from "./worktrees";
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
@@ -5832,9 +5832,9 @@ export class Runtime {
             // ran beside isn't its work.
             // One it made and removed since was its own as the turn ran. One that's gone and that it has no record of
             // (removed before an old session's calls were read for what they made) stays: who made it can't be told.
-            if (!other && info.places?.length && this.session.made.length) {
+            if (!other && info.places?.length) {
                 const made = this.session.made.map((m) => m.path);
-                info = { ...info, places: info.places.filter((p) => p.main || ownedPath(made, p.path) || !existsSync(p.path)) };
+                info = applyVisiblePlaces(info, made.length ? (p) => p.main || ownedPath(made, p.path) || !existsSync(p.path) : undefined);
             }
             // Cut to what was asked for only as it's sent: the diff made (and kept, and shared) is the whole one.
             return this.gitHandles.shown(rest.path === undefined ? replyLines(info, { lines, summary }) : info, root);

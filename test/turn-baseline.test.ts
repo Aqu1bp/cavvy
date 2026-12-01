@@ -9,6 +9,7 @@ import { mergeText3, setAsideLine } from "../src/agent/turn-baseline";
 
 const iso = isolate();
 const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
+const { applyVisiblePlaces } = await import("../src/agent/turn-places");
 const { replyLines } = await import("../src/server/git-changes");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());
@@ -762,10 +763,10 @@ describe("table of cases — all four surfaces agree", () => {
         git(wt, ["merge", "-q", "--ff-only", "upstream-wt"]);
         await snapshots.end();
 
-        // Turn 2 retains its merge-only place disclosure and exposes setAside on the turn card response.
+        // Turn 2 retains its merge-only place disclosure and exposes setAside after visible-places aggregation.
         const t2 = await snapshots.changes({ scope: "turn", turnId: 2 });
-        expect(t2.setAside).toBe("Excludes changes from a merge.");
         expect(t2.places?.find((p) => p.path === wt)?.setAside).toBe("Excludes changes from a merge.");
+        expect(applyVisiblePlaces(t2).setAside).toBe("Excludes changes from a merge.");
 
         // Session view in wt shows ONLY Turn 1's +1 -0 on a.txt (not the +3 from Turn 2's fast-forward).
         const wtGitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).out.trim();
@@ -792,11 +793,157 @@ describe("table of cases — all four surfaces agree", () => {
         const place = turn.places?.find((p) => p.path === wt);
         expect(place).toBeDefined();
         expect([place!.files, place!.added, place!.removed]).toEqual([1, 1, 0]);
-        expect(turn.setAside).toBe("Excludes changes from a merge.");
+        expect(place!.setAside).toBe("Excludes changes from a merge.");
+        expect(applyVisiblePlaces(turn).setAside).toBe("Excludes changes from a merge.");
 
         // Frozen Turn N diff with whitespace shown (`ignoreWhitespace: false`) must agree (+1 -0, not every line replaced).
         const frozen = await snapshots.placeDiff(place!, 1, realpathSync(wt), { ignoreWhitespace: false });
         expect(frozen.files.map((f) => [f.path, f.added, f.removed])).toEqual([["w.crlf", 1, 0]]);
         expect([frozen.added, frozen.removed]).toEqual([1, 0]);
+    });
+
+    test("26. multi-turn reset + restore: Turn 1 hard-resets a pre-session line, Turn 2 restores it -> session keeps Turn 2's restore", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "l1\nl2\n" });
+        write(cwd, "a.txt", "l1\nl2\npre-session\n");
+        git(cwd, ["commit", "-q", "-am", "Pre-session line"]);
+
+        // Turn 1 hard-resets away the pre-session line.
+        await snapshots.begin(1, "hard reset away pre-session");
+        git(cwd, ["reset", "--hard", "-q", "HEAD~1"]);
+        await snapshots.end();
+
+        // Turn 2 restores that exact line.
+        await snapshots.begin(2, "restore the line");
+        write(cwd, "a.txt", "l1\nl2\npre-session\n");
+        await snapshots.end();
+
+        const t1 = await snapshots.changes({ scope: "turn", turnId: 1 });
+        expect(t1.files).toEqual([]);
+        expect(t1.setAside).toBe("Excludes changes from a reset.");
+
+        const t2 = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(t2.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+
+        // Session checks Turn 1's reset against Turn 1's closing tree (not Turn 2's), so Turn 2's restore stays visible.
+        const sess = await snapshots.changes({ scope: "session" });
+        expect(sess.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+        expect(sess.setAside).toBe("Excludes changes from a reset.");
+    });
+
+    test("27. another worktree: merge-only session returns setAside, and between-turn pull on a touched file is preserved", async () => {
+        // (a) Every turn in wt is merge-only -> sessionInDiff still returns setAside.
+        const { cwd, snapshots } = setupRepo({ "a.txt": "top\nmid\nbot\n", "b.txt": "b0\n" });
+        const wtOnly = join(cwd, ".claude", "worktrees", "wt-merge-only");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-merge-only", wtOnly]);
+        write(cwd, "main-new.txt", "m\n");
+        git(cwd, ["add", "main-new.txt"]);
+        git(cwd, ["commit", "-q", "-m", "Main commit"]);
+
+        await snapshots.begin(1, "merge only in wt");
+        snapshots.reach([wtOnly]);
+        git(wtOnly, ["merge", "-q", "--ff-only", "main"]);
+        await snapshots.end();
+
+        const wtOnlyGitDir = git(wtOnly, ["rev-parse", "--absolute-git-dir"]).out.trim();
+        const mergeOnlySess = await snapshots.sessionInDiff({ real: realpathSync(wtOnly), gitDir: wtOnlyGitDir }, (p) => p === wtOnly, {});
+        expect(mergeOnlySess.files).toEqual([]);
+        expect(mergeOnlySess.setAside).toBe("Excludes changes from a merge.");
+
+        // (b) Turn 1 edits a.txt in wt2, between turns a merge updates a.txt in wt2, Turn 2 edits b.txt in wt2.
+        const wt2 = join(cwd, ".claude", "worktrees", "wt-between");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-between", wt2]);
+        git(cwd, ["checkout", "-q", "-b", "other-wt", "feat/wt-between"]);
+        write(cwd, "a.txt", "between-line\ntop\nmid\nbot\n");
+        git(cwd, ["commit", "-q", "-am", "Other wt"]);
+        git(cwd, ["checkout", "-q", "main"]);
+
+        await snapshots.begin(2, "turn 1 in wt2");
+        snapshots.reach([wt2]);
+        write(wt2, "a.txt", "top\nmid\nbot\nturn1-line\n");
+        git(wt2, ["commit", "-q", "-am", "WT2 turn 1"]);
+        await snapshots.end();
+
+        // Between turns: merge other-wt into wt2 (outside any turn).
+        git(wt2, ["merge", "-q", "--no-edit", "other-wt"]);
+
+        await snapshots.begin(3, "turn 2 in wt2");
+        snapshots.reach([wt2]);
+        write(wt2, "b.txt", "b0\nturn2-line\n");
+        await snapshots.end();
+
+        const wt2GitDir = git(wt2, ["rev-parse", "--absolute-git-dir"]).out.trim();
+        const sess2 = await snapshots.sessionInDiff({ real: realpathSync(wt2), gitDir: wt2GitDir }, (p) => p === wt2, {});
+        expect(sess2.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 2, 0], ["b.txt", 1, 0]]);
+    });
+
+    test("28. another worktree: unrelated fast-forward does not drop an uncommitted edit to a filtered file", async () => {
+        const { cwd, snapshots } = setupRepo({ ".gitattributes": "*.dat filter=lfs\n", "a.dat": "initial\n", "other.txt": "o1\n" });
+        const wt = join(cwd, ".claude", "worktrees", "wt-filt");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-filt", wt]);
+        write(cwd, "other.txt", "o1\no2\n");
+        git(cwd, ["commit", "-q", "-am", "Other only"]);
+
+        await snapshots.begin(1, "ff other.txt and edit a.dat uncommitted");
+        snapshots.reach([wt]);
+        git(wt, ["merge", "-q", "--ff-only", "main"]);
+        write(wt, "a.dat", "initial\nmy-edit\n");
+        await snapshots.end();
+
+        const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.find((p) => p.path === wt);
+        expect(place?.paths).toEqual(["a.dat"]);
+        expect(place?.files).toBe(1);
+    });
+
+    test("29. another worktree: oversized (>10 MB) file is never frozen as a false deletion", async () => {
+        const { cwd, snapshots } = setupRepo({ "big.bin": "small\n", "other.txt": "o1\n" });
+        const wt = join(cwd, ".claude", "worktrees", "wt-big");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-big", wt]);
+        write(cwd, "other.txt", "o1\no2\n");
+        git(cwd, ["commit", "-q", "-am", "Other only"]);
+
+        await snapshots.begin(1, "ff other and write >10MB file");
+        snapshots.reach([wt]);
+        git(wt, ["merge", "-q", "--ff-only", "main"]);
+        writeFileSync(join(wt, "big.bin"), Buffer.alloc(10 * 1024 * 1024 + 64, 0x41));
+        await snapshots.end();
+
+        const turn = snapshots.list().find((t) => t.id === 1)!;
+        const place = turn.places?.find((p) => p.path === wt);
+        expect(place).toBeDefined();
+        // Freeze must decline rather than persisting `big.bin` without `n` (which would look like a deletion).
+        expect(place!.frozen).toBeUndefined();
+        expect(place!.top?.find((f) => f.path === "big.bin")?.change).not.toBe("deleted");
+    });
+
+    test("30. applyVisiblePlaces omits hidden worktree disclosures/notes and worktree ambiguous-reset warning reaches placeDiff", async () => {
+        const { cwd, snapshots } = setupRepo({ "one.txt": "v1\n" });
+        const wt = join(cwd, ".claude", "worktrees", "wt-ambig");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-ambig", wt]);
+        write(wt, "one.txt", "v2\n");
+        git(wt, ["commit", "-q", "-am", "v2"]);
+
+        // Ambiguous reset in wt: 1-line file v1->v2, reset to HEAD~1, rewrite line to v3 (equal edit distance).
+        await snapshots.begin(1, "ambiguous reset in wt");
+        snapshots.reach([wt]);
+        git(wt, ["reset", "--hard", "-q", "HEAD~1"]);
+        write(wt, "one.txt", "v3\n");
+        await snapshots.end();
+
+        const turn = await snapshots.changes({ scope: "turn", turnId: 1 });
+        const place = turn.places?.find((p) => p.path === wt);
+        expect(place?.notes).toContain("May include changes from a reset.");
+
+        // Frozen Turn N diff in wt preserves the warning.
+        const frozen = await snapshots.placeDiff(place!, 1, realpathSync(wt), {});
+        expect(frozen.notes).toContain("May include changes from a reset.");
+
+        // Ownership filtering drops a hidden worktree's disclosure and notes instead of leaking them into the card.
+        const hidden = applyVisiblePlaces(turn, () => false);
+        expect(hidden.places).toEqual([]);
+        expect(hidden.setAside).toBeUndefined();
+        expect(hidden.notes ?? []).not.toContain("May include changes from a reset.");
+
+        const visible = applyVisiblePlaces(turn, () => true);
+        expect(visible.notes).toContain("May include changes from a reset.");
     });
 });

@@ -21,7 +21,7 @@ import { MAX_SNAPSHOT_BYTES } from "./checkpoints";
 import type { GitChangesInfo, TurnPlace } from "../server/protocol";
 import { sameFolder } from "../server/session-worktrees";
 import { normalPath, worktreeOf } from "../server/worktree-agents";
-import { classifyReflogMoves, diffTreeEntries, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type BroughtMove } from "./turn-baseline";
+import { classifyReflogMoves, diffTreeEntries, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BroughtMove, type ReflogRange } from "./turn-baseline";
 
 /**
  * Worktrees marked as a turn begins (where each one's reflog ends, kept with the turn), at most. The rest listed then are
@@ -455,8 +455,25 @@ async function inTime<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
 
 const changeOf = (c: GitChangesInfo["files"][number]["change"]): NonNullable<TurnPlace["top"]>[number]["change"] => (c === "added" || c === "untracked" ? "added" : c === "deleted" ? "deleted" : "modified");
 
-/** Transported entries and in-memory buffers produced by `summarize`, keyed by the TurnPlace object (never serialized), for `freeze`. */
-export const placeBaselines = new WeakMap<TurnPlace, { entries: Map<string, { old?: Entry; now?: Entry }>; bufs: Map<string, Buffer> }>();
+/**
+ * Filters a turn response's `places` by `keep` (e.g. session worktree ownership) and then aggregates
+ * `setAside` and `notes` from the session's own folder plus only the surviving visible places.
+ */
+export function applyVisiblePlaces(info: GitChangesInfo, keep?: (place: TurnPlace) => boolean): GitChangesInfo {
+    if (!info.places?.length) return info;
+    const places = keep ? info.places.filter(keep) : info.places;
+    const aside = [...new Set([info.setAside, ...places.map((p) => p.setAside)].filter(Boolean))].join(" ");
+    const notes = [...new Set([...(info.notes ?? []), ...places.flatMap((p) => p.notes ?? [])])];
+    return {
+        ...info,
+        places,
+        ...(aside ? { setAside: aside } : {}),
+        ...(notes.length ? { notes } : {}),
+    };
+}
+
+/** Transported entries, in-memory buffers, and unreadable paths produced by `summarize`, keyed by the TurnPlace object (never serialized), for `freeze`. */
+export const placeBaselines = new WeakMap<TurnPlace, { entries: Map<string, { old?: Entry; now?: Entry }>; bufs: Map<string, Buffer>; unreadable: Set<string> }>();
 
 /** What a turn did in a worktree it worked in, as far as it's known (summarize). */
 export interface TurnInPlace {
@@ -493,38 +510,41 @@ async function lsTreeEntries(w: Checked, treeish: string, paths: readonly string
     return out;
 }
 
-/** Reads the current on-disk entries (hashed with `algo`, without following symlinks) for `paths` in `w`. */
-async function worktreeDiskEntries(w: Checked, paths: readonly string[], algo: "sha1" | "sha256", deadline: number): Promise<{ entries: Map<string, Entry | undefined>; bufs: Map<string, Buffer> }> {
+/** Reads the current on-disk entries (hashed with `algo`, without following symlinks) for `paths` in `w`. Tracks unreadable/oversized/non-file paths separately from absent files so `freeze` never persists a false deletion. */
+async function worktreeDiskEntries(w: Checked, paths: readonly string[], algo: "sha1" | "sha256", deadline: number): Promise<{ entries: Map<string, Entry | undefined>; bufs: Map<string, Buffer>; unreadable: Set<string> }> {
     const entries = new Map<string, Entry | undefined>();
     const bufs = new Map<string, Buffer>();
+    const unreadable = new Set<string>();
     for (const p of paths) {
-        if (Date.now() > deadline) break;
+        if (Date.now() > deadline) { unreadable.add(p); entries.set(p, undefined); continue; }
         const parts = p.split("/");
         let linked = false;
         for (let i = 1; i < parts.length; i++) {
             if ((await lstat(join(w.real, ...parts.slice(0, i))).catch(() => undefined))?.isSymbolicLink()) { linked = true; break; }
         }
-        if (linked) { entries.set(p, undefined); continue; }
+        if (linked) { unreadable.add(p); entries.set(p, undefined); continue; }
         const abs = join(w.real, p);
-        const st = await lstat(abs).catch(() => undefined);
-        if (!st) { entries.set(p, undefined); continue; }
+        const st = await lstat(abs).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" || e.code === "ENOTDIR" ? null : undefined));
+        if (st === null) { entries.set(p, undefined); continue; }
+        if (!st) { unreadable.add(p); entries.set(p, undefined); continue; }
         if (st.isSymbolicLink()) {
             const target = await readlink(abs, { encoding: "buffer" }).catch(() => undefined);
-            if (!target) { entries.set(p, undefined); continue; }
+            if (!target) { unreadable.add(p); entries.set(p, undefined); continue; }
             const oid = blobId(target, algo);
             entries.set(p, { mode: "120000", oid, size: target.length });
             bufs.set(oid, target);
         } else if (st.isFile()) {
             const r = await readRegular(abs, MAX_SNAPSHOT_BYTES);
-            if (!r?.buf) { entries.set(p, undefined); continue; }
+            if (!r?.buf) { unreadable.add(p); entries.set(p, undefined); continue; }
             const oid = blobId(r.buf, algo);
             entries.set(p, { mode: st.mode & 0o111 ? "100755" : "100644", oid, size: r.buf.length });
             bufs.set(oid, r.buf);
         } else {
+            unreadable.add(p);
             entries.set(p, undefined);
         }
     }
-    return { entries, bufs };
+    return { entries, bufs, unreadable };
 }
 
 /** Checks which of `paths` in `w` Git stores without EOL or filter conversion. */
@@ -564,6 +584,7 @@ export async function transportedPlaceDiff(
         startMark?: ReflogMark;
         endMark?: ReflogMark;
         spans?: readonly (readonly [number, number])[];
+        ranges?: readonly ReflogRange[];
         moves?: readonly BroughtMove[];
         ownCommits?: readonly [string, string][];
         path?: string;
@@ -571,11 +592,11 @@ export async function transportedPlaceDiff(
         full?: boolean;
         deadline: number;
     },
-): Promise<{ info: GitChangesInfo; entries?: Map<string, { old?: Entry; now?: Entry }>; bufs?: Map<string, Buffer> } | undefined> {
+): Promise<{ info: GitChangesInfo; entries?: Map<string, { old?: Entry; now?: Entry }>; bufs?: Map<string, Buffer>; unreadable?: Set<string> } | undefined> {
     let moves = o.moves;
     let ownCommits = o.ownCommits;
     if (moves === undefined) {
-        const entries = await readReflogEntries(w.gitDir, { start: o.startMark, end: o.endMark, spans: o.spans });
+        const entries = await readReflogEntries(w.gitDir, { start: o.startMark, end: o.endMark, spans: o.spans, ranges: o.ranges });
         const classified = await classifyReflogMoves(w.real, entries, o.deadline, w);
         moves = classified.moves;
         ownCommits = classified.ownCommits;
@@ -592,6 +613,7 @@ export async function transportedPlaceDiff(
     const startCache = new Map<string, Entry | undefined>();
     const diskCache = new Map<string, Entry | undefined>();
     const diskBufs = new Map<string, Buffer>();
+    const diskUnreadable = new Set<string>();
     const getStart = async (ps: readonly string[]) => {
         const missing = ps.filter((p) => !startCache.has(p));
         if (missing.length) for (const [p, e] of await lsTreeEntries(w, o.from, missing, o.deadline)) startCache.set(p, e);
@@ -600,9 +622,10 @@ export async function transportedPlaceDiff(
     const getEnd = async (ps: readonly string[]) => {
         const missing = ps.filter((p) => !diskCache.has(p));
         if (missing.length) {
-            const { entries, bufs } = await worktreeDiskEntries(w, missing, algo, o.deadline);
+            const { entries, bufs, unreadable } = await worktreeDiskEntries(w, missing, algo, o.deadline);
             for (const [p, e] of entries) diskCache.set(p, e);
             for (const [id, b] of bufs) diskBufs.set(id, b);
+            for (const p of unreadable) diskUnreadable.add(p);
         }
         return new Map(ps.map((p) => [p, diskCache.get(p)]));
     };
@@ -626,16 +649,20 @@ export async function transportedPlaceDiff(
     const allBufs = new Map<string, Buffer>([...diskBufs, ...transported.syntheticBlobs]);
 
     // Compare each wanted path's transported baseline against disk (with EOL/filter handling).
-    const candidates: { path: string; old?: Entry; now?: Entry; fromCommit: boolean }[] = [];
+    const candidates: { path: string; old?: Entry; now?: Entry; fromCommit: boolean; note?: string }[] = [];
     for (const p of wanted) {
         const b = transported.baseline.get(p);
         const old = b ? b.entry : startCache.get(p);
         const now = diskCache.get(p);
+        if (diskUnreadable.has(p)) {
+            candidates.push({ path: p, old, now: undefined, fromCommit: !!b?.fromCommit, note: "File could not be read or exceeds the size limit." });
+            continue;
+        }
         if (sameEntry(old, now)) continue;
-        candidates.push({ path: p, old, now, fromCommit: true });
+        candidates.push({ path: p, old, now, fromCommit: !!b?.fromCommit });
     }
 
-    const eolCheck = candidates.filter((c) => c.old && c.now && c.old.mode === c.now.mode);
+    const eolCheck = candidates.filter((c) => !c.note && c.old && c.now && c.old.mode === c.now.mode);
     const drop = new Set<string>();
     const overrideOld = new Map<string, Entry>();
     const overrideNow = new Map<string, Entry>();
@@ -646,6 +673,9 @@ export async function transportedPlaceDiff(
             const filtered = await nonByteComparable(w.real, converted.map((c) => c.path), o.deadline, w);
             for (const c of converted) {
                 if (!filtered.has(c.path)) continue;
+                // Only drop/override filtered files that incoming history actually touched (`c.fromCommit`).
+                // Unrelated filtered files edited uncommitted by this turn stay listed.
+                if (!c.fromCommit) continue;
                 const committed = transported.ownCommitBlobs?.get(c.path);
                 if (committed && !sameEntry(c.old, committed)) overrideNow.set(c.path, committed);
                 else drop.add(c.path);
@@ -687,13 +717,14 @@ export async function transportedPlaceDiff(
         if (drop.has(c.path)) continue;
         const old = overrideOld.get(c.path) ?? c.old;
         const now = overrideNow.get(c.path) ?? c.now;
-        if (sameEntry(old, now)) continue;
+        if (!c.note && sameEntry(old, now)) continue;
         changes.push({
             path: c.path,
             old,
             now,
             indexed: true,
-            change: !old ? "added" : !now ? "deleted" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified",
+            change: c.note ? "modified" : !old ? "added" : !now ? "deleted" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified",
+            note: c.note,
             kind: (now ?? old)?.mode === "120000" ? "link" : undefined,
         });
     }
@@ -763,7 +794,7 @@ export async function transportedPlaceDiff(
         ...(setAside ? { setAside } : {}),
         ...(notes.length ? { notes } : {}),
     };
-    return { info, entries: new Map(changes.map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs };
+    return { info, entries: new Map(changes.filter((c) => !c.note).map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs, unreadable: diskUnreadable };
 }
 
 /**
@@ -818,8 +849,9 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     if (renamed.length) place.renamed = Object.fromEntries(renamed.map((f) => [f.path, f.from!]));
     if (ownCommits) place.commits = ownCommits;
     if (info?.setAside) place.setAside = info.setAside;
+    if (info?.notes?.length) place.notes = info.notes;
     if (endMark) place.endMark = endMark;
-    if (result?.entries && result.bufs) placeBaselines.set(place, { entries: result.entries, bufs: result.bufs });
+    if (result?.entries && result.bufs) placeBaselines.set(place, { entries: result.entries, bufs: result.bufs, unreadable: result.unreadable ?? new Set() });
     return place;
 }
 

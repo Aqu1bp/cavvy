@@ -18,6 +18,7 @@ let ownFiles = true;
 /** Who else worked in the session's folder while the turn ran, as the server records them. */
 let alsoHere: unknown[] | undefined;
 let setAside: string | undefined;
+let extraNotes: string[] | undefined;
 let fileList: unknown[] | undefined;
 const [handleVersion, setHandleVersion] = solid.createSignal(0);
 const [handleEpoch, setHandleEpoch] = solid.createSignal<string | undefined>("e1");
@@ -29,7 +30,7 @@ const hunk = { header: "@@ -1,1 +1,1 @@", oldStart: 1, newStart: 4, lines: [{ ki
 const fetchGitChanges = async (...args: unknown[]) => {
     calls.push(args);
     if (fail) return { repo: true, turnId: args[4], error: "git failed", files: [] };
-    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: incomplete ? ["Couldn't read the snapshot."] : [], setAside, more: 0, places, others: alsoHere, files: fileList ?? (ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : []) };
+    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: extraNotes ?? (incomplete ? ["Couldn't read the snapshot."] : []), setAside, more: 0, places, others: alsoHere, files: fileList ?? (ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : []) };
 };
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
@@ -361,4 +362,17 @@ test("merge-only turn renders setAside without an empty header, and worktree tur
     places = undefined;
     setAside = undefined;
     ownFiles = true;
+});
+
+test("a complete snapshot with a warning note (e.g. ambiguous reset) still displays the warning on the card", async () => {
+    calls.length = 0;
+    extraNotes = ["May include changes from a reset."];
+    const card = mount(98);
+    await settle();
+    const t = text(card.root);
+    expect(t).toContain("src/a.ts");
+    expect(t).toContain("May include changes from a reset.");
+    expect(t).not.toContain("Snapshot incomplete");
+    card.dispose();
+    extraNotes = undefined;
 });

@@ -40,6 +40,8 @@ export interface ReflogEntry {
     to: string;
     time: number;
     msg: string;
+    /** Index into `ranges` when read via `readReflogEntries({ ranges })`, identifying the enclosing turn. */
+    rangeIndex?: number;
 }
 
 /** An external Git history transition to transport the baseline across. */
@@ -56,6 +58,8 @@ export interface BroughtMove {
     restrict?: [string, string];
     /** True for `reset`: checked against the closing tree so `--soft` and `--mixed` resets are skipped. */
     isReset?: boolean;
+    /** Index of the enclosing turn range (from `ReflogEntry.rangeIndex`) so resets check that turn's closing tree. */
+    rangeIndex?: number;
 }
 
 /** One file's entry as diff-tree reports it, before and after a commit transition. */
@@ -124,7 +128,7 @@ export async function readReflogEntries(
     const realDir = canonicalPath(gitDir);
     const validMark = (m?: ReflogMark) => m && (m.gitDir === gitDir || canonicalPath(m.gitDir) === realDir) && Number.isSafeInteger(m.size) && m.size >= 0 && m.size <= buf.length;
 
-    const readRange = (start: ReflogMark | undefined, end: ReflogMark | undefined, spans: readonly (readonly [number, number])[] | undefined, seen?: Set<number>): ReflogEntry[] => {
+    const readRange = (start: ReflogMark | undefined, end: ReflogMark | undefined, spans: readonly (readonly [number, number])[] | undefined, seen?: Set<number>, rangeIndex?: number): ReflogEntry[] => {
         const hasStart = validMark(start);
         const hasEnd = hasStart && validMark(end) && end!.size >= start!.size;
         if (hasStart && hasEnd && start!.size === end!.size) return [];
@@ -150,7 +154,7 @@ export async function readReflogEntries(
             const time = Number(m[3]);
             if (!inSpan(time)) continue;
             seen?.add(lineOff);
-            out.push({ from: m[1]!, to: m[2]!, time, msg: m[4]! });
+            out.push({ from: m[1]!, to: m[2]!, time, msg: m[4]!, ...(rangeIndex !== undefined ? { rangeIndex } : {}) });
         }
         return out;
     };
@@ -158,8 +162,9 @@ export async function readReflogEntries(
     if (o.ranges) {
         const seen = new Set<number>();
         const out: ReflogEntry[] = [];
-        for (const r of o.ranges) {
-            out.push(...readRange(r.start, r.end, r.span ? [r.span] : undefined, seen));
+        for (let i = 0; i < o.ranges.length; i++) {
+            const r = o.ranges[i]!;
+            out.push(...readRange(r.start, r.end, r.span ? [r.span] : undefined, seen, i));
         }
         return out;
     }
@@ -272,7 +277,7 @@ export async function classifyReflogMoves(
                 visited.add(e.to);
                 continue;
             }
-            moves.push({ kind: "reset", base: e.from, theirs: e.to, isReset: true });
+            moves.push({ kind: "reset", base: e.from, theirs: e.to, isReset: true, ...(e.rangeIndex !== undefined ? { rangeIndex: e.rangeIndex } : {}) });
             visited.add(e.to);
             continue;
         }
@@ -475,7 +480,7 @@ export async function transportBaseline(o: {
     moves: readonly BroughtMove[];
     ownCommits?: readonly [string, string][];
     getStart: (paths: readonly string[]) => Promise<Map<string, Entry | undefined>>;
-    getEnd: (paths: readonly string[]) => Promise<Map<string, Entry | undefined>>;
+    getEnd: (paths: readonly string[], rangeIndex?: number) => Promise<Map<string, Entry | undefined>>;
     readEnv: Record<string, string>;
     extraBlobs?: ReadonlyMap<string, Buffer>;
     storedAsIs: (paths: readonly string[], deadline: number) => Promise<Set<string>>;
@@ -518,7 +523,7 @@ export async function transportBaseline(o: {
 
         // For `reset`, distinguish `--soft` / `--mixed` (working tree untouched) from `--hard` (working tree reset).
         if (move.isReset) {
-            const ended = await o.getEnd(paths);
+            const ended = await o.getEnd(paths, move.rangeIndex);
             let matchesTarget = 0;
             let matchesSource = 0;
             for (const p of paths) {

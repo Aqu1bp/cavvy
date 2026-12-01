@@ -1923,6 +1923,8 @@ export interface TurnPlace {
     others?: TurnOther[];
     /** Short disclosure when external Git history in this worktree was excluded. */
     setAside?: string;
+    /** Warnings for this worktree (e.g. three-way baseline conflicts or ambiguous resets). */
+    notes?: string[];
     /** Where the worktree's HEAD reflog ended as the turn ended: for exact span slicing. Kept on the server: never sent. */
     endMark?: { gitDir: string; size: number };
 }

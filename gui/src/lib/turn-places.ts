@@ -80,12 +80,12 @@ export function workers(places: readonly TurnPlace[], o: { turnId: string; agent
     return out;
 }
 
-/** An incomplete snapshot in one line: how many paths it left out, else that it's incomplete; the reasons go in its tooltip. */
-export function incompleteLine(notes: readonly string[] = []): { text: string; detail: string } {
+/** An incomplete snapshot (or warning note) in one line: how many paths it left out, else that it's incomplete (or the warning); the reasons go in its tooltip. */
+export function incompleteLine(notes: readonly string[] = [], incomplete = true): { text: string; detail: string } {
     const listed = notes.filter((n) => n.startsWith("Not captured: ")).length;
     const others = notes.map((n) => /^(\d+) other paths were not captured\.$/.exec(n)?.[1]).find(Boolean);
     const left = listed + (others ? Number(others) : 0);
-    return { text: left ? `${left === 1 ? "1 path" : `${left} paths`} not captured` : "Snapshot incomplete", detail: notes.join("\n") };
+    return { text: left ? `${left === 1 ? "1 path" : `${left} paths`} not captured` : incomplete ? "Snapshot incomplete" : notes[0]!, detail: notes.join("\n") };
 }
 
 /**

@@ -273,6 +273,7 @@ function validPlaces(value: unknown): value is TurnPlace[] {
         && (p.from === undefined || (typeof p.from === "string" && OID.test(p.from))) && (p.paths === undefined || (Array.isArray(p.paths) && p.paths.every((f: unknown) => typeof f === "string" && safePath(f))))
         && (p.others === undefined || validOthers(p.others))
         && (p.setAside === undefined || typeof p.setAside === "string")
+        && (p.notes === undefined || (Array.isArray(p.notes) && p.notes.every((n: unknown) => typeof n === "string")))
         && (p.endMark === undefined || validReflogMark(p.endMark))
         && (p.frozen === undefined || (!!p.frozen && typeof p.frozen === "object" && Object.entries(p.frozen).every(([f, v]: [string, any]) => safePath(f) && !!v && (v.f === undefined || (typeof v.f === "string" && safePath(v.f))) && [v.o, v.n].every((e) => e === undefined || (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && OID.test(e[1]))))))
         && (p.renamed === undefined || (!!p.renamed && typeof p.renamed === "object" && Object.entries(p.renamed).every(([a, b]) => safePath(a) && typeof b === "string" && safePath(b))))
@@ -805,6 +806,7 @@ export class TurnSnapshots {
         const changes: Change[] = [];
         for (const path of place.paths) {
             if (Date.now() > deadline) return undefined;
+            if (transported?.unreadable.has(path)) return undefined;
             const b = transported?.entries.get(path);
             let oldEntry: Entry | undefined;
             let now: Entry | undefined;
@@ -839,7 +841,7 @@ export class TurnSnapshots {
 
     /** A place's review from what its turn kept (TurnPlace.frozen): as the turn left its files, whatever came after. */
     async placeDiff(place: TurnPlace, turnId: number, real: string, req: { path?: string; ignoreWhitespace?: boolean; full?: boolean }): Promise<GitChangesInfo> {
-        const out: GitChangesInfo = { repo: true, scope: "turn", turnId, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, notes: [], ...(place.setAside ? { setAside: place.setAside } : {}) };
+        const out: GitChangesInfo = { repo: true, scope: "turn", turnId, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, notes: [...(place.notes ?? [])], ...(place.setAside ? { setAside: place.setAside } : {}) };
         const entry = (e?: [string, string]): Entry | undefined => (e ? { mode: e[0], oid: e[1] } : undefined);
         const all = Object.entries(place.frozen ?? {}).map(([path, f]): Change => {
             const old = entry(f.o), now = entry(f.n);
@@ -930,27 +932,37 @@ export class TurnSnapshots {
         await this.settled();
         const deadline = Date.now() + 20_000;
         const hits: { turn: SnapshotTurn; place: TurnPlace; files: readonly string[] }[] = [];
+        const allPlaces: { turn: SnapshotTurn; place: TurnPlace }[] = [];
         for (const t of this.shown()) {
             if (!t.end) continue;
             for (const p of t.places ?? []) {
-                if (!p.from || !p.paths?.length || !same(p.path)) continue;
+                if (!p.from || !same(p.path)) continue;
+                allPlaces.push({ turn: t, place: p });
+                if (!p.paths?.length) continue;
                 const files = await this.placeOwnPaths(t, p, deadline);
                 if (files.length) hits.push({ turn: t, place: p, files });
             }
         }
-        if (!hits.length) return { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0 };
+        if (!hits.length) {
+            const setAside = [...new Set(allPlaces.map((a) => a.place.setAside).filter(Boolean))].join(" ");
+            const notes = [...new Set(allPlaces.flatMap((a) => a.place.notes ?? []))];
+            return { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, ...(setAside ? { setAside } : {}), ...(notes.length ? { notes } : {}) };
+        }
         const first = hits[0]!;
         const paths = [...new Set(hits.flatMap((h) => h.files))];
-        const startMark = first.turn.start.reflogs?.[first.place.path];
-        // Comparing against live disk in `w`: transport through current reflog EOF so later merge-only turns
-        // (and any external fast-forwards reflected on disk) stay aligned with the closing working tree.
-        const spans: [number, number][] | undefined = startMark ? undefined : [[first.turn.startedAt, Date.now()]];
+        // Read only the recorded per-turn reflog ranges in `w` (including merge-only turns), skipping between-turn moves.
+        const ranges = allPlaces
+            .filter((a) => a.turn.id >= first.turn.id)
+            .map(({ turn, place }) => ({
+                start: turn.start.reflogs?.[place.path] ?? (!(place.path in (turn.start.places ?? {})) && place.endMark ? { gitDir: w.gitDir, size: 0 } : undefined),
+                end: place.endMark,
+                span: [turn.startedAt, turn.endedAt ?? turn.startedAt] as const,
+            }));
         const checked: Checked = { path: first.place.path, real: w.real, gitDir: w.gitDir, main: !!first.place.main, branch: first.place.branch };
         const result = await transportedPlaceDiff(checked, {
             from: first.place.from!,
             paths,
-            startMark,
-            spans,
+            ranges,
             path: req.path,
             ignoreWhitespace: req.ignoreWhitespace,
             full: req.full,
@@ -1110,7 +1122,9 @@ export class TurnSnapshots {
                                 }
                                 return new Map(ps.map((p) => [p, startCache.get(p)]));
                             };
-                            const getEnd = async (ps: readonly string[]) => {
+                            const getEnd = async (ps: readonly string[], rangeIndex?: number) => {
+                                const turnEnd = rangeIndex !== undefined ? trackedTurns[rangeIndex]?.end : undefined;
+                                if (turnEnd && turnEnd !== end) return this.entriesIn(turnEnd, [...ps]);
                                 const missing = ps.filter((p) => !endCache.has(p));
                                 if (missing.length) {
                                     for (const [p, e] of await this.entriesIn(end, missing)) {
@@ -1773,8 +1787,8 @@ export class TurnSnapshots {
                     const frozen = await this.freeze(worked[i]!, place, root, until).catch(() => undefined);
                     if (frozen) place.frozen = frozen;
                 }
-                // Retain places with own changes, commits, or external Git history set aside (for disclosure & session boundaries).
-                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside);
+                // Retain places with own changes, commits, disclosures, or warnings (for cards & session boundaries).
+                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside || p.notes?.length);
             }
         }
         return captured;
@@ -3446,8 +3460,7 @@ export class TurnSnapshots {
         const deadline = Date.now() + 20_000;
         try {
             const span = await this.computeSpan(turn.start, turn.end, [turn], deadline);
-            const setAside = [...new Set([span.setAside, ...(turn.places ?? []).map((p) => p.setAside)].filter(Boolean))].join(" ");
-            if (setAside) out.setAside = setAside;
+            if (span.setAside) out.setAside = span.setAside;
             if (span.conflicts.length === 1) out.notes!.push(`May include merged-in lines in ${span.conflicts[0]}.`);
             else if (span.conflicts.length > 1) out.notes!.push(`May include merged-in lines in ${span.conflicts.length} files.`);
             if (span.ambiguousReset) out.notes!.push("May include changes from a reset.");
