@@ -39,7 +39,8 @@ function putStashes(key: string, list: Draft[]) {
     setStashChanges((n) => n + 1);
 }
 
-export function createComposerDraft(key: () => string, wasDeleted: (key: string) => boolean = () => false) {
+/** `quiet`: keys whose deletion clears what's kept under them only (lib/drafts.ts delete's `ifKept`). */
+export function createComposerDraft(key: () => string, wasDeleted: (key: string) => boolean = () => false, quiet: (key: string) => boolean = () => false) {
     const [draft, setDraft] = createSignal<Draft>(empty());
     let disposed = false;
     const shows = (k: string) => !disposed && key() === k;
@@ -59,7 +60,7 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         if (!wasDeleted(key) && (draft().text.trim() || draft().attachments.length)) composerDrafts.set(key, draft());
         else composerDrafts.delete(key);
         if (wasDeleted(key)) {
-            composerStorage.delete(key);
+            composerStorage.delete(key, quiet(key));
             composerStashes.delete(key);
         }
     };
@@ -151,5 +152,10 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
             if (!list.includes(which)) putStashes(k, [...list.slice(0, at), which, ...list.slice(at)]);
         };
     };
-    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, clearSent, putBack, holds, stashes, pushStash, takeStash, dropStash };
+    /** Changes the draft kept under `k`, shown or not (a session's message under a card's answer), and saves it. */
+    const edit = (k: string, change: (d: Draft) => Draft) => {
+        if (disposed || wasDeleted(k)) return;
+        putDraft(k, change(shows(k) ? draft() : { text: composerStorage.draft(k), attachments: composerDrafts.get(k)?.attachments ?? [] }));
+    };
+    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, clearSent, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
 }

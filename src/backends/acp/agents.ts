@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "os";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import { isReadOnlyCommand } from "../../permissions/bash-safety";
 import type { PermissionMode } from "../../permissions/modes";
-import type { ModelInfo, Usage } from "../../providers/types";
+import type { ModelInfo, TodoItem, Usage } from "../../providers/types";
 import { canonical, expandPath } from "../../util/files";
 import { cliMessage, runCli } from "../cli";
 import { baseCli } from "../defs";
@@ -105,6 +105,29 @@ export interface AcpAgent {
     pdfAsLink?: boolean;
     /** Which of its models read a PDF (when not all of them do). */
     readsPdf?: (modelId: string) => boolean;
+    /**
+     * Its own tools (its steps, its question, its subagents…) as the tool of Cavvy's, or of another CLI's, that does
+     * the same, by the name its updates carry: they show as that one. Undefined for one shown by its kind (a read, an
+     * edit, a command); one it doesn't know shows as its name, in words.
+     */
+    ownTool?(name: string, input: Record<string, any>): OwnTool | undefined;
+    /**
+     * It asks its own questions with elicitation/create when the client offers forms: offered, they're Cavvy's
+     * question card. Otherwise it writes them out and ends its turn (Antigravity 1.5.21).
+     */
+    elicits?: boolean;
+    /**
+     * It refuses a prompt while one of its calls waits for an answer, which it says by that call's status, pending
+     * (Antigravity 1.5.21): a message steering the turn waits until it has the answer.
+     */
+    holdsPromptsWhileAsking?: boolean;
+}
+
+/** One of an agent's own tools as Cavvy shows it (AcpAgent.ownTool): `title` as Cavvy's are, `Name(what)`. */
+export interface OwnTool {
+    name: string;
+    input: Record<string, unknown>;
+    title?: string;
 }
 
 /** A tool call the agent's gate holds until Cavvy answers (AcpGate). */
@@ -720,7 +743,95 @@ const ANTIGRAVITY: AcpAgent = {
     steerReplaces: true,
     // Its read_file shows a PDF to its Gemini models only: another refuses it ("not supported by the current model").
     readsPdf: (id) => id.startsWith("gemini-"),
+    ownTool: agyTool,
+    elicits: true,
+    holdsPromptsWhileAsking: true,
 };
+
+/**
+ * A step of Antigravity's update_steps as a to-do. Its statuses are pending, in_progress, done, skipped and failed (its
+ * tool's description, agy 1.5.21); a to-do's are three, so a skipped or failed step is over, and says which.
+ */
+function stepTodo(title: string, status: unknown): TodoItem {
+    if (status === "in_progress" || status === "pending") return { content: title, status, activeForm: title };
+    if (status === "skipped" || status === "failed") return { content: `${title} (${status})`, status: "completed", activeForm: title };
+    return { content: title, status: status === "done" || status === "completed" ? "completed" : "pending", activeForm: title };
+}
+
+/** Antigravity's ask_question's questions (agy-1.5.21-acp-ask.jsonl), as Cavvy's AskUserQuestion has them. */
+function agyQuestions(i: Record<string, any>): { question: string; options: { label: string }[]; multiSelect: boolean }[] {
+    const qs: any[] = Array.isArray(i.questions) ? i.questions : [];
+    return qs
+        .filter((q) => typeof q?.question === "string")
+        .map((q) => ({
+            question: q.question,
+            options: (Array.isArray(q.options) ? q.options : []).map((o: any) => ({ label: typeof o === "string" ? o : String(o?.label ?? "") })).filter((o: { label: string }) => o.label),
+            multiSelect: q.is_multi_select === true,
+        }));
+}
+
+/**
+ * Antigravity 1.5.21's own tools that aren't a read, an edit or a command (agy-1.5.21-acp-own-tools.jsonl), as the
+ * tool that does the same: its steps are Cavvy's to-dos, its question Cavvy's question, its web search Cavvy's; its
+ * subagents, tasks, schedules and workflows are worded as Claude Code's that do the same.
+ */
+export function agyTool(name: string, i: Record<string, any>): OwnTool | undefined {
+    const s = (k: string) => str(i[k])?.trim() || undefined;
+    const titled = (as: string, input: Record<string, unknown>, what?: string): OwnTool => {
+        const line = what?.split("\n")[0]!.trim();
+        return { name: as, input, title: line ? `${as}(${line.length > 80 ? `${line.slice(0, 79)}…` : line})` : as };
+    };
+    const action = s("Action")?.toLowerCase();
+    switch (name) {
+        case "update_steps": {
+            const steps: any[] = Array.isArray(i.steps) ? i.steps : [];
+            const todos = steps.filter((x) => typeof x?.title === "string" && x.title.trim()).map((x) => stepTodo(x.title.trim(), x.status));
+            return { name: "TodoWrite", input: { todos }, title: "TodoWrite" };
+        }
+        case "ask_question": {
+            const questions = agyQuestions(i);
+            return titled("AskUserQuestion", { question: questions.map((q) => q.question).join("; "), questions }, questions[0]?.question);
+        }
+        case "search_web": {
+            const query = s("query") ?? s("Query");
+            const domain = s("domain");
+            return query ? titled("WebSearch", { query, ...(domain ? { allowed_domains: [domain] } : {}) }, query) : undefined;
+        }
+        case "invoke_subagent": {
+            const description = s("Role") ?? s("TypeName") ?? "subagent";
+            return titled("Agent", { description, prompt: str(i.Prompt) ?? "", ...(s("TypeName") ? { subagent_type: s("TypeName") } : {}), ...(s("Model") ? { model: s("Model") } : {}) }, description);
+        }
+        case "define_subagent":
+            return titled("DefineAgent", i, s("Name"));
+        case "manage_subagents":
+            if (action === "list") return titled("ListAgents", i);
+            if (action === "kill") return titled("StopAgents", i);
+            return titled("ManageAgents", i, action);
+        case "send_message":
+            return titled("SendMessage", { to: s("Recipient") ?? "", message: str(i.Message) ?? "" }, s("Message"));
+        case "manage_task":
+            if (action === "list") return titled("TaskList", i);
+            if (action === "kill") return titled("TaskStop", i, s("TaskId"));
+            if (action === "input") return titled("SendTaskInput", i, s("TaskId"));
+            return titled("TaskOutput", i, s("TaskId"));
+        case "schedule": {
+            const secs = typeof i.DurationSeconds === "number" && i.DurationSeconds > 0 ? i.DurationSeconds : undefined;
+            const when = s("CronExpression") ?? (secs ? `in ${inWords(secs)}` : undefined);
+            return titled("CronCreate", i, when);
+        }
+        case "run_workflow":
+            return titled("Workflow", i, s("Description") ?? s("ScriptPath"));
+        case "swarm":
+            return titled("Swarm", i, s("title") ?? s("action"));
+    }
+    return undefined;
+}
+
+/** A wait in words: "90 seconds", "2 minutes", "1 hour". */
+function inWords(secs: number): string {
+    const [n, unit] = secs % 3600 === 0 ? [secs / 3600, "hour"] : secs % 60 === 0 ? [secs / 60, "minute"] : [secs, "second"];
+    return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
 
 const AGENTS: Record<string, AcpAgent> = { opencode: OPENCODE, grok: GROK, antigravity: ANTIGRAVITY };
 
