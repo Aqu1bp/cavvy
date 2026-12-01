@@ -17,6 +17,8 @@ import type { HookConfig, McpServerConfig, Settings, SettingsScope } from "../co
 import type { LspServerConfig } from "../lsp/config";
 import { paths } from "../config/paths";
 import { localTrusted } from "../config/trust";
+import { localFolderOf } from "../config/shared-local";
+import { inProjectDir } from "../config/legacy";
 import { normalizeHooks } from "../config/hook-config";
 import { canonical, isInside } from "../util/files";
 import { manifestFile, MANIFEST_DIRS, parsePluginManifest, type PluginManifest } from "./manifest";
@@ -69,7 +71,8 @@ export function scopeFiles(cwd: string, trusted: boolean): { scope: SettingsScop
     if (!trusted) return [user];
     const project = { scope: "project" as const, file: paths.projectSettings(cwd) };
     // A worktree made for a session has its main checkout's local file: only where that counts (localTrusted).
-    return localTrusted(cwd) ? [user, project, { scope: "local", file: paths.localSettings(cwd) }] : [user, project];
+    const at = localFolderOf(cwd);
+    return localTrusted(cwd, at) ? [user, project, { scope: "local", file: inProjectDir(at, "settings.local.json") }] : [user, project];
 }
 
 /** The plugins on for this folder, by the settings on disk now. */

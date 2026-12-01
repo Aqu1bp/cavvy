@@ -8,7 +8,9 @@ import type { FollowUp } from "../agent/queue-store";
 import type { LspServerConfig } from "../lsp/config";
 import { stripJsonComments } from "../util/jsonc";
 import { applyPlugins, mergeEnabled, pluginsFor } from "../plugins/loader";
-import { localTrusted } from "./trust";
+import { localMadeByUser, localTrusted } from "./trust";
+import { localFolderOf } from "./shared-local";
+import { inProjectDir } from "./legacy";
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export const EFFORT_LEVELS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -499,11 +501,14 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     const trusted = opts.trusted ?? true;
     // Read once each: what an MCP approval is decided from, and whether its files could be read, agree.
     const userFile = readSettingsFile(settingsPath("user", cwd));
-    const localFile = readSettingsFile(settingsPath("local", cwd));
+    // Where its local file is (a worktree made for a session has its main checkout's), resolved once for reading it and
+    // for whether it counts.
+    const localAt = localFolderOf(cwd);
+    const localFile = readSettingsFile(inProjectDir(localAt, "settings.local.json"));
     const user = userFile.settings;
     const local = localFile.settings;
     // Its local file in full only where that counts (localTrusted: a worktree made for a session has its main checkout's).
-    const fullLocal = trusted && localTrusted(cwd);
+    const fullLocal = trusted && localTrusted(cwd, localAt);
     const layers = trusted ? [user, loadScope("project", cwd), fullLocal ? local : restrictiveOnly(local)] : [user, restrictiveOnly(loadScope("project", cwd)), restrictiveOnly(local)];
     const merged: Settings = {};
     const warnings = new Set<string>();
@@ -615,10 +620,13 @@ function restrictiveOnly(s: Settings): Settings {
 /** Read-modify-write one settings file. */
 export function updateSettings(scope: SettingsScope, cwd: string, fn: (s: Settings) => void) {
     const file = settingsPath(scope, cwd);
+    const made = scope === "local" && !existsSync(file);
     const s = readJsonForUpdate<Settings>(file) ?? {};
     fn(s);
     writeJson(file, s);
     if (scope === "local") ensureLocalGitignore(cwd);
+    // Made by the user's own save: theirs, where a session worktree shares it (localTrusted).
+    if (made) localMadeByUser(cwd);
 }
 
 /** Keep settings.local.json out of git without touching the user's root .gitignore, and this file too: it's Cavvy's, not a change to commit. */

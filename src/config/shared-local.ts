@@ -1,14 +1,14 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
-import { join, relative, resolve, sep } from "path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
+import { dirname, join, relative, resolve, sep } from "path";
 import { cavvyHome } from "./paths";
-import { isInside } from "../util/files";
+import { canonical, isInside } from "../util/files";
 
 /**
  * The worktrees Cavvy made for sessions (a new chat's own, `cavvy --worktree`'s), by path: their main checkout, and when
  * Git's entry for each was made. In Cavvy's home, which commands run in the sandbox can't write, unlike a marker in
  * Git's folder: a worktree can't make itself one.
  */
-type Records = Record<string, { main: string; made: number }>;
+type Records = Record<string, { main: string; entry: string; made: number }>;
 const recordsFile = () => join(cavvyHome(), "session-worktrees.json");
 let read: { file: string; stamp: string; records: Records } | undefined;
 
@@ -31,8 +31,8 @@ function records(): Records {
     const records: Records = {};
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         for (const [path, r] of Object.entries(parsed as Record<string, unknown>)) {
-            const { main, made } = (r ?? {}) as { main?: unknown; made?: unknown };
-            if (typeof main === "string" && typeof made === "number") records[path] = { main, made };
+            const { main, entry, made } = (r ?? {}) as { main?: unknown; entry?: unknown; made?: unknown };
+            if (typeof main === "string" && typeof entry === "string" && typeof made === "number") records[path] = { main, entry, made };
         }
     }
     read = { file, stamp, records };
@@ -70,8 +70,9 @@ export function recordSessionWorktree(worktree: string, main: string) {
         // Ones whose folders are gone go: one made again at a path is another (its entry's time).
         const next: Records = {};
         for (const [path, r] of Object.entries(records())) if (existsSync(path)) next[path] = r;
-        next[worktree] = { main, made: at.made };
+        next[worktree] = { main, entry: at.entry, made: at.made };
         const file = recordsFile();
+        mkdirSync(dirname(file), { recursive: true });
         const tmp = `${file}.${process.pid}.tmp`;
         writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
         renameSync(tmp, file);
@@ -95,10 +96,13 @@ export function sharedLocal(path: string): { at: string; worktree: string; main:
     const [, main, name, rest] = m as unknown as [string, string, string, string | undefined];
     const worktree = join(main, ".claude", "worktrees", name);
     const r = records()[worktree];
-    if (!r || r.main !== main || gitEntry(worktree)?.made !== r.made) return undefined;
+    if (!r || r.main !== main) return undefined;
+    // The entry Git made for it then, in the main checkout's repository: not another made at its path since.
+    const now = gitEntry(worktree);
+    if (!now || now.entry !== r.entry || now.made !== r.made || canonical(dirname(now.entry)) !== canonical(join(main, ".git", "worktrees"))) return undefined;
     const at = rest ? join(main, rest) : main;
-    // Where they lead, too: a link in either mustn't take settings out of the checkout they're for.
-    if (!isInside(real(path), real(worktree)) || !isInside(real(at), real(main))) return undefined;
+    // Where they lead, too (the parts there are): a link in either mustn't take settings out of the checkout they're for.
+    if (!isInside(canonical(path), canonical(worktree)) || !isInside(canonical(at), canonical(main))) return undefined;
     return { at, worktree, main };
 }
 

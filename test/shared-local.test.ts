@@ -146,3 +146,17 @@ test("a rule saved in one folder reaches the others open on the same file", asyn
         await engine.stop();
     }
 });
+
+test("a rule the user saves from a worktree trusted for having nothing counts there, though the main checkout isn't trusted", async () => {
+    const main = join(realpathSync(iso.home), "fresh");
+    mkdirSync(main);
+    writeFileSync(join(main, "a.txt"), "a\n");
+    git(main, "init", "-q", "-b", "main");
+    git(main, "add", ".");
+    git(main, "commit", "-qm", "initial");
+    // `cavvy --worktree` in a clean repository: only the worktree is opened, and it has nothing to protect.
+    const wt = (await enterSessionWorktree({ cwd: main, name: "chat" })).path;
+    trustForSession(wt);
+    updateSettings("local", wt, (s) => void (s.permissions = { allow: ["Bash(make)"] }));
+    expect(loadSettings(wt, { trusted: true }).permissions?.allow).toContain("Bash(make)");
+});

@@ -149,9 +149,17 @@ export function agentProjectConfig(cwd: string, provider: string, has: (path: st
  * has its main checkout's (localFolderOf), which do only where that checkout is trusted, or the worktree by the user
  * themselves. A file that turns up there later (a pull) isn't taken in a worktree trusted for having had nothing to protect.
  */
-export function localTrusted(cwd: string): boolean {
-    const shared = localFolderOf(cwd);
-    return shared === cwd || isTrusted(shared) || trustedByUser(cwd);
+export function localTrusted(cwd: string, at = localFolderOf(cwd)): boolean {
+    return at === cwd || isTrusted(at) || trustedByUser(cwd) || madeByUser.has(resolve(at));
+}
+
+/** Main checkouts' places whose local file a user's own save made this run, from a worktree made for a session that's trusted. */
+const madeByUser = new Set<string>();
+
+/** `cwd`'s local file was just made by the user's own save (settings.ts updateSettings): from a trusted session worktree, it counts there. */
+export function localMadeByUser(cwd: string) {
+    const at = localFolderOf(cwd);
+    if (at !== cwd && isTrusted(cwd)) madeByUser.add(resolve(at));
 }
 
 /** Whether the folder has anything that trust would unlock. `has` says whether a path exists (a commit's tree, for a checkout yet to be made). */
