@@ -926,7 +926,7 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
         const like = o.like && looksLikeWorktreeName(o.like) ? o.like : undefined;
         name = like ?? randomName();
         for (let i = 2; taken(name) && i < 50; i++) name = like ? `${like}-${i}` : `${randomName()}${i > 10 ? `-${i}` : ""}`;
-        if (taken(name)) throw new RpcError("Couldn't find a free name for the worktree. Remove some of the ones in .claude/worktrees, then try again.", "path_exists");
+        if (taken(name)) throw new RpcError("Couldn't find a free name for the worktree.", "path_exists");
     }
 
     const detached = o.detached === true && o.name === undefined;
@@ -1028,8 +1028,8 @@ export async function restoreWorktree(o: { main: string; path: string; marker: W
     const folder = defaultFolder(marker.name);
     if (join(main, WORKTREES_DIR, folder) !== path) throw new RpcError(`${path} isn't where Cavvy makes worktrees.`, "path_outside");
     if (!isDir(main)) throw new RpcError(`Its repository, ${main}, is gone.`, "not_found");
-    // Saved before it's made: not saved, it isn't made (and can be tried again).
-    if (o.ownTrust) trustOwnOnly(path);
+    // Saved before it's made, where it will be made (not through a link): not saved, it isn't made (and can be tried again).
+    if (o.ownTrust) trustOwnOnly(managedTarget(main, folder).path);
     if (marker.branch === undefined) await createWorktree({ path: main, folder, base: marker.base }, log, { detached: true });
     else {
         const at = await runGitAsync(main, ["rev-parse", "--verify", "--quiet", `refs/heads/${marker.branch}^{commit}`], CREATE_TIMEOUT_MS);

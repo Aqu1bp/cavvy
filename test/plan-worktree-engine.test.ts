@@ -9,7 +9,7 @@ const iso = isolate();
 const { Engine } = await import("../src/server/engine");
 const { Session } = await import("../src/agent/session");
 const { gitArgv, gitEnv } = await import("../src/util/git");
-const { othersCode, trustFolder, trustOwnOnly } = await import("../src/config/trust");
+const { othersCode, trustFolder, trustIsOwn, trustOwnOnly } = await import("../src/config/trust");
 const { isInside } = await import("../src/util/files");
 const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
 const { madeWorktrees } = await import("../src/agent/worktree-owners");
@@ -182,6 +182,29 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
         const call = <T = any>(method: string, params = {}) => engine.handle(client, method, { id, ...params }) as Promise<T>;
         return { main, engine, client, id, wt: wt.path, branch: wt.branch!, call };
     }
+
+    test("its own trust is kept only for that folder, and not saved through a link put where it's made again", async () => {
+        const s = await own("ownlink", undefined, true, true);
+        try {
+            // A boundary around it isn't its own: removal leaves that one.
+            const around = join(s.main, ".claude");
+            trustOwnOnly(around);
+            expect(trustIsOwn(s.wt)).toBe(false);
+            expect(trustIsOwn(around)).toBe(true);
+            trustOwnOnly(s.wt);
+            expect(trustIsOwn(s.wt)).toBe(true);
+            expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true, unused: true })).toMatchObject({ removed: true });
+            // .claude/worktrees replaced by a link elsewhere: refused, and no boundary saved there.
+            const elsewhere = join(realpathSync(iso.home), "ownlink-elsewhere");
+            mkdirSync(elsewhere);
+            git(s.main, "worktree", "prune");
+            Bun.spawnSync(["rm", "-rf", join(s.main, ".claude", "worktrees")]);
+            symlinkSync(elsewhere, join(s.main, ".claude", "worktrees"));
+            await s.call("session.archive", { archived: false });
+            await expect(s.call("session.open")).rejects.toMatchObject({ code: "folder_missing" });
+            expect(trustIsOwn(join(elsewhere, "ownlink"))).toBe(false);
+        } finally { await s.engine.stop(); }
+    });
 
     test("a new chat doesn't take the folder of one removed as unused; one whose trust was its own is so again, made again", async () => {
         const s = await own("reserve", undefined, true, true);

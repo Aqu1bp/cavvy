@@ -72,10 +72,9 @@ export function trustedByUser(dir: string): boolean {
     return saved().some(counts);
 }
 
-/** Inside a folder whose trust is its own (trustOwnOnly), whether or not the user has trusted it since. */
+/** The folder's trust is its own (trustOwnOnly: that folder itself, not one around it), whether or not the user has trusted it since. */
 export function trustIsOwn(dir: string): boolean {
-    const d = onDisk(resolve(dir));
-    return ownOnly().some((o) => isInside(d, o));
+    return ownOnly().includes(onDisk(resolve(dir)));
 }
 
 /** Inside a folder whose trust is its own (trustOwnOnly) that the user hasn't trusted: someone else's code. */
