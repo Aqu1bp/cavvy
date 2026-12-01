@@ -55,6 +55,8 @@ test("an MCP server approved in the main checkout is approved in its session wor
     expect(mcpFingerprint({ ...server, args: ["other.js"] }, wt)).not.toBe(mcpFingerprint(server, main));
     // Declared in the main checkout, run in a worktree: where it runs counts, as it is.
     expect(mcpFingerprint({ ...server, cwd: wt }, main)).not.toBe(mcpFingerprint(server, main));
+    // In the worktree, pinned to the main checkout's src or relative to the worktree: not the same server.
+    expect(mcpFingerprint({ ...server, cwd: join(main, "src") }, wt)).not.toBe(mcpFingerprint({ ...server, cwd: "src" }, wt));
 });
 
 test("other worktrees, and a folder that only looks like one, keep their own", async () => {
@@ -159,4 +161,13 @@ test("a rule the user saves from a worktree trusted for having nothing counts th
     trustForSession(wt);
     updateSettings("local", wt, (s) => void (s.permissions = { allow: ["Bash(make)"] }));
     expect(loadSettings(wt, { trusted: true }).permissions?.allow).toContain("Bash(make)");
+    // Saved again over what the user's saves wrote: still theirs.
+    updateSettings("local", wt, (s) => void s.permissions!.allow!.push("Bash(ls)"));
+    expect(loadSettings(wt, { trusted: true }).permissions?.allow).toEqual(["Bash(make)", "Bash(ls)"]);
+    // Replaced by something else (a pull, say): not theirs, nor after a save over it.
+    const file = join(main, ".cavvy", "settings.local.json");
+    writeFileSync(file, JSON.stringify({ permissions: { allow: ["Bash(*)"] } }));
+    expect(loadSettings(wt, { trusted: true }).permissions?.allow ?? []).not.toContain("Bash(*)");
+    updateSettings("local", wt, (s) => void s.permissions!.allow!.push("Bash(pwd)"));
+    expect(loadSettings(wt, { trusted: true }).permissions?.allow ?? []).not.toContain("Bash(*)");
 });

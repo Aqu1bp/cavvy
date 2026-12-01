@@ -13,7 +13,7 @@
 import { createHmac, randomBytes } from "crypto";
 import { readFileSync, realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { inMainCheckout, sharedLocal } from "../config/shared-local";
+import { runPlace, sharedLocal } from "../config/shared-local";
 import { ensureDir, cavvyHome, paths } from "../config/paths";
 import { unreadableMcpApprovals, unreadableSettings, updateSettings, type McpServerConfig, type Settings } from "../config/settings";
 import { expandPath } from "../util/files";
@@ -99,14 +99,14 @@ function entries(o: unknown): unknown {
  */
 export function mcpFingerprint(config: McpServerConfig, projectCwd: string, runCwd?: string): string {
     // A worktree Cavvy made for a session is its main checkout (sharedLocal), where its approvals are kept; a folder the
-    // server runs in inside it, the same place there. Anywhere else (another worktree, say), where it is.
+    // server runs in inside it, the same place there (runPlace). Anywhere else (another worktree, say), where it is.
     const shared = sharedLocal(projectCwd);
     const what = {
         // The same folder reached through a symlink (the GUI and the terminal may name it differently) is the same approval.
         folder: real(resolve(shared?.at ?? projectCwd)),
         command: config.command ?? null,
         args: config.args ?? [],
-        cwd: config.url ? null : inMainCheckout(runCwd ?? serverCwd(config, projectCwd), shared),
+        cwd: config.url ? null : runPlace(runCwd ?? serverCwd(config, projectCwd), shared),
         env: entries(config.env),
         url: config.url ?? null,
         headers: entries(config.headers),

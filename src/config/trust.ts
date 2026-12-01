@@ -9,6 +9,7 @@
 // read more of it than Cavvy checks at startup, and `claude -p` shows
 // no trust prompt of its own.
 
+import { createHash } from "crypto";
 import { existsSync, realpathSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, join, resolve } from "path";
@@ -149,17 +150,26 @@ export function agentProjectConfig(cwd: string, provider: string, has: (path: st
  * has its main checkout's (localFolderOf), which do only where that checkout is trusted, or the worktree by the user
  * themselves. A file that turns up there later (a pull) isn't taken in a worktree trusted for having had nothing to protect.
  */
-export function localTrusted(cwd: string, at = localFolderOf(cwd)): boolean {
-    return at === cwd || isTrusted(at) || trustedByUser(cwd) || madeByUser.has(resolve(at));
+export function localTrusted(cwd: string, at = localFolderOf(cwd), text?: string): boolean {
+    if (at === cwd || isTrusted(at) || trustedByUser(cwd)) return true;
+    // Or it's exactly what the user's own saves wrote there this run (localSaved), as `text` (the copy being read) has it.
+    return text !== undefined && madeByUser.get(resolve(at)) === digest(text);
 }
 
-/** Main checkouts' places whose local file a user's own save made this run, from a worktree made for a session that's trusted. */
-const madeByUser = new Set<string>();
+/** Main checkouts' places whose local file holds just what the user's own saves wrote this run, from a trusted session worktree: its digest. */
+const madeByUser = new Map<string, string>();
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** `cwd`'s local file was just made by the user's own save (settings.ts updateSettings): from a trusted session worktree, it counts there. */
-export function localMadeByUser(cwd: string) {
+/**
+ * The user saved `cwd`'s local file (settings.ts updateSettings), from `before` (none: the save made it) to `after`. From
+ * a trusted worktree made for a session, where it's the main checkout's: what it holds now is theirs (localTrusted),
+ * when the save made it or was made over what their saves had written.
+ */
+export function localSaved(cwd: string, before: string | undefined, after: string) {
     const at = localFolderOf(cwd);
-    if (at !== cwd && isTrusted(cwd)) madeByUser.add(resolve(at));
+    if (at === cwd || !isTrusted(cwd)) return;
+    const key = resolve(at);
+    if (before === undefined || madeByUser.get(key) === digest(before)) madeByUser.set(key, digest(after));
 }
 
 /** Whether the folder has anything that trust would unlock. `has` says whether a path exists (a commit's tree, for a checkout yet to be made). */

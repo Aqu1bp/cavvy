@@ -111,9 +111,15 @@ export function localFolderOf(path: string): string {
     return sharedLocal(path)?.at ?? path;
 }
 
-/** `p` (a folder a server runs in, say) in the main checkout, when it's in the worktree `s` maps: else as it is. */
-export function inMainCheckout(p: string, s: { worktree: string; main: string } | undefined): string {
+/**
+ * A folder a server runs in (`p`), for its approval, declared in the worktree `s` maps: inside it, the same place in
+ * the main checkout; in the main checkout itself, said to be (from a worktree it isn't where the worktree's own copy
+ * would run: an entry pinned there and one relative to the worktree aren't the same); anywhere else, as it is.
+ */
+export function runPlace(p: string, s: { worktree: string; main: string } | undefined): string {
     if (!s) return p;
     const wt = real(s.worktree);
-    return isInside(p, wt) ? join(real(s.main), relative(wt, p)) : p;
+    const main = real(s.main);
+    if (isInside(p, wt)) return join(main, relative(wt, p));
+    return isInside(p, main) ? `main checkout: ${p}` : p;
 }
