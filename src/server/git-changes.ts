@@ -932,9 +932,12 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
         const mb = await git(root, ["merge-base", headSha, refs.full.get(name)!], { deadline });
         if (mb.code !== 0 || !mb.out.length) throw new RpcError(`${branchName ?? "HEAD"} and ${name} share no history.`, "invalid");
         baseSha = trimNl(mb.out);
+        let ref = name;
         if (req.since && OID_RE.test(req.since)) {
-            // And from where HEAD meets the local copy of the main branch, when later: merged in or rebased onto since.
-            const local = refs.full.get(name.slice(name.indexOf("/") + 1));
+            // And from where HEAD meets the local copy of the main branch, when later (merged in or rebased onto since),
+            // named so: what's merged into it isn't counted.
+            const short = name.slice(name.indexOf("/") + 1);
+            const local = refs.full.get(short);
             const met = local?.startsWith("refs/heads/") ? await git(root, ["merge-base", headSha, local], { deadline }) : undefined;
             for (const from of [req.since, met?.code === 0 ? trimNl(met.out) : undefined]) {
                 if (!from || from === baseSha) continue;
@@ -942,10 +945,12 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
                     git(root, ["merge-base", "--is-ancestor", baseSha, from], { deadline }),
                     git(root, ["merge-base", "--is-ancestor", from, headSha], { deadline }),
                 ]);
-                if (after.code === 0 && under.code === 0) baseSha = from;
+                if (after.code !== 0 || under.code !== 0) continue;
+                baseSha = from;
+                if (from !== req.since) ref = short;
             }
         }
-        base = { ref: name, sha: baseSha };
+        base = { ref, sha: baseSha };
     }
 
     // Where git can say which paths differ without running a program, only those are compared (and sized); the rest

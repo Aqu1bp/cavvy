@@ -172,7 +172,7 @@ describe("session.create with a worktree of its own", () => {
             git(snap.state.cwd, "add", "todo.txt");
             git(snap.state.cwd, "commit", "-qm", "todo");
             const todo = git(snap.state.cwd, "rev-parse", "HEAD");
-            expect(await files()).toEqual(["todo.txt"]);
+            expect(await rt.gitChanges({ scope: "branch" })).toMatchObject({ files: [{ path: "todo.txt" }], base: { ref: "origin/main" } });
             // Looked at from a session in the main checkout: the same.
             const there = (await engine.handle(c, "session.create", { cwd: main })) as SessionSnapshot;
             const seen = await (engine.runtimes.get(there.state.id) as any).gitChanges({ scope: "branch", worktree: snap.state.cwd });
@@ -195,6 +195,10 @@ describe("session.create with a worktree of its own", () => {
             git(snap.state.cwd, "reset", "-q", "--hard", todo);
             git(snap.state.cwd, "rebase", "-q", "main");
             expect(await files()).toEqual(["todo.txt"]);
+            expect((await rt.gitChanges({ scope: "branch" })).base.ref).toBe("main");
+            // Merged into the main branch here: nothing it doesn't have, and it's that branch it's compared with.
+            git(main, "merge", "-q", "--ff-only", "feat/todo");
+            expect(await rt.gitChanges({ scope: "branch" })).toMatchObject({ files: [], base: { ref: "main" } });
         } finally {
             await engine.stop();
         }
