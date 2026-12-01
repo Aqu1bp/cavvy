@@ -2040,14 +2040,17 @@ export class Engine {
         // so the windows that list it are told it's gone, not left with a row that opens nothing. None was told of
         // one a suggested start discards.
         if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) this.broadcast({ type: "sessions.remove", id });
-        const own = rt.session.meta.from && !rt.session.messages.length && rt.session.made.some((m) => within(m.path)(rt.ws.cwd));
+        // What follows the close doesn't name `rt`: a function that ran stays within the collector's reach for a
+        // while after (a word on the stack it takes for a pointer), and one that held the session kept all of it.
+        const file = rt.session.path, cwd = rt.ws.cwd;
+        const own = rt.session.meta.from && !rt.session.messages.length && rt.session.made.some((m) => within(m.path)(cwd));
         const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides])
             .then(async () => {
                 if (!own) return;
                 // Closed: its folders no longer hold the worktree (removeWorktree's check), while opening it again
                 // still waits for this.
                 if (this.closing.get(id) === done) this.closingIn.delete(id);
-                await this.removeOrphan(id, rt.session.path, rt.ws.cwd).catch(() => undefined);
+                await this.removeOrphan(id, file, cwd).catch(() => undefined);
             })
             .finally(() => {
                 if (this.closing.get(id) === done) {

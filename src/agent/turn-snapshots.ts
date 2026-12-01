@@ -1194,6 +1194,9 @@ export class TurnSnapshots {
         if (!this.stopped) await settlesBy(this.settled(), Date.now() + (this.options.stopWaitMs ?? STOP_WAIT_MS));
         this.stopped = true;
         this.active = undefined;
+        // Its agent's host (the session's runtime) is reached through this: let go of, so whatever still reaches these
+        // snapshots for a while (the collector takes a stale word on the stack for one) doesn't keep the session with them.
+        this.others = undefined;
         this.stopWarming?.();
         this.stopWarming = undefined;
         clearTimeout(this.warmTimer);
