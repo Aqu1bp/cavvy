@@ -206,6 +206,22 @@ test("in a worktree, between turns: a commit by hand isn't the next turn's, nor 
     }
 });
 
+test("a worktree inside the folder is found though Git has its path in other letters than the folder's", async () => {
+    const { insideRoot } = await import("../src/agent/turn-places");
+    const base = join(realpathSync(iso.home), `letters-${next++}`);
+    mkdirSync(join(base, "repo", "inner-wt"), { recursive: true });
+    mkdirSync(join(base, "Repo"), { recursive: true });
+    // As a disk that doesn't tell the letters apart has it: another spelling of the same folder.
+    symlinkSync(join(base, "repo"), join(base, "REPO"));
+    const at = (path: string) => [...insideRoot([{ path, main: false }], join(base, "repo"))];
+    expect(at(join(base, "repo", "inner-wt"))).toEqual(["inner-wt", "inner-wt/"]);
+    expect(at(join(base, "REPO", "inner-wt"))).toEqual(["inner-wt", "inner-wt/"]);
+    // Another folder whose name differs only in its letters (a disk that does tell them apart): not inside.
+    mkdirSync(join(base, "Repo", "inner-wt"), { recursive: true });
+    expect(at(join(base, "Repo", "inner-wt"))).toEqual([]);
+    expect(at(join(base, "REPO", "gone"))).toEqual([]);
+});
+
 test("only what the turn worked in: an untouched worktree isn't listed, one made during the turn is", async () => {
     const { cwd, wt, snapshots } = setup(["idle", "busy"]);
     write(wt("idle"), "before.txt", "dirty before the turn\n");

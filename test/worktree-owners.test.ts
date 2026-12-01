@@ -273,7 +273,8 @@ describe("a session's own worktrees", () => {
             await until(() => rt.session.made.length > 0);
             expect(rt.session.made.map((m: { path: string }) => m.path)).toEqual([join(base, "own")]);
             await until(() => rt.view.state.workedIn !== undefined);
-            expect(rt.view.state.workedIn).toEqual({ path: join(base, "own"), branch: "feat/own", owned: true });
+            // Its turn recorded what it did there: that's counted (not its branch whole, `owned`).
+            expect(rt.view.state.workedIn).toEqual({ path: join(base, "own"), branch: "feat/own" });
             // One it made detached (to look at a commit): its own, but what's counted there is what it changed.
             const look = join(base, "look");
             await send(engine, client(engine), rt, `justrun: git worktree add -q --detach ${look} && echo seen > ${join(look, "seen.txt")}`);
@@ -377,7 +378,7 @@ describe("a session's own worktrees", () => {
             while (!((by = await madeBySession(entry.gitDir))?.id === a.rt.id && by.rank === 3) && Date.now() < end) await Bun.sleep(20);
             expect(by).toEqual({ id: a.rt.id, rank: 3 });
             await until(() => a.rt.view.state.workedIn?.path === own && b.rt.view.state.workedIn === undefined);
-            expect(a.rt.view.state.workedIn).toEqual({ path: own, branch: "feat/own", owned: true });
+            expect(a.rt.view.state.workedIn).toEqual({ path: own, branch: "feat/own" });
             expect(b.rt.view.state.workedIn).toBeUndefined();
             expect(await b.rt.owned()).toEqual([]);
         } finally {
@@ -446,7 +447,8 @@ describe("a session's own worktrees", () => {
             rt.readStored(unread);
             expect(rt.view.turns.length).toBe(31);
             await until(() => rt.view.state.workedIn !== undefined);
-            expect(rt.view.state.workedIn).toMatchObject({ path: own, owned: true });
+            // Its turn there kept what it changed: that's counted, not its branch whole.
+            expect(rt.view.state.workedIn).toEqual({ path: own, branch: "feat/own" });
         } finally {
             storedFirst.turns = was;
             await again.stop();

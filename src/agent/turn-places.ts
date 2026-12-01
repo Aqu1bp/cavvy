@@ -189,9 +189,21 @@ export function nearby(all: readonly Worktree[], own: string): Worktree[] {
 /** The repository-relative folders of `places` inside `root`, as the snapshot's file list names them (with and without the slash). */
 export function insideRoot(places: readonly Worktree[], root: string): Set<string> {
     const out = new Set<string>();
+    let real: string | undefined;
     for (const w of places) {
-        if (!within(w.path, root)) continue;
-        const rel = relative(root, w.path);
+        let rel = within(w.path, root) ? relative(root, w.path) : undefined;
+        // Spelled in other letters than the folder is (a disk that doesn't tell upper case from lower keeps the ones
+        // Git was given for it): by where it really is.
+        if (rel === undefined && within(w.path.toLowerCase(), root.toLowerCase())) {
+            try {
+                const at = realpathSync.native(w.path);
+                real ??= realpathSync.native(root);
+                if (within(at, real)) rel = relative(real, at);
+            } catch {
+                // Gone: not inside it.
+            }
+        }
+        if (rel === undefined) continue;
         out.add(rel);
         out.add(`${rel}/`);
     }

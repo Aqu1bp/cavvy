@@ -916,9 +916,10 @@ export interface WorkingIn {
     /** Its commit, when it's on none (detached HEAD). */
     head?: string;
     /**
-     * SessionState.workedIn: the session made it on a branch of its own from the main branch (worktree-owners.ts), so
-     * that branch is the session's work: counted whole against the main branch, not as the session's files there. Left
-     * out by older servers.
+     * SessionState.workedIn: the session made it on a branch of its own from the main branch (worktree-owners.ts) and
+     * no turn of its recorded what it changed there (a session from before turns did): that branch stands for its work,
+     * counted whole against the main branch. Unset once a turn has: then it's what its turns changed there, like
+     * anywhere else. Left out by older servers.
      */
     owned?: true;
 }
@@ -949,8 +950,9 @@ export interface SessionState {
      */
     workedIn?: WorkingIn;
     /**
-     * The session's own folder is a worktree it made on a branch of its own (a new chat's own worktree): that branch's
-     * Branch view is its work, and what the title bar, the side panel and the diff reader count there.
+     * The session's own folder is a worktree it made on a branch of its own (a new chat's own worktree) and none of its
+     * turns has ended yet: that branch's Branch view stands for its work, and is what the title bar, the side panel and
+     * the diff reader count. Unset once a turn has ended: they count This session, as in any folder.
      */
     ownBranch?: true;
     model?: ModelSummary;

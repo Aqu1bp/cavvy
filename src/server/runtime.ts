@@ -3652,9 +3652,12 @@ export class Runtime {
         try {
             // Where it made worktrees, only those are its own: another's there (its turns ran as that one worked) isn't.
             const all = await this.owned();
-            // The one it works in itself (a new chat's own worktree) isn't another worktree: its branch is its work, if of its own.
+            // The one it works in itself (a new chat's own worktree) isn't another worktree. Its branch stands for its work
+            // only until a turn of its has ended: from then it's This session that's counted, as everywhere (what its
+            // turns wrote; a branch also holds what a merge brought in, and what was committed on it by hand).
             const isHome = (m: { path: string }) => this.isHome(m.path);
-            const home = all.some((m) => m.ownBranch && isHome(m)) ? { ownBranch: true as const } : {};
+            const snapshots = this.turnSnapshots();
+            const home = !snapshots?.sessionShown() && all.some((m) => m.ownBranch && isHome(m)) ? { ownBranch: true as const } : {};
             const made = all.filter((m) => !isHome(m));
             const owned = made.map((m) => m.path);
             // Where no turn recorded its work: the one on a branch of its own that last moved.
@@ -3665,12 +3668,14 @@ export class Runtime {
                 latest = ownBranch[moved.indexOf(Math.max(...moved))]!.path;
             }
             // Once it's made one (even one removed since), only those it made count.
-            const path = await this.turnSnapshots()?.workedIn((await this.madeNow()).length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
+            const path = await snapshots?.workedIn((await this.madeNow()).length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
             if (path === undefined || this.closed) return home;
-            // One it made, as git's files for it have it (no git run): its branch counted whole where it's of its own
-            // (owned), else what the session changed there. Another, as `git worktree list` has it.
+            // One it made, as git's files for it have it (no git run): what the session's turns changed there, or its
+            // branch counted whole (owned) where it's of its own and no turn recorded work there (a session from before
+            // turns did). Another, as `git worktree list` has it.
             const mine = made.find((m) => ownedPath([m.made.path], path));
-            const w = mine ? { ...mine.now, ...(mine.ownBranch ? { owned: true as const } : {}) } : this.worktreeAt(path);
+            const whole = mine?.ownBranch && !(await snapshots?.sessionIn((p) => sameFolder(p, mine.made.path)));
+            const w = mine ? { ...mine.now, ...(whole ? { owned: true as const } : {}) } : this.worktreeAt(path);
             return { worked: w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined, ...home };
         } catch {
             return {};
