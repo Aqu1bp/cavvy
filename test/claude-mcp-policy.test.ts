@@ -296,6 +296,36 @@ describe("Claude native project MCP policy", () => {
         expectStrict(claudeMcpPolicy(cwd, snapshot({})));
     });
 
+    test("in a worktree Cavvy made for a session, its main checkout's .mcp.json is checked, not a reason to be strict", async () => {
+        const { gitArgv, gitEnv } = await import("../src/util/git");
+        const { enterSessionWorktree } = await import("../src/server/worktrees");
+        const git = (dir: string, ...args: string[]) => {
+            const r = Bun.spawnSync(gitArgv(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args]), { cwd: dir, env: gitEnv(), stdout: "pipe", stderr: "pipe" });
+            if (r.exitCode) throw new Error(r.stderr.toString());
+        };
+        const main = join(root, "repo");
+        mkdirSync(main);
+        const cfg = config();
+        write({ echo: cfg }, main);
+        git(main, "init", "-q", "-b", "main");
+        git(main, "add", ".");
+        git(main, "commit", "-qm", "initial");
+        const wt = realpathSync((await enterSessionWorktree({ cwd: main, like: "chat", detached: true })).path);
+        const approvedIn = (servers: Record<string, McpServerConfig>): ApprovedMcpServers => ({
+            cwd: wt,
+            servers: Object.fromEntries(Object.entries(servers).map(([name, c]) => [name, { source: "project", config: c, fingerprint: mcpFingerprint(c, wt) }])),
+        });
+        // The same definition in both: enabled.
+        expect(claudeMcpPolicy(wt, approvedIn({ echo: cfg }))).toEqual({ strict: false, settings: { enabledMcpjsonServers: ["echo"], disabledMcpjsonServers: ["cavvy"] } });
+        // The main checkout's changed since (or has one the worktree doesn't): not enabled, since Claude Code may run that one.
+        write({ echo: { ...cfg, args: ["./other.js"] }, extra: cfg }, main);
+        expect(claudeMcpPolicy(wt, approvedIn({ echo: cfg }))).toEqual({ strict: false, settings: { enabledMcpjsonServers: [], disabledMcpjsonServers: ["cavvy", "echo", "extra"] } });
+        // Not a recorded session worktree (another folder inside the repository): strict, as before.
+        const other = join(main, "other");
+        mkdirSync(other);
+        expectStrict(claudeMcpPolicy(other, { cwd: other, servers: {} }));
+    });
+
     test("a descendant configuration does not restrict the current turn", () => {
         const subdir = join(cwd, "subdir");
         mkdirSync(subdir);
