@@ -2672,6 +2672,8 @@ export class Engine {
         if (worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
         const marker = readMarker(found.worktree.path);
         if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;
+        // Another session works there, an archived one too (opened again, it needs the folder): asked, not removed.
+        if (listAllSessions(Infinity, { match: (s) => s.id !== id && within(found.worktree.path)(s.cwd) }).length) return undefined;
         const rt = this.runtimes.get(id);
         const others = [...[...this.runtimes.values()].filter((r) => r !== rt && r.side?.of !== id).flatMap((r) => r.folders), ...[...this.closingIn.values()].flat(), ...heldSessionFolders()];
         const { work } = await worktreeWork({ main: found.main, path: found.worktree.path, marker, inUse: (dir) => others.some(within(dir)) }, this.o.log);

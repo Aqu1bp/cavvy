@@ -206,6 +206,22 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
         } finally { await s.engine.stop(); }
     });
 
+    test("another session working in it, an archived one too, makes it asked about, not removed", async () => {
+        const s = await own("borrowed", undefined, true, true);
+        try {
+            const y = (await s.engine.handle(s.client, "session.create", { cwd: s.wt }) as SessionSnapshot).state.id;
+            s.engine.runtimes.get(y)!.session.push({ role: "user", content: [{ type: "text", text: "hi" }] });
+            // Its own session archived only, its worktree kept.
+            await s.call("session.archive", { archived: true });
+            expect(s.engine.listSessions(Infinity, true).some((x) => x.id === s.id)).toBe(true);
+            // Closed since (a restart, say): only its file says it works there.
+            await (s.engine as any).unload(s.engine.runtimes.get(s.id));
+            const offer = await s.engine.handle(s.client, "session.archiveOffer", { id: y }) as ArchiveOffer;
+            expect(offer.unused).toBeUndefined();
+            expect(existsSync(s.wt)).toBe(true);
+        } finally { await s.engine.stop(); }
+    });
+
     test("a new chat doesn't take the folder of one removed as unused; one whose trust was its own is so again, made again", async () => {
         const s = await own("reserve", undefined, true, true);
         try {
