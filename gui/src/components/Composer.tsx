@@ -14,6 +14,7 @@ import { startRun } from "./RunSheet";
 import { ModePicker, nextMode } from "./ModePicker";
 import { keysHere, usePane } from "../state/split";
 import { InteractionTab } from "./InteractionDock";
+import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
@@ -98,6 +99,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** dragenters less dragleaves: entering a child comes before leaving its parent, so it's 0 only once the drag is out. */
     let dragDepth = 0;
     const [sending, setSending] = createSignal(false);
+    /** The request card up over the box that takes its words (lib/card-answer.ts): what's sent goes to it. */
+    const [cardTarget, setCardTarget] = createSignal<CardTarget>();
+    /** What's typed goes to that card now: not a shell command (`!`), which runs as it would. */
+    const answering = () => (shell() ? undefined : cardTarget());
     let histIdx = -1;
     let historyDraft = "";
     const menuId = `composer-menu-${createUniqueId()}`;
@@ -489,7 +494,36 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** mod+shift held in the box: the send button shows the other. */
     const [flipped, setFlipped] = createSignal(false);
     const shown = () => followUp(flipped());
+    /** What's in the box, as the answer of the card that's up: cleared once it went, kept if it didn't. */
+    const answerCard = async (): Promise<boolean> => {
+        const target = answering();
+        if (!target || sending() || (!text().trim() && !attachments().length)) return false;
+        if (connFor(p.sessionId) !== "open") return (toast("Not sent: not connected"), false);
+        if (attachments().length && !target.attach) return (toast("This answer can't take files", "warn"), false);
+        setSending(true);
+        const submitted = draft.capture();
+        const ok = await target.answer(submitted.draft.text.trim(), [...submitted.draft.attachments]).catch(() => false);
+        setSending(false);
+        if (ok) {
+            if (draft.holds(submitted)) setExpanded(false);
+            draft.clearSent(submitted);
+            histIdx = -1;
+            requestAnimationFrame(resize);
+        }
+        return ok;
+    };
+    const composerBox: ComposerBox = {
+        text: () => text(),
+        attachments: () => attachments(),
+        offer: (target) => {
+            setCardTarget(() => target);
+            return () => setCardTarget((t) => (t === target ? undefined : t));
+        },
+        send: answerCard,
+        focus: () => ta?.focus(),
+    };
     const submit = async (opposite = false) => {
+        if (answering()) return void answerCard();
         if (connFor(p.sessionId) !== "open") return toast("Not sent: not connected");
         const t = text();
         if (!canSend() || sending()) return;
@@ -759,6 +793,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
 
     const placeholder = () => {
         if (shell()) return "Run a shell command";
+        if (cardTarget()) return cardTarget()!.placeholder;
         // A message doesn't wait for an idle compaction: it stops it and goes.
         if (busy() && st()?.activity?.idle) return "Send to stop compacting…";
         if (busy()) return labels().placeholder;
@@ -767,13 +802,14 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const hasContent = () => Boolean(text().trim() || attachments().length || comments().length);
     /** While a turn runs: what Enter does now and what the steer-or-queue key does, in the box and on the send button. */
     const labels = () => followUpLabels({ mode: followUp(), steers: steers(), send: prefs.enterSends ? "Enter" : `${mod}+Enter`, other: shortcut("chat:submitOtherWay"), click: `${mod}-click`, who: st()?.model?.providerName });
-    const sendTitle = () => labels().title;
+    const sendTitle = () => answering()?.send ?? labels().title;
     /**
      * What the send button does, as a hint over it while it's pointed at (or focused): with a turn running, the key
      * that sends this way and the one that sends the other; with nothing written, the key that stops it.
      */
     const sendHint = (): [string, string][] | undefined => {
         if (runPicks() || connFor(p.sessionId) !== "open") return undefined;
+        if (answering() && hasContent()) return [[prefs.enterSends ? "Enter" : `${mod} Enter`, answering()!.send]];
         if (canStop(st()) && !hasContent()) {
             const k = shortcut("app:interrupt");
             return [[k === "Esc" ? "esc" : k ?? "", busy() ? "Stop" : "Pause the goal"]];
@@ -786,7 +822,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const otherKey = shortcutHint("chat:submitOtherWay");
         return [[enter, FOLLOW_UP_WORDS[shown()]], [otherKey || `${mod}-click`, FOLLOW_UP_WORDS[other]]];
     };
-    const canSend = createMemo(() => hasContent() && !blocked());
+    // An answer's files are the card's to judge (a question's PDF goes as a file whichever the model).
+    const canSend = createMemo(() => hasContent() && (Boolean(answering()) || !blocked()));
     // The pickers open from their own button, left-aligned with it (design/glass placePop), above it: the composer is
     // at the column's foot, on Home too. Each flips if there's no room.
     const menuSide = () => "top" as const;
@@ -846,16 +883,18 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             }}
         >
             {/* One at a time (each card takes the number keys and Esc): what this computer asks for a session on a server comes first. */}
-            <Show
-                when={far.asks?.(p.sessionId ?? "")}
-                fallback={
-                    <Show when={p.sessionId && interactions().length}>
-                        <InteractionTab sessionId={p.sessionId!} items={interactions()} />
-                    </Show>
-                }
-            >
-                {(a) => <InteractionTab sessionId={a().id} items={a().items} />}
-            </Show>
+            <ComposerBoxContext.Provider value={composerBox}>
+                <Show
+                    when={far.asks?.(p.sessionId ?? "")}
+                    fallback={
+                        <Show when={p.sessionId && interactions().length}>
+                            <InteractionTab sessionId={p.sessionId!} items={interactions()} />
+                        </Show>
+                    }
+                >
+                    {(a) => <InteractionTab sessionId={a().id} items={a().items} />}
+                </Show>
+            </ComposerBoxContext.Provider>
             <div class="composer-stack">
             <Show when={menuOpen()}>
                 <div class={`suggest menu ${menu().some((m) => m.kind !== "command") ? "files" : ""}`} ref={menuList} id={menuId} role="listbox" aria-label="Composer suggestions" aria-busy={menuStatus() === "loading"}>
@@ -1080,15 +1119,16 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         when={canStop(st()) && !hasContent()}
                         fallback={
                             <button
-                                class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() ? `mid-${shown()}` : ""}`}
+                                class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
                                 disabled={connFor(p.sessionId) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
                                 onClick={(e) => void submit(busy() && isMod(e))}
                                 title={connFor(p.sessionId) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
                                 aria-description={connFor(p.sessionId) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
-                                aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
+                                aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : answering() ? answering()!.send : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
                             >
                                 <Show when={(runPicks()?.length ?? 0) >= 2}><span>Send to {runPicks()!.length} models</span></Show>
-                                <Show when={busy()} fallback={shell() ? <SquareTerminal size={16} stroke-width={2.2} /> : <ArrowUp size={16} stroke-width={2.2} />}>
+                                {/* Answering the card that's up: a plain send, not a steer or a queue. */}
+                                <Show when={busy() && !answering()} fallback={shell() ? <SquareTerminal size={16} stroke-width={2.2} /> : <ArrowUp size={16} stroke-width={2.2} />}>
                                     {shown() === "steer" ? <CornerDownRight size={16} stroke-width={2.2} /> : <ListEnd size={16} stroke-width={2.2} />}
                                 </Show>
                             </button>

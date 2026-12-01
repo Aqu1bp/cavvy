@@ -27,7 +27,7 @@ Each prompt offers the choices that fit what it asks about. The desktop app's la
 - **Allow edits in `<folder>` this session**, **Allow reading `<folder>` this session**: the same, for edits or reads in that folder.
 - **Allow all edits this session** (**Yes, allow all edits during this session**): switches the session to Accept edits.
 - **Always allow …** (**Yes, and don't ask again for …**): saves an allow rule in `.cavvy/settings.local.json` for this project, so it isn't asked about again here, in this session or later. Remove it with `/permissions` or by editing the file.
-- **Deny** (**No, and tell Cavvy what to do differently**): it doesn't run; you can say what to do instead.
+- **Deny** (**No, and tell Cavvy what to do differently**): it doesn't run. To say what to do instead, type it in the input before you deny.
 
 Some prompts offer only **Allow once** and **Deny** (a dangerous command, a change to Cavvy's own configuration). To be asked less elsewhere, choose **Always allow …** or a session choice where it's offered, or add a rule ([Rules](#rules)).
 
