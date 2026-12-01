@@ -199,6 +199,11 @@ export async function onBranchOfItsOwn(w: MadeWorktree, branch: string): Promise
     return (await mainTips(common)).has(first[0]!) || (await committedIn(w)).has(first[0]!);
 }
 
+/** The commit the worktree was made at: its HEAD's reflog's first entry, written as it was made. */
+export async function startCommit(w: MadeWorktree): Promise<string | undefined> {
+    return /^0+ ([0-9a-f]{40,64}) /.exec(await firstLine(join(w.gitDir, "logs", "HEAD")))?.[1];
+}
+
 /**
  * The worktree (one the session made) is on no branch, as a new chat's own starts (its agent makes one): made from a
  * commit the main branch was at (its HEAD's reflog's first entry, written as it was made), and at that commit or one

@@ -147,6 +147,42 @@ describe("session.create with a worktree of its own", () => {
         }
     }, 30_000);
 
+    test("the main branch's commits not pushed yet, there when it started, aren't its work; nor do they keep it when archived", async () => {
+        const main = repo("ahead");
+        const bare = join(folders, "ahead", "origin.git");
+        git(main, "init", "-q", "--bare", bare);
+        git(main, "remote", "add", "origin", bare);
+        git(main, "push", "-q", "origin", "main");
+        git(main, "remote", "set-head", "origin", "main");
+        // Committed on main, not pushed.
+        writeFileSync(join(main, "readme.txt"), "more\n");
+        git(main, "commit", "-qam", "more");
+        const engine = new Engine();
+        try {
+            const c = client(engine);
+            const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "add a todo file" } })) as SessionSnapshot;
+            const rt = engine.runtimes.get(snap.state.id)! as any;
+            rt.updateWorkedIn();
+            await until(() => rt.view.state.ownBranch === true);
+            const files = async () => (await rt.gitChanges({ scope: "branch" })).files.map((f: { path: string }) => f.path);
+            expect(await files()).toEqual([]);
+            writeFileSync(join(snap.state.cwd, "todo.txt"), "hi\n");
+            git(snap.state.cwd, "add", "todo.txt");
+            git(snap.state.cwd, "commit", "-qm", "todo");
+            expect(await files()).toEqual(["todo.txt"]);
+            // Its own commit, on no branch: kept, saying what to do.
+            rt.session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
+            const offer = (await engine.handle(c, "session.archiveOffer", { id: rt.id })) as { removable: boolean; reason?: string };
+            expect(offer.removable).toBe(false);
+            expect(offer.reason).toContain("a commit that isn't on any branch. Create a branch for it first.");
+            // Only main's commit (a branch has it): nothing to keep it for.
+            git(snap.state.cwd, "checkout", "-q", "--detach", "HEAD~1");
+            expect((await engine.handle(c, "session.archiveOffer", { id: rt.id })) as { removable: boolean }).toMatchObject({ removable: true });
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
     test("Git failing to check it out: refused, with what to do", async () => {
         const main = repo("fails");
         mkdirSync(join(main, ".claude", "worktrees"), { recursive: true });

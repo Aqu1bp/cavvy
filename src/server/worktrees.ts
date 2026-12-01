@@ -648,13 +648,17 @@ export async function unpushedReason(o: { path: string; worktree: string }): Pro
     const unchecked = `Couldn't check whether ${record.path}'s commits are on a remote, so it's kept.`;
     const head = record.head;
     if (!head || !/^[0-9a-f]{40,64}$/.test(head)) return unchecked;
+    // On no branch (a new chat's own starts so), a commit a branch here has stays once it's removed: only others count.
+    const detached = !record.branch;
     const remotes = runGit(repo.main, ["remote"]);
     if (remotes === undefined) return unchecked;
-    if (!remotes.trim()) return `This repository has no remote, so none of the worktree's commits are on a remote branch. It's kept; you can still remove it from the worktree picker.`;
-    const r = await runGitAsync(repo.main, ["rev-list", "--count", head, "--not", "--remotes"], REMOVE_TIMEOUT_MS);
+    if (!detached && !remotes.trim()) return `This repository has no remote, so none of the worktree's commits are on a remote branch. It's kept; you can still remove it from the worktree picker.`;
+    const r = await runGitAsync(repo.main, ["rev-list", "--count", head, "--not", "--remotes", ...(detached ? ["--branches"] : [])], REMOVE_TIMEOUT_MS);
     const count = r.code === 0 && !r.timedOut ? Number(r.stdout.trim()) : NaN;
     if (!Number.isInteger(count)) return unchecked;
-    if (count > 0) return `${what} has ${count === 1 ? "a commit" : `${count} commits`} that ${count === 1 ? "isn't" : "aren't"} on any remote branch. Push ${count === 1 ? "it" : "them"} first, or remove the worktree from the worktree picker.`;
+    const one = count === 1;
+    if (count > 0 && detached) return `${what} has ${one ? "a commit" : `${count} commits`} that ${one ? "isn't" : "aren't"} on any branch. Create a branch for ${one ? "it" : "them"} first.`;
+    if (count > 0) return `${what} has ${one ? "a commit" : `${count} commits`} that ${one ? "isn't" : "aren't"} on any remote branch. Push ${one ? "it" : "them"} first, or remove the worktree from the worktree picker.`;
     return undefined;
 }
 
