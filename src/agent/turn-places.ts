@@ -683,7 +683,8 @@ export async function transportedPlaceDiff(
                 if (!filtered.has(c.path)) continue;
                 const committed = transported.ownCommitBlobs?.get(c.path);
                 if (committed && !sameEntry(c.old, committed)) {
-                    overrideNow.set(c.path, committed);
+                    // Its bytes as the turn committed them; its mode as it is now (made executable after the commit).
+                    overrideNow.set(c.path, { ...committed, mode: c.now!.mode });
                 } else if (!c.fromCommit || c.old!.mode !== c.now!.mode) {
                     // Unrelated filtered file (or mode change on a filtered file) edited uncommitted: keep listed with a
                     // filter-safe note rather than diffing raw smudged working-tree bytes against the repository's stored blob.

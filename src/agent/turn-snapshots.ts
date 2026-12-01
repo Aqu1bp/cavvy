@@ -904,7 +904,9 @@ export class TurnSnapshots {
                 deadline,
             })
             : undefined;
-        if (result) return turnInPlace(result.info, place, turnId);
+        // Replayed with nothing set aside where the turn had set something aside (its reflog is gone): not shown as
+        // though it still were. The branch's diff instead, saying it may hold what came in.
+        if (result && (!place.setAside || result.info.setAside)) return turnInPlace(result.info, place, turnId);
         const fallback = await gitChanges(w.real, { ...(place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base }), ...(place.paths ? { only: place.paths } : {}), path: req.path, ignoreWhitespace: req.ignoreWhitespace, full: req.full }, undefined, { gitDir: w.gitDir });
         const out = turnInPlace(fallback, { ...place, setAside: undefined }, turnId);
         if (place.setAside) out.notes = [...new Set([...(out.notes ?? []), "Live diff may include incoming changes."])];

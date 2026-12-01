@@ -2,7 +2,7 @@
 // Every case asserts that all four surfaces — header chip (session summary), session view, turn card (turn summary),
 // and Turn N view — agree on files, +added / −removed counts, diff hunks, and set-aside notes.
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { isolate } from "./helpers/isolate";
 import { mergeText3, readReflogEntries, setAsideLine } from "../src/agent/turn-baseline";
@@ -1097,5 +1097,49 @@ describe("table of cases — all four surfaces agree", () => {
         const datFile = fb.files.find((f) => f.path === "f.dat");
         expect(datFile?.hunks).toEqual([]);
         expect(datFile?.note).toContain("100644 → 100755");
+    });
+
+    test("35. another worktree: a live diff that can't replay the turn's merges doesn't say it left them out", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a0\n", "other.txt": "o0\n", ".gitattributes": "*.dat filter=lfs\n", "f.dat": "f0\n" });
+        const wt = join(cwd, ".claude", "worktrees", "wt-no-reflog");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-no-reflog", wt]);
+        write(cwd, "other.txt", "o0\nfrom-main-1\nfrom-main-2\n");
+        git(cwd, ["commit", "-q", "-am", "Main other"]);
+        await snapshots.begin(1, "ff + edit, with a file that keeps the turn from being frozen");
+        snapshots.reach([wt]);
+        git(wt, ["merge", "-q", "--ff-only", "main"]);
+        write(wt, "other.txt", "o0\nfrom-main-1\nfrom-main-2\nmine\n");
+        write(wt, "f.dat", "edited-f\n");
+        await snapshots.end();
+        const place = snapshots.list().find((t) => t.id === 1)!.places?.find((p) => p.path === wt);
+        expect(place?.setAside).toBe("Excludes changes from a merge.");
+        expect(place!.frozen).toBeUndefined();
+        const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).out.trim();
+        // Its reflog gone (pruned, or the worktree made again): the merge can no longer be replayed.
+        rmSync(join(gitDir, "logs", "HEAD"));
+        const live = await snapshots.placeFallbackDiff(place!, 1, { real: realpathSync(wt), gitDir }, {});
+        expect(live.setAside).toBeUndefined();
+        expect(live.notes).toContain("Live diff may include incoming changes.");
+        // What came in is in the count then, as the note says.
+        const other = live.files.find((f) => f.path === "other.txt");
+        expect([other?.added, other?.removed]).toEqual([3, 0]);
+    });
+
+    test("36. another worktree: a filtered file the turn committed and then made executable keeps its new mode", async () => {
+        const { cwd, snapshots } = setupRepo({ "other.txt": "o0\n", ".gitattributes": "*.dat filter=lfs\n", "f.dat": "f0\n" });
+        const wt = join(cwd, ".claude", "worktrees", "wt-filt-commit-mode");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-filt-commit-mode", wt]);
+        write(cwd, "other.txt", "o0\nfrom-main\n");
+        git(cwd, ["commit", "-q", "-am", "Main other"]);
+        await snapshots.begin(1, "ff, commit a filtered file, chmod +x it");
+        snapshots.reach([wt]);
+        git(wt, ["merge", "-q", "--ff-only", "main"]);
+        write(wt, "f.dat", "committed-f\n");
+        git(wt, ["commit", "-q", "-am", "Edit filtered"]);
+        chmodSync(join(wt, "f.dat"), 0o755);
+        await snapshots.end();
+        const place = snapshots.list().find((t) => t.id === 1)!.places?.find((p) => p.path === wt);
+        expect(place).toBeDefined();
+        expect(place!.frozen?.["f.dat"]?.n?.[0]).toBe("100755");
     });
 });
