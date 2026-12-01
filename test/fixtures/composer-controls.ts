@@ -610,11 +610,15 @@ assert.equal(list.scrollTop, 20);
     end();
     end = offer("q2");
     assert.equal(ta.props.value, "", "the next card starts empty");
+    // A queued message handed back to edit isn't put in the answer: it waits for the card to go.
+    setHandedBack({ text: "queued one" });
+    await Bun.sleep(0);
+    assert.equal(ta.props.value, "", "not in the card's answer");
     // Gone, the box sends to the agent again, with the prompt as it was.
     end();
     setAsks([]);
     assert.notEqual(ta.props.placeholder, "Type your own answer…");
-    assert.equal(ta.props.value, "half a prompt");
+    assert.equal(ta.props.value, "queued one\nhalf a prompt", "the prompt as it was, with the handed-back message");
     input("");
 }
 // Home switches folders without replacing its draft or waiting for commands.list.

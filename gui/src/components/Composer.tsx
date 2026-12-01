@@ -277,6 +277,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     createEffect(() => {
         const d = h()?.draft();
         if (d === undefined) return;
+        // It's a message, not the answer of the card that's up: it waits for the card to go.
+        if (answering()) return;
         // A steer waits for a send under way to clear what it sent, and for a command being typed to go.
         if (d.after && restoreWaits(text(), sending())) return;
         h()!.setDraft(undefined);
@@ -380,7 +382,6 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         setMenu([]);
         setMenuStatus(undefined);
     };
-    createEffect(on(answering, (card) => card && dismissMenu(), { defer: true }));
     /** `refresh`: a menu that just opened asks the server again, which reads new skills. */
     const updateMenu = (refresh = true) => {
         // A card's answer is words, not a command or a file: Enter sends it.
