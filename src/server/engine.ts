@@ -1501,8 +1501,9 @@ export class Engine {
     }
 
     /**
-     * A new session in a worktree of its own: a new branch from the folder's commit (or origin/HEAD, as the
-     * `worktree.baseRef` setting says), named from `about` (its first message), made as `cavvy --worktree` makes one.
+     * A new session in a worktree of its own: on no branch (its agent makes one, OWN_WORKTREE_NOTE), at the folder's
+     * commit (or origin/HEAD, as the `worktree.baseRef` setting says), named from `about` (its first message), where
+     * `cavvy --worktree` puts one.
      * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
      * start leaves no worktree behind.
      */
@@ -1514,7 +1515,7 @@ export class Engine {
         const { branchPrefix, baseRef } = worktreeSettings(settings);
         let wt;
         try {
-            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef }, this.o.log);
+            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef, detached: true }, this.o.log);
         } catch (e) {
             // Trust is asked as for the folder itself.
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
@@ -2735,7 +2736,7 @@ export class Engine {
                 });
                 if (!r.removed) return done(false, "Its ignored files changed while you were deciding, so it was kept. Remove it from the worktree picker to see them again.", "ignored_changed");
                 if (untouched) {
-                    deleteBranchAtBase(found.main, untouched.branch, untouched.base);
+                    if (untouched.branch !== undefined) deleteBranchAtBase(found.main, untouched.branch, untouched.base);
                     // Opened again, it's made again (putBackWorktree).
                     updateStore((s) => {
                         const list = { ...s.unusedRemoved };

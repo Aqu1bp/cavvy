@@ -401,10 +401,10 @@ test("where its server offers it, the picker's default is a new branch in a work
         const items = byClass(elements(tree, "Popover"), "button", "menu-item");
         return { shown: text(elements(tree, "button")[0]!), items: items.map((b) => `${text(b)}${b.props["aria-checked"] || b.props["aria-selected"] ? " ✓" : ""}`) };
     };
-    expect(choice({ offered: true, chosen: true })).toEqual({ shown: "New branch", items: ["New branchIn a worktree of its own, from main ✓", "main/work/a· main checkout", "New worktree…", "Work on a pull request…"] });
+    expect(choice({ offered: true, chosen: true })).toEqual({ shown: "Own worktree", items: ["Own worktreeA new one, from main ✓", "main/work/a· main checkout", "New worktree…", "Work on a pull request…"] });
     expect(choice({ offered: true, chosen: true, making: true }).shown).toBe("Making a worktree…");
     // The folder picked to work in as it is.
-    expect(choice({ offered: true }).items.slice(0, 2)).toEqual(["New branchIn a worktree of its own, from main", "main/work/a· main checkout ✓"]);
+    expect(choice({ offered: true }).items.slice(0, 2)).toEqual(["Own worktreeA new one, from main", "main/work/a· main checkout ✓"]);
     // An older server doesn't offer it: the folder, as before.
     expect(choice({})).toEqual({ shown: "main", items: ["main/work/a· main checkout ✓", "New worktree…", "Work on a pull request…"] });
 });

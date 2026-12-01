@@ -89,20 +89,22 @@ It needs the GitHub CLI, signed in (`gh auth status`). Signed out, the dialog of
 
 ## Worktrees
 
-In a Git repository, a new chat gets a worktree of its own by default: Home's **Branch** reads **New branch**. When you send the first message, Cavvy makes a worktree on a new branch and starts the session there. Only that session writes there, so what the title bar counts is exactly its work. It works as `cavvy --worktree` does:
+In a Git repository, a new chat gets a worktree of its own by default: Home's **Branch** reads **Own worktree**. When you send the first message, Cavvy makes a worktree and starts the session there. Only that session writes there, so what the title bar counts is exactly its work.
 
-- The worktree goes in `<main worktree>/.claude/worktrees/<name>`, on the branch `<worktree.branchPrefix><name>`.
+The worktree starts on no branch (a detached HEAD). Every model the session uses is told to create a branch named for the work (`git switch -c <name>`) before its first commit, following the repository's conventions for branch names, so the branch says what was done rather than what the first message asked. A chat that commits nothing never gets one. Commits made before there's a branch are safe: removing a worktree whose commit isn't on any branch is refused (below), and a branch made later starts from them.
+
+- The worktree goes in `<main worktree>/.claude/worktrees/<name>`, where `cavvy --worktree` puts one.
 - The name is the first few telling words of the message, such as `fix-login-redirect` for "Can you fix the login redirect?". Keys are taken out first. `-2`, `-3`, … are added when the name is taken. A message with no usable words gets a made-up name such as `swift-otter`.
-- The branch starts at the folder's current commit. With `worktree.baseRef` set to `"fresh"`, it starts at `origin/HEAD` instead. Uncommitted changes don't come along.
+- The worktree starts at the folder's current commit. With `worktree.baseRef` set to `"fresh"`, it starts at `origin/HEAD` instead. Uncommitted changes don't come along.
 - Home in a subfolder of the repository starts the session in the same subfolder of the worktree.
 
 The project's setup script doesn't run there. Run it from the project scripts menu if the session needs it.
 
 If Git can't make the worktree, nothing is sent: the message stays in the box, and an error card offers **Work in <folder> instead**.
 
-The session is listed under the project it was started from. **New session** from it, or from that project's heading, opens Home in that project. The title bar counts the new branch's **Branch** view against the main branch when the worktree started from a commit the main branch was at (below). Started from another branch, or in a repository with no main branch, it counts **This session** there.
+The session is listed under the project it was started from. **New session** from it, or from that project's heading, opens Home in that project. The title bar counts its **Branch** view against the main branch, before the agent makes a branch and after, when the worktree started from a commit the main branch was at (below). Started from another branch, or in a repository with no main branch, it counts **This session** there.
 
-To work in a folder as it is, pick it in the **Branch** menu: the main checkout or another worktree. That holds for the next chat only. A server that runs an older Cavvy doesn't offer New branch: its new chats work in the folder itself, as before.
+To work in a folder as it is, pick it in the **Branch** menu: the main checkout or another worktree. That holds for the next chat only. A server that runs an older Cavvy doesn't offer Own worktree: its new chats work in the folder itself, as before.
 
 Click the branch to select a Git worktree. The menu refreshes each time it opens and shows branches and full paths, including detached worktrees. Selection changes the new chat's folder; existing chats keep their own folders.
 
@@ -138,7 +140,7 @@ If model setup fails after creating the worktree and session, the dialog identif
 
 Archiving a session whose folder is in a managed worktree asks whether to remove the worktree too (**Archive only** is the default). Removal works as above (no `--force`, ignored files listed first, the branch always kept), and also keeps the worktree when its HEAD has commits no remote-tracking branch contains (in a repository with no remote, that's every commit), when another session (unarchived) works there, and when this session is still working or open in another window or process. The dialog says why before you choose; changes Git refuses are reported when you archive, and the session is archived either way. **Undo** brings the session back but not a removed worktree, and opening a session whose folder is gone says so instead of opening.
 
-A worktree Cavvy made for the session (a new chat's own worktree, or `cavvy --worktree`'s) that has nothing in it is removed without asking: no changes, no commits of its own, no ignored files, still at the commit it started from. The other checks above must pass, except that a remote needn't have that commit. Its branch is deleted too, since it's still where it started and another branch has that commit. The toast says so, with **Undo**. Opening the session again (after **Undo**, or from Archived) first makes the worktree again, in the same folder, on its branch at the same commit; if that can't be done (a branch of that name is there again with other work, say), opening says why. The last 500 removed this way are remembered for this. This follows the `worktree.cleanup` setting: only `"auto"` (the default) removes without asking. With `"ask"` or `"keep"`, you're asked as above. A worktree with anything in it is asked about as above. If something changes in it as it's being removed, the session is archived, the worktree stays, and the toast says why.
+A worktree Cavvy made for the session (a new chat's own worktree, or `cavvy --worktree`'s) that has nothing in it is removed without asking: no changes, no commits of its own, no ignored files, still at the commit it started from. The other checks above must pass, except that a remote needn't have that commit. A new chat's own worktree has no branch of its own to delete; a `cavvy --worktree` one's branch is deleted too, since it's still where it started and another branch has that commit. The toast says so, with **Undo**. Opening the session again (after **Undo**, or from Archived) first makes the worktree again, in the same folder, at the same commit (on its branch, for a `cavvy --worktree` one); if that can't be done (a branch of that name is there again with other work, say), opening says why. The last 500 removed this way are remembered for this. This follows the `worktree.cleanup` setting: only `"auto"` (the default) removes without asking. With `"ask"` or `"keep"`, you're asked as above. A worktree with anything in it is asked about as above. If something changes in it as it's being removed, the session is archived, the worktree stays, and the toast says why.
 
 ## Comparing models
 

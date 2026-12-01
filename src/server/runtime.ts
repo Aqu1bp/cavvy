@@ -94,7 +94,7 @@ import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit"
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
 import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
-import { callText, lastMoved, MADE_SLACK_MS, madeBy, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
+import { callText, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeBy, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import type {
     AgentRun,
@@ -544,6 +544,9 @@ export function modelSummary(m: ModelInfo): ModelSummary {
         ...(steersMidTurn(m.provider) ? {} : { steers: false as const }),
     };
 }
+
+/** What a session made in a worktree of its own is told, with every model: the worktree starts on no branch. */
+export const OWN_WORKTREE_NOTE = "This session works in a git worktree made for it, which starts on no branch (a detached HEAD). Before your first commit, create a branch named for the work (`git switch -c <name>`), following the repository's conventions for branch names if it has any.";
 
 export class Runtime {
     readonly session: Session;
@@ -2753,6 +2756,8 @@ export class Runtime {
         this.placeAgent(this.model.provider);
         this.agent = new Agent({
             session: this.session,
+            // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
+            ...(this.session.meta.from ? { appendSystemPrompt: OWN_WORKTREE_NOTE } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
@@ -3620,8 +3625,7 @@ export class Runtime {
             // Where it made worktrees, only those are its own: another's there (its turns ran as that one worked) isn't.
             const all = await this.owned();
             // The one it works in itself (a new chat's own worktree) isn't another worktree: its branch is its work, if of its own.
-            const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
-            const isHome = (m: { path: string }) => isInside(this.ws.cwd, m.path) || isInside(real(this.ws.cwd), real(m.path));
+            const isHome = (m: { path: string }) => this.isHome(m.path);
             const home = all.some((m) => m.ownBranch && isHome(m)) ? { ownBranch: true as const } : {};
             const made = all.filter((m) => !isHome(m));
             const owned = made.map((m) => m.path);
@@ -3654,8 +3658,15 @@ export class Runtime {
         const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
         const mine = made.filter((w) => this.session.made.some((m) => sameMade(m, w)));
         const now = await Promise.all(mine.map(worktreeNow));
-        const own = await Promise.all(mine.map((w, i) => (now[i]?.branch ? onBranchOfItsOwn(w, now[i]!.branch!) : false)));
+        // On no branch, only the one it works in itself (a new chat's own starts so): another made so is to look at a commit.
+        const own = await Promise.all(mine.map((w, i) => (now[i]?.branch ? onBranchOfItsOwn(w, now[i]!.branch!) : now[i]?.head && this.isHome(w.path) ? detachedOfItsOwn(w, now[i]!.head!) : false)));
         return mine.flatMap((w, i) => (now[i] ? [{ path: w.path, made: w, now: now[i]!, ownBranch: own[i]! }] : []));
+    }
+
+    /** The worktree at `path` is where the session itself works (a new chat's own), not another it made. */
+    private isHome(path: string): boolean {
+        const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+        return isInside(this.ws.cwd, path) || isInside(real(this.ws.cwd), real(path));
     }
 
     /**

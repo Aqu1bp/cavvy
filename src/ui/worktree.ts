@@ -123,10 +123,10 @@ export type Ending =
 export type Ask = (o: { title: string; header: string[]; items: SelectItem<"keep" | "remove">[] }) => Promise<"keep" | "remove" | undefined>;
 
 /** Why a worktree is kept, in a few words, from what's in it. */
-function workWords(w: WorktreeWork, branch: string): string[] {
+function workWords(w: WorktreeWork, branch: string | undefined): string[] {
     const out: string[] = [];
     if (w.changes) out.push(`${w.changes} uncommitted ${w.changes === 1 ? "change" : "changes"}`);
-    if (w.commits) out.push(`${w.commits} ${w.commits === 1 ? "commit" : "commits"} on ${branch}`);
+    if (w.commits) out.push(`${w.commits} ${w.commits === 1 ? "commit" : "commits"}${branch ? ` on ${branch}` : ""}`);
     else if (!w.atBase) out.push("HEAD moved off its starting commit");
     if (w.ignoredTotal) out.push(`${w.ignoredTotal} ignored ${w.ignoredTotal === 1 ? "file or folder" : "files or folders"}`);
     return out;
@@ -173,7 +173,7 @@ export async function decideWorktree(wt: SessionWorktree, o: { cleanup: CleanupM
     if (pristine && o.cleanup === "auto") return remove;
     if (!o.ask) return kept(pristine ? undefined : workWords(work, marker.branch).join(", "));
 
-    const header = [bold(shortPath(wt)) + theme.muted(` · branch ${marker.branch}`), ""];
+    const header = [bold(shortPath(wt)) + (marker.branch ? theme.muted(` · branch ${marker.branch}`) : ""), ""];
     const words = workWords(work, marker.branch);
     header.push(words.length ? `It has ${words.join(" and ")}.` : "Nothing was changed in it.");
     if (work.ignoredTotal) {
@@ -187,9 +187,12 @@ export async function decideWorktree(wt: SessionWorktree, o: { cleanup: CleanupM
         header,
         items: [
             { label: "Keep it", value: "keep", description: "nothing is deleted" },
-            keepsBranch
-                ? { label: `Remove the worktree, keep branch ${marker.branch}`, value: "remove", description: work.commits ? "its commits stay on the branch" : undefined }
-                : { label: `Remove the worktree and branch ${marker.branch}`, value: "remove" },
+            // Made on no branch (a new chat's own): there's none of its own to remove.
+            marker.branch === undefined
+                ? { label: "Remove the worktree", value: "remove" }
+                : keepsBranch
+                  ? { label: `Remove the worktree, keep branch ${marker.branch}`, value: "remove", description: work.commits ? "its commits stay on the branch" : undefined }
+                  : { label: `Remove the worktree and branch ${marker.branch}`, value: "remove" },
         ],
     });
     return v === "remove" ? remove : kept();

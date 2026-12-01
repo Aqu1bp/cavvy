@@ -61,12 +61,12 @@ export function WorktreePicker(p: { cwd: string; branch?: string }) {
     };
 
     return <>
-        <button ref={anchor} class="select home-select" title={own() ? "A new worktree and branch, named from your message" : "Choose a worktree"} aria-label="Choose worktree" aria-haspopup="menu" aria-expanded={open()} onClick={toggle}>
+        <button ref={anchor} class="select home-select" title={own() ? "A new worktree for this chat" : "Choose a worktree"} aria-label="Choose worktree" aria-haspopup="menu" aria-expanded={open()} onClick={toggle}>
             <Show when={own() || (current() && !current()!.main)}>
                 <FolderGit2 size={14} />
             </Show>
             <Show when={own()} fallback={<span class="select-value mono">{p.branch || "Detached HEAD"}</span>}>
-                <span class="select-value">{homeMaking() ? "Making a worktree…" : "New branch"}</span>
+                <span class="select-value">{homeMaking() ? "Making a worktree…" : "Own worktree"}</span>
             </Show>
             <ChevronDown size={13} class="select-caret" />
         </button>
@@ -76,8 +76,8 @@ export function WorktreePicker(p: { cwd: string; branch?: string }) {
                     <span class="menu-check">{own() && <Check size={14} />}</span>
                     <FolderGit2 size={14} />
                     <span class="menu-item-text">
-                        <span class="menu-item-name">New branch</span>
-                        <span class="menu-item-sub">In a worktree of its own, from {p.branch || "HEAD"}</span>
+                        <span class="menu-item-name">Own worktree</span>
+                        <span class="menu-item-sub">A new one, from {p.branch || "HEAD"}</span>
                     </span>
                 </button>
                 <div class="menu-sep" />

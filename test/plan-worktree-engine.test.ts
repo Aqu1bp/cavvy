@@ -13,6 +13,7 @@ const { trustFolder } = await import("../src/config/trust");
 const { isInside } = await import("../src/util/files");
 const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
 const { madeWorktrees } = await import("../src/agent/worktree-owners");
+const { localFolderOf } = await import("../src/config/shared-local");
 afterAll(() => iso.cleanup());
 
 test("containment accepts dot-prefixed directory names while rejecting parent and sibling escapes", () => {
@@ -167,20 +168,48 @@ describe("archive worktree RPCs without sockets", () => {
 });
 
 describe("archiving a session whose worktree Cavvy made for it, with nothing in it", () => {
-    /** A session in a worktree made as `cavvy --worktree` (or Home's New branch) makes one: with Cavvy's marker. */
-    async function own(name: string, settings?: object, remote = true) {
+    /** A session in a worktree made as `cavvy --worktree` makes one, or (`detached`) as Home's Own worktree does: with Cavvy's marker. */
+    async function own(name: string, settings?: object, remote = true, detached = false) {
         const main = repo(name, remote);
         if (settings) writeFileSync(join(iso.home, "settings.json"), JSON.stringify(settings));
         const engine = new Engine({ listModels: async () => [] });
         const client = { subs: new Set<string>(), send: () => {} };
         engine.clients.add(client);
-        const wt = await enterSessionWorktree({ cwd: main, name });
+        const wt = await enterSessionWorktree(detached ? { cwd: main, like: name, detached } : { cwd: main, name });
         const snap = await engine.handle(client, "session.create", { cwd: wt.cwd }) as SessionSnapshot;
         const id = snap.state.id;
         engine.runtimes.get(id)!.session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
         const call = <T = any>(method: string, params = {}) => engine.handle(client, method, { id, ...params }) as Promise<T>;
         return { main, engine, id, wt: wt.path, branch: wt.branch!, call };
     }
+
+    test("a new chat's own, on no branch: removed with no branch to delete, made again on none, still sharing; kept once it has a commit", async () => {
+        const s = await own("nobranch", undefined, true, true);
+        try {
+            const base = git(s.main, "rev-parse", "HEAD").trim();
+            const branches = git(s.main, "branch", "--list").trim();
+            expect(readMarker(s.wt)).toMatchObject({ base });
+            expect(readMarker(s.wt)?.branch).toBeUndefined();
+            expect(await s.call<ArchiveOffer>("session.archiveOffer")).toMatchObject({ removable: true, unused: true });
+            expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true, unused: true })).toMatchObject({ archived: true, removed: true });
+            expect(existsSync(s.wt)).toBe(false);
+            expect(git(s.main, "branch", "--list").trim()).toBe(branches);
+            await s.call("session.archive", { archived: false });
+            await s.call("session.open");
+            expect(git(s.wt, "rev-parse", "HEAD").trim()).toBe(base);
+            expect(git(s.wt, "branch", "--show-current").trim()).toBe("");
+            expect(readMarker(s.wt)?.branch).toBeUndefined();
+            // Made again as it was made: its local settings are the main checkout's.
+            expect(localFolderOf(s.wt)).toBe(s.main);
+            // A commit on no branch: not unused, and not removed (no branch or remote has it).
+            git(s.wt, "commit", "--allow-empty", "-qm", "work");
+            const offer = await s.call<ArchiveOffer>("session.archiveOffer");
+            expect(offer.unused).toBeUndefined();
+            const r = await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true });
+            expect(r.removed).toBeFalsy();
+            expect(existsSync(s.wt)).toBe(true);
+        } finally { await s.engine.stop(); }
+    });
 
     test("is unused: archived with the worktree and its branch removed, without asking", async () => {
         const s = await own("unused");

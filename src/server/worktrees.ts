@@ -455,20 +455,23 @@ export function excludeManagedWorktrees(main: string, log?: Log) {
 
 /**
  * `git worktree add -b <branch> <path> <commit>`; the new branch starts at the base's commit, with no upstream.
- * `existingBranch`: checks out a branch that's already there instead (`base` is ignored).
+ * `existingBranch`: checks out a branch that's already there instead (`base` is ignored). `detached`: on no branch, at the
+ * base's commit, in `folder`.
  */
-export async function createWorktree(o: CreateWorktreeParams, log?: Log, x: { existingBranch?: boolean } = {}): Promise<{ path: string; branch: string; commit: string }> {
+export async function createWorktree(o: CreateWorktreeParams, log?: Log, x?: { existingBranch?: boolean }): Promise<{ path: string; branch: string; commit: string }>;
+export async function createWorktree(o: Omit<CreateWorktreeParams, "branch"> & { folder: string }, log: Log | undefined, x: { detached: true }): Promise<{ path: string; branch?: undefined; commit: string }>;
+export async function createWorktree(o: Omit<CreateWorktreeParams, "branch"> & { branch?: string }, log?: Log, x: { existingBranch?: boolean; detached?: boolean } = {}): Promise<{ path: string; branch?: string; commit: string }> {
     const cwd = resolve(o.path);
     // Made from someone else's code (a fork's pull request): the new one holds it too, so it isn't trusted by path either.
     const foreign = othersCode(cwd);
     const main = checkCreate(cwd);
-    const branch = checkBranch(cwd, o.branch, { existing: x.existingBranch });
+    const branch = x.detached ? undefined : checkBranch(cwd, o.branch!, { existing: x.existingBranch });
     // The commit, not the name: a remote branch as base doesn't become the new branch's upstream.
     const commit = resolveBase(cwd, x.existingBranch ? `refs/heads/${branch}` : o.base);
-    const target = o.location ? chosenTarget(o.location) : managedTarget(main, o.folder || defaultFolder(branch));
+    const target = o.location ? chosenTarget(o.location) : managedTarget(main, o.folder || defaultFolder(branch!));
     target.prepare();
     // A partial clone fetches the files it checks out (its config is trusted, or it would have been refused above).
-    const add = x.existingBranch ? [target.path, branch] : ["-b", branch, target.path, commit];
+    const add = branch === undefined ? ["--detach", target.path, commit] : x.existingBranch ? [target.path, branch] : ["-b", branch, target.path, commit];
     const r = await runGitAsync(main, [...NO_HOOKS, "worktree", "add", ...add], CREATE_TIMEOUT_MS, { lazyFetch: true });
     if (r.timedOut) {
         logFailure(log, "git worktree add timed out", r.stderr);
@@ -718,8 +721,9 @@ const MARKER = "cavvy-worktree.json";
 export interface WorktreeMarker {
     /** The name it was asked for by (`cavvy -w <name>`). */
     name: string;
-    branch: string;
-    /** The commit the branch started at. */
+    /** None for a new chat's own worktree: it starts on no branch, and its agent makes one (enterSessionWorktree's `detached`). */
+    branch?: string;
+    /** The commit the worktree started at. */
     base: string;
     createdAt: number;
     /** False when it checked out a branch that was already there: cleanup never deletes that one. */
@@ -800,8 +804,8 @@ export function readMarker(worktree: string): WorktreeMarker | undefined {
         // Harness marked the ones it made under its own name.
         const file = [MARKER, LEGACY.worktreeMarker].map((n) => join(dir, n)).find((f) => existsSync(f)) ?? join(dir, MARKER);
         const m = JSON.parse(readFileSync(file, "utf8")) as Partial<WorktreeMarker>;
-        if (typeof m.name !== "string" || typeof m.branch !== "string" || typeof m.base !== "string" || !/^[0-9a-f]{40,64}$/.test(m.base)) return undefined;
-        return { name: m.name, branch: m.branch, base: m.base, createdAt: typeof m.createdAt === "number" ? m.createdAt : 0, ownBranch: m.ownBranch !== false };
+        if (typeof m.name !== "string" || (m.branch !== undefined && typeof m.branch !== "string") || typeof m.base !== "string" || !/^[0-9a-f]{40,64}$/.test(m.base)) return undefined;
+        return { name: m.name, ...(m.branch !== undefined ? { branch: m.branch } : {}), base: m.base, createdAt: typeof m.createdAt === "number" ? m.createdAt : 0, ownBranch: m.ownBranch !== false };
     } catch {
         return undefined;
     }
@@ -882,8 +886,11 @@ function sameSubfolder(cwd: string, worktree: string): { cwd: string; matched: b
  * one is made up that's free as both folder and branch. Throws RpcError with
  * a message for the user when it can't.
  */
-/** `like`: without a name, a new one made from it (like, like-2, …) rather than a random one. */
-export async function enterSessionWorktree(o: { cwd: string; name?: string; like?: string; branchPrefix?: string; baseRef?: BaseRef }, log?: Log): Promise<SessionWorktree> {
+/**
+ * `like`: without a name, a new one made from it (like, like-2, …) rather than a random one. `detached` (a new chat's
+ * own, made with `like`): on no branch, for its agent to make one named for the work.
+ */
+export async function enterSessionWorktree(o: { cwd: string; name?: string; like?: string; branchPrefix?: string; baseRef?: BaseRef; detached?: boolean }, log?: Log): Promise<SessionWorktree> {
     const started = performance.now();
     const cwd = resolve(o.cwd);
     // Only where things are, for now: creating (or reopening) checks the rest, once.
@@ -913,26 +920,27 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
         }
         if (lexists(path)) throw new RpcError(`${path} exists but isn't one of this repository's worktrees. Move it, or pick another name.`, "path_exists");
     } else {
-        const taken = (n: string) => lexists(join(main, WORKTREES_DIR, n)) || runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${prefix}${n}`]) !== undefined;
+        const taken = (n: string) => lexists(join(main, WORKTREES_DIR, n)) || (!o.detached && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${prefix}${n}`]) !== undefined);
         const like = o.like && looksLikeWorktreeName(o.like) ? o.like : undefined;
         name = like ?? randomName();
         for (let i = 2; taken(name) && i < 50; i++) name = like ? `${like}-${i}` : `${randomName()}${i > 10 ? `-${i}` : ""}`;
     }
 
+    const detached = o.detached === true && o.name === undefined;
     // A worktree removed earlier with its branch kept comes back on that branch.
     const branch = `${prefix}${name}`;
-    const kept = o.name !== undefined && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]) !== undefined;
+    const kept = !detached && o.name !== undefined && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]) !== undefined;
     const base = kept ? { label: branch } : pickBase(cwd, o.baseRef ?? "head");
-    let made;
+    let made: { path: string; branch?: string; commit: string };
     try {
-        made = await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
+        made = detached ? await createWorktree({ path: cwd, folder: defaultFolder(name), base: base.ref }, log, { detached: true }) : await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
     } catch (e) {
         if (e instanceof RpcError && e.code === "branch_in_use") throw new RpcError(`${branch} is checked out in another worktree. Pick another name, or work there.`, "branch_in_use");
         if (e instanceof RpcError && e.code === "bad_base" && !base.ref && !kept) throw new RpcError("This repository has no commits yet, so there's nothing to check out. Make a first commit, then try again.", "bad_base");
         throw e;
     }
     try {
-        writeMarker(made.path, { name, branch: made.branch, base: made.commit, createdAt: Date.now(), ownBranch: !kept });
+        writeMarker(made.path, { name, ...(made.branch !== undefined ? { branch: made.branch } : {}), base: made.commit, createdAt: Date.now(), ownBranch: !kept });
     } catch (e) {
         // Without it the worktree is never cleaned up automatically, which is the safe side.
         logFailure(log, "couldn't mark the worktree", String(e));
@@ -1016,16 +1024,21 @@ export async function restoreWorktree(o: { main: string; path: string; marker: W
     const folder = defaultFolder(marker.name);
     if (join(main, WORKTREES_DIR, folder) !== path) throw new RpcError(`${path} isn't where Cavvy makes worktrees.`, "path_outside");
     if (!isDir(main)) throw new RpcError(`Its repository, ${main}, is gone.`, "not_found");
-    const at = await runGitAsync(main, ["rev-parse", "--verify", "--quiet", `refs/heads/${marker.branch}^{commit}`], CREATE_TIMEOUT_MS);
-    const kept = at.code === 0 ? at.stdout.trim() : undefined;
-    if (kept && kept !== marker.base) throw new RpcError(`A branch named ${marker.branch} is there again, with other work on it.`, "branch_exists");
-    await createWorktree({ path: main, branch: marker.branch, folder, base: marker.base }, log, { existingBranch: Boolean(kept) });
+    if (marker.branch === undefined) await createWorktree({ path: main, folder, base: marker.base }, log, { detached: true });
+    else {
+        const at = await runGitAsync(main, ["rev-parse", "--verify", "--quiet", `refs/heads/${marker.branch}^{commit}`], CREATE_TIMEOUT_MS);
+        const kept = at.code === 0 ? at.stdout.trim() : undefined;
+        if (kept && kept !== marker.base) throw new RpcError(`A branch named ${marker.branch} is there again, with other work on it.`, "branch_exists");
+        await createWorktree({ path: main, branch: marker.branch, folder, base: marker.base }, log, { existingBranch: Boolean(kept) });
+    }
     try {
         writeMarker(path, marker);
     } catch (e) {
         // Without it the worktree is never cleaned up automatically, which is the safe side.
         logFailure(log, "couldn't mark the worktree", String(e));
     }
+    // As it was made: sharing the main checkout's local settings.
+    recordSessionWorktree(path, main);
 }
 
 /** Removes the worktree (Git refuses if anything uncommitted is there) and, when it was never moved, its branch. */
@@ -1042,7 +1055,7 @@ export async function removeSessionWorktree(o: { plan: Removal; marker: Worktree
     }
     const r = await runRemoval(o.plan, { deleteIgnored: o.work.confirm }, log);
     if (!r.removed) return { removed: false, branchDeleted: false };
-    const branchDeleted = o.marker.ownBranch !== false && o.work.atBase && o.work.commits === 0 && deleteBranchAtBase(o.plan.main, o.marker.branch, o.marker.base);
+    const branchDeleted = o.marker.branch !== undefined && o.marker.ownBranch !== false && o.work.atBase && o.work.commits === 0 && deleteBranchAtBase(o.plan.main, o.marker.branch, o.marker.base);
     return { removed: true, branchDeleted };
 }
 

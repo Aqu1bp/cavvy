@@ -1,6 +1,6 @@
-// A new session from Home can start in a worktree of its own (session.create's `worktree`): a new branch made as it's
-// created, named from its first message, which the session owns (worktree-owners.ts) and is listed under the project
-// it was started from.
+// A new session from Home can start in a worktree of its own (session.create's `worktree`): made as it's created, on no
+// branch (its agent makes one, named for the work), in a folder named from its first message, which the session owns
+// (worktree-owners.ts) and is listed under the project it was started from.
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
@@ -13,6 +13,7 @@ const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { sessionWorktreeName } = await import("../src/server/runs");
 const { readMarker } = await import("../src/server/worktrees");
+const { OWN_WORKTREE_NOTE } = await import("../src/server/runtime");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
 
@@ -67,7 +68,7 @@ describe("sessionWorktreeName", () => {
 });
 
 describe("session.create with a worktree of its own", () => {
-    test("makes one on a new branch named from the message, owned by the session, listed under the folder", async () => {
+    test("makes one on no branch, named from the message, owned by the session, listed under the folder; its agent names the branch", async () => {
         const main = repo("own");
         const engine = new Engine();
         try {
@@ -75,11 +76,14 @@ describe("session.create with a worktree of its own", () => {
             const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "Please fix the header count for worktrees" } })) as SessionSnapshot;
             const path = join(main, ".claude", "worktrees", "fix-header-count-worktrees");
             expect(snap.state.cwd).toBe(path);
-            expect(git(path, "branch", "--show-current")).toBe("cavvy/fix-header-count-worktrees");
+            expect(git(path, "branch", "--show-current")).toBe("");
             expect(git(path, "rev-parse", "HEAD")).toBe(git(main, "rev-parse", "HEAD"));
-            expect(readMarker(path)?.branch).toBe("cavvy/fix-header-count-worktrees");
+            expect(git(main, "branch", "--list")).toBe("* main");
+            expect(readMarker(path)?.branch).toBeUndefined();
             const rt = engine.runtimes.get(snap.state.id)! as any;
             expect(rt.session.meta.from).toBe(main);
+            // Every model it uses is told to make a branch before its first commit.
+            expect(rt.agent.systemPrompt()).toEndWith(OWN_WORKTREE_NOTE);
             expect(rt.session.made.map((m: { path: string }) => m.path)).toEqual([path]);
             // Listed under the project, by its name.
             expect(engine.summaryOf(rt)).toMatchObject({ cwd: path, from: main, projectName: basename(main) });
@@ -95,32 +99,49 @@ describe("session.create with a worktree of its own", () => {
             const plain = (await engine.handle(c, "session.create", { cwd: main })) as SessionSnapshot;
             expect(plain.state.cwd).toBe(main);
             expect((engine.runtimes.get(plain.state.id) as any).session.meta.from).toBeUndefined();
+            expect((engine.runtimes.get(plain.state.id) as any).agent.systemPrompt()).not.toContain(OWN_WORKTREE_NOTE);
         } finally {
             await engine.stop();
         }
     }, 30_000);
 
-    test("its work there is counted as its branch: the header names it as the session's own", async () => {
+    test("its work there is counted as its branch, before it makes one and after: the header names it as the session's own", async () => {
         const main = repo("header");
+        // Another's work, on a branch of its own.
+        git(main, "checkout", "-q", "-b", "other");
+        git(main, "commit", "-q", "--allow-empty", "-m", "other work");
+        git(main, "checkout", "-q", "main");
         const engine = new Engine();
         try {
             const c = client(engine);
             const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "add a todo file" } })) as SessionSnapshot;
             const rt = engine.runtimes.get(snap.state.id)! as any;
-            const had = rt.session.messages.length;
-            await engine.handle(c, "session.send", { id: rt.id, text: "justrun: echo hi > todo.txt && git add todo.txt && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm todo" });
-            const end = Date.now() + 15_000;
-            while (!(rt.idle && rt.session.messages.length > had + 1) && Date.now() < end) {
-                for (const it of rt.view.state.interactions ?? []) if (it.kind === "permission") await engine.handle(c, "session.respond", { id: rt.id, interactionId: it.id, response: { kind: "permission", choice: "yes" } });
-                await Bun.sleep(20);
-            }
+            const run = async (command: string) => {
+                const had = rt.session.messages.length;
+                await engine.handle(c, "session.send", { id: rt.id, text: `justrun: ${command}` });
+                const end = Date.now() + 15_000;
+                while (!(rt.idle && rt.session.messages.length > had + 1) && Date.now() < end) {
+                    for (const it of rt.view.state.interactions ?? []) if (it.kind === "permission") await engine.handle(c, "session.respond", { id: rt.id, interactionId: it.id, response: { kind: "permission", choice: "yes" } });
+                    await Bun.sleep(20);
+                }
+            };
+            const commit = (m: string, file: string) => `echo hi > ${file} && git add ${file} && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm ${m}`;
+            const files = async () => (await rt.gitChanges({ scope: "branch" })).files.map((f: { path: string }) => f.path);
+            // Committed on no branch: its own.
+            await run(commit("todo", "todo.txt"));
             expect(git(snap.state.cwd, "log", "-1", "--format=%s")).toBe("todo");
-            // Its own folder isn't another worktree: its branch is counted there (SessionState.ownBranch).
+            // Its own folder isn't another worktree: what it did since the main branch is counted there (SessionState.ownBranch).
             await until(() => rt.view.state.ownBranch === true);
             expect(rt.view.state.ownBranch).toBe(true);
             expect(rt.view.state.workedIn).toBeUndefined();
-            const info = await rt.gitChanges({ scope: "branch" });
-            expect(info.files.map((f: { path: string }) => f.path)).toEqual(["todo.txt"]);
+            expect(await files()).toEqual(["todo.txt"]);
+            // The branch its agent makes from there: still its own.
+            await run("git switch -q -c feat/todo");
+            expect(git(snap.state.cwd, "branch", "--show-current")).toBe("feat/todo");
+            expect((await rt.workedIn()).ownBranch).toBe(true);
+            // Another's commit checked out on no branch: not its own.
+            await run("git -c advice.detachedHead=false checkout -q --detach other");
+            expect((await rt.workedIn()).ownBranch).toBeUndefined();
         } finally {
             await engine.stop();
         }
