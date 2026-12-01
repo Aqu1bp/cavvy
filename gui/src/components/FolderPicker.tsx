@@ -36,7 +36,8 @@ export function FolderPicker() {
                 if (still()) setPathError(undefined);
                 return l;
             } catch (e) {
-                if (still()) setPathError(said(e));
+                // Not under a path typed since.
+                if (still() && typed() === path()) setPathError(said(e));
                 return undefined;
             }
         },
