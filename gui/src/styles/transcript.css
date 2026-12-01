@@ -736,20 +736,33 @@
     width: var(--row-ic);
 }
 
-/* Shown on hover or focus, like an edit or command row's buttons: at rest every row's chevron lines up at the right. */
-.steps .tool-head > .row-open {
+/* The row's chevron in the slot an edit's or a command's sits in (.chev-w, 18px): what it came to ends 8px before it. */
+.steps .tool-line > .chev {
+    margin-left: calc(2.5 * var(--sp));
+}
+
+/* Open comes in on hover or focus, after the file, as an edit or command row's buttons do: until then it takes no
+   room, and the row's result and chevron never move. */
+.tool-tools {
     display: none;
-    margin: 0 calc(8 * var(--sp)) 0 0;
+    align-items: center;
+    flex: none;
+}
+
+.tool-line:hover > .tool-tools,
+.tool-line:focus-within > .tool-tools {
+    display: flex;
+    animation: cmd-tools-in var(--dur-fast) ease-out;
+}
+
+.tool-tools .row-open {
     opacity: 1;
 }
 
-.steps .tool-head:hover > .row-open,
-.steps .tool-head:focus-within > .row-open {
-    display: inline-flex;
-}
-
-.steps .tool-head:has(> .row-open):is(:hover, :focus-within) > .tool-line {
-    padding-right: calc(4 * var(--sp));
+/* A header, not a button element (it holds Open): its words aren't selected by a click, as a button's aren't. */
+.tool-line[role="button"] {
+    user-select: none;
+    -webkit-user-select: none;
 }
 
 /* Standalone thinking (outside a run's list): a quiet inline toggle like .tools-head, flush left with prose. */
@@ -776,6 +789,10 @@
 
 .steps .tool.thinking:not(.tools-list *) > .tool-head .tool-meta {
     display: none;
+}
+
+.steps .tool.thinking:not(.tools-list *) > .tool-head > .tool-line > .chev {
+    margin-left: 0;
 }
 
 .steps .tool.thinking:not(.tools-list *) > .tool-detail {
@@ -1363,7 +1380,7 @@
     color: var(--fg-3);
 }
 
-.cmd-row.bg .cmd-h .ic {
+.cmd-row.in-bg .cmd-h .ic {
     color: var(--fg);
 }
 
@@ -1372,7 +1389,7 @@
     color: var(--accent);
 }
 
-.cmd-row.bg .cmd-h .ic > .spinner {
+.cmd-row.in-bg .cmd-h .ic > .spinner {
     color: var(--fg-3);
 }
 
@@ -1442,7 +1459,7 @@
 }
 
 /* "In the background", "Finished": said plainly, as the summary is. */
-.cmd-tag.badge {
+.cmd-tag.cmd-bg {
     color: var(--fg-3);
 }
 
@@ -1502,7 +1519,7 @@
 }
 
 .cmd-h > .chev-w {
-    margin-left: calc(9 * var(--sp));
+    margin-left: calc(8 * var(--sp));
 }
 
 .chev-w .chev {

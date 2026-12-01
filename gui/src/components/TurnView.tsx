@@ -662,6 +662,8 @@ type TurnViewProps = {
     onRewind?: (index: number) => void;
     onFork?: () => void;
     workOpen?: boolean;
+    /** The reader is reading away from the end (not just pushed there by a row they opened): as it ends, its work stays open. */
+    keepWorkOpen?: () => boolean;
     onWorkOpen?: (open: boolean) => void;
     onToggleWork?: (el: HTMLElement, toggle: () => void) => void;
     /** Ended by a steer whose turn (or one after it) still runs: its work stays open until that chain ends. */
@@ -736,14 +738,17 @@ function TurnViewContent(p: TurnViewProps) {
     const [folding, setFolding] = createSignal(false);
     /** It finished here, in view of the reader: "Worked for" comes in (not on a turn built finished: a page of them). */
     const [arrived, setArrived] = createSignal(false);
-    // Run before DOM effects can remove the work while it fades out: said by a memo, so what reads it never sees
-    // the work gone for a moment before the computation below sets `folding`.
-    const bridged = createMemo(on(foldable, (value, previous) => previous === false && value && !untrack(unfolded) && motionMs(200) > 0));
+    // Run before DOM effects can remove the work the reader is inspecting.
+    // As it finishes, its work stays drawn if it's kept open or fades out first: said by a memo, so what reads it
+    // never sees the work gone for a moment before the computation below has set either (it would build the rows again).
+    const bridged = createMemo(on(foldable, (value, previous) => previous === false && value && !untrack(unfolded) && (Boolean(p.keepWorkOpen?.()) || motionMs(200) > 0)));
     const [settled, setSettled] = createSignal(false);
     createComputed(on(foldable, (value, previous) => {
         if (!value) (setBoxed(false), setSettled(false));
         if (previous === false && value) setArrived(true);
         if (previous !== false || !value || untrack(unfolded)) return;
+        // Read away from the end by the reader: what they read stays put (it folds when they fold it).
+        if (p.keepWorkOpen?.()) return void (unfold(true), setSettled(true));
         const ms = motionMs(200);
         if (!ms) return void setBoxed(true);
         setFolding(true);

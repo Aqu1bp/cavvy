@@ -157,6 +157,8 @@ const renews = new Map<string, () => (() => void) | void>();
 const resets = new Map<string, () => void>();
 /** The work log each turn was last drawn with open or not (TurnView's workOpen), by turn id. */
 const workOpen = new Map<string, boolean>();
+/** Whether each turn's work stays open as it ends (TurnView's keepWorkOpen), by turn id. */
+const keepOpen = new Map<string, () => boolean>();
 /** What the conversation let go of (state/app.ts forgetEarlier): how many turns it kept each time. */
 const forgets: number[] = [];
 const scope = {
@@ -225,6 +227,7 @@ const scope = {
     TurnView: (p: any) => {
         restoredOpen ||= p.workOpen;
         workOpen.set(p.turn.id, p.workOpen);
+        keepOpen.set(p.turn.id, p.keepWorkOpen);
         workToggles.set(p.turn.id, p.onToggleWork);
         const n = create("article"); n.props["data-turn"] = p.turn.id;
         if (p.gone) goneOf.set(p.turn.id, p.gone);
@@ -736,8 +739,8 @@ try {
     };
     press(1800);
     assert.ok(button("jump"), "opened past the view's end: not followed");
-    // The turn's end folding its work meanwhile (TurnView keeps it open for the reader, keepWorkOpen): nothing of
-    // what's read moves, no fold glide.
+    assert.equal(keepOpen.get("turn-1")!(), false, "away only because a row opened at the end: the turn still folds as it ends");
+    // The turn's end folding its work meanwhile: nothing of what's read moves, no fold glide.
     const readOpen = top, movesBefore = glides.length;
     onFolds.get("turn-1")!(turn("turn-1"), () => {});
     assert.deepEqual([top, glides.length], [readOpen, movesBefore], "a row the reader opened isn't moved by the fold");
@@ -749,6 +752,7 @@ try {
     scroll(0);
     scroller().props.onWheel({ deltaY: -3 });
     assert.ok(button("jump"));
+    assert.equal(keepOpen.get("turn-1")!(), true, "read away from the end by the reader: the turn's work stays open as it ends");
     turnHeights.set("turn-1", 300); resize(); flush();
     assert.equal(button("jump"), undefined, "with nothing left to scroll, the end is followed");
     viewportHeight = 500;
@@ -757,7 +761,7 @@ try {
     dispose = mount(running); scroll(0); dispose();
     running.view.turns.forEach((t) => { t.status = "done"; });
     restoredOpen = false; dispose = mount(running);
-    assert.equal(restoredOpen, false, "work that completed while unmounted folds instead of staying forced open");
+    assert.ok(restoredOpen, "work that completed while unmounted restores open for an off-bottom reader");
     for (const missingPart of [false, true]) {
         dispose();
         const promptSession = { id: `long-prompt-${missingPart}`, view: { state: {}, turns: turns(45) } };
