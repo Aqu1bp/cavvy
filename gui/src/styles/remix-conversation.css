@@ -1320,6 +1320,7 @@ pre.cmd-out {
     font-size: calc(12 * var(--sp));
 }
 .chg-note.muted { color: var(--text-3); }
+.chg-note:first-child { border-top: 0; }
 
 /* ---------- live line ---------- */
 

@@ -805,24 +805,28 @@ export class TurnSnapshots {
         const changes: Change[] = [];
         for (const path of place.paths) {
             if (Date.now() > deadline) return undefined;
-            // Only inside the worktree: no folder on the way swapped for a link to somewhere else.
-            const parts = path.split("/");
-            for (let i = 1; i < parts.length; i++) if ((await lstat(join(w.real, ...parts.slice(0, i))).catch(() => undefined))?.isSymbolicLink()) return undefined;
-            const abs = join(w.real, path);
-            const st = await lstat(abs).catch(() => undefined);
-            let now: Entry | undefined;
-            if (st?.isSymbolicLink()) now = { mode: "120000", oid: await this.store(await readlink(abs, { encoding: "buffer" })) };
-            else if (st?.isFile()) {
-                const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES))?.buf;
-                if (!buf) return undefined;
-                now = { mode: st.mode & 0o111 ? "100755" : "100644", oid: await this.store(buf) };
-            } else if (st) return undefined;
-            const b = transported?.baseline.get(path);
+            const b = transported?.entries.get(path);
             let oldEntry: Entry | undefined;
+            let now: Entry | undefined;
             if (b) {
-                oldEntry = b.entry;
-                if (b.buf && oldEntry) await this.store(b.buf, "blob", oldEntry.oid);
+                oldEntry = b.old;
+                now = b.now;
+                const oldBuf = oldEntry ? transported!.bufs.get(oldEntry.oid) : undefined;
+                if (oldBuf && oldEntry) await this.store(oldBuf, "blob", oldEntry.oid);
+                const nowBuf = now ? transported!.bufs.get(now.oid) : undefined;
+                if (nowBuf && now) await this.store(nowBuf, "blob", now.oid);
             } else {
+                // Only inside the worktree: no folder on the way swapped for a link to somewhere else.
+                const parts = path.split("/");
+                for (let i = 1; i < parts.length; i++) if ((await lstat(join(w.real, ...parts.slice(0, i))).catch(() => undefined))?.isSymbolicLink()) return undefined;
+                const abs = join(w.real, path);
+                const st = await lstat(abs).catch(() => undefined);
+                if (st?.isSymbolicLink()) now = { mode: "120000", oid: await this.store(await readlink(abs, { encoding: "buffer" })) };
+                else if (st?.isFile()) {
+                    const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES))?.buf;
+                    if (!buf) return undefined;
+                    now = { mode: st.mode & 0o111 ? "100755" : "100644", oid: await this.store(buf) };
+                } else if (st) return undefined;
                 oldEntry = old.get(was(path));
             }
             changes.push({ path, change: "modified", old: oldEntry, now, ...(was(path) !== path ? { from: was(path) } : {}) });
@@ -936,17 +940,16 @@ export class TurnSnapshots {
         }
         if (!hits.length) return { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0 };
         const first = hits[0]!;
-        const last = hits.at(-1)!;
         const paths = [...new Set(hits.flatMap((h) => h.files))];
         const startMark = first.turn.start.reflogs?.[first.place.path];
-        const endMark = last.place.endMark;
-        const spans: [number, number][] = [[first.turn.startedAt, last.turn.endedAt ?? first.turn.startedAt]];
+        // Comparing against live disk in `w`: transport through current reflog EOF so later merge-only turns
+        // (and any external fast-forwards reflected on disk) stay aligned with the closing working tree.
+        const spans: [number, number][] | undefined = startMark ? undefined : [[first.turn.startedAt, Date.now()]];
         const checked: Checked = { path: first.place.path, real: w.real, gitDir: w.gitDir, main: !!first.place.main, branch: first.place.branch };
         const result = await transportedPlaceDiff(checked, {
             from: first.place.from!,
             paths,
             startMark,
-            endMark,
             spans,
             path: req.path,
             ignoreWhitespace: req.ignoreWhitespace,
@@ -1054,6 +1057,7 @@ export class TurnSnapshots {
         fromCommitOids: Set<string>;
         setAside?: string;
         conflicts: string[];
+        ambiguousReset?: boolean;
         unrecordedTurns: boolean;
     }> {
         const root = start.root ?? this.root ?? this.cwd;
@@ -1061,25 +1065,28 @@ export class TurnSnapshots {
         const fromCommitOids = new Set<string>();
         let setAside: string | undefined;
         let conflicts: string[] = [];
+        let ambiguousReset = false;
 
         const firstTurn = turns[0]!;
-        const lastTurn = turns.at(-1)!;
-        const trackReflog = turns.some((t) => this.hasReflogTracking(t));
+        const trackedTurns = turns.filter((t) => this.hasReflogTracking(t));
 
-        // 1. Check whether HEAD moved during the span (0 git spawns in the common case where reflog did not grow).
+        // 1. Check whether HEAD moved during any included turn (0 git spawns in the common case where reflog did not grow).
+        // Read only each turn's own reflog range so external moves between turns aren't stripped from files a turn touched.
         let baseline = new Map<string, BaselineEntry>();
         let ownCommitBlobs: Map<string, Entry> | undefined;
         let hasExternalMoves = false;
 
-        if (trackReflog && start.root) {
-            const unchangedReflog = start.reflog && end.reflog && start.reflog.gitDir === end.reflog.gitDir && start.reflog.size === end.reflog.size;
+        if (trackedTurns.length && start.root) {
+            const unchangedReflog = trackedTurns.every((t) => t.start.reflog && t.end?.reflog && t.start.reflog.gitDir === t.end.reflog.gitDir && t.start.reflog.size === t.end.reflog.size);
             if (!unchangedReflog) {
-                const gitDir = start.reflog?.gitDir ?? (await folderReflogMark(start.root))?.gitDir;
+                const gitDir = trackedTurns.find((t) => t.start.reflog)?.start.reflog?.gitDir ?? (await folderReflogMark(start.root))?.gitDir;
                 if (gitDir) {
                     const entries = await readReflogEntries(gitDir, {
-                        start: start.reflog,
-                        end: end.reflog,
-                        spans: [[firstTurn.startedAt, lastTurn.endedAt ?? firstTurn.startedAt]],
+                        ranges: trackedTurns.map((t) => ({
+                            start: t.start.reflog,
+                            end: t.end?.reflog,
+                            span: [t.startedAt, t.endedAt ?? t.startedAt] as const,
+                        })),
                     });
                     if (entries.length) {
                         const classified = await classifyReflogMoves(start.root, entries, deadline);
@@ -1129,6 +1136,7 @@ export class TurnSnapshots {
                             for (const [id, buf] of transported.syntheticBlobs) syntheticBlobs.set(id, buf);
                             setAside = setAsideLine(transported.applied);
                             conflicts = transported.conflicts;
+                            ambiguousReset = !!transported.ambiguousReset;
                         }
                     }
                 }
@@ -1249,7 +1257,7 @@ export class TurnSnapshots {
         conflicts = conflicts.filter((p) => keptPaths.has(p));
         void hasExternalMoves;
         void root;
-        return { changes, syntheticBlobs, fromCommitOids, setAside, conflicts, unrecordedTurns };
+        return { changes, syntheticBlobs, fromCommitOids, setAside, conflicts, ...(ambiguousReset ? { ambiguousReset: true } : {}), unrecordedTurns };
     }
 
     /** The session's turns, as the review pane lists them: not those the conversation was rewound to before. */
@@ -1765,8 +1773,8 @@ export class TurnSnapshots {
                     const frozen = await this.freeze(worked[i]!, place, root, until).catch(() => undefined);
                     if (frozen) place.frozen = frozen;
                 }
-                // One where nothing of its own is left (all others' edits) isn't its place.
-                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits);
+                // Retain places with own changes, commits, or external Git history set aside (for disclosure & session boundaries).
+                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside);
             }
         }
         return captured;
@@ -3438,9 +3446,11 @@ export class TurnSnapshots {
         const deadline = Date.now() + 20_000;
         try {
             const span = await this.computeSpan(turn.start, turn.end, [turn], deadline);
-            if (span.setAside) out.setAside = span.setAside;
+            const setAside = [...new Set([span.setAside, ...(turn.places ?? []).map((p) => p.setAside)].filter(Boolean))].join(" ");
+            if (setAside) out.setAside = setAside;
             if (span.conflicts.length === 1) out.notes!.push(`May include merged-in lines in ${span.conflicts[0]}.`);
             else if (span.conflicts.length > 1) out.notes!.push(`May include merged-in lines in ${span.conflicts.length} files.`);
+            if (span.ambiguousReset) out.notes!.push("May include changes from a reset.");
             await this.renderSpan(out, span, turn.start.root ?? this.cwd, req, deadline, { sessionBlobs: false });
         } catch (e) {
             out.incomplete = true;
@@ -3558,6 +3568,7 @@ export class TurnSnapshots {
             if (span.setAside) out.setAside = span.setAside;
             if (span.conflicts.length === 1) out.notes!.push(`May include merged-in lines in ${span.conflicts[0]}.`);
             else if (span.conflicts.length > 1) out.notes!.push(`May include merged-in lines in ${span.conflicts.length} files.`);
+            if (span.ambiguousReset) out.notes!.push("May include changes from a reset.");
             await this.renderSpan(out, span, start.root ?? this.cwd, req, deadline, { sessionBlobs: true, onMissing: () => { whole = false; } });
         } catch (e) {
             whole = false;

@@ -455,8 +455,8 @@ async function inTime<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
 
 const changeOf = (c: GitChangesInfo["files"][number]["change"]): NonNullable<TurnPlace["top"]>[number]["change"] => (c === "added" || c === "untracked" ? "added" : c === "deleted" ? "deleted" : "modified");
 
-/** Transported baseline entries produced by `summarize`, keyed by the TurnPlace object (never serialized), for `freeze`. */
-export const placeBaselines = new WeakMap<TurnPlace, { baseline: Map<string, BaselineEntry>; syntheticBlobs: Map<string, Buffer> }>();
+/** Transported entries and in-memory buffers produced by `summarize`, keyed by the TurnPlace object (never serialized), for `freeze`. */
+export const placeBaselines = new WeakMap<TurnPlace, { entries: Map<string, { old?: Entry; now?: Entry }>; bufs: Map<string, Buffer> }>();
 
 /** What a turn did in a worktree it worked in, as far as it's known (summarize). */
 export interface TurnInPlace {
@@ -571,7 +571,7 @@ export async function transportedPlaceDiff(
         full?: boolean;
         deadline: number;
     },
-): Promise<{ info: GitChangesInfo; baseline?: Map<string, BaselineEntry>; syntheticBlobs?: Map<string, Buffer> } | undefined> {
+): Promise<{ info: GitChangesInfo; entries?: Map<string, { old?: Entry; now?: Entry }>; bufs?: Map<string, Buffer> } | undefined> {
     let moves = o.moves;
     let ownCommits = o.ownCommits;
     if (moves === undefined) {
@@ -615,6 +615,7 @@ export async function transportedPlaceDiff(
         getStart,
         getEnd,
         readEnv: pinEnv,
+        extraBlobs: diskBufs,
         storedAsIs: (ps, dl) => storedAsIsInWorktree(w, ps, dl),
         pin: w,
         deadline: o.deadline,
@@ -636,6 +637,7 @@ export async function transportedPlaceDiff(
 
     const eolCheck = candidates.filter((c) => c.old && c.now && c.old.mode === c.now.mode);
     const drop = new Set<string>();
+    const overrideOld = new Map<string, Entry>();
     const overrideNow = new Map<string, Entry>();
     if (eolCheck.length) {
         const asIs = await storedAsIsInWorktree(w, eolCheck.map((c) => c.path), o.deadline);
@@ -663,10 +665,17 @@ export async function transportedPlaceDiff(
                     const lfNow = normalizeLf(nowBuf);
                     if (lfOld.equals(lfNow)) {
                         drop.add(c.path);
-                    } else if (!lfNow.equals(nowBuf)) {
-                        const nid = blobId(lfNow, algo);
-                        allBufs.set(nid, lfNow);
-                        overrideNow.set(c.path, { mode: c.now!.mode, oid: nid, size: lfNow.length });
+                    } else {
+                        if (!lfOld.equals(oldBuf)) {
+                            const oid = blobId(lfOld, algo);
+                            allBufs.set(oid, lfOld);
+                            overrideOld.set(c.path, { mode: c.old!.mode, oid, size: lfOld.length });
+                        }
+                        if (!lfNow.equals(nowBuf)) {
+                            const nid = blobId(lfNow, algo);
+                            allBufs.set(nid, lfNow);
+                            overrideNow.set(c.path, { mode: c.now!.mode, oid: nid, size: lfNow.length });
+                        }
                     }
                 }
             }
@@ -676,15 +685,16 @@ export async function transportedPlaceDiff(
     const changes: Change[] = [];
     for (const c of candidates) {
         if (drop.has(c.path)) continue;
+        const old = overrideOld.get(c.path) ?? c.old;
         const now = overrideNow.get(c.path) ?? c.now;
-        if (sameEntry(c.old, now)) continue;
+        if (sameEntry(old, now)) continue;
         changes.push({
             path: c.path,
-            old: c.old,
+            old,
             now,
             indexed: true,
-            change: !c.old ? "added" : !now ? "deleted" : c.old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified",
-            kind: (now ?? c.old)?.mode === "120000" ? "link" : undefined,
+            change: !old ? "added" : !now ? "deleted" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified",
+            kind: (now ?? old)?.mode === "120000" ? "link" : undefined,
         });
     }
     changes.sort((a, b) => a.path.localeCompare(b.path));
@@ -739,6 +749,7 @@ export async function transportedPlaceDiff(
     const notes: string[] = [];
     if (transported.conflicts.length === 1) notes.push(`May include merged-in lines in ${transported.conflicts[0]}.`);
     else if (transported.conflicts.length > 1) notes.push(`May include merged-in lines in ${transported.conflicts.length} files.`);
+    if (transported.ambiguousReset) notes.push("May include changes from a reset.");
     const info: GitChangesInfo = {
         repo: true,
         scope: "branch",
@@ -752,7 +763,7 @@ export async function transportedPlaceDiff(
         ...(setAside ? { setAside } : {}),
         ...(notes.length ? { notes } : {}),
     };
-    return { info, baseline: transported.baseline, syntheticBlobs: transported.syntheticBlobs };
+    return { info, entries: new Map(changes.map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs };
 }
 
 /**
@@ -786,11 +797,12 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     const written = (p: string) => during === undefined || during.has(p);
     const mine = candidates.filter((p) => (turn.files ? written(p) : !turn.theirs?.has(p) && (ownFiles.has(p) || written(p))));
     // Just those, from where it stood as the turn began, transported across any external moves.
-    const result = mine.length
+    // Even with zero own files, run transport when external moves happened so `setAside` and `endMark` are recorded.
+    const result = mine.length || classified.moves.length
         ? await transportedPlaceDiff(w, { from, paths: mine, moves: classified.moves, ownCommits: classified.ownCommits, deadline })
         : undefined;
     const info = result?.info;
-    if (mine.length && (!info?.repo || !info.base)) return place;
+    if ((mine.length || classified.moves.length) && (!info?.repo || !info.base)) return place;
     const ours = info?.files ?? [];
     // Past the list's cap (more than 300 of its own): every one of those it picked that differs, names only (none read).
     const listed = new Set(ours.map((f) => f.path));
@@ -807,7 +819,7 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     if (ownCommits) place.commits = ownCommits;
     if (info?.setAside) place.setAside = info.setAside;
     if (endMark) place.endMark = endMark;
-    if (result?.baseline && result.syntheticBlobs) placeBaselines.set(place, { baseline: result.baseline, syntheticBlobs: result.syntheticBlobs });
+    if (result?.entries && result.bufs) placeBaselines.set(place, { entries: result.entries, bufs: result.bufs });
     return place;
 }
 

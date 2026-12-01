@@ -85,6 +85,8 @@ export interface TransportResult {
     applied: MoveKind[];
     /** Paths whose three-way baseline merge conflicted (baseline left unadvanced). */
     conflicts: string[];
+    /** True when a reset to an ancestor could not be distinguished between `--soft`/`--mixed` and `--hard`. */
+    ambiguousReset?: boolean;
     /** Paths committed by the turn's own commits (after external moves) — used for filtered files that can't be byte-compared. */
     ownCommitBlobs?: Map<string, Entry>;
 }
@@ -101,38 +103,67 @@ function canonicalPath(p: string): string {
     try { return realpathSync(p); } catch { return resolve(p); }
 }
 
+export interface ReflogRange {
+    start?: ReflogMark;
+    end?: ReflogMark;
+    span?: readonly [number, number];
+}
+
 /**
- * Reads HEAD reflog entries for `gitDir` within either exact byte offsets (`start`..`end`) or timestamp spans.
+ * Reads HEAD reflog entries for `gitDir` within either exact byte offsets (`start`..`end`), timestamp spans,
+ * or a chronological list of per-turn `ranges` (reading the reflog file once and skipping gaps between ranges).
  * Keeps `from === to` lines so rebase finish markers stay intact for grouping.
  */
 export async function readReflogEntries(
     gitDir: string,
-    o: { start?: ReflogMark; end?: ReflogMark; spans?: readonly (readonly [number, number])[] },
+    o: { start?: ReflogMark; end?: ReflogMark; spans?: readonly (readonly [number, number])[]; ranges?: readonly ReflogRange[] },
 ): Promise<ReflogEntry[]> {
     const log = await readRegular(join(gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
     if (!log?.buf) return [];
     const buf = log.buf;
     const realDir = canonicalPath(gitDir);
     const validMark = (m?: ReflogMark) => m && (m.gitDir === gitDir || canonicalPath(m.gitDir) === realDir) && Number.isSafeInteger(m.size) && m.size >= 0 && m.size <= buf.length;
-    const hasStart = validMark(o.start);
-    const hasEnd = hasStart && validMark(o.end) && o.end!.size >= o.start!.size;
-    if (hasStart && hasEnd && o.start!.size === o.end!.size) return [];
-    const slice = hasStart ? (hasEnd ? buf.subarray(o.start!.size, o.end!.size) : buf.subarray(o.start!.size)) : buf;
-    const lastSec = o.spans?.length ? Math.max(...o.spans.map(([, b]) => Math.floor(b / 1000))) : undefined;
-    const inSpan = (at: number) => {
-        if (hasEnd) return true;
-        if (hasStart) return lastSec === undefined || at <= lastSec;
-        return !!o.spans?.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000));
+
+    const readRange = (start: ReflogMark | undefined, end: ReflogMark | undefined, spans: readonly (readonly [number, number])[] | undefined, seen?: Set<number>): ReflogEntry[] => {
+        const hasStart = validMark(start);
+        const hasEnd = hasStart && validMark(end) && end!.size >= start!.size;
+        if (hasStart && hasEnd && start!.size === end!.size) return [];
+        const baseOff = hasStart ? start!.size : 0;
+        const limit = hasEnd ? end!.size : buf.length;
+        const lastSec = spans?.length ? Math.max(...spans.map(([, b]) => Math.floor(b / 1000))) : undefined;
+        const inSpan = (at: number) => {
+            if (hasEnd) return true;
+            if (hasStart) return lastSec === undefined || at <= lastSec;
+            return !!spans?.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000));
+        };
+        const out: ReflogEntry[] = [];
+        let pos = baseOff;
+        while (pos < limit) {
+            let nl = buf.indexOf(0x0a, pos);
+            if (nl === -1 || nl > limit) nl = limit;
+            const lineOff = pos;
+            pos = nl + 1;
+            if (seen?.has(lineOff)) continue;
+            const line = buf.subarray(lineOff, nl).toString("utf-8");
+            const m = REFLOG_LINE.exec(line);
+            if (!m) continue;
+            const time = Number(m[3]);
+            if (!inSpan(time)) continue;
+            seen?.add(lineOff);
+            out.push({ from: m[1]!, to: m[2]!, time, msg: m[4]! });
+        }
+        return out;
     };
-    const out: ReflogEntry[] = [];
-    for (const line of slice.toString("utf-8").split("\n")) {
-        const m = REFLOG_LINE.exec(line);
-        if (!m) continue;
-        const time = Number(m[3]);
-        if (!inSpan(time)) continue;
-        out.push({ from: m[1]!, to: m[2]!, time, msg: m[4]! });
+
+    if (o.ranges) {
+        const seen = new Set<number>();
+        const out: ReflogEntry[] = [];
+        for (const r of o.ranges) {
+            out.push(...readRange(r.start, r.end, r.span ? [r.span] : undefined, seen));
+        }
+        return out;
     }
-    return out;
+    return readRange(o.start, o.end, o.spans);
 }
 
 /** Quick reflog stamp (size + mtime) for cache keying without starting git. */
@@ -254,16 +285,22 @@ export async function classifyReflogMoves(
         }
 
         // Merge, pull, `commit (merge):`, or any other non-committing HEAD move.
+        // Fast-forwards move HEAD onto an existing commit (which may itself be a merge commit whose first parent is `e.from`);
+        // always transport the full `e.from -> e.to` delta so an earlier merge's conflict resolution isn't credited here.
         const kind: MoveKind = /^pull\b/.test(e.msg) ? "pull" : "merge";
-        const parents = await parentsOf(cwd, e.to, deadline, pin);
-        if (parents.length >= 2 && parents[0] === e.from) {
-            for (let p = 1; p < parents.length && moves.length < MAX_TRANSITIONS; p++) {
-                const pk = parents[p]!;
-                const mb = await mergeBase(cwd, e.from, pk, deadline, pin);
-                if (mb && mb !== pk) moves.push({ kind, base: mb, theirs: pk, restrict: [e.from, e.to] });
-            }
-        } else {
+        if (/: Fast-forward$/.test(e.msg)) {
             moves.push({ kind, base: e.from, theirs: e.to });
+        } else {
+            const parents = await parentsOf(cwd, e.to, deadline, pin);
+            if (parents.length >= 2 && parents[0] === e.from) {
+                for (let p = 1; p < parents.length && moves.length < MAX_TRANSITIONS; p++) {
+                    const pk = parents[p]!;
+                    const mb = await mergeBase(cwd, e.from, pk, deadline, pin);
+                    if (mb && mb !== pk) moves.push({ kind, base: mb, theirs: pk, restrict: [e.from, e.to] });
+                }
+            } else {
+                moves.push({ kind, base: e.from, theirs: e.to });
+            }
         }
         visited.add(e.to);
     }
@@ -440,6 +477,7 @@ export async function transportBaseline(o: {
     getStart: (paths: readonly string[]) => Promise<Map<string, Entry | undefined>>;
     getEnd: (paths: readonly string[]) => Promise<Map<string, Entry | undefined>>;
     readEnv: Record<string, string>;
+    extraBlobs?: ReadonlyMap<string, Buffer>;
     storedAsIs: (paths: readonly string[], deadline: number) => Promise<Set<string>>;
     pin?: { gitDir: string; real: string };
     deadline: number;
@@ -448,15 +486,16 @@ export async function transportBaseline(o: {
     const syntheticBlobs = new Map<string, Buffer>();
     const applied: MoveKind[] = [];
     const conflicts = new Set<string>();
+    let ambiguousReset = false;
     const blobCache = new Map<string, Buffer>();
 
     const loadBlobs = async (oids: readonly string[], env: Record<string, string>): Promise<void> => {
-        const missing = [...new Set(oids.filter((id) => !blobCache.has(id) && !syntheticBlobs.has(id)))];
+        const missing = [...new Set(oids.filter((id) => !blobCache.has(id) && !syntheticBlobs.has(id) && !o.extraBlobs?.has(id)))];
         if (!missing.length) return;
         const found = await blobs(o.root, missing, o.deadline, env).catch(() => new Map<string, Buffer>());
         for (const [id, buf] of found) blobCache.set(id, buf);
     };
-    const getBuf = (entry: Entry | undefined, buf?: Buffer): Buffer | undefined => buf ?? (entry ? (syntheticBlobs.get(entry.oid) ?? blobCache.get(entry.oid)) : undefined);
+    const getBuf = (entry: Entry | undefined, buf?: Buffer): Buffer | undefined => buf ?? (entry ? (syntheticBlobs.get(entry.oid) ?? o.extraBlobs?.get(entry.oid) ?? blobCache.get(entry.oid)) : undefined);
     const repoEnv: Record<string, string> = { GIT_NO_REPLACE_OBJECTS: "1", ...(o.pin ? { GIT_DIR: o.pin.gitDir, GIT_WORK_TREE: o.pin.real } : {}) };
 
     const isFileMode = (m?: string) => m === "100644" || m === "100755";
@@ -489,9 +528,46 @@ export async function transportBaseline(o: {
                 else if (sameEntry(end, inc.old)) matchesSource++;
             }
             if (matchesTarget === 0) {
-                // None of the reset files match the reset target on disk: soft/mixed reset if any still match source
-                // OR if target is an ancestor of source (e.g. `git reset --soft HEAD~1` then editing the same file).
-                if (matchesSource > 0 || (await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin))) continue;
+                if (matchesSource > 0) continue;
+                // Every reset path differs from both source and target (e.g. a single affected file edited after reset):
+                // compare line distance from target vs source to separate `--hard` + edit from `--soft`/`--mixed` + edit.
+                const sample = paths.slice(0, 32);
+                const endOids: string[] = [];
+                const refOids: string[] = [];
+                for (const p of sample) {
+                    const inc = incoming.get(p)!;
+                    const end = ended.get(p);
+                    if (end && isFileMode(end.mode)) endOids.push(end.oid);
+                    if (inc.old && isFileMode(inc.old.mode)) refOids.push(inc.old.oid);
+                    if (inc.now && isFileMode(inc.now.mode)) refOids.push(inc.now.oid);
+                }
+                await Promise.all([loadBlobs(endOids, o.readEnv), loadBlobs(refOids, repoEnv)]);
+                const toText = (entry: Entry | undefined): string | undefined => {
+                    if (!entry) return "";
+                    if (!isFileMode(entry.mode)) return undefined;
+                    const buf = getBuf(entry);
+                    if (!buf || buf.length > MAX_DIFF_INPUT) return undefined;
+                    return textOf(normalizeLf(buf));
+                };
+                const dist = (a: string, b: string) => (a === b ? 0 : diffLines(a, b).reduce((n, l) => n + (l.type === "equal" ? 0 : 1), 0));
+                let distTarget = 0;
+                let distSource = 0;
+                let compared = 0;
+                for (const p of sample) {
+                    const inc = incoming.get(p)!;
+                    const endText = toText(ended.get(p));
+                    const srcText = toText(inc.old);
+                    const tgtText = toText(inc.now);
+                    if (endText === undefined || srcText === undefined || tgtText === undefined) continue;
+                    distTarget += dist(tgtText, endText);
+                    distSource += dist(srcText, endText);
+                    compared++;
+                }
+                if (compared > 0 && distSource < distTarget) continue;
+                if ((compared === 0 || distTarget === distSource) && (await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin))) {
+                    ambiguousReset = true;
+                    continue;
+                }
             }
         }
 
@@ -629,7 +705,7 @@ export async function transportBaseline(o: {
         }
     }
 
-    return { baseline, syntheticBlobs, applied, conflicts: [...conflicts].sort(), ownCommitBlobs };
+    return { baseline, syntheticBlobs, applied, conflicts: [...conflicts].sort(), ...(ambiguousReset ? { ambiguousReset: true } : {}), ownCommitBlobs };
 }
 
 /**

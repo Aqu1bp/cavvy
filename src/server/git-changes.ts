@@ -1681,5 +1681,9 @@ export function replyLines(info: GitChangesInfo, o: { lines?: number; summary?: 
         }
         return o.summary ? { ...rest, hunks: [], at } : { ...rest, hunks: [], deferred: true, at };
     });
+    if (o.summary) {
+        const { turns: _, ...rest } = info;
+        return { ...rest, files };
+    }
     return cut ? { ...info, files } : info;
 }

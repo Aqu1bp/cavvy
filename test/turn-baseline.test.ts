@@ -77,6 +77,8 @@ async function expectAllFourAgree(
     expect(summarize(turnCard)).toEqual(expected);
     expect(summarize(sessionFull)).toEqual(expected);
     expect(summarize(headerChip)).toEqual(expected);
+    expect(turnCard.turns).toBeUndefined();
+    expect(headerChip.turns).toBeUndefined();
 
     // Every file's hunks match its counts.
     for (const view of [turnFull, sessionFull]) {
@@ -652,5 +654,149 @@ describe("table of cases — all four surfaces agree", () => {
         });
         expect(turnFull.notes).toContain("May include merged-in lines in c.txt.");
         expect(sessionFull.notes).toContain("May include merged-in lines in c.txt.");
+    });
+
+    test("21. hard reset to ancestor followed by editing its only affected file excludes the rollback", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "line1\nline2\nline3\nline4\n" });
+        write(cwd, "a.txt", "changed1\nchanged2\nline3\nline4\n");
+        git(cwd, ["commit", "-q", "-am", "Change a.txt"]);
+
+        // Turn hard-resets to HEAD~1 (restoring line1/line2), then edits line4 (+1 -0).
+        await snapshots.begin(1, "hard reset then edit only affected file");
+        git(cwd, ["reset", "--hard", "-q", "HEAD~1"]);
+        write(cwd, "a.txt", "line1\nline2\nline3\nline4\nmine\n");
+        await snapshots.end();
+
+        await expectAllFourAgree(snapshots, 1, {
+            files: [["a.txt", 1, 0]],
+            added: 1,
+            removed: 0,
+            setAside: "Excludes changes from a reset.",
+        });
+    });
+
+    test("22. fast-forward to an existing conflict-resolved merge commit whose first parent is old HEAD excludes its resolution", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "top\nmid\nbot\n" });
+        // Side branch edits mid -> side.
+        git(cwd, ["checkout", "-q", "-b", "side"]);
+        write(cwd, "a.txt", "top\nside\nbot\n");
+        git(cwd, ["commit", "-q", "-am", "Side edit"]);
+        // Main edits mid -> main-edit (this will be our turn's starting HEAD = P1 of the upstream merge).
+        git(cwd, ["checkout", "-q", "main"]);
+        write(cwd, "a.txt", "top\nmain-edit\nbot\n");
+        git(cwd, ["commit", "-q", "-am", "Main edit"]);
+        // Upstream branch starts from main and creates a conflict-resolved merge commit M with P1 = main, P2 = side.
+        git(cwd, ["checkout", "-q", "-b", "upstream"]);
+        git(cwd, ["merge", "side"], false);
+        write(cwd, "a.txt", "top\nupstream-resolved\nbot\n");
+        git(cwd, ["add", "a.txt"]);
+        git(cwd, ["commit", "-q", "--no-edit"]);
+        git(cwd, ["checkout", "-q", "main"]);
+
+        // Turn merely fast-forwards main onto upstream (M, whose first parent is old HEAD).
+        await snapshots.begin(1, "ff to existing merge commit");
+        git(cwd, ["merge", "-q", "--ff-only", "upstream"]);
+        await snapshots.end();
+
+        await expectAllFourAgree(snapshots, 1, {
+            files: [],
+            added: 0,
+            removed: 0,
+            setAside: "Excludes changes from a merge.",
+        });
+    });
+
+    test("23. pull between turns does not drop between-turn changes on a file Turn 1 touched", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "top\nmid\nbot\n", "b.txt": "b0\n" });
+        git(cwd, ["checkout", "-q", "-b", "other"]);
+        write(cwd, "a.txt", "from-between\ntop\nmid\nbot\n");
+        write(cwd, "between-only.txt", "not ours\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Other"]);
+        git(cwd, ["checkout", "-q", "main"]);
+
+        // Turn 1 edits bottom of a.txt (+1) and commits.
+        await snapshots.begin(1, "edit a");
+        write(cwd, "a.txt", "top\nmid\nbot\nturn1\n");
+        git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+        await snapshots.end();
+
+        // Between Turn 1 and Turn 2: user merges `other` in a terminal (adds `from-between` to a.txt and creates between-only.txt).
+        git(cwd, ["merge", "-q", "--no-edit", "other"]);
+
+        // Turn 2 edits b.txt (+1).
+        await snapshots.begin(2, "edit b");
+        write(cwd, "b.txt", "b0\nturn2\n");
+        await snapshots.end();
+
+        const sess = await snapshots.changes({ scope: "session" });
+        // Per docs/git.md: a file a turn changed (a.txt) includes what changed in it between turns (+2), while
+        // between-only.txt is excluded because no turn touched it.
+        expect(sess.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 2, 0], ["b.txt", 1, 0]]);
+        expect(sess.setAside).toBeUndefined();
+    });
+
+    test("24. another worktree: Turn 1 commits a file, Turn 2 only fast-forwards it (retains boundary and excludes incoming lines)", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "l1\nl2\nl3\n" });
+        const wt = join(cwd, ".claude", "worktrees", "wt-ff2");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-ff2", wt]);
+
+        // Turn 1 commits a 1-line edit to a.txt in wt.
+        await snapshots.begin(1, "edit a in wt");
+        snapshots.reach([wt]);
+        write(wt, "a.txt", "l1\nl2\nl3\nwt-turn1\n");
+        git(wt, ["commit", "-q", "-am", "WT Turn 1"]);
+        await snapshots.end();
+
+        // Upstream branch builds on WT Turn 1 and adds 3 more lines to a.txt + extra.txt.
+        git(cwd, ["checkout", "-q", "-b", "upstream-wt", "feat/wt-ff2"]);
+        write(cwd, "a.txt", "up1\nup2\nup3\nl1\nl2\nl3\nwt-turn1\n");
+        write(cwd, "extra.txt", "x\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Upstream on wt"]);
+        git(cwd, ["checkout", "-q", "main"]);
+
+        // Turn 2 ONLY fast-forwards wt onto upstream-wt (no own edits).
+        await snapshots.begin(2, "ff wt only");
+        snapshots.reach([wt]);
+        git(wt, ["merge", "-q", "--ff-only", "upstream-wt"]);
+        await snapshots.end();
+
+        // Turn 2 retains its merge-only place disclosure and exposes setAside on the turn card response.
+        const t2 = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(t2.setAside).toBe("Excludes changes from a merge.");
+        expect(t2.places?.find((p) => p.path === wt)?.setAside).toBe("Excludes changes from a merge.");
+
+        // Session view in wt shows ONLY Turn 1's +1 -0 on a.txt (not the +3 from Turn 2's fast-forward).
+        const wtGitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).out.trim();
+        const sess = await snapshots.sessionInDiff({ real: realpathSync(wt), gitDir: wtGitDir }, (p) => p === wt, {});
+        expect(sess.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+        expect([sess.added, sess.removed]).toEqual([1, 0]);
+        expect(sess.setAside).toBe("Excludes changes from a merge.");
+    });
+
+    test("25. another worktree with eol=crlf: frozen placeDiff with whitespace shown matches card count (+1 -0)", async () => {
+        const { cwd, snapshots } = setupRepo({ ".gitattributes": "*.crlf text eol=crlf\n", "w.crlf": "l1\nl2\nl3\n" });
+        const wt = join(cwd, ".claude", "worktrees", "wt-crlf");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-crlf", wt]);
+        write(cwd, "w.crlf", "l1\nl2\nl3\nfrom-main\n");
+        git(cwd, ["commit", "-q", "-am", "Main crlf"]);
+
+        await snapshots.begin(1, "ff crlf in wt and edit 1 line");
+        snapshots.reach([wt]);
+        git(wt, ["merge", "-q", "--ff-only", "main"]);
+        write(wt, "w.crlf", "l1\r\nl2\r\nl3\r\nfrom-main\r\nmine\r\n");
+        await snapshots.end();
+
+        const turn = await snapshots.changes({ scope: "turn", turnId: 1 });
+        const place = turn.places?.find((p) => p.path === wt);
+        expect(place).toBeDefined();
+        expect([place!.files, place!.added, place!.removed]).toEqual([1, 1, 0]);
+        expect(turn.setAside).toBe("Excludes changes from a merge.");
+
+        // Frozen Turn N diff with whitespace shown (`ignoreWhitespace: false`) must agree (+1 -0, not every line replaced).
+        const frozen = await snapshots.placeDiff(place!, 1, realpathSync(wt), { ignoreWhitespace: false });
+        expect(frozen.files.map((f) => [f.path, f.added, f.removed])).toEqual([["w.crlf", 1, 0]]);
+        expect([frozen.added, frozen.removed]).toEqual([1, 0]);
     });
 });

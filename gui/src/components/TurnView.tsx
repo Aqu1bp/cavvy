@@ -18,7 +18,7 @@ import { ActivityGroup, groupBlocks, Stat, Thinking, WorkRun, type Item } from "
 import { Markdown } from "./blocks/Markdown";
 import { CopyButton, Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { activate, app, awayMachine, handleFor, loadTurn, restoredFrom, sessionEpoch, toast } from "../state/app";
+import { activate, app, awayMachine, handleFor, handleVersion, loadTurn, restoredFrom, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
@@ -371,23 +371,23 @@ const RECORDED_KEPT = 400;
 function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
     const [again, setAgain] = createSignal(0);
     const snapshotKey = createMemo(() => {
-        const turnId = p.turn.snapshotId;
-        const h = handleFor(p.sessionId);
-        if (turnId === undefined || (h && !sessionReadReady(h))) return undefined;
-        return { id: p.sessionId, turnId, key: `${p.sessionId}\0${turnId}\0${sessionEpoch()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}`, again: again() };
+        const t = p.turn.snapshotId, h = handleFor(p.sessionId);
+        return t === undefined || (h && !sessionReadReady(h)) ? undefined : `${p.sessionId}\0${t}\0${h?.epoch ?? handleVersion()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}\0${again()}`;
     });
-    const [snapshot] = createResource(snapshotKey, ({ id, turnId, key }) => {
+    const [snapshot] = createResource(snapshotKey, (asked) => {
+        const key = asked.slice(0, asked.lastIndexOf("\0"));
         const kept = recordedTurns.get(key);
-        if (kept) return { id, turnId, view: kept };
-        return fetchGitChanges(id, "turn", undefined, undefined, turnId, undefined, undefined, { summary: true }).then((view) => {
+        if (kept) return { asked, view: kept };
+        const [id, t] = key.split("\0");
+        return fetchGitChanges(id!, "turn", undefined, undefined, +t!, undefined, undefined, { summary: true }).then((view) => {
             if (!view.error && !view.incomplete) {
                 recordedTurns.set(key, view);
                 if (recordedTurns.size > RECORDED_KEPT) recordedTurns.delete(recordedTurns.keys().next().value!);
             }
-            return { id, turnId, view };
+            return { asked, view };
         });
     });
-    const recorded = () => snapshot()?.id === p.sessionId && snapshot()?.turnId === p.turn.snapshotId ? snapshot()?.view : undefined;
+    const recorded = () => (snapshot()?.asked === snapshotKey() ? snapshot()?.view : undefined);
     // Once, with the session idle: whether the answer came before or after it went idle.
     createEffect(() => {
         if (!p.busy && recorded()?.incomplete && untrack(again) === 0) setAgain(1);
@@ -405,7 +405,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     // The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
     // the repository): then those edits.
     const snapshotDiff = () => captured() && recorded()?.snapshotAvailable && !(recorded()!.files.length === 0 && !recorded()!.more && edits().length > 0);
-    const files = createMemo<Changed[]>(() => (snapshotDiff() ? recorded()!.files.map((f) => ({ ...f, line: f.at ?? firstChangedLine(f) })) : edits()));
+    const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? recorded()!.files : edits());
     /**
      * The snapshot was read and found nothing of the turn's edits (they're where Git doesn't look): they're shown from
      * the edits themselves, with no view of them to review, so a file opens in the editor.
@@ -416,7 +416,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
     const [all, setAll] = createSignal(false);
     // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
-    const places = () => (captured() ? recorded()?.places ?? [] : []);
+    const places = () => (captured() ? (recorded()?.places ?? []).filter((w) => w.files !== 0 || w.commits) : []);
+    const setAside = () => (captured() ? recorded()?.setAside : undefined);
     // Who worked where is read from each one's calls: a turn sent folded hasn't all of them (long commands), nor its
     // sub-agents' steps. Asked for when there's more than its own folder to say it of.
     createEffect(() => {
@@ -437,11 +438,11 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
     const commits = (n?: number) => (n ? ` · ${plural(n, "commit")}` : "");
     return (
-        <Show when={files().length || places().length || incomplete()}>
+        <Show when={files().length || places().length || incomplete() || setAside()}>
             <div class="chg" data-find-skip>
                 <Switch>
                     {/* Its own folder: the files, as before. */}
-                    <Match when={shape() === "files"}>
+                    <Match when={shape() === "files" && (files().length || incomplete())}>
                         <header class="chg-head">
                             <span class="chg-title">{!snapshotDiff() && !files().length ? "Turn snapshot incomplete" : plural(own()?.files ?? 0, "changed file")}</span>
                             <Show when={files().length}>
@@ -459,7 +460,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                             <For each={all() ? files() : files().slice(0, FILES_SHOWN)}>
                                 {(f) => (
                                     <li class="chg-file">
-                                        <button class="chg-file-main" onClick={() => (editsOnly() ? void openInEditor(f.path, f.line, { sessionId: p.sessionId, gitToken: f.pathToken }) : reviewChanges(f.path, f.pathToken))}>
+                                        <button class="chg-file-main" onClick={() => (editsOnly() ? void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken }) : reviewChanges(f.path, f.pathToken))}>
                                             <SplitPath path={f.path} cwd={p.cwd} />
                                             <Show when={f.status === "added"}>
                                                 <span class="tag">new</span>
@@ -470,7 +471,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                         </button>
                                         <Stat {...f} />
                                         <Show when={f.status !== "deleted"}>
-                                            <button class="icon-btn icon-btn-sm open-editor" title="Open in editor" aria-label={`Open ${f.path} in editor`} onClick={() => void openInEditor(f.path, f.line, { sessionId: p.sessionId, gitToken: f.pathToken })}>
+                                            <button class="icon-btn icon-btn-sm open-editor" title="Open in editor" aria-label={`Open ${f.path} in editor`} onClick={() => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken })}>
                                                 <ExternalLink size={13} />
                                             </button>
                                         </Show>
@@ -589,7 +590,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                         </div>
                     </Match>
                 </Switch>
-                {snapshotDiff() && recorded()?.setAside ? <p class="chg-note muted">{recorded()!.setAside}</p> : null}
+                {setAside() && <p class="chg-note muted">{setAside()}</p>}
                 <Show when={shared()}>
                     {(line) => (
                         <p class="chg-note">

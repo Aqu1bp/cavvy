@@ -19,7 +19,8 @@ let ownFiles = true;
 let alsoHere: unknown[] | undefined;
 let setAside: string | undefined;
 let fileList: unknown[] | undefined;
-const [sessionEpoch, setSessionEpoch] = solid.createSignal(0);
+const [handleVersion, setHandleVersion] = solid.createSignal(0);
+const [handleEpoch, setHandleEpoch] = solid.createSignal<string | undefined>("e1");
 const [gitRefreshGen, setGitRefreshGen] = solid.createSignal(0);
 const [ignoreWs, setIgnoreWs] = solid.createSignal(true);
 const prefs = { get reviewIgnoreWhitespace() { return ignoreWs(); } };
@@ -34,7 +35,7 @@ const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
     RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview() {}, openInEditor() {},
     openWorktreeReview: (...args: unknown[]) => void worktreeReviews.push(args),
-    handleFor: () => undefined, sessionReadReady: () => true, sessionEpoch, gitRefreshGen, prefs,
+    handleFor: () => { handleVersion(); return { epoch: handleEpoch() }; }, sessionReadReady: () => true, handleVersion, gitRefreshGen, prefs,
     ...turnPlaces, agentProvider, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
     // The card's "+a −d" (blocks/DiffView.tsx Counts): only the sides that changed.
     Counts: (p: { added?: number; removed?: number }) => { const n = node("counts"); n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); return n; },
@@ -300,25 +301,64 @@ test("server restart/update (new epoch), whitespace toggle, and refresh invalida
     // Server updates under the open window (new epoch): card refetches and displays updated counts + setAside.
     fileList = [{ path: "src/a.ts", status: "modified", added: 3, removed: 0, at: 1, hunks: [] }];
     setAside = "Excludes changes from a merge.";
-    setSessionEpoch((n) => n + 1);
+    setHandleEpoch("e2");
+    setHandleVersion((n) => n + 1);
     await settle();
     expect(calls).toHaveLength(2);
     expect(text(card.root)).toContain("+3");
     expect(text(card.root)).not.toContain("+79");
     expect(text(card.root)).toContain("Excludes changes from a merge.");
 
+    // Reopening a session whose handle was evicted and recreated with a new epoch invalidates kept cards too.
+    card.dispose();
+    fileList = [{ path: "src/a.ts", status: "modified", added: 1, removed: 0, at: 1, hunks: [] }];
+    setHandleEpoch("e3");
+    const reopened = mount(95);
+    await settle();
+    expect(calls).toHaveLength(3);
+    expect(text(reopened.root)).toContain("+1");
+    expect(text(reopened.root)).not.toContain("+3");
+
     // Whitespace toggle invalidates and refetches.
     setIgnoreWs(false);
     await settle();
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
 
     // Manual refresh invalidates and refetches.
     setGitRefreshGen((n) => n + 1);
     await settle();
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(5);
 
-    card.dispose();
+    reopened.dispose();
     fileList = undefined;
     setAside = undefined;
     setIgnoreWs(true);
+    setHandleEpoch("e1");
+});
+
+test("merge-only turn renders setAside without an empty header, and worktree turns show setAside", async () => {
+    calls.length = 0;
+    ownFiles = false;
+    setAside = "Excludes changes from a merge.";
+    places = [{ path: "/w/repo/.claude/worktrees/ff", branch: "feat/ff", from: "a".repeat(40), files: 0, added: 0, removed: 0, paths: [], setAside: "Excludes changes from a merge." }];
+    const mergeOnly = mount(96);
+    await settle();
+    const t1 = text(mergeOnly.root);
+    expect(t1).toContain("Excludes changes from a merge.");
+    expect(t1).not.toContain("0 changed");
+    expect(t1).not.toContain("Review changes");
+    mergeOnly.dispose();
+
+    // Worktree turn with changes and setAside shows both the worktree header and the disclosure.
+    places = [{ path: "/w/repo/.claude/worktrees/ff", branch: "feat/ff", from: "a".repeat(40), files: 1, added: 2, removed: 0, top: [{ path: "fix.ts", change: "modified", added: 2, removed: 0 }], setAside: "Excludes changes from a merge." }];
+    const wtCard = mount(97);
+    await settle();
+    const t2 = text(wtCard.root);
+    expect(t2).toContain("1 changed file in another worktree");
+    expect(t2).toContain("Excludes changes from a merge.");
+    wtCard.dispose();
+
+    places = undefined;
+    setAside = undefined;
+    ownFiles = true;
 });
