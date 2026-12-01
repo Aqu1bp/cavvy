@@ -169,6 +169,8 @@ describe("the card's states", () => {
         // Line breaks and tabs stay as they are: the prompt goes back as the new session's first message.
         expect(p.prompt).toBe("do⟨U+200B⟩this\nnow\n\tindented");
         expect("seg" in p).toBe(false);
+        // Where its turn is, as turns say theirs: segments from 0.
+        expect(p.pos).toEqual({ seg: 0, index: 3 });
         expect(shown.filter((s) => s.prompt === undefined).map((s) => s.id)).toEqual(["r0", "r1"]);
         expect(pendingCount([rec(), rec({ id: "b", state: "dismissed" }), rec({ id: "c" })])).toBe(2);
     });

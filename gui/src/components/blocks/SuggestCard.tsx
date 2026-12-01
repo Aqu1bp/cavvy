@@ -2,11 +2,11 @@
 // what it runs, then Start or Dismiss. Nothing starts until Start is pressed, and nothing on it takes focus by itself:
 // it may come while the user types in the composer, and Enter there mustn't start it. Loaded with the first one.
 
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
 import { Check, ChevronDown, CircleAlert, Folder, Laptop, Server, TriangleAlert, X } from "lucide-solid";
 import { createStore } from "solid-js/store";
-import type { EffortLevel, SuggestionStarted, SuggestionState } from "@shared/protocol";
-import { app, connOn, handleFor, machineOf } from "../../state/app";
+import type { EffortLevel, SuggestionStarted, SuggestionState, Turn } from "@shared/protocol";
+import { app, connOn, handleFor, loadEarlier, machineOf, type SessionHandle } from "../../state/app";
 import { chooseFolder } from "../../state/actions";
 import { setFolderPickerOpen } from "../../state/ui";
 import { tildify } from "../../lib/format";
@@ -96,6 +96,79 @@ export default function SuggestCard(p: { suggestion: SuggestionState; sessionId:
 const LOADING_MODELS = "Loading models…";
 /** About a dozen lines of the prompt show; a longer one scrolls. */
 const PROMPT_LINES = 12;
+
+/** The waiting cards in sight now ("session#id"): the rest are a jump away (SuggestJump). */
+const [cardsInView, setCardsInView] = createSignal<ReadonlySet<string>>(new Set());
+const cardInView = (key: string, on: boolean) =>
+    setCardsInView((was) => {
+        if (was.has(key) === on) return was;
+        const next = new Set(was);
+        if (on) next.add(key);
+        else next.delete(key);
+        return next;
+    });
+
+/**
+ * "N suggested", over the end of the conversation while a waiting card is out of sight: it goes to the newest of
+ * them, then at each press to the one before (round again from the oldest). `go` shows a turn and brings what `card`
+ * finds in it into view (Transcript.tsx).
+ */
+export function SuggestJump(p: { handle: SessionHandle; go: (turn: Turn, card: () => HTMLElement | null | undefined) => void; style: JSX.CSSProperties }) {
+    const turns = () => p.handle.view.turns;
+    const waiting = createMemo(() => (p.handle.view.state.suggestions ?? []).filter((s) => s.state === "pending"));
+    const turnOf = (s: SuggestionState) => turns().find((t) => t.blocks.some((b) => b.id === s.id));
+    /** The turn it was suggested in, by where that is (as lib/find.ts turnAt): for one whose step the window wasn't sent. */
+    const turnAt = (pos: NonNullable<SuggestionState["pos"]>) => {
+        let best: Turn | undefined;
+        for (const t of turns()) if (t.pos && (t.pos.seg < pos.seg || (t.pos.seg === pos.seg && t.pos.index <= pos.index))) best = t;
+        return best;
+    };
+    // One an older server says no place for, in turns the window doesn't have: nothing to go to.
+    const outOfSight = createMemo(() => waiting().filter((s) => !cardsInView().has(`${p.handle.id}#${s.id}`) && (s.pos || turnOf(s))));
+    /** The one last gone to: the next press goes on from it, not back to a newer one that's out of sight again. */
+    let last: string | undefined;
+    const toCard = () => {
+        const all = waiting();
+        const from = all.findIndex((s) => s.id === last);
+        const away = new Set(outOfSight());
+        // Back from the last (or from the end), round once.
+        let s: SuggestionState | undefined;
+        for (let n = 1; n <= all.length && !s; n++) {
+            const x = all[((from < 0 ? all.length : from) - n + all.length * 2) % all.length]!;
+            if (away.has(x)) s = x;
+        }
+        if (!s) return;
+        last = s.id;
+        const go = () => {
+            const turn = turnOf(s) ?? (s.pos && turnAt(s.pos));
+            if (!turn) return;
+            const card = () => document.querySelector<HTMLElement>(`[data-sg="${CSS.escape(s.id)}"]`);
+            /** Ringed for a moment, once it's drawn. */
+            const mark = () => {
+                const el = card();
+                if (!el) return false;
+                el.classList.remove("flash");
+                void el.offsetWidth;
+                el.classList.add("flash");
+                setTimeout(() => el.classList.remove("flash"), 1800);
+                return true;
+            };
+            p.go(turn, card);
+            // Its turn was only a box until now (let go of, far from the view): the card is in it a moment later.
+            if (!mark()) setTimeout(() => card() && (p.go(turn, card), mark()), 250);
+        };
+        // In turns the window hasn't fetched, or among those a gap stands for: those back to it come first.
+        if (turnOf(s) || !s.pos || !(p.handle.view.earlier || p.handle.view.gap)) return go();
+        void loadEarlier(p.handle, { through: s.pos, upTo: 12 }).then(() => untrack(go));
+    };
+    return (
+        <Show when={outOfSight().length}>
+            <button class="jump jump-sg glass" style={p.style} title="Go to the suggested task" onClick={toCard}>
+                {waiting().length} suggested
+            </button>
+        </Show>
+    );
+}
 
 /** Esc in the card's text leaves it: it doesn't stop the agent's turn, as it would from the composer. */
 const leave = (e: KeyboardEvent & { currentTarget: HTMLElement }) => {
@@ -326,13 +399,22 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
         seen.observe(promptEl);
         onCleanup(() => seen.disconnect());
     });
+    // In sight or not, for the conversation's way to it when it isn't (Transcript.tsx's pill).
+    let cardEl: HTMLElement | undefined;
+    onMount(() => {
+        if (!cardEl || typeof IntersectionObserver === "undefined") return;
+        // In the clear: not the strip under the title bar or the composer, and more of it than an edge.
+        const sight = new IntersectionObserver((seen) => cardInView(p.key, seen.at(-1)!.isIntersecting), { rootMargin: "-60px 0px -140px 0px", threshold: 0.35 });
+        sight.observe(cardEl);
+        onCleanup(() => (sight.disconnect(), cardInView(p.key, false)));
+    });
 
     /** This computer, not a server: its glyph says which. */
     const here = (name: string | undefined) => name === undefined;
     const folderTip = () => (cwd() ? tildify(cwd(), awayKey(on()) === undefined ? app.hello?.homeDir : undefined) : "Folder");
 
     return (
-        <section class={`card sg ${p.enter ? "sg-enter" : ""}`} role="group" aria-label={`Suggested task: ${s().title}`} aria-busy={starting() || undefined}>
+        <section ref={cardEl} data-sg={s().id} class={`card sg ${p.enter ? "sg-enter" : ""}`} role="group" aria-label={`Suggested task: ${s().title}`} aria-busy={starting() || undefined}>
             <header class="sg-top">
                 <span class="sg-kicker">Suggested task</span>
             </header>

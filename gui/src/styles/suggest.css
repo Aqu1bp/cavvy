@@ -314,3 +314,34 @@
     flex: none;
     margin-left: calc(6 * var(--sp));
 }
+
+/* "N suggested" (SuggestJump): to a waiting card that's out of sight. "Latest"'s pill (transcript.css .jump), at the
+   start of the composer's top edge: "Latest" has its middle and the stash tab its end, so none covers another. */
+.jump.jump-sg {
+    --w: min(var(--dock-w, 100%), 100% - var(--over, 0px) - 2 * var(--stage-x, 0px));
+    left: calc((100% - var(--over, 0px) - var(--w)) / 2);
+    transform: none;
+    padding: 0 calc(12 * var(--sp));
+    animation: none;
+}
+
+/* Gone to from it: ringed for a moment. */
+.sg.flash {
+    animation: sg-flash 1400ms var(--ease);
+}
+
+@keyframes sg-flash {
+    0%,
+    30% {
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent);
+    }
+    100% {
+        box-shadow: 0 0 0 2px transparent;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sg.flash {
+        animation: none;
+    }
+}

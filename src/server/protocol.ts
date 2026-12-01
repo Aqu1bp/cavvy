@@ -772,6 +772,8 @@ export interface SuggestionState {
     failed?: string;
     /** starting: when it was claimed, ms. A minute on with no started or failed (its window gone), claim may take it over. */
     claimedAt?: number;
+    /** Where its turn is (as Turn.pos), so a window can go to its card in turns it hasn't fetched. Missing from older servers. */
+    pos?: { seg: number; index: number };
 }
 
 /** Where a suggestion went. */

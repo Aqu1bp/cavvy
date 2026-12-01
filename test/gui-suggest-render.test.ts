@@ -9,7 +9,8 @@ import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 
 const source = readFileSync(new URL("../gui/src/components/blocks/SuggestCard.tsx", import.meta.url), "utf8")
     .replace(/^import [^;]*;\n/gm, "")
-    .replace("export default function SuggestCard", "function SuggestCard");
+    .replace("export default function SuggestCard", "function SuggestCard")
+    .replace("export function SuggestJump", "function SuggestJump");
 
 type Node = { tag: string; props: Record<string, any> };
 
@@ -71,6 +72,10 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
         app: { hello: { servers: 1, homeDir: "/home/me" } },
         connOn: () => "open",
         handleFor: () => ({ view: { state: { cwd: o.cwd ?? "/home/me/repo", title: "Fix the docs", mode: "default", branch: "main", model: { ref: "mock:a" } } } }),
+        loadEarlier: async () => true,
+        // The pill looks for a card's element in the page: none is drawn here.
+        document: { querySelector: () => null },
+        CSS: { escape: (s: string) => s },
         loadMachine: async () => undefined,
         listsOn: () => ({}),
         machineOf: () => o.machine,
@@ -119,7 +124,7 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
         },
         Check: icon, ChevronDown: icon, CircleAlert: icon, Folder: icon, Laptop: icon, Server: icon, TriangleAlert: icon, X: icon,
     };
-    const made = new Function(...Object.keys(deps), `${js}; return { SuggestCard, problemOf };`)(...Object.values(deps));
+    const made = new Function(...Object.keys(deps), `${js}; return { SuggestCard, SuggestJump, problemOf };`)(...Object.values(deps));
     const suggestion = { id: "call-1", title: "Fix the flaky test", prompt: "It fails", why: "Saw it fail twice", at: 0, state: "pending" };
     let dispose!: () => void;
     solid.createRoot((d: () => void) => {
@@ -128,7 +133,7 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
     });
     const find = (pred: (n: Node) => boolean) => nodes.find(pred);
     const byClass = (c: string) => find((n) => typeof n.props.class === "string" && n.props.class.split(" ").includes(c));
-    return { nodes, picker, toggle, starts, folderAsks, byClass, problem: () => made.problemOf["s1#call-1"], dispose };
+    return { nodes, picker, toggle, starts, folderAsks, byClass, problem: () => made.problemOf["s1#call-1"], dispose, SuggestJump: made.SuggestJump, root: solid.createRoot };
 }
 
 test("it starts on the suggesting session's machine and folder, and nothing in it takes focus", () => {
@@ -236,6 +241,35 @@ test("a server session's card moved to this computer opens the folder picker at 
         expect(c.folderAsks[0]?.start).toBe("~");
         expect(c.folderAsks[0]?.link).toBeUndefined();
     } finally {
+        c.dispose();
+    }
+});
+
+test("the conversation's pill steps back through the waiting cards, round again from the oldest", () => {
+    const c = card();
+    const went: string[] = [];
+    const waiting = (id: string, state = "pending") => ({ id, title: id, why: "", at: 0, state });
+    const handle = {
+        id: "s9",
+        view: {
+            // The first two in turns the window has (the second found by its step, the first by where it is); the third too.
+            turns: [{ id: "t1", pos: { seg: 0, index: 0 }, blocks: [] }, { id: "t2", pos: { seg: 0, index: 4 }, blocks: [{ id: "b" }] }, { id: "t3", pos: { seg: 0, index: 8 }, blocks: [{ id: "c" }] }],
+            state: { suggestions: [{ ...waiting("a"), pos: { seg: 0, index: 2 } }, waiting("b"), waiting("done", "started"), waiting("c"), waiting("gone")] },
+        },
+    };
+    let dispose!: () => void;
+    try {
+        const before = c.nodes.length;
+        c.root((d: () => void) => {
+            dispose = d;
+            c.SuggestJump({ handle, go: (turn: any) => went.push(turn.id), style: {} });
+        });
+        const pill = c.nodes.slice(before).find((n) => String(n.props.class).includes("jump-sg"))!;
+        // The newest first, then back; the started one and the one with no place and no turn here are passed over.
+        for (let i = 0; i < 4; i++) pill.props.onClick();
+        expect(went).toEqual(["t3", "t2", "t1", "t3"]);
+    } finally {
+        dispose?.();
         c.dispose();
     }
 });

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { ArrowDown, ArrowUpLeft, GitFork } from "lucide-solid";
 import type { Turn } from "@shared/protocol";
 import { fork, forkAnchor } from "../state/actions";
@@ -101,6 +101,9 @@ export function Transcript(p: { handle: SessionHandle; dock?: number; aside?: bo
     void loading.finally(() => setPlaced(placedAgain(p.handle.view.turns, saved!)));
     return <Show when={placed()} keyed>{(s) => <TranscriptView handle={p.handle} dock={p.dock} aside={p.aside} saved={s} />}</Show>;
 }
+
+/** "N suggested", over the end of the conversation: with the card it goes to (blocks/SuggestCard.tsx). */
+const SuggestJump = lazy(() => import("./blocks/SuggestCard").then((m) => ({ default: m.SuggestJump })));
 
 function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boolean; saved?: TranscriptPosition }) {
     // In a split (state/split.ts): Find is the focused pane's, a floating inspector is over the rightmost, and each
@@ -1481,26 +1484,32 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
 
     // A message found from ⌘K: its turn, briefly marked, with the find bar on what was searched.
     const [anchor, setAnchor] = createSignal<FindAnchor>();
-    const jump = (j: { role: FindAnchor["role"]; query: string }, turn: Turn | undefined) => {
-        if (!turn) return toast("That message isn't here any more.");
+    /** The turn shown, at its top and marked for a moment, or at what `within` finds in it (a suggested task's card, which marks itself). */
+    const bring = (turn: Turn, within?: () => HTMLElement | null | undefined) => {
         show(turn.id);
-        setAnchor({ turnId: turn.id, role: j.role });
-        setFindQuery(j.query);
-        openFind();
         afterLayout(() => {
-            const el = turnEls.get(turn.id);
+            const el = within?.() ?? turnEls.get(turn.id);
             if (!el || !scroller) return;
             scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - BAR_ROOM;
             // Those let go of there built before this frame is drawn (its scroll event comes after).
             nearNow();
             wrote();
             reading = capture();
+            if (within) return;
             el.classList.remove("flash");
             void el.offsetWidth;
             el.classList.add("flash");
             setTimeout(() => el.classList.remove("flash"), 1800);
         });
     };
+    const jump = (j: { role: FindAnchor["role"]; query: string }, turn: Turn | undefined) => {
+        if (!turn) return toast("That message isn't here any more.");
+        setAnchor({ turnId: turn.id, role: j.role });
+        setFindQuery(j.query);
+        openFind();
+        bring(turn);
+    };
+
     createEffect(() => {
         const j = jumpTarget();
         if (!j || j.sessionId !== p.handle.id || !turns().length) return;
@@ -1639,6 +1648,10 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                     </Show>
                     Latest
                 </button>
+            </Show>
+            {/* Its agent has suggested tasks: a way to a waiting card that's out of sight (loaded only then). */}
+            <Show when={p.handle.view.state.suggestions?.length}>
+                <SuggestJump handle={p.handle} go={bring} style={{ "--dock-h": dock(), "--over": floatOver() }} />
             </Show>
         </div>
     );

@@ -92,6 +92,12 @@ describe("an API model suggests a task", () => {
         expect(rt.snapshot().state.suggestions).toHaveLength(1);
         const again = turns(rt).at(-1)!.blocks.find((b: any) => b.t === "tool" && b.name === "SuggestTask") as any;
         expect(JSON.stringify(again)).toContain("is already suggested in this session");
+        // Where it says its turn is, is that turn and not the later one: a window goes to its card by it (as lib/find.ts turnAt).
+        const pos = rt.snapshot().state.suggestions![0]!.pos!;
+        const at = turns(rt).filter((t: any) => t.pos && (t.pos.seg < pos.seg || (t.pos.seg === pos.seg && t.pos.index <= pos.index))).at(-1)!;
+        expect(turns(rt)).toHaveLength(2);
+        expect(at.id).toBe(turns(rt)[0]!.id);
+        expect(at.blocks.some((b: any) => b.id === s[0]!.id)).toBe(true);
     });
 });
 

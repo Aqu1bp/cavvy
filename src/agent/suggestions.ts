@@ -257,8 +257,10 @@ export function shownSuggestions(records: Iterable<SuggestionRecord>): Suggestio
     const all = [...records].filter((r) => r.state !== "withdrawn").sort((a, b) => a.at - b.at);
     const resolved = all.filter((r) => r.state === "started" || r.state === "dismissed");
     const bare = new Set(resolved.slice(0, Math.max(0, resolved.length - SUGGEST_LIMITS.withPrompt)).map((r) => r.id));
-    return all.map(({ seg: _seg, msg: _msg, claimedAt, retaken: _retaken, ...r }) => ({
+    return all.map(({ seg, msg, claimedAt, retaken: _retaken, ...r }) => ({
         ...r,
+        // As turns say where they are: segments counted from 0, and the messages there were when its turn began or since.
+        pos: { seg: seg - 1, index: msg },
         state: r.state as SuggestionStatus,
         ...(r.state === "starting" && claimedAt ? { claimedAt } : {}),
         title: visible(r.title).text,
