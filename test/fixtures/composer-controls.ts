@@ -610,7 +610,7 @@ assert.equal(list.scrollTop, 20);
     end();
     end = offer("q2");
     assert.equal(ta.props.value, "", "the next card starts empty");
-    // A queued message handed back to edit isn't put in the answer: it waits for the card to go.
+    // A queued message handed back to edit isn't put in the answer: it's in the session's draft, under the card's.
     setHandedBack({ text: "queued one" });
     await Bun.sleep(0);
     assert.equal(ta.props.value, "", "not in the card's answer");

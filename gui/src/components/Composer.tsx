@@ -277,16 +277,17 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     createEffect(() => {
         const d = h()?.draft();
         if (d === undefined) return;
-        // It's a message, not the answer of the card that's up: it waits for the card to go.
-        if (answering()) return;
         // A steer waits for a send under way to clear what it sent, and for a command being typed to go.
-        if (d.after && restoreWaits(text(), sending())) return;
+        if (d.after && !answering() && restoreWaits(text(), sending())) return;
         h()!.setDraft(undefined);
         // Comments sent with it come back as comments, not as their markup.
         const back = splitComments(d.text);
         if (back.comments.length) reviewComments.restore(h()!.id, back.comments.map((c) => ({ ...c, ...aroundOf(h()!.id, c), id: newCommentId(), created: Date.now() })));
-        if (back.text) setText((t) => withDraft(t, back.text, d.after));
-        if (d.images?.length || d.files?.length) setAttachments((a) => [...a, ...fromWire(d.images, d.files)]);
+        // It's a message, not the answer of a card that's up: it goes in the session's own draft, under the card's.
+        if (back.text || d.images?.length || d.files?.length) {
+            const files = d.images?.length || d.files?.length ? fromWire(d.images, d.files) : [];
+            draft.edit(baseKey(), (now) => ({ text: back.text ? withDraft(now.text, back.text, d.after) : now.text, attachments: [...now.attachments, ...files] }));
+        }
         // Restored without focus while Settings covers it: that would take focus from what's typed there.
         requestAnimationFrame(() => {
             resize();

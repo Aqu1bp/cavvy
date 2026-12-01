@@ -151,5 +151,10 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
             if (!list.includes(which)) putStashes(k, [...list.slice(0, at), which, ...list.slice(at)]);
         };
     };
-    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, clearSent, putBack, holds, stashes, pushStash, takeStash, dropStash };
+    /** Changes the draft kept under `k`, shown or not (a session's message under a card's answer), and saves it. */
+    const edit = (k: string, change: (d: Draft) => Draft) => {
+        if (disposed || wasDeleted(k)) return;
+        putDraft(k, change(shows(k) ? draft() : { text: composerStorage.draft(k), attachments: composerDrafts.get(k)?.attachments ?? [] }));
+    };
+    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, clearSent, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
 }
