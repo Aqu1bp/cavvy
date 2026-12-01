@@ -418,6 +418,13 @@
     color: var(--amber);
 }
 
+/* Tasks its agent suggested, waiting for you: "1 suggested", where the row's time is. (Only .srow-meta has this tone:
+   the short selector keeps the startup styles within their budget.) */
+[data-tone="suggest"] {
+    color: var(--text-2);
+    font-weight: 500;
+}
+
 .srow-pin {
     align-self: center;
     color: var(--text-4);

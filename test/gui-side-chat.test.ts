@@ -84,7 +84,9 @@ describe("/btw on Home, with no session yet", () => {
     });
 
     test("on another machine, it isn't asked there unseen: the box keeps it and a note says why", async () => {
-        const there = { call: async () => ({}) } as never;
+        // Its lists are lists: what it answers is kept for "box" in the app's store, which the other test files run in
+        // the same process share (test/gui-suggest-card.test.ts starts a task on a "box" too).
+        const there = { call: async (method: string) => (method === "models.list" || method === "providers.list" ? [] : {}) } as never;
         const call = spyOn(rpc, "call");
         try {
             homeOnLink("box", "/work/app", there);

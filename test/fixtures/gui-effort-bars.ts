@@ -9,7 +9,7 @@ const key = (k: string) => ({ key: k, metaKey: false, ctrlKey: false, altKey: fa
 const source = () => readFileSync(new URL("../../gui/src/components/ModelPicker.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 
 test("EffortSlider: the knob at the value, a dot per level, hover grows the one a click would pick, applies on click, drag and keys", () => {
-    const Slider = component(source(), "EffortSlider", { effortAt, effortKey });
+    const Slider = component(source(), "EffortSlider", { effortAt, effortKey, pickerSlot: {} });
     const levels = effortLevels({ effortLevels: ["low", "medium", "high", "xhigh"] });
     const [value, setValue] = solid.createSignal<string | undefined>("medium");
     const picked: string[] = [];
@@ -86,7 +86,7 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
 });
 
 test("EffortSlider: a secondary or middle press changes nothing and starts no drag", () => {
-    const Slider = component(source(), "EffortSlider", { effortAt, effortKey });
+    const Slider = component(source(), "EffortSlider", { effortAt, effortKey, pickerSlot: {} });
     const levels = effortLevels({ effortLevels: ["low", "medium", "high", "xhigh"] });
     const picked: string[] = [];
     const root = node("root");
@@ -143,6 +143,7 @@ test("the model picker's effort: a change the server refuses goes back to the le
     // The model picker holds the effort now: it opens on the slider, under the model's name, and the level in force
     // follows the name on the button ("Opus 5.5 xhigh").
     const Picker = component(source(), "ModelPicker", {
+        pickerSlot: {},
         app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
         Menu: (p: { open: boolean; children: unknown }) => solid.createMemo(() => (p.open ? p.children : null)),
         menuIndex: () => 0, menuTypeahead: () => () => -1, comparePicks: () => undefined, setComparePicks: stub, planLimitKey: () => "", meterOf: () => undefined, nearLimit: () => undefined, limitBadge: () => "", planTitle: () => ({ title: "", plan: "" }), limitFor: () => undefined, limitName: () => "", covers: () => false, resolvedOn: () => undefined, servedFor: () => ({}),

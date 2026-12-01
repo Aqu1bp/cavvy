@@ -18,7 +18,7 @@ import { redactedError } from "./git-handles";
 import { sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
-import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type TurnOther } from "./protocol";
+import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type StartTaskResult, type SuggestedBy, type SuggestionAction, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
 import { limitAccountLabel, mergeLimits, type MergeHow } from "../backends/limits";
 import { Terminals } from "./terminals";
@@ -34,8 +34,8 @@ import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
 import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
 import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustIsOwn, trustUntilExit } from "../config/trust";
-import { fireHooks } from "../agent/hooks";
-import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, newSessionId, type Line } from "../agent/session";
+import { fireHooks, hooksFor } from "../agent/hooks";
+import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
 import { isFollowUp } from "../agent/queue-store";
 import { loadCustomCommands, pluginCommandFor, type CustomCommand } from "../commands/custom";
@@ -63,7 +63,7 @@ import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials
 import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
 import { gitRoot, gitBranch } from "../util/git";
-import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runRemoval, suggestBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
+import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
 import { readRegular } from "./git-changes";
@@ -83,16 +83,18 @@ import { onDesktopHostChange } from "../browser/host";
 import { SocksForward, type BrowserProxy } from "../servers/socks";
 import { isReadOnly, type ToolResult } from "../tools/types";
 import type { LentCall, LentResult } from "../servers/watch";
-import { peerOps, type PeerHost } from "./session-peers";
-import { checkMessage, narrowerMode, PeerError, type FarPeers } from "../agent/peers";
+import { askedModel, peerOps, type PeerHost } from "./session-peers";
+import type { TurnEndReason } from "../agent/agent";
+import { knownOf, quotedTitle, SUGGEST_LIMITS, taskSlug, type KnownSuggestion } from "../agent/suggestions";
+import { checkMessage, narrowerMode, PeerError, projectOf, type FarPeers } from "../agent/peers";
 import { findMatch } from "../permissions/rules";
-import { getServer, listServers, requireServer } from "../servers/store";
+import { getServer, listServers, requireServer, SERVER_NAME } from "../servers/store";
 import type { WakeMemory } from "../agent/wakes";
 import { forkUiLogSoon, readSegments, readUiLogSoon, type UiLog } from "./history";
 import { CLI_SOURCES, findCliSession, listCliSessions, readCliTranscript, validCliId, type CliSource } from "./cli-sessions";
 import { cavvyLinks, importModel, keepCliLinks, keepSideChatLinks, linkKey, writeImportedSession, type CavvyLinks } from "./cli-import";
 import { CODEX_CLIENT_NAME } from "../backends/codex";
-import { checkId, claimForDelete, listTrash, locateSession, purgeTrash, restoreSession, trashSession, type SessionFlags } from "./session-delete";
+import { checkId, claimForDelete, listTrash, locateSession, purgeTrash, removeUnsavedSession, restoreSession, trashSession, type SessionFlags } from "./session-delete";
 import { searchSessions, warmSearch } from "./search";
 import { usageDays, usageSummary } from "./usage";
 import { askMachines, USAGE_GRACE_MS, withMachines, type Asked } from "./usage-machines";
@@ -181,6 +183,8 @@ export interface EngineOptions {
     listModels?: typeof listAllModels;
     /** How long a session no window shows waits to be closed once it has nothing to do (tests shorten it). */
     unloadAfterMs?: number;
+    /** For tests: TASK_VERDICT_MAX_MS. */
+    taskVerdictMaxMs?: number;
     /** For tests: GUEST_IDLE_MS. */
     guestIdleMs?: number;
     /** For tests: SIDE_CHAT_UNDO_MS. */
@@ -313,6 +317,17 @@ interface GuiStore extends SnoozeStore, SettleStore {
     runs?: RunRecord[];
     /** Worktrees removed with nothing in them as their sessions were archived (archiveAndRemove), by session, oldest first: made again as the session's opened. */
     unusedRemoved?: Record<string, UnusedRemoved>;
+    /** Sessions started from suggested tasks (tasks.start), by their origin key, newest first: a repeat start finds its session. */
+    suggestedTasks?: { key: string; session: string; at: number }[];
+    /**
+     * Suggested tasks' sessions whose first prompt a hook refused after the start was answered: listed while nothing is
+     * said in them, and `text`, that prompt, put back in a window's composer until one has it (then dropped).
+     */
+    taskDrafts?: { session: string; text?: string; at: number }[];
+    /** Worktrees a suggested task's start made and then failed, by origin key, with the commit each was left at. */
+    taskWorktrees?: { key: string; path: string; branch: string; commit: string; at: number }[];
+    /** What sessions have suggested, by repository, newest sessions first: what the other sessions there are told (suggestionsKept). */
+    suggested?: KnownSuggestion[];
 }
 
 /** `restoredAt`: its Git entry's time once it's made again (putBackWorktree), till its session's opened. */
@@ -321,6 +336,17 @@ interface UnusedRemoved { main: string; path: string; marker: WorktreeMarker; re
 
 /** Worktrees removed as unused remembered; an older one's session can't be opened again (its folder's gone), as before. */
 const MAX_UNUSED_REMOVED = 500;
+
+/** Started suggested tasks remembered (each one's session also says so, in its file). */
+const MAX_SUGGESTED_TASKS = 500;
+/** Refused first prompts kept for their sessions (GuiStore.taskDrafts). */
+const MAX_TASK_DRAFTS = 20;
+/** Failed starts' worktrees remembered (GuiStore.taskWorktrees). */
+const MAX_TASK_WORKTREES = 50;
+/** How long a suggested task's start waits past its longest UserPromptSubmit hook timeout for their verdict (startTaskOnce). */
+const TASK_VERDICT_MARGIN_MS = 3_000;
+/** And at most: a hook with no timeout set has a longer default (60 s for a command). */
+const TASK_VERDICT_MAX_MS = 30_000;
 
 /** Runs remembered; an older run's sessions are listed on their own. */
 const MAX_RUNS = 50;
@@ -337,12 +363,20 @@ function runOutcome(rt: Runtime): RunOutcome {
     return rt.lastTurnStatus === "done" ? "done" : "stopped";
 }
 
+/** How many suggestions wait for the user in each session, as last kept (suggestionsKept) and while they still count. */
+function waitingBySession(store: GuiStore): Map<string, number> {
+    const out = new Map<string, number>();
+    const since = Date.now() - SUGGEST_LIMITS.knownMs;
+    for (const k of store.suggested ?? []) if (k.state === "pending" && k.at >= since && !k.trashed) out.set(k.session, (out.get(k.session) ?? 0) + 1);
+    return out;
+}
+
 /** The store's lists as sets, for asking about many sessions at once. */
-type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string> };
+type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string>; /** Suggestions waiting for the user, by session (GuiStore.suggested): a row's count while its session isn't open. */ waiting: Map<string, number> };
 let listsOf: { store: GuiStore; lists: StoreLists } | undefined;
 function storeLists(store: GuiStore): StoreLists {
     // The store read is frozen and kept until the file changes: so are these.
-    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []) } };
+    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []), waiting: waitingBySession(store) } };
     return listsOf.lists;
 }
 
@@ -969,6 +1003,7 @@ export class Engine {
     }
 
     notify(rt: Runtime, kind: "done" | "permission" | "question" | "plan" | "error", body: string) {
+        if (this.decidingTasks.has(rt.id)) return;
         if (rt.guestOf !== undefined) return this.notifyLent(rt, rt.guestOf, kind, body);
         // A side chat is shown in its parent's panel: its tab says it's waiting, not a notification.
         if (rt.side) return this.sessionChanged(rt);
@@ -985,9 +1020,11 @@ export class Engine {
         void fireHooks(rt.settings(), "Notification", { session_id: rt.id, message, kind, notification_type: kind }, rt.ws.cwd, () => {});
     }
 
-    sessionChanged(rt: Runtime) {
+    /** `listed`: its row is in the windows whatever it holds now (a rewind emptied it). */
+    sessionChanged(rt: Runtime, listed = false) {
         // Working (a turn running, not waiting for the user): the computer stays awake (src/agent/keep-awake.ts).
         keepAwake.set(rt, rt.status === "running");
+        if (this.decidingTasks.has(rt.id)) return;
         // One that lends to a session on a server is never listed: what it asks shows in that session (lentChanged).
         if (rt.guest) return this.lentChanged(rt);
         // A side chat isn't listed: its parent's tab shows how it is.
@@ -997,7 +1034,8 @@ export class Engine {
             return parent?.sideChat === rt.id ? parent.sideChatChanged(rt.id, rt.status) : undefined;
         }
         // An empty new session isn't listed. A turn can end with nothing in the history (a !command, a prompt a hook blocked): its row has to hear that it ended.
-        if (!rt.session.messageCount && !rt.busy && rt.firstPrompt() === undefined) return;
+        // So does one emptied by a rewind (its suggested count goes), and a suggested task's, whose card opens it.
+        if (!listed && !rt.session.messageCount && !rt.busy && rt.firstPrompt() === undefined && !this.summarySent.has(rt.id) && !rt.session.meta.suggestedBy) return;
         const member = readStore().runs?.flatMap((r) => r.sessions).find((s) => s.id === rt.id);
         const outcome = runOutcome(rt);
         if (member && member.outcome !== outcome) updateStore((s) => {
@@ -1403,6 +1441,7 @@ export class Engine {
             model: rt.session.model,
             live: true,
             ...(rt.session.meta.from ? { from: rt.session.meta.from } : {}),
+            ...(rt.suggestedCount ? { suggested: rt.suggestedCount } : {}),
             run: run ? { ...run, outcome: runOutcome(rt) } : undefined,
             ...snoozeOf(rt.id, lists),
         };
@@ -1414,11 +1453,30 @@ export class Engine {
         const arch = lists.archived;
         const out = new Map<string, SessionSummary>();
         // Only the list asked for is read: the other side of `archived` grows with history.
-        for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived })) {
-            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.from ?? s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, ...(s.from ? { from: s.from } : {}), run: runs.get(s.id), ...snoozeOf(s.id, lists) });
+        for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived && !this.decidingTasks.has(s.id) })) {
+            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.from ?? s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, ...(s.from ? { from: s.from } : {}), run: runs.get(s.id), ...(lists.waiting.get(s.id) ? { suggested: lists.waiting.get(s.id) } : {}), ...snoozeOf(s.id, lists) });
         }
+        // A suggested task's session with only its refused prompt (in its composer): listed, though nothing's said in it
+        // (the list is cut to `limit` below, as the rest are). One deleted since, or listed as any other now (something
+        // was said in it), is forgotten.
+        const gone: string[] = [];
+        for (const d of readStore().taskDrafts ?? []) {
+            if (out.has(d.session)) gone.push(d.session);
+            if (out.has(d.session) || this.runtimes.has(d.session) || arch.has(d.session) !== archived) continue;
+            const file = findSessionAnywhere(d.session);
+            const label = file && sessionLabel(file);
+            if (!label || !label.cwd) {
+                if (!file) gone.push(d.session);
+                continue;
+            }
+            out.set(d.session, { id: d.session, cwd: label.cwd, projectName: basename(label.cwd) || label.cwd, title: label.title, createdAt: d.at, updatedAt: d.at, messages: 0, status: "idle", pinned: pinned.has(d.session), archived: arch.has(d.session), settled: settled.has(d.session), live: false });
+        }
+        if (gone.length) updateStore((s) => {
+            s.taskDrafts = (s.taskDrafts ?? []).filter((d) => !gone.includes(d.session));
+        });
         for (const rt of this.runtimes.values()) {
-            if (rt.guest || rt.side || (!rt.session.messageCount && !rt.busy) || arch.has(rt.id) !== archived) continue;
+            // A suggested task's session is listed while it's loaded, empty too (a refused prompt back in its composer): its card opens it.
+            if (rt.guest || rt.side || this.decidingTasks.has(rt.id) || (!rt.session.messageCount && !rt.busy && !rt.session.meta.suggestedBy) || arch.has(rt.id) !== archived) continue;
             // By when it last worked, which its file can't say yet while it works (Session.worked writes a line a minute).
             out.set(rt.id, this.summaryOf(rt, lists));
         }
@@ -1482,7 +1540,7 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; suggestedBy?: SuggestedBy } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
@@ -1490,6 +1548,7 @@ export class Engine {
         // Kept in its first line, so it lasts through compaction and restarts (StartSession's bound on chains).
         if (opts.startedBy) session.meta.startedBy = opts.startedBy;
         if (opts.from) session.meta.from = opts.from;
+        if (opts.suggestedBy) session.meta.suggestedBy = opts.suggestedBy;
         // Apply inherited selections before Runtime starts model setup; native threads stay fresh.
         for (const [provider, id] of Object.entries(opts.accounts ?? {})) session.setAccount(provider, id);
         const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.defaultMode(ws);
@@ -1927,6 +1986,10 @@ export class Engine {
             throw e;
         }
         this.runtimes.set(rt.id, rt);
+        // A start of one of its suggestions left halfway: started, if a session here took it, or waiting again.
+        rt.settleStarting((key) => (this.startingTasks.has(key) ? "running" : this.taskStartedFor(key)));
+        // What it suggested, as it is now: for the other sessions in its repository, and for its row while it isn't open.
+        this.suggestionsKept(rt);
         // Deleted a moment ago and put back: its side chat comes back with it.
         const kept = this.closedSideChats.get(id);
         if (kept?.deleted && this.runtimes.get(kept.rt.id) === kept.rt) {
@@ -1974,8 +2037,9 @@ export class Engine {
         this.summarySent.delete(id);
         if (this.turnsRunning.has(id)) this.idleNow(id);
         // Nothing of it was ever saved (only a ! command ran in it, say): there's no file to open it from again,
-        // so the windows that list it are told it's gone, not left with a row that opens nothing.
-        if (!existsSync(rt.session.path)) this.broadcast({ type: "sessions.remove", id });
+        // so the windows that list it are told it's gone, not left with a row that opens nothing. None was told of
+        // one a suggested start discards.
+        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) this.broadcast({ type: "sessions.remove", id });
         const own = rt.session.meta.from && !rt.session.messages.length && rt.session.made.some((m) => within(m.path)(rt.ws.cwd));
         const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides])
             .then(async () => {
@@ -2191,6 +2255,11 @@ export class Engine {
                 keepCliLinks([file]);
                 trashSession(id, flags);
                 trashed = true;
+                // What it suggested doesn't count as suggested for the other sessions in its repository while it's in
+                // the trash: kept, for when it's put back (session.restore).
+                if (readStore().suggested?.some((k) => k.session === id)) updateStore((s) => {
+                    s.suggested = (s.suggested ?? []).map((k) => (k.session === id ? { ...k, trashed: true as const } : k));
+                });
             } finally {
                 release();
             }
@@ -2533,6 +2602,368 @@ export class Engine {
     }
 
     // -----------------------------------------------------------------------
+    // Suggested tasks: a session started from another's suggestion, on this machine, as the user
+
+    /** Starts under way, by origin key: a second call for the same one waits for the first's session. */
+    private startingTasks = new Map<string, Promise<StartTaskResult>>();
+    /** Sessions a suggested task made whose first prompt a UserPromptSubmit hook refused: Start again makes another. */
+    private refusedTasks = new Set<string>();
+    /** Sessions a suggested task's start hasn't decided on yet (startTaskOnce): not listed, shown or notified of. */
+    private decidingTasks = new Set<string>();
+    /**
+     * A session's suggestions as they are now, kept for the other sessions in its repository: their agents are told of
+     * them (Runtime.tellSuggested) and a same-titled one from there is refused, so a problem every session meets (a
+     * test failing on the base branch) is one card, not one a session. Written only when they changed.
+     */
+    suggestionsKept(rt: Runtime) {
+        if (rt.side || rt.guest) return;
+        const had = (readStore().suggested ?? []).filter((k) => k.session === rt.id);
+        // Nothing suggested, nothing kept: the usual case, asked before every prompt.
+        if (!rt.session.suggestions.size && !had.length) return;
+        const now = knownOf(projectOf(rt.ws.cwd), rt.id, rt.session.suggestions.values(), rt.title);
+        if (JSON.stringify(had) === JSON.stringify(now)) return;
+        const since = Date.now() - SUGGEST_LIMITS.knownMs;
+        updateStore((s) => {
+            s.suggested = [...now, ...(s.suggested ?? []).filter((k) => k.session !== rt.id && k.at >= since)].slice(0, SUGGEST_LIMITS.known);
+        });
+    }
+
+    /** What's been suggested in `cwd`'s repository and still counts (SUGGEST_LIMITS.knownMs), by any session. */
+    suggestedIn(cwd: string): KnownSuggestion[] {
+        const all = readStore().suggested;
+        if (!all?.length) return [];
+        const project = projectOf(cwd);
+        const since = Date.now() - SUGGEST_LIMITS.knownMs;
+        return all.filter((k) => k.project === project && k.at >= since && !k.trashed);
+    }
+
+    /** The windows each kept refused prompt was sent to (keepRefusedPrompt): each is sent it once. */
+    private taskDraftSent = new Map<string, { clients: WeakSet<EngineClient>; windows: Set<string> }>();
+
+    /** The session a suggested task was started as here (loaded, or saved), by its origin key. */
+    taskStartedFor(key: string): { sessionId: string; title: string; cwd: string } | undefined {
+        for (const rt of this.runtimes.values()) {
+            // One whose first prompt a hook refused doesn't count: Start again makes another.
+            if (rt.session.meta.suggestedBy?.key === key && !this.refusedTasks.has(rt.id)) return { sessionId: rt.id, title: rt.title ?? "", cwd: rt.ws.cwd };
+        }
+        const known = readStore().suggestedTasks?.find((t) => t.key === key);
+        const file = known && findSessionAnywhere(known.session);
+        if (!known || !file) return undefined;
+        const label = sessionLabel(file);
+        return { sessionId: known.session, title: label.title, cwd: label.cwd ?? "" };
+    }
+
+    /**
+     * A suggested task's first prompt, refused once its start was answered, goes back in its composer and is kept: the
+     * session is put on disk (nothing else is in it yet) and listed, and opened again it has the prompt back, so the
+     * card's Open finds it after it's closed or Cavvy restarts.
+     */
+    private keepRefusedPrompt(rt: Runtime, prompt: string) {
+        if (!rt.session.keepFile()) this.o.log?.(`suggested task ${rt.id}: couldn't keep its session on disk`);
+        // Kept as a transcript keeps what's said: redacted.
+        const text = redact(prompt);
+        updateStore((s) => {
+            s.taskDrafts = [{ session: rt.id, text, at: Date.now() }, ...(s.taskDrafts ?? []).filter((d) => d.session !== rt.id)].slice(0, MAX_TASK_DRAFTS);
+        });
+        const sent = { clients: new WeakSet<EngineClient>(), windows: new Set<string>() };
+        this.taskDraftSent.set(rt.id, sent);
+        for (const c of this.clients) {
+            if (!c.subs.has(rt.id)) continue;
+            sent.clients.add(c);
+            if (c.window) sent.windows.add(c.window);
+        }
+        this.draft(rt, text);
+        this.sessionChanged(rt);
+    }
+
+    /**
+     * The refused first prompt kept for `rt`, for `client` opening it: once to each window, until a window's box has it
+     * (the window keeps it from there: session.draft) or something is said in it. Opened afresh, a connection that
+     * wasn't sent it is (a reloaded window has lost what it held); `resumed`, a window back after its connection
+     * dropped still has what it was sent, so it's sent it only if it wasn't, on any of its connections.
+     */
+    private taskDraftFor(rt: Runtime, client: EngineClient, resumed = false): string | undefined {
+        const d = readStore().taskDrafts?.find((x) => x.session === rt.id);
+        if (!d) return undefined;
+        if (rt.session.messageCount) return void this.forgetTaskDraft(rt.id);
+        if (!d.text) return undefined;
+        const sent = this.taskDraftSent.get(rt.id) ?? { clients: new WeakSet<EngineClient>(), windows: new Set<string>() };
+        this.taskDraftSent.set(rt.id, sent);
+        if (sent.clients.has(client) || (resumed && client.window && sent.windows.has(client.window))) return undefined;
+        sent.clients.add(client);
+        if (client.window) sent.windows.add(client.window);
+        return d.text;
+    }
+
+    /** `delivered`: a window's box has the prompt; the session stays listed (nothing's said in it yet). */
+    private forgetTaskDraft(id: string, delivered = false) {
+        this.taskDraftSent.delete(id);
+        if (!readStore().taskDrafts?.some((x) => x.session === id && (!delivered || x.text !== undefined))) return;
+        updateStore((s) => {
+            s.taskDrafts = delivered ? (s.taskDrafts ?? []).map((x) => (x.session === id ? { session: x.session, at: x.at } : x)) : (s.taskDrafts ?? []).filter((x) => x.session !== id);
+        });
+    }
+
+    /**
+     * A worktree a failed start of `key` made, to go on in: the one at `path` (the window's, from that start's answer),
+     * or else the one remembered for `key` (the window lost it: a reload). Only one a start of this suggestion made and
+     * remembered (another's is never shared), while
+     * it's there at the commit it was left at (no commits since), with no changes in it and no session in it (open
+     * here, closing, or held by a terminal). Otherwise forgotten, and a start makes its own.
+     */
+    private async reusableTaskWorktree(key: string, path?: string): Promise<string | undefined> {
+        const all = readStore().taskWorktrees ?? [];
+        const w = all.find((x) => x.key === key && (!path || resolve(x.path) === resolve(path) || realPath(x.path) === realPath(path)));
+        if (!w) return undefined;
+        const folders = [...[...this.runtimes.values()].flatMap((r) => r.folders), ...[...this.closingIn.values()].flat(), ...heldSessionFolders()];
+        const clean =
+            isDir(w.path) &&
+            !folders.some(within(w.path)) &&
+            (await headOf(w.path)) === w.commit &&
+            (await runGitAsync(w.path, ["status", "--porcelain"], 10_000).catch(() => undefined).then((r) => r?.code === 0 && !r.timedOut && !r.stdout.trim()));
+        if (clean) return w.path;
+        updateStore((s) => {
+            s.taskWorktrees = (s.taskWorktrees ?? []).filter((x) => x !== w && x.path !== w.path);
+        });
+        return undefined;
+    }
+
+    /** A model this machine has, and an effort it takes: refused (model_unavailable, effort_unavailable) before anything is made. */
+    private async checkTaskModel(ref: string, effort: string | undefined): Promise<void> {
+        let asked: ReturnType<typeof askedModel>;
+        try {
+            asked = askedModel(this.peerHost(), ref);
+            await clientFor(asked.provider);
+        } catch (e) {
+            if (e instanceof PeerError || !(e instanceof RpcError)) throw new RpcError("That model isn't available here. Pick another.", "model_unavailable");
+            throw e;
+        }
+        if (effort && !(asked.efforts ?? []).includes(effort as Effort)) throw new RpcError(`That model doesn't take ${effort} effort. Pick another.`, "effort_unavailable");
+    }
+
+    /**
+     * tasks.start: a suggested task as a new session here, started by the user (the window that asks is theirs). Not a
+     * session's own start (session-peers.ts): no startedBy, no hourly bound. Never relayed, and never among what a
+     * server may ask the user's computer for (far-peers.ts). One with the same origin key started before is returned
+     * instead (`existing`). Checks first (folder, trust, model, effort), then as implementPlan does: a worktree when
+     * asked (on fix/<slug>, -2, -3 where taken), the session there in the folder's default mode (as session.create
+     * without one), its title, and the prompt as the user's message.
+     */
+    private async startTask(client: EngineClient, p: Record<string, any>): Promise<StartTaskResult> {
+        // What the window says of the suggesting session (another machine's word, when it's on a server) goes into the
+        // new session unseen: held to the shapes it has, shown as it is.
+        const o = (p.origin && typeof p.origin === "object" ? p.origin : {}) as Record<string, unknown>;
+        const session = text(o.session, "origin.session", 200);
+        const key = text(o.key, "origin.key", 400);
+        if (!/^(?:[\w.-]{1,40}\/)?[\w.-]{1,120}$/.test(session) || !key.startsWith(`${session}#`) || !/^[\w.:-]{1,200}$/.test(key.slice(session.length + 1))) throw new RpcError("That names no suggestion to start.", "invalid");
+        const machine = typeof o.machine === "string" ? o.machine.trim() : "";
+        if (machine && !SERVER_NAME.test(machine)) throw new RpcError("That names no machine.", "invalid");
+        const origin: SuggestedBy = {
+            key,
+            session,
+            title: visible((typeof o.title === "string" ? o.title : "").replace(/\s+/g, " ").trim().slice(0, 120)).text,
+            ...(machine ? { machine } : {}),
+        };
+        const running = this.startingTasks.get(origin.key);
+        if (running) return { ...(await running), existing: true };
+        const start = this.startTaskOnce(client, p, origin).finally(() => this.startingTasks.delete(origin.key));
+        this.startingTasks.set(origin.key, start);
+        return start;
+    }
+
+    private async startTaskOnce(client: EngineClient, p: Record<string, any>, origin: SuggestedBy): Promise<StartTaskResult> {
+        const before = this.taskStartedFor(origin.key);
+        if (before) return { ...before, existing: true };
+        if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
+        const title = text(p.title, "title", 200).replace(/\s+/g, " ").trim().slice(0, SUGGEST_LIMITS.title);
+        // The user may have added to the agent's prompt: more than it may write, still bounded.
+        const prompt = text(p.prompt, "prompt", 20_000).trim();
+        if (!title || !prompt) throw new RpcError("Give it a title and a prompt.", "invalid");
+        const ref = text(p.model, "model", 300);
+        const effort = optText(p.effort, "effort", 20);
+        if (effort && !EFFORT_LEVELS.includes(effort as Effort)) throw new RpcError(`${effort} isn't an effort level.`, "effort_unavailable");
+        const cwd = resolve(expandHome(text(p.cwd, "cwd", 4096)));
+        if (!isDir(cwd)) throw new RpcError(`No folder ${cwd} here.`, "no_folder");
+        // A folder with configuration that runs commands needs the user's trust first (as opening it would).
+        try {
+            this.workspaceFor(cwd);
+        } catch (e) {
+            if (e instanceof RpcError && e.code === "needs_trust") throw new RpcError(e.message, "needs_trust", e.folder ?? cwd);
+            throw e;
+        }
+        await this.checkTaskModel(ref, effort);
+        const suggester = origin.machine ? undefined : this.runtimes.get(origin.session);
+        const asked = optText(p.resume, "resume", 4096);
+        // The worktree the window names (from an earlier failed start's answer), held to the same checks as one this
+        // machine remembers for when the window lost it (a reload while it ran).
+        const resume = asked || p.worktree === true ? await this.reusableTaskWorktree(origin.key, asked) : undefined;
+        let made: { path: string; branch: string; commit?: string } | undefined;
+        if (p.worktree === true || asked) {
+            const top = gitRoot(cwd);
+            if (!top) throw new RpcError("This folder isn't in a Git repository, so it can't have a worktree.", "not_git");
+            try {
+                const w = resume ? listWorktrees(cwd).find((x) => x.managed && x.exists && x.branch && (resolve(x.path) === resolve(resume) || realPath(x.path) === realPath(resume))) : undefined;
+                if (w) made = { path: w.path, branch: w.branch! };
+                else {
+                    // None asked for, or the one asked for or remembered is gone or can't be gone on in (see reusableTaskWorktree): a new one.
+                    const r = await createWorktreeWithHooks({ path: cwd, branch: taskBranch(cwd, taskSlug(title)) }, this.o.log);
+                    made = { path: r.path, branch: r.branch, commit: r.commit };
+                }
+            } catch (e) {
+                if (e instanceof RpcError && e.code === "needs_trust") throw e;
+                throw new RpcError(`The worktree couldn't be made: ${redact((e as Error).message)}`, "worktree_failed");
+            }
+        }
+        // Where the suggester worked, relative to its repository, in the new worktree too (as implementPlan does).
+        let there = cwd;
+        if (made) {
+            const top = gitRoot(cwd)!;
+            const sub = relative(realPath(top), realPath(cwd));
+            const candidate = sub && sub !== ".." && !sub.startsWith(`..${sep}`) && !isAbsolute(sub) ? join(made.path, sub) : "";
+            there = candidate && isDir(candidate) && isInside(realPath(candidate), realPath(made.path)) ? candidate : made.path;
+        }
+        // Opened without its configuration, at the user's word: so is the worktree made from it (as a run's are,
+        // runs.ts), not asked about again by its own path.
+        if (made && this.declined.has(cwd)) for (const dir of [made.path, there]) this.declined.add(resolve(dir));
+        const worktree = made ? { path: made.path, branch: made.branch } : undefined;
+        // Kept until a start of it succeeds, with the commit it's at (one gone on in is at the commit it was left at).
+        const commit = made && (made.commit ?? (await headOf(made.path)));
+        if (made && commit) {
+            const entry = { key: origin.key, path: made.path, branch: made.branch, commit, at: Date.now() };
+            updateStore((s) => {
+                s.taskWorktrees = [entry, ...(s.taskWorktrees ?? []).filter((x) => x.key !== origin.key && x.path !== entry.path)].slice(0, MAX_TASK_WORKTREES);
+            });
+        }
+        const failed = (e: unknown, sessionId?: string, code?: string): StartTaskResult => {
+            const c = code ?? (e instanceof RpcError ? e.code : undefined);
+            return { sessionId, title, cwd: there, ...(worktree ? { worktree } : {}), failed: { message: redact((e as Error).message), ...(c ? { code: c } : {}), ...(c === "needs_trust" ? { folder: (e as RpcError).folder ?? there } : {}) } };
+        };
+        let next: Runtime;
+        try {
+            // On the suggesting session's Claude Code and Codex accounts, when it's on this machine.
+            const accounts = suggester ? Object.fromEntries(ACCOUNT_PROVIDERS.map((provider) => [provider, suggester.session.accountId(provider)])) : undefined;
+            // No mode: the folder's default, as a session the user makes there gets (session.create).
+            next = await this.createSession(there, { accounts, suggestedBy: origin });
+        } catch (e) {
+            if (!made) throw e;
+            return failed(e);
+        }
+        // Not listed, shown or notified of until this start has decided on it: it may go (a refused prompt, below).
+        this.decidingTasks.add(next.id);
+        // Failed once it's made: it goes (nothing is in it), so Start again makes it afresh; a worktree stays, to resume.
+        const abandon = async (e: unknown, code: string): Promise<StartTaskResult> => {
+            this.runtimes.get(next.id) === next && (await this.unload(next).catch(() => undefined));
+            // What it left beside it (its ui log, file history) goes too: it never was a session of the user's.
+            try {
+                removeUnsavedSession(dirname(next.session.path), next.id);
+            } catch (err) {
+                this.o.log?.(`suggested task ${next.id}: ${redact((err as Error).message)}`);
+            }
+            this.refusedTasks.delete(next.id);
+            this.decidingTasks.delete(next.id);
+            const r = failed(e, undefined, code);
+            if (!made) throw new RpcError(r.failed!.message, code);
+            return r;
+        };
+        let modelSet: boolean;
+        try {
+            modelSet = await next.setModel(ref, { quiet: true });
+        } catch (e) {
+            return await abandon(e, "send_failed");
+        }
+        if (!modelSet) return await abandon(new Error("That model isn't available here. Pick another."), "model_unavailable");
+        /** The reason a UserPromptSubmit hook refused the prompt while this start waited for them. */
+        let blocked: string | undefined;
+        /** Refused, and its run ended with nothing kept or waiting in the session: it goes. */
+        let discard = false;
+        try {
+            if (effort) next.setEffort(effort as EffortLevel);
+            next.rename(title);
+            // The user's message as they sent it from the card; the agent is told where it came from, beside it (a
+            // reminder: nothing in it is read as the user's, its @mentions included).
+            // As this machine names that session: on another one, by that machine's name.
+            const from = origin.machine && !origin.session.includes("/") ? `${origin.machine}/${origin.session}` : origin.session;
+            const note = [`This task was suggested by the agent in session ${from} (“${quotedTitle(origin.title)}”) while it worked on something else; the user started it. To ask that agent what it saw, you can send a message to session ${from} (SendToSession, or send_to_session among Cavvy's tools); it may be refused.`];
+            // What that session has put to the user besides this one (waiting, started or dismissed): each has its card
+            // there, so it isn't suggested again from here. Known when that session is on this machine.
+            const own = origin.key.slice(origin.session.length + 1);
+            const listed = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").slice(-SUGGEST_LIMITS.pending) : [];
+            const said = (rs: typeof listed) => rs.map((r) => `“${quotedTitle(r.title)}”`).join(", ");
+            // One that was started may come up again once that work is done, as the tool allows: the others not.
+            const others = listed.filter((r) => r.state !== "started");
+            const begun = listed.filter((r) => r.state === "started");
+            // Told here: not again by what every session in the repository is told (Runtime.tellSuggested).
+            if (suggester) next.knowsSuggestions(suggester.id, listed.map((r) => r.id));
+            if (others.length) note.push(`That session has also suggested ${others.length === 1 ? "this" : "these"} to the user, each as its own card: ${said(others)}. Don't suggest ${others.length === 1 ? "it" : "them"} again from here.`);
+            if (begun.length) note.push(`Started from that session, and worked on in ${begun.length === 1 ? "its" : "their"} own ${begun.length === 1 ? "session" : "sessions"}: ${said(begun)}. Suggest ${begun.length === 1 ? "it" : "one"} again only if that work is finished and the problem is still there.`);
+            // The suggester's prompt names the checkout it worked in.
+            const top = made && gitRoot(cwd);
+            if (made && top) note.push(`You're working in a new worktree of ${top}, at ${made.path}: paths in ${top} outside this worktree mean the same files here.`);
+            next.agent?.addReminder(note.join("\n\n"));
+            // A UserPromptSubmit hook may refuse it before it's kept. With such hooks this start waits for them (up to
+            // a bound), and a refusal is its failure: the session goes, and the card says why. Refused after that (a
+            // slow hook), or once something else was sent to the session, it stays, with the prompt back in its
+            // composer, and the start doesn't count (Start again makes another). Held for the account the session
+            // needs, the prompt waits in its queue as a message of the user's does, and the start counts.
+            let waiting = false;
+            let runEnded!: (untouched: boolean) => void;
+            const ended = new Promise<boolean>((r) => (runEnded = r));
+            // Said as its own run ends, before anything queued after it runs.
+            const ran = (reason: TurnEndReason, kept: boolean): boolean => {
+                if (reason !== "blocked" || kept) return false;
+                this.refusedTasks.add(next.id);
+                updateStore((s) => {
+                    s.suggestedTasks = (s.suggestedTasks ?? []).filter((t) => t.session !== next.id);
+                });
+                // Nothing kept, queued (the user's) or to be delivered (another session's message, a watch's event).
+                if (waiting) runEnded(next.session.messageCount === 0 && !next.queuedCount && !next.toolState.wakes?.size);
+                else this.keepRefusedPrompt(next, prompt);
+                // Its turn comes off the transcript: the prompt is in the composer, the reason kept with the session.
+                return true;
+            };
+            let decided!: () => void;
+            const decision = new Promise<void>((r) => (decided = r));
+            const hooks = hooksFor(next.settings(), "UserPromptSubmit", { prompt }, there);
+            const turn = next.startTurn(prompt, { ran, ...(hooks.length ? { admission: (why?: string) => (waiting && (blocked = why), decided()) } : {}) });
+            waiting = hooks.length > 0 && next.busy;
+            // Not begun (a prompt held for the account the session needs is, its own way): what stopped it is the start's.
+            if (!next.busy) await turn;
+            else if (waiting) {
+                // A hook is stopped at its timeout (one that leaves a process holding its output can run past it), and
+                // before the hooks come the session's SessionStart hooks, MCP servers and the prompt's mentions: so
+                // the longest timeout and TASK_VERDICT_MARGIN_MS, never more than TASK_VERDICT_MAX_MS, since the
+                // window's call has no timeout of its own and the card shows Starting… until it's answered.
+                const longest = Math.max(...hooks.map((h) => (h.timeout === undefined ? Infinity : h.timeout * 1000)));
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const bound = Math.min(this.o.taskVerdictMaxMs ?? TASK_VERDICT_MAX_MS, longest + TASK_VERDICT_MARGIN_MS);
+                const late = await Promise.race([decision.then(() => false), turn.then(() => false, () => false), new Promise<boolean>((r) => (timer = setTimeout(() => r(true), bound)))]);
+                clearTimeout(timer);
+                if (late) waiting = false;
+            }
+            void turn.catch((e) => this.o.log?.(`suggested task ${next.id}: ${redact((e as Error).message)}`));
+            // That run's end, not what was queued behind it.
+            // Ended without ran saying so (the run threw after the refusal): kept, as one used meanwhile is.
+            if (blocked !== undefined) discard = await Promise.race([ended, turn.then(() => false, () => false)]);
+        } catch (e) {
+            return await abandon(e, "send_failed");
+        }
+        if (discard) return await abandon(new Error(`Prompt blocked by hook: ${blocked!.trim().slice(0, 500)}`), "blocked");
+        this.watch(client, next.id);
+        this.decidingTasks.delete(next.id);
+        this.sessionChanged(next);
+        if (blocked !== undefined) this.keepRefusedPrompt(next, prompt);
+        if (!this.refusedTasks.has(next.id)) {
+            updateStore((s) => {
+                s.suggestedTasks = [{ key: origin.key, session: next.id, at: Date.now() }, ...(s.suggestedTasks ?? []).filter((t) => t.key !== origin.key)].slice(0, MAX_SUGGESTED_TASKS);
+            });
+        }
+        // A session is in it now: the next start of it is that session's to answer, or makes its own.
+        if (readStore().taskWorktrees?.some((x) => x.key === origin.key)) updateStore((s) => {
+            s.taskWorktrees = (s.taskWorktrees ?? []).filter((x) => x.key !== origin.key);
+        });
+        return { sessionId: next.id, title, cwd: there, ...(worktree ? { worktree } : {}) };
+    }
+
     // A folder's branch: fetch, pull, switch, create (git-sync.ts)
 
     /**
@@ -3668,6 +4099,7 @@ export class Engine {
             showThinking: s.showThinking,
             autoCompact: s.autoCompact,
             idleCompaction: s.idleCompaction,
+            suggestTasks: s.suggestTasks,
             webSearch: s.webSearch,
             browser: s.browser?.enabled,
             simulator: s.simulator?.enabled,
@@ -3695,6 +4127,7 @@ export class Engine {
             }
             if ("showThinking" in patch) s.showThinking = Boolean(patch.showThinking);
             if ("autoCompact" in patch) s.autoCompact = patch.autoCompact !== false;
+            if ("suggestTasks" in patch) s.suggestTasks = patch.suggestTasks === false ? false : undefined;
             if ("idleCompaction" in patch) s.idleCompaction = patch.idleCompaction === "always" ? "always" : patch.idleCompaction === false ? false : undefined;
             if ("webSearch" in patch && ["auto", "anthropic", "brave", "tavily", "duckduckgo", "off"].includes(String(patch.webSearch))) s.webSearch = patch.webSearch as Settings["webSearch"];
             if ("browser" in patch) {
@@ -4338,6 +4771,9 @@ export class Engine {
                 // Open in this window before its connection dropped: only what it missed, when that's all still here.
                 const since = p.since && typeof p.since === "object" ? (p.since as { epoch?: unknown; seq?: unknown }) : undefined;
                 const resumed = loaded && since && typeof since.epoch === "string" && typeof since.seq === "number" ? rt.resume(since.epoch, since.seq) : undefined;
+                // A refused first prompt kept for it goes back in its composer, in a window that wasn't sent it yet.
+                const kept = this.taskDraftFor(rt, client, Boolean(resumed));
+                if (kept !== undefined) client.send({ type: "draft", sessionId: rt.id, text: kept });
                 if (resumed) return resumed;
                 // Its earlier turns waited for only when what's asked for reaches them (a first open builds them after).
                 const last = typeof p.last === "number" && Number.isInteger(p.last) && p.last >= 0 ? p.last : undefined;
@@ -4481,6 +4917,8 @@ export class Engine {
             case "session.draft":
                 if (typeof p.present !== "boolean") throw new RpcError("present must be a boolean");
                 this.runtimes.get(str(p.id, "id"))?.setDrafting(p.dialog === true ? dialogOf(client) : client, p.present);
+                // A box has text: a refused prompt kept for it is the window's now (its composer keeps it), not sent again.
+                if (p.present && p.dialog !== true) this.forgetTaskDraft(str(p.id, "id"), true);
                 return null;
             case "session.setFastMode":
                 if (typeof p.enabled !== "boolean") throw new RpcError("enabled must be a boolean");
@@ -4701,6 +5139,25 @@ export class Engine {
                 return await this.archiveOffer(client, text(p.id, "id", 200));
             case "session.planInfo":
                 return this.planInfo(this.runtime(text(p.id, "id", 200)), optText(p.toolId, "toolId", 200));
+            case "session.suggestion": {
+                const id = str(p.id, "id");
+                const sid = text(p.suggestionId, "suggestionId", 300);
+                const live = this.runtimes.get(id);
+                if (live) return live.suggestionAction(sid, p as unknown as SuggestionAction);
+                // A terminal has it open: its file is that process's while it does.
+                const file = findSessionAnywhere(id);
+                if (file && sessionHolder(file) !== undefined) throw new RpcError("Close this session in the terminal to start it.", "held");
+                // Closed meanwhile (a start outlasting its idle close): opened to take how it went, then let go again.
+                while (this.closing.has(id)) await this.afterClosing(id);
+                const rt = this.openSession(id);
+                try {
+                    return rt.suggestionAction(sid, p as unknown as SuggestionAction);
+                } finally {
+                    this.unloadIfUnused(id);
+                }
+            }
+            case "tasks.start":
+                return await this.startTask(client, p);
             case "session.implementPlan":
                 return await this.implementPlan(client, p);
             case "session.savePlan": {
@@ -4724,6 +5181,8 @@ export class Engine {
                     if (flags.snoozedUntil !== undefined && flags.snoozedUntil > this.now()) s.snoozed = { ...s.snoozed, [id]: { until: flags.snoozedUntil } };
                     // Brought back: not settled by itself straight away for having been idle.
                     notePlay(s, id, this.now());
+                    // What it suggested counts again, for its row and for the other sessions in its repository.
+                    if (s.suggested?.some((k) => k.session === id)) s.suggested = s.suggested.map(({ trashed, ...k }) => (k.session === id ? k : { ...k, ...(trashed ? { trashed } : {}) }));
                 });
                 if (flags.snoozedUntil !== undefined) this.armAlarm();
                 // In whichever list it's in: without its flags saved, it's back as an active one.
@@ -5521,6 +5980,12 @@ function optText(v: unknown, name: string, max: number): string | undefined {
 }
 
 /** `cwd` is `dir` or inside it, as written or with symlinks resolved. */
+/** The commit a checkout is at; undefined when Git can't say. */
+async function headOf(dir: string): Promise<string | undefined> {
+    const r = await runGitAsync(dir, ["rev-parse", "HEAD"], 10_000).catch(() => undefined);
+    return r?.code === 0 && !r.timedOut ? r.stdout.trim() || undefined : undefined;
+}
+
 function within(dir: string): (cwd: string) => boolean {
     return (cwd) => isInside(resolve(cwd), resolve(dir)) || isInside(realPath(cwd), realPath(dir));
 }

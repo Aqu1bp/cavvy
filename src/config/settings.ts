@@ -115,6 +115,8 @@ export interface Settings {
     signIns?: unknown[];
     /** Show model reasoning/thinking text when the provider returns it. */
     showThinking?: boolean;
+    /** Agents suggest tasks as cards (src/tools/suggest-tools.ts). False turns it off; on, the default, is stored as unset. */
+    suggestTasks?: boolean;
     /** Upper bound for max output tokens per response. */
     maxOutputTokens?: number;
     /** Web search backend: auto picks the first available. */
@@ -549,6 +551,8 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     mergeBrowser(merged, layers, user);
     // Any layer can turn the simulator off; none can turn it back on.
     if (layers.some((l) => !simulatorEnabled(l))) merged.simulator = { enabled: false };
+    // Nor suggested tasks: the user's switch isn't undone by a project's file, and a project can turn them off for itself.
+    if (layers.some((l) => l.suggestTasks === false)) merged.suggestTasks = false;
     mergeSandbox(merged, layers, user);
     mergeMcpApprovals(merged, fullLocal ? [user, local] : [user]);
     const unreadable = userFile.unreadable || userFile.empty ? settingsPath("user", cwd) : localFile.unreadable || localFile.empty ? settingsPath("local", cwd) : undefined;

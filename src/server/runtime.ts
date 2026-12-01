@@ -9,6 +9,9 @@ import { THEME_TOOLS } from "../themes/tools";
 import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced } from "./protocol";
 import { SESSION_TOOLS } from "../tools/session-tools";
+import { SUGGEST_TOOLS } from "../tools/suggest-tools";
+import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
+import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { ScheduledJob } from "../agent/schedule";
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
@@ -855,6 +858,9 @@ export class Runtime {
         this.toolState.wakes!.onReady(() => this.wake());
         // The user's other sessions, for its agent to list, read, send to and start.
         this.toolState.peers = appPeers(engine.peerHost(), this, () => engine.farPeers());
+        // Tasks its agent comes across, as cards the user starts or dismisses. Not a side chat's: it's a question beside
+        // its session, closed with its tab, and has no row to count them on.
+        if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
         this.reviewer = ws.settings.reviewModel;
@@ -1426,6 +1432,8 @@ export class Runtime {
             backgroundTasks: this.toolState.background?.shown() ?? [],
             plan: this.planRef(this.latestPlan()),
             planLinks: [...this.session.planLinks],
+            suggestions: shownSuggestions(this.session.suggestions.values()),
+            ...(this.session.meta.suggestedBy ? { suggestedBy: { ...this.session.meta.suggestedBy } } : {}),
             ...(this.session.meta.forkOf ? { forkOf: { id: this.session.meta.forkOf.id, title: this.session.meta.forkOf.title } } : {}),
             ...(this.side ? { sideOf: this.side.of } : {}),
             secrets: this.toolState.secrets?.names() ?? [],
@@ -1499,6 +1507,18 @@ export class Runtime {
     /** It was cut off by a restart again and again: said, and left for the user. */
     notRestarted() {
         this.sayKept(`It didn't continue by itself: Cavvy restarted ${MAX_RESTART_RESUMES} times within an hour while it was working. Send a message to go on.`, "warn");
+    }
+
+    /**
+     * A turn whose prompt went back to its composer, off the transcript (reopening the session would leave it out: its
+     * prompt wasn't kept), and what it said (why it was refused) kept with the session, shown both now and after.
+     */
+    private withdrawTurn(turnId: string) {
+        const t = this.view.turns.find((x) => x.id === turnId);
+        if (!t) return;
+        this.op({ op: "turn.remove", turnId });
+        for (const b of t.blocks) if (b.t === "notice") this.sayKept(b.text, b.level);
+        this.flush();
     }
 
     /** A notice that's kept with the session: still there after the next restart. */
@@ -2726,11 +2746,11 @@ export class Runtime {
         const native = this.nativeSearch();
         const off = this.settings().webSearch === "off";
         const skill = skillTool(this.ws.skills);
-        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
+        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
-        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
+        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SUGGEST_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
         let title = call.name;
         try {
             if (tool) title = tool.title(call.input ?? {});
@@ -2882,6 +2902,8 @@ export class Runtime {
         if (!t || this.closed) return;
         this.session.setTitle(t);
         this.setState({ title: t });
+        // Where its suggestions' cards are, as the other sessions in its repository are told.
+        this.engine.suggestionsKept(this);
         this.engine.sessionChanged(this);
     }
 
@@ -3121,6 +3143,8 @@ export class Runtime {
                 }
                 break;
             case "notice":
+                // Its CLI compacted by itself, mid-turn: what its agent knew is already suggested went with it (compacted()).
+                if (e.data?.compacted) this.toldSuggested.clear();
                 this.notice(e.message, e.level, e.data);
                 break;
             case "peer_message": {
@@ -3315,6 +3339,8 @@ export class Runtime {
 
     private compacted(summary: string, idle?: boolean, kept?: boolean) {
         const current = this.turnId;
+        // What its agent was told is already suggested, and the calls that made its own, went with what was compacted.
+        this.toldSuggested.clear();
         // Claude Code or Codex compacting its own context leaves this session's history as it is.
         if (!this.backendModel()) {
             // Every turn's archived: those not read from the store yet too.
@@ -4321,6 +4347,116 @@ export class Runtime {
     }
 
     // -----------------------------------------------------------------------
+    // Suggested tasks (src/agent/suggestions.ts)
+
+    /** Suggestions made since the turn started (startTurn), by id: the done notification's count. */
+    private turnSuggested: string[] = [];
+    /** SuggestTask's 3 a turn: how many in the turn shown now (a queued message the run takes up is a turn of its own). */
+    private suggestCap = { turn: undefined as string | undefined, n: 0 };
+
+    /** Pending suggestions: the sidebar's count. */
+    get suggestedCount(): number {
+        return pendingCount(this.session.suggestions.values());
+    }
+
+    private suggestTask(s: SuggestionInput, id: string): { ok: true } | { error: string } {
+        // A session that runs tools for one on another machine has no card of its own to show.
+        if (this.guestOf !== undefined) return { error: "Tasks can't be suggested from here. Mention the problem in your reply instead." };
+        // Turned off since this agent was given the tool (a CLI keeps its list for the session).
+        if (this.settings().suggestTasks === false) return { error: "The user has turned suggested tasks off. Mention the problem in your reply instead." };
+        // The same call again (a retry): it's there already.
+        const had = this.session.suggestions.get(id);
+        if (had && had.state !== "withdrawn") return { ok: true };
+        if (this.suggestCap.turn !== this.turnId) this.suggestCap = { turn: this.turnId, n: 0 };
+        // This session's own, then what the other sessions in its repository have put to the user.
+        const why = refusal(this.session.suggestions.values(), s.title, this.suggestCap.n) ?? knownRefusal(this.engine.suggestedIn(this.ws.cwd).filter((k) => k.session !== this.id), s.title);
+        if (why) return { error: why };
+        this.suggestCap.n++;
+        this.turnSuggested.push(id);
+        this.session.setSuggestion({ id, ...s, at: Date.now(), state: "pending", ...this.session.suggestionAt() });
+        // Its agent made it: it has the call in front of it.
+        this.toldSuggested.add(`${this.id}#${id}`);
+        this.suggestionsChanged();
+        return { ok: true };
+    }
+
+    private suggestionsChanged() {
+        this.setState({ suggestions: shownSuggestions(this.session.suggestions.values()) });
+        this.engine.suggestionsKept(this);
+        this.engine.sessionChanged(this);
+    }
+
+    /**
+     * What its agent knows is already suggested, as `session#id`: what it was told (tellSuggested) and what it made
+     * itself. Emptied by a compaction, its CLI's own too, which takes both out of its context.
+     */
+    private toldSuggested = new Set<string>();
+
+    /** Suggestions of `session`'s its agent already knows of, by another note (a started task's: engine.ts). */
+    knowsSuggestions(session: string, ids: string[]) {
+        for (const id of ids) this.toldSuggested.add(`${session}#${id}`);
+    }
+
+    /**
+     * Before a prompt goes to its agent: what's already suggested in its repository that it doesn't know of, as a note
+     * beside the prompt. The other sessions' (each once), and after a compaction or in a session opened again, its
+     * own. Nothing to tell, nothing sent.
+     */
+    private tellSuggested() {
+        if (!this.agent || !this.toolState.suggest || this.guestOf !== undefined || this.settings().suggestTasks === false) return;
+        // Its own are kept as they change; a session opened from its file says them again here (a compare, no write).
+        this.engine.suggestionsKept(this);
+        // Not the one this session was started to do.
+        const own = this.session.meta.suggestedBy?.key;
+        // As many as one note takes, the latest: the rest with the next prompt.
+        const news = this.engine
+            .suggestedIn(this.ws.cwd)
+            .filter((k) => own !== `${k.session}#${k.id}` && !this.toldSuggested.has(`${k.session}#${k.id}`))
+            .sort((a, b) => a.at - b.at)
+            .slice(-SUGGEST_LIMITS.told);
+        const note = knownNote(news, this.id);
+        if (!note) return;
+        for (const k of news) this.toldSuggested.add(`${k.session}#${k.id}`);
+        this.agent.addReminder(note);
+    }
+
+    /** A window's action on a suggestion's card (session.suggestion): the suggestion as it is after it. */
+    suggestionAction(suggestionId: string, a: SuggestionAction): SuggestionState {
+        const r = this.session.suggestions.get(suggestionId);
+        if (!r || r.state === "withdrawn") throw new RpcError("That suggestion is gone.", "not_found");
+        let next;
+        try {
+            next = applyAction(r, a);
+        } catch (e) {
+            if (e instanceof SuggestionError) throw new RpcError(e.message, e.code);
+            throw e;
+        }
+        if (next !== r) {
+            this.session.setSuggestion(next);
+            this.suggestionsChanged();
+        }
+        return shownSuggestions([next])[0]!;
+    }
+
+    /**
+     * Opened again: a start left halfway (a window that claimed one and was gone before it said how it went) is
+     * started where a session here took it (`startedHere`), and waits for the user again where none did.
+     */
+    settleStarting(startedHere: (key: string) => { sessionId: string; title: string; cwd: string } | "running" | undefined) {
+        let changed = false;
+        for (const r of [...this.session.suggestions.values()]) {
+            // A fresh claim's start may still be under way: only one gone quiet is settled (as claim takes it over then).
+            if (r.state !== "starting" || Date.now() - (r.claimedAt ?? 0) < SUGGEST_LIMITS.staleClaimMs) continue;
+            const s = startedHere(`${this.id}#${r.id}`);
+            // Still being made here: how it went is said when it's done.
+            if (s === "running") continue;
+            this.session.setSuggestion(s ? { ...r, state: "started", started: { ...s, at: Date.now() } } : { ...r, state: "pending" });
+            changed = true;
+        }
+        if (changed) this.suggestionsChanged();
+    }
+
+    // -----------------------------------------------------------------------
     // Prompts
 
     /** `id`: what the agent knows the steer they make by (AgentHost.unsteered). */
@@ -4701,7 +4837,7 @@ export class Runtime {
     /** `mentionsIn`: the part of `text` the user wrote, whose @mentions attach files and MCP resources (a skill's or an MCP prompt's text is sent as written). */
     /** `goal`: a turn the goal started (src/agent/goal.ts). */
     /** `adopt`: a wake turn its agent CLI started by itself (AgentHost.wake): nothing is sent, the turn takes its events. */
-    async startTurn(text: string, opts: { display?: string; kind?: "prompt" | "command" | "wake"; attachments?: AttachedPart[]; about?: string; mentionsIn?: string; wakes?: Wake[]; goal?: boolean; adopt?: BackendWake; admitted?: { context?: string }; from?: { id: string; title: string } } = {}) {
+    async startTurn(text: string, opts: { display?: string; kind?: "prompt" | "command" | "wake"; attachments?: AttachedPart[]; about?: string; mentionsIn?: string; wakes?: Wake[]; goal?: boolean; adopt?: BackendWake; admitted?: { context?: string }; from?: { id: string; title: string }; /** How this prompt's run ended, said before what's queued runs; kept: whether the prompt was stored. True back: the prompt went back to its composer, so its turn comes off the transcript once it ends (as reopening the session would have it), what it said kept with the session. */ ran?: (reason: TurnEndReason, kept: boolean) => boolean | void; /** Its UserPromptSubmit hooks decided (RunOptions.admission). */ admission?: (blocked?: string) => void } = {}) {
         // The user's own turn overtakes a pending goal check, and a paused goal picks up after it. A scheduled prompt
         // leaves a paused goal paused; the resume after a usage limit is the exception, as in Claude Code.
         // A watch's events don't either: they aren't the user's.
@@ -4739,6 +4875,7 @@ export class Runtime {
         this.turnDone = new Promise<void>((r) => (settled = r));
         const ac = (this.abort = new AbortController());
         this.turnStartedAt = Date.now();
+        this.turnSuggested = [];
         this.worked(this.turnStartedAt);
         const display = opts.display ?? text;
         const index = this.session.messageCount;
@@ -4775,6 +4912,8 @@ export class Runtime {
         if (opts.kind !== "wake" && !this.session.title && !this.titleAsked && this.titleTries < TITLE_TRIES && titleWorthy(about)) void this.generateTitle(about);
 
         let reason: TurnEndReason | undefined;
+        /** The prompt went back to its composer (ran): its turn comes off the transcript once it ends. */
+        let withdraw = false;
         try {
             // An agent CLI (Claude Code, Codex) has its own, with its own git status: Cavvy's is built (git read for it,
             // MCP servers waited for) once a turn goes to a model Cavvy prompts itself.
@@ -4794,7 +4933,11 @@ export class Runtime {
                 // Kept beside the session as it's sent: shown again (promptImages), they're read from there.
                 if (images.length) this.keepToolImages(images as ImagePart[]);
                 if (images.length) this.op({ op: "turn.patch", turnId: turn.id, patch: { prompt: { ...turn.prompt!, ...attachedPrompt(images) } } });
-                reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}) });
+                const before = this.session.messageCount;
+                // The user's own prompt, sent now (not an event's, nor a turn its CLI began by itself).
+                if (opts.kind !== "wake" && !opts.adopt) this.tellSuggested();
+                reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}), ...(opts.admission ? { admission: opts.admission } : {}) });
+                withdraw = opts.ran?.(reason, this.session.messageCount > before) === true;
             }
         } catch (e) {
             const message = `Unexpected error: ${redact((e as Error).message)}`;
@@ -4827,10 +4970,14 @@ export class Runtime {
             this.engine.sessionChanged(this);
             settled();
         }
+        if (withdraw && !this.closed) this.withdrawTurn(turn.id);
         const elapsed = Date.now() - this.turnStartedAt;
         const notify = () => {
             if (reason && reason !== "aborted" && (reason === "error" || elapsed >= notifyAfterMs(this.settings()))) {
-                this.engine.notify(this, reason === "error" ? "error" : "done", reason === "error" ? "Stopped with an error" : `Finished in ${turnDuration(elapsed)}`);
+                // What it suggested this turn and still waits for the user, said with it.
+                const suggested = this.turnSuggested.filter((id) => this.session.suggestions.get(id)?.state === "pending").length;
+                const also = suggested ? ` · suggested ${suggested} task${suggested === 1 ? "" : "s"}` : "";
+                this.engine.notify(this, reason === "error" ? "error" : "done", reason === "error" ? `Stopped with an error${also}` : `Finished in ${turnDuration(elapsed)}${also}`);
             }
         };
         // While a goal keeps going its turns don't each notify: the goal says when it stops (GoalHost.alert).
@@ -4849,6 +4996,7 @@ export class Runtime {
         this.schedules.poke();
         // Nothing followed it: from here the conversation is idle.
         if (!this.busy && !this.closed) this.idleCompact.arm();
+        return reason;
     }
 
     /**
@@ -5503,10 +5651,13 @@ export class Runtime {
             this.rebuild();
         }
         // Only a conversation rewound has less in it: files restored alone leave the context as it was.
-        this.setState({ filesChanged: this.filesChanged(), todos: this.toolState.todos.map((x) => ({ ...x })), ...(rewindConversation ? { contextTokens: this.contextRewound() } : {}) });
+        this.setState({ filesChanged: this.filesChanged(), todos: this.toolState.todos.map((x) => ({ ...x })), ...(rewindConversation ? { contextTokens: this.contextRewound() } : {}), suggestions: shownSuggestions(this.session.suggestions.values()) });
         this.recordState();
         this.flush();
-        this.engine.sessionChanged(this);
+        // What the rewind took away isn't suggested any more, for the other sessions in its repository either.
+        this.engine.suggestionsKept(this);
+        // It had a row (there was a prompt to rewind to): the row hears of it even when nothing is left in it.
+        this.engine.sessionChanged(this, true);
         return { restored, failed, text: t.text, ...toWire(attached), ...(undo ? { undo } : {}) };
     }
 
@@ -6193,6 +6344,11 @@ export class Runtime {
         if (this.needsAccount()) return "user";
         if (this.queued.length && !this.nextQueued()) return "user";
         return this.queued.length || this.goal.pending() ? "turn" : undefined;
+    }
+
+    /** Messages waiting to go after the turn. */
+    get queuedCount(): number {
+        return this.queued.length;
     }
 
     /** Nothing running, waiting for the user, or still to be delivered to the model: closing it loses nothing. */

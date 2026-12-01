@@ -133,6 +133,24 @@ describe("settings scopes", () => {
         rmSync(paths.userSettings());
     });
 
+    test("suggested tasks: any file can turn them off, none back on", () => {
+        const cwd = project();
+        // The user's switch, and a project that says otherwise: off.
+        write(paths.userSettings(), { suggestTasks: false });
+        write(paths.projectSettings(cwd), { suggestTasks: true });
+        write(paths.localSettings(cwd), { suggestTasks: true });
+        expect(settings.loadSettings(cwd).suggestTasks).toBe(false);
+        // A project turns them off for itself.
+        rmSync(paths.userSettings());
+        write(paths.projectSettings(cwd), { suggestTasks: false });
+        write(paths.localSettings(cwd), {});
+        expect(settings.loadSettings(cwd).suggestTasks).toBe(false);
+        // Only while it's trusted: its file says nothing otherwise, and on is the default.
+        expect(settings.loadSettings(cwd, { trusted: false }).suggestTasks).toBeUndefined();
+        write(paths.projectSettings(cwd), {});
+        expect(settings.loadSettings(cwd).suggestTasks).toBeUndefined();
+    });
+
     test("no files: empty settings", () => {
         const cwd = project();
         expect(settings.loadSettings(cwd)).toEqual({});
