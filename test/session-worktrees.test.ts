@@ -1,6 +1,7 @@
 // The diff reader's worktree picker, server side: session.worktrees lists the
-// session's repository's worktrees with their lead on the main branch, and
-// session.gitChanges reads another of them only when Git lists it.
+// session's repository's worktrees with how far each is ahead of and behind
+// the main branch, and session.gitChanges reads another of them only when Git
+// lists it.
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
@@ -58,9 +59,30 @@ describe("session.worktrees", () => {
                 [main, true, "main"],
                 [linked, false, "agent/work"],
             ]);
-            expect(list[0]).toMatchObject({ base: "main", ahead: 0 });
-            expect(list[1]).toMatchObject({ base: "main", ahead: 1 });
+            expect(list[0]).toMatchObject({ base: "main", ahead: 0, behind: 0 });
+            expect(list[1]).toMatchObject({ base: "main", ahead: 1, behind: 0 });
             expect(Math.abs(list[1]!.committedAt! - Date.now())).toBeLessThan(120_000);
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("counts the main branch's commits a worktree lacks too: behind it, or ahead and behind at once", async () => {
+        const { main, linked, engine, call } = await setup("behind");
+        try {
+            // A worktree cut where main was, then main moves on twice.
+            const stale = join(realpathSync(iso.home), "behind stale");
+            git(main, "worktree", "add", "-b", "stale", stale);
+            for (const n of ["one", "two"]) {
+                writeFileSync(join(main, `${n}.txt`), `${n}\n`);
+                git(main, "add", `${n}.txt`);
+                git(main, "commit", "-m", `Add ${n}`);
+            }
+            const list = await call<SessionWorktreeInfo[]>("session.worktrees", {});
+            const at = (path: string) => list.find((w) => w.path === path);
+            expect(at(main)).toMatchObject({ base: "main", ahead: 0, behind: 0 });
+            expect(at(stale)).toMatchObject({ base: "main", ahead: 0, behind: 2 });
+            expect(at(linked)).toMatchObject({ base: "main", ahead: 1, behind: 2 });
         } finally {
             await engine.stop();
         }
