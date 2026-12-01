@@ -27,3 +27,14 @@ From Claude Code 2.1.322 (captured 2026-11-20, on a plan with a weekly limit and
   `scripts/probes/claude-usage.ts`, with `TZ=UTC`): answered without a model call (`local_command`,
   no turns, no cost). Its result is text for people; only its first line and its window lines are kept,
   never the tips about this machine's sessions that follow them.
+
+From Claude Code 2.1.325 (captured 2026-12-01):
+
+- `claude-usage-2.1.325.json` is the same probe's output: the resets now say "at" ("Dec 1 at 8pm (UTC)").
+
+From Antigravity's CLI 1.5.20 (captured 2026-12-01):
+
+- `agy-usage-1.5.20.json` is `agy -p /usage --output-format json`, verbatim: answered without a model
+  call (`command.name` usage, no turns, no tokens). Its `command.data.groups` hold each model group's
+  `buckets` (weekly and 5-hour: `remaining_fraction`, `reset_time`).
+- `agy-models-1.5.20.txt` is `agy models`, verbatim: the ids and names each group's model names match.

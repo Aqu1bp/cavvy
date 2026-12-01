@@ -382,3 +382,20 @@ test("the plan's own limit reached beside Fable's: both said", () => {
     expect(plan!.note).toMatch(/^Fable limit reached, resets /);
     expect(plan!.detail).toContain("Fable limit reached");
 });
+
+test("Antigravity: its fullest group limit, named by its group; a group used up is said, amber, the plan's others go on", () => {
+    const agy: ProviderInfo = { id: "antigravity", name: "Antigravity", kind: "agent", configured: true, requiresKey: false, agentCli: { installed: true, signIn: "agy", install: "", plan: "Antigravity plan" } };
+    const resets = NOW + 3 * 3_600_000;
+    const w = (group: string, period: string, usedPercent: number, models: string[]) => ({ id: `${group.toLowerCase()}:${period}`, label: `${group} ${period}`, usedPercent, resetsAt: resets, reached: usedPercent >= 100, scope: group, models });
+    const limits = (gemini5h: number): Record<string, PlanLimits> => ({
+        [JSON.stringify(["antigravity", "default"])]: { provider: "antigravity", accountId: "default", at: NOW, windows: [w("Gemini", "weekly", 3, ["gemini-4-neon-low"]), w("Gemini", "5-hour", gemini5h, ["gemini-4-neon-low"]), w("Claude and GPT", "weekly", 5, ["claude-opus-5-5-low"]), w("Claude and GPT", "5-hour", 10, ["claude-opus-5-5-low"])] },
+    });
+    let [plan] = railFoot({ limits: limits(13), providers: [agy], now: NOW });
+    expect(plan).toMatchObject({ pct: 13, tone: "normal", reached: false, window: "Gemini 5-hour", brief: "13% of the Gemini 5-hour limit" });
+    expect(plan!.windows.map((x) => [x.group, x.label])).toEqual([["Gemini", "Weekly"], ["Gemini", "5-hour"], ["Claude and GPT", "Weekly"], ["Claude and GPT", "5-hour"]]);
+    [plan] = railFoot({ limits: limits(100), providers: [agy], now: NOW });
+    expect(plan).toMatchObject({ reached: false, tone: "warn", window: "Claude and GPT 5-hour" });
+    expect(plan!.brief).toMatch(/^Gemini limit reached, resets /);
+    // No "Limit" row of its own: the group's row says it.
+    expect(plan!.windows[0]!).toMatchObject({ group: "Gemini", label: "Weekly" });
+});
