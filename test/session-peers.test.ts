@@ -3,7 +3,7 @@
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
-import { join } from "path";
+import { basename, dirname, join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
@@ -550,7 +550,20 @@ describe("in the app", () => {
         const shared = await started({ prompt: "Review what isn't committed.", title: "Review", here: true });
         expect(shared.rt.ws.cwd).toBe(repo);
         expect(shared.r.text).not.toContain("worktree of its own");
+        expect(shared.r.text).not.toContain("no worktree could be made");
         expect(shared.rt.session.made).toEqual([]);
+        // Where none can be made (a worktree of a bare repository: nowhere to put one), the folder itself, and it says so.
+        const bare = join(dirname(repo), `${basename(repo)}-bare.git`), linked = join(dirname(repo), `${basename(repo)}-linked`);
+        dirs.push(bare, linked);
+        for (const args of [["clone", "-q", "--bare", repo, bare], ["-C", bare, "worktree", "add", "-q", linked]]) expect(Bun.spawnSync(["git", ...args], { stderr: "pipe" }).exitCode).toBe(0);
+        (await import("../src/config/trust")).trustFolder(linked);
+        const b = await engine.createSession(linked, { mode: "bypassPermissions" });
+        await b.ready;
+        const r = await startSession(b.toolState.peers, { prompt: "Write the notes.", title: "Notes" });
+        expect(r.text).toContain(`in ${linked}, this session's folder itself (no worktree could be made for it): the two share its files`);
+        const made = engine.runtimes.get(/Started session (\S+)/.exec(r.text)![1]!)!;
+        (client as any).subs.add(made.id);
+        await until(() => made.session.messages.length > 0 && !made.busy);
         expect((await startSession(a.toolState.peers, { prompt: "p", machine: "box", folder: "/srv/app", here: true })).text).toContain("here is for a session on this machine");
         for (const rt of [own.rt, shared.rt]) await until(() => rt.session.messages.length > 0 && !rt.busy);
     }, 30_000);

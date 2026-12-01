@@ -168,7 +168,8 @@ export async function startSession(peers: SessionPeers | undefined, input: Recor
         const s = await peers.start({ prompt, title, ...(here ? { here } : {}), ...startChoice(input) });
         const on = [s.model, s.effort ? `${s.effort} effort` : ""].filter(Boolean).join(" at ");
         // Where it works, when that's a worktree of its own: what this session hasn't committed isn't there.
-        const own = !here && s.cwd !== peers.cwd ? ", a worktree of its own at this folder's commit" : "";
+        // Where none could be made (not a Git repository, or one with no main checkout): said, as the two then share files.
+        const own = here ? "" : s.cwd !== peers.cwd ? ", a worktree of its own at this folder's commit" : ", this session's folder itself (no worktree could be made for it): the two share its files";
         return { text: `Started session ${s.id} (“${s.title}”) in ${s.cwd}${own}${on ? `, on ${on}` : ""}. It's working on the prompt now; it shows in the user's session list. An answer, if it sends one, arrives here as a message.`, summary: `Started “${s.title}”` };
     } catch (e) {
         if (e instanceof PeerError) return fail(e.message);
