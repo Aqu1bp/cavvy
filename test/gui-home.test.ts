@@ -197,7 +197,7 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         createResource: () => [() => ({ needsTrust: o.needsTrust ?? [], askTrust: o.askTrust, git: true, branch: "main" }), { refetch: stub }],
         ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", FolderOpen: "FolderOpen", KeyRound: "KeyRound", Plug: "Plug", ShieldAlert: "ShieldAlert", Shield: "Shield", ShieldQuestion: "ShieldQuestion",
         app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
-        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => undefined, chooseProject: stub, homeProjects: () => [],
+        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, chooseProject: stub, homeProjects: () => [],
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
         createEffect: (fn: () => void) => fn(), isElectron: false, motionMs: () => 0, machine: undefined, serversUi: () => Promise.reject(new Error("not loaded here")),
@@ -362,13 +362,14 @@ test("Home shows the error cards over the composer, where a session has them", (
 
 // ---- The worktree picker ----------------------------------------------------------------------------
 
-function picker(cwd: string, listed: { path: string; on?: string; worktrees: unknown[] } | undefined, loading: boolean, on?: string) {
+function picker(cwd: string, listed: { path: string; on?: string; worktrees: unknown[] } | undefined, loading: boolean, on?: string, own: { offered?: boolean; chosen?: boolean; making?: boolean } = {}) {
     const opened: string[] = [];
     const WorktreePicker = componentCode("WorktreePicker", {
         node, Show, For, createSignal, React: { Fragment: "Fragment" },
         createResource: () => [Object.assign(() => listed, { loading }), { refetch: stub }],
         Check: "Check", ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", GitBranch: "GitBranch", GitPullRequest: "GitPullRequest", Plus: "Plus", Trash2: "Trash2", Spinner: "Spinner",
         app: { conn: "open" }, homeOn: () => on, rpcFor: () => ({}), openGit: stub,
+        homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, homeMaking: () => Boolean(own.making), homeOwnOffered: () => Boolean(own.offered), homeOwnWorktree: () => Boolean(own.offered && own.chosen), setHomeDirect: stub,
         openProject: async (path: string) => void opened.push(path),
         requestComposerFocus: stub, tildify: (p: string) => p,
         // The dialogs are fetched when first wanted (lazy): each stands in as the name its loader picks.
@@ -391,6 +392,21 @@ test("the worktree picker never offers another project's worktrees while this on
     // Home moved to the same path on another machine, its listing not back yet: nothing of this computer's folder.
     expect(elements(elements(picker("/work/a", a, true, "box").tree, "Popover")[0]!, "button")).toHaveLength(0);
     expect(byClass(elements(picker("/work/a", { ...a, on: "box" }, true, "box").tree, "Popover"), "button", "menu-item")).toHaveLength(4);
+});
+
+test("where its server offers it, the picker's default is a new branch in a worktree of its own; the folder itself is the other choice", () => {
+    const listed = { path: "/work/a", worktrees: [{ path: "/work/a", branch: "main", main: true, current: true, exists: true }] };
+    const choice = (o: { offered?: boolean; chosen?: boolean; making?: boolean }) => {
+        const tree = picker("/work/a", listed, false, undefined, o).tree;
+        const items = byClass(elements(tree, "Popover"), "button", "menu-item");
+        return { shown: text(elements(tree, "button")[0]!), items: items.map((b) => `${text(b)}${b.props["aria-checked"] || b.props["aria-selected"] ? " ✓" : ""}`) };
+    };
+    expect(choice({ offered: true, chosen: true })).toEqual({ shown: "Own worktree", items: ["Own worktreeA new one, from main ✓", "main/work/a· main checkout", "New worktree…", "Work on a pull request…"] });
+    expect(choice({ offered: true, chosen: true, making: true }).shown).toBe("Making a worktree…");
+    // The folder picked to work in as it is.
+    expect(choice({ offered: true }).items.slice(0, 2)).toEqual(["Own worktreeA new one, from main", "main/work/a· main checkout ✓"]);
+    // An older server doesn't offer it: the folder, as before.
+    expect(choice({})).toEqual({ shown: "main", items: ["main/work/a· main checkout ✓", "New worktree…", "Work on a pull request…"] });
 });
 
 // ---- The limit pill ---------------------------------------------------------------------------------

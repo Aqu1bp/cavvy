@@ -28,6 +28,8 @@ export interface WindowNow {
     resetsAt?: number;
     /** The model family it counts ("fable"), when it's one of some models' (LimitWindow.scope): reached, it stops those only. */
     scope?: string;
+    /** The ids of the models it counts, when the CLI listed them (LimitWindow.models). */
+    models?: string[];
     /** Reached, but carried on credits (a model limit's own: LimitWindow.credits). */
     credits?: boolean;
 }
@@ -48,7 +50,10 @@ export interface PlanNow {
     reportedAt: number;
     /** Reported long enough ago that the figures may be out of date. */
     stale: boolean;
-    /** The fullest window of the whole plan (not a model's) that hasn't reset since the report. */
+    /**
+     * The fullest window of the whole plan (not a model's) that hasn't reset since the report. A plan of groups
+     * (Antigravity's): the fullest of the groups not stopped, of all once every one is.
+     */
     top?: WindowNow;
 }
 
@@ -60,25 +65,41 @@ export function planNow(l: PlanLimits | undefined, now: number): PlanNow | undef
         const reset = passed(w.resetsAt);
         // As the CLI said (rejected, or allowed), else a full window is.
         const reached = !reset && (w.reached ?? (w.usedPercent ?? 0) >= 100);
-        return { id: w.id, label: w.label, pct: reset ? undefined : w.usedPercent, reached, reset, resetsAt: w.resetsAt, ...(w.scope ? { scope: w.scope } : {}), ...(w.credits === undefined ? {} : { credits: w.credits }) };
+        return { id: w.id, label: w.label, pct: reset ? undefined : w.usedPercent, reached, reset, resetsAt: w.resetsAt, ...(w.scope ? { scope: w.scope } : {}), ...(w.models ? { models: w.models } : {}), ...(w.credits === undefined ? {} : { credits: w.credits }) };
     });
     const planWide = (w: WindowNow) => w.reached && !w.scope;
-    const partly = windows.filter((w) => w.reached && w.scope);
+    // A plan whose every window is a listed group of models' (Antigravity's groups: never Claude Code's, whose report
+    // may name only a model's window) is at its limit once each group has one reached: no model is left. It lifts
+    // when the first group's does.
+    const grouped = windows.length > 0 && windows.every((w) => w.scope && w.models);
+    const groupLifts = grouped ? [...new Set(windows.map((w) => w.scope!))].map((g) => windows.filter((w) => w.scope === g && w.reached)) : [];
+    const allGroups = grouped && groupLifts.every((ws) => ws.length > 0);
+    const partly = allGroups ? [] : windows.filter((w) => w.reached && w.scope);
     // A stop the CLI reported (a turn was refused) stands until its own reset; with none known, until every window
     // has reset. The windows decide what's reached: the stop adds something only when no window is reached (a bare
     // rejection, a turn's stop with nothing else said), and then it's the whole plan's, for every model.
     const stopLive = Boolean(l.reached) && (l.resetsAt !== undefined ? !passed(l.resetsAt) : !(windows.length && windows.every((w) => w.reset)));
     const planStop = stopLive && !windows.some((w) => w.reached);
-    const reached = windows.some(planWide) || planStop;
+    const reached = windows.some(planWide) || planStop || allGroups;
     const blocking: (number | undefined)[] = windows.filter(planWide).map((w) => w.resetsAt);
+    // Every group stopped: the soonest a group's last reached limit lifts (unknown if any of that group's is).
+    if (allGroups && !blocking.length && !planStop) {
+        const lifts = groupLifts.map((ws) => (ws.some((w) => w.resetsAt === undefined) ? undefined : Math.max(...ws.map((w) => w.resetsAt!))));
+        const known = lifts.filter((t): t is number => t !== undefined);
+        blocking.push(known.length ? Math.min(...known) : undefined);
+    }
     // A stop with no window reached (none blocking): it lifts at its own reset, unknown if it said none.
     if (planStop) blocking.push(l.resetsAt);
     const known = blocking.filter((t): t is number => t !== undefined);
     const liftsAt = reached && !blocking.includes(undefined) && known.length ? Math.max(...known) : undefined;
     // A reached window goes on, on credits, by its own word, else the plan's (Claude Code's extra usage).
     for (const w of windows) if (w.reached && w.credits === undefined && l.credits !== undefined) w.credits = l.credits;
-    // The plan's own figure: a window of the whole plan's, never a model's (reached or not).
-    const top = windows.filter((w) => w.pct !== undefined && !w.scope).sort((a, b) => b.pct! - a.pct!)[0];
+    // The plan's own figure: a window of the whole plan's, never a model's (reached or not). A plan of groups
+    // (Antigravity's): the fullest of the groups that still let turns run, as the others are said as models' limits
+    // reached (partly); the fullest of all once every group is stopped.
+    const fullest = (ws: WindowNow[]) => ws.filter((w) => w.pct !== undefined).sort((a, b) => b.pct! - a.pct!)[0];
+    const stopped = new Set(partly.map((w) => w.scope));
+    const top = !grouped ? fullest(windows.filter((w) => !w.scope)) : fullest(allGroups ? windows : windows.filter((w) => !stopped.has(w.scope)));
     const reportedAt = reportedOf(l, now);
     return {
         windows,
@@ -86,7 +107,7 @@ export function planNow(l: PlanLimits | undefined, now: number): PlanNow | undef
         partly,
         planStop,
         // Each reached window of the plan by its own say, else the plan's; a stop with none by the plan's.
-        usingCredits: reached && (planStop ? l.credits === true : windows.filter(planWide).every((w) => w.credits === true)),
+        usingCredits: reached && (planStop ? l.credits === true : windows.filter(allGroups ? (w) => w.reached : planWide).every((w) => w.credits === true)),
         liftsAt,
         reportedAt,
         stale: now - reportedAt > STALE_MS,
@@ -106,10 +127,16 @@ const MODE_ALIASES: Readonly<Record<string, readonly string[]>> = { opusplan: ["
  * Whether a model limit's window (its scope: a model family, a model slug) covers a model: its id has the scope's word,
  * by the model the CLI said it served (`resolved`) where known, else by its id. An alias that names no model
  * ("default") can't be told: undefined, which callers take as "may be covered" rather than ignore a limit that may
- * stop it. Display names ("Default (recommended)") aren't read: they aren't the account's own resolution.
+ * stop it. Display names ("Default (recommended)") aren't read: they aren't the account's own resolution. A window
+ * that lists its models (`models`, Antigravity's groups) covers exactly those.
  */
-export function covers(scope: string, model: { id: string; resolved?: string } | undefined): boolean | undefined {
+export function covers(scope: string, model: { id: string; resolved?: string } | undefined, models?: readonly string[]): boolean | undefined {
     if (!model) return undefined;
+    if (models) {
+        const id = model.resolved || model.id;
+        if (models.includes(id)) return true;
+        return !model.resolved && /^(default|auto|best)?$/i.test(id) ? undefined : false;
+    }
     // An alias served as one model or another by mode ("opusplan": Opus in plan mode, Sonnet otherwise) may be either,
     // whatever it was served as last: the next turn may be in the other mode.
     const alias = MODE_ALIASES[model.id.toLowerCase()];

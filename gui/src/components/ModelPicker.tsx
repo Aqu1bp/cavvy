@@ -472,7 +472,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
         const stop = limitFor(meter, model);
         if (!stop || (!stop.window?.scope && acctProvider() === m.provider)) return undefined;
         const name = stop.window ? `${limitName(stop.window)} limit` : "Limit";
-        const sure = !stop.window?.scope || covers(stop.window.scope, model) === true;
+        const sure = !stop.window?.scope || covers(stop.window.scope, model, stop.window.models) === true;
         return `${sure ? `${name} reached` : `May be under the ${name}, reached`}${stop.resets ? `, resets ${stop.resets}` : ""}`;
     };
     const rowView = (r: Row) => {

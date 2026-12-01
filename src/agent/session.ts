@@ -35,6 +35,8 @@ export interface SessionMeta {
     forkOf?: ForkOrigin;
     /** Started by another session's agent (src/agent/peers.ts StartSession): its id. Such a session can't start more. */
     startedBy?: string;
+    /** The folder it was started from, when Cavvy made it a worktree of its own there: the project it's listed under. */
+    from?: string;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;
 }
@@ -269,6 +271,8 @@ export interface SessionSummary {
     model?: string;
     /** Its last turn didn't finish: stopped, or cut off (Cavvy quit or stopped while it worked). */
     stopped?: true;
+    /** SessionMeta.from. */
+    from?: string;
 }
 
 /** A new session's id: when it was made, and a random suffix. */
@@ -1205,7 +1209,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it
@@ -1880,6 +1884,7 @@ function lastOf(m: Message, before?: SessionHead["last"]): SessionHead["last"] {
 
 interface SessionHead {
     cwd?: string;
+    from?: string;
     title?: string;
     /** The model it last used ("provider:id"). */
     model?: string;
@@ -2095,7 +2100,10 @@ function readHeadLine(raw: string, head: SessionHead) {
     } catch {
         return;
     }
-    if (l.t === "meta") head.cwd = l.cwd;
+    if (l.t === "meta") {
+        head.cwd = l.cwd;
+        if (typeof l.from === "string") head.from = l.from;
+    }
     else if (l.t === "title") head.title = l.title;
     else if (l.t === "model") head.model = l.model;
     else if (l.t === "worked" && typeof l.at === "number" && Number.isFinite(l.at)) head.workedAt = Math.max(head.workedAt ?? -Infinity, l.at);
@@ -2295,6 +2303,7 @@ export function listAllSessions(limit = 200, o: { match?: (s: SessionSummary) =>
             messages: head.count,
             model: head.model,
             ...(head.last === "stopped" || head.last === "open" ? { stopped: true as const } : {}),
+            ...(head.from ? { from: head.from } : {}),
         };
         return !o.match || o.match(s) ? s : undefined;
     }, o.maxRead, o.capped);

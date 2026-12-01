@@ -416,6 +416,11 @@ describe("archiving a session in a managed worktree", () => {
 
     test("commits on no remote branch: not offered; kept even if asked", async () => {
         const { c, id, wt, main } = await inWorktree({ origin: true, name: "unpushed" });
+        // The main checkout's branch's own commit not pushed yet, merged in: its to push, not counted here.
+        writeFileSync(join(main, "main.ts"), "m\n");
+        git(main, "add", "-A");
+        git(main, "commit", "-q", "-m", "main's work");
+        git(wt, "merge", "-q", "--ff-only", git(main, "branch", "--show-current"));
         writeFileSync(join(wt, "new.ts"), "x\n");
         git(wt, "add", "-A");
         git(wt, "commit", "-q", "-m", "local work");

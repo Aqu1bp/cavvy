@@ -418,8 +418,9 @@
     color: var(--amber);
 }
 
-/* Tasks its agent suggested, waiting for you: "1 suggested", where the row's time is. */
-.srow-meta[data-tone="suggest"] {
+/* Tasks its agent suggested, waiting for you: "1 suggested", where the row's time is. (Only .srow-meta has this tone:
+   the short selector keeps the startup styles within their budget.) */
+[data-tone="suggest"] {
     color: var(--text-2);
     font-weight: 500;
 }
@@ -866,6 +867,14 @@
 
 .plan-label {
     color: var(--text-2);
+}
+
+/* A model group's name above its windows (Antigravity's "Gemini"). */
+.plan-card .plan-group {
+    margin-top: calc(4 * var(--sp));
+    padding-left: calc(21 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(11.5 * var(--sp));
 }
 
 .plan-value {

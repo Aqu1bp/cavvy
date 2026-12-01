@@ -948,6 +948,11 @@ export interface SessionState {
      * header names it, with what the session changed there.
      */
     workedIn?: WorkingIn;
+    /**
+     * The session's own folder is a worktree it made on a branch of its own (a new chat's own worktree): that branch's
+     * Branch view is its work, and what the title bar, the side panel and the diff reader count there.
+     */
+    ownBranch?: true;
     model?: ModelSummary;
     /** The model id the CLI said it served for the model (an alias's resolution, on the session's account); unset until its first usage. */
     servedModel?: string;
@@ -1124,6 +1129,8 @@ export interface SessionSummary {
     model?: string;
     /** Loaded in the server right now. */
     live: boolean;
+    /** The folder it was started from, when that isn't its own: Cavvy made it a worktree there. Listed under that project. */
+    from?: string;
     /** Started with other models from one prompt (runs.start). */
     run?: RunMember;
     /** Suggested tasks waiting for the user (pending); set for loaded sessions only. */
@@ -1272,6 +1279,8 @@ export interface ProjectInfo {
     askTrust?: boolean;
     branch?: string;
     git: boolean;
+    /** A new session here can have a worktree of its own (session.create's `worktree`). An older server doesn't say. */
+    ownWorktree?: true;
     openedAt?: number;
 }
 
@@ -1412,6 +1421,11 @@ export interface ArchiveOffer {
     removable: boolean;
     /** Why the worktree would be kept. */
     reason?: string;
+    /**
+     * Nothing in it would be lost (no changes, no commits, no ignored files, still at its base), Cavvy made it, and the
+     * `worktree.cleanup` setting is "auto": archiving removes it, and its branch, without asking (session.archive's `unused`).
+     */
+    unused?: true;
 }
 
 export type ArchiveResult =
@@ -1547,10 +1561,13 @@ export interface LimitWindow {
     /** When this window was last reported (ms), when it's older than the plan's report (`at`): kept from an earlier one. */
     at?: number;
     /**
-     * Only for one of Claude Code's windows that count some models (Weekly Fable, Opus, Sonnet): the family it covers,
-     * a word of their model ids ("fable"). Reached, it stops those models, not the plan (plan-meter.ts covers).
+     * Only for a window that counts some models: Claude Code's (Weekly Fable, Opus, Sonnet), the family it covers, a
+     * word of their model ids ("fable"); Antigravity's, its model group's name ("Gemini"). Reached, it stops those
+     * models, not the plan (plan-meter.ts covers).
      */
     scope?: string;
+    /** The ids of the models a window of some models counts, when the CLI lists them (Antigravity's groups): exactly those. */
+    models?: string[];
     /**
      * Whether this window's limit is carried past by credits, as the report that named it said:
      * a Codex model's metered limit, a Claude Code rejection's window (PlanLimits.credits is the
@@ -2803,7 +2820,11 @@ export interface Methods {
     "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId }; result: SessionSnapshot };
+    /**
+     * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
+     * a Git repository; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
+     */
+    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */
@@ -2916,7 +2937,8 @@ export interface Methods {
      * would be lost; otherwise it's kept and `kept` says why. Ignored files wait for `deleteIgnored`, as with
      * projects.removeWorktree, and the session isn't archived until then.
      */
-    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string }; result: ArchiveResult | null };
+    /** `unused`: remove the worktree only as ArchiveOffer's `unused` said (checked again: "not_unused" if not), with its branch. */
+    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string; unused?: boolean }; result: ArchiveResult | null };
     "session.archiveOffer": { params: { id: string }; result: ArchiveOffer };
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
