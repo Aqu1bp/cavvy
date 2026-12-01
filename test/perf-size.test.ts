@@ -78,6 +78,34 @@ const settledHeap = async () => {
     }
     return last;
 };
+/**
+ * The heap once the collector has let `dropped` go: what the server has just let go of can still be reached for a
+ * while, and a reading taken then has it in. Measured on Linux with CI's Bun (1.4.4):
+ * - A closed session was still there at a reading taken at once, 24 times of 24: its snapshots still reach it, for
+ *   0.2 to 0.8 s. Read then, what a session kept came to nothing, whatever its size.
+ * - What Find kept was still there after openDone dropped it in some readings: 7.7 MB more for a 30,000-item session
+ *   of Cavvy's own models, 11.4 MB for a Claude Code one. Three such samples of five failed the check on CI.
+ * Waited for at most WAIT_GONE_MS: past it the reading is taken as it was before, and the log says so.
+ */
+const WAIT_GONE_MS = 2000;
+const heapWithout = async (dropped: WeakRef<object>, what: string) => {
+    const until = performance.now() + WAIT_GONE_MS;
+    for (let first = true; ; first = false) {
+        Bun.gc(true);
+        if (!dropped.deref()) break;
+        if (first) waited[what] = (waited[what] ?? 0) + 1;
+        if (performance.now() >= until) {
+            late[what] = (late[what] ?? 0) + 1;
+            break;
+        }
+        // Looked at, it's held until this job is over: out to the event loop and back.
+        await Bun.sleep(10);
+    }
+    return heap();
+};
+/** How many readings had to wait, and how many were taken with it still there, for whoever reads the log. */
+const waited: Record<string, number> = {};
+const late: Record<string, number> = {};
 
 interface Cost { openSent: number; findSent: number; rewindSent?: number; sendSent?: number; readOnSend?: number; readOnOpen?: number; keptAfterOpen: number; keptOpen: number; readOnReopen?: number; keptAfterReopen: number; openMs: number; reopenMs: number }
 
@@ -148,6 +176,9 @@ async function costs(kind: "cli" | "native", items: number): Promise<Cost> {
  * the heap once it's closed and let go of. Not less the heap before it opened: the engine still counts some of what
  * earlier sessions let go of until something allocates enough to collect it, and opening does (the heap before read
  * up to 2 MB high, once 53 MB with a JIT compile pending), where closing doesn't (within 0.1 MB from one to the next).
+ *
+ * Each reading waits for what was just dropped to be collected (heapWithout): what Find kept before the first, the
+ * closed session before the second.
  */
 async function keptOpen(kind: "cli" | "native", items: number): Promise<number> {
     const cwd = join(tempDir(`cavvy-perf-kept-${kind}-`), "project");
@@ -156,11 +187,13 @@ async function keptOpen(kind: "cli" | "native", items: number): Promise<number> 
     const open = await ok("session.open", { id: t.id, last: OPEN_TURNS, budget: OPEN_BYTES, fold: true });
     const find = await ok("session.find", { id: t.id, query: "Turn 7:", before: open.msg.result.turns[0].id });
     expect(find.msg.result.matches).toHaveLength(1);
+    const found = new WeakRef((srv.engine.runtimes.get(t.id) as unknown as { findCache: object }).findCache);
     await srv.engine.runtimes.get(t.id)!.openDone();
-    const opened = heap();
+    const opened = await heapWithout(found, "what Find kept");
+    const session = new WeakRef<object>(srv.engine.runtimes.get(t.id)!);
     await ok("session.close", { id: t.id });
     await unloaded(t.id);
-    return opened - heap();
+    return opened - (await heapWithout(session, "the closed session"));
 }
 /** Each session's first open, this many times (a new one each time): the heap after a collection moves by a megabyte or so from one to the next. */
 const KEPT_SAMPLES = 5;
@@ -205,7 +238,7 @@ beforeAll(async () => {
         measured[kind]!.small.keptOpen = median(kept[kind]!.small);
         measured[kind]!.large.keptOpen = median(kept[kind]!.large);
     }
-    console.log(JSON.stringify({ keptOpenSamples: kept }));
+    console.log(JSON.stringify({ keptOpenSamples: kept, waited, late }));
     // What it came to, for whoever reads the log (and the PR that changes it).
     console.log(JSON.stringify(measured));
 }, 180_000);
@@ -273,11 +306,15 @@ describe("a Claude Code session", () => {
     // Opened again, its turns and sub-agents come from its store, and its messages (a Claude Code session's aren't
     // compacted here: every reply's text) from its checkpoint's digest of them, read only as they're asked for. Its log
     // was read whole and its history kept: 1 MB read and 2 MB kept at 3,000 items, 4.7 and 6.7 at 30,000.
-    test("opening it again reads, and keeps in the server, what's on screen", () => {
+    test("opening it again keeps in the server what's on screen", () => {
+        const { small, large } = measured.cli!;
+        expect(keptWithin(small.keptAfterReopen, large.keptAfterReopen)).toBe(true);
+    });
+    // Counted from /proc/self/io: Linux only (CI's).
+    test.skipIf(!existsSync("/proc/self/io"))("opening it again reads what's on screen", () => {
         const { small, large } = measured.cli!;
         expect(small.readOnReopen).toBeDefined();
         expect(within(small.readOnReopen!, large.readOnReopen!)).toBe(true);
-        expect(keptWithin(small.keptAfterReopen, large.keptAfterReopen)).toBe(true);
     });
     // Opened again from its digest, its messages aren't read: not to see whether a turn was cut off where nothing was
     // left running (imported, src/server/cli-import.ts writes its turns done, never started: they were, at every open),
