@@ -2,7 +2,7 @@
 // the fake CLIs to the turn's error), the Usage view's aggregation over
 // synthetic transcripts, and how slash commands are told from messages.
 
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
@@ -749,6 +749,11 @@ beforeEach(() => {
     registry.saveAgentConfig("codex", { path: codexBin });
     forgetClient("claude-code");
     forgetClient("codex");
+});
+// Each turn's live Codex app-server stops with its test: one left running is what a later file's
+// codexPlan asks (liveCodexRpcs), with this test's fake settings.
+afterEach(async () => {
+    await (await import("../src/backends/codex-live")).shutdownCodexLive();
 });
 
 async function runTurn(provider: "claude-code" | "codex") {
