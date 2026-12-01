@@ -770,6 +770,17 @@ export async function archive(id: string, archived: boolean) {
             const away = awayMachine(id);
             if ((row && row.machine !== machine) || away !== undefined) return setArchived(id, archived, `Archived. Its worktree stays on ${(row ? row.machine : away) || "this computer"}.`);
             const title = row?.title ?? handleFor(id)?.view.state.title ?? "this session";
+            // Nothing in it to lose: removed with it, without asking. Anything changed since it was looked at: asked.
+            if (offer.unused && offer.removable) {
+                const r = await rpc.call("session.archive", { id, archived: true, removeWorktree: true, unused: true }).catch((e) => (e instanceof RpcError && e.code === "not_unused" ? undefined : (reportError(e), null)));
+                if (r === null) return false;
+                if (r?.archived) return archivedWithWorktree(id, r);
+                // Changed since: asked, with what's in it now.
+                const now = await rpc.call("session.archiveOffer", { id }).catch(() => offer);
+                if (!now.worktree) return setArchived(id, archived);
+                setArchiveRequest({ id, title, offer: now });
+                return;
+            }
             setArchiveRequest({ id, title, offer });
             return;
         }
@@ -777,7 +788,7 @@ export async function archive(id: string, archived: boolean) {
     return setArchived(id, archived);
 }
 
-/** Undo brings the session back, never a removed worktree. */
+/** Undo brings the session back. A worktree removed with nothing in it is made again as the session opens (the server's putBackWorktree); one removed with the user's go-ahead stays removed. */
 export async function setArchived(id: string, archived: boolean, said = "Session archived") {
     try {
         await rpc.call("session.archive", { id, archived });

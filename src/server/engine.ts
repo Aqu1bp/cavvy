@@ -32,7 +32,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "pat
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
-import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
 import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustUntilExit } from "../config/trust";
 import { fireHooks } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, newSessionId, type Line } from "../agent/session";
@@ -63,13 +63,13 @@ import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials
 import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
 import { gitRoot, gitBranch } from "../util/git";
-import { createWorktreeWithHooks, currentBase, enterSessionWorktree, ignoredWaiting, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, removeIfPristine, runRemoval, suggestBranch, unpushedReason, type Removal } from "./worktrees";
+import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runRemoval, suggestBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
-import { madeWorktrees } from "../agent/worktree-owners";
 import { readRegular } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
 import { holderOf } from "../agent/turn-places";
+import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
@@ -311,7 +311,15 @@ interface GuiStore extends SnoozeStore, SettleStore {
     settled?: string[];
     /** Sessions started together from one prompt (runs.start), newest first. */
     runs?: RunRecord[];
+    /** Worktrees removed with nothing in them as their sessions were archived (archiveAndRemove), by session, oldest first: made again as the session's opened. */
+    unusedRemoved?: Record<string, UnusedRemoved>;
 }
+
+/** `restoredAt`: its Git entry's time once it's made again (putBackWorktree), till its session's opened. */
+interface UnusedRemoved { main: string; path: string; marker: WorktreeMarker; restoredAt?: number }
+
+/** Worktrees removed as unused remembered; an older one's session can't be opened again (its folder's gone), as before. */
+const MAX_UNUSED_REMOVED = 500;
 
 /** Runs remembered; an older run's sessions are listed on their own. */
 const MAX_RUNS = 50;
@@ -580,6 +588,8 @@ export class Engine {
     /** Sessions whose plan is being taken to a worktree, and sessions being archived with theirs: one at a time each. */
     private implementing = new Set<string>();
     private archiving = new Set<string>();
+    /** Worktrees being made again as their sessions open (putBackWorktree), by session. */
+    private puttingBack = new Map<string, Promise<{ path: string; at?: number }>>();
     private purgeTimer?: ReturnType<typeof setInterval>;
     private limitTimer?: ReturnType<typeof setInterval>;
     /** Wakes snoozed sessions: the one timer, set for the next one due (snooze.ts). */
@@ -2544,6 +2554,41 @@ export class Engine {
     // Archiving a session in a managed worktree, and removing the worktree with it
 
     /** A session's folder, live or from its file, and the file (for whether another process has it open). */
+    /**
+     * A session whose worktree was removed with nothing in it as it was archived: its worktree made again, as it was,
+     * before it's opened (after Undo, say). Its folder and Git entry's time (for #395's records), until it's opened.
+     */
+    /** Nothing to put back: undefined at once, so an open with none goes on before anything else can (a delete). */
+    private putBackWorktree(id: string): Promise<{ path: string; at?: number }> | undefined {
+        let run = this.puttingBack.get(id);
+        if (!run) {
+            const removed = readStore().unusedRemoved?.[id];
+            if (!removed || !within(removed.path)(this.sessionWhere(id).cwd)) return undefined;
+            const entry = async () => (await madeWorktrees(removed.main).catch((): MadeWorktree[] => [])).find((w) => w.path === removed.path);
+            const back = async () => {
+                // Made again before (its session's open failed after, say): that one, not another made in its folder since.
+                if (isDir(removed.path)) {
+                    const at = (await entry())?.at;
+                    if (removed.restoredAt === undefined || at !== removed.restoredAt) throw new RpcError("Another worktree is in its folder now.", "path_exists");
+                    return { path: removed.path, at };
+                }
+                await restoreWorktree(removed, this.o.log);
+                const at = (await entry())?.at;
+                updateStore((s) => {
+                    const r = s.unusedRemoved?.[id];
+                    if (r) r.restoredAt = at;
+                });
+                return { path: removed.path, at };
+            };
+            run = back().finally(() => this.puttingBack.delete(id));
+            this.puttingBack.set(id, run);
+        }
+        return run.catch((e) => {
+            if (e instanceof RpcError && e.code === "needs_trust") throw e;
+            throw new RpcError(`This session's worktree was removed when it was archived, and couldn't be made again: ${(e as Error).message} The conversation is saved.`, "folder_missing");
+        });
+    }
+
     private sessionWhere(id: string): { cwd: string; file?: string } {
         const rt = this.runtimes.get(id);
         const file = findSessionAnywhere(id);
@@ -2559,7 +2604,8 @@ export class Engine {
      * still working or open elsewhere, a lock, and commits no remote branch has.
      * Changes in the worktree are Git's to refuse, at removal.
      */
-    private async keepReason(client: EngineClient, id: string, file: string | undefined, cwd: string, wt: WorktreeInfo): Promise<{ reason: string; code: string } | undefined> {
+    /** `unpushed: false`: commits aren't looked at (an unused worktree has none of its own). */
+    private async keepReason(client: EngineClient, id: string, file: string | undefined, cwd: string, wt: WorktreeInfo, o: { unpushed?: boolean } = {}): Promise<{ reason: string; code: string } | undefined> {
         const rt = this.runtimes.get(id);
         if (rt && !rt.idle) return { reason: "This session is still working, or waiting for you. Stop it, or let it finish, to remove its worktree.", code: "running" };
         if ([...this.clients].some((c) => c !== client && c.subs.has(id))) return { reason: "This session is open in another window. Close it there to remove its worktree.", code: "open_elsewhere" };
@@ -2570,6 +2616,11 @@ export class Engine {
         // Its own side chat (open, or closed and kept for Undo) goes with it: not another session.
         if ([...this.runtimes.values()].some((r) => r.id !== id && r.side?.of !== id && inside(r.ws.cwd))) return { reason: "Another open session works in this worktree, so it stays.", code: "shared" };
         if (wt.locked !== undefined) return { reason: `The worktree is locked${wt.locked ? ` (${wt.locked})` : ""}.`, code: "locked" };
+        return o.unpushed === false ? undefined : await this.unpushedKeep(cwd, wt);
+    }
+
+    /** Commits at the worktree's HEAD no remote branch has keep it. */
+    private async unpushedKeep(cwd: string, wt: WorktreeInfo): Promise<{ reason: string; code: string } | undefined> {
         try {
             const why = await unpushedReason({ path: cwd, worktree: wt.path });
             return why ? { reason: why, code: "unpushed" } : undefined;
@@ -2585,8 +2636,29 @@ export class Engine {
         const found = isDir(cwd) ? managedWorktreeOf(cwd) : undefined;
         if (!found) return { removable: false };
         const worktree = { path: found.worktree.path, branch: found.worktree.branch, main: found.main };
-        const keep = await this.keepReason(client, id, file, cwd, found.worktree);
+        const kept = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: false });
+        if (kept) return { worktree, removable: false, reason: kept.reason };
+        if (await this.unusedWorktree(id, cwd, found).catch(() => undefined)) return { worktree, removable: true, unused: true };
+        const keep = await this.unpushedKeep(cwd, found.worktree);
         return keep ? { worktree, removable: false, reason: keep.reason } : { worktree, removable: true };
+    }
+
+    /**
+     * The worktree the session works in, if nothing in it would be lost (no changes, no commits of its own, no ignored
+     * files, still at its base), Cavvy made it (its marker), and `worktree.cleanup` is "auto": its marker, to remove it and
+     * its branch without asking.
+     */
+    private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }): Promise<WorktreeMarker | undefined> {
+        // As the setting is now, not as an open workspace last read it; asked, not assumed, while a file that could hold
+        // it can't be read.
+        if ((["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
+        if (worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
+        const marker = readMarker(found.worktree.path);
+        if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;
+        const rt = this.runtimes.get(id);
+        const others = [...[...this.runtimes.values()].filter((r) => r !== rt && r.side?.of !== id).flatMap((r) => r.folders), ...[...this.closingIn.values()].flat(), ...heldSessionFolders()];
+        const { work } = await worktreeWork({ main: found.main, path: found.worktree.path, marker, inUse: (dir) => others.some(within(dir)) }, this.o.log);
+        return isPristine(work) ? marker : undefined;
     }
 
     /**
@@ -2599,7 +2671,8 @@ export class Engine {
      * the window that asked, is closed properly first: removal refuses while
      * one is open there.
      */
-    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string): Promise<ArchiveResult> {
+    /** `unused`: only as archiveOffer's `unused` said, checked again: else nothing's done (`code` "not_unused"), and the window asks. */
+    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string, unused?: boolean): Promise<ArchiveResult> {
         if (this.archiving.has(id)) throw new RpcError("This session is already being archived.", "busy");
         this.archiving.add(id);
         try {
@@ -2612,7 +2685,10 @@ export class Engine {
                 this.setFlag(id, "archived", true);
                 return { archived: true, removed, kept, code, worktree: wt, main: found.main, closed };
             };
-            const keep = await this.keepReason(client, id, file, cwd, found.worktree);
+            // Its branch goes too, only while it's still where it started (deleteBranchAtBase): nothing on it to lose, pushed or not.
+            const untouched = unused ? await this.unusedWorktree(id, cwd, found).catch(() => undefined) : undefined;
+            if (unused && !untouched) throw new RpcError("Something changed in this session's worktree.", "not_unused");
+            const keep = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: !untouched });
             if (keep) return done(false, keep.reason, keep.code);
             const rt = this.runtimes.get(id);
             // As removal will see it, but with this session not counting yet: it's still open, and only closed once nothing needs asking.
@@ -2642,7 +2718,9 @@ export class Engine {
             }
             try {
                 const r = await this.removeWorktree(cwd, wt, deleteIgnored, async () => {
-                    const why = await unpushedReason({ path: cwd, worktree: wt });
+                    // Unused: checked again here, with the folder reserved (worktreeWork's HEAD and branch at its base).
+                    if (untouched && !(await this.unusedWorktree(id, cwd, found).catch(() => undefined))) throw new RpcError("Something changed in this session's worktree, so it stays.", "not_unused");
+                    const why = untouched ? undefined : await unpushedReason({ path: cwd, worktree: wt });
                     if (why) throw new RpcError(why, "unpushed");
                     // Closing the runtime and checking Git both yield: another saved session may have
                     // been restored meanwhile. Check all sessions while new opens are reserved out.
@@ -2650,6 +2728,16 @@ export class Engine {
                     if (other) throw new RpcError(`“${other.title}” also works in this worktree, so it stays.`, "shared");
                 });
                 if (!r.removed) return done(false, "Its ignored files changed while you were deciding, so it was kept. Remove it from the worktree picker to see them again.", "ignored_changed");
+                if (untouched) {
+                    deleteBranchAtBase(found.main, untouched.branch, untouched.base);
+                    // Opened again, it's made again (putBackWorktree).
+                    updateStore((s) => {
+                        const list = { ...s.unusedRemoved };
+                        delete list[id];
+                        list[id] = { main: found.main, path: wt, marker: untouched };
+                        s.unusedRemoved = Object.fromEntries(Object.entries(list).slice(-MAX_UNUSED_REMOVED));
+                    });
+                }
                 return done(true);
             } catch (e) {
                 if (e instanceof RpcError) return done(false, e.message, e.code);
@@ -4192,7 +4280,16 @@ export class Engine {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);
                 const loaded = this.runtimes.has(id);
+                const putting = loaded ? undefined : this.putBackWorktree(id);
+                const back = putting && (await putting);
                 const rt = this.openSession(id);
+                if (back) {
+                    // Its own again (#395's records): the worktree made again is a new entry of Git's.
+                    if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) rt.session.addMade(back.path, back.at);
+                    updateStore((s) => {
+                        if (s.unusedRemoved) delete s.unusedRemoved[id];
+                    });
+                }
                 // What's waiting to go out goes to the windows that have it open now, before this one is among them: one
                 // back after a drop (since) is sent it in what it missed (resume), and would have it twice otherwise.
                 if (loaded) rt.flush();
@@ -4554,7 +4651,7 @@ export class Engine {
                     const { cwd } = this.sessionWhere(id);
                     if ([...this.removing].some((dir) => within(dir)(cwd))) throw new RpcError("This session's worktree is being removed. Wait for removal to finish before restoring it.", "busy");
                 }
-                if (key === "archived" && on && p.removeWorktree === true) return await this.archiveAndRemove(client, id, optText(p.deleteIgnored, "deleteIgnored", 128));
+                if (key === "archived" && on && p.removeWorktree === true) return await this.archiveAndRemove(client, id, optText(p.deleteIgnored, "deleteIgnored", 128), p.unused === true);
                 this.setFlag(id, key, on);
                 return null;
             }
