@@ -1853,6 +1853,8 @@ export interface GitChangesInfo extends ChangesInfo {
     snapshotAvailable?: boolean;
     incomplete?: boolean;
     notes?: string[];
+    /** Short disclosure when external Git history (merges, pulls, rebases, branch switches, resets) was excluded. */
+    setAside?: string;
     /** `branchToken`: the branch's name hides a registered value; send it (GitCommitHead) instead of the name. */
     head?: { branch?: string; sha?: string; branchToken?: string };
     /** Branch scope: the base branch and the commit this branch left it at. */
@@ -1919,6 +1921,10 @@ export interface TurnPlace {
      * did there can't be told from what they did (it ran a command there): some of its files may be theirs.
      */
     others?: TurnOther[];
+    /** Short disclosure when external Git history in this worktree was excluded. */
+    setAside?: string;
+    /** Where the worktree's HEAD reflog ended as the turn ended: for exact span slicing. Kept on the server: never sent. */
+    endMark?: { gitDir: string; size: number };
 }
 
 /**

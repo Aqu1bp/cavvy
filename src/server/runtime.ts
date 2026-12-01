@@ -90,7 +90,7 @@ import { fileDiff, textOf as bufText, trimInput } from "./diffs";
 import { gitChanges, gitLog, replyLines } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
 import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
-import { sessionInPlace, turnInPlace } from "../agent/turn-places";
+import { turnInPlace } from "../agent/turn-places";
 import { excludeManagedWorktrees, mainCheckoutOf, readMarker } from "./worktrees";
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
@@ -5785,14 +5785,11 @@ export class Runtime {
         const { worktree, pathToken, baseToken, lines, summary, ...rest } = req;
         let other: { real: string; gitDir: string } | undefined;
         let place: TurnPlace | undefined;
-        let worked: { from: string; paths: string[] } | undefined;
         if (worktree !== undefined) {
             const w = await sessionWorktree(this.ws.cwd, worktree);
             if (!w.current) {
                 // A turn of this session's in another worktree: what it recorded doing there (TurnPlace). Turns' snapshots are of its own folder.
                 if (rest.scope === "last-turn") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
-                // What the session changed there, over its turns there (SessionState.workedIn): nothing, where none did.
-                if (rest.scope === "session") worked = (await this.turnSnapshots()?.sessionIn((path) => sameFolder(path, w.real))) ?? { from: "", paths: [] };
                 if (rest.scope === "turn") {
                     place = await TurnSnapshots.for(this.session, this.ws.cwd)?.placeOf(rest.turnId!, (path) => sameFolder(path, w.real));
                     if (!place) throw new RpcError("That turn didn't work in this worktree.", "not_found");
@@ -5809,12 +5806,9 @@ export class Runtime {
             if (other && place?.frozen) {
                 // As the turn left its files there, kept as it ended.
                 info = await TurnSnapshots.for(this.session, this.ws.cwd)!.placeDiff(place, rest.turnId!, other.real, { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full });
-            } else if (other && worked && !worked.paths.length) {
-                info = { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0 };
-            } else if (other && worked) {
-                // From where its first turn there began, only the files its turns there changed.
-                info = await gitChanges(other.real, { scope: "branch", from: worked.from, only: worked.paths, path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
-                info = sessionInPlace(info, worked.paths);
+            } else if (other && rest.scope === "session") {
+                // What the session changed there over its turns there, transported across any merges/pulls/rebases/checkouts/resets.
+                info = (await this.turnSnapshots()?.sessionInDiff(other, (path) => sameFolder(path, other.real), { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full })) ?? { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0 };
             } else if (other && place) {
                 // From where it stood as the turn began, only the turn's files; one the turn made: its branch.
                 const scoped = place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base };

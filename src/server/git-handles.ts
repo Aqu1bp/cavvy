@@ -90,7 +90,7 @@ export class GitHandles {
         // A turn's other worktrees: their branches redacted, and their files with handles for the folder each is in,
         // as the diff reader lists that worktree (by its real path) when the card opens it there.
         if (info.places) {
-            out.places = info.places.map(({ paths: _kept, frozen: _frozen, renamed: _renamed, ...p }) => {
+            out.places = info.places.map(({ paths: _kept, frozen: _frozen, renamed: _renamed, endMark: _endMark, ...p }) => {
                 const root = realFolder(p.path);
                 return {
                     ...p,

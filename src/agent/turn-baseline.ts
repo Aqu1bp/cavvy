@@ -1,0 +1,658 @@
+// What a turn (or a session's span of turns) changed on its own, separate from external Git history brought in
+// while it ran: fast-forwards, merge commits, pulls, rebases, branch switches and working-tree resets.
+//
+// Rather than filtering the file list after diffing start -> end (which over-counts lines when a turn also edits
+// a brought-in file, or drops files edited on both sides), this transports the opening baseline across each
+// external HEAD transition in chronological order:
+//   - Files untouched before a transition advance directly to the transition's target commit (0 blob reads).
+//   - Files modified before AND touched by the transition use a clean three-way line merge (in-process, no
+//     filters or hooks) so the diff from transported baseline to closing snapshot shows only this turn's edits.
+//   - Own commits (commit, amend, initial, cherry-pick, revert), aborted rebases, soft/mixed resets, and resets
+//     undoing commits made within the same span leave the baseline alone.
+
+import { realpathSync } from "fs";
+import { join, resolve } from "path";
+import { blobId, blobs, git, readRegular, type Entry } from "../server/git-changes";
+import { MAX_DIFF_INPUT, textOf } from "../server/diffs";
+import { diffLines } from "../util/diff";
+import type { ReflogMark } from "./turn-places";
+
+/** A reflog line: old oid, new oid, who, timestamp (unix seconds), zone, tab, message. */
+const REFLOG_LINE = /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [^\t]*> (\d+) [+-]\d{4}\t(.*)$/;
+const REFLOG_MAX = 16 * 1024 * 1024;
+/** Reflog entries that represent the turn's own commits rather than external history brought in. */
+const OWN_COMMIT = /^(?:commit(?: \((?:amend|initial|cherry-pick|reword)\))?|cherry-pick|revert):/;
+/** Rebase block boundaries in Git's HEAD reflog (including `pull --rebase`, `pull -r`, `pull` with `pull.rebase=true`). */
+const REBASE_START = /^(?:rebase|pull\b[^:]*)\s+\(start\):/;
+const REBASE_FINISH = /^(?:rebase|pull\b[^:]*)\s+\(finish\):/;
+const REBASE_ABORT = /^(?:rebase|pull\b[^:]*)\s+\(abort\):/;
+const REBASE_STEP = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge|skip|finish|abort)\):/;
+/** Standalone rebase steps (continuing a rebase begun in an earlier turn): the turn's own commit work. */
+const REBASE_CONTINUE = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge)\):/;
+const ZERO_OID = /^0+$/;
+/** At most this many external transitions processed for a single turn/session span. */
+const MAX_TRANSITIONS = 64;
+
+export type MoveKind = "merge" | "pull" | "rebase" | "checkout" | "reset";
+
+export interface ReflogEntry {
+    from: string;
+    to: string;
+    time: number;
+    msg: string;
+}
+
+/** An external Git history transition to transport the baseline across. */
+export interface BroughtMove {
+    kind: MoveKind;
+    /** Base commit for three-way transport. */
+    base: string;
+    /** Incoming target commit for three-way transport. */
+    theirs: string;
+    /**
+     * For a merge commit (P1 -> M): only paths differing between P1 and M are transported, and if
+     * merge3(base, X, theirs) conflicts, merge3(P1, X, M) is tried as fallback.
+     */
+    restrict?: [string, string];
+    /** True for `reset`: checked against the closing tree so `--soft` and `--mixed` resets are skipped. */
+    isReset?: boolean;
+}
+
+/** One file's entry as diff-tree reports it, before and after a commit transition. */
+export interface TreeChange {
+    path: string;
+    old?: Entry;
+    now?: Entry;
+}
+
+/** Current baseline state for a single path while transporting across external transitions. */
+export interface BaselineEntry {
+    entry?: Entry;
+    /** Synthetic content when produced by an in-process three-way merge (not in git's object store). */
+    buf?: Buffer;
+    /** True once the entry came from a Git commit (canonical EOLs rather than raw working-tree bytes). */
+    fromCommit?: boolean;
+    /** True if three-way merge conflicted and baseline could not be advanced for this file. */
+    conflict?: boolean;
+}
+
+export interface TransportResult {
+    /** Updated baseline for every path touched by any applied external transition. */
+    baseline: Map<string, BaselineEntry>;
+    /** Synthetic buffers keyed by their Git blob oid (for diff rendering without writing to disk). */
+    syntheticBlobs: Map<string, Buffer>;
+    /** External transitions that actually touched files and were applied. */
+    applied: MoveKind[];
+    /** Paths whose three-way baseline merge conflicted (baseline left unadvanced). */
+    conflicts: string[];
+    /** Paths committed by the turn's own commits (after external moves) — used for filtered files that can't be byte-compared. */
+    ownCommitBlobs?: Map<string, Entry>;
+}
+
+const isZero = (oid: string) => ZERO_OID.test(oid);
+
+export function sameEntry(a: Entry | undefined, b: Entry | undefined): boolean {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    return a.mode === b.mode && a.oid === b.oid;
+}
+
+function canonicalPath(p: string): string {
+    try { return realpathSync(p); } catch { return resolve(p); }
+}
+
+/**
+ * Reads HEAD reflog entries for `gitDir` within either exact byte offsets (`start`..`end`) or timestamp spans.
+ * Keeps `from === to` lines so rebase finish markers stay intact for grouping.
+ */
+export async function readReflogEntries(
+    gitDir: string,
+    o: { start?: ReflogMark; end?: ReflogMark; spans?: readonly (readonly [number, number])[] },
+): Promise<ReflogEntry[]> {
+    const log = await readRegular(join(gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
+    if (!log?.buf) return [];
+    const buf = log.buf;
+    const realDir = canonicalPath(gitDir);
+    const validMark = (m?: ReflogMark) => m && (m.gitDir === gitDir || canonicalPath(m.gitDir) === realDir) && Number.isSafeInteger(m.size) && m.size >= 0 && m.size <= buf.length;
+    const hasStart = validMark(o.start);
+    const hasEnd = hasStart && validMark(o.end) && o.end!.size >= o.start!.size;
+    if (hasStart && hasEnd && o.start!.size === o.end!.size) return [];
+    const slice = hasStart ? (hasEnd ? buf.subarray(o.start!.size, o.end!.size) : buf.subarray(o.start!.size)) : buf;
+    const lastSec = o.spans?.length ? Math.max(...o.spans.map(([, b]) => Math.floor(b / 1000))) : undefined;
+    const inSpan = (at: number) => {
+        if (hasEnd) return true;
+        if (hasStart) return lastSec === undefined || at <= lastSec;
+        return !!o.spans?.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000));
+    };
+    const out: ReflogEntry[] = [];
+    for (const line of slice.toString("utf-8").split("\n")) {
+        const m = REFLOG_LINE.exec(line);
+        if (!m) continue;
+        const time = Number(m[3]);
+        if (!inSpan(time)) continue;
+        out.push({ from: m[1]!, to: m[2]!, time, msg: m[4]! });
+    }
+    return out;
+}
+
+/** Quick reflog stamp (size + mtime) for cache keying without starting git. */
+export async function reflogStamp(gitDir: string): Promise<string> {
+    const log = await readRegular(join(gitDir, "logs", "HEAD"), 1).catch(() => undefined);
+    return log ? `${log.size}` : "-";
+}
+
+function runGit(cwd: string, args: string[], deadline: number, pin?: { gitDir: string; real: string }) {
+    const privateEnv: Record<string, string> = { GIT_NO_REPLACE_OBJECTS: "1", ...(pin ? { GIT_DIR: pin.gitDir, GIT_WORK_TREE: pin.real } : {}) };
+    return git(cwd, args, { deadline, maxBytes: 16 * 1024 * 1024, privateEnv });
+}
+
+async function mergeBase(cwd: string, a: string, b: string, deadline: number, pin?: { gitDir: string; real: string }): Promise<string | undefined> {
+    const r = await runGit(cwd, ["merge-base", a, b], deadline, pin).catch(() => undefined);
+    if (!r || r.code || r.cut) return undefined;
+    const oid = r.out.toString("utf-8").trim();
+    return oid || undefined;
+}
+
+async function parentsOf(cwd: string, oid: string, deadline: number, pin?: { gitDir: string; real: string }): Promise<string[]> {
+    const r = await runGit(cwd, ["rev-list", "--parents", "-n", "1", oid], deadline, pin).catch(() => undefined);
+    if (!r || r.code || r.cut) return [];
+    return r.out.toString("utf-8").trim().split(/\s+/).slice(1);
+}
+
+async function isAncestor(cwd: string, ancestor: string, descendant: string, deadline: number, pin?: { gitDir: string; real: string }): Promise<boolean> {
+    const r = await runGit(cwd, ["merge-base", "--is-ancestor", ancestor, descendant], deadline, pin).catch(() => undefined);
+    return !!r && r.code === 0;
+}
+
+/**
+ * Classifies a chronological sequence of HEAD reflog entries into external `BroughtMove` transitions
+ * (and records any commits made by the turn itself).
+ */
+export async function classifyReflogMoves(
+    cwd: string,
+    entries: readonly ReflogEntry[],
+    deadline: number,
+    pin?: { gitDir: string; real: string },
+): Promise<{ moves: BroughtMove[]; ownCommits: [string, string][] }> {
+    const moves: BroughtMove[] = [];
+    const ownCommits: [string, string][] = [];
+    if (!entries.length) return { moves, ownCommits };
+
+    const visited = new Set<string>();
+    const created = new Set<string>();
+    if (!isZero(entries[0]!.from)) visited.add(entries[0]!.from);
+
+    for (let i = 0; i < entries.length && moves.length < MAX_TRANSITIONS; i++) {
+        const e = entries[i]!;
+        if (isZero(e.from)) {
+            created.add(e.to);
+            visited.add(e.to);
+            continue;
+        }
+
+        // Rebase block: `rebase (start)` ... `rebase (finish)` or `rebase (abort)`.
+        if (REBASE_START.test(e.msg)) {
+            const rStart = e.from;
+            const rOnto = e.to;
+            const kind: MoveKind = /^pull\b/.test(e.msg) ? "pull" : "rebase";
+            let aborted = false;
+            let j = i + 1;
+            while (j < entries.length && REBASE_STEP.test(entries[j]!.msg)) {
+                if (REBASE_ABORT.test(entries[j]!.msg)) {
+                    aborted = true;
+                    break;
+                }
+                if (REBASE_FINISH.test(entries[j]!.msg)) break;
+                j++;
+            }
+            const endIdx = j < entries.length && REBASE_STEP.test(entries[j]!.msg) ? j : j - 1;
+            const finalTo = entries[endIdx]!.to;
+            i = endIdx;
+            if (!aborted) {
+                const mb = await mergeBase(cwd, rStart, rOnto, deadline, pin);
+                if (mb && mb !== rOnto) moves.push({ kind, base: mb, theirs: rOnto });
+                if (created.has(rStart)) created.add(finalTo);
+            }
+            visited.add(rOnto);
+            visited.add(finalTo);
+            continue;
+        }
+
+        if (e.from === e.to) continue;
+
+        // Turn's own commits (and continuing a rebase started in an earlier turn).
+        if (OWN_COMMIT.test(e.msg) || REBASE_CONTINUE.test(e.msg)) {
+            ownCommits.push([e.from, e.to]);
+            created.add(e.to);
+            visited.add(e.to);
+            continue;
+        }
+
+        // Rebase abort without a start in this span: HEAD moved back to pre-rebase commit.
+        if (REBASE_ABORT.test(e.msg)) {
+            moves.push({ kind: "rebase", base: e.from, theirs: e.to });
+            visited.add(e.to);
+            continue;
+        }
+
+        // Reset: skip resets that only undo commits created within this same span.
+        if (/^reset:/.test(e.msg)) {
+            if (created.has(e.from) && (visited.has(e.to) || created.has(e.to))) {
+                visited.add(e.to);
+                continue;
+            }
+            moves.push({ kind: "reset", base: e.from, theirs: e.to, isReset: true });
+            visited.add(e.to);
+            continue;
+        }
+
+        // Branch switch / checkout.
+        if (/^checkout:/.test(e.msg)) {
+            moves.push({ kind: "checkout", base: e.from, theirs: e.to });
+            visited.add(e.to);
+            continue;
+        }
+
+        // Merge, pull, `commit (merge):`, or any other non-committing HEAD move.
+        const kind: MoveKind = /^pull\b/.test(e.msg) ? "pull" : "merge";
+        const parents = await parentsOf(cwd, e.to, deadline, pin);
+        if (parents.length >= 2 && parents[0] === e.from) {
+            for (let p = 1; p < parents.length && moves.length < MAX_TRANSITIONS; p++) {
+                const pk = parents[p]!;
+                const mb = await mergeBase(cwd, e.from, pk, deadline, pin);
+                if (mb && mb !== pk) moves.push({ kind, base: mb, theirs: pk, restrict: [e.from, e.to] });
+            }
+        } else {
+            moves.push({ kind, base: e.from, theirs: e.to });
+        }
+        visited.add(e.to);
+    }
+
+    return { moves, ownCommits };
+}
+
+/**
+ * Raw tree diff between two commits (`git diff-tree -r -z --no-renames --raw a b`), returning old and new Entry per path.
+ * Never runs repository filters or hooks.
+ */
+export async function diffTreeEntries(
+    cwd: string,
+    a: string,
+    b: string,
+    deadline: number,
+    pin?: { gitDir: string; real: string },
+): Promise<Map<string, TreeChange>> {
+    const out = new Map<string, TreeChange>();
+    if (a === b) return out;
+    const r = await runGit(cwd, ["diff-tree", "-r", "-z", "--no-renames", "--raw", "--no-abbrev", a, b], deadline, pin).catch(() => undefined);
+    if (!r || r.code || r.cut) return out;
+    const parts = r.out.toString("utf-8").split("\0");
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+        const meta = parts[i]!;
+        const path = parts[i + 1]!;
+        if (!meta.startsWith(":") || !path) continue;
+        // Format: `:<oldMode> <newMode> <oldOid> <newOid> <status>`
+        const fields = meta.slice(1).split(" ");
+        if (fields.length < 5) continue;
+        const [oldMode, newMode, oldOid, newOid] = fields as [string, string, string, string];
+        const old: Entry | undefined = oldMode !== "000000" && !isZero(oldOid) ? { mode: oldMode, oid: oldOid } : undefined;
+        const now: Entry | undefined = newMode !== "000000" && !isZero(newOid) ? { mode: newMode, oid: newOid } : undefined;
+        out.set(path, { path, old, now });
+    }
+    return out;
+}
+
+/**
+ * Pure three-way line merge of UTF-8 text: applies both `base -> ours` and `base -> theirs`.
+ * Returns `undefined` on any overlapping divergent edit (conflict).
+ */
+export function mergeText3(base: string, ours: string, theirs: string): string | undefined {
+    if (base === theirs) return ours;
+    if (base === ours) return theirs;
+    if (ours === theirs) return ours;
+
+    const baseLines = splitLines(base);
+    const editsA = extractEdits(diffLines(base, ours));
+    const editsB = extractEdits(diffLines(base, theirs));
+
+    const out: string[] = [];
+    let cursor = 0;
+    let ia = 0;
+    let ib = 0;
+
+    while (ia < editsA.length || ib < editsB.length) {
+        const a = editsA[ia];
+        const b = editsB[ib];
+        if (!b || (a && a.end <= b.start && !(a.start === a.end && a.start === b.start && b.start === b.end))) {
+            while (cursor < a!.start) out.push(baseLines[cursor++]!);
+            out.push(...a!.lines);
+            cursor = a!.end;
+            ia++;
+            continue;
+        }
+        if (!a || (b.end <= a.start && !(b.start === b.end && b.start === a.start && a.start === a.end))) {
+            while (cursor < b.start) out.push(baseLines[cursor++]!);
+            out.push(...b.lines);
+            cursor = b.end;
+            ib++;
+            continue;
+        }
+        // Overlapping or co-located edits: clean only if identical.
+        if (a.start === b.start && a.end === b.end && sameLines(a.lines, b.lines)) {
+            while (cursor < a.start) out.push(baseLines[cursor++]!);
+            out.push(...a.lines);
+            cursor = a.end;
+            ia++;
+            ib++;
+            continue;
+        }
+        return undefined;
+    }
+
+    while (cursor < baseLines.length) out.push(baseLines[cursor++]!);
+    if (!out.length) return "";
+    const baseNl = base.endsWith("\n");
+    const oursNl = ours.endsWith("\n");
+    const theirsNl = theirs.endsWith("\n");
+    const nl = oursNl === theirsNl ? oursNl : oursNl === baseNl ? theirsNl : oursNl;
+    return out.join("\n") + (nl ? "\n" : "");
+}
+
+interface EditSpan {
+    /** 0-based start line index in `base`. */
+    start: number;
+    /** 0-based exclusive end line index in `base`. */
+    end: number;
+    /** Replacement lines. */
+    lines: string[];
+}
+
+function splitLines(s: string): string[] {
+    if (s === "") return [];
+    const lines = s.split("\n");
+    if (lines[lines.length - 1] === "") lines.pop();
+    return lines;
+}
+
+function sameLines(a: readonly string[], b: readonly string[]): boolean {
+    return a.length === b.length && a.every((l, i) => l === b[i]);
+}
+
+function extractEdits(ops: ReturnType<typeof diffLines>): EditSpan[] {
+    const edits: EditSpan[] = [];
+    let baseIdx = 0;
+    let cur: EditSpan | undefined;
+    for (const op of ops) {
+        if (op.type === "equal") {
+            if (cur) {
+                edits.push(cur);
+                cur = undefined;
+            }
+            baseIdx++;
+        } else if (op.type === "del") {
+            cur ??= { start: baseIdx, end: baseIdx, lines: [] };
+            cur.end = ++baseIdx;
+        } else {
+            cur ??= { start: baseIdx, end: baseIdx, lines: [] };
+            cur.lines.push(op.line);
+        }
+    }
+    if (cur) edits.push(cur);
+    return edits;
+}
+
+/** Normalizes CRLF line endings to LF for EOL-converted file comparisons against Git commit blobs. */
+export function normalizeLf(buf: Buffer): Buffer {
+    if (!buf.includes(0x0d)) return buf;
+    return Buffer.from(buf.toString("latin1").replaceAll("\r\n", "\n"), "latin1");
+}
+
+/** Checks which of `paths` have a filter, ident, or working-tree-encoding attribute (cannot be byte-compared against commits). */
+export async function nonByteComparable(cwd: string, paths: readonly string[], deadline: number, pin?: { gitDir: string; real: string }): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (!paths.length) return out;
+    const privateEnv: Record<string, string> = { GIT_NO_REPLACE_OBJECTS: "1", ...(pin ? { GIT_DIR: pin.gitDir, GIT_WORK_TREE: pin.real } : {}) };
+    const attrs = await git(cwd, ["check-attr", "-z", "--stdin", "filter", "ident", "working-tree-encoding"], {
+        input: paths.join("\0") + "\0",
+        deadline,
+        privateEnv,
+    }).catch(() => undefined);
+    if (!attrs || attrs.code || attrs.cut) return out;
+    const fields = attrs.out.toString("utf-8").split("\0");
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+        if (fields[i + 2] !== "unset" && fields[i + 2] !== "unspecified") out.add(fields[i]!);
+    }
+    return out;
+}
+
+/**
+ * Transports an opening baseline across a chronological list of external `BroughtMove` transitions.
+ *
+ * `getStart` returns the opening snapshot's entry for a path; `getEnd` returns the closing snapshot's entry
+ * (used only for reset `--soft`/`--mixed` vs `--hard` detection); `readBlobs` reads from session + repo objects;
+ * `storedAsIs` reports which paths Git stores without EOL/filter conversion.
+ */
+export async function transportBaseline(o: {
+    root: string;
+    algo: "sha1" | "sha256";
+    moves: readonly BroughtMove[];
+    ownCommits?: readonly [string, string][];
+    getStart: (paths: readonly string[]) => Promise<Map<string, Entry | undefined>>;
+    getEnd: (paths: readonly string[]) => Promise<Map<string, Entry | undefined>>;
+    readEnv: Record<string, string>;
+    storedAsIs: (paths: readonly string[], deadline: number) => Promise<Set<string>>;
+    pin?: { gitDir: string; real: string };
+    deadline: number;
+}): Promise<TransportResult> {
+    const baseline = new Map<string, BaselineEntry>();
+    const syntheticBlobs = new Map<string, Buffer>();
+    const applied: MoveKind[] = [];
+    const conflicts = new Set<string>();
+    const blobCache = new Map<string, Buffer>();
+
+    const loadBlobs = async (oids: readonly string[], env: Record<string, string>): Promise<void> => {
+        const missing = [...new Set(oids.filter((id) => !blobCache.has(id) && !syntheticBlobs.has(id)))];
+        if (!missing.length) return;
+        const found = await blobs(o.root, missing, o.deadline, env).catch(() => new Map<string, Buffer>());
+        for (const [id, buf] of found) blobCache.set(id, buf);
+    };
+    const getBuf = (entry: Entry | undefined, buf?: Buffer): Buffer | undefined => buf ?? (entry ? (syntheticBlobs.get(entry.oid) ?? blobCache.get(entry.oid)) : undefined);
+    const repoEnv: Record<string, string> = { GIT_NO_REPLACE_OBJECTS: "1", ...(o.pin ? { GIT_DIR: o.pin.gitDir, GIT_WORK_TREE: o.pin.real } : {}) };
+
+    const isFileMode = (m?: string) => m === "100644" || m === "100755";
+
+    for (const move of o.moves) {
+        if (Date.now() >= o.deadline) break;
+        const incoming = await diffTreeEntries(o.root, move.base, move.theirs, o.deadline, o.pin);
+        if (!incoming.size) continue;
+
+        // For a merge commit (P1 -> M): restrict to paths that actually changed in P1 -> M.
+        let restrictDiff: Map<string, TreeChange> | undefined;
+        let paths: string[];
+        if (move.restrict) {
+            restrictDiff = await diffTreeEntries(o.root, move.restrict[0], move.restrict[1], o.deadline, o.pin);
+            paths = [...incoming.keys()].filter((p) => restrictDiff!.has(p));
+            if (!paths.length) continue;
+        } else {
+            paths = [...incoming.keys()];
+        }
+
+        // For `reset`, distinguish `--soft` / `--mixed` (working tree untouched) from `--hard` (working tree reset).
+        if (move.isReset) {
+            const ended = await o.getEnd(paths);
+            let matchesTarget = 0;
+            let matchesSource = 0;
+            for (const p of paths) {
+                const inc = incoming.get(p)!;
+                const end = ended.get(p);
+                if (sameEntry(end, inc.now)) matchesTarget++;
+                else if (sameEntry(end, inc.old)) matchesSource++;
+            }
+            if (matchesTarget === 0) {
+                // None of the reset files match the reset target on disk: soft/mixed reset if any still match source
+                // OR if target is an ancestor of source (e.g. `git reset --soft HEAD~1` then editing the same file).
+                if (matchesSource > 0 || (await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin))) continue;
+            }
+        }
+
+        applied.push(move.kind);
+
+        // Initialize baseline entries from start snapshot for any paths not yet seen.
+        const unseen = paths.filter((p) => !baseline.has(p));
+        if (unseen.length) {
+            const started = await o.getStart(unseen);
+            for (const p of unseen) baseline.set(p, { entry: started.get(p) });
+        }
+
+        // Check EOL / filter conversion once per batch for paths where raw start.tree bytes differ from commit base.
+        const rawDiffers = paths.filter((p) => {
+            const cur = baseline.get(p)!;
+            const inc = incoming.get(p)!;
+            return !cur.fromCommit && cur.entry && inc.old && cur.entry.mode === inc.old.mode && cur.entry.oid !== inc.old.oid;
+        });
+        let asIs: Set<string> | undefined;
+        let filtered: Set<string> | undefined;
+        if (rawDiffers.length) {
+            asIs = await o.storedAsIs(rawDiffers, o.deadline);
+            const converted = rawDiffers.filter((p) => !asIs!.has(p));
+            if (converted.length) {
+                filtered = await nonByteComparable(o.root, converted, o.deadline, o.pin);
+                const eolPaths = converted.filter((p) => !filtered!.has(p));
+                if (eolPaths.length) {
+                    const oursOids = eolPaths.map((p) => baseline.get(p)!.entry!.oid);
+                    const baseOids = eolPaths.map((p) => incoming.get(p)!.old!.oid);
+                    await Promise.all([loadBlobs(oursOids, o.readEnv), loadBlobs(baseOids, repoEnv)]);
+                }
+            }
+        }
+
+        // First pass: fast paths (0 blob reads for untouched files) and collect files needing a 3-way merge.
+        const needMerge: string[] = [];
+        for (const p of paths) {
+            const cur = baseline.get(p)!;
+            const inc = incoming.get(p)!;
+            const ours = cur.entry;
+            const base = inc.old;
+            const theirs = inc.now;
+
+            if (sameEntry(base, theirs)) continue;
+            if (sameEntry(ours, base)) {
+                baseline.set(p, { entry: theirs, fromCommit: true });
+                continue;
+            }
+            if (sameEntry(ours, theirs)) {
+                baseline.set(p, { entry: ours, buf: cur.buf, fromCommit: true });
+                continue;
+            }
+            // Raw working-tree entry differing from commit base only by EOL or filter conversion: treat as matching base.
+            if (!cur.fromCommit && ours && base && ours.mode === base.mode && asIs && !asIs.has(p)) {
+                if (filtered?.has(p)) {
+                    baseline.set(p, { entry: theirs, fromCommit: true });
+                    continue;
+                }
+                const oursBuf = getBuf(ours, cur.buf);
+                const baseBuf = getBuf(base);
+                if (oursBuf && baseBuf && normalizeLf(oursBuf).equals(normalizeLf(baseBuf))) {
+                    baseline.set(p, { entry: theirs, fromCommit: true });
+                    continue;
+                }
+            }
+            needMerge.push(p);
+        }
+
+        if (!needMerge.length) continue;
+
+        // Load all blobs needed for three-way merges in two batched calls (one for session+repo, one for repo).
+        const sessionOids: string[] = [];
+        const commitOids: string[] = [];
+        for (const p of needMerge) {
+            const cur = baseline.get(p)!;
+            const inc = incoming.get(p)!;
+            if (cur.entry && !cur.buf && isFileMode(cur.entry.mode)) sessionOids.push(cur.entry.oid);
+            if (inc.old && isFileMode(inc.old.mode)) commitOids.push(inc.old.oid);
+            if (inc.now && isFileMode(inc.now.mode)) commitOids.push(inc.now.oid);
+            const r = restrictDiff?.get(p);
+            if (r?.old && isFileMode(r.old.mode)) commitOids.push(r.old.oid);
+            if (r?.now && isFileMode(r.now.mode)) commitOids.push(r.now.oid);
+        }
+        await Promise.all([loadBlobs(sessionOids, o.readEnv), loadBlobs(commitOids, repoEnv)]);
+
+        const tryMerge = (base: Entry | undefined, cur: BaselineEntry, theirs: Entry | undefined, eolNorm: boolean): BaselineEntry | undefined => {
+            if (sameEntry(base, theirs)) return cur;
+            if (sameEntry(cur.entry, base)) return { entry: theirs, fromCommit: true };
+            if (sameEntry(cur.entry, theirs)) return { entry: cur.entry, buf: cur.buf, fromCommit: true };
+            if (!base || !cur.entry || !theirs) return undefined;
+            if (!isFileMode(base.mode) || !isFileMode(cur.entry.mode) || !isFileMode(theirs.mode)) return undefined;
+            const bBuf = getBuf(base);
+            const oBuf = getBuf(cur.entry, cur.buf);
+            const tBuf = getBuf(theirs);
+            if (!bBuf || !oBuf || !tBuf) return undefined;
+            if (bBuf.length > MAX_DIFF_INPUT || oBuf.length > MAX_DIFF_INPUT || tBuf.length > MAX_DIFF_INPUT) return undefined;
+            const bText = textOf(eolNorm ? normalizeLf(bBuf) : bBuf);
+            const oText = textOf(eolNorm ? normalizeLf(oBuf) : oBuf);
+            const tText = textOf(eolNorm ? normalizeLf(tBuf) : tBuf);
+            if (bText === undefined || oText === undefined || tText === undefined) return undefined;
+            const merged = mergeText3(bText, oText, tText);
+            if (merged === undefined) return undefined;
+            const buf = Buffer.from(merged, "utf-8");
+            const mode = cur.entry.mode === base.mode ? theirs.mode : cur.entry.mode;
+            const oid = blobId(buf, o.algo);
+            syntheticBlobs.set(oid, buf);
+            return { entry: { mode, oid, size: buf.length }, buf, fromCommit: true };
+        };
+
+        for (const p of needMerge) {
+            const cur = baseline.get(p)!;
+            const inc = incoming.get(p)!;
+            const eolNorm = !cur.fromCommit && !!asIs && !asIs.has(p) && !filtered?.has(p);
+            let next = tryMerge(inc.old, cur, inc.now, eolNorm);
+            if (!next && restrictDiff) {
+                const r = restrictDiff.get(p);
+                if (r) next = tryMerge(r.old, cur, r.now, eolNorm);
+            }
+            if (next) {
+                baseline.set(p, next);
+            } else {
+                baseline.set(p, { ...cur, conflict: true });
+                conflicts.add(p);
+            }
+        }
+    }
+
+    // For filtered/encoded files that can't be byte-compared on disk, record the latest blob from the turn's own commits.
+    let ownCommitBlobs: Map<string, Entry> | undefined;
+    if (applied.length && o.ownCommits?.length) {
+        ownCommitBlobs = new Map<string, Entry>();
+        for (const [a, b] of o.ownCommits.slice(0, MAX_TRANSITIONS)) {
+            const changed = await diffTreeEntries(o.root, a, b, o.deadline, o.pin);
+            for (const [p, c] of changed) if (c.now) ownCommitBlobs.set(p, c.now);
+        }
+    }
+
+    return { baseline, syntheticBlobs, applied, conflicts: [...conflicts].sort(), ownCommitBlobs };
+}
+
+/**
+ * Formats a short, plain-language note naming what external Git history was set aside (e.g. "Excludes changes from a merge.").
+ * Returns `undefined` when nothing was set aside.
+ */
+export function setAsideLine(kinds: readonly MoveKind[]): string | undefined {
+    if (!kinds.length) return undefined;
+    const counts = new Map<MoveKind, number>();
+    for (const k of kinds) counts.set(k, (counts.get(k) ?? 0) + 1);
+    const label = (k: MoveKind, n: number): string => {
+        switch (k) {
+            case "merge": return n === 1 ? "a merge" : `${n} merges`;
+            case "pull": return n === 1 ? "a pull" : `${n} pulls`;
+            case "rebase": return n === 1 ? "a rebase" : `${n} rebases`;
+            case "checkout": return n === 1 ? "a branch switch" : `${n} branch switches`;
+            case "reset": return n === 1 ? "a reset" : `${n} resets`;
+        }
+    };
+    const parts = (["merge", "pull", "rebase", "checkout", "reset"] as MoveKind[])
+        .filter((k) => counts.has(k))
+        .map((k) => label(k, counts.get(k)!));
+    if (!parts.length) return undefined;
+    const joined = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)!}`;
+    return `Excludes changes from ${joined}.`;
+}
