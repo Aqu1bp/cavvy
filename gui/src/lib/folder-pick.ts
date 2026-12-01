@@ -3,28 +3,24 @@
 // double-click opens the folder its first click went into).
 
 export interface FolderPickState {
-    /** The path field's text. */
+    /** The path field's text: where the panel was last sent, or what's been typed since. */
     typed: string;
-    /** The folder whose contents are listed; undefined before the first listing. */
+    /** The folder whose contents are listed; undefined before the first listing and when the path isn't a folder. */
     listed?: string;
-    /** The folder the panel was last sent to (a row, Up, Home, Enter in the field). */
-    going: string;
-    /** That folder's listing hasn't come yet. */
+    /** A listing is on its way: what's listed is the folder before it (or, just opened, the last panel's). */
     loading: boolean;
 }
 
 /**
- * The folder the panel's button opens, and whether it's still to be checked. A path typed and not gone to yet is
- * the one meant, not the folder listed; so is a folder gone to whose listing hasn't come. Either is asked for
- * first (`check`), so a path that isn't a folder is said to be one instead of something else opening. Undefined
- * with nothing in the field: nothing is named.
+ * The folder the panel's button opens: the one the path field names, which isn't the folder listed when a path was
+ * typed and not gone to, or its listing hasn't come. Then it's to be asked for first (`check`), so a path that
+ * isn't a folder is said to be one instead of something else opening. Undefined with nothing in the field. Spaces
+ * around a typed path are dropped (a pasted one often ends in one), but not from the folder listed.
  */
 export function folderWanted(s: FolderPickState): { path: string; check: boolean } | undefined {
-    const typed = s.typed.trim();
-    if (!typed) return undefined;
-    if (typed !== s.listed) return { path: typed, check: true };
-    if (s.loading && s.going !== s.listed) return { path: s.going, check: true };
-    return { path: s.listed, check: false };
+    const path = s.typed === s.listed ? s.typed : s.typed.trim();
+    if (!path) return undefined;
+    return { path, check: s.loading || path !== s.listed };
 }
 
 /**

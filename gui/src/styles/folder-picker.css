@@ -56,6 +56,8 @@
 .fpick-empty {
     margin: auto;
     color: var(--text-3);
+    /* A double-click's second press goes to the list, which stays: "Loading…" is gone before the release. */
+    pointer-events: none;
 }
 
 /* New folder: a row at the list's top to name it in, and what went wrong under it. */

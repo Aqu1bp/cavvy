@@ -4,26 +4,27 @@
 import { expect, test } from "bun:test";
 import { folderWanted, listClick } from "../gui/src/lib/folder-pick";
 
-const at = (o: Partial<Parameters<typeof folderWanted>[0]> = {}) => folderWanted({ typed: "/Users/me", listed: "/Users/me", going: "/Users/me", loading: false, ...o });
+const at = (o: Partial<Parameters<typeof folderWanted>[0]> = {}) => folderWanted({ typed: "/Users/me", listed: "/Users/me", loading: false, ...o });
 
 test("the folder listed opens as it is", () => {
     expect(at()).toEqual({ path: "/Users/me", check: false });
-    // Sent there as ~, listed under its full path.
-    expect(at({ going: "~" })).toEqual({ path: "/Users/me", check: false });
+    // Its own name kept whole, a space at its end included: not a sibling without it.
+    expect(at({ typed: "/tmp/project ", listed: "/tmp/project " })).toEqual({ path: "/tmp/project ", check: false });
 });
 
 test("a path typed and not gone to is the one meant, checked first", () => {
     expect(at({ typed: "/Users/me/app" })).toEqual({ path: "/Users/me/app", check: true });
     expect(at({ typed: "  ~/app " })).toEqual({ path: "~/app", check: true });
     expect(at({ typed: "/Users/me/" })).toEqual({ path: "/Users/me/", check: true });
-    // Before anything is listed (the folder it started at is gone): what's typed, still.
-    expect(at({ typed: "/tmp", listed: undefined, loading: false })).toEqual({ path: "/tmp", check: true });
+    // Nothing listed (the path gone to isn't a folder): what's typed, still.
+    expect(at({ typed: "/tmp", listed: undefined })).toEqual({ path: "/tmp", check: true });
 });
 
 test("a folder gone to whose listing hasn't come is the one meant, not the one still shown", () => {
-    expect(at({ going: "/Users/me/app", loading: true })).toEqual({ path: "/Users/me/app", check: true });
-    // Typed and Enter pressed: the field holds it already.
-    expect(at({ typed: "/tmp/x", going: "/tmp/x", loading: true })).toEqual({ path: "/tmp/x", check: true });
+    // A row clicked: the field names it at once.
+    expect(at({ typed: "/Users/me/app", loading: true })).toEqual({ path: "/Users/me/app", check: true });
+    // Just opened where the last panel was, maybe for another machine: what's listed is the last panel's.
+    expect(at({ loading: true })).toEqual({ path: "/Users/me", check: true });
 });
 
 test("nothing in the field names nothing", () => {

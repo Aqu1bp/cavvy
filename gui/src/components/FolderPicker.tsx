@@ -26,20 +26,28 @@ export function FolderPicker() {
     const [opening, setOpening] = createSignal(false);
     const link = () => folderPickerOpen()?.link ?? rpc;
     const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
-    const [listing] = createResource<Listing, string>(
+    const [listing, { refetch }] = createResource<Listing, string>(
         () => (app.conn === "open" && folderPickerOpen() ? path() || "~" : undefined),
-        // A path that isn't a folder: said so, with the last folder still listed and the field left as typed.
-        async (p, info): Promise<Listing> => {
+        // A path that isn't a folder lists nothing and says why. Only the answer for where the panel is now speaks.
+        async (p): Promise<Listing> => {
+            const still = () => (path() || "~") === p;
             try {
                 const l = await link().call("fs.dirs", { path: p });
-                setPathError(undefined);
+                if (still()) setPathError(undefined);
                 return l;
             } catch (e) {
-                setPathError(said(e));
-                return info.value;
+                if (still()) setPathError(said(e));
+                return undefined;
             }
         },
     );
+    /** Sent somewhere (a row, Up, Home, Enter): the field says where at once, so the button opens that folder. */
+    const go = (p: string) => {
+        setTyped(p);
+        // The same path again (Enter on one that wasn't a folder): asked again.
+        if (p === path()) void refetch();
+        else setPath(p);
+    };
     const stopNaming = () => {
         setNaming(undefined);
         setNameError(undefined);
@@ -49,10 +57,14 @@ export function FolderPicker() {
             stopNaming();
             setPathError(undefined);
             entered = undefined;
-            if (o) setPath(o.start ?? (app.homeCwd ? app.homeCwd.replace(/\/[^/]+\/?$/, "") || "~" : "~"));
+            if (!o) return;
+            const start = o.start ?? (app.homeCwd ? app.homeCwd.replace(/\/[^/]+\/?$/, "") || "~" : "~");
+            setTyped(start);
+            setPath(start);
         }),
     );
-    createEffect(on(listing, (l) => l && !pathError() && setTyped(l.path)));
+    // The folder as the machine names it (~ in full), unless something else was typed while it was on its way.
+    createEffect(on(listing, (l) => l && typed() === path() && setTyped(l.path)));
     // Somewhere else: a name half-typed for the last folder isn't carried there.
     createEffect(on(path, stopNaming, { defer: true }));
     const choose = (p: string | undefined) => {
@@ -68,9 +80,9 @@ export function FolderPicker() {
         const does = listClick(entered, { count: e.detail, row });
         entered = does.entered;
         if (does.open) choose(does.open);
-        else if (does.go) setPath(does.go);
+        else if (does.go) go(does.go);
     };
-    const wanted = () => folderWanted({ typed: typed(), listed: listing()?.path, going: path(), loading: listing.loading });
+    const wanted = () => folderWanted({ typed: typed(), listed: listing()?.path, loading: listing.loading });
     /** The button: the folder the field names, checked first when it isn't the one listed. */
     const open = async () => {
         const want = wanted();
@@ -101,7 +113,7 @@ export function FolderPicker() {
         try {
             const made = await link().call("fs.mkdir", { path: where, name });
             stopNaming();
-            setPath(made.path);
+            go(made.path);
         } catch (e) {
             setNameError(said(e));
         } finally {
@@ -141,13 +153,13 @@ export function FolderPicker() {
             }
         >
             <div class="fpick-bar">
-                <button type="button" class="icon-btn" aria-label="Home" title="Home" onClick={() => setPath("~")}>
+                <button type="button" class="icon-btn" aria-label="Home" title="Home" onClick={() => go("~")}>
                     <HomeIcon size={15} />
                 </button>
-                <button type="button" class="icon-btn" aria-label="Up" title="Up" disabled={!listing()?.parent} onClick={() => listing()?.parent && setPath(listing()!.parent!)}>
+                <button type="button" class="icon-btn" aria-label="Up" title="Up" disabled={!listing()?.parent} onClick={() => listing()?.parent && go(listing()!.parent!)}>
                     <ArrowUp size={15} />
                 </button>
-                <input ref={field} autofocus aria-label="Folder path" class="input mono fpick-path" aria-invalid={Boolean(pathError()) || undefined} value={typed()} onInput={(e) => (setTyped(e.currentTarget.value), setPathError(undefined))} onKeyDown={(e) => e.key === "Enter" && typed().trim() && setPath(typed().trim())} spellcheck={false} autocapitalize="off" />
+                <input ref={field} autofocus aria-label="Folder path" class="input mono fpick-path" aria-invalid={Boolean(pathError()) || undefined} value={typed()} onInput={(e) => (setTyped(e.currentTarget.value), setPathError(undefined))} onKeyDown={(e) => e.key === "Enter" && typed().trim() && go(typed().trim())} spellcheck={false} autocapitalize="off" />
             </div>
             <div class="fpick-list" role="listbox" aria-label="Folders" onClick={onList}>
                 <Show when={pathError()}>{(m) => <p class="fpick-error fpick-path-error" role="alert">{m()}</p>}</Show>
