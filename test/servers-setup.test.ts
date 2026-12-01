@@ -554,8 +554,17 @@ describe("the terminal's commands", () => {
     const liveRuns = () => {
         const runs = join(serverDir, "runs", thisDesktop().id);
         return (existsSync(runs) ? readdirSync(runs) : [])
-            .map((id) => ({ id, pid: Number(readFileSync(join(runs, id), "utf-8").split(/\s/)[0]) }))
+            .map((id) => {
+                // One that ended is taken away by the next run's connection, any moment: gone since it was listed, it isn't live.
+                try {
+                    return { id, pid: Number(readFileSync(join(runs, id), "utf-8").split(/\s/)[0]) };
+                } catch {
+                    return { id, pid: 0 };
+                }
+            })
+            // Not written yet reads as no pid: signal 0 to pid 0 would say this test's own processes are alive.
             .filter((r) => {
+                if (!Number.isInteger(r.pid) || r.pid <= 0) return false;
                 try {
                     process.kill(r.pid, 0);
                     return true;
@@ -564,10 +573,27 @@ describe("the terminal's commands", () => {
                 }
             });
     };
-    /** Ends the runs still going on the pretend server, as their own Cavvy would on being asked to stop. */
+    /**
+     * Ends the runs still going on the pretend server, as their own Cavvy would on being asked to stop: each once, one
+     * that's still connecting when this is called as soon as it's running there.
+     */
     const endRuns = async (...procs: (ReturnType<typeof spawnCavvy> | undefined)[]) => {
-        for (const r of liveRuns()) process.kill(r.pid, "SIGTERM");
-        await Promise.all(procs.map((p) => p?.exited));
+        const going = new Set(procs.filter((p) => p !== undefined));
+        for (const p of going) void p.exited.then(() => going.delete(p));
+        const asked = new Set<number>();
+        const ask = () => {
+            for (const r of liveRuns()) if (!asked.has(r.pid)) {
+                asked.add(r.pid);
+                process.kill(r.pid, "SIGTERM");
+            }
+        };
+        ask();
+        try {
+            await until("the runs to end", () => (ask(), going.size === 0));
+        } catch (e) {
+            for (const p of going) p.kill();
+            throw e;
+        }
     };
 
     test("--server: a run whose terminal is still open here is left alone by the next one, and so is another machine's", async () => {
