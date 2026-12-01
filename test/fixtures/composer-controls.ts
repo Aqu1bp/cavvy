@@ -597,6 +597,11 @@ assert.equal(list.scrollTop, 20);
     let end = offer("q1");
     assert.equal(ta.props.placeholder, "Type your own answer…");
     assert.equal(ta.props.value, "", "an unfinished prompt waits under the card's answer");
+    // A review comment waiting for the next message is no answer: an empty box sends nothing.
+    commentStore.add("c", { id: "pending", path: "a.ts", start: { side: "new", line: 1 }, end: { side: "new", line: 1 }, text: "Later", snippet: "@@ -1,1 +1,1 @@\n+x", created: 1 });
+    key("Enter");
+    await Bun.sleep(0);
+    assert.deepEqual(answered, [], "nothing went to the card");
     const before = sends;
     input("!green tea");
     key("Enter");

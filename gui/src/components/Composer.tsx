@@ -802,7 +802,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (busy()) return labels().placeholder;
         return p.placeholder ?? "Ask, plan, or describe a change…";
     };
-    const hasContent = () => Boolean(text().trim() || attachments().length || comments().length);
+    // Review comments don't go with a card's answer: alone, they're no answer.
+    const hasContent = () => Boolean(text().trim() || attachments().length || (!answering() && comments().length));
     /** While a turn runs: what Enter does now and what the steer-or-queue key does, in the box and on the send button. */
     const labels = () => followUpLabels({ mode: followUp(), steers: steers(), send: prefs.enterSends ? "Enter" : `${mod}+Enter`, other: shortcut("chat:submitOtherWay"), click: `${mod}-click`, who: st()?.model?.providerName });
     const sendTitle = () => answering()?.send ?? labels().title;
