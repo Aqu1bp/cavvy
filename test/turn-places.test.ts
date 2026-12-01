@@ -124,6 +124,43 @@ test("a worktree inside the folder that was committed with it (git add -A) is st
     expect((await snapshots.changes({ scope: "turn", turnId: 3 })).notes).toEqual(["Not captured: vendor: Submodule or nested repository contents are not captured."]);
 });
 
+test("a turn starts in a worktree from what the session's earlier turns left there: committing it later changes nothing", async () => {
+    const { wt, snapshots } = setup(["home"]);
+    const places = async (id: number) => (await snapshots.changes({ scope: "turn", turnId: id })).places?.map((p) => [p.files, p.added, p.removed, p.commits]);
+    await snapshots.begin(1, "write there");
+    snapshots.reach([wt("home")]);
+    write(wt("home"), "a.txt", "one\ntwo\nthree\n");
+    write(wt("home"), "new.txt", "n1\nn2\n");
+    await snapshots.end();
+    expect(await places(1)).toEqual([[2, 3, 0, undefined]]);
+    // Only a commit of it: no line of this turn's, and its review of the worktree is empty.
+    await snapshots.begin(2, "commit it");
+    snapshots.reach([wt("home")]);
+    git(wt("home"), ["add", "-A"]);
+    git(wt("home"), ["commit", "-q", "-m", "Commit it"]);
+    await snapshots.end();
+    expect(await places(2)).toEqual([[0, 0, 0, 1]]);
+    const kept = snapshots.list().find((t) => t.id === 2)!.places![0]!;
+    expect((await snapshots.placeDiff(kept, 2, wt("home"), {})).files).toEqual([]);
+    // A line more, not committed; then another: each turn its own line.
+    for (const [id, body] of [[3, "n1\nn2\nn3\n"], [4, "n1\nn2\nn3\nn4\n"]] as const) {
+        await snapshots.begin(id, "one more line");
+        snapshots.reach([wt("home")]);
+        write(wt("home"), "new.txt", body);
+        await snapshots.end();
+        expect(await places(id)).toEqual([[1, 1, 0, undefined]]);
+    }
+    // Something else moved it since (a hard reset by hand): what the turns left isn't what's there, so from its commit.
+    git(wt("home"), ["reset", "-q", "--hard", "HEAD"]);
+    git(wt("home"), ["commit", "-q", "--allow-empty", "-m", "By hand"]);
+    git(wt("home"), ["reset", "-q", "--hard", "HEAD~1"]);
+    await snapshots.begin(5, "again");
+    snapshots.reach([wt("home")]);
+    write(wt("home"), "new.txt", "n1\nn2\nagain\n");
+    await snapshots.end();
+    expect(await places(5)).toEqual([[1, 1, 0, undefined]]);
+});
+
 test("only what the turn worked in: an untouched worktree isn't listed, one made during the turn is", async () => {
     const { cwd, wt, snapshots } = setup(["idle", "busy"]);
     write(wt("idle"), "before.txt", "dirty before the turn\n");

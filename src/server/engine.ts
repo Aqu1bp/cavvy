@@ -618,6 +618,11 @@ export class Engine {
         return out;
     }
 
+    /** A worktree says `by` made it: the other sessions that thought they had read where their work is again. */
+    worktreeClaimed(by: Runtime) {
+        for (const rt of this.runtimes.values()) if (rt !== by) rt.ownershipChanged();
+    }
+
     /** Session `id` is a side chat of session `of`, open now. */
     sideChatOf(id: string, of: string): boolean {
         return this.runtimes.get(id)?.side?.of === of;

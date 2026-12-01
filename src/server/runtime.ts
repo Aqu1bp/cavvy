@@ -97,7 +97,7 @@ import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit"
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
 import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
-import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeBy, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
+import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeByHow, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import type {
     AgentRun,
@@ -3664,7 +3664,7 @@ export class Runtime {
                 latest = ownBranch[moved.indexOf(Math.max(...moved))]!.path;
             }
             // Once it's made one (even one removed since), only those it made count.
-            const path = await this.turnSnapshots()?.workedIn(this.session.made.length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
+            const path = await this.turnSnapshots()?.workedIn((await this.madeNow()).length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
             if (path === undefined || this.closed) return home;
             // One it made, as git's files for it have it (no git run): its branch counted whole where it's of its own
             // (owned), else what the session changed there. Another, as `git worktree list` has it.
@@ -3683,7 +3683,8 @@ export class Runtime {
     private async owned(): Promise<{ path: string; made: MadeWorktree; now: WorkingIn; ownBranch: boolean }[]> {
         if (!this.session.made.length) return [];
         const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
-        const mine = made.filter((w) => this.session.made.some((m) => sameMade(m, w)));
+        const kept = await this.madeNow();
+        const mine = made.filter((w) => kept.some((m) => sameMade(m, w)));
         const now = await Promise.all(mine.map(worktreeNow));
         // On no branch, only the one it works in itself (a new chat's own starts so): another made so is to look at a commit.
         const own = await Promise.all(mine.map((w, i) => (now[i]?.branch ? onBranchOfItsOwn(w, now[i]!.branch!) : now[i]?.head && this.isHome(w.path) ? detachedOfItsOwn(w, now[i]!.head!) : false)));
@@ -3710,7 +3711,7 @@ export class Runtime {
             if (this.closed) return;
             const fresh = made.filter((w) => !this.session.made.some((m) => sameMade(m, w)));
             if (!fresh.length) return;
-            const mine = await this.notAnothers(madeBy(fresh, [{ start, end, text: () => callText(call.input, result.content) }]));
+            const mine = await this.notAnothers(madeByHow(fresh, [{ start, end, text: () => callText(call.input, result.content), asked: () => callText(call.input, undefined) }]));
             if (this.closed) return;
             for (const w of mine) this.session.addMade(w.path, w.at);
             if (mine.length) void this.claimMade();
@@ -3747,7 +3748,7 @@ export class Runtime {
                 const start = b.startedAt ?? (ended !== undefined && b.durationMs !== undefined ? ended - b.durationMs : turnStart);
                 if (start === undefined) continue;
                 const end = b.startedAt === undefined && ended === undefined ? (turnEnd ?? start) : b.durationMs !== undefined ? start + b.durationMs : (turnEnd ?? start);
-                calls.push({ start, end, text: () => callText(b.input, [b.title, b.summary, b.output].filter(Boolean).join("\n")) });
+                calls.push({ start, end, text: () => callText(b.input, [b.title, b.summary, b.output].filter(Boolean).join("\n")), asked: () => callText(b.input, undefined) });
             }
         };
         for (const t of this.view.turns) {
@@ -3767,14 +3768,16 @@ export class Runtime {
             }
         }
         if (this.closed) return;
-        const mine = await this.notAnothers(madeBy(todo, calls));
+        const mine = await this.notAnothers(madeByHow(todo, calls));
         if (this.closed) return;
         for (const w of mine) this.session.addMade(w.path, w.at);
         this.session.setMadeScanned();
     }
 
-    /** The worktrees it made that say so themselves by now (claimMade), by their entry and when they were made. */
+    /** The worktrees it made that say so themselves by now (claimMade), by their entry, when they were made and how sure. */
     private claimed = new Set<string>();
+    /** The ones it's sure it made (by folder and when): Cavvy made it for the session, or a call asked for it by name. */
+    private madeSure = new Set<string>();
 
     /**
      * Each worktree the session made says it's this session's (worktree-owners.ts claim), once: another session's turn
@@ -3786,16 +3789,39 @@ export class Runtime {
         const forked = this.session.meta.forkOf?.at;
         const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
         for (const w of made) {
-            const key = `${w.gitDir}\0${w.at}`;
+            const sure = this.madeSure.has(`${w.path}\0${w.at}`);
+            const key = `${w.gitDir}\0${w.at}\0${sure}`;
             if (this.claimed.has(key) || (forked !== undefined && w.at < forked) || !this.session.made.some((m) => sameMade(m, w))) continue;
             this.claimed.add(key);
-            await claim(w.gitDir, this.id);
+            await claim(w.gitDir, this.id, sure);
+            // A session that had taken it for its own (it printed its name) shows where its work is again.
+            if (sure) this.engine.worktreeClaimed(this);
         }
+    }
+
+    /** Another session's worktree says whose it is now: where this one's work is, read again. */
+    ownershipChanged() {
+        if (this.session.made.length) this.updateWorkedIn();
+    }
+
+    /**
+     * The worktrees it made, but those that say another session did (one whose call asked for it by name, where this
+     * session's only printed it): what counts as its own. One that's gone stays its own, as it was.
+     */
+    private async madeNow(): Promise<{ path: string; at: number }[]> {
+        if (!this.session.made.length) return [];
+        const there = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
+        const out: { path: string; at: number }[] = [];
+        for (const m of this.session.made) {
+            const w = there.find((x) => sameMade(m, x));
+            if (!w || !(await this.madeByAnother(w.gitDir))) out.push(m);
+        }
+        return out;
     }
 
     /** Of `places` (worktrees), the folders of those another session made: not this one, its side chat, or the session it's a side chat of. */
     private async anothersWorktrees(places: readonly { path: string; gitDir: string }[]): Promise<Set<string>> {
-        const own = this.session.made.map((m) => m.path);
+        const own = (await this.madeNow()).map((m) => m.path);
         const out = new Set<string>();
         await Promise.all(places.map(async (p) => {
             if (!ownedPath(own, p.path) && (await this.madeByAnother(p.gitDir))) out.add(p.path);
@@ -3804,18 +3830,22 @@ export class Runtime {
     }
 
     /** The worktree whose entry is `gitDir` says another session made it. */
-    private async madeByAnother(gitDir: string): Promise<boolean> {
+    private async madeByAnother(gitDir: string, sure = false): Promise<boolean> {
         const by = await madeBySession(gitDir);
-        return by !== undefined && by !== this.id && by !== this.side?.of && !this.engine.sideChatOf(by, this.id);
+        if (by === undefined || by.id === this.id || by.id === this.side?.of || this.engine.sideChatOf(by.id, this.id)) return false;
+        // One that only printed its name gives way to a session that asked for it.
+        return by.sure || !sure;
     }
 
     /**
      * Of worktrees made as one of its calls ran and named by it (madeBy), those no other session made first: a call that
      * ran as another session made one, and names it (a message about it, a long command), didn't make it.
      */
-    private async notAnothers(made: MadeWorktree[]): Promise<MadeWorktree[]> {
-        const theirs = await Promise.all(made.map((w) => this.madeByAnother(w.gitDir)));
-        return made.filter((_, i) => !theirs[i]);
+    private async notAnothers(made: { made: MadeWorktree; sure: boolean }[]): Promise<MadeWorktree[]> {
+        const theirs = await Promise.all(made.map((m) => this.madeByAnother(m.made.gitDir, m.sure)));
+        const mine = made.filter((_, i) => !theirs[i]);
+        for (const m of mine) if (m.sure) this.madeSure.add(`${m.made.path}\0${m.made.at}`);
+        return mine.map((m) => m.made);
     }
 
     /** Asked again since: an earlier answer is let go. */
@@ -3826,6 +3856,7 @@ export class Runtime {
      */
     addOwnWorktree(path: string, at: number) {
         this.session.addMade(path, at);
+        this.madeSure.add(`${path}\0${at}`);
         void this.claimMade();
         this.updateWorkedIn();
     }
@@ -5886,7 +5917,7 @@ export class Runtime {
             // One it made and removed since was its own as the turn ran. One that's gone and that it has no record of
             // (removed before an old session's calls were read for what they made) stays: who made it can't be told.
             if (!other && info.places?.length) {
-                const made = this.session.made.map((m) => m.path);
+                const made = (await this.madeNow()).map((m) => m.path);
                 info = applyVisiblePlaces(info, made.length ? (p) => p.main || ownedPath(made, p.path) || !existsSync(p.path) : undefined);
             }
             // Cut to what was asked for only as it's sent: the diff made (and kept, and shared) is the whole one.

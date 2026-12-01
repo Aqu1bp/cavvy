@@ -423,7 +423,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
     const [all, setAll] = createSignal(false);
     // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
-    const places = () => (ok()?.places ?? []).filter((w) => w.files !== 0 || w.commits);
+    const places = () => (ok()?.places ?? []).filter((w) => w.files !== 0);
     const setAside = () => ok()?.setAside;
     // Who worked where is read from each one's calls: a turn sent folded hasn't all of them (long commands), nor its
     // sub-agents' steps. Asked for when there's more than its own folder to say it of.

@@ -21,7 +21,9 @@ import type { ReflogMark } from "./turn-places";
 const REFLOG_LINE = /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [^\t]*> (\d+) [+-]\d{4}\t(.*)$/;
 const REFLOG_MAX = 16 * 1024 * 1024;
 /** Reflog entries that represent the turn's own commits rather than external history brought in. */
-const OWN_COMMIT = /^(?:commit(?: \((?:amend|initial|cherry-pick|reword)\))?|cherry-pick|revert):/;
+const OWN_COMMIT = /^(?:commit(?: \((?:amend|initial|cherry-pick|reword)\))?|cherry-pick|revert|am):/;
+/** A merge the turn concluded itself (`git commit` after resolving conflicts, or after `--no-commit`). */
+const HAND_MERGE = /^commit \(merge\):/;
 /** Rebase block boundaries in Git's HEAD reflog (including `pull --rebase`, `pull -r`, `pull` with `pull.rebase=true`). */
 const REBASE_START = /^(?:rebase|pull\b[^:]*)\s+\(start\):/;
 const REBASE_FINISH = /^(?:rebase|pull\b[^:]*)\s+\(finish\):/;
@@ -60,6 +62,19 @@ export interface BroughtMove {
     isReset?: boolean;
     /** Index of the enclosing turn range (from `ReflogEntry.rangeIndex`) so resets check that turn's closing tree. */
     rangeIndex?: number;
+    /**
+     * A branch switch or hard reset: the folder becomes `theirs`, nothing is merged. Git refuses a switch over a file
+     * changed and not committed, so whatever the turn did to a file the move changes is committed in `base` and stays
+     * behind there.
+     */
+    replace?: true;
+    /**
+     * With `replace`: the commit the turn's own commits in `theirs` were made on top of (`theirs` itself when it holds
+     * none). A file those commits changed keeps its version there as the baseline, so that work stays the turn's.
+     */
+    root?: string;
+    /** A merge the turn concluded by hand: where both sides changed the same lines, its resolution is the turn's work. */
+    byHand?: true;
 }
 
 /** One file's entry as diff-tree reports it, before and after a commit transition. */
@@ -115,6 +130,8 @@ export interface ReflogRange {
     start?: ReflogMark;
     end?: ReflogMark;
     span?: readonly [number, number];
+    /** Not read (its entries are had already): it keeps its place, so the others' `rangeIndex` is theirs. */
+    skip?: true;
 }
 
 /**
@@ -170,6 +187,7 @@ export async function readReflogEntries(
         const out: ReflogEntry[] = [];
         for (let i = 0; i < o.ranges.length; i++) {
             const r = o.ranges[i]!;
+            if (r.skip) continue;
             out.push(...readRange(r.start, r.end, r.span ? [r.span] : undefined, seen, i));
         }
         return out;
@@ -222,6 +240,14 @@ export async function classifyReflogMoves(
 
     const visited = new Set<string>();
     const created = new Set<string>();
+    /** Each of the turn's own commits, and the commit it was made on. */
+    const madeOn = new Map<string, string>();
+    /** The commit `c` holds the turn's own commits on top of: `c` itself when it isn't one of them. */
+    const rootOf = (c: string) => {
+        let r = c;
+        for (let n = 0; n < 4096 && madeOn.has(r); n++) r = madeOn.get(r)!;
+        return r;
+    };
     if (!isZero(entries[0]!.from)) visited.add(entries[0]!.from);
 
     for (let i = 0; i < entries.length && moves.length < MAX_TRANSITIONS; i++) {
@@ -266,6 +292,7 @@ export async function classifyReflogMoves(
         if (OWN_COMMIT.test(e.msg) || REBASE_CONTINUE.test(e.msg)) {
             ownCommits.push([e.from, e.to]);
             created.add(e.to);
+            madeOn.set(e.to, e.from);
             visited.add(e.to);
             continue;
         }
@@ -283,14 +310,14 @@ export async function classifyReflogMoves(
                 visited.add(e.to);
                 continue;
             }
-            moves.push({ kind: "reset", base: e.from, theirs: e.to, isReset: true, ...(e.rangeIndex !== undefined ? { rangeIndex: e.rangeIndex } : {}) });
+            moves.push({ kind: "reset", base: e.from, theirs: e.to, isReset: true, replace: true, ...(rootOf(e.to) !== e.to ? { root: rootOf(e.to) } : {}), ...(e.rangeIndex !== undefined ? { rangeIndex: e.rangeIndex } : {}) });
             visited.add(e.to);
             continue;
         }
 
         // Branch switch / checkout.
         if (/^checkout:/.test(e.msg)) {
-            moves.push({ kind: "checkout", base: e.from, theirs: e.to });
+            moves.push({ kind: "checkout", base: e.from, theirs: e.to, replace: true, ...(rootOf(e.to) !== e.to ? { root: rootOf(e.to) } : {}) });
             visited.add(e.to);
             continue;
         }
@@ -307,7 +334,7 @@ export async function classifyReflogMoves(
                 for (let p = 1; p < parents.length && moves.length < MAX_TRANSITIONS; p++) {
                     const pk = parents[p]!;
                     const mb = await mergeBase(cwd, e.from, pk, deadline, pin);
-                    if (mb && mb !== pk) moves.push({ kind, base: mb, theirs: pk, restrict: [e.from, e.to] });
+                    if (mb && mb !== pk) moves.push({ kind, base: mb, theirs: pk, restrict: [e.from, e.to], ...(HAND_MERGE.test(e.msg) ? { byHand: true as const } : {}) });
                 }
             } else {
                 moves.push({ kind, base: e.from, theirs: e.to });
@@ -354,7 +381,7 @@ export async function diffTreeEntries(
  * Pure three-way line merge of UTF-8 text: applies both `base -> ours` and `base -> theirs`.
  * Returns `undefined` on any overlapping divergent edit (conflict).
  */
-export function mergeText3(base: string, ours: string, theirs: string): string | undefined {
+export function mergeText3(base: string, ours: string, theirs: string, o: { /** Where both changed the same lines, ours stand and theirs are dropped. */ keepOurs?: boolean } = {}): string | undefined {
     if (base === theirs) return ours;
     if (base === ours) return theirs;
     if (ours === theirs) return ours;
@@ -394,7 +421,13 @@ export function mergeText3(base: string, ours: string, theirs: string): string |
             ib++;
             continue;
         }
-        return undefined;
+        if (!o.keepOurs) return undefined;
+        while (cursor < a.start) out.push(baseLines[cursor++]!);
+        out.push(...a.lines);
+        cursor = a.end;
+        ia++;
+        // Theirs' edits that touch those lines go with it (one reaching past them leaves the rest as the base has it).
+        while (ib < editsB.length && (editsB[ib]!.start < a.end || (a.start === a.end && editsB[ib]!.start === a.start && editsB[ib]!.end === a.start))) ib++;
     }
 
     while (cursor < baseLines.length) out.push(baseLines[cursor++]!);
@@ -502,6 +535,8 @@ export async function transportBaseline(o: {
     let ambiguousReset = false;
     const resets: Record<string, ResetDecision> = {};
     const blobCache = new Map<string, Buffer>();
+    /** Each transported path as the turn began. */
+    const startOf = new Map<string, Entry | undefined>();
 
     const loadBlobs = async (oids: readonly string[], env: Record<string, string>): Promise<void> => {
         const missing = [...new Set(oids.filter((id) => !blobCache.has(id) && !syntheticBlobs.has(id) && !o.extraBlobs?.has(id)))];
@@ -588,11 +623,13 @@ export async function transportBaseline(o: {
                         distSource += dist(srcText, endText);
                         compared++;
                     }
-                    if (compared > 0 && distSource < distTarget) {
+                    // Clearly nearer what was there (soft or mixed) or what it was reset to (hard): at most half as far.
+                    // Anything between is a guess, and isn't made.
+                    if (compared > 0 && distSource * 2 <= distTarget) {
                         resets[resetKey] = "skip";
                         continue;
                     }
-                    if ((compared === 0 || distTarget === distSource) && (await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin))) {
+                    if (!(compared > 0 && distTarget * 2 <= distSource) && (await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin))) {
                         ambiguousReset = true;
                         resets[resetKey] = "ambiguous";
                         continue;
@@ -608,7 +645,24 @@ export async function transportBaseline(o: {
         const unseen = paths.filter((p) => !baseline.has(p));
         if (unseen.length) {
             const started = await o.getStart(unseen);
-            for (const p of unseen) baseline.set(p, { entry: started.get(p) });
+            for (const p of unseen) {
+                baseline.set(p, { entry: started.get(p) });
+                startOf.set(p, started.get(p));
+            }
+        }
+
+        // A branch switch or hard reset: each file it changes is as `theirs` has it, but for what the turn's own
+        // commits there did to it.
+        if (move.replace) {
+            const own = move.root && move.root !== move.theirs ? await diffTreeEntries(o.root, move.root, move.theirs, o.deadline, o.pin) : undefined;
+            for (const p of paths) {
+                const inc = incoming.get(p)!;
+                if (sameEntry(inc.old, inc.now)) continue;
+                const mine = own?.get(p);
+                baseline.set(p, { entry: mine ? mine.old : inc.now, fromCommit: true });
+                conflicts.delete(p);
+            }
+            continue;
         }
 
         // Check EOL / filter conversion once per batch for paths where raw start.tree bytes differ from commit base.
@@ -684,7 +738,7 @@ export async function transportBaseline(o: {
         }
         await Promise.all([loadBlobs(sessionOids, o.readEnv), loadBlobs(commitOids, repoEnv)]);
 
-        const tryMerge = (base: Entry | undefined, cur: BaselineEntry, theirs: Entry | undefined, eolNorm: boolean): BaselineEntry | undefined => {
+        const tryMerge = (base: Entry | undefined, cur: BaselineEntry, theirs: Entry | undefined, eolNorm: boolean, keepOurs = false): BaselineEntry | undefined => {
             if (sameEntry(base, theirs)) return cur;
             if (sameEntry(cur.entry, base)) return { entry: theirs, fromCommit: true };
             if (sameEntry(cur.entry, theirs)) return { entry: cur.entry, buf: cur.buf, fromCommit: true };
@@ -699,7 +753,7 @@ export async function transportBaseline(o: {
             const oText = textOf(eolNorm ? normalizeLf(oBuf) : oBuf);
             const tText = textOf(eolNorm ? normalizeLf(tBuf) : tBuf);
             if (bText === undefined || oText === undefined || tText === undefined) return undefined;
-            const merged = mergeText3(bText, oText, tText);
+            const merged = mergeText3(bText, oText, tText, { keepOurs });
             if (merged === undefined) return undefined;
             const buf = Buffer.from(merged, "utf-8");
             const mode = cur.entry.mode === base.mode ? theirs.mode : cur.entry.mode;
@@ -713,6 +767,9 @@ export async function transportBaseline(o: {
             const inc = incoming.get(p)!;
             const eolNorm = !cur.fromCommit && !!asIs && !asIs.has(p) && !filtered?.has(p);
             let next = tryMerge(inc.old, cur, inc.now, eolNorm);
+            // Concluded by hand: what came in beside the lines both changed is set aside; how the turn settled those
+            // lines is its work, shown against what was there.
+            if (!next && move.byHand) next = tryMerge(inc.old, cur, inc.now, eolNorm, true);
             if (!next && restrictDiff) {
                 const r = restrictDiff.get(p);
                 if (r) next = tryMerge(r.old, cur, r.now, eolNorm);
@@ -735,6 +792,9 @@ export async function transportBaseline(o: {
             for (const [p, c] of changed) if (c.now) ownCommitBlobs.set(p, c.now);
         }
     }
+
+    // Moves that cancel out (away and back) left nothing out: nothing is said.
+    if (applied.length && !conflicts.size && [...baseline].every(([p, b]) => sameEntry(b.entry, startOf.get(p)))) applied.length = 0;
 
     return { baseline, syntheticBlobs, applied, conflicts: [...conflicts].sort(), ...(ambiguousReset ? { ambiguousReset: true } : {}), ...(Object.keys(resets).length ? { resets } : {}), ownCommitBlobs };
 }

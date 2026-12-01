@@ -2,7 +2,7 @@
 // worktree it made is its own: the header, the side panel and the diff reader count its branch, and a turn's card
 // lists only those (docs/git.md). Read from git's own folder for them (<common git dir>/worktrees): no git is run.
 
-import { lstat, readdir, realpath, writeFile } from "fs/promises";
+import { lstat, readdir, realpath, rename, rm, writeFile } from "fs/promises";
 import { basename, dirname, join, resolve } from "path";
 import { readRegular } from "../server/git-changes";
 
@@ -22,6 +22,8 @@ export interface CallWindow {
     start: number;
     end: number;
     text: () => string;
+    /** Its input alone, where that's known apart from what it gave back: what it asked for, not what it was told. */
+    asked?: () => string;
 }
 
 /**
@@ -265,9 +267,19 @@ async function mainTips(common: string): Promise<Set<string>> {
 
 /** Of `made`, the worktrees one of `calls` made: made while it ran, and named by it (namesWorktree). */
 export function madeBy(made: readonly MadeWorktree[], calls: readonly CallWindow[]): MadeWorktree[] {
+    return madeByHow(made, calls).map((m) => m.made);
+}
+
+/** madeBy, with whether a call that made it asked for it by name (`sure`), not only printed its name. */
+export function madeByHow(made: readonly MadeWorktree[], calls: readonly CallWindow[]): { made: MadeWorktree; sure: boolean }[] {
     const texts = new Map<CallWindow, string>();
     const text = (c: CallWindow) => texts.get(c) ?? (texts.set(c, c.text()), texts.get(c)!);
-    return made.filter((w) => calls.some((c) => w.at >= c.start - MADE_SLACK_MS && w.at <= c.end + MADE_SLACK_MS && namesWorktree(text(c), w)));
+    const out: { made: MadeWorktree; sure: boolean }[] = [];
+    for (const w of made) {
+        const by = calls.filter((c) => w.at >= c.start - MADE_SLACK_MS && w.at <= c.end + MADE_SLACK_MS && namesWorktree(text(c), w));
+        if (by.length) out.push({ made: w, sure: by.some((c) => c.asked !== undefined && namesWorktree(c.asked(), w)) });
+    }
+    return out;
 }
 
 /** A call's input and what it gave back, as text to look for a worktree's name in. */
@@ -287,18 +299,31 @@ const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
 /**
  * Notes that session `id` made the worktree whose entry is `gitDir`, for other sessions to know it isn't theirs
- * (madeBySession). The first to make it keeps it: one noted already is left as it is.
+ * (madeBySession). `sure`: its call asked for the worktree by name; not sure, the call only printed its name (a
+ * listing of worktrees does, of one another session is making). The first to make it keeps it, but one not sure
+ * gives way to one that is.
  */
-export async function claim(gitDir: string, id: string): Promise<void> {
+export async function claim(gitDir: string, id: string, sure = true): Promise<void> {
     if (!SESSION_ID.test(id)) return;
+    const file = join(gitDir, MADE_BY), line = `${id}${sure ? "" : " ?"}\n`;
+    const had = await madeBySession(gitDir);
     // Written only where there's none (a link there isn't followed).
-    await writeFile(join(gitDir, MADE_BY), `${id}\n`, { flag: "wx", mode: 0o600 }).catch(() => undefined);
+    if (!had) return void (await writeFile(file, line, { flag: "wx", mode: 0o600 }).catch(() => undefined));
+    if (had.sure || !sure) return;
+    // Put in its place whole: never half written, and not through a link left there.
+    const next = `${file}.${process.pid}.${Date.now()}`;
+    try {
+        await writeFile(next, line, { flag: "wx", mode: 0o600 });
+        await rename(next, file);
+    } catch {
+        await rm(next, { force: true }).catch(() => undefined);
+    }
 }
 
-/** The session noted as having made the worktree (claim); undefined when none is. */
-export async function madeBySession(gitDir: string): Promise<string | undefined> {
-    const id = (await small(join(gitDir, MADE_BY)).catch(() => "")).trim();
-    return SESSION_ID.test(id) ? id : undefined;
+/** The session noted as having made the worktree (claim), and whether it was sure; undefined when none is. */
+export async function madeBySession(gitDir: string): Promise<{ id: string; sure: boolean } | undefined> {
+    const m = /^(\S+)( \?)?$/.exec((await small(join(gitDir, MADE_BY)).catch(() => "")).trim());
+    return m && SESSION_ID.test(m[1]!) ? { id: m[1]!, sure: !m[2] } : undefined;
 }
 
 /** `path` is one of `owned` (worktrees' folders as made): as named, or the same folder (sameFolder's test). */

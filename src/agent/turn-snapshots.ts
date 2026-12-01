@@ -18,8 +18,8 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, placeBaselines, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
-import { classifyReflogMoves, nonByteComparable, normalizeLf, readReflogEntries, reflogStamp, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type ResetDecision } from "./turn-baseline";
+import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, placeBaselines, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { classifyReflogMoves, nonByteComparable, normalizeLf, readReflogEntries, reflogStamp, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type ReflogEntry, type ResetDecision } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -88,6 +88,19 @@ export interface SnapshotTurn {
     notOurs?: string[];
     /** The conversation was rewound to before it: no longer one of the session's turns, though what it recorded is kept. */
     rewound?: true;
+    /**
+     * Where its folder's HEAD moved while it ran, as the reflog had it when the turn ended: its answer then doesn't
+     * change once the reflog is expired (git does that to entries a few months old) or deleted.
+     */
+    moved?: ReflogEntry[];
+}
+
+/** HEAD moves kept with a turn, at most (one with more is read from the reflog each time). */
+const MAX_MOVED = 256;
+
+function validMoved(value: unknown): value is ReflogEntry[] {
+    return Array.isArray(value) && value.length <= MAX_MOVED && value.every((e) => !!e && typeof e === "object" && typeof e.from === "string" && OID.test(e.from) && typeof e.to === "string" && OID.test(e.to)
+        && typeof e.time === "number" && Number.isFinite(e.time) && typeof e.msg === "string" && e.msg.length <= 512);
 }
 
 export const MAX_SNAPSHOT_STORE_BYTES = 256 * 1024 * 1024;
@@ -762,6 +775,7 @@ export class TurnSnapshots {
                 if (r.others !== undefined && !validOthers(r.others)) delete r.others;
                 if (r.notOurs !== undefined && !(Array.isArray(r.notOurs) && r.notOurs.every((f: unknown) => typeof f === "string" && safePath(f)))) delete r.notOurs;
                 if (r.rewound !== undefined && r.rewound !== true) delete r.rewound;
+                if (r.moved !== undefined && !validMoved(r.moved)) delete r.moved;
                 this.turns.set(r.id, { ...r, version: 2 });
             } catch { /* A crash may leave the last line torn. */ }
         }
@@ -801,7 +815,9 @@ export class TurnSnapshots {
      * end), kept in this session's store. Undefined when one can't be kept (too big, not a file, out of time).
      */
     private async freeze(w: Checked, place: TurnPlace, root: string, deadline: number): Promise<TurnPlace["frozen"]> {
-        if (!place.from || !place.paths?.length) return undefined;
+        if (!place.from || !place.paths) return undefined;
+        // It changed no file there (it committed what was there already): its review shows none.
+        if (!place.paths.length) return {};
         const was = (path: string) => own(place.renamed, path) ?? path;
         const transported = placeBaselines.get(place);
         const listed = await git(root, ["ls-tree", "-z", "-r", place.from, "--", ...new Set(place.paths.map(was))], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1", GIT_LITERAL_PATHSPECS: "1" } });
@@ -1150,13 +1166,17 @@ export class TurnSnapshots {
             if (!unchangedReflog) {
                 const gitDir = trackedTurns.find((t) => t.start.reflog)?.start.reflog?.gitDir ?? (await folderReflogMark(start.root))?.gitDir;
                 if (gitDir) {
-                    const entries = await readReflogEntries(gitDir, {
-                        ranges: trackedTurns.map((t) => ({
-                            start: t.start.reflog,
-                            end: t.end?.reflog,
-                            span: [t.startedAt, t.endedAt ?? t.startedAt] as const,
-                        })),
-                    });
+                    // A turn's moves as kept with it when it ended; the reflog itself for one that kept none.
+                    const read = trackedTurns.some((t) => !t.moved)
+                        ? await readReflogEntries(gitDir, {
+                            ranges: trackedTurns.map((t) => (t.moved ? { skip: true as const } : {
+                                start: t.start.reflog,
+                                end: t.end?.reflog,
+                                span: [t.startedAt, t.endedAt ?? t.startedAt] as const,
+                            })),
+                        })
+                        : [];
+                    const entries = trackedTurns.flatMap((t, i) => (t.moved ? t.moved.map((e) => ({ ...e, rangeIndex: i })) : read.filter((e) => e.rangeIndex === i)));
                     if (entries.length) {
                         const classified = await classifyReflogMoves(start.root, entries, deadline);
                         if (classified.moves.length) {
@@ -1316,6 +1336,9 @@ export class TurnSnapshots {
             const now = overrideNow.get(c.path) ?? c.now;
             if (!c.skipped && sameEntry(old, now)) continue;
             if (c.fromCommit && old && !syntheticBlobs.has(old.oid)) fromCommitOids.add(old.oid);
+            // A file that ends as it began (what came in was taken out again) was never the session's to keep: it's as
+            // the repository has it.
+            if (now && !rawDiffer.has(c.path) && !syntheticBlobs.has(now.oid)) fromCommitOids.add(now.oid);
             changes.push({
                 path: c.path,
                 old,
@@ -1599,6 +1622,13 @@ export class TurnSnapshots {
                 captured.notes.push((e as Error).message);
             }
         }
+        // Where HEAD moved during it, kept with it while the reflog still says.
+        const from = turn.start.reflog, to = captured.reflog;
+        if (from && to && from.gitDir === to.gitDir && to.size > from.size) {
+            const moved = await readReflogEntries(from.gitDir, { start: from, end: to }).catch(() => []);
+            const kept = moved.map((e) => ({ from: e.from, to: e.to, time: e.time, msg: e.msg.slice(0, 512) }));
+            if (kept.length && validMoved(kept)) turn.moved = kept;
+        }
         // The other worktrees it worked in, summed up when its end was captured (marks).
         if (captured.worked?.length) turn.places = captured.worked;
         // Who else worked in its folder, unless all it lists there is what its own edits named.
@@ -1846,7 +1876,7 @@ export class TurnSnapshots {
                 }
                 // Others' edits there are theirs: off its list.
                 const theirs = (w: Worktree) => new Set((who?.get(w.path)?.files ?? []).map((p) => holder(p)).filter((h) => h?.folder === w.path).map((h) => h!.rel).filter((p) => !files.get(w.path)?.has(p)));
-                captured.worked = await eachLimited(worked, 4, async (w) => summarize(w, until, { startedAt, endedAt, since: from, mark: mark(w), endMark: await folderReflogMark(w.real), files: loose.has(w.path) ? undefined : files.get(w.path), theirs: theirs(w) }));
+                captured.worked = await eachLimited(worked, 4, async (w) => summarize(w, until, { startedAt, endedAt, since: from, mark: mark(w), endMark: await folderReflogMark(w.real), files: loose.has(w.path) ? undefined : files.get(w.path), theirs: theirs(w), prior: await this.leftThere(w, mark(w), until).catch(() => undefined) }));
                 for (const [i, place] of captured.worked.entries()) {
                     const them = who?.get(place.path)?.who;
                     if (them?.length) place.others = them.slice(0, 8);
@@ -1858,6 +1888,36 @@ export class TurnSnapshots {
                 captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside || p.notes?.length);            }
         }
         return captured;
+    }
+
+    /**
+     * A worktree's files as the session's earlier turns left them (TurnPlace.frozen), the newest turn's first, back to
+     * where something other than a commit moved its HEAD (a pull, a switch, a reset: what's there since isn't what a
+     * turn left). `startMark`: where its reflog ended as the open turn began.
+     */
+    private async leftThere(w: Checked, startMark: ReflogMark | undefined, deadline: number): Promise<PriorFiles | undefined> {
+        const open = this.active;
+        if (!open || !startMark || startMark.size <= 0) return undefined;
+        const log = await lstat(join(w.gitDir, "logs", "HEAD")).catch(() => undefined);
+        if (!log?.isFile() || log.size < startMark.size) return undefined;
+        const entries = new Map<string, Entry | undefined>();
+        let looked = 0;
+        for (const t of this.list().reverse()) {
+            if (t.id >= open.id || t.rewound) continue;
+            const place = t.places?.find((p) => p.path === w.path);
+            if (!place) continue;
+            const end = place.endMark;
+            if (!end || end.size > startMark.size || ++looked > 8) break;
+            if (end.size < startMark.size) {
+                const between = await readReflogEntries(w.gitDir, { start: end, end: startMark });
+                // Any reset, one to where it was too (it may have thrown away what a turn left uncommitted).
+                if (between.some((e) => /^reset:/.test(e.msg)) || (await classifyReflogMoves(w.real, between, deadline, w)).moves.length) break;
+            }
+            for (const [path, f] of Object.entries(place.frozen ?? {})) if (!entries.has(path)) entries.set(path, f.n ? { mode: f.n[0], oid: f.n[1] } : undefined);
+        }
+        if (!entries.size) return undefined;
+        const root = this.root ?? this.cwd;
+        return { entries, load: (oids) => blobs(root, oids, deadline, this.readEnv()) };
     }
 
     /** Now, on the file system's clock (a file's ctime just written), in nanoseconds: what changes after it is newer. */

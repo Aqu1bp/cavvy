@@ -498,6 +498,18 @@ export interface TurnInPlace {
     files?: ReadonlySet<string>;
     /** Files (relative to it) other sessions' edits wrote there while it ran: theirs, unless it edited them too. */
     theirs?: ReadonlySet<string>;
+    /** Files as the session's earlier turns left them there (PriorFiles): what this turn starts from, for those. */
+    prior?: PriorFiles;
+}
+
+/**
+ * A worktree's files as a session's earlier turns left them, where nothing but commits has moved its HEAD since: a turn
+ * starts from these, not from the commit, so what an earlier turn wrote there and didn't commit isn't counted again
+ * (a later turn that only commits it changed nothing). `load` reads their bytes, kept with the session.
+ */
+export interface PriorFiles {
+    entries: ReadonlyMap<string, Entry | undefined>;
+    load: (oids: string[]) => Promise<Map<string, Buffer>>;
 }
 
 /** Reads `paths` from commit `treeish` in `w` via pinned `git ls-tree`. */
@@ -595,6 +607,7 @@ export async function transportedPlaceDiff(
         path?: string;
         ignoreWhitespace?: boolean;
         full?: boolean;
+        prior?: PriorFiles;
         deadline: number;
     },
 ): Promise<{ info: GitChangesInfo; entries?: Map<string, { old?: Entry; now?: Entry }>; bufs?: Map<string, Buffer>; unreadable?: Set<string>; resets?: Record<string, ResetDecision> } | undefined> {
@@ -606,7 +619,8 @@ export async function transportedPlaceDiff(
         moves = classified.moves;
         ownCommits = classified.ownCommits;
     }
-    if (!moves.length) {
+    const prior = o.prior && o.paths.some((p) => o.prior!.entries.has(p)) ? o.prior : undefined;
+    if (!moves.length && !prior) {
         const info = await inTime(
             gitChanges(w.real, { scope: "branch", from: o.from, only: o.paths, path: o.path, ignoreWhitespace: o.ignoreWhitespace, full: o.full }, undefined, { gitDir: w.gitDir }),
             o.deadline - Date.now(),
@@ -619,6 +633,13 @@ export async function transportedPlaceDiff(
     const diskCache = new Map<string, Entry | undefined>();
     const diskBufs = new Map<string, Buffer>();
     const diskUnreadable = new Set<string>();
+    // As an earlier turn of the session left a file, where it did: its bytes are the session's, not the repository's.
+    if (prior) {
+        const left = o.paths.filter((p) => prior.entries.has(p));
+        for (const p of left) startCache.set(p, prior.entries.get(p));
+        const oids = left.map((p) => prior.entries.get(p)).filter((e): e is Entry => !!e && e.mode !== "160000").map((e) => e.oid);
+        if (oids.length) for (const [id, b] of await prior.load([...new Set(oids)]).catch(() => new Map<string, Buffer>())) diskBufs.set(id, b);
+    }
     const getStart = async (ps: readonly string[]) => {
         const missing = ps.filter((p) => !startCache.has(p));
         if (missing.length) for (const [p, e] of await lsTreeEntries(w, o.from, missing, o.deadline)) startCache.set(p, e);
@@ -845,7 +866,7 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     // Just those, from where it stood as the turn began, transported across any external moves.
     // Even with zero own files, run transport when external moves happened so `setAside` and `endMark` are recorded.
     const result = mine.length || classified.moves.length
-        ? await transportedPlaceDiff(w, { from, paths: mine, moves: classified.moves, ownCommits: classified.ownCommits, deadline })
+        ? await transportedPlaceDiff(w, { from, paths: mine, moves: classified.moves, ownCommits: classified.ownCommits, prior: turn.prior, deadline })
         : undefined;
     const info = result?.info;
     if ((mine.length || classified.moves.length) && (!info?.repo || !info.base)) return place;

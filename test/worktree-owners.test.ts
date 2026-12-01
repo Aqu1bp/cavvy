@@ -293,11 +293,11 @@ describe("a session's own worktrees", () => {
             const entry = (await madeWorktrees(main)).find((w) => w.path === own)!;
             let by: string | undefined;
             const end = Date.now() + 5000;
-            while (!(by = await madeBySession(entry.gitDir)) && Date.now() < end) await Bun.sleep(20);
+            while (!(by = (await madeBySession(entry.gitDir))?.id) && Date.now() < end) await Bun.sleep(20);
             expect(by).toBe(a.id);
             // Kept by the first to make it.
             await claim(entry.gitDir, "another-session");
-            expect(await madeBySession(entry.gitDir)).toBe(a.id);
+            expect(await madeBySession(entry.gitDir)).toEqual({ id: a.id, sure: true });
 
             // Another session (it made no worktree) runs a command there that commits: the worktree's session's work, not its.
             const b = await runIn(engine, main, `cd ${own} && echo more > more.txt && git add . && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m more`);
@@ -310,6 +310,36 @@ describe("a session's own worktrees", () => {
             await send(engine, a.c, a.rt, `justrun: echo again > ${join(own, "again.txt")}`);
             const next = a.rt.turnSnapshots().list().at(-1);
             expect((await a.rt.gitChanges({ scope: "turn", turnId: next.id })).places.map((p: { branch: string }) => p.branch)).toEqual(["feat/own"]);
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
+    test("a session that only listed the worktrees while another made one doesn't take it", async () => {
+        const { base, main } = repo("listed");
+        const engine = new Engine();
+        try {
+            const own = join(base, "own");
+            const open = async () => {
+                const c = client(engine);
+                const snap = (await engine.handle(c, "session.create", { cwd: main })) as SessionSnapshot;
+                return { c, rt: engine.runtimes.get(snap.state.id)! as any };
+            };
+            const a = await open(), b = await open();
+            // Its listing prints the new worktree's folder, and ends before the call that made it does.
+            const listing = send(engine, b.c, b.rt, "justrun: sleep 1; git worktree list");
+            await Bun.sleep(300);
+            const making = send(engine, a.c, a.rt, `justrun: git worktree add -q -b feat/own ${own} && echo ours > ${join(own, "ours.txt")} && sleep 2`);
+            await Promise.all([listing, making]);
+            const entry = (await madeWorktrees(main)).find((w) => w.path === own)!;
+            let by: Awaited<ReturnType<typeof madeBySession>>;
+            const end = Date.now() + 5000;
+            while (!((by = await madeBySession(entry.gitDir))?.id === a.rt.id && by.sure) && Date.now() < end) await Bun.sleep(20);
+            expect(by).toEqual({ id: a.rt.id, sure: true });
+            await until(() => a.rt.view.state.workedIn?.path === own && b.rt.view.state.workedIn === undefined);
+            expect(a.rt.view.state.workedIn).toEqual({ path: own, branch: "feat/own", owned: true });
+            expect(b.rt.view.state.workedIn).toBeUndefined();
+            expect(await b.rt.owned()).toEqual([]);
         } finally {
             await engine.stop();
         }
