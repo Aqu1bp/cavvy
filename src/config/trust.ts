@@ -144,6 +144,16 @@ export function agentProjectConfig(cwd: string, provider: string, has: (path: st
     return agentCli(provider)?.projectConfig?.(cwd, has) ?? [];
 }
 
+/**
+ * Whether `cwd`'s local settings count in full there: its own do wherever it's trusted; a worktree made for a session
+ * has its main checkout's (localFolderOf), which do only where that checkout is trusted, or the worktree by the user
+ * themselves. A file that turns up there later (a pull) isn't taken in a worktree trusted for having had nothing to protect.
+ */
+export function localTrusted(cwd: string): boolean {
+    const shared = localFolderOf(cwd);
+    return shared === cwd || isTrusted(shared) || trustedByUser(cwd);
+}
+
 /** Whether the folder has anything that trust would unlock. `has` says whether a path exists (a commit's tree, for a checkout yet to be made). */
 export function projectConfigSummary(cwd: string, has: (path: string) => boolean = existsSync): string[] {
     const found: string[] = [];
@@ -156,8 +166,9 @@ export function projectConfigSummary(cwd: string, has: (path: string) => boolean
     // checkout isn't trusted. Trusted, what's in it is what the user saved there (as a folder trusted for having
     // nothing to protect has: rules added later come from the user).
     const shared = localFolderOf(cwd);
-    if (shared === cwd) own("settings.local.json");
-    else if (!isTrusted(shared) && existsSync(paths.localSettings(cwd))) found.push(`${basename(dirname(paths.localSettings(cwd)))}/settings.local.json`);
+    const local = shared === cwd ? undefined : paths.localSettings(cwd);
+    if (!local) own("settings.local.json");
+    else if (!isTrusted(shared) && existsSync(local)) found.push(`${basename(dirname(local))}/settings.local.json`);
     if (has(paths.projectMcp(cwd))) found.push(".mcp.json");
     own("commands", "/");
     own("agents", "/");

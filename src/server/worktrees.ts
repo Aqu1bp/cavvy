@@ -11,6 +11,7 @@ import { runHooks } from "../agent/hooks";
 import { redact } from "../util/redact";
 import { RpcError } from "./rpc-error";
 import type { CreateWorktreeParams, RemoveWorktreeResult, WorktreeInfo } from "./protocol";
+import { recordSessionWorktree } from "../config/shared-local";
 
 type WorktreeRecord = Omit<WorktreeInfo, "current" | "exists" | "main" | "managed"> & { bare: boolean };
 
@@ -934,6 +935,8 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; bran
         // Without it the worktree is never cleaned up automatically, which is the safe side.
         logFailure(log, "couldn't mark the worktree", String(e));
     }
+    // It shares the main checkout's local settings ("Always allow" rules, MCP approvals).
+    recordSessionWorktree(made.path, main);
     const at = sameSubfolder(cwd, made.path);
     return done({ name, path: made.path, cwd: at.cwd, sameFolder: at.matched, branch: made.branch, base: made.commit, baseLabel: base.label, created: true, fromBranch: kept, note: base.note });
 }

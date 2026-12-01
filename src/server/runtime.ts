@@ -2778,7 +2778,8 @@ export class Runtime {
                     } catch (e) {
                         this.notice(`Allowed for this session only; the rule wasn't saved. ${redact((e as Error).message)}`, "warn");
                     }
-                    this.ws.reload();
+                    // With every open folder that reads the same file (a worktree made for a session, its main checkout's).
+                    this.engine.localSettingsChanged(this.ws.cwd);
                 },
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),

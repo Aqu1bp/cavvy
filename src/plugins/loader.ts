@@ -16,6 +16,7 @@ import { isAbsolute, join, resolve } from "path";
 import type { HookConfig, McpServerConfig, Settings, SettingsScope } from "../config/settings";
 import type { LspServerConfig } from "../lsp/config";
 import { paths } from "../config/paths";
+import { localTrusted } from "../config/trust";
 import { normalizeHooks } from "../config/hook-config";
 import { canonical, isInside } from "../util/files";
 import { manifestFile, MANIFEST_DIRS, parsePluginManifest, type PluginManifest } from "./manifest";
@@ -66,7 +67,9 @@ export function mergeEnabled(layers: Pick<Settings, "enabledPlugins">[]): Record
 export function scopeFiles(cwd: string, trusted: boolean): { scope: SettingsScope; file: string }[] {
     const user = { scope: "user" as const, file: paths.userSettings() };
     if (!trusted) return [user];
-    return [user, { scope: "project", file: paths.projectSettings(cwd) }, { scope: "local", file: paths.localSettings(cwd) }];
+    const project = { scope: "project" as const, file: paths.projectSettings(cwd) };
+    // A worktree made for a session has its main checkout's local file: only where that counts (localTrusted).
+    return localTrusted(cwd) ? [user, project, { scope: "local", file: paths.localSettings(cwd) }] : [user, project];
 }
 
 /** The plugins on for this folder, by the settings on disk now. */

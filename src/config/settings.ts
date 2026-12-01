@@ -8,6 +8,7 @@ import type { FollowUp } from "../agent/queue-store";
 import type { LspServerConfig } from "../lsp/config";
 import { stripJsonComments } from "../util/jsonc";
 import { applyPlugins, mergeEnabled, pluginsFor } from "../plugins/loader";
+import { localTrusted } from "./trust";
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export const EFFORT_LEVELS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -501,7 +502,9 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     const localFile = readSettingsFile(settingsPath("local", cwd));
     const user = userFile.settings;
     const local = localFile.settings;
-    const layers = trusted ? [user, loadScope("project", cwd), local] : [user, restrictiveOnly(loadScope("project", cwd)), restrictiveOnly(local)];
+    // Its local file in full only where that counts (localTrusted: a worktree made for a session has its main checkout's).
+    const fullLocal = trusted && localTrusted(cwd);
+    const layers = trusted ? [user, loadScope("project", cwd), fullLocal ? local : restrictiveOnly(local)] : [user, restrictiveOnly(loadScope("project", cwd)), restrictiveOnly(local)];
     const merged: Settings = {};
     const warnings = new Set<string>();
     for (const s of layers) {
@@ -528,7 +531,7 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
         }
     }
     // Plugins: the user's own in any folder; a project's (and its local file's) only once it's trusted.
-    const enabled = mergeEnabled(trusted ? layers : [user]);
+    const enabled = mergeEnabled(trusted ? (fullLocal ? layers : layers.slice(0, 2)) : [user]);
     if (Object.keys(enabled).length) {
         merged.enabledPlugins = enabled;
         applyPlugins(merged, pluginsFor(enabled).plugins);
@@ -542,7 +545,7 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     // Any layer can turn the simulator off; none can turn it back on.
     if (layers.some((l) => !simulatorEnabled(l))) merged.simulator = { enabled: false };
     mergeSandbox(merged, layers, user);
-    mergeMcpApprovals(merged, trusted ? [user, local] : [user]);
+    mergeMcpApprovals(merged, fullLocal ? [user, local] : [user]);
     const unreadable = userFile.unreadable || userFile.empty ? settingsPath("user", cwd) : localFile.unreadable || localFile.empty ? settingsPath("local", cwd) : undefined;
     if (unreadable) unreadableWhenLoaded.set(merged, unreadable);
     if (warnings.size) hookWarnings.set(merged, [...warnings]);
