@@ -125,7 +125,7 @@
 // thread/resume (with the earlier turn's id) and when a compaction starts.
 
 import { createHash } from "crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { callTool, connect, type McpServerRef } from "./mcp-call";
@@ -302,6 +302,12 @@ const out = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\n");
 const pending = new Map<number, (r: any) => void>();
 let serverSeq = 100;
 let turnSeq = 0;
+/** Writes what the fake keeps beside the log whole: a test, or the fake's next process, reading it meanwhile gets the last one or this one, never part of one. */
+function saveJson(file: string, value: unknown) {
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(value));
+    renameSync(tmp, file);
+}
 /** Each thread's service tier, as Codex keeps it ("priority", "flex", or null for standard). */
 // Codex keeps a thread's tier with the thread, so it outlives this process: kept beside the log.
 const tierFile = process.env.FAKE_LOG ? process.env.FAKE_LOG + ".tiers.json" : undefined;
@@ -309,7 +315,7 @@ const tiers = new Map<string, string | null>(tierFile && existsSync(tierFile) ? 
 // As 0.163 does: no tier (or null, which clears one) is reported as "default".
 const setTier = (id: string, tier: unknown) => {
     tiers.set(id, typeof tier === "string" ? tier : "default");
-    if (tierFile) writeFileSync(tierFile, JSON.stringify(Object.fromEntries(tiers)));
+    if (tierFile) saveJson(tierFile, Object.fromEntries(tiers));
 };
 let current: { threadId: string; turnId: string; interrupted: boolean; wake?: () => void; steered?: string[]; done?: boolean; pending?: { input: any[]; clientId: string | null }[] } | undefined;
 /** Input as Codex takes it into the turn: its userMessage item (with the clientUserMessageId it came with, if any). */
@@ -347,7 +353,7 @@ function spend(threadId: string, turnId: string, last: Tokens) {
     const was = usageOf.get(threadId)?.total;
     const total = was ? (Object.fromEntries(Object.entries(was).map(([k, v]) => [k, v + last[k as keyof Tokens]])) as Tokens) : last;
     usageOf.set(threadId, { total, last, turnId });
-    if (usageFile) writeFileSync(usageFile, JSON.stringify(Object.fromEntries(usageOf)));
+    if (usageFile) saveJson(usageFile, Object.fromEntries(usageOf));
     if (process.env.FAKE_CODEX_REROUTED && (process.env.FAKE_CODEX_REROUTED_FIRST !== "1" || turnSeq === 1)) notify("model/rerouted", { threadId, turnId, toModel: process.env.FAKE_CODEX_REROUTED });
     notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { total, last, modelContextWindow: 400000 } });
 }
@@ -385,7 +391,7 @@ const notify = (method: string, params: unknown) => out({ method, params });
 type Goal = { threadId: string; objective: string; status: string; tokenBudget: null; tokensUsed: number; timeUsedSeconds: number; createdAt: number; updatedAt: number; turns: number };
 const goalFile = process.env.FAKE_LOG ? process.env.FAKE_LOG + ".goals.json" : undefined;
 const goals = new Map<string, Goal>(goalFile && existsSync(goalFile) ? Object.entries(JSON.parse(readFileSync(goalFile, "utf8"))) : []);
-const saveGoals = () => goalFile && writeFileSync(goalFile, JSON.stringify(Object.fromEntries(goals)));
+const saveGoals = () => goalFile && saveJson(goalFile, Object.fromEntries(goals));
 const goalOut = ({ turns: _turns, ...g }: Goal) => g;
 let lastPolicy: any = {};
 /** FAKE_GOAL_RACE refuses one turn/start, the first it can. */
@@ -963,7 +969,7 @@ async function handle(m: any) {
             const u = usageOf.get(p.threadId);
             if (u) {
                 usageOf.set(id, { ...u });
-                if (usageFile) writeFileSync(usageFile, JSON.stringify(Object.fromEntries(usageOf)));
+                if (usageFile) saveJson(usageFile, Object.fromEntries(usageOf));
             }
             return reply({ thread: { id }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: "default" });
         }
