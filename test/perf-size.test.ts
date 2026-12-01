@@ -85,7 +85,8 @@ const settledHeap = async () => {
  *   0.2 to 0.8 s. Read then, what a session kept came to nothing, whatever its size.
  * - What Find kept was still there after openDone dropped it in some readings: 7.7 MB more for a 30,000-item session
  *   of Cavvy's own models, 11.4 MB for a Claude Code one. Three such samples of five failed the check on CI.
- * Waited for at most WAIT_GONE_MS: past it the reading is taken as it was before, and the log says so.
+ * Waited for at most WAIT_GONE_MS, and whether it went is said with the reading (`gone`): one closed session in
+ * twenty was still there after that long (waited for, 14 to 45 s), and a reading with it in says nothing was kept.
  */
 const WAIT_GONE_MS = 2000;
 const heapWithout = async (dropped: WeakRef<object>, what: string) => {
@@ -101,7 +102,7 @@ const heapWithout = async (dropped: WeakRef<object>, what: string) => {
         // Looked at, it's held until this job is over: out to the event loop and back.
         await Bun.sleep(10);
     }
-    return heap();
+    return { heap: heap(), gone: !dropped.deref() };
 };
 /** How many readings had to wait, and how many were taken with it still there, for whoever reads the log. */
 const waited: Record<string, number> = {};
@@ -178,23 +179,27 @@ async function costs(kind: "cli" | "native", items: number): Promise<Cost> {
  * up to 2 MB high, once 53 MB with a JIT compile pending), where closing doesn't (within 0.1 MB from one to the next).
  *
  * Each reading waits for what was just dropped to be collected (heapWithout): what Find kept before the first, the
- * closed session before the second.
+ * closed session before the second. Undefined where the closed session was still there: less it, nothing was kept.
  */
-async function keptOpen(kind: "cli" | "native", items: number): Promise<number> {
+async function keptOpen(kind: "cli" | "native", items: number): Promise<number | undefined> {
     const cwd = join(tempDir(`cavvy-perf-kept-${kind}-`), "project");
     mkdirSync(cwd, { recursive: true });
     const t = writeThread({ cwd, items, kind, seed: 7 });
     const open = await ok("session.open", { id: t.id, last: OPEN_TURNS, budget: OPEN_BYTES, fold: true });
+    // What Find fills, taken before it does: findKeeping.ms after, the session has another in its place.
+    const found = new WeakRef((srv.engine.runtimes.get(t.id) as unknown as { findCache: object }).findCache);
     const find = await ok("session.find", { id: t.id, query: "Turn 7:", before: open.msg.result.turns[0].id });
     expect(find.msg.result.matches).toHaveLength(1);
-    const found = new WeakRef((srv.engine.runtimes.get(t.id) as unknown as { findCache: object }).findCache);
     await srv.engine.runtimes.get(t.id)!.openDone();
     const opened = await heapWithout(found, "what Find kept");
     const session = new WeakRef<object>(srv.engine.runtimes.get(t.id)!);
     await ok("session.close", { id: t.id });
     await unloaded(t.id);
-    return opened - (await heapWithout(session, "the closed session"));
+    const closed = await heapWithout(session, "the closed session");
+    return closed.gone ? opened.heap - closed.heap : undefined;
 }
+/** The samples' median; none where most of them couldn't be taken (keptOpen), and a check on it fails. */
+const keptFigure = (xs: number[]) => (xs.length > KEPT_SAMPLES / 2 ? median(xs) : NaN);
 /** Each session's first open, this many times (a new one each time): the heap after a collection moves by a megabyte or so from one to the next. */
 const KEPT_SAMPLES = 5;
 
@@ -230,13 +235,15 @@ beforeAll(async () => {
     const kept: Record<string, { small: number[]; large: number[] }> = { cli: { small: [], large: [] }, native: { small: [], large: [] } };
     for (let i = 0; i < KEPT_SAMPLES; i++) {
         for (const kind of ["cli", "native"] as const) {
-            kept[kind]!.small.push(await keptOpen(kind, SMALL));
-            kept[kind]!.large.push(await keptOpen(kind, LARGE));
+            for (const [size, items] of [["small", SMALL], ["large", LARGE]] as const) {
+                const sample = await keptOpen(kind, items);
+                if (sample !== undefined) kept[kind]![size].push(sample);
+            }
         }
     }
     for (const kind of ["cli", "native"] as const) {
-        measured[kind]!.small.keptOpen = median(kept[kind]!.small);
-        measured[kind]!.large.keptOpen = median(kept[kind]!.large);
+        measured[kind]!.small.keptOpen = keptFigure(kept[kind]!.small);
+        measured[kind]!.large.keptOpen = keptFigure(kept[kind]!.large);
     }
     console.log(JSON.stringify({ keptOpenSamples: kept, waited, late }));
     // What it came to, for whoever reads the log (and the PR that changes it).

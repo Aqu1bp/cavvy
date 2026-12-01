@@ -581,16 +581,23 @@ describe("the terminal's commands", () => {
         const going = new Set(procs.filter((p) => p !== undefined));
         for (const p of going) void p.exited.then(() => going.delete(p));
         const asked = new Set<number>();
-        const ask = () => {
-            for (const r of liveRuns()) if (!asked.has(r.pid)) {
-                asked.add(r.pid);
-                process.kill(r.pid, "SIGTERM");
-            }
+        // One that ended since it was listed has nothing to signal.
+        const signal = (pid: number, how: "SIGTERM" | "SIGKILL") => {
+            try {
+                process.kill(pid, how);
+            } catch {}
         };
-        ask();
         try {
-            await until("the runs to end", () => (ask(), going.size === 0));
+            await until("the runs to end", () => {
+                for (const r of liveRuns()) if (!asked.has(r.pid)) {
+                    asked.add(r.pid);
+                    signal(r.pid, "SIGTERM");
+                }
+                return going.size === 0;
+            });
         } catch (e) {
+            // Nothing is left running, there or here.
+            for (const pid of asked) signal(pid, "SIGKILL");
             for (const p of going) p.kill();
             throw e;
         }

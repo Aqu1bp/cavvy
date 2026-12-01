@@ -27,7 +27,14 @@ function session(...messages: never[]) {
 /** True where it's listed as stopped. Else what was found, for the failure to show: whether it was listed at all, as what, and what its file ends with. */
 function stopped(s: InstanceType<typeof Session>) {
     const l = listed(s.meta.id);
-    return l?.stopped === true || { listed: !!l, stopped: l?.stopped, messages: l?.messages, fileEnds: readFileSync(s.path, "utf-8").trimEnd().split("\n").at(-1) };
+    if (l?.stopped === true) return true;
+    let fileEnds: string | undefined;
+    try {
+        fileEnds = readFileSync(s.path, "utf-8").trimEnd().split("\n").at(-1);
+    } catch (e) {
+        fileEnds = `unreadable: ${(e as Error).message}`;
+    }
+    return { listed: !!l, stopped: l?.stopped, messages: l?.messages, fileEnds };
 }
 
 test("a reply ends it: done", () => {
