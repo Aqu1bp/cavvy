@@ -1314,10 +1314,12 @@ export interface WorktreeAgent {
 export interface SessionWorktreeInfo extends WorktreeInfo {
     /** The running sub-agents of the sessions loaded in the server that work in it. */
     agents?: WorktreeAgent[];
-    /** What `ahead` counts from: the branch the Branch view compares with by default. */
+    /** What `ahead` and `behind` count from: the branch the Branch view compares with by default. */
     base?: string;
     /** Commits on its HEAD that `base` doesn't have. */
     ahead?: number;
+    /** Commits on `base` that its HEAD doesn't have. */
+    behind?: number;
     /** When its HEAD commit was made (ms since the epoch). */
     committedAt?: number;
 }
