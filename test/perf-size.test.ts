@@ -179,7 +179,7 @@ async function costs(kind: "cli" | "native", items: number): Promise<Cost> {
  * up to 2 MB high, once 53 MB with a JIT compile pending), where closing doesn't (within 0.1 MB from one to the next).
  *
  * Each reading waits for what was just dropped to be collected (heapWithout): what Find kept before the first, the
- * closed session before the second. Undefined where the closed session was still there: less it, nothing was kept.
+ * closed session before the second. Undefined where either was still there: with it in, the reading isn't of this.
  */
 async function keptOpen(kind: "cli" | "native", items: number): Promise<number | undefined> {
     const cwd = join(tempDir(`cavvy-perf-kept-${kind}-`), "project");
@@ -196,10 +196,14 @@ async function keptOpen(kind: "cli" | "native", items: number): Promise<number |
     await ok("session.close", { id: t.id });
     await unloaded(t.id);
     const closed = await heapWithout(session, "the closed session");
-    return closed.gone ? opened.heap - closed.heap : undefined;
+    return opened.gone && closed.gone ? opened.heap - closed.heap : undefined;
 }
-/** The samples' median; none where most of them couldn't be taken (keptOpen), and a check on it fails. */
-const keptFigure = (xs: number[]) => (xs.length > KEPT_SAMPLES / 2 ? median(xs) : NaN);
+/**
+ * The samples' median, each one that couldn't be taken (keptOpen) counted as `missing`: the least there could be for a
+ * small session and the most for a large one, so the check is no easier for them. None where most couldn't be taken,
+ * and a check on it fails.
+ */
+const keptFigure = (xs: number[], missing: number) => (xs.length > KEPT_SAMPLES / 2 ? median([...xs, ...Array<number>(KEPT_SAMPLES - xs.length).fill(missing)]) : NaN);
 /** Each session's first open, this many times (a new one each time): the heap after a collection moves by a megabyte or so from one to the next. */
 const KEPT_SAMPLES = 5;
 
@@ -242,8 +246,8 @@ beforeAll(async () => {
         }
     }
     for (const kind of ["cli", "native"] as const) {
-        measured[kind]!.small.keptOpen = keptFigure(kept[kind]!.small);
-        measured[kind]!.large.keptOpen = keptFigure(kept[kind]!.large);
+        measured[kind]!.small.keptOpen = keptFigure(kept[kind]!.small, -Infinity);
+        measured[kind]!.large.keptOpen = keptFigure(kept[kind]!.large, Infinity);
     }
     console.log(JSON.stringify({ keptOpenSamples: kept, waited, late }));
     // What it came to, for whoever reads the log (and the PR that changes it).
