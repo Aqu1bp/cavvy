@@ -524,6 +524,37 @@ describe("in the app", () => {
         expect(limited.text).toContain("as many turns for messages and events as it may this hour");
     }, 20_000);
 
+    test("a session started by another gets a worktree of its own in a Git repository; with here, the folder itself", async () => {
+        const repo = realpathSync(createDemoProject(tempDir("peers-own-")));
+        dirs.push(repo);
+        (await import("../src/config/trust")).trustFolder(repo);
+        const head = (cwd: string) => Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd, stdout: "pipe" }).stdout.toString().trim();
+        const a = await engine.createSession(repo, { mode: "bypassPermissions" });
+        await a.ready;
+        const started = async (input: Record<string, unknown>) => {
+            const r = await startSession(a.toolState.peers, input);
+            expect(r.isError).toBeFalsy();
+            const rt = engine.runtimes.get(/Started session (\S+)/.exec(r.text)![1]!)!;
+            (client as any).subs.add(rt.id);
+            return { r, rt };
+        };
+        // A worktree of that repository, at the folder's commit, the session's own: the two don't share files.
+        const own = await started({ prompt: "Write the notes.", title: "Notes" });
+        expect(own.rt.ws.cwd).not.toBe(repo);
+        expect(own.r.text).toContain(`in ${own.rt.ws.cwd}, a worktree of its own at this folder's commit`);
+        expect(head(own.rt.ws.cwd)).toBe(head(repo));
+        expect(realpathSync(Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: own.rt.ws.cwd, stdout: "pipe" }).stdout.toString().trim())).toBe(join(repo, ".git"));
+        expect(own.rt.session.made.map((m) => realpathSync(m.path))).toEqual([realpathSync(own.rt.ws.cwd)]);
+        expect([own.rt.session.meta.startedBy, own.rt.session.meta.from]).toEqual([a.id, repo]);
+        // Asked to share the folder (work on what isn't committed): the folder itself.
+        const shared = await started({ prompt: "Review what isn't committed.", title: "Review", here: true });
+        expect(shared.rt.ws.cwd).toBe(repo);
+        expect(shared.r.text).not.toContain("worktree of its own");
+        expect(shared.rt.session.made).toEqual([]);
+        expect((await startSession(a.toolState.peers, { prompt: "p", machine: "box", folder: "/srv/app", here: true })).text).toContain("here is for a session on this machine");
+        for (const rt of [own.rt, shared.rt]) await until(() => rt.session.messages.length > 0 && !rt.busy);
+    }, 30_000);
+
     test("a session started by another can't start more, and one starts at most 5 an hour", async () => {
         const a = await engine.createSession(project, { mode: "bypassPermissions" });
         await a.ready;

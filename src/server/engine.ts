@@ -1577,7 +1577,7 @@ export class Engine {
      * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
      * start leaves no worktree behind.
      */
-    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId }): Promise<Runtime> {
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
@@ -1643,7 +1643,8 @@ export class Engine {
             },
             create: (cwd, o) => {
                 if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
-                return this.createSession(cwd, { mode: o.mode, accounts: o.accounts, startedBy: o.startedBy });
+                const opts = { mode: o.mode, accounts: o.accounts, startedBy: o.startedBy };
+                return o.ownWorktree ? this.createInOwnWorktree(cwd, o.ownWorktree.about, opts) : this.createSession(cwd, opts);
             },
             defaultMode: (ws) => this.defaultMode(ws),
             defaultModeIn: (cwd) => {

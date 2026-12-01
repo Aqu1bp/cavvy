@@ -7,7 +7,7 @@ The agent in one session can reach your other Cavvy sessions: find one, read wha
 | `ListSessions` (`list_sessions`) | Lists sessions with their status, model and last activity: this project's (its repository, worktrees included), or every project's | ✓ | ✓ |
 | `ReadSession` (`read_session`) | Reads a session's recent prompts and replies, with the tools it used as one line | ✓ | ✓ |
 | `SendToSession` (`send_to_session`) | Sends a session's agent a message | ✓ | |
-| `StartSession` (`start_session`) | Starts a session in this one's folder, or in a folder on another of your machines, with a first message from it | ✓ | |
+| `StartSession` (`start_session`) | Starts a session with a first message from it: in a worktree of its own at this folder's commit (in the folder itself with `here`, or outside a Git repository), or in a folder on another of your machines | ✓ | |
 
 The terminal reads sessions from disk. It can't drive a session another Cavvy process has open, so it doesn't offer sending or starting. Sub-agents (Cavvy's, and Claude Code's or Codex's own) and `cavvy -p` runs get none of these tools. Cavvy's own models get them as tools; Claude Code and Codex get them from Cavvy's MCP server (see [Sub-agents on other models](sub-agents.md)).
 
