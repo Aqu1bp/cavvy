@@ -13,6 +13,7 @@
 import { createHmac, randomBytes } from "crypto";
 import { readFileSync, realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
+import { localFolderOf } from "../config/shared-local";
 import { ensureDir, cavvyHome, paths } from "../config/paths";
 import { unreadableMcpApprovals, unreadableSettings, updateSettings, type McpServerConfig, type Settings } from "../config/settings";
 import { expandPath } from "../util/files";
@@ -99,10 +100,11 @@ function entries(o: unknown): unknown {
 export function mcpFingerprint(config: McpServerConfig, projectCwd: string, runCwd?: string): string {
     const what = {
         // The same folder reached through a symlink (the GUI and the terminal may name it differently) is the same approval.
-        folder: real(resolve(projectCwd)),
+        // A worktree Cavvy made for a session is its main checkout (localFolderOf), where its approvals are kept.
+        folder: real(resolve(localFolderOf(projectCwd))),
         command: config.command ?? null,
         args: config.args ?? [],
-        cwd: config.url ? null : (runCwd ?? serverCwd(config, projectCwd)),
+        cwd: config.url ? null : localFolderOf(runCwd ?? serverCwd(config, projectCwd)),
         env: entries(config.env),
         url: config.url ?? null,
         headers: entries(config.headers),

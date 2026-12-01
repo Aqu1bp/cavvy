@@ -15,6 +15,7 @@ import { basename, dirname, join, resolve } from "path";
 import { readJsonCached, readJsonForUpdate, writeJson } from "./settings";
 import { cavvyHome, paths } from "./paths";
 import { LEGACY } from "./legacy";
+import { localFolderOf } from "./shared-local";
 import { isInside } from "../util/files";
 import { readAgentConfig } from "../providers/registry";
 import { AGENT_CLIS, agentCli } from "../backends/defs";
@@ -151,7 +152,12 @@ export function projectConfigSummary(cwd: string, has: (path: string) => boolean
         for (const dir of [".cavvy", LEGACY.dir]) if (has(join(cwd, dir, name))) return found.push(`${dir}/${name}${suffix}`);
     };
     own("settings.json");
-    own("settings.local.json");
+    // A worktree Cavvy made for a session reads the main checkout's (localFolderOf): protected as its own while the main
+    // checkout isn't trusted. Trusted, what's in it is what the user saved there (as a folder trusted for having
+    // nothing to protect has: rules added later come from the user).
+    const shared = localFolderOf(cwd);
+    if (shared === cwd) own("settings.local.json");
+    else if (!isTrusted(shared) && existsSync(paths.localSettings(cwd))) found.push(`${basename(dirname(paths.localSettings(cwd)))}/settings.local.json`);
     if (has(paths.projectMcp(cwd))) found.push(".mcp.json");
     own("commands", "/");
     own("agents", "/");

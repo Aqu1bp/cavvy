@@ -20,6 +20,7 @@ import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFro
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync } from "fs";
 import { basename, join } from "path";
+import { localFolderOf } from "../config/shared-local";
 import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
@@ -3932,7 +3933,8 @@ export class Runtime {
         // about for the file or hosts it names (the rule is for every such command, and is matched before those are
         // looked at), or what auto mode says it asks about every time. The choice for the session stays.
         const suggestions = (isShellTool(tool.name) && (decision.sensitive || decision.listedHosts?.length)) || decision.everyTime ? [] : (decision.suggestions ?? []);
-        const projectName = basename(this.ws.cwd);
+        // Where the rule is saved: a worktree made for a session shares its main checkout's (localFolderOf).
+        const projectName = basename(localFolderOf(this.ws.cwd));
         const it: PermissionInteraction = {
             kind: "permission",
             id: this.newId(),
