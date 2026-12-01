@@ -96,7 +96,7 @@ export interface SnapshotTurn {
 }
 
 /** HEAD moves kept with a turn, at most (one with more is read from the reflog each time). */
-const MAX_MOVED = 256;
+const MAX_MOVED = 1024;
 
 function validMoved(value: unknown): value is ReflogEntry[] {
     return Array.isArray(value) && value.length <= MAX_MOVED && value.every((e) => !!e && typeof e === "object" && typeof e.from === "string" && OID.test(e.from) && typeof e.to === "string" && OID.test(e.to)

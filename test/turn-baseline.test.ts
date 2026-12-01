@@ -107,6 +107,21 @@ describe("mergeText3 and setAsideLine", () => {
         expect(mergeText3(base, "a\nb2\nc\n", "a\nb2\nc\n")).toBe("a\nb2\nc\n");
     });
 
+    test("keeping ours over a conflict: theirs' lines beside ours come in line for line, or it says they couldn't be placed", () => {
+        const base = "l1\nl2\nl3\nl4\nl5\n";
+        const lost: number[] = [];
+        // Theirs put as many lines as it took: its lines beside ours' are placed.
+        expect(mergeText3(base, "l1\nOURS\nl3\nl4\nl5\n", "l1\nT2\nT3\nT4\nl5\n", { keepOurs: true, onLost: () => lost.push(1) })).toBe("l1\nOURS\nT3\nT4\nl5\n");
+        expect(lost).toEqual([]);
+        // It put more: they can't be placed, the base's lines stay and it's said.
+        expect(mergeText3(base, "l1\nOURS\nl3\nl4\nl5\n", "l1\nT2\nT3\nT4\nT4b\nl5\n", { keepOurs: true, onLost: () => lost.push(1) })).toBe("l1\nOURS\nl3\nl4\nl5\n");
+        expect(lost.length).toBeGreaterThan(0);
+        // Two of ours under one of theirs.
+        expect(mergeText3(base, "l1\nA\nl3\nB\nl5\n", "l1\nT2\nT3\nT4\nl5\n", { keepOurs: true })).toBe("l1\nA\nT3\nB\nl5\n");
+        // Both put lines at the same place: ours.
+        expect(mergeText3(base, "l1\nours\nl2\nl3\nl4\nl5\n", "l1\ntheirs\nl2\nl3\nl4\nl5\n", { keepOurs: true })).toBe("l1\nours\nl2\nl3\nl4\nl5\n");
+    });
+
     test("overlapping divergent edits return undefined (conflict)", () => {
         const base = "a\nb\nc\n";
         expect(mergeText3(base, "a\nours\nc\n", "a\ntheirs\nc\n")).toBeUndefined();
@@ -769,6 +784,71 @@ describe("table of cases — all four surfaces agree", () => {
         const a = await snapshots.changes({ scope: "session", path: "a.txt" });
         expect(JSON.stringify(a.files[0])).not.toContain("hand");
         expect(sess.setAside).toBeUndefined();
+    });
+
+    test("45. what wasn't committed before the turn and comes along over a switch or a hard reset isn't the turn's", async () => {
+        const F = "f1\nf2\nf3\nf4\nf5\n";
+        const cases: [string, (cwd: string) => void, [string, number, number][], string][] = [
+            ["stash, switch, pop", (cwd) => { git(cwd, ["stash", "-q"]); git(cwd, ["switch", "-q", "other"]); git(cwd, ["stash", "pop", "-q"]); }, [], "Excludes changes from a branch switch."],
+            ["switch --merge", (cwd) => { git(cwd, ["switch", "-q", "--merge", "other"]); }, [], "Excludes changes from a branch switch."],
+            ["stash, hard reset, pop", (cwd) => { git(cwd, ["stash", "-q"]); git(cwd, ["reset", "-q", "--hard", "other"]); git(cwd, ["stash", "pop", "-q"]); }, [], "Excludes changes from a reset."],
+            ["stash, switch, pop, a line of its own", (cwd) => { git(cwd, ["stash", "-q"]); git(cwd, ["switch", "-q", "other"]); git(cwd, ["stash", "pop", "-q"]); write(cwd, "f.txt", "PRE\n" + F + "other\nMINE\n"); }, [["f.txt", 1, 0]], "Excludes changes from a branch switch."],
+            // Thrown away by the turn: that is its doing.
+            ["hard reset over it", (cwd) => { git(cwd, ["reset", "-q", "--hard", "other"]); }, [["f.txt", 0, 1]], "Excludes changes from a reset."],
+        ];
+        for (const [name, during, files, setAside] of cases) {
+            const { cwd, snapshots } = setupRepo({ "f.txt": F, "g.txt": "g\n" });
+            git(cwd, ["switch", "-q", "-c", "other"]);
+            write(cwd, "f.txt", F + "other\n");
+            git(cwd, ["commit", "-q", "-am", "Other"]);
+            git(cwd, ["switch", "-q", "main"]);
+            write(cwd, "f.txt", "PRE\n" + F);
+            await snapshots.begin(1, name);
+            during(cwd);
+            await snapshots.end();
+            await expectAllFourAgree(snapshots, 1, { files, added: files.reduce((n, f) => n + f[1], 0), removed: files.reduce((n, f) => n + f[2], 0), setAside });
+        }
+    });
+
+    test("46. its own commit under a merge it made is still its work after a switch away and back", async () => {
+        const F = "f1\nf2\nf3\n";
+        const { cwd, snapshots } = setupRepo({ "f.txt": F });
+        git(cwd, ["switch", "-q", "-c", "side"]);
+        write(cwd, "s.txt", "s\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Side"]);
+        git(cwd, ["switch", "-q", "main"]);
+        git(cwd, ["branch", "other"]);
+
+        await snapshots.begin(1, "commit, merge side, look at main");
+        git(cwd, ["switch", "-q", "other"]);
+        write(cwd, "f.txt", F + "MINE\n");
+        git(cwd, ["commit", "-q", "-am", "Mine on other"]);
+        git(cwd, ["merge", "-q", "--no-ff", "--no-edit", "side"]);
+        git(cwd, ["switch", "-q", "main"]);
+        git(cwd, ["switch", "-q", "other"]);
+        await snapshots.end();
+        await expectAllFourAgree(snapshots, 1, { files: [["f.txt", 1, 0]], added: 1, removed: 0, setAside: "Excludes changes from a merge." });
+    });
+
+    test("47. a conflict settled by hand: the lines that came in beside the settled one aren't the turn's", async () => {
+        const L = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n";
+        const { cwd, snapshots } = setupRepo({ "a.txt": L });
+        git(cwd, ["switch", "-q", "-c", "side"]);
+        write(cwd, "a.txt", "l1\nSIDE2\nS3\nS4\nS5\nl6\nl7\nl8\n");
+        git(cwd, ["commit", "-q", "-am", "Side"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "a.txt", "l1\nMAIN2\nl3\nl4\nl5\nl6\nl7\nl8\n");
+        git(cwd, ["commit", "-q", "-am", "Main"]);
+
+        await snapshots.begin(1, "merge side");
+        expect(git(cwd, ["merge", "--no-edit", "side"], false).code).not.toBe(0);
+        write(cwd, "a.txt", "l1\nMAIN2+SIDE2\nS3\nS4\nS5\nl6\nl7\nl8\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "--no-edit"]);
+        await snapshots.end();
+        const { turnFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 1]], added: 1, removed: 1, setAside: "Excludes changes from a merge." });
+        expect(turnFull.notes ?? []).toEqual([]);
     });
 
     test("24. another worktree: Turn 1 commits a file, Turn 2 only fast-forwards it (retains boundary and excludes incoming lines)", async () => {
