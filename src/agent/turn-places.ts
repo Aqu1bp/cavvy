@@ -569,14 +569,16 @@ export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
  * checkouts or resets (a branch switched isn't work). And how many commits. A turn's (summarize). `brought`: the other
  * way round, what those others brought in (TurnSnapshots.turnWork).
  */
-export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number, mark?: ReflogMark, brought = false): Promise<{ files: Set<string>; commits: number }> {
+export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number, mark?: ReflogMark, brought = false): Promise<{ files: Set<string>; commits: number; last: Map<string, string> }> {
     const files = new Set<string>();
+    /** Each file, with the commit the last of those moves to change it went to. */
+    const last = new Map<string, string>();
     const moves = await movesWhile(w.gitDir, spans, mark, brought);
     for (const [a, b] of moves.slice(0, MAX_MOVES)) {
         const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", a, b, "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
-        if (r && !r.code && !r.cut) for (const f of r.out.toString("utf-8").split("\0")) if (f) files.add(f);
+        if (r && !r.code && !r.cut) for (const f of r.out.toString("utf-8").split("\0")) if (f) (files.add(f), last.set(f, b));
     }
-    return { files, commits: moves.length };
+    return { files, commits: moves.length, last };
 }
 /**
  * A git dir's HEAD moves while any of `spans` ran, or after `mark` (committedWhile), as [before, after]: its own commits,
