@@ -63,7 +63,7 @@ function PromptImages(p: { sessionId?: string; turn: Turn; count: number }) {
     };
     const width = (k: number) => {
         const [w, h] = sizes()?.[k] ?? [0, 0];
-        return `calc(${w && h ? Math.min(220, Math.max(56, (76 * w) / h)) : 101} * var(--sp))`;
+        return `calc(${w && h ? Math.min(220, Math.max(56, (96 * w) / h)) : 128} * var(--sp))`;
     };
     const chip = () => (
         <Show when={sizes() && !failed()} fallback={<span class="msg-file">{label()}</span>}>

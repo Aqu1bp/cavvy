@@ -104,7 +104,7 @@ test("a prompt's images keep their places, at their shapes, from the first frame
     const sizes: [number, number][] = [[1280, 800], [600, 800], [0, 0]];
     const waiting = mount({ pos: { seg: 0, index: 1 }, prompt: { text: "these", images: 3, imagesKey: "k", imageSizes: sizes, index: 1 } });
     const places = all(waiting.row).filter((n) => classOf(n).includes("wait"));
-    expect(places.map((n) => n.props.style.width)).toEqual(["calc(121.6 * var(--sp))", "calc(57 * var(--sp))", "calc(101 * var(--sp))"]);
+    expect(places.map((n) => n.props.style.width)).toEqual(["calc(153.6 * var(--sp))", "calc(72 * var(--sp))", "calc(128 * var(--sp))"]);
     expect(places.map((n) => n.props["aria-label"])).toEqual(["Image 1 of 3", "Image 2 of 3", "Image 3 of 3"]);
     expect(text(waiting.row)).not.toContain("3 images");
     waiting.dispose();

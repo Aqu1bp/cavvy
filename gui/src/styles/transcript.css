@@ -733,11 +733,12 @@
 }
 
 /* In a list, a row is the remix's .tool-row: the list's width, 30px, the open one filled. */
-.steps .tool-line {
+.steps .tool-line,
+.steps .tool-line:hover {
     width: 100%;
     min-height: var(--row-h);
     margin-left: 0;
-    padding: 0 calc(3 * var(--sp)) 0 var(--row-x);
+    padding: 0 calc(14.5 * var(--sp)) 0 var(--row-x);
     border-radius: 0;
     background: none;
 }
@@ -758,8 +759,50 @@
     width: var(--row-ic);
 }
 
+/* Shown on hover or focus, like an edit or command row's buttons: at rest every row's chevron lines up at the right. */
 .steps .tool-head > .row-open {
+    display: none;
     margin: 0 calc(8 * var(--sp)) 0 0;
+    opacity: 1;
+}
+
+.steps .tool-head:hover > .row-open,
+.steps .tool-head:focus-within > .row-open {
+    display: inline-flex;
+}
+
+.steps .tool-head:has(> .row-open):is(:hover, :focus-within) > .tool-line {
+    padding-right: calc(4 * var(--sp));
+}
+
+/* Standalone thinking (outside a run's list): a quiet inline toggle like .tools-head, flush left with prose. */
+.steps .tool.thinking:not(.tools-list *) > .tool-head {
+    background: none;
+}
+
+.steps .tool.thinking:not(.tools-list *) > .tool-head > .tool-line {
+    width: auto;
+    max-width: 100%;
+    height: auto;
+    min-height: 0;
+    margin-left: calc(-7 * var(--sp));
+    padding: calc(4 * var(--sp)) calc(7 * var(--sp));
+    gap: calc(7 * var(--sp));
+    border-radius: var(--radius-s);
+    font-size: calc(13 * var(--sp));
+}
+
+.steps .tool.thinking:not(.tools-list *) > .tool-head > .tool-line:hover {
+    background: var(--fill-1);
+    color: var(--text);
+}
+
+.steps .tool.thinking:not(.tools-list *) > .tool-head .tool-meta {
+    display: none;
+}
+
+.steps .tool.thinking:not(.tools-list *) > .tool-detail {
+    padding: 0;
 }
 
 /* Before any of its steps is done: what there is to show, with no card around it. */
@@ -899,17 +942,6 @@
     border-radius: var(--pill);
     color: var(--fg-3);
     opacity: 0;
-}
-
-/* A row without one keeps its place, so every row's result ends at the same edge. */
-.tool-head:not(:has(> .row-open))::after {
-    content: "";
-    flex: none;
-    width: calc(24 * var(--sp));
-}
-
-.steps .tool-head:not(:has(> .row-open))::after {
-    margin-right: calc(8 * var(--sp));
 }
 
 .tool-head:hover > .row-open,
@@ -1219,11 +1251,10 @@
 
 .edit-card > .tcard-body {
     margin: calc(6 * var(--sp)) 0 calc(10 * var(--sp)) calc(8 * var(--sp));
-    border-top: 0;
+    border: 1px solid var(--line);
     border-radius: var(--r-well);
     overflow: hidden;
     background: var(--well);
-    box-shadow: inset 0 0 0 1px var(--line);
 }
 
 /* A card on its own in the conversation: what a turn changed, a command you ran yourself. */
@@ -1490,7 +1521,7 @@
     place-items: center;
     flex: none;
     width: calc(18 * var(--sp));
-    color: var(--fg-4);
+    color: var(--text-3);
 }
 
 .cmd-h > .chev-w {
@@ -1498,18 +1529,7 @@
 }
 
 .chev-w .chev {
-    opacity: 0;
-    transition: transform var(--dur-panel) var(--ease), opacity 140ms;
-}
-
-/* Shown on hover or focus, and while open: a row that opens says so when it's pointed at, as every row does. */
-.cmd-h:hover .chev-w .chev,
-.cmd-h:focus-visible .chev-w .chev,
-.cmd-row.open .chev-w .chev,
-.edit-card > .tcard-h:hover .chev-w .chev,
-.edit-card > .tcard-h:focus-visible .chev-w .chev,
-.edit-card.open > .tcard-h .chev-w .chev {
-    opacity: 1;
+    transition: transform var(--dur-panel) var(--ease);
 }
 
 .cmd-row.open .chev-w .chev {
@@ -1540,9 +1560,9 @@
    ended, on the card's foot. */
 .cmd-body {
     margin: calc(6 * var(--sp)) 0 calc(10 * var(--sp)) calc(8 * var(--sp));
+    border: 1px solid var(--line);
     border-radius: calc(9 * var(--sp));
     background: var(--well);
-    box-shadow: inset 0 0 0 1px var(--line);
     overflow: hidden;
     animation: cmd-open var(--dur-panel) var(--ease);
 }
@@ -2373,7 +2393,9 @@
 }
 
 /* A call's input as a code block, flat in its section. */
-.tool-card .code.bare {
+.tool-card .code.bare,
+.tcard-sec .code.bare {
+    border: 0;
     border-radius: 0;
     background: none;
     box-shadow: none;

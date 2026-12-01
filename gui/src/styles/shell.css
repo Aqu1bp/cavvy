@@ -289,6 +289,18 @@
     padding-right: calc(12px - var(--scrollbar-w));
 }
 
+/* The header's bottom hairline reaches the pane's right edge across the scrollbar's strip, without blocking it. */
+.stage-pane > .header::after {
+    content: "";
+    position: absolute;
+    left: 100%;
+    bottom: -1px;
+    width: var(--scrollbar-w);
+    height: 1px;
+    background: var(--line);
+    pointer-events: none;
+}
+
 /* And there it isn't the window's to drag (base.css: .app.electron::before): pressed, it moved the window. */
 .app.electron .stage-pane::after {
     content: "";
