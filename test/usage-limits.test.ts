@@ -844,7 +844,7 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
         expect(readFileSync(count, "utf-8").trim().split("\n")).toHaveLength(2);
         expect(reasons.at(-1)).toMatch(/isn't asked again/);
         // A turn whose reply asks to sign in, or an answer that doesn't say it used no tokens: refused too.
-        for (const bad of [{ ...answer(), num_turns: 1, response: "Please sign in to continue" }, { ...answer(), usage: undefined }, { ...answer(), usage: {} }, { ...answer(), usage: { input_tokens: "5", output_tokens: 0 } }, { ...answer(), usage: { input_tokens: 0, output_tokens: 0, total_tokens: "5" } }]) {
+        for (const bad of [{ ...answer(), num_turns: 1, response: "Please sign in to continue" }, { ...answer(), usage: undefined }, { ...answer(), usage: {} }, { ...answer(), usage: { input_tokens: "5", output_tokens: 0 } }, { ...answer(), usage: { input_tokens: 0, output_tokens: 0, total_tokens: "5" }, response: "Please sign in to continue" }]) {
             const other = join(dir, `agy-${reasons.length}`);
             writeFileSync(other, readFileSync(agy, "utf-8"));
             chmodSync(other, 0o755);
@@ -852,6 +852,7 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
             expect(await agyUsage(other, undefined, undefined, (r) => reasons.push(r))).toBeUndefined();
             expect(reasons.at(-1)).toMatch(/isn't asked again/);
         }
+        expect(readFileSync(count, "utf-8").trim().split("\n")).toHaveLength(7);
     });
 });
 

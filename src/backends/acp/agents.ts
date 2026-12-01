@@ -660,7 +660,7 @@ export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<s
     };
     // A turn's reply may say anything, "sign in" included: what it says is read only once it isn't one.
     const u = o?.usage && typeof o.usage === "object" ? o.usage : undefined;
-    if ((typeof o?.num_turns === "number" && o.num_turns !== 0) || (u && Object.values(u).some((v) => typeof v === "number" && v !== 0))) return refuse();
+    if ((typeof o?.num_turns === "number" && o.num_turns !== 0) || (u && Object.values(u).some((v) => v !== 0))) return refuse();
     if (AGY_SIGNED_OUT.test(`${r.stdout}\n${r.stderr}`)) {
         why?.("Antigravity isn't signed in");
         return undefined;
