@@ -236,16 +236,17 @@ export function parseClaudeUsage(text: unknown, at = Date.now(), accountId = "de
  * `window`, `remaining_fraction`, `reset_time`). A limit counts its group's models only, so each window is one of
  * some models: its scope is the group's name ("Gemini"), its models those of `listed` (`agy models`) that the group
  * names ("Models within this group: Gemini 4 Neon, …", by name without the effort: "Gemini 4 Neon (Medium)").
- * Undefined when no limit could be read.
+ * Undefined when a group's limits couldn't be read: without them the others would stand for the whole plan.
  */
 export function parseAgyUsage(data: unknown, listed: readonly { id: string; name?: string }[], at = Date.now(), accountId = "default", provider = "antigravity"): PlanLimits | undefined {
     const groups = data && typeof data === "object" ? (data as Record<string, unknown>).groups : undefined;
     if (!Array.isArray(groups)) return undefined;
     const windows: LimitWindow[] = [];
     for (const g of groups.slice(0, 8)) {
-        if (!g || typeof g !== "object" || !Array.isArray(g.buckets) || typeof g.name !== "string") continue;
+        if (!g || typeof g !== "object" || !Array.isArray(g.buckets) || typeof g.name !== "string") return undefined;
         const group = label(g.name.replace(/\s+models?$/i, ""), 30);
-        if (!group) continue;
+        if (!group) return undefined;
+        const before = windows.length;
         const named = new Set(typeof g.description === "string" ? (/:\s*(.+)$/s.exec(g.description)?.[1] ?? "").split(",").map((n) => n.trim()).filter(Boolean) : []);
         const models = listed.filter((m) => m.name && (named.has(m.name) || named.has(m.name.replace(/\s*\([^()]*\)$/, "")))).map((m) => m.id);
         // The 5-hour limit first, as Claude Code's are shown.
@@ -260,6 +261,7 @@ export function parseAgyUsage(data: unknown, listed: readonly { id: string; name
             const reset = typeof b.reset_time === "string" ? Date.parse(b.reset_time) : NaN;
             windows.push({ id, label: `${group} ${period}`, usedPercent: percent(1 - left, 100), ...(Number.isFinite(reset) && reset > 0 ? { resetsAt: reset } : {}), reached: left <= 0, scope: group, models });
         }
+        if (windows.length === before) return undefined;
     }
     if (!windows.length) return undefined;
     return { provider, accountId, windows, at };

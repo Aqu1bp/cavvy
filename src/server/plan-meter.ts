@@ -52,7 +52,7 @@ export interface PlanNow {
     stale: boolean;
     /**
      * The fullest window of the whole plan (not a model's) that hasn't reset since the report. A plan of groups
-     * (Antigravity's): the fullest of those not reached, else of all.
+     * (Antigravity's): the fullest of the groups not stopped, else of all.
      */
     top?: WindowNow;
 }
@@ -95,10 +95,11 @@ export function planNow(l: PlanLimits | undefined, now: number): PlanNow | undef
     // A reached window goes on, on credits, by its own word, else the plan's (Claude Code's extra usage).
     for (const w of windows) if (w.reached && w.credits === undefined && l.credits !== undefined) w.credits = l.credits;
     // The plan's own figure: a window of the whole plan's, never a model's (reached or not). A plan of groups
-    // (Antigravity's): the fullest of those that still let turns run, as the others are said as models' limits
+    // (Antigravity's): the fullest of the groups that still let turns run, as the others are said as models' limits
     // reached (partly); the fullest of all once every group is stopped.
     const fullest = (ws: WindowNow[]) => ws.filter((w) => w.pct !== undefined).sort((a, b) => b.pct! - a.pct!)[0];
-    const top = !grouped ? fullest(windows.filter((w) => !w.scope)) : allGroups ? fullest(windows) : (fullest(windows.filter((w) => !w.reached)) ?? fullest(windows));
+    const stopped = new Set(partly.map((w) => w.scope));
+    const top = !grouped ? fullest(windows.filter((w) => !w.scope)) : (fullest(windows.filter((w) => !stopped.has(w.scope))) ?? fullest(windows));
     const reportedAt = reportedOf(l, now);
     return {
         windows,

@@ -767,8 +767,11 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
         expect(limitName(st.window!)).toBe("Gemini");
         expect(st.resets).toBe(resetLabel(Date.parse("2026-12-01T11:49:36Z"), at, true));
         expect(limitFor(m, { id: "claude-opus-5-5-high" })).toBeUndefined();
-        // The figure shown for the plan is the fullest limit that still lets turns run.
+        // The figure shown for the plan is the fullest limit that still lets turns run: none of a stopped group's.
         expect(m.top?.label).toBe("Claude and GPT 5-hour");
+        const nearly = spent(0);
+        nearly.groups[0].buckets.find((x: { window: string }) => x.window === "weekly").remaining_fraction = 0.05;
+        expect(meterOf(parsed(nearly), at)!.top?.label).toBe("Claude and GPT 5-hour");
         expect(nearLimit(m, { id: "gemini-4-carbon-low" })).toMatchObject({ reached: true, window: "Gemini 5-hour", scope: "Gemini" });
 
         // Both groups used up: no model is left, so the plan is at its limit, until the first group's lifts.
@@ -805,6 +808,10 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
 
     test("what it can't read is nothing: no groups, no limits, another shape", () => {
         for (const data of [undefined, {}, { groups: [] }, { groups: [{ name: "Gemini Models", buckets: [{ window: "5h" }] }] }, { groups: "x" }]) expect(parseAgyUsage(data, listed, at)).toBeUndefined();
+        // One group's limits unreadable: none, or the other's would stand for the whole plan.
+        const half = spent(0);
+        half.groups[1].buckets = [{ window: "5h" }];
+        expect(parseAgyUsage(half, listed, at)).toBeUndefined();
         // A group whose models can't be matched still shows, and stops none.
         const l = parseAgyUsage(spent(0), [], at)!;
         expect(l.windows[0]!.models).toEqual([]);
@@ -829,6 +836,15 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
         expect(await agyUsage(agy, undefined, undefined, (r) => reasons.push(r))).toBeUndefined();
         expect(readFileSync(count, "utf-8").trim().split("\n")).toHaveLength(2);
         expect(reasons.at(-1)).toMatch(/isn't asked again/);
+        // A turn whose reply asks to sign in, or an answer that doesn't say it used no tokens: refused too.
+        for (const bad of [{ ...answer(), num_turns: 1, response: "Please sign in to continue" }, { ...answer(), usage: undefined }, { ...answer(), usage: {} }, { ...answer(), usage: { input_tokens: "5", output_tokens: 0 } }]) {
+            const other = join(dir, `agy-${reasons.length}`);
+            writeFileSync(other, readFileSync(agy, "utf-8"));
+            chmodSync(other, 0o755);
+            writeFileSync(out, JSON.stringify(bad));
+            expect(await agyUsage(other, undefined, undefined, (r) => reasons.push(r))).toBeUndefined();
+            expect(reasons.at(-1)).toMatch(/isn't asked again/);
+        }
     });
 });
 

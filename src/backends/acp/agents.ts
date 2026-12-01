@@ -646,10 +646,6 @@ export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<s
         else if (!r.stopped && !signal?.aborted) why?.(`/usage exited with ${r.code}${cliMessage(r.stderr) ? `: ${cliMessage(r.stderr)}` : ""}`);
         return undefined;
     }
-    if (AGY_SIGNED_OUT.test(`${r.stdout}\n${r.stderr}`)) {
-        why?.("Antigravity isn't signed in");
-        return undefined;
-    }
     let o: Record<string, any> | undefined;
     try {
         const j = JSON.parse(r.stdout);
@@ -657,13 +653,20 @@ export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<s
     } catch {
         o = undefined;
     }
-    const u = o?.usage;
-    const tokens = u && typeof u === "object" ? Object.values(u).some((v) => typeof v === "number" && v !== 0) : false;
-    if (!o || o.command?.name !== "usage" || o.num_turns !== 0 || tokens || !o.command.data || typeof o.command.data !== "object") {
+    const refuse = () => {
         agyUsageRefused.add(bin);
         why?.("/usage wasn't answered by Antigravity itself, so it isn't asked again until Cavvy restarts");
         return undefined;
+    };
+    // A turn's reply may say anything, "sign in" included: what it says is read only once it isn't one.
+    const u = o?.usage && typeof o.usage === "object" ? o.usage : undefined;
+    if ((typeof o?.num_turns === "number" && o.num_turns !== 0) || (u && Object.values(u).some((v) => typeof v === "number" && v !== 0))) return refuse();
+    if (AGY_SIGNED_OUT.test(`${r.stdout}\n${r.stderr}`)) {
+        why?.("Antigravity isn't signed in");
+        return undefined;
     }
+    // No turn and no tokens, said: its counts there, each zero.
+    if (!o || o.command?.name !== "usage" || o.num_turns !== 0 || u?.input_tokens !== 0 || u?.output_tokens !== 0 || !o.command.data || typeof o.command.data !== "object") return refuse();
     if (!listed?.signedIn) {
         why?.(listed ? "Antigravity isn't signed in" : "agy models didn't answer, so the groups' models aren't known");
         return undefined;
