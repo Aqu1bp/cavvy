@@ -97,7 +97,7 @@ import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit"
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
 import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
-import { callText, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeBy, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
+import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeBy, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import type {
     AgentRun,
@@ -1397,7 +1397,7 @@ export class Runtime {
 
     private initialState(): SessionState {
         // Where the session's latest work is: read once the view is up, after the worktrees its old calls made (backfillMade).
-        queueMicrotask(() => void this.backfillMade().finally(() => this.updateWorkedIn()));
+        queueMicrotask(() => void this.backfillMade().finally(() => (void this.claimMade(), this.updateWorkedIn())));
         const branch = gitBranch(this.ws.cwd);
         return {
             id: this.id,
@@ -2796,6 +2796,7 @@ export class Runtime {
             host: {
                 emit: (e) => this.onEvent(e),
                 othersWorkingIn: (folders, since, all, until) => this.engine.othersIn(this, folders, since, all, until),
+                anothersWorktrees: (places) => this.anothersWorktrees(places),
                 askPermission: (req) => this.askPermission(req),
                 saveRules: (rules, scope) => {
                     try {
@@ -3705,12 +3706,14 @@ export class Runtime {
         if (block?.status === "denied" || (result.isError && DECLINED.test(result.content.slice(0, 500)))) return;
         const end = Date.now();
         const start = Math.max(end - (Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0), Math.min(block?.startedAt ?? 0, end));
-        void madeWorktrees(this.ws.cwd).then((made) => {
+        void madeWorktrees(this.ws.cwd).then(async (made) => {
             if (this.closed) return;
             const fresh = made.filter((w) => !this.session.made.some((m) => sameMade(m, w)));
             if (!fresh.length) return;
-            const mine = madeBy(fresh, [{ start, end, text: () => callText(call.input, result.content) }]);
+            const mine = await this.notAnothers(madeBy(fresh, [{ start, end, text: () => callText(call.input, result.content) }]));
+            if (this.closed) return;
             for (const w of mine) this.session.addMade(w.path, w.at);
+            if (mine.length) void this.claimMade();
             // Where its work is may be there now (no git run while it has one it made: the turn's end looks at the rest).
             if (mine.length) void this.owned().then((o) => o.length && this.updateWorkedIn());
         }, () => undefined);
@@ -3764,8 +3767,55 @@ export class Runtime {
             }
         }
         if (this.closed) return;
-        for (const w of madeBy(todo, calls)) this.session.addMade(w.path, w.at);
+        const mine = await this.notAnothers(madeBy(todo, calls));
+        if (this.closed) return;
+        for (const w of mine) this.session.addMade(w.path, w.at);
         this.session.setMadeScanned();
+    }
+
+    /** The worktrees it made that say so themselves by now (claimMade), by their entry and when they were made. */
+    private claimed = new Set<string>();
+
+    /**
+     * Each worktree the session made says it's this session's (worktree-owners.ts claim), once: another session's turn
+     * that works there then counts only what its own edits wrote (anothersWorktrees). Not one from before a fork: the
+     * original's.
+     */
+    async claimMade() {
+        if (!this.session.made.length) return;
+        const forked = this.session.meta.forkOf?.at;
+        const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
+        for (const w of made) {
+            const key = `${w.gitDir}\0${w.at}`;
+            if (this.claimed.has(key) || (forked !== undefined && w.at < forked) || !this.session.made.some((m) => sameMade(m, w))) continue;
+            this.claimed.add(key);
+            await claim(w.gitDir, this.id);
+        }
+    }
+
+    /** Of `places` (worktrees), the folders of those another session made: not this one, its side chat, or the session it's a side chat of. */
+    private async anothersWorktrees(places: readonly { path: string; gitDir: string }[]): Promise<Set<string>> {
+        const own = this.session.made.map((m) => m.path);
+        const out = new Set<string>();
+        await Promise.all(places.map(async (p) => {
+            if (!ownedPath(own, p.path) && (await this.madeByAnother(p.gitDir))) out.add(p.path);
+        }));
+        return out;
+    }
+
+    /** The worktree whose entry is `gitDir` says another session made it. */
+    private async madeByAnother(gitDir: string): Promise<boolean> {
+        const by = await madeBySession(gitDir);
+        return by !== undefined && by !== this.id && by !== this.side?.of && !this.engine.sideChatOf(by, this.id);
+    }
+
+    /**
+     * Of worktrees made as one of its calls ran and named by it (madeBy), those no other session made first: a call that
+     * ran as another session made one, and names it (a message about it, a long command), didn't make it.
+     */
+    private async notAnothers(made: MadeWorktree[]): Promise<MadeWorktree[]> {
+        const theirs = await Promise.all(made.map((w) => this.madeByAnother(w.gitDir)));
+        return made.filter((_, i) => !theirs[i]);
     }
 
     /** Asked again since: an earlier answer is let go. */
@@ -3776,6 +3826,7 @@ export class Runtime {
      */
     addOwnWorktree(path: string, at: number) {
         this.session.addMade(path, at);
+        void this.claimMade();
         this.updateWorkedIn();
     }
 

@@ -13,7 +13,7 @@ const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { Session } = await import("../src/agent/session");
 const { storedFirst } = await import("../src/server/runtime");
-const { madeWorktrees, madeBy, namesWorktree, commonDirOf, lastMoved, worktreeNow, onBranchOfItsOwn } = await import("../src/agent/worktree-owners");
+const { madeWorktrees, madeBy, namesWorktree, commonDirOf, lastMoved, worktreeNow, onBranchOfItsOwn, claim, madeBySession } = await import("../src/agent/worktree-owners");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
 
@@ -278,6 +278,38 @@ describe("a session's own worktrees", () => {
             // calls were read), so the first session's card lists it again, as main did.
             git(main, "worktree", "remove", "--force", theirs);
             expect((await rt.gitChanges({ scope: "turn", turnId: turn.id })).places.map((p: { branch: string }) => p.branch).sort()).toEqual(["feat/own", "feat/theirs"]);
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
+    test("a worktree says which session made it: another session's commands and commits there aren't its work", async () => {
+        const { base, main } = repo("claims");
+        const engine = new Engine();
+        try {
+            const own = join(base, "own");
+            const a = await runIn(engine, main, `git worktree add -q -b feat/own ${own} && echo ours > ${join(own, "ours.txt")}`);
+            await until(() => a.rt.session.made.length > 0);
+            const entry = (await madeWorktrees(main)).find((w) => w.path === own)!;
+            let by: string | undefined;
+            const end = Date.now() + 5000;
+            while (!(by = await madeBySession(entry.gitDir)) && Date.now() < end) await Bun.sleep(20);
+            expect(by).toBe(a.id);
+            // Kept by the first to make it.
+            await claim(entry.gitDir, "another-session");
+            expect(await madeBySession(entry.gitDir)).toBe(a.id);
+
+            // Another session (it made no worktree) runs a command there that commits: the worktree's session's work, not its.
+            const b = await runIn(engine, main, `cd ${own} && echo more > more.txt && git add . && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m more`);
+            expect(git(own, "log", "--format=%s", "-1")).toBe("more");
+            const turn = b.rt.turnSnapshots().list().at(-1);
+            expect((await b.rt.gitChanges({ scope: "turn", turnId: turn.id })).places ?? []).toEqual([]);
+            expect(b.rt.view.state.workedIn).toBeUndefined();
+
+            // The session that made it: its work there is listed, as before.
+            await send(engine, a.c, a.rt, `justrun: echo again > ${join(own, "again.txt")}`);
+            const next = a.rt.turnSnapshots().list().at(-1);
+            expect((await a.rt.gitChanges({ scope: "turn", turnId: next.id })).places.map((p: { branch: string }) => p.branch)).toEqual(["feat/own"]);
         } finally {
             await engine.stop();
         }

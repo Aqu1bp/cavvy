@@ -67,6 +67,32 @@ test("a turn that works in a worktree inside the folder lists it as a place: wha
     expect(info.files).toEqual([]);
 });
 
+test("in a worktree another session made, only the files the turn's own edits named are its: not what commands changed or committed there", async () => {
+    const { wt, snapshots } = setup(["theirs", "open"]);
+    // As the server says whose each is (worktree-owners.ts claim).
+    snapshots.anothers = async (places) => new Set(places.map((p) => p.path).filter((p) => p === wt("theirs")));
+    await snapshots.begin(1, "help out there");
+    // An edit there and a command (its tests, say), while that session commits work of its own; the same in one nobody made.
+    snapshots.reach([join(wt("theirs"), "mine.txt")], "file");
+    snapshots.reach([wt("theirs"), wt("open")]);
+    write(wt("theirs"), "mine.txt", "one\ntwo\n");
+    work(wt("theirs"), "theirs");
+    work(wt("open"), "open");
+    await snapshots.end();
+    const info = await snapshots.changes({ scope: "turn", turnId: 1 });
+    const places = Object.fromEntries(info.places!.map((p) => [p.branch, p]));
+    expect(Object.keys(places).sort()).toEqual(["agent/open", "agent/theirs"]);
+    expect([places["agent/theirs"]!.files, places["agent/theirs"]!.added, places["agent/theirs"]!.commits, places["agent/theirs"]!.paths]).toEqual([1, 2, undefined, ["mine.txt"]]);
+    expect([places["agent/open"]!.files, places["agent/open"]!.added, places["agent/open"]!.commits]).toEqual([2, 4, 1]);
+    // Only commands there: no place of its, whatever was committed there meanwhile.
+    await snapshots.begin(2, "run its tests");
+    snapshots.reach([wt("theirs")]);
+    write(wt("theirs"), "a.txt", "one\ntwo\ntheirs\nmore\n");
+    git(wt("theirs"), ["commit", "-q", "-am", "More of theirs"]);
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "turn", turnId: 2 })).places).toBeUndefined();
+});
+
 test("only what the turn worked in: an untouched worktree isn't listed, one made during the turn is", async () => {
     const { cwd, wt, snapshots } = setup(["idle", "busy"]);
     write(wt("idle"), "before.txt", "dirty before the turn\n");

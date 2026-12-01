@@ -2,7 +2,7 @@
 // worktree it made is its own: the header, the side panel and the diff reader count its branch, and a turn's card
 // lists only those (docs/git.md). Read from git's own folder for them (<common git dir>/worktrees): no git is run.
 
-import { lstat, readdir, realpath } from "fs/promises";
+import { lstat, readdir, realpath, writeFile } from "fs/promises";
 import { basename, dirname, join, resolve } from "path";
 import { readRegular } from "../server/git-changes";
 
@@ -279,6 +279,26 @@ export function callText(input: unknown, output: string | undefined): string {
         // Not JSON: its output only.
     }
     return `${i}\n${output ?? ""}`;
+}
+
+/** In a worktree's own entry: the session that made it (claim). It goes with the entry, so a worktree made again there is nobody's yet. */
+const MADE_BY = "cavvy-session";
+const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * Notes that session `id` made the worktree whose entry is `gitDir`, for other sessions to know it isn't theirs
+ * (madeBySession). The first to make it keeps it: one noted already is left as it is.
+ */
+export async function claim(gitDir: string, id: string): Promise<void> {
+    if (!SESSION_ID.test(id)) return;
+    // Written only where there's none (a link there isn't followed).
+    await writeFile(join(gitDir, MADE_BY), `${id}\n`, { flag: "wx", mode: 0o600 }).catch(() => undefined);
+}
+
+/** The session noted as having made the worktree (claim); undefined when none is. */
+export async function madeBySession(gitDir: string): Promise<string | undefined> {
+    const id = (await small(join(gitDir, MADE_BY)).catch(() => "")).trim();
+    return SESSION_ID.test(id) ? id : undefined;
 }
 
 /** `path` is one of `owned` (worktrees' folders as made): as named, or the same folder (sameFolder's test). */

@@ -207,6 +207,11 @@ export interface AgentHost {
      * where its own work there can't be told from theirs (TurnSnapshots.others).
      */
     othersWorkingIn?(folders: string[], since: number, all: string[], until?: number): Map<string, OthersIn>;
+    /**
+     * Of `places` (worktrees of the repository, each with its own Git dir), the folders of those another session made
+     * (worktree-owners.ts claim): a turn counts there only the files its own edits named (TurnSnapshots.anothers).
+     */
+    anothersWorktrees?(places: readonly { path: string; gitDir: string }[]): Promise<Set<string>>;
     /** Missing in non-interactive mode: anything that needs approval is denied. */
     askPermission?(req: PermissionRequest): Promise<PermissionResponse>;
     /** Persist "don't ask again" rules. */
@@ -628,6 +633,8 @@ export class Agent {
             this.turnSnapshots = TurnSnapshots.for(o.session, this.state.projectRoot);
             const others = o.host.othersWorkingIn?.bind(o.host);
             if (this.turnSnapshots && others) this.turnSnapshots.others = others;
+            const anothers = o.host.anothersWorktrees?.bind(o.host);
+            if (this.turnSnapshots && anothers) this.turnSnapshots.anothers = anothers;
             // Language servers start on the first edit they handle and outlive this Agent (a model switch makes a new one).
             const root = this.state.projectRoot;
             this.state.lsp ??= new LspManager({ root, settings: o.settings, trusted: () => userTrusts(root) });

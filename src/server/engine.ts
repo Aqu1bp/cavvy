@@ -618,6 +618,11 @@ export class Engine {
         return out;
     }
 
+    /** Session `id` is a side chat of session `of`, open now. */
+    sideChatOf(id: string, of: string): boolean {
+        return this.runtimes.get(id)?.side?.of === of;
+    }
+
     /** Worktrees being removed (real paths): no session opens in them meanwhile. */
     private removing = new Set<string>();
     /** File names of folders Home's @ searches before a session opens there (the last few, newest last). */
@@ -4755,7 +4760,10 @@ export class Engine {
                 const rt = this.openSession(id);
                 if (back) {
                     // Its own again (#395's records): the worktree made again is a new entry of Git's.
-                    if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) rt.session.addMade(back.path, back.at);
+                    if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) {
+                        rt.session.addMade(back.path, back.at);
+                        void rt.claimMade();
+                    }
                     updateStore((s) => {
                         if (s.unusedRemoved) delete s.unusedRemoved[id];
                     });

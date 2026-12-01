@@ -662,6 +662,12 @@ export class TurnSnapshots {
      * whose turns these are. A place where the turn ran a command is marked with them: some of its files may be theirs.
      */
     others?: (folders: string[], since: number, all: string[], until?: number) => Map<string, OthersIn>;
+    /**
+     * Of some worktrees, the ones another session made (AgentHost.anothersWorktrees), by their folders: set by the agent
+     * whose turns these are. There only the files the turn's own edits named are its; what commands changed and
+     * committed there is that session's.
+     */
+    anothers?: (places: readonly { path: string; gitDir: string }[]) => Promise<Set<string>>;
     /** Where the open turn worked (reach, enter): only a worktree it reached can be one it worked in. */
     private reached = noReach();
     /** The tree of what's in the private index, while nothing has gone wrong with it. */
@@ -1805,8 +1811,8 @@ export class TurnSnapshots {
                 } else if (was !== now) return true;
                 return from !== undefined && (await changedSince(w, from, deadline)) === true;
             });
-            const worked = candidates.filter((_, i) => changed[i]);
-            if (worked.length) {
+            const changedOnes = candidates.filter((_, i) => changed[i]);
+            if (changedOnes.length) {
                 const until = Date.now() + 3000;
                 // Where its every write named its file, just those files are its own: another session can be at work there too.
                 const holder = holderOf(folders);
@@ -1816,6 +1822,12 @@ export class TurnSnapshots {
                     const at = holder(p);
                     if (at && at.rel && !at.rel.startsWith("..")) files.set(at.folder, (files.get(at.folder) ?? new Set()).add(at.rel));
                 }
+                // One another session made is that session's: here only the files this turn's own edits named, so one it
+                // only ran commands in is no place of its (what was committed there meanwhile isn't its work).
+                const asked = changedOnes.filter((w) => !w.main && !made.has(w.path));
+                const anothers = asked.length && this.anothers ? await this.anothers(asked.map((w) => ({ path: w.path, gitDir: w.gitDir }))).catch(() => undefined) : undefined;
+                const worked = changedOnes.filter((w) => !anothers?.has(w.path) || files.get(w.path)?.size);
+                for (const w of worked) if (anothers?.has(w.path)) loose.delete(w.path);
                 const startedAt = this.active!.startedAt;
                 // Where its reflog ended as the turn began; a worktree new since then, from its first entry (where it was made).
                 const mark = (w: Checked) => {
@@ -1843,8 +1855,7 @@ export class TurnSnapshots {
                     if (frozen) place.frozen = frozen;
                 }
                 // Retain places with own changes, commits, disclosures, or warnings (for cards & session boundaries).
-                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside || p.notes?.length);
-            }
+                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside || p.notes?.length);            }
         }
         return captured;
     }
