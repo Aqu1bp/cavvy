@@ -1976,24 +1976,30 @@ export class Engine {
         // Nothing of it was ever saved (only a ! command ran in it, say): there's no file to open it from again,
         // so the windows that list it are told it's gone, not left with a row that opens nothing.
         if (!existsSync(rt.session.path)) this.broadcast({ type: "sessions.remove", id });
-        // Made in a worktree of its own and never sent anything (its window went away as it was made): no session lists
-        // it, so its worktree goes with it, as one whose session couldn't start does (createInOwnWorktree).
-        const orphan = !rt.session.messages.length && rt.session.meta.from ? rt.session.made.find((m) => within(m.path)(rt.ws.cwd))?.path : undefined;
-        const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides])
-            .then(async () => {
-                if (!orphan) return;
-                const inUse = (dir: string) => [...this.runtimes.values()].some((r) => r.folders.some(within(dir)));
-                await removeIfPristine({ main: mainCheckoutOf(orphan), path: orphan, inUse, ignoredIsWork: false }, this.o.log).catch(() => undefined);
-            })
-            .finally(() => {
-                if (this.closing.get(id) === done) {
-                    this.closing.delete(id);
-                    this.closingIn.delete(id);
-                }
-            });
+        const own = rt.session.meta.from && !rt.session.messages.length && rt.session.made.some((m) => within(m.path)(rt.ws.cwd));
+        const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides]).then(() => undefined).finally(() => {
+            if (this.closing.get(id) === done) {
+                this.closing.delete(id);
+                this.closingIn.delete(id);
+            }
+        });
         this.closing.set(id, done);
         this.closingIn.set(id, rt.folders);
+        if (own) void done.then(() => this.removeOrphan(id, rt.session.path, rt.ws.cwd)).catch(() => undefined);
         return done;
+    }
+
+    /**
+     * Made in a worktree of its own and never saved (its window went away as it was made): nothing lists it or can
+     * open it again, so once it's closed its worktree goes, as an unused one does when archived (unusedWorktree).
+     */
+    private async removeOrphan(id: string, file: string, cwd: string): Promise<void> {
+        const found = managedWorktreeOf(cwd);
+        const unused = async () => !existsSync(file) && found !== undefined && (await this.unusedWorktree(id, cwd, found)) !== undefined;
+        if (!found || !(await unused())) return;
+        await this.removeWorktree(cwd, found.worktree.path, undefined, async () => {
+            if (!(await unused())) throw new RpcError("Something changed in this session's worktree, so it stays.", "not_unused");
+        });
     }
 
     private unloadLater(id: string) {

@@ -317,9 +317,14 @@ describe("Claude native project MCP policy", () => {
         });
         // The same definition in both: enabled.
         expect(claudeMcpPolicy(wt, approvedIn({ echo: cfg }))).toEqual({ strict: false, settings: { enabledMcpjsonServers: ["echo"], disabledMcpjsonServers: ["cavvy"] } });
-        // The main checkout's changed since (or has one the worktree doesn't): not enabled, since Claude Code may run that one.
+        // One the worktree doesn't have: disabled, nothing to say.
+        write({ echo: cfg, extra: cfg }, main);
+        expect(claudeMcpPolicy(wt, approvedIn({ echo: cfg }))).toEqual({ strict: false, settings: { enabledMcpjsonServers: ["echo"], disabledMcpjsonServers: ["cavvy", "extra"] } });
+        // The main checkout's changed since: not enabled, since Claude Code may run that one, and the session is told.
         write({ echo: { ...cfg, args: ["./other.js"] }, extra: cfg }, main);
-        expect(claudeMcpPolicy(wt, approvedIn({ echo: cfg }))).toEqual({ strict: false, settings: { enabledMcpjsonServers: [], disabledMcpjsonServers: ["cavvy", "echo", "extra"] } });
+        const changed = claudeMcpPolicy(wt, approvedIn({ echo: cfg }));
+        expect(changed).toMatchObject({ strict: false, settings: { enabledMcpjsonServers: [], disabledMcpjsonServers: ["cavvy", "echo", "extra"] } });
+        expect(changed.warning).toContain("the main checkout's .mcp.json defines differently");
         // Not a recorded session worktree (another folder inside the repository): strict, as before.
         const other = join(main, "other");
         mkdirSync(other);

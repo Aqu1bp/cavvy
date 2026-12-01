@@ -881,8 +881,8 @@ async function repoRoot(cwd: string, scope: GitScope, deadline: number): Promise
 
 /**
  * `since` (branch scope, against the main branch): the commit the checkout started from (a session's own worktree),
- * counted from when it's later than where HEAD left the main branch: the main branch's commits not on its remote yet,
- * there when it started, aren't its work.
+ * counted from when it's later than where HEAD left the main branch, as is where HEAD meets the local main branch: the
+ * main branch's commits not on its remote yet, there when it started or merged in since, aren't its work.
  */
 async function collect(cwd: string, req: { scope: GitScope; base?: string; from?: string; since?: string; path?: string; only?: readonly string[]; names?: true }, how: DiffOptions = {}): Promise<GitChangesInfo> {
     const deadline = Date.now() + DEADLINE_MS;
@@ -932,12 +932,18 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
         const mb = await git(root, ["merge-base", headSha, refs.full.get(name)!], { deadline });
         if (mb.code !== 0 || !mb.out.length) throw new RpcError(`${branchName ?? "HEAD"} and ${name} share no history.`, "invalid");
         baseSha = trimNl(mb.out);
-        if (req.since && OID_RE.test(req.since) && req.since !== baseSha) {
-            const [after, under] = await Promise.all([
-                git(root, ["merge-base", "--is-ancestor", baseSha, req.since], { deadline }),
-                git(root, ["merge-base", "--is-ancestor", req.since, headSha], { deadline }),
-            ]);
-            if (after.code === 0 && under.code === 0) baseSha = req.since;
+        if (req.since && OID_RE.test(req.since)) {
+            // And from where HEAD meets the local copy of the main branch, when later: merged in or rebased onto since.
+            const local = refs.full.get(name.slice(name.indexOf("/") + 1));
+            const met = local?.startsWith("refs/heads/") ? await git(root, ["merge-base", headSha, local], { deadline }) : undefined;
+            for (const from of [req.since, met?.code === 0 ? trimNl(met.out) : undefined]) {
+                if (!from || from === baseSha) continue;
+                const [after, under] = await Promise.all([
+                    git(root, ["merge-base", "--is-ancestor", baseSha, from], { deadline }),
+                    git(root, ["merge-base", "--is-ancestor", from, headSha], { deadline }),
+                ]);
+                if (after.code === 0 && under.code === 0) baseSha = from;
+            }
         }
         base = { ref: name, sha: baseSha };
     }

@@ -98,6 +98,8 @@ export function claudeMcpPolicy(cwd: string, approved: ApprovedMcpServers | unde
         let incompatibleCwd = false;
         let unboundField = false;
         let stale = false;
+        let mainDiffers = false;
+        let own: Record<string, unknown> = {};
         const file = join(cwd, ".mcp.json");
         if (exists(file)) {
             // Claude rereads this file after our check: a race requires a concurrent
@@ -105,7 +107,8 @@ export function claudeMcpPolicy(cwd: string, approved: ApprovedMcpServers | unde
             // turns; untrusted and read-only turns stay strict.
             const parsed: unknown = JSON.parse(readFileSync(file, "utf-8"));
             if (!record(parsed) || !record(parsed.mcpServers)) return fallback("the project MCP configuration is malformed");
-            for (const [name, config] of Object.entries(parsed.mcpServers)) {
+            own = parsed.mcpServers;
+            for (const [name, config] of Object.entries(own)) {
                 // Claude's documented name grammar; special object keys cannot safely identify a server.
                 if (!/^[a-zA-Z0-9_-]+$/.test(name) || ["__proto__", "constructor", "prototype"].includes(name)) return fallback("a project MCP server name cannot be expressed safely");
                 if (!record(config)) return fallback("a project MCP server definition is malformed");
@@ -129,11 +132,13 @@ export function claudeMcpPolicy(cwd: string, approved: ApprovedMcpServers | unde
             }
         }
         if (outer) {
-            const own = exists(file) ? (JSON.parse(readFileSync(file, "utf-8")) as { mcpServers: Record<string, unknown> }).mcpServers : {};
             for (const [name, config] of Object.entries(outer)) {
                 if (!/^[a-zA-Z0-9_-]+$/.test(name) || ["__proto__", "constructor", "prototype"].includes(name)) return fallback("a project MCP server name cannot be expressed safely");
                 if (enabled.includes(name) && isDeepStrictEqual(config, own[name])) continue;
-                if (enabled.includes(name)) enabled.splice(enabled.indexOf(name), 1);
+                if (enabled.includes(name)) {
+                    enabled.splice(enabled.indexOf(name), 1);
+                    mainDiffers = true;
+                }
                 disabled.add(name);
             }
         }
@@ -142,8 +147,9 @@ export function claudeMcpPolicy(cwd: string, approved: ApprovedMcpServers | unde
         return {
             strict: false,
             settings: { enabledMcpjsonServers: enabled.sort(), disabledMcpjsonServers: [...disabled].sort() },
-            ...(incompatibleCwd || unboundField || stale ? { warning: [
+            ...(incompatibleCwd || unboundField || stale || mainDiffers ? { warning: [
                 incompatibleCwd && "Claude Code skipped approved project MCP servers whose working directory differs from the project root because it ignores server cwd.",
+                mainDiffers && "Claude Code skipped approved project MCP servers that the main checkout's .mcp.json defines differently, because it reads that file too.",
                 stale && "Claude Code skipped approved project MCP servers whose definitions no longer resolve to what was approved (a symlinked working directory may point elsewhere now); reopen /mcp to review them.",
                 unboundField && "Claude Code skipped approved project MCP servers that it would read differently from what Cavvy approved: fields an approval doesn't cover (such as headersHelper) or an oauth block it reads differently (an inline clientSecret, scopes as a list), ${VAR} expansion, or a type that doesn't match a single command or URL.",
             ].filter(Boolean).join(" ") } : {}),

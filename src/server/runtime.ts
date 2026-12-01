@@ -20,7 +20,7 @@ import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFro
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, join } from "path";
-import { localFolderOf } from "../config/shared-local";
+import { localFolderOf, sharedLocal } from "../config/shared-local";
 import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
@@ -5653,11 +5653,15 @@ export class Runtime {
                 const scoped = place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base };
                 info = await gitChanges(other.real, { ...scoped, ...(place.paths ? { only: place.paths } : {}), path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
                 info = turnInPlace(info, place, rest.turnId!);
-            } else if (other) info = await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
+            } else if (other) {
+                // A new chat's own worktree against the main branch: from the commit it was made at, as its session counts it.
+                const since = rest.scope === "branch" && rest.base === undefined && sharedLocal(other.real) ? await startCommit(other) : undefined;
+                info = await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full, ...(since ? { since } : {}) }, undefined, { gitDir: other.gitDir });
+            }
             else {
                 // Its own worktree, against the main branch: from the commit it was made at, when that's later (the main
                 // branch's commits not pushed yet aren't its work).
-                const home = rest.scope === "branch" && rest.base === undefined && this.view.state.ownBranch ? (await this.owned()).find((m) => m.ownBranch && this.isHome(m.path)) : undefined;
+                const home = rest.scope === "branch" && rest.base === undefined ? (await this.owned()).find((m) => m.ownBranch && this.isHome(m.path)) : undefined;
                 const since = home ? await startCommit(home.made) : undefined;
                 info = await gitChanges(this.ws.cwd, since ? { ...rest, since } : rest, this.turnSnapshots());
             }

@@ -653,7 +653,10 @@ export async function unpushedReason(o: { path: string; worktree: string }): Pro
     const remotes = runGit(repo.main, ["remote"]);
     if (remotes === undefined) return unchecked;
     if (!detached && !remotes.trim()) return `This repository has no remote, so none of the worktree's commits are on a remote branch. It's kept; you can still remove it from the worktree picker.`;
-    const r = await runGitAsync(repo.main, ["rev-list", "--count", head, "--not", "--remotes", ...(detached ? ["--branches"] : [])], REMOVE_TIMEOUT_MS);
+    // On a branch, the main checkout's branch's commits (made from it, or merged in) are its to push, not this one's.
+    const mainBranch = repo.records[0]?.branch;
+    const theirs = detached ? ["--branches"] : mainBranch && mainBranch !== record.branch ? [`refs/heads/${mainBranch}`] : [];
+    const r = await runGitAsync(repo.main, ["rev-list", "--count", head, "--not", "--remotes", ...theirs], REMOVE_TIMEOUT_MS);
     const count = r.code === 0 && !r.timedOut ? Number(r.stdout.trim()) : NaN;
     if (!Number.isInteger(count)) return unchecked;
     const one = count === 1;

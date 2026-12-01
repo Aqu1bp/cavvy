@@ -200,7 +200,7 @@ export async function onBranchOfItsOwn(w: MadeWorktree, branch: string): Promise
 }
 
 /** The commit the worktree was made at: its HEAD's reflog's first entry, written as it was made. */
-export async function startCommit(w: MadeWorktree): Promise<string | undefined> {
+export async function startCommit(w: Pick<MadeWorktree, "gitDir">): Promise<string | undefined> {
     return /^0+ ([0-9a-f]{40,64}) /.exec(await firstLine(join(w.gitDir, "logs", "HEAD")))?.[1];
 }
 

@@ -162,14 +162,21 @@ describe("session.create with a worktree of its own", () => {
             const c = client(engine);
             const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "add a todo file" } })) as SessionSnapshot;
             const rt = engine.runtimes.get(snap.state.id)! as any;
+            const files = async () => (await rt.gitChanges({ scope: "branch" })).files.map((f: { path: string }) => f.path);
+            // Asked before the header has worked out whose the worktree is.
+            expect(rt.view.state.ownBranch).toBeUndefined();
+            expect(await files()).toEqual([]);
             rt.updateWorkedIn();
             await until(() => rt.view.state.ownBranch === true);
-            const files = async () => (await rt.gitChanges({ scope: "branch" })).files.map((f: { path: string }) => f.path);
-            expect(await files()).toEqual([]);
             writeFileSync(join(snap.state.cwd, "todo.txt"), "hi\n");
             git(snap.state.cwd, "add", "todo.txt");
             git(snap.state.cwd, "commit", "-qm", "todo");
+            const todo = git(snap.state.cwd, "rev-parse", "HEAD");
             expect(await files()).toEqual(["todo.txt"]);
+            // Looked at from a session in the main checkout: the same.
+            const there = (await engine.handle(c, "session.create", { cwd: main })) as SessionSnapshot;
+            const seen = await (engine.runtimes.get(there.state.id) as any).gitChanges({ scope: "branch", worktree: snap.state.cwd });
+            expect(seen.files.map((f: { path: string }) => f.path)).toEqual(["todo.txt"]);
             // Its own commit, on no branch: kept, saying what to do.
             rt.session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
             const offer = (await engine.handle(c, "session.archiveOffer", { id: rt.id })) as { removable: boolean; reason?: string };
@@ -178,6 +185,16 @@ describe("session.create with a worktree of its own", () => {
             // Only main's commit (a branch has it): nothing to keep it for.
             git(snap.state.cwd, "checkout", "-q", "--detach", "HEAD~1");
             expect((await engine.handle(c, "session.archiveOffer", { id: rt.id })) as { removable: boolean }).toMatchObject({ removable: true });
+            // The main branch moved on since, merged in or rebased onto: its commits aren't the session's either.
+            git(snap.state.cwd, "switch", "-q", "-c", "feat/todo", todo);
+            writeFileSync(join(main, "again.txt"), "again\n");
+            git(main, "add", "again.txt");
+            git(main, "commit", "-qm", "again");
+            git(snap.state.cwd, "merge", "-q", "--no-edit", "main");
+            expect(await files()).toEqual(["todo.txt"]);
+            git(snap.state.cwd, "reset", "-q", "--hard", todo);
+            git(snap.state.cwd, "rebase", "-q", "main");
+            expect(await files()).toEqual(["todo.txt"]);
         } finally {
             await engine.stop();
         }
@@ -201,6 +218,46 @@ describe("session.create with a worktree of its own", () => {
             await until(() => !engine.runtimes.has(kept.state.id));
             await Bun.sleep(50);
             expect(existsSync(kept.state.cwd)).toBe(true);
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
+    test("its window gone with something in it, or a saved session there: the worktree stays", async () => {
+        const main = repo("reloaded-kept");
+        writeFileSync(join(main, ".git", "info", "exclude"), ".env\n");
+        const engine = new Engine({ unloadAfterMs: 10 });
+        const made = async () => {
+            const c = client(engine);
+            const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "count the folders" } })) as SessionSnapshot;
+            return { c, id: snap.state.id, cwd: snap.state.cwd };
+        };
+        const gone = async (s: { c: never; id: string }) => {
+            engine.dropClient(s.c);
+            await until(() => !engine.runtimes.has(s.id) && !(engine as any).closing.has(s.id));
+            await Bun.sleep(300);
+        };
+        try {
+            // An ignored file a ! command made (no message for it).
+            const ignored = await made();
+            writeFileSync(join(ignored.cwd, ".env"), "TOKEN=1\n");
+            await gone(ignored);
+            expect(existsSync(join(ignored.cwd, ".env"))).toBe(true);
+            // Rewound to before its first message: no messages, but saved, so it can be opened again.
+            const rewound = await made();
+            const s = (engine.runtimes.get(rewound.id) as any).session;
+            s.push({ role: "user", content: [{ type: "text", text: "count the folders" }] });
+            s.rewind(0);
+            await gone(rewound);
+            expect(existsSync(rewound.cwd)).toBe(true);
+            // Another session saved there, no longer open.
+            const orphan = await made();
+            const c2 = client(engine);
+            const there = (await engine.handle(c2, "session.create", { cwd: orphan.cwd })) as SessionSnapshot;
+            (engine.runtimes.get(there.state.id) as any).session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
+            await gone({ c: c2, id: there.state.id });
+            await gone(orphan);
+            expect(existsSync(orphan.cwd)).toBe(true);
         } finally {
             await engine.stop();
         }
