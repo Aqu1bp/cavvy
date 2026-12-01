@@ -665,8 +665,8 @@ export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<s
         why?.("Antigravity isn't signed in");
         return undefined;
     }
-    // No turn and no tokens, said: its counts there, each zero.
-    if (!o || o.command?.name !== "usage" || o.num_turns !== 0 || u?.input_tokens !== 0 || u?.output_tokens !== 0 || !o.command.data || typeof o.command.data !== "object") return refuse();
+    // No turn and no tokens, said: its counts there, every one zero.
+    if (!o || o.command?.name !== "usage" || o.num_turns !== 0 || u?.input_tokens !== 0 || u?.output_tokens !== 0 || !Object.values(u).every((v) => v === 0) || !o.command.data || typeof o.command.data !== "object") return refuse();
     if (!listed?.signedIn) {
         why?.(listed ? "Antigravity isn't signed in" : "agy models didn't answer, so the groups' models aren't known");
         return undefined;

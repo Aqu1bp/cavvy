@@ -236,7 +236,7 @@ export function parseClaudeUsage(text: unknown, at = Date.now(), accountId = "de
  * `window`, `remaining_fraction`, `reset_time`). A limit counts its group's models only, so each window is one of
  * some models: its scope is the group's name ("Gemini"), its models those of `listed` (`agy models`) that the group
  * names ("Models within this group: Gemini 4 Neon, …", by name without the effort: "Gemini 4 Neon (Medium)").
- * Undefined when a group's limits couldn't be read: without them the others would stand for the whole plan.
+ * Undefined when one of its limits couldn't be read: a full report without it would drop the last one said.
  */
 export function parseAgyUsage(data: unknown, listed: readonly { id: string; name?: string }[], at = Date.now(), accountId = "default", provider = "antigravity"): PlanLimits | undefined {
     const groups = data && typeof data === "object" ? (data as Record<string, unknown>).groups : undefined;
@@ -252,10 +252,10 @@ export function parseAgyUsage(data: unknown, listed: readonly { id: string; name
         // The 5-hour limit first, as Claude Code's are shown.
         const buckets = g.buckets.slice(0, 4).sort((a: any, b: any) => Number(b?.window === "5h") - Number(a?.window === "5h"));
         for (const b of buckets) {
-            if (!b || typeof b !== "object" || typeof b.remaining_fraction !== "number" || !Number.isFinite(b.remaining_fraction)) continue;
+            if (!b || typeof b !== "object" || typeof b.remaining_fraction !== "number" || !Number.isFinite(b.remaining_fraction)) return undefined;
             const left = Math.max(0, Math.min(1, b.remaining_fraction));
             const period = b.window === "5h" ? "5-hour" : b.window === "weekly" ? "weekly" : typeof b.window === "string" ? label(b.window, 20) : "";
-            if (!period) continue;
+            if (!period) return undefined;
             const id = label(`${group.toLowerCase().replace(/[^a-z0-9]+/g, "-")}:${period}`, 60);
             if (windows.some((w) => w.id === id)) continue;
             const reset = typeof b.reset_time === "string" ? Date.parse(b.reset_time) : NaN;

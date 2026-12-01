@@ -772,6 +772,10 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
         const nearly = spent(0);
         nearly.groups[0].buckets.find((x: { window: string }) => x.window === "weekly").remaining_fraction = 0.05;
         expect(meterOf(parsed(nearly), at)!.top?.label).toBe("Claude and GPT 5-hour");
+        // The running group's limits all reset since: no figure, not the stopped group's.
+        const weekGone = answer().command.data;
+        weekGone.groups[0].buckets.find((x: { window: string }) => x.window === "weekly").remaining_fraction = 0;
+        expect(meterOf(parsed(weekGone), Date.parse("2026-12-08T05:02:00Z"))!.top).toBeUndefined();
         expect(nearLimit(m, { id: "gemini-4-carbon-low" })).toMatchObject({ reached: true, window: "Gemini 5-hour", scope: "Gemini" });
 
         // Both groups used up: no model is left, so the plan is at its limit, until the first group's lifts.
@@ -812,6 +816,9 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
         const half = spent(0);
         half.groups[1].buckets = [{ window: "5h" }];
         expect(parseAgyUsage(half, listed, at)).toBeUndefined();
+        const oneBucket = answer().command.data;
+        oneBucket.groups[1].buckets[0].remaining_fraction = "x";
+        expect(parseAgyUsage(oneBucket, listed, at)).toBeUndefined();
         // A group whose models can't be matched still shows, and stops none.
         const l = parseAgyUsage(spent(0), [], at)!;
         expect(l.windows[0]!.models).toEqual([]);
@@ -837,7 +844,7 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
         expect(readFileSync(count, "utf-8").trim().split("\n")).toHaveLength(2);
         expect(reasons.at(-1)).toMatch(/isn't asked again/);
         // A turn whose reply asks to sign in, or an answer that doesn't say it used no tokens: refused too.
-        for (const bad of [{ ...answer(), num_turns: 1, response: "Please sign in to continue" }, { ...answer(), usage: undefined }, { ...answer(), usage: {} }, { ...answer(), usage: { input_tokens: "5", output_tokens: 0 } }]) {
+        for (const bad of [{ ...answer(), num_turns: 1, response: "Please sign in to continue" }, { ...answer(), usage: undefined }, { ...answer(), usage: {} }, { ...answer(), usage: { input_tokens: "5", output_tokens: 0 } }, { ...answer(), usage: { input_tokens: 0, output_tokens: 0, total_tokens: "5" } }]) {
             const other = join(dir, `agy-${reasons.length}`);
             writeFileSync(other, readFileSync(agy, "utf-8"));
             chmodSync(other, 0o755);

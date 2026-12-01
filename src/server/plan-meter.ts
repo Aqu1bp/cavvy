@@ -52,7 +52,7 @@ export interface PlanNow {
     stale: boolean;
     /**
      * The fullest window of the whole plan (not a model's) that hasn't reset since the report. A plan of groups
-     * (Antigravity's): the fullest of the groups not stopped, else of all.
+     * (Antigravity's): the fullest of the groups not stopped, of all once every one is.
      */
     top?: WindowNow;
 }
@@ -99,7 +99,7 @@ export function planNow(l: PlanLimits | undefined, now: number): PlanNow | undef
     // reached (partly); the fullest of all once every group is stopped.
     const fullest = (ws: WindowNow[]) => ws.filter((w) => w.pct !== undefined).sort((a, b) => b.pct! - a.pct!)[0];
     const stopped = new Set(partly.map((w) => w.scope));
-    const top = !grouped ? fullest(windows.filter((w) => !w.scope)) : (fullest(windows.filter((w) => !stopped.has(w.scope))) ?? fullest(windows));
+    const top = !grouped ? fullest(windows.filter((w) => !w.scope)) : fullest(allGroups ? windows : windows.filter((w) => !stopped.has(w.scope)));
     const reportedAt = reportedOf(l, now);
     return {
         windows,
