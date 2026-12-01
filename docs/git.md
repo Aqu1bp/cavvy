@@ -94,7 +94,7 @@ In a Git repository, a new chat gets a worktree of its own by default: Home's **
 The worktree starts on no branch (a detached HEAD). Every model the session uses is told to create a branch named for the work (`git switch -c <name>`) before its first commit, following the repository's conventions for branch names, so the branch says what was done rather than what the first message asked. A chat that commits nothing never gets one. Commits made before there's a branch are safe: removing a worktree whose commit isn't on any branch is refused (below), and a branch made later starts from them.
 
 - The worktree goes in `<main worktree>/.claude/worktrees/<name>`, where `cavvy --worktree` puts one.
-- The name is the first few telling words of the message, such as `fix-login-redirect` for "Can you fix the login redirect?". Keys are taken out first. `-2`, `-3`, … are added when the name is taken. A message with no usable words gets a made-up name such as `swift-otter`.
+- The name is the first few telling words of the message, such as `fix-login-redirect` for "Can you fix the login redirect?". Keys are taken out first. `-2`, `-3`, … are added when the name is taken, or was the folder of a chat archived with its unused worktree (opening that chat makes its worktree again there). A message with no usable words gets a made-up name such as `swift-otter`.
 - The worktree starts at the folder's current commit. With `worktree.baseRef` set to `"fresh"`, it starts at `origin/HEAD` instead. Uncommitted changes don't come along.
 - Home in a subfolder of the repository starts the session in the same subfolder of the worktree.
 

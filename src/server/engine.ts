@@ -33,7 +33,7 @@ import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
 import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
-import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustUntilExit } from "../config/trust";
+import { forgetTrustInside, isTrusted, othersCode, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustUntilExit } from "../config/trust";
 import { fireHooks } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
@@ -316,7 +316,8 @@ interface GuiStore extends SnoozeStore, SettleStore {
 }
 
 /** `restoredAt`: its Git entry's time once it's made again (putBackWorktree), till its session's opened. */
-interface UnusedRemoved { main: string; path: string; marker: WorktreeMarker; restoredAt?: number }
+/** `ownTrust`: its trust was its own (someone else's code: trustOwnOnly), and is again once it's made again. */
+interface UnusedRemoved { main: string; path: string; marker: WorktreeMarker; restoredAt?: number; ownTrust?: true }
 
 /** Worktrees removed as unused remembered; an older one's session can't be opened again (its folder's gone), as before. */
 const MAX_UNUSED_REMOVED = 500;
@@ -1515,7 +1516,9 @@ export class Engine {
         const { branchPrefix, baseRef } = worktreeSettings(settings);
         let wt;
         try {
-            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef, detached: true }, this.o.log);
+            // Not in the folder of one removed as unused: opened again, that one's made again there (putBackWorktree).
+            const removed = Object.values(readStore().unusedRemoved ?? {}).map((r) => r.path);
+            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef, detached: true, reserved: removed }, this.o.log);
         } catch (e) {
             // Trust is asked as for the folder itself.
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
@@ -2695,6 +2698,8 @@ export class Engine {
             // Its branch goes too, only while it's still where it started (deleteBranchAtBase): nothing on it to lose, pushed or not.
             const untouched = unused ? await this.unusedWorktree(id, cwd, found).catch(() => undefined) : undefined;
             if (unused && !untouched) throw new RpcError("Something changed in this session's worktree.", "not_unused");
+            // Removing it forgets that its trust is its own: kept with it, for when it's made again.
+            const ownTrust = untouched && othersCode(wt) ? { ownTrust: true as const } : {};
             const keep = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: !untouched });
             if (keep) return done(false, keep.reason, keep.code);
             const rt = this.runtimes.get(id);
@@ -2741,7 +2746,7 @@ export class Engine {
                     updateStore((s) => {
                         const list = { ...s.unusedRemoved };
                         delete list[id];
-                        list[id] = { main: found.main, path: wt, marker: untouched };
+                        list[id] = { main: found.main, path: wt, marker: untouched, ...ownTrust };
                         s.unusedRemoved = Object.fromEntries(Object.entries(list).slice(-MAX_UNUSED_REMOVED));
                     });
                 }

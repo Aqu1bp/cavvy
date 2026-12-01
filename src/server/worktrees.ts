@@ -888,9 +888,10 @@ function sameSubfolder(cwd: string, worktree: string): { cwd: string; matched: b
  */
 /**
  * `like`: without a name, a new one made from it (like, like-2, …) rather than a random one. `detached` (a new chat's
- * own, made with `like`): on no branch, for its agent to make one named for the work.
+ * own, made with `like`): on no branch, for its agent to make one named for the work. `reserved`: folders a made-up
+ * name doesn't take.
  */
-export async function enterSessionWorktree(o: { cwd: string; name?: string; like?: string; branchPrefix?: string; baseRef?: BaseRef; detached?: boolean }, log?: Log): Promise<SessionWorktree> {
+export async function enterSessionWorktree(o: { cwd: string; name?: string; like?: string; branchPrefix?: string; baseRef?: BaseRef; detached?: boolean; reserved?: string[] }, log?: Log): Promise<SessionWorktree> {
     const started = performance.now();
     const cwd = resolve(o.cwd);
     // Only where things are, for now: creating (or reopening) checks the rest, once.
@@ -920,7 +921,8 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
         }
         if (lexists(path)) throw new RpcError(`${path} exists but isn't one of this repository's worktrees. Move it, or pick another name.`, "path_exists");
     } else {
-        const taken = (n: string) => lexists(join(main, WORKTREES_DIR, n)) || (!o.detached && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${prefix}${n}`]) !== undefined);
+        const reserved = new Set((o.reserved ?? []).map((p) => resolve(p)));
+        const taken = (n: string) => lexists(join(main, WORKTREES_DIR, n)) || reserved.has(resolve(main, WORKTREES_DIR, n)) || (!o.detached && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${prefix}${n}`]) !== undefined);
         const like = o.like && looksLikeWorktreeName(o.like) ? o.like : undefined;
         name = like ?? randomName();
         for (let i = 2; taken(name) && i < 50; i++) name = like ? `${like}-${i}` : `${randomName()}${i > 10 ? `-${i}` : ""}`;
@@ -1019,7 +1021,8 @@ export function deleteBranchAtBase(main: string, branch: string, base: string): 
  * started from (made again, or the one still there at that commit), with its marker. Throws an RpcError saying why
  * it can't.
  */
-export async function restoreWorktree(o: { main: string; path: string; marker: WorktreeMarker }, log?: Log): Promise<void> {
+/** `ownTrust`: its trust is its own again (trustOwnOnly), as it was: made from someone else's code. */
+export async function restoreWorktree(o: { main: string; path: string; marker: WorktreeMarker; ownTrust?: boolean }, log?: Log): Promise<void> {
     const { main, path, marker } = o;
     const folder = defaultFolder(marker.name);
     if (join(main, WORKTREES_DIR, folder) !== path) throw new RpcError(`${path} isn't where Cavvy makes worktrees.`, "path_outside");
@@ -1031,6 +1034,8 @@ export async function restoreWorktree(o: { main: string; path: string; marker: W
         if (kept && kept !== marker.base) throw new RpcError(`A branch named ${marker.branch} is there again, with other work on it.`, "branch_exists");
         await createWorktree({ path: main, branch: marker.branch, folder, base: marker.base }, log, { existingBranch: Boolean(kept) });
     }
+    // Before anything opens it; failing, it isn't opened (putBackWorktree).
+    if (o.ownTrust) trustOwnOnly(path);
     try {
         writeMarker(path, marker);
     } catch (e) {

@@ -9,7 +9,7 @@ const iso = isolate();
 const { Engine } = await import("../src/server/engine");
 const { Session } = await import("../src/agent/session");
 const { gitArgv, gitEnv } = await import("../src/util/git");
-const { trustFolder } = await import("../src/config/trust");
+const { othersCode, trustFolder, trustOwnOnly } = await import("../src/config/trust");
 const { isInside } = await import("../src/util/files");
 const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
 const { madeWorktrees } = await import("../src/agent/worktree-owners");
@@ -180,8 +180,26 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
         const id = snap.state.id;
         engine.runtimes.get(id)!.session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
         const call = <T = any>(method: string, params = {}) => engine.handle(client, method, { id, ...params }) as Promise<T>;
-        return { main, engine, id, wt: wt.path, branch: wt.branch!, call };
+        return { main, engine, client, id, wt: wt.path, branch: wt.branch!, call };
     }
+
+    test("a new chat doesn't take the folder of one removed as unused; one whose trust was its own is so again, made again", async () => {
+        const s = await own("reserve", undefined, true, true);
+        try {
+            // Made from someone else's code (a fork's pull request): its trust is its own.
+            trustOwnOnly(s.wt);
+            expect(othersCode(s.wt)).toBe(true);
+            expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true, unused: true })).toMatchObject({ removed: true });
+            // A new chat whose first words give the same name: not that folder.
+            const next = await s.engine.handle(s.client, "session.create", { cwd: s.main, worktree: { about: "reserve" } }) as SessionSnapshot;
+            expect(next.state.cwd).toBe(`${s.wt}-2`);
+            await s.call("session.archive", { archived: false });
+            // Made again, it's someone else's code again: trust is asked before it opens.
+            await expect(s.call("session.open")).rejects.toMatchObject({ code: "needs_trust" });
+            expect(existsSync(s.wt)).toBe(true);
+            expect(othersCode(s.wt)).toBe(true);
+        } finally { await s.engine.stop(); }
+    });
 
     test("a new chat's own, on no branch: removed with no branch to delete, made again on none, still sharing; kept once it has a commit", async () => {
         const s = await own("nobranch", undefined, true, true);
