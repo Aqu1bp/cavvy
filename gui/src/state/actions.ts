@@ -411,7 +411,8 @@ async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
         if (e instanceof RpcError && e.code === "needs_trust") {
             // The message stays in the input box; send it again once the folder is trusted (the one that needs it: the
             // repository's main checkout, say, for the Git configuration a new worktree's checkout runs).
-            requestTrust(e.folder ?? cwd, requestComposerFocus, undefined, undefined, link, at.there?.on);
+            // Named (Git's configuration): only trusting it lets Git go on, so not offered to ignore, as activate() asks.
+            requestTrust(e.folder ?? cwd, requestComposerFocus, e.folder ? "agent" : undefined, e.folder ? agentTrustReason(e.message) : undefined, link, at.there?.on);
             return undefined;
         }
         // The message stays in the box too: sent again, it goes to the folder itself if that's picked.
