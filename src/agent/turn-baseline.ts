@@ -91,6 +91,8 @@ export interface TransportResult {
     conflicts: string[];
     /** True when a reset to an ancestor could not be distinguished between `--soft`/`--mixed` and `--hard`. */
     ambiguousReset?: boolean;
+    /** Recorded reset mode decisions (`base:theirs` -> true if applied/hard, false if skipped/soft). */
+    resets?: Record<string, boolean>;
     /** Paths committed by the turn's own commits (after external moves) — used for filtered files that can't be byte-compared. */
     ownCommitBlobs?: Map<string, Entry>;
 }
@@ -483,6 +485,8 @@ export async function transportBaseline(o: {
     getEnd: (paths: readonly string[], rangeIndex?: number) => Promise<Map<string, Entry | undefined>>;
     readEnv: Record<string, string>;
     extraBlobs?: ReadonlyMap<string, Buffer>;
+    isUnreadable?: (path: string) => boolean;
+    resetDecisions?: ReadonlyMap<string, boolean>;
     storedAsIs: (paths: readonly string[], deadline: number) => Promise<Set<string>>;
     pin?: { gitDir: string; real: string };
     deadline: number;
@@ -492,6 +496,7 @@ export async function transportBaseline(o: {
     const applied: MoveKind[] = [];
     const conflicts = new Set<string>();
     let ambiguousReset = false;
+    const resets: Record<string, boolean> = {};
     const blobCache = new Map<string, Buffer>();
 
     const loadBlobs = async (oids: readonly string[], env: Record<string, string>): Promise<void> => {
@@ -523,56 +528,72 @@ export async function transportBaseline(o: {
 
         // For `reset`, distinguish `--soft` / `--mixed` (working tree untouched) from `--hard` (working tree reset).
         if (move.isReset) {
-            const ended = await o.getEnd(paths, move.rangeIndex);
-            let matchesTarget = 0;
-            let matchesSource = 0;
-            for (const p of paths) {
-                const inc = incoming.get(p)!;
-                const end = ended.get(p);
-                if (sameEntry(end, inc.now)) matchesTarget++;
-                else if (sameEntry(end, inc.old)) matchesSource++;
-            }
-            if (matchesTarget === 0) {
-                if (matchesSource > 0) continue;
-                // Every reset path differs from both source and target (e.g. a single affected file edited after reset):
-                // compare line distance from target vs source to separate `--hard` + edit from `--soft`/`--mixed` + edit.
-                const sample = paths.slice(0, 32);
-                const endOids: string[] = [];
-                const refOids: string[] = [];
-                for (const p of sample) {
+            const resetKey = `${move.base}:${move.theirs}`;
+            const decided = o.resetDecisions?.get(`${move.rangeIndex ?? ""}:${resetKey}`);
+            if (decided !== undefined) {
+                resets[resetKey] = decided;
+                if (!decided) continue;
+            } else {
+                const ended = await o.getEnd(paths, move.rangeIndex);
+                const readable = paths.filter((p) => !o.isUnreadable?.(p));
+                let matchesTarget = 0;
+                let matchesSource = 0;
+                for (const p of readable) {
                     const inc = incoming.get(p)!;
                     const end = ended.get(p);
-                    if (end && isFileMode(end.mode)) endOids.push(end.oid);
-                    if (inc.old && isFileMode(inc.old.mode)) refOids.push(inc.old.oid);
-                    if (inc.now && isFileMode(inc.now.mode)) refOids.push(inc.now.oid);
+                    if (sameEntry(end, inc.now)) matchesTarget++;
+                    else if (sameEntry(end, inc.old)) matchesSource++;
                 }
-                await Promise.all([loadBlobs(endOids, o.readEnv), loadBlobs(refOids, repoEnv)]);
-                const toText = (entry: Entry | undefined): string | undefined => {
-                    if (!entry) return "";
-                    if (!isFileMode(entry.mode)) return undefined;
-                    const buf = getBuf(entry);
-                    if (!buf || buf.length > MAX_DIFF_INPUT) return undefined;
-                    return textOf(normalizeLf(buf));
-                };
-                const dist = (a: string, b: string) => (a === b ? 0 : diffLines(a, b).reduce((n, l) => n + (l.type === "equal" ? 0 : 1), 0));
-                let distTarget = 0;
-                let distSource = 0;
-                let compared = 0;
-                for (const p of sample) {
-                    const inc = incoming.get(p)!;
-                    const endText = toText(ended.get(p));
-                    const srcText = toText(inc.old);
-                    const tgtText = toText(inc.now);
-                    if (endText === undefined || srcText === undefined || tgtText === undefined) continue;
-                    distTarget += dist(tgtText, endText);
-                    distSource += dist(srcText, endText);
-                    compared++;
+                if (matchesTarget === 0) {
+                    if (matchesSource > 0) {
+                        resets[resetKey] = false;
+                        continue;
+                    }
+                    // Every readable reset path differs from both source and target (e.g. a single affected file edited after reset):
+                    // compare line distance from target vs source to separate `--hard` + edit from `--soft`/`--mixed` + edit.
+                    const sample = readable.slice(0, 32);
+                    const endOids: string[] = [];
+                    const refOids: string[] = [];
+                    for (const p of sample) {
+                        const inc = incoming.get(p)!;
+                        const end = ended.get(p);
+                        if (end && isFileMode(end.mode)) endOids.push(end.oid);
+                        if (inc.old && isFileMode(inc.old.mode)) refOids.push(inc.old.oid);
+                        if (inc.now && isFileMode(inc.now.mode)) refOids.push(inc.now.oid);
+                    }
+                    await Promise.all([loadBlobs(endOids, o.readEnv), loadBlobs(refOids, repoEnv)]);
+                    const toText = (entry: Entry | undefined): string | undefined => {
+                        if (!entry) return "";
+                        if (!isFileMode(entry.mode)) return undefined;
+                        const buf = getBuf(entry);
+                        if (!buf || buf.length > MAX_DIFF_INPUT) return undefined;
+                        return textOf(normalizeLf(buf));
+                    };
+                    const dist = (a: string, b: string) => (a === b ? 0 : diffLines(a, b).reduce((n, l) => n + (l.type === "equal" ? 0 : 1), 0));
+                    let distTarget = 0;
+                    let distSource = 0;
+                    let compared = 0;
+                    for (const p of sample) {
+                        const inc = incoming.get(p)!;
+                        const endText = toText(ended.get(p));
+                        const srcText = toText(inc.old);
+                        const tgtText = toText(inc.now);
+                        if (endText === undefined || srcText === undefined || tgtText === undefined) continue;
+                        distTarget += dist(tgtText, endText);
+                        distSource += dist(srcText, endText);
+                        compared++;
+                    }
+                    if (compared > 0 && distSource < distTarget) {
+                        resets[resetKey] = false;
+                        continue;
+                    }
+                    if ((compared === 0 || distTarget === distSource) && (await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin))) {
+                        ambiguousReset = true;
+                        resets[resetKey] = false;
+                        continue;
+                    }
                 }
-                if (compared > 0 && distSource < distTarget) continue;
-                if ((compared === 0 || distTarget === distSource) && (await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin))) {
-                    ambiguousReset = true;
-                    continue;
-                }
+                resets[resetKey] = true;
             }
         }
 
@@ -710,7 +731,7 @@ export async function transportBaseline(o: {
         }
     }
 
-    return { baseline, syntheticBlobs, applied, conflicts: [...conflicts].sort(), ...(ambiguousReset ? { ambiguousReset: true } : {}), ownCommitBlobs };
+    return { baseline, syntheticBlobs, applied, conflicts: [...conflicts].sort(), ...(ambiguousReset ? { ambiguousReset: true } : {}), ...(Object.keys(resets).length ? { resets } : {}), ownCommitBlobs };
 }
 
 /**

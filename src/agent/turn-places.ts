@@ -34,6 +34,10 @@ export const MAX_PLACES = 16;
  */
 export function turnInPlace(info: GitChangesInfo, place: TurnPlace, turnId: number): GitChangesInfo {
     const out: GitChangesInfo = { ...info, scope: "turn", turnId };
+    if (place.setAside && !out.setAside) out.setAside = place.setAside;
+    const notes = [...(out.notes ?? []), ...(place.notes ?? [])];
+    if (!place.frozen && place.from) notes.push("Turn snapshot was not kept; showing current files.");
+    if (notes.length) out.notes = [...new Set(notes)];
     if (!place.paths) return out;
     const ours = new Set(place.paths);
     out.files = info.files.filter((f) => ours.has(f.path));
@@ -585,6 +589,7 @@ export async function transportedPlaceDiff(
         endMark?: ReflogMark;
         spans?: readonly (readonly [number, number])[];
         ranges?: readonly ReflogRange[];
+        resetDecisions?: ReadonlyMap<string, boolean>;
         moves?: readonly BroughtMove[];
         ownCommits?: readonly [string, string][];
         path?: string;
@@ -592,7 +597,7 @@ export async function transportedPlaceDiff(
         full?: boolean;
         deadline: number;
     },
-): Promise<{ info: GitChangesInfo; entries?: Map<string, { old?: Entry; now?: Entry }>; bufs?: Map<string, Buffer>; unreadable?: Set<string> } | undefined> {
+): Promise<{ info: GitChangesInfo; entries?: Map<string, { old?: Entry; now?: Entry }>; bufs?: Map<string, Buffer>; unreadable?: Set<string>; resets?: Record<string, boolean> } | undefined> {
     let moves = o.moves;
     let ownCommits = o.ownCommits;
     if (moves === undefined) {
@@ -639,6 +644,8 @@ export async function transportedPlaceDiff(
         getEnd,
         readEnv: pinEnv,
         extraBlobs: diskBufs,
+        isUnreadable: (p) => diskUnreadable.has(p),
+        resetDecisions: o.resetDecisions,
         storedAsIs: (ps, dl) => storedAsIsInWorktree(w, ps, dl),
         pin: w,
         deadline: o.deadline,
@@ -673,12 +680,17 @@ export async function transportedPlaceDiff(
             const filtered = await nonByteComparable(w.real, converted.map((c) => c.path), o.deadline, w);
             for (const c of converted) {
                 if (!filtered.has(c.path)) continue;
-                // Only drop/override filtered files that incoming history actually touched (`c.fromCommit`).
-                // Unrelated filtered files edited uncommitted by this turn stay listed.
-                if (!c.fromCommit) continue;
                 const committed = transported.ownCommitBlobs?.get(c.path);
-                if (committed && !sameEntry(c.old, committed)) overrideNow.set(c.path, committed);
-                else drop.add(c.path);
+                if (committed && !sameEntry(c.old, committed)) {
+                    overrideNow.set(c.path, committed);
+                } else if (!c.fromCommit) {
+                    // Unrelated filtered file edited uncommitted: keep listed with a filter-safe note rather than diffing
+                    // raw smudged working-tree bytes against the repository's stored blob.
+                    c.note = "Uses a repository filter or encoding and may have changed on disk. Its diff isn't shown, because comparing it would mean running that filter.";
+                    diskUnreadable.add(c.path);
+                } else {
+                    drop.add(c.path);
+                }
             }
             const eolOnly = converted.filter((c) => !filtered.has(c.path));
             if (eolOnly.length) {
@@ -794,7 +806,7 @@ export async function transportedPlaceDiff(
         ...(setAside ? { setAside } : {}),
         ...(notes.length ? { notes } : {}),
     };
-    return { info, entries: new Map(changes.filter((c) => !c.note).map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs, unreadable: diskUnreadable };
+    return { info, entries: new Map(changes.filter((c) => !c.note).map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs, unreadable: diskUnreadable, ...(transported.resets ? { resets: transported.resets } : {}) };
 }
 
 /**
@@ -850,7 +862,9 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     if (ownCommits) place.commits = ownCommits;
     if (info?.setAside) place.setAside = info.setAside;
     if (info?.notes?.length) place.notes = info.notes;
+    if (turn.mark) place.startMark = turn.mark;
     if (endMark) place.endMark = endMark;
+    if (result?.resets && Object.keys(result.resets).length) place.resets = result.resets;
     if (result?.entries && result.bufs) placeBaselines.set(place, { entries: result.entries, bufs: result.bufs, unreadable: result.unreadable ?? new Set() });
     return place;
 }

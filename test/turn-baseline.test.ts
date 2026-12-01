@@ -9,8 +9,10 @@ import { mergeText3, setAsideLine } from "../src/agent/turn-baseline";
 
 const iso = isolate();
 const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
-const { applyVisiblePlaces } = await import("../src/agent/turn-places");
+const { applyVisiblePlaces, turnInPlace } = await import("../src/agent/turn-places");
+const { GitHandles } = await import("../src/server/git-handles");
 const { replyLines } = await import("../src/server/git-changes");
+const { registerSecret } = await import("../src/util/redact");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());
 
@@ -892,6 +894,9 @@ describe("table of cases — all four surfaces agree", () => {
         const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.find((p) => p.path === wt);
         expect(place?.paths).toEqual(["a.dat"]);
         expect(place?.files).toBe(1);
+        // S15: filter-safe note with no fake pointer-vs-smudged-bytes diff counts, and unfrozen fallback.
+        expect([place?.added, place?.removed]).toEqual([0, 0]);
+        expect(place?.frozen).toBeUndefined();
     });
 
     test("29. another worktree: oversized (>10 MB) file is never frozen as a false deletion", async () => {
@@ -945,5 +950,84 @@ describe("table of cases — all four surfaces agree", () => {
 
         const visible = applyVisiblePlaces(turn, () => true);
         expect(visible.notes).toContain("May include changes from a reset.");
+    });
+
+    test("31. linked worktree multi-turn reset + restore reuses Turn 1's recorded reset decision", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "l1\nl2\n", "b.txt": "b1\n" });
+        const wt = join(cwd, ".claude", "worktrees", "wt-reset2");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-reset2", wt]);
+        write(wt, "a.txt", "l1\nl2\npre-session\n");
+        git(wt, ["commit", "-q", "-am", "Pre-session in wt"]);
+
+        // Turn 1 hard-resets away pre-session line in a.txt and edits b.txt (+1).
+        await snapshots.begin(1, "hard reset and edit b in wt");
+        snapshots.reach([wt]);
+        git(wt, ["reset", "--hard", "-q", "HEAD~1"]);
+        write(wt, "b.txt", "b1\nb2\n");
+        git(wt, ["commit", "-q", "-am", "Edit b"]);
+        await snapshots.end();
+
+        // Turn 2 restores pre-session line in a.txt (+1).
+        await snapshots.begin(2, "restore a in wt");
+        snapshots.reach([wt]);
+        write(wt, "a.txt", "l1\nl2\npre-session\n");
+        await snapshots.end();
+
+        const wtGitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).out.trim();
+        const sess = await snapshots.sessionInDiff({ real: realpathSync(wt), gitDir: wtGitDir }, (p) => p === wt, {});
+        expect(sess.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0], ["b.txt", 1, 0]]);
+        expect([sess.added, sess.removed]).toEqual([2, 0]);
+        expect(sess.setAside).toBe("Excludes changes from a reset.");
+    });
+
+    test("32. soft reset to a commit without an oversized (>10 MB) file is not misclassified as a hard reset", async () => {
+        const { cwd, snapshots } = setupRepo({ "keep.txt": "k1\n" });
+        const wt = join(cwd, ".claude", "worktrees", "wt-soft-big");
+        git(cwd, ["worktree", "add", "-q", "-b", "feat/wt-soft-big", wt]);
+        // Pre-turn commit adds big.bin (>10 MB).
+        writeFileSync(join(wt, "big.bin"), Buffer.alloc(10 * 1024 * 1024 + 64, 0x42));
+        git(wt, ["add", "big.bin"]);
+        git(wt, ["commit", "-q", "-m", "Add big file"]);
+
+        // Turn runs soft reset to HEAD~1 (which lacks big.bin, while big.bin stays on disk) and edits keep.txt.
+        await snapshots.begin(1, "soft reset with big file on disk");
+        snapshots.reach([wt]);
+        git(wt, ["reset", "--soft", "-q", "HEAD~1"]);
+        write(wt, "keep.txt", "k1\nk2\n");
+        await snapshots.end();
+
+        const place = (await snapshots.changes({ scope: "turn", turnId: 1 })).places?.find((p) => p.path === wt);
+        // Must NOT treat the soft reset as a hard reset (setAside must be undefined; ambiguousReset warning disclosed).
+        expect(place?.setAside).toBeUndefined();
+        expect(place?.notes).toContain("May include changes from a reset.");
+    });
+
+    test("33. unfrozen turnInPlace preserves place.notes/setAside, and GitHandles.shown redacts place.notes and strips server marks", () => {
+        const secret = "sk-test-place-note-0123456789abcdef";
+        registerSecret(secret);
+        const place = {
+            path: "/tmp/wt",
+            branch: "feat/x",
+            from: "a".repeat(40),
+            paths: ["a.ts"],
+            setAside: "Excludes changes from a merge.",
+            notes: [`May include merged-in lines in ${secret}.ts.`],
+            startMark: { gitDir: "/tmp/.git", size: 10 },
+            endMark: { gitDir: "/tmp/.git", size: 20 },
+            resets: { [`${"a".repeat(40)}:${"b".repeat(40)}`]: true },
+        };
+        const baseInfo = { repo: true, scope: "branch" as const, files: [{ path: "a.ts", status: "modified" as const, change: "modified" as const, added: 1, removed: 0, hunks: [] }], added: 1, removed: 0, tracked: true, bases: [], more: 0 };
+        const fallback = turnInPlace(baseInfo, place, 1);
+        expect(fallback.setAside).toBe("Excludes changes from a merge.");
+        expect(fallback.notes).toContain(`May include merged-in lines in ${secret}.ts.`);
+        expect(fallback.notes).toContain("Turn snapshot was not kept; showing current files.");
+
+        const shown = new GitHandles().shown({ ...baseInfo, scope: "turn", turnId: 1, places: [place] }, "/tmp/wt");
+        const shownPlace = shown.places![0]!;
+        expect(JSON.stringify(shownPlace)).not.toContain(secret);
+        expect(shownPlace.notes?.[0]).toContain("May include merged-in lines in");
+        expect("startMark" in shownPlace).toBe(false);
+        expect("endMark" in shownPlace).toBe(false);
+        expect("resets" in shownPlace).toBe(false);
     });
 });

@@ -274,7 +274,9 @@ function validPlaces(value: unknown): value is TurnPlace[] {
         && (p.others === undefined || validOthers(p.others))
         && (p.setAside === undefined || typeof p.setAside === "string")
         && (p.notes === undefined || (Array.isArray(p.notes) && p.notes.every((n: unknown) => typeof n === "string")))
+        && (p.startMark === undefined || validReflogMark(p.startMark))
         && (p.endMark === undefined || validReflogMark(p.endMark))
+        && (p.resets === undefined || (!!p.resets && typeof p.resets === "object" && !Array.isArray(p.resets) && Object.values(p.resets).every((v) => typeof v === "boolean")))
         && (p.frozen === undefined || (!!p.frozen && typeof p.frozen === "object" && Object.entries(p.frozen).every(([f, v]: [string, any]) => safePath(f) && !!v && (v.f === undefined || (typeof v.f === "string" && safePath(v.f))) && [v.o, v.n].every((e) => e === undefined || (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && OID.test(e[1]))))))
         && (p.renamed === undefined || (!!p.renamed && typeof p.renamed === "object" && Object.entries(p.renamed).every(([a, b]) => safePath(a) && typeof b === "string" && safePath(b))))
         && (p.top === undefined || (Array.isArray(p.top) && p.top.every((f: any) => !!f && typeof f.path === "string" && ["added", "modified", "deleted"].includes(f.change) && count(f.added) && count(f.removed)))));
@@ -950,19 +952,25 @@ export class TurnSnapshots {
         }
         const first = hits[0]!;
         const paths = [...new Set(hits.flatMap((h) => h.files))];
-        // Read only the recorded per-turn reflog ranges in `w` (including merge-only turns), skipping between-turn moves.
-        const ranges = allPlaces
-            .filter((a) => a.turn.id >= first.turn.id)
-            .map(({ turn, place }) => ({
-                start: turn.start.reflogs?.[place.path] ?? (!(place.path in (turn.start.places ?? {})) && place.endMark ? { gitDir: w.gitDir, size: 0 } : undefined),
-                end: place.endMark,
-                span: [turn.startedAt, turn.endedAt ?? turn.startedAt] as const,
-            }));
+        // Read only the recorded per-turn reflog ranges in `w` (including merge-only turns), skipping between-turn moves,
+        // and reuse each turn's recorded reset decisions so later edits don't misclassify an earlier turn's reset.
+        const included = allPlaces.filter((a) => a.turn.id >= first.turn.id);
+        const ranges = included.map(({ turn, place }) => ({
+            start: place.startMark ?? turn.start.reflogs?.[place.path],
+            end: place.endMark,
+            span: [turn.startedAt, turn.endedAt ?? turn.startedAt] as const,
+        }));
+        const resetDecisions = new Map<string, boolean>();
+        for (let i = 0; i < included.length; i++) {
+            const r = included[i]!.place.resets;
+            if (r) for (const [k, v] of Object.entries(r)) resetDecisions.set(`${i}:${k}`, v);
+        }
         const checked: Checked = { path: first.place.path, real: w.real, gitDir: w.gitDir, main: !!first.place.main, branch: first.place.branch };
         const result = await transportedPlaceDiff(checked, {
             from: first.place.from!,
             paths,
             ranges,
+            resetDecisions: resetDecisions.size ? resetDecisions : undefined,
             path: req.path,
             ignoreWhitespace: req.ignoreWhitespace,
             full: req.full,

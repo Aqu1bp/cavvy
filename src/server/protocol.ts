@@ -1925,8 +1925,12 @@ export interface TurnPlace {
     setAside?: string;
     /** Warnings for this worktree (e.g. three-way baseline conflicts or ambiguous resets). */
     notes?: string[];
+    /** Where the worktree's HEAD reflog began as the turn began: for exact span slicing. Kept on the server: never sent. */
+    startMark?: { gitDir: string; size: number };
     /** Where the worktree's HEAD reflog ended as the turn ended: for exact span slicing. Kept on the server: never sent. */
     endMark?: { gitDir: string; size: number };
+    /** Recorded reset mode decisions (`base:theirs` -> true if applied/hard, false if skipped/soft). Kept on the server: never sent. */
+    resets?: Record<string, boolean>;
 }
 
 /**
