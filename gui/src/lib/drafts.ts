@@ -164,6 +164,9 @@ export function createComposerStorage(storage: () => Storage | undefined, now = 
         },
         delete(key: string) {
             refresh();
+            // Nothing kept under it (a request card's answer never typed): no entry to clear, and none to crowd out others.
+            const e = entries.get(key);
+            if (!e || (!e.draft && !e.history.length && !e.stash?.length)) return;
             update(key, { draft: "", history: [], updated: 0 });
             flush();
         },
