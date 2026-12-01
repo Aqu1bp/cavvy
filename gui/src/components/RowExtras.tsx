@@ -153,7 +153,7 @@ function MoreItems(p: { id: string; close: () => void }) {
             <KeepItem id={p.id} close={p.close} />
             <Show when={s()}>
                 {(s) => (
-                    <button role="menuitem" class="menu-item" title={s().cwd} onClick={() => (p.close(), newSession(s().cwd, s()))}>
+                    <button role="menuitem" class="menu-item" title={s().cwd} onClick={() => (p.close(), newSession(s().from ?? s().cwd, s()))}>
                         <Plus size={14} /><span class="menu-item-name">New session in {s().projectName}</span>
                     </button>
                 )}

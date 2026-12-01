@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, lazy, Show } from "solid-js";
 import { Check, ChevronDown, FolderGit2, GitBranch, GitPullRequest, Plus, Trash2 } from "lucide-solid";
 import type { WorktreeInfo } from "@shared/protocol";
-import { app, homeOn, rpcFor } from "../state/app";
+import { app, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, rpcFor, setHomeDirect } from "../state/app";
 import { openProject } from "../state/actions";
 import { openGit, requestComposerFocus } from "../state/ui";
 import { tildify } from "../lib/format";
@@ -13,7 +13,10 @@ const dialogs = () => import("./WorktreeDialogs");
 const NewWorktreeDialog = lazy(() => dialogs().then((m) => ({ default: m.NewWorktreeDialog })));
 const RemoveWorktreeDialog = lazy(() => dialogs().then((m) => ({ default: m.RemoveWorktreeDialog })));
 
-/** Home's branch control, in its card: the project's worktrees, to run the new chat in one, remove one Cavvy made, or make one. */
+/**
+ * Home's branch control, in its card: by default (where its server offers it) the new chat gets a worktree of its own,
+ * made as it's sent; or the project's worktrees, to run it in one as it is, remove one Cavvy made, or make one.
+ */
 export function WorktreePicker(p: { cwd: string; branch?: string }) {
     const [open, setOpen] = createSignal(false);
     const [creating, setCreating] = createSignal<NewWorktreeRequest>();
@@ -43,20 +46,42 @@ export function WorktreePicker(p: { cwd: string; branch?: string }) {
         if (!open()) void dialogs();
         setOpen(!open());
     };
+    // The folder itself, picked: no worktree of its own for the next chat.
+    const own = () => homeOwnWorktree();
+    const workIn = async (path: string) => {
+        setOpen(false);
+        const on = homeOn();
+        await openProject(path, true);
+        if (app.homeCwd === path && homeOn() === on) setHomeDirect(homeKey(path, on));
+        requestComposerFocus();
+    };
     const startCreating = () => {
         setOpen(false);
         setCreating({ cwd: p.cwd, main: main()!.path, base: p.branch || current()?.head || "" });
     };
 
     return <>
-        <button ref={anchor} class="select home-select" title="Choose a worktree" aria-label="Choose worktree" aria-haspopup="menu" aria-expanded={open()} onClick={toggle}>
-            <Show when={current() && !current()!.main}>
+        <button ref={anchor} class="select home-select" title={own() ? "A new worktree for this chat" : "Choose a worktree"} aria-label="Choose worktree" aria-haspopup="menu" aria-expanded={open()} onClick={toggle}>
+            <Show when={own() || (current() && !current()!.main)}>
                 <FolderGit2 size={14} />
             </Show>
-            <span class="select-value mono">{p.branch || "Detached HEAD"}</span>
+            <Show when={own()} fallback={<span class="select-value mono">{p.branch || "Detached HEAD"}</span>}>
+                <span class="select-value">{homeMaking() ? "Making a worktree…" : "Own worktree"}</span>
+            </Show>
             <ChevronDown size={13} class="select-caret" />
         </button>
         <Popover open={open()} anchor={() => anchor} onClose={() => setOpen(false)} placement="bottom" align="end" offset={6} width={404} class="menu wt-menu" label="Worktrees">
+            <Show when={homeOwnOffered()}>
+                <button type="button" role="menuitemradio" aria-checked={own()} class="menu-item menu-item-two wt-item" onClick={() => (setOpen(false), setHomeDirect(undefined), requestComposerFocus())}>
+                    <span class="menu-check">{own() && <Check size={14} />}</span>
+                    <FolderGit2 size={14} />
+                    <span class="menu-item-text">
+                        <span class="menu-item-name">Own worktree</span>
+                        <span class="menu-item-sub">A new one, from {p.branch || "HEAD"}</span>
+                    </span>
+                </button>
+                <div class="menu-sep" />
+            </Show>
             <div class="menu-label">Worktrees</div>
             {/* What it listed for this folder before stays while it lists them again. */}
             <Show when={here() || !listing.loading} fallback={<p class="wt-note">Loading worktrees…</p>}>
@@ -65,12 +90,8 @@ export function WorktreePicker(p: { cwd: string; branch?: string }) {
                         <div class="wt-list" role="listbox" aria-label="Worktrees">
                             <For each={here()?.worktrees}>
                                 {(w) => <div class="wt-row">
-                                    <button type="button" role="option" aria-selected={w.current} class="menu-item menu-item-two wt-item" disabled={!w.exists || w.prunable !== undefined} title={shownPath(w) === tilde(w) ? undefined : tilde(w)} onClick={async () => {
-                                        setOpen(false);
-                                        await openProject(w.path, true);
-                                        requestComposerFocus();
-                                    }}>
-                                        <span class="menu-check">{w.current && <Check size={14} />}</span>
+                                    <button type="button" role="option" aria-selected={w.current && !own()} class="menu-item menu-item-two wt-item" disabled={!w.exists || w.prunable !== undefined} title={shownPath(w) === tilde(w) ? undefined : tilde(w)} onClick={() => void workIn(w.path)}>
+                                        <span class="menu-check">{w.current && !own() && <Check size={14} />}</span>
                                         <Show when={w.main} fallback={<FolderGit2 size={14} />}>
                                             <GitBranch size={14} />
                                         </Show>
