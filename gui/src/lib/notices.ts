@@ -144,13 +144,9 @@ export function quietWake(prompt: { wake?: boolean; background?: true; from?: un
     return Boolean(prompt?.wake && !prompt.from);
 }
 
-/**
- * Whether a compaction block has a summary to show. The server clears a CLI's old placeholder from saved sessions
- * (src/agent/compact.ts shownCompactSummary); this also covers a server not yet updated to that, which still sends it.
- */
+/** Whether a compaction block has a summary to show (the server clears a CLI's old placeholder: shownCompactSummary). */
 export function hasCompactSummary(summary: string): boolean {
-    const s = summary.trim();
-    return Boolean(s) && !/^.+ compacted its own context\.$/.test(s);
+    return Boolean(summary.trim());
 }
 
 /**

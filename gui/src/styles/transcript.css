@@ -741,30 +741,6 @@
     margin-left: calc(2.5 * var(--sp));
 }
 
-/* Open comes in on hover or focus, after the file, as an edit or command row's buttons do: until then it takes no
-   room, and the row's result and chevron never move. */
-.tool-tools {
-    display: none;
-    align-items: center;
-    flex: none;
-}
-
-.tool-line:hover > .tool-tools,
-.tool-line:focus-within > .tool-tools {
-    display: flex;
-    animation: cmd-tools-in var(--dur-fast) ease-out;
-}
-
-.tool-tools .row-open {
-    opacity: 1;
-}
-
-/* A header, not a button element (it holds Open): its words aren't selected by a click, as a button's aren't. */
-.tool-line[role="button"] {
-    user-select: none;
-    -webkit-user-select: none;
-}
-
 /* Standalone thinking (outside a run's list): a quiet inline toggle like .tools-head, flush left with prose. */
 .steps .tool.thinking:not(.tools-list *) > .tool-head {
     background: none;
@@ -1178,7 +1154,8 @@
     min-width: 0;
 }
 
-/* Review and Open come in on hover or focus, after the file; until then they take no room. */
+/* Review and Open come in on hover or focus, after the file; until then they take no room. A plain row's Open does
+   too, so the row's result and chevron never move. */
 .tcard-tools {
     display: none;
     align-items: center;
@@ -1186,8 +1163,7 @@
     flex: none;
 }
 
-.edit-card > .tcard-h:hover .tcard-tools,
-.edit-card > .tcard-h:focus-within .tcard-tools {
+:is(.edit-card > .tcard-h, .tool-line):is(:hover, :focus-within) .tcard-tools {
     display: flex;
     animation: cmd-tools-in var(--dur-fast) ease-out;
 }

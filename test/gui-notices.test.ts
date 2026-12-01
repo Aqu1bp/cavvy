@@ -82,11 +82,9 @@ test("wake turns fold into the work log with no row of their own; another sessio
     expect(quietWake(undefined)).toBe(false);
 });
 
-test("hasCompactSummary rejects empty summaries and legacy CLI placeholders", () => {
+test("hasCompactSummary rejects empty summaries (the server clears the old CLI placeholder)", () => {
     expect(hasCompactSummary("")).toBe(false);
     expect(hasCompactSummary("   \n")).toBe(false);
-    expect(hasCompactSummary("Claude Code compacted its own context.")).toBe(false);
-    expect(hasCompactSummary("Codex compacted its own context.")).toBe(false);
     expect(hasCompactSummary("Summarized 14 turns about authentication.")).toBe(true);
 });
 

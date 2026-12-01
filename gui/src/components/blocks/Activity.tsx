@@ -661,6 +661,13 @@ export function Path(p: { path: string }) {
     );
 }
 
+/** A row's header that holds buttons of its own (so it isn't a button element): Enter or Space on it toggles, as on a button. */
+const headerKeys = (toggle: (e: Event) => void) => (e: KeyboardEvent) => {
+    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    toggle(e);
+};
+
 function ToolRowContent(p: ToolRowProps) {
     const [open, setOpen] = createSignal(false);
     const folds = useContext(CardFoldsContext);
@@ -696,6 +703,8 @@ function ToolRowContent(p: ToolRowProps) {
         if (t.name === "GitCommit" && label().arg && t.summary?.endsWith(` ${label().arg}`)) return t.summary.slice(0, -label().arg!.length - 1);
         return resultOf(t.summary);
     };
+    /** Pictures in the row's end, in place of Open: what it brought, or what was attached to an answer. */
+    const thumbs = () => pictured() || (answered(p.tool) && p.tool.imageKeys?.length);
     const toggle = (e: Event) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget as Element) : setOpen(!open()));
     return (
         <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool st-${p.tool.status} ${found() ? "found" : ""}`} data-open={open() || undefined} data-state={STATE_OF[p.tool.status] ?? "running"} data-find={p.tool.id}>
@@ -707,11 +716,7 @@ function ToolRowContent(p: ToolRowProps) {
                     role="button"
                     tabindex={0}
                     onClick={toggle}
-                    onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-                        e.preventDefault();
-                        toggle(e);
-                    }}
+                    onKeyDown={headerKeys(toggle)}
                     aria-expanded={pictured() ? undefined : open()}
                 >
                     <span class="tool-icon" title={p.tool.sandboxed ? "Ran in the sandbox" : undefined}>
@@ -735,9 +740,9 @@ function ToolRowContent(p: ToolRowProps) {
                         )}
                     </Show>
                     {!isLive(p.tool) && label().arg && " "}
-                    <Show when={!pictured() && !(answered(p.tool) && p.tool.imageKeys?.length) && toolFile(p.tool)}>
+                    <Show when={!thumbs() && toolFile(p.tool)}>
                         {(f) => (
-                            <span class="tool-tools" data-find-skip>
+                            <span class="tcard-tools" data-find-skip>
                                 <OpenFileButton path={f().path} line={f().line} />
                             </span>
                         )}
@@ -775,7 +780,7 @@ function ToolRowContent(p: ToolRowProps) {
                 </div>
                 {/* What it brought, in place of its result's words (the file itself may be one the session can't open). */}
                 {/* An answer's images are what was attached to it: there too. */}
-                <Show when={pictured() || (answered(p.tool) && p.tool.imageKeys?.length)}>
+                <Show when={thumbs()}>
                     <span class="tool-thumbs">
                         <For each={p.tool.imageKeys!.slice(0, 3)}>{(_, i) => <ToolImage tool={p.tool} index={i()} />}</For>
                     </span>
@@ -938,11 +943,7 @@ function EditCardContent(p: { tool: ToolBlock }) {
                 tabindex={hasBody() ? 0 : undefined}
                 aria-expanded={hasBody() ? open() : undefined}
                 onClick={toggle}
-                onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-                    e.preventDefault();
-                    toggle();
-                }}
+                onKeyDown={headerKeys(toggle)}
             >
                 <span class="tcard-ic">
                     <Show when={!live()} fallback={<Spinner size={14} class="tone-accent" />}>
@@ -1154,11 +1155,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
                 aria-expanded={hasBody() ? shown() : undefined}
                 aria-disabled={hasBody() ? undefined : true}
                 onClick={toggle}
-                onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-                    e.preventDefault();
-                    toggle();
-                }}
+                onKeyDown={headerKeys(toggle)}
             >
                 {/* Its columns (the label, then tags, result, time, chevron) line up with the rows around it (transcript.css). */}
                 <span class="cmd-what">

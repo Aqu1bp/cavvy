@@ -132,7 +132,6 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
     // Kept across a switch to another session and back while its turn runs, as where it was read is.
     let openedAway = !(saved?.bottom ?? true) && openedAwayIn.has(id);
     createEffect(on(stick, (s) => s && (openedAway = false)));
-    onCleanup(() => (openedAway ? openedAwayIn.add(id) : openedAwayIn.delete(id)));
     /** Following the end, or gliding to it, as the pointer went down: the press stops a glide before the row toggles. */
     let followedAtPress = false;
     /** Read away from the end, the reader's own doing: a turn ending keeps its work open, so what they read stays put. */
@@ -1065,6 +1064,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         stopGlide();
         // A running log can finish while this keyed view is unmounted.
         if (keepWorkOpen()) for (const turn of visible()) if (turn.status === "running") openWork.add(turn.id);
+        openedAwayIn[openedAway ? "add" : "delete"](id);
         // Where the last scroll left it (lastTop), not read from the page: by now the next session is in it, and reading
         // a scroll position lays that out there and then (43 ms of a switch to one ending in a 60 KB reply, headless).
         transcriptPositions.set(id, keyed(turns(), {

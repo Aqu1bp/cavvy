@@ -174,7 +174,6 @@ try {
     };
     assert.equal(compactRule("").btn, undefined, "empty compaction summary hides view summary");
     assert.equal(compactRule("").label, "Compacted while idle");
-    assert.equal(compactRule("Claude Code compacted its own context.").btn, undefined, "legacy CLI placeholder hides view summary");
     assert.equal(compactRule("Real summary of prior work.").btn !== undefined, true, "real compaction summary keeps view summary");
     // Settings → Expand tool activity: finished turns keep their work open.
     prefs.expandActivity = true;

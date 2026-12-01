@@ -282,7 +282,7 @@ function Compacted(p: { block: CompactBlock; leaving?: boolean }) {
     const hasSummary = () => hasCompactSummary(p.block.summary);
     createEffect(on(findReveal, (r) => r?.part === p.block.id && hasSummary() && setOpen(true)));
     return (
-        <div class={`rule compacted ${p.leaving ? "leaving" : ""}`} data-open={(open() && hasSummary()) || undefined} data-find={p.block.id}>
+        <div class={`rule compacted ${p.leaving ? "leaving" : ""}`} data-open={open() || undefined} data-find={p.block.id}>
             <div class="rule-line" data-find-skip>
                 <span class="stopped-line" />
                 <span class="rule-label">
@@ -296,7 +296,7 @@ function Compacted(p: { block: CompactBlock; leaving?: boolean }) {
                 </span>
                 <span class="stopped-line" />
             </div>
-            <Show when={open() && hasSummary()}>
+            <Show when={open()}>
                 <div class="rule-detail compacted-summary">
                     <Markdown text={p.block.summary} class="small" />
                 </div>
