@@ -115,6 +115,10 @@ try {
     await settle();
     assert.ok(Socket.instances.some((x) => (x as ServerSocket).url.includes("box") && x.readyState === 1), "connected to box as the pointer came to its row");
     assert.equal(opened.filter((o) => o.id === "b1").length, 0, "nothing opened on the way");
+    // The pointer rests there: the session is fetched ahead, so the click shows it without waiting on the network.
+    await new Promise((r) => setTimeout(r, 200));
+    await settle();
+    assert.equal(opened.filter((o) => o.id === "b1").length, 1, "fetched once the pointer rested on it");
     await activate("b1");
     await settle();
     clearInterval(watch);
