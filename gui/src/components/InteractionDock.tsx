@@ -181,7 +181,7 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
     const deny = () => (box && noted() ? box.send() : answer("no"));
     onMount(() => {
         if (!box) return;
-        onCleanup(box.offer({ placeholder: "Tell it what to do instead…", send: "Deny, with this", attach: false, answer: (text) => answer("no", text || undefined) }));
+        onCleanup(box.offer({ id: p.it.id, placeholder: "Tell it what to do instead…", send: "Deny, with this", attach: false, answer: (text) => answer("no", text || undefined) }));
     });
     const choices = () => approvalChoices(p.it.options);
     const question = () => approvalQuestion(p.it);
@@ -415,7 +415,7 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
     const keepPlanning = () => (box && noted() ? box.send() : reject());
     onMount(() => {
         if (!box) return;
-        onCleanup(box.offer({ placeholder: "What should change in the plan?", send: "Send feedback", attach: false, answer: (text) => reject(text) }));
+        onCleanup(box.offer({ id: p.it.id, placeholder: "What should change in the plan?", send: "Send feedback", attach: false, answer: (text) => reject(text) }));
     });
     let body: HTMLDivElement | undefined;
     // The plan's first heading is its title, over the rest.

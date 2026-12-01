@@ -39,6 +39,7 @@ export default function QuestionCard(p: { sessionId: string; it: QuestionInterac
     onMount(() => {
         if (!box) return;
         const end = box.offer({
+            id: p.it.id,
             placeholder: p.it.options.length ? "Type your own answer…" : "Type your answer…",
             send: "Answer",
             attach: Boolean(p.it.attach),

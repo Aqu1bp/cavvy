@@ -759,7 +759,7 @@ function stepTodo(title: string, status: unknown): TodoItem {
 }
 
 /** Antigravity's ask_question's questions (agy-1.5.21-acp-ask.jsonl), as Cavvy's AskUserQuestion has them. */
-export function agyQuestions(i: Record<string, any>): { question: string; options: { label: string }[]; multiSelect: boolean }[] {
+function agyQuestions(i: Record<string, any>): { question: string; options: { label: string }[]; multiSelect: boolean }[] {
     const qs: any[] = Array.isArray(i.questions) ? i.questions : [];
     return qs
         .filter((q) => typeof q?.question === "string")

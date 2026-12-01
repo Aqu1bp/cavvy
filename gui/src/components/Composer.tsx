@@ -59,6 +59,8 @@ function inOrder(query: string, path: string): boolean {
 }
 
 /** A mention's own name: `email.ts` of `src/auth/email.ts`, `auth/` of `src/auth/`. */
+/** Joins a composer's draft key and a card's id: that card's answer's draft (below). */
+const CARD = "#card:";
 const fileName = (path: string) => path.replace(/\/$/, "").split("/").pop()! + (path.endsWith("/") ? "/" : "");
 /** The folder it's in, said after its name: `src/auth` of `src/auth/email.ts`; "" at the top. */
 const fileDir = (path: string) => path.replace(/\/$/, "").split("/").slice(0, -1).join("/");
@@ -87,10 +89,24 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     let bar: HTMLDivElement | undefined;
     // Tight, the controls give way a step at a time (lib/composer-fit.ts).
     onMount(() => onCleanup(fitComposerBar(bar!)));
-    const draftKey = () => p.sessionId ?? (p.aside ? `aside:${p.aside.of}` : homeDraftKey());
+    /** The request card up over the box that takes its words (lib/card-answer.ts): what's sent goes to it. */
+    const [cardTarget, setCardTarget] = createSignal<CardTarget>();
+    /** What's typed goes to that card now, `!` included. */
+    const answering = cardTarget;
+    const baseKey = () => p.sessionId ?? (p.aside ? `aside:${p.aside.of}` : homeDraftKey());
+    // A card's answer is a draft of its own: an unfinished message waits under it, and what's typed for a card that
+    // went (answered or skipped) doesn't come back for the next one or as a message.
+    const draftKey = () => (cardTarget() ? `${baseKey()}${CARD}${cardTarget()!.id}` : baseKey());
+    const draftGone = (key: string) => {
+        const at = key.indexOf(CARD);
+        if (at < 0) return wasDeleted(key);
+        const session = key.slice(0, at);
+        const id = key.slice(at + CARD.length);
+        return wasDeleted(session) || !handleFor(session)?.view.state.interactions.some((i) => i.id === id);
+    };
     // In a split (state/split.ts), focus and the pickers opened from the keyboard are the focused pane's.
     const pane = usePane();
-    const draft = createComposerDraft(draftKey, wasDeleted);
+    const draft = createComposerDraft(draftKey, draftGone);
     const { text, setText, attachments, setAttachments } = draft;
     const [menu, setMenu] = createSignal<MenuItem[]>([]);
     const [menuSel, setMenuSel] = createSignal(0);
@@ -99,10 +115,6 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** dragenters less dragleaves: entering a child comes before leaving its parent, so it's 0 only once the drag is out. */
     let dragDepth = 0;
     const [sending, setSending] = createSignal(false);
-    /** The request card up over the box that takes its words (lib/card-answer.ts): what's sent goes to it. */
-    const [cardTarget, setCardTarget] = createSignal<CardTarget>();
-    /** What's typed goes to that card now: not a shell command (`!`), which runs as it would. */
-    const answering = () => (shell() ? undefined : cardTarget());
     let histIdx = -1;
     let historyDraft = "";
     const menuId = `composer-menu-${createUniqueId()}`;
@@ -127,7 +139,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeModeOf()) ?? settings().defaultMode ?? "default";
     const bypassAllowed = () => Boolean(st()?.bypassAllowed || settings().allowBypass);
     // A side chat runs no shell lines: what's written is what's asked.
-    const shell = () => !p.aside && text().startsWith("!");
+    const shell = () => !p.aside && !answering() && text().startsWith("!");
     /** Review comments left in this session's diff; they go with the next message. */
     const comments = () => (p.sessionId && !wasDeleted(p.sessionId) ? reviewComments.list(p.sessionId) : []);
     /** A command or a shell line doesn't take them: they wait for the next message. */
@@ -368,8 +380,11 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         setMenu([]);
         setMenuStatus(undefined);
     };
+    createEffect(on(answering, (card) => card && dismissMenu(), { defer: true }));
     /** `refresh`: a menu that just opened asks the server again, which reads new skills. */
     const updateMenu = (refresh = true) => {
+        // A card's answer is words, not a command or a file: Enter sends it.
+        if (answering()) return dismissMenu();
         // Typing on in an open menu: its rows stay until the next ones come, so it doesn't blink empty at each key
         // (and pop open again). The @ menu's come from a search; the / and $ menus' at once, below.
         const files = Boolean(token()) && rowsFrom === cwd() && menu().some((m) => m.kind !== "command");
@@ -725,7 +740,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             return;
         }
         const pasted = e.clipboardData?.getData("text/plain") ?? "";
-        if (isLongPaste(pasted)) {
+        // A long paste becomes a file, but for a card whose answer can't take one.
+        if (isLongPaste(pasted) && (!answering() || answering()!.attach)) {
             e.preventDefault();
             setAttachments((list) => [...list, pastedText(pasted, list)]);
         }
@@ -792,8 +808,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     };
 
     const placeholder = () => {
-        if (shell()) return "Run a shell command";
         if (cardTarget()) return cardTarget()!.placeholder;
+        if (shell()) return "Run a shell command";
         // A message doesn't wait for an idle compaction: it stops it and goes.
         if (busy() && st()?.activity?.idle) return "Send to stop compacting…";
         if (busy()) return labels().placeholder;

@@ -1509,7 +1509,7 @@ interface FormQuestion {
  * An agent's questions as its form asks them (Antigravity 1.5.21: q1, q2… each a choice, oneOf, or several, an
  * array of anyOf, and q1_other… for anything else, agy-1.5.21-acp-ask.jsonl). Undefined for a form that isn't one.
  */
-export function questionForm(schema: any): FormQuestion[] | undefined {
+function questionForm(schema: any): FormQuestion[] | undefined {
     const props = schema?.properties;
     if (!props || typeof props !== "object" || Array.isArray(props)) return undefined;
     const keys = Object.keys(props);

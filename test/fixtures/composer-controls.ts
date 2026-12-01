@@ -588,23 +588,34 @@ assert.equal(list.scrollTop, 20);
 }
 // A card that takes the box's words (a question's own answer): Enter answers it, not the agent, and the box clears.
 {
+    input("half a prompt");
     setAsks([{ kind: "question", id: "q1" }]);
     await Bun.sleep(0);
     assert.ok(cardBox, "the card gets the box");
     const answered: string[] = [];
-    const end = cardBox.offer({ placeholder: "Type your own answer…", send: "Answer", attach: false, answer: async (t: string) => (answered.push(t), true) });
+    const offer = (id: string) => cardBox.offer({ id, placeholder: "Type your own answer…", send: "Answer", attach: false, answer: async (t: string) => (answered.push(t), true) });
+    let end = offer("q1");
     assert.equal(ta.props.placeholder, "Type your own answer…");
+    assert.equal(ta.props.value, "", "an unfinished prompt waits under the card's answer");
     const before = sends;
-    input("green tea");
+    input("!green tea");
     key("Enter");
     await Bun.sleep(0);
-    assert.deepEqual(answered, ["green tea"]);
+    assert.deepEqual(answered, ["!green tea"], "a leading ! is part of the answer");
     assert.equal(sends, before, "nothing went to the agent");
     assert.equal(ta.props.value, "");
-    // Gone, the box sends to the agent again.
+    // Skipped with words typed: they don't come back for the next card, or as a message.
+    input("for q1 only");
+    setAsks([{ kind: "question", id: "q2" }]);
+    end();
+    end = offer("q2");
+    assert.equal(ta.props.value, "", "the next card starts empty");
+    // Gone, the box sends to the agent again, with the prompt as it was.
     end();
     setAsks([]);
     assert.notEqual(ta.props.placeholder, "Type your own answer…");
+    assert.equal(ta.props.value, "half a prompt");
+    input("");
 }
 // Home switches folders without replacing its draft or waiting for commands.list.
 setSession(undefined);

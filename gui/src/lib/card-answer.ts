@@ -8,6 +8,8 @@ import type { Attachment } from "./attachments";
 
 /** What the card that's up does with the box's words. */
 export interface CardTarget {
+    /** The request's id: what's typed for it is kept apart from the box's message. */
+    id: string;
     /** The box's placeholder while the card is up. */
     placeholder: string;
     /** What sending does now, on the send button's hint ("Answer"). */
