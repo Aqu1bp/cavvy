@@ -31,10 +31,10 @@ Unit tests and reviews aren't enough to call a user-facing change done. Build th
 
 - Work in your own git worktree, on a branch from the current `origin/main`. Every change reaches `main` through a pull request.
 - Keep a pull request to one kind of change, such as a feature, a bug fix or UI work, not a mix. Something unrelated you find on the way gets its own pull request.
-- When `main` moves, merge it into your branch and push. Rebase only a branch nobody else has pulled: it needs a force-push, which breaks other checkouts and may be refused.
+- A pull request doesn't need to be up to date with `main` to merge. Merge `main` into your branch when it conflicts or you need something from it, and push. Rebase only a branch nobody else has pulled: it needs a force-push, which breaks other checkouts and may be refused.
 - Commits and pull request titles (a squash merge makes the title the commit): `type(scope): summary`. Lower case, imperative, no full stop, about 60 characters at most. Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`. The scope is the area: `gui`, `desktop`, `tui`, `server`, `snapshots`, `backends`, `permissions`, `tools`, `providers`, `mcp`, `browser`. For example `fix(snapshots): skip repository filters on first capture`.
 - The subject is usually enough. Add a body only when the diff doesn't show why: what broke, why this way, a measurement. A few lines, wrapped at 72.
-- A large effort can gather its pull requests on an integration branch instead of `main`. Each change still goes into it through its own pull request, after CI. Before the branch goes to `main`: review it as a whole, test it in the app against `main`, fix what that finds through pull requests into the branch, and merge it with a merge commit so each pull request stays visible in `main`'s history.
+- A large effort can gather its pull requests on an integration branch instead of `main`. Each change still goes into it through its own pull request, after CI. Merging `main` into it doesn't run CI by itself: run it with `gh workflow run ci.yml --ref <branch>`. Before the branch goes to `main`: review it as a whole, test it in the app against `main`, fix what that finds through pull requests into the branch, and merge it with a merge commit so each pull request stays visible in `main`'s history.
 
 ## Tests
 
@@ -42,6 +42,7 @@ The whole suite takes about 20 minutes on a Mac, and agents running it at once t
 
 - Locally, run only the test files for what you changed (`bun test ./test/foo.test.ts`: the `./` makes it a path, not a name filter) and the typechecks: `bun run typecheck`, plus `bun run gui:typecheck` for `gui/` and `bun run desktop:typecheck` for `desktop-electron/`.
 - Push and wait for CI. If it fails, read the failing job's log (`gh run view <run-id> --log-failed`, or your GitHub tools), fix the cause, and push again.
+- CI runs again on `main` after a merge, with every other pull request merged by then. If it fails there because of your change, fix it or revert it straight away: others branch from `main`.
 - A test that fails and then passes when its job is rerun once is flaky. If you can't rerun, reproduce it locally, under load for anything timed, and check it fails the same way on the base branch. Open an issue with the log excerpt, trimmed as [It's public](#its-public) says, and fix what makes it flaky; don't add retries. A test that waits for something that lands after a call returns, instead of checking at once, isn't a retry.
 
 ## Performance
