@@ -179,6 +179,42 @@ const cases: Record<string, () => Promise<void>> = {
         }
         await acp.stop();
     },
+    // Its question tool (ask_question) with forms offered: each question as elicitation/create, answered in turn with a
+    // choice, choices and something typed, only something typed, and a decline.
+    ask: async () => {
+        const answers: Record<string, unknown>[] = [
+            { action: "accept", content: { q1: "2" } },
+            { action: "accept", content: { q1: "1", q2: ["1", "3"], q2_other: "Fig" } },
+            { action: "accept", content: { q1_other: "Green" } },
+            { action: "decline" },
+        ];
+        const ask = (what: string) => `This is a test of your ask_question tool. Do not run commands or edit files. Call ask_question once ${what}. Then reply with one line saying exactly what I answered, and stop.`;
+        await promptSeries(
+            profile,
+            "ask",
+            [
+                { label: "one question", text: ask("with one question, 'Red or blue?', options Red and Blue") },
+                { label: "two questions, one multi-select", text: ask("with two questions: first, single choice, 'Pick a colour' with options Red and Blue; second, multiple choice, 'Pick fruits' with options Apple, Pear and Plum") },
+                { label: "answered with Other only", text: ask("with one question, 'Red or blue?', options Red and Blue") },
+                { label: "declined", text: ask("with one question, 'Red or blue?', options Red and Blue") },
+            ],
+            { elicit: () => answers.shift() ?? { action: "cancel" } },
+        );
+    },
+    // Its own tools that aren't a read, an edit or a command: how each one's tool_call looks. Asks are refused. A
+    // schedule's call (and the prompt) stays open until its timer fires, so it's last and short.
+    "own-tools": () =>
+        promptSeries(
+            profile,
+            "own-tools",
+            [
+                {
+                    label: "its own tools, once each",
+                    text: "This is a test of your own tools. Do not edit files or run shell commands. Do each of these once, in order, even if one fails: 1) update_steps with three steps, the first in progress. 2) search_web for 'agent client protocol'. 3) manage_task with Action list. 4) define_subagent named echoer that only replies OK, with no write, MCP or subagent tools. 5) invoke_subagent of type echoer with prompt 'Reply OK'. 6) manage_subagents with Action list. 7) send_message to that subagent saying 'ping'. 8) run_workflow with an inline Python script that only prints hello. 9) update_steps again with all three steps completed. 10) schedule a one-shot timer of 15 seconds with prompt 'probe timer'. Then reply with one line.",
+                },
+            ],
+            { elicit: () => ({ action: "decline" }) },
+        ),
     // Cavvy's MCP server goes over HTTP, which its initialize doesn't list: does it connect to one given in session/new,
     // with the header, and how does a call of its tool look (its ask, its tool_call)?
     "mcp-http": async () => {

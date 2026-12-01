@@ -14,6 +14,7 @@ import { startRun } from "./RunSheet";
 import { ModePicker, nextMode } from "./ModePicker";
 import { keysHere, usePane } from "../state/split";
 import { InteractionTab } from "./InteractionDock";
+import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
@@ -58,6 +59,8 @@ function inOrder(query: string, path: string): boolean {
 }
 
 /** A mention's own name: `email.ts` of `src/auth/email.ts`, `auth/` of `src/auth/`. */
+/** Joins a composer's draft key and a card's id: that card's answer's draft (below). */
+const CARD = "#card:";
 const fileName = (path: string) => path.replace(/\/$/, "").split("/").pop()! + (path.endsWith("/") ? "/" : "");
 /** The folder it's in, said after its name: `src/auth` of `src/auth/email.ts`; "" at the top. */
 const fileDir = (path: string) => path.replace(/\/$/, "").split("/").slice(0, -1).join("/");
@@ -86,10 +89,25 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     let bar: HTMLDivElement | undefined;
     // Tight, the controls give way a step at a time (lib/composer-fit.ts).
     onMount(() => onCleanup(fitComposerBar(bar!)));
-    const draftKey = () => p.sessionId ?? (p.aside ? `aside:${p.aside.of}` : homeDraftKey());
+    /** The request card up over the box that takes its words (lib/card-answer.ts): what's sent goes to it. */
+    const [cardTarget, setCardTarget] = createSignal<CardTarget>();
+    /** What's typed goes to that card now, `!` included. */
+    const answering = cardTarget;
+    const baseKey = () => p.sessionId ?? (p.aside ? `aside:${p.aside.of}` : homeDraftKey());
+    // A card's answer is a draft of its own: an unfinished message waits under it, and what's typed for a card that
+    // went (answered or skipped) doesn't come back for the next one or as a message.
+    const draftKey = () => (cardTarget() ? `${baseKey()}${CARD}${cardTarget()!.id}` : baseKey());
+    const draftGone = (key: string) => {
+        const at = key.indexOf(CARD);
+        if (at < 0) return wasDeleted(key);
+        const session = key.slice(0, at);
+        const id = key.slice(at + CARD.length);
+        return wasDeleted(session) || !handleFor(session)?.view.state.interactions.some((i) => i.id === id);
+    };
     // In a split (state/split.ts), focus and the pickers opened from the keyboard are the focused pane's.
     const pane = usePane();
-    const draft = createComposerDraft(draftKey, wasDeleted);
+    // Each window showing a card clears its answer when the card goes: no marker needed against another's edit.
+    const draft = createComposerDraft(draftKey, draftGone, (key) => key.includes(CARD));
     const { text, setText, attachments, setAttachments } = draft;
     const [menu, setMenu] = createSignal<MenuItem[]>([]);
     const [menuSel, setMenuSel] = createSignal(0);
@@ -122,7 +140,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeModeOf()) ?? settings().defaultMode ?? "default";
     const bypassAllowed = () => Boolean(st()?.bypassAllowed || settings().allowBypass);
     // A side chat runs no shell lines: what's written is what's asked.
-    const shell = () => !p.aside && text().startsWith("!");
+    const shell = () => !p.aside && !answering() && text().startsWith("!");
     /** Review comments left in this session's diff; they go with the next message. */
     const comments = () => (p.sessionId && !wasDeleted(p.sessionId) ? reviewComments.list(p.sessionId) : []);
     /** A command or a shell line doesn't take them: they wait for the next message. */
@@ -261,13 +279,16 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const d = h()?.draft();
         if (d === undefined) return;
         // A steer waits for a send under way to clear what it sent, and for a command being typed to go.
-        if (d.after && restoreWaits(text(), sending())) return;
+        if (d.after && !answering() && restoreWaits(text(), sending())) return;
         h()!.setDraft(undefined);
         // Comments sent with it come back as comments, not as their markup.
         const back = splitComments(d.text);
         if (back.comments.length) reviewComments.restore(h()!.id, back.comments.map((c) => ({ ...c, ...aroundOf(h()!.id, c), id: newCommentId(), created: Date.now() })));
-        if (back.text) setText((t) => withDraft(t, back.text, d.after));
-        if (d.images?.length || d.files?.length) setAttachments((a) => [...a, ...fromWire(d.images, d.files)]);
+        // It's a message, not the answer of a card that's up: it goes in the session's own draft, under the card's.
+        if (back.text || d.images?.length || d.files?.length) {
+            const files = d.images?.length || d.files?.length ? fromWire(d.images, d.files) : [];
+            draft.edit(baseKey(), (now) => ({ text: back.text ? withDraft(now.text, back.text, d.after) : now.text, attachments: [...now.attachments, ...files] }));
+        }
         // Restored without focus while Settings covers it: that would take focus from what's typed there.
         requestAnimationFrame(() => {
             resize();
@@ -365,6 +386,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     };
     /** `refresh`: a menu that just opened asks the server again, which reads new skills. */
     const updateMenu = (refresh = true) => {
+        // A card's answer is words, not a command or a file: Enter sends it.
+        if (answering()) return dismissMenu();
         // Typing on in an open menu: its rows stay until the next ones come, so it doesn't blink empty at each key
         // (and pop open again). The @ menu's come from a search; the / and $ menus' at once, below.
         const files = Boolean(token()) && rowsFrom === cwd() && menu().some((m) => m.kind !== "command");
@@ -489,17 +512,30 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** mod+shift held in the box: the send button shows the other. */
     const [flipped, setFlipped] = createSignal(false);
     const shown = () => followUp(flipped());
+    const composerBox: ComposerBox = {
+        text,
+        attachments,
+        offer: (target) => {
+            setCardTarget(() => target);
+            return () => setCardTarget((t) => (t === target ? undefined : t));
+        },
+        send: () => submit(),
+        focus: () => ta?.focus(),
+    };
     const submit = async (opposite = false) => {
         if (connFor(p.sessionId) !== "open") return toast("Not sent: not connected");
         const t = text();
         if (!canSend() || sending()) return;
+        // The card that's up takes what's in the box as its answer, not the agent.
+        const card = answering();
+        if (card && attachments().length && !card.attach) return toast("This answer can't take files", "warn");
         const picks = runPicks();
         if (picks && (picks.length < 2 || !app.homeCwd)) return toast(picks.length < 2 ? "Pick 2–4 models" : "Choose a project folder first", "warn");
         setSending(true);
         const submitted = draft.capture();
         const { attachments: atts } = submitted.draft;
         const sessionId = p.sessionId;
-        const sentComments = sessionId && !holdsComments() ? [...comments()] : [];
+        const sentComments = sessionId && !card && !holdsComments() ? [...comments()] : [];
         const message = withComments(t, sentComments);
         // A toast retry may finish after Home has unmounted too.
         const resizeAfterSend = whileMounted(() => requestAnimationFrame(resize));
@@ -519,10 +555,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         });
         // A plain message to a session that isn't working: on screen at once, the box cleared, as its turn will be; put
         // back if the send fails.
-        const quick = !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
+        const quick = !card && !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
         if (quick) sent();
         const opening = p.aside && !sessionId ? p.aside.open : undefined;
-        const ok = picks ? await startRun({ path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode() }) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
+        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : picks ? await startRun({ path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode() }) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // Sent: out of the box and the diff. Ones added meanwhile stay for the next message.
             if (sentComments.length) reviewComments.removeSent(id, sentComments);
@@ -691,7 +727,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             return;
         }
         const pasted = e.clipboardData?.getData("text/plain") ?? "";
-        if (isLongPaste(pasted)) {
+        // A long paste becomes a file, but for a card whose answer can't take one.
+        if (isLongPaste(pasted) && (!answering() || answering()!.attach)) {
             e.preventDefault();
             setAttachments((list) => [...list, pastedText(pasted, list)]);
         }
@@ -758,22 +795,25 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     };
 
     const placeholder = () => {
+        if (cardTarget()) return cardTarget()!.placeholder;
         if (shell()) return "Run a shell command";
         // A message doesn't wait for an idle compaction: it stops it and goes.
         if (busy() && st()?.activity?.idle) return "Send to stop compacting…";
         if (busy()) return labels().placeholder;
         return p.placeholder ?? "Ask, plan, or describe a change…";
     };
-    const hasContent = () => Boolean(text().trim() || attachments().length || comments().length);
+    // Review comments don't go with a card's answer: alone, they're no answer.
+    const hasContent = () => Boolean(text().trim() || attachments().length || (!answering() && comments().length));
     /** While a turn runs: what Enter does now and what the steer-or-queue key does, in the box and on the send button. */
     const labels = () => followUpLabels({ mode: followUp(), steers: steers(), send: prefs.enterSends ? "Enter" : `${mod}+Enter`, other: shortcut("chat:submitOtherWay"), click: `${mod}-click`, who: st()?.model?.providerName });
-    const sendTitle = () => labels().title;
+    const sendTitle = () => answering()?.send ?? labels().title;
     /**
      * What the send button does, as a hint over it while it's pointed at (or focused): with a turn running, the key
      * that sends this way and the one that sends the other; with nothing written, the key that stops it.
      */
     const sendHint = (): [string, string][] | undefined => {
         if (runPicks() || connFor(p.sessionId) !== "open") return undefined;
+        if (answering() && hasContent()) return [[prefs.enterSends ? "Enter" : `${mod} Enter`, answering()!.send]];
         if (canStop(st()) && !hasContent()) {
             const k = shortcut("app:interrupt");
             return [[k === "Esc" ? "esc" : k ?? "", busy() ? "Stop" : "Pause the goal"]];
@@ -786,7 +826,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const otherKey = shortcutHint("chat:submitOtherWay");
         return [[enter, FOLLOW_UP_WORDS[shown()]], [otherKey || `${mod}-click`, FOLLOW_UP_WORDS[other]]];
     };
-    const canSend = createMemo(() => hasContent() && !blocked());
+    // An answer's files are the card's to judge (a question's PDF goes as a file whichever the model).
+    const canSend = createMemo(() => hasContent() && (Boolean(answering()) || !blocked()));
     // The pickers open from their own button, left-aligned with it (design/glass placePop), above it: the composer is
     // at the column's foot, on Home too. Each flips if there's no room.
     const menuSide = () => "top" as const;
@@ -846,16 +887,18 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             }}
         >
             {/* One at a time (each card takes the number keys and Esc): what this computer asks for a session on a server comes first. */}
-            <Show
-                when={far.asks?.(p.sessionId ?? "")}
-                fallback={
-                    <Show when={p.sessionId && interactions().length}>
-                        <InteractionTab sessionId={p.sessionId!} items={interactions()} />
-                    </Show>
-                }
-            >
-                {(a) => <InteractionTab sessionId={a().id} items={a().items} />}
-            </Show>
+            <ComposerBoxContext.Provider value={composerBox}>
+                <Show
+                    when={far.asks?.(p.sessionId ?? "")}
+                    fallback={
+                        <Show when={p.sessionId && interactions().length}>
+                            <InteractionTab sessionId={p.sessionId!} items={interactions()} />
+                        </Show>
+                    }
+                >
+                    {(a) => <InteractionTab sessionId={a().id} items={a().items} />}
+                </Show>
+            </ComposerBoxContext.Provider>
             <div class="composer-stack">
             <Show when={menuOpen()}>
                 <div class={`suggest menu ${menu().some((m) => m.kind !== "command") ? "files" : ""}`} ref={menuList} id={menuId} role="listbox" aria-label="Composer suggestions" aria-busy={menuStatus() === "loading"}>
@@ -1094,15 +1137,16 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         when={canStop(st()) && !hasContent()}
                         fallback={
                             <button
-                                class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() ? `mid-${shown()}` : ""}`}
+                                class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
                                 disabled={connFor(p.sessionId) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
                                 onClick={(e) => void submit(busy() && isMod(e))}
                                 title={connFor(p.sessionId) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
                                 aria-description={connFor(p.sessionId) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
-                                aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
+                                aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : answering() ? answering()!.send : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
                             >
                                 <Show when={(runPicks()?.length ?? 0) >= 2}><span>Send to {runPicks()!.length} models</span></Show>
-                                <Show when={busy()} fallback={shell() ? <SquareTerminal size={16} stroke-width={2.2} /> : <ArrowUp size={16} stroke-width={2.2} />}>
+                                {/* Answering the card that's up: a plain send, not a steer or a queue. */}
+                                <Show when={busy() && !answering()} fallback={shell() ? <SquareTerminal size={16} stroke-width={2.2} /> : <ArrowUp size={16} stroke-width={2.2} />}>
                                     {shown() === "steer" ? <CornerDownRight size={16} stroke-width={2.2} /> : <ListEnd size={16} stroke-width={2.2} />}
                                 </Show>
                             </button>

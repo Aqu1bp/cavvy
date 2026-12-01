@@ -27,7 +27,7 @@ Each prompt offers the choices that fit what it asks about. The desktop app's la
 - **Allow edits in `<folder>` this session**, **Allow reading `<folder>` this session**: the same, for edits or reads in that folder.
 - **Allow all edits this session** (**Yes, allow all edits during this session**): switches the session to Accept edits.
 - **Always allow …** (**Yes, and don't ask again for …**): saves an allow rule in `.cavvy/settings.local.json` for this project, so it isn't asked about again here, in this session or later. Remove it with `/permissions` or by editing the file. In a worktree Cavvy made for a session (a new chat's own, or `cavvy --worktree`'s), the rule is saved in the main checkout's file, in the same subfolder, and the main checkout's rules apply there: the project's rules hold in all its session worktrees. Other worktrees (**New worktree…**, a pull request's, and ones made before this) keep their own file, since they can hold other code. Cavvy notes the worktrees it makes for sessions in its home, where commands can't write, so a worktree can't make itself one.
-- **Deny** (**No, and tell Cavvy what to do differently**): it doesn't run; you can say what to do instead.
+- **Deny** (**No, and tell Cavvy what to do differently**): it doesn't run. To say what to do instead, type it in the input before you deny.
 
 Some prompts offer only **Allow once** and **Deny** (a dangerous command, a change to Cavvy's own configuration). To be asked less elsewhere, choose **Always allow …** or a session choice where it's offered, or add a rule ([Rules](#rules)).
 
