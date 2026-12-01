@@ -183,6 +183,29 @@ describe("session.create with a worktree of its own", () => {
         }
     }, 30_000);
 
+    test("its window gone as it's made (a reload), before anything is sent: the worktree goes with the session", async () => {
+        const main = repo("reloaded");
+        const engine = new Engine({ unloadAfterMs: 10 });
+        try {
+            const c = client(engine);
+            const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "count the folders" } })) as SessionSnapshot;
+            expect(existsSync(snap.state.cwd)).toBe(true);
+            engine.dropClient(c);
+            await until(() => !existsSync(snap.state.cwd));
+            expect(existsSync(snap.state.cwd)).toBe(false);
+            // One that was sent something stays.
+            const c2 = client(engine);
+            const kept = (await engine.handle(c2, "session.create", { cwd: main, worktree: { about: "count the folders" } })) as SessionSnapshot;
+            (engine.runtimes.get(kept.state.id) as any).session.push({ role: "user", content: [{ type: "text", text: "count the folders" }] });
+            engine.dropClient(c2);
+            await until(() => !engine.runtimes.has(kept.state.id));
+            await Bun.sleep(50);
+            expect(existsSync(kept.state.cwd)).toBe(true);
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
     test("Git failing to check it out: refused, with what to do", async () => {
         const main = repo("fails");
         mkdirSync(join(main, ".claude", "worktrees"), { recursive: true });

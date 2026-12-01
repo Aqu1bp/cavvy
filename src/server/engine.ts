@@ -1976,8 +1976,15 @@ export class Engine {
         // Nothing of it was ever saved (only a ! command ran in it, say): there's no file to open it from again,
         // so the windows that list it are told it's gone, not left with a row that opens nothing.
         if (!existsSync(rt.session.path)) this.broadcast({ type: "sessions.remove", id });
+        // Made in a worktree of its own and never sent anything (its window went away as it was made): no session lists
+        // it, so its worktree goes with it, as one whose session couldn't start does (createInOwnWorktree).
+        const orphan = !rt.session.messages.length && rt.session.meta.from ? rt.session.made.find((m) => within(m.path)(rt.ws.cwd))?.path : undefined;
         const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides])
-            .then(() => undefined)
+            .then(async () => {
+                if (!orphan) return;
+                const inUse = (dir: string) => [...this.runtimes.values()].some((r) => r.folders.some(within(dir)));
+                await removeIfPristine({ main: mainCheckoutOf(orphan), path: orphan, inUse, ignoredIsWork: false }, this.o.log).catch(() => undefined);
+            })
             .finally(() => {
                 if (this.closing.get(id) === done) {
                     this.closing.delete(id);
