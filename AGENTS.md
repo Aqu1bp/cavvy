@@ -1,6 +1,6 @@
 # Working on Cavvy
 
-Several agents work on this repository at the same time. These rules keep you out of each other's way.
+Several agents work on this repository at the same time. These rules keep you out of each other's way. The layout and CI are in `docs/development.md`; the other pages in `docs/` describe the features.
 
 ## Before you build
 
@@ -23,6 +23,7 @@ The UI says only what the user needs to decide or act. Explanations go in `docs/
 
 Unit tests and reviews aren't enough to call a user-facing change done. Build the app, do what the user will do, and check what's on screen.
 
+- Build it with `bun run desktop:build`: the app is `desktop-electron/out/Cavvy-darwin-<arch>/Cavvy.app`.
 - Launch it isolated and directly: `CAVVY_HOME=<test home> CAVVY_ELECTRON_USER_DATA=<test dir> CAVVY_NO_KEYCHAIN=1 <path to Cavvy.app>/Contents/MacOS/cavvy-desktop`. Not with `open`: macOS then treats the build as its own app under the installed Cavvy's bundle id, and each one's answer to a folder prompt undoes the other's, so the user is asked again and again. Never use `desktop:install`: it quits the Cavvy your own session runs in.
 - Try the edge cases: Esc mid-turn, steering vs. queueing, each permission mode, reloading the session.
 - Run real CLIs only with harmless commands, in a scratch repository, and with a test HOME of their own (`HOME=<test home> claude`), never the person's. A CLI starts signed out there: ask the person to sign it in once (`/login` in it), and reuse that HOME for later runs. If they can't, stop and say so; don't fall back to the real HOME, where test sessions mix with theirs.
@@ -30,17 +31,18 @@ Unit tests and reviews aren't enough to call a user-facing change done. Build th
 ## Branches
 
 - Work in your own git worktree, on a branch from the current `origin/main`. Every change reaches `main` through a pull request.
+- A new worktree has no dependencies: run `bun install` in the root, in `gui/` and in `desktop-electron/`.
 - Keep a pull request to one kind of change, such as a feature, a bug fix or UI work, not a mix. Something unrelated you find on the way gets its own pull request.
 - When `main` moves, merge it into your branch and push. Rebase only a branch nobody else has pulled: it needs a force-push, which breaks other checkouts and may be refused.
-- Commits and pull request titles (a squash merge makes the title the commit): `type(scope): summary`. Lower case, imperative, no full stop, about 60 characters at most. Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`. The scope is the area: `gui`, `desktop`, `tui`, `server`, `snapshots`, `backends`, `permissions`, `tools`, `providers`, `mcp`, `browser`. For example `fix(snapshots): skip repository filters on first capture`.
+- Commits and pull request titles (a squash merge makes the title the commit): `type(scope): summary`. Lower case, imperative, no full stop, 72 characters at most. Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`. The scope is the area: `gui`, `desktop`, `tui`, `server`, `servers`, `snapshots`, `backends`, `permissions`, `tools`, `providers`, `mcp`, `browser`. For example `fix(snapshots): skip repository filters on first capture`.
 - The subject is usually enough. Add a body only when the diff doesn't show why: what broke, why this way, a measurement. A few lines, wrapped at 72.
 - A large effort can gather its pull requests on an integration branch instead of `main`. Each change still goes into it through its own pull request, after CI. Before the branch goes to `main`: review it as a whole, test it in the app against `main`, fix what that finds through pull requests into the branch, and merge it with a merge commit so each pull request stays visible in `main`'s history.
 
 ## Tests
 
-The whole suite takes about 20 minutes on a Mac, and agents running it at once time each other out. CI runs it in three.
+The whole suite takes about 20 minutes on a Mac, and agents running it at once time each other out. CI splits it across four machines and takes about ten.
 
-- Locally, run only the test files for what you changed (`bun test ./test/foo.test.ts`: the `./` makes it a path, not a name filter) and the typechecks: `bun run typecheck`, plus `bun run gui:typecheck` for `gui/` and `bun run desktop:typecheck` for `desktop-electron/`.
+- Locally, run only the test files for what you changed (`bun run test ./test/foo.test.ts`: the `./` makes it a path, not a name filter) and the typechecks: `bun run typecheck`, plus `bun run gui:typecheck` for `gui/` and `bun run desktop:typecheck` for `desktop-electron/`.
 - Push and wait for CI. If it fails, read the failing job's log (`gh run view <run-id> --log-failed`, or your GitHub tools), fix the cause, and push again.
 - A test that fails and then passes when its job is rerun once is flaky. If you can't rerun, reproduce it locally, under load for anything timed, and check it fails the same way on the base branch. Open an issue with the log excerpt, trimmed as [It's public](#its-public) says, and fix what makes it flaky; don't add retries. A test that waits for something that lands after a call returns, instead of checking at once, isn't a retry.
 
@@ -50,7 +52,7 @@ A change that makes a reply, a turn or startup cost more has to say so and why. 
 
 - `test/perf-budgets.json` holds what things may cost, counted rather than timed: `test/perf-work.test.ts` and `bun run perf:budgets` (after `gui:build`) check them. Over budget fails. More than 10% under fails too, so a saving lowers the budget in the same PR.
 - CI refuses a raised budget unless the PR has the `perf-budget-raise` label and says why.
-- `test/perf-rules.test.ts` reads the source: endless animations are stepped and compositor-only, no new always-on timers in the GUI, no new `spawnSync` under `src/server` or `src/agent`.
+- `test/perf-rules.test.ts` reads the source: endless animations are stepped and compositor-only, no new always-on timers in the GUI, no new `spawnSync` under `src/server`, `src/agent` or `src/util`.
 - `test/perf-gui.test.ts` runs the built GUI in Chrome: how often the conversation glides while a reply streams, and that once it's done nothing is laid out, restyled or left animating.
 - These guards are the owner's. Never raise a budget, loosen a check, or skip, delete or retry a performance test to get CI green: make the change cheaper, or stop and say what it costs and why. `.github/CODEOWNERS` asks for the owner's review on any change to them.
 
