@@ -517,6 +517,12 @@ export class Engine {
     readonly titles = new TitleQueue();
     readonly clients = new Set<EngineClient>();
     readonly workspaces = new Map<string, Workspace>();
+
+    /** `cwd`'s settings changed: each open folder that reads its local file (a worktree made for a session shares its main checkout's) again. */
+    localSettingsChanged(cwd: string) {
+        const file = paths.localSettings(cwd);
+        for (const ws of this.workspaces.values()) if (ws.cwd === cwd || paths.localSettings(ws.cwd) === file) ws.reload();
+    }
     readonly runtimes = new Map<string, Runtime>();
     /** Forks being made (forkSession): a call on one waits until it's made, and fails as making it did. */
     private forking = new Map<string, Promise<Runtime>>();
