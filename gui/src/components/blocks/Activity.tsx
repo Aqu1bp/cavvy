@@ -661,6 +661,13 @@ export function Path(p: { path: string }) {
     );
 }
 
+/** A row's header that holds buttons of its own (so it isn't a button element): Enter or Space on it toggles, as on a button. */
+const headerKeys = (toggle: (e: Event) => void) => (e: KeyboardEvent) => {
+    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    toggle(e);
+};
+
 function ToolRowContent(p: ToolRowProps) {
     const [open, setOpen] = createSignal(false);
     const folds = useContext(CardFoldsContext);
@@ -696,10 +703,22 @@ function ToolRowContent(p: ToolRowProps) {
         if (t.name === "GitCommit" && label().arg && t.summary?.endsWith(` ${label().arg}`)) return t.summary.slice(0, -label().arg!.length - 1);
         return resultOf(t.summary);
     };
+    /** Pictures in the row's end, in place of Open: what it brought, or what was attached to an answer. */
+    const thumbs = () => pictured() || (answered(p.tool) && p.tool.imageKeys?.length);
+    const toggle = (e: Event) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget as Element) : setOpen(!open()));
     return (
         <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool st-${p.tool.status} ${found() ? "found" : ""}`} data-open={open() || undefined} data-state={STATE_OF[p.tool.status] ?? "running"} data-find={p.tool.id}>
             <div class="tool-head" style={p.detailsOnly ? { display: "none" } : undefined}>
-                <button class={p.activity ? `tool-row tool-line wrow ${isLive(p.tool) ? "live" : ""} ${p.tool.status === "awaiting" || p.tool.status === "queued" ? p.tool.status : ""}` : "tool-row tool-line"} onClick={(e) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget) : setOpen(!open()))} aria-expanded={pictured() ? undefined : open()}>
+                {/* Like an edit's or a command's header: the whole row is the toggle, and its Open button comes in on hover
+                    after the file, so the row's result and chevron stay where every other row's are. */}
+                <div
+                    class={p.activity ? `tool-row tool-line wrow ${isLive(p.tool) ? "live" : ""} ${p.tool.status === "awaiting" || p.tool.status === "queued" ? p.tool.status : ""}` : "tool-row tool-line"}
+                    role="button"
+                    tabindex={0}
+                    onClick={toggle}
+                    onKeyDown={headerKeys(toggle)}
+                    aria-expanded={pictured() ? undefined : open()}
+                >
                     <span class="tool-icon" title={p.tool.sandboxed ? "Ran in the sandbox" : undefined}>
                         <Switch fallback={<ToolIcon name={p.tool.name} agent={p.tool.agent} size={14} />}>
                             <Match when={p.activity && p.tool.status === "awaiting"}><Hand size={14} /></Match>
@@ -723,6 +742,13 @@ function ToolRowContent(p: ToolRowProps) {
                     {!isLive(p.tool) && label().arg && " "}
                     <Show when={p.also?.length}>
                         <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
+                    </Show>
+                    <Show when={!thumbs() && toolFile(p.tool)}>
+                        {(f) => (
+                            <span class="tcard-tools" data-find-skip>
+                                <OpenFileButton path={f().path} line={f().line} />
+                            </span>
+                        )}
                     </Show>
                     <span class="tool-meta" data-find-skip={isLive(p.tool) || undefined}>
                         <Show when={p.activity && isLive(p.tool) && p.tool.job}>
@@ -751,10 +777,10 @@ function ToolRowContent(p: ToolRowProps) {
                     <Show when={!pictured()}>
                         <ChevronRight size={13} class="chev" data-open={open() || undefined} />
                     </Show>
-                </button>
+                </div>
                 {/* What it brought, in place of its result's words (the file itself may be one the session can't open). */}
                 {/* An answer's images are what was attached to it: there too. */}
-                <Show when={pictured() || (answered(p.tool) && p.tool.imageKeys?.length)} fallback={<Show when={toolFile(p.tool)}>{(f) => <OpenFileButton path={f().path} line={f().line} />}</Show>}>
+                <Show when={thumbs()}>
                     <span class="tool-thumbs">
                         <For each={p.tool.imageKeys!.slice(0, 3)}>{(_, i) => <ToolImage tool={p.tool} index={i()} />}</For>
                     </span>
@@ -881,17 +907,17 @@ function Approved(p: { tool: ToolBlock }) {
     );
 }
 
-/** An edit: the file, what it added and removed, and the change itself, open until folded. */
+/** An edit: the file, what it added and removed, and the change itself, folded until opened. */
 export function EditCard(p: { tool: ToolBlock }) {
     return <RenderBoundary raw={() => p.tool}><EditCardContent {...p} /></RenderBoundary>;
 }
 
 function EditCardContent(p: { tool: ToolBlock }) {
     const t = () => p.tool;
-    // Open on the change, a problem or a failure; an edit with only its input and output to show
-    // (no diff: a notebook edit, a MultiEdit) starts folded, as its row did, until it's opened.
-    const [folded, setFolded] = createSignal<boolean>();
-    createEffect(on(findReveal, (r) => r?.part === p.tool.id && setFolded(false)));
+    // Folded until the reader opens it (or asked for activity open in Settings), as a command's row is; kept in the
+    // session's folds, so it's as it was left when drawn again. Find opens it on a match.
+    const folds = useCardFolds();
+    createEffect(on(findReveal, (r) => r?.part === p.tool.id && folds.set(p.tool.id, true)));
     const label = createMemo(() => toolLabel(t()));
     const live = () => isLive(t());
     const ok = () => t().status === "ok";
@@ -904,8 +930,8 @@ function EditCardContent(p: { tool: ToolBlock }) {
     const input = () => (t().diff || refused() ? undefined : Object.keys(t().input ?? {}).length ? JSON.stringify(t().input, null, 2) : undefined);
     const showOutput = () => !refused() && (!t().diff || t().status === "error") && Boolean(t().output?.trim());
     const hasBody = () => Boolean(t().diff || t().diagnostics || input() || showOutput());
-    const open = () => !(folded() ?? !(t().diff || t().diagnostics || t().status === "error"));
-    const toggle = () => hasBody() && setFolded(open());
+    const open = () => folds.get(t().id) ?? prefs.expandActivity;
+    const toggle = () => hasBody() && folds.set(t().id, !open());
     // Under way: its time, once it has one (a write still arriving has only its size).
     const time = () => (t().status === "running" || t().status === "queued" ? liveTime(t()) : undefined);
     return (
@@ -917,11 +943,7 @@ function EditCardContent(p: { tool: ToolBlock }) {
                 tabindex={hasBody() ? 0 : undefined}
                 aria-expanded={hasBody() ? open() : undefined}
                 onClick={toggle}
-                onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-                    e.preventDefault();
-                    toggle();
-                }}
+                onKeyDown={headerKeys(toggle)}
             >
                 <span class="tcard-ic">
                     <Show when={!live()} fallback={<Spinner size={14} class="tone-accent" />}>
@@ -1125,7 +1147,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
         }
     };
     return (
-        <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tcard cmd-card cmd-row st-${t().status} ${shown() ? "open" : ""} ${failed() ? "fail" : ""} ${background() ? "bg" : ""} ${findReveal()?.part === t().id ? "found" : ""}`} data-find={t().id}>
+        <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tcard cmd-card cmd-row st-${t().status} ${shown() ? "open" : ""} ${failed() ? "fail" : ""} ${background() ? "in-bg" : ""} ${findReveal()?.part === t().id ? "found" : ""}`} data-find={t().id}>
             <div
                 class="cmd-h"
                 role="button"
@@ -1133,11 +1155,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
                 aria-expanded={hasBody() ? shown() : undefined}
                 aria-disabled={hasBody() ? undefined : true}
                 onClick={toggle}
-                onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-                    e.preventDefault();
-                    toggle();
-                }}
+                onKeyDown={headerKeys(toggle)}
             >
                 {/* Its columns (the label, then tags, result, time, chevron) line up with the rows around it (transcript.css). */}
                 <span class="cmd-what">
@@ -1165,8 +1183,8 @@ function CommandCardContent(p: { tool: ToolBlock }) {
                 <span class="cmd-tags">
                     <Approved tool={t()} />
                     {/* Started in the background: how its task is doing, when the session still lists it. */}
-                    <Show when={task()} fallback={<Show when={t().input?.run_in_background === true && t().status === "ok"}><span class="cmd-tag badge" data-find-skip>Started in the background</span></Show>}>
-                        <span class="cmd-tag badge" data-find-skip>
+                    <Show when={task()} fallback={<Show when={t().input?.run_in_background === true && t().status === "ok"}><span class="cmd-tag cmd-bg" data-find-skip>Started in the background</span></Show>}>
+                        <span class="cmd-tag cmd-bg" data-find-skip>
                             {taskWord()}
                         </span>
                     </Show>

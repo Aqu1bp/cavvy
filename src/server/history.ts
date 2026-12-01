@@ -17,6 +17,7 @@ import { attachedPrompt } from "./attachments";
 import { fileDiff, trimInput, truncateText } from "./diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
 import { DELEGATE_TOOL } from "../agent/delegation";
+import { shownCompactSummary } from "../agent/compact";
 import { addNotice, noticesUpTo, savingRetry, turnNotice, type TurnNotice } from "../agent/session";
 import { eachLine, linesFromEnd } from "../util/lines";
 import { nextSlice } from "../util/slices";
@@ -948,7 +949,7 @@ export function replay(o: ReplayInput): Turn[] {
         if (si > 0 && !(i === 0 && o.from?.marked) && !midway) {
             // Before any prompt of its segment: what a search finds there leads here.
             const t = start(undefined, undefined, -1);
-            t.blocks.push({ t: "compact", id: o.newId(), summary: seg.summary ?? "", auto: false, ...(seg.idle ? { idle: true } : {}) });
+            t.blocks.push({ t: "compact", id: o.newId(), summary: shownCompactSummary(seg.summary), auto: false, ...(seg.idle ? { idle: true } : {}) });
             turn = undefined;
         }
         if (seg.imported && !midway) {

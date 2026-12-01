@@ -1085,6 +1085,20 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                             aria-controls={menuOpen() ? menuId : undefined}
                             aria-activedescendant={menu().length ? `${menuId}-${menuSel()}` : undefined}
                         />
+                        {/* Past its modest height the text scrolls: this opens it large (and closes it again). */}
+                        <Show when={expanded() || overflows()}>
+                            <button
+                                class="icon-btn icon-btn-sm composer-expand"
+                                title={withShortcut(expanded() ? "Collapse" : "Expand", "chat:expand")}
+                                aria-label={expanded() ? "Collapse the message box" : "Expand the message box"}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => toggleExpanded()}
+                            >
+                                <Show when={expanded()} fallback={<Maximize2 size={13} />}>
+                                    <Minimize2 size={13} />
+                                </Show>
+                            </button>
+                        </Show>
                 </div>
                 <div ref={bar} class="composer-bar">
                     <input
@@ -1144,20 +1158,6 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                     </Show>
                     </span>
                 </div>
-                {/* Past its modest height the text scrolls: this opens it large (and closes it again). */}
-                <Show when={expanded() || overflows()}>
-                    <button
-                        class="icon-btn icon-btn-sm composer-expand"
-                        title={withShortcut(expanded() ? "Collapse" : "Expand", "chat:expand")}
-                        aria-label={expanded() ? "Collapse the message box" : "Expand the message box"}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => toggleExpanded()}
-                    >
-                        <Show when={expanded()} fallback={<Maximize2 size={13} />}>
-                            <Minimize2 size={13} />
-                        </Show>
-                    </button>
-                </Show>
             </div>
             </div>
             {/* How full the context is (Home: only a plan near its limit), a few quiet words under the card; then what Home puts at its far end. */}
