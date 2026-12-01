@@ -12,7 +12,7 @@ const iso = isolate();
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { sessionWorktreeName } = await import("../src/server/runs");
-const { readMarker } = await import("../src/server/worktrees");
+const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
 const { OWN_WORKTREE_NOTE } = await import("../src/server/runtime");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
@@ -204,6 +204,28 @@ describe("session.create with a worktree of its own", () => {
         }
     }, 30_000);
 
+    test("one made on a branch already there (cavvy --worktree), looked at from another session: that branch's commits count", async () => {
+        const main = repo("kept-branch");
+        git(main, "branch", "cavvy/feat");
+        const side = join(folders, "kept-branch", "side");
+        git(main, "worktree", "add", "-q", side, "cavvy/feat");
+        writeFileSync(join(side, "feat.txt"), "earlier work\n");
+        git(side, "add", "feat.txt");
+        git(side, "commit", "-qm", "earlier work");
+        git(main, "worktree", "remove", side);
+        const wt = await enterSessionWorktree({ cwd: main, name: "feat" });
+        expect(readMarker(wt.path)?.ownBranch).toBe(false);
+        const engine = new Engine();
+        try {
+            const c = client(engine);
+            const there = (await engine.handle(c, "session.create", { cwd: main })) as SessionSnapshot;
+            const seen = await (engine.runtimes.get(there.state.id) as any).gitChanges({ scope: "branch", worktree: wt.path });
+            expect(seen.files.map((f: { path: string }) => f.path)).toEqual(["feat.txt"]);
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
     test("its window gone as it's made (a reload), before anything is sent: the worktree goes with the session", async () => {
         const main = repo("reloaded");
         const engine = new Engine({ unloadAfterMs: 10 });
@@ -238,8 +260,8 @@ describe("session.create with a worktree of its own", () => {
         };
         const gone = async (s: { c: never; id: string }) => {
             engine.dropClient(s.c);
+            // Closing ends once its worktree's cleanup has.
             await until(() => !engine.runtimes.has(s.id) && !(engine as any).closing.has(s.id));
-            await Bun.sleep(300);
         };
         try {
             // An ignored file a ! command made (no message for it).

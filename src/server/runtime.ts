@@ -88,7 +88,7 @@ import { gitChanges, gitLog, replyLines } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
 import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
 import { sessionInPlace, turnInPlace } from "../agent/turn-places";
-import { excludeManagedWorktrees, mainCheckoutOf } from "./worktrees";
+import { excludeManagedWorktrees, mainCheckoutOf, readMarker } from "./worktrees";
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
@@ -5655,7 +5655,9 @@ export class Runtime {
                 info = turnInPlace(info, place, rest.turnId!);
             } else if (other) {
                 // A new chat's own worktree against the main branch: from the commit it was made at, as its session counts it.
-                const since = rest.scope === "branch" && rest.base === undefined && sharedLocal(other.real) ? await startCommit(other) : undefined;
+                // Not one that took a branch already there (ownBranch false): that branch's earlier commits are its work too.
+                const shared = rest.scope === "branch" && rest.base === undefined ? sharedLocal(other.real) : undefined;
+                const since = shared && readMarker(shared.worktree)?.ownBranch !== false ? await startCommit(other) : undefined;
                 info = await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full, ...(since ? { since } : {}) }, undefined, { gitDir: other.gitDir });
             }
             else {
