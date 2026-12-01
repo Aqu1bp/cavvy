@@ -2506,7 +2506,8 @@ export class Engine {
      * A session whose worktree was removed with nothing in it as it was archived: its worktree made again, as it was,
      * before it's opened (after Undo, say). Its folder and Git entry's time (for #395's records), until it's opened.
      */
-    private async putBackWorktree(id: string): Promise<{ path: string; at?: number } | undefined> {
+    /** Nothing to put back: undefined at once, so an open with none goes on before anything else can (a delete). */
+    private putBackWorktree(id: string): Promise<{ path: string; at?: number }> | undefined {
         let run = this.puttingBack.get(id);
         if (!run) {
             const removed = readStore().unusedRemoved?.[id];
@@ -2530,12 +2531,10 @@ export class Engine {
             run = back().finally(() => this.puttingBack.delete(id));
             this.puttingBack.set(id, run);
         }
-        try {
-            return await run;
-        } catch (e) {
+        return run.catch((e) => {
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
             throw new RpcError(`This session's worktree was removed when it was archived, and couldn't be made again: ${(e as Error).message} The conversation is saved.`, "folder_missing");
-        }
+        });
     }
 
     private sessionWhere(id: string): { cwd: string; file?: string } {
@@ -4225,7 +4224,8 @@ export class Engine {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);
                 const loaded = this.runtimes.has(id);
-                const back = loaded ? undefined : await this.putBackWorktree(id);
+                const putting = loaded ? undefined : this.putBackWorktree(id);
+                const back = putting && (await putting);
                 const rt = this.openSession(id);
                 if (back) {
                     // Its own again (#395's records): the worktree made again is a new entry of Git's.
