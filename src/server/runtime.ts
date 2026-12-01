@@ -6485,6 +6485,8 @@ export class Runtime {
             await commit;
             this.ui.close();
             this.session.release();
+            // Nothing more of it is saved: whatever still reaches the session for a while doesn't keep this with it.
+            this.session.onSaving = undefined;
             // Its turns, for the next time it's opened (turn-store.ts): written once nothing more is (letting the
             // session go may note when it last worked). The logs as they are now, before another process can take
             // the session up: its index isn't written if they've changed by then.
