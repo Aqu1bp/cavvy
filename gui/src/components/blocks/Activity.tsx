@@ -740,15 +740,15 @@ function ToolRowContent(p: ToolRowProps) {
                         )}
                     </Show>
                     {!isLive(p.tool) && label().arg && " "}
+                    <Show when={p.also?.length}>
+                        <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
+                    </Show>
                     <Show when={!thumbs() && toolFile(p.tool)}>
                         {(f) => (
                             <span class="tcard-tools" data-find-skip>
                                 <OpenFileButton path={f().path} line={f().line} />
                             </span>
                         )}
-                    </Show>
-                    <Show when={p.also?.length}>
-                        <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
                     </Show>
                     <span class="tool-meta" data-find-skip={isLive(p.tool) || undefined}>
                         <Show when={p.activity && isLive(p.tool) && p.tool.job}>
