@@ -3744,6 +3744,15 @@ export class Runtime {
 
     /** Asked again since: an earlier answer is let go. */
     private workedInAsked = 0;
+    /**
+     * The worktree at `path` was made for it (a new chat's own, recorded once it's started): counted as its own from
+     * now, not once a turn ends, though it was looked for as it started.
+     */
+    addOwnWorktree(path: string, at: number) {
+        this.session.addMade(path, at);
+        this.updateWorkedIn();
+    }
+
     /** SessionState.workedIn read again (as the header shows the branches), set once it's known. */
     private updateWorkedIn() {
         const asked = ++this.workedInAsked;

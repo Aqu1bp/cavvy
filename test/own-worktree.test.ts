@@ -14,6 +14,7 @@ const { Engine } = await import("../src/server/engine");
 const { sessionWorktreeName } = await import("../src/server/runs");
 const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
 const { OWN_WORKTREE_NOTE } = await import("../src/server/runtime");
+const { madeWorktrees } = await import("../src/agent/worktree-owners");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
 
@@ -163,8 +164,7 @@ describe("session.create with a worktree of its own", () => {
             const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "add a todo file" } })) as SessionSnapshot;
             const rt = engine.runtimes.get(snap.state.id)! as any;
             const files = async () => (await rt.gitChanges({ scope: "branch" })).files.map((f: { path: string }) => f.path);
-            // Asked before the header has worked out whose the worktree is.
-            expect(rt.view.state.ownBranch).toBeUndefined();
+            // Asked at once, whatever the header has worked out by then.
             expect(await files()).toEqual([]);
             rt.updateWorkedIn();
             await until(() => rt.view.state.ownBranch === true);
@@ -199,6 +199,24 @@ describe("session.create with a worktree of its own", () => {
             // Merged into the main branch here: nothing it doesn't have, and it's that branch it's compared with.
             git(main, "merge", "-q", "--ff-only", "feat/todo");
             expect(await rt.gitChanges({ scope: "branch" })).toMatchObject({ files: [], base: { ref: "main" } });
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
+    test("recorded as its own after it started (a large repository's slower listing): counted so then, not once a turn ends", async () => {
+        const main = repo("late");
+        const wt = await enterSessionWorktree({ cwd: main, like: "late", detached: true });
+        const engine = new Engine();
+        try {
+            const rt = (await (engine as any).createSession(wt.cwd, { from: main })) as any;
+            // Its first look found nothing it made.
+            await Bun.sleep(500);
+            expect(rt.view.state.ownBranch).toBeUndefined();
+            const made = (await madeWorktrees(wt.path)).find((w: { path: string }) => realpathSync(w.path) === realpathSync(wt.path))!;
+            rt.addOwnWorktree(made.path, made.at);
+            await until(() => rt.view.state.ownBranch === true, 5000);
+            expect(rt.view.state.ownBranch).toBe(true);
         } finally {
             await engine.stop();
         }

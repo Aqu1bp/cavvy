@@ -1535,7 +1535,7 @@ export class Engine {
             const rt = await this.createSession(wt.cwd, { ...opts, from });
             // Its own, as a worktree one of its calls made is: the header counts its branch.
             const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
-            if (made) rt.session.addMade(made.path, made.at);
+            if (made) rt.addOwnWorktree(made.path, made.at);
             return rt;
         } catch (e) {
             await removeIfPristine({ main: wt.main, path: wt.path, ignoredIsWork: false }, this.o.log).catch(() => undefined);
