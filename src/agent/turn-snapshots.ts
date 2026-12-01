@@ -1233,13 +1233,16 @@ export class TurnSnapshots {
         // What changed in the folder between two turns (a pull, the person's own edits) is no turn's work: it's carried
         // into the start state where it happened, as what a move of HEAD brings in during a turn is.
         const between: { after: SnapshotTurn; move: BroughtMove }[] = [];
+        /** Every stretch between two turns could be read: then what changed in them is carried, whatever the file. */
+        let gapsKnown = !!start.root;
         if (start.root) {
             for (let i = 0; i + 1 < turns.length; i++) {
                 const a = turns[i]!.end, b = turns[i + 1]!.start;
+                if (!a?.tree || !b.tree) gapsKnown = false;
                 if (!a?.tree || !b.tree || a.tree === b.tree) continue;
                 const changed = new Map<string, TreeChange>();
                 for (const [path, d] of await this.differ(a, b, deadline)) {
-                    if ((allowed && !allowed.has(path)) || Object.hasOwn(a.skipped, path) || Object.hasOwn(b.skipped, path)) continue;
+                    if (Object.hasOwn(a.skipped, path) || Object.hasOwn(b.skipped, path)) continue;
                     changed.set(path, { path, ...d });
                 }
                 if (changed.size) between.push({ after: turns[i]!, move: { kind: "merge", base: "", theirs: "", between: changed } });
@@ -1267,13 +1270,24 @@ export class TurnSnapshots {
                 : [];
             const entries = gitDir ? trackedTurns.flatMap((t, i) => (t.moved ? t.moved.map((e) => ({ ...e, rangeIndex: i })) : read.filter((e) => e.rangeIndex === i))) : [];
             if (entries.length || between.length) {
-                const classified = entries.length ? await classifyReflogMoves(start.root, entries, deadline) : { moves: [], ownCommits: [] };
-                // Each turn's moves, then what changed before the next one began.
-                const at = (t: SnapshotTurn | undefined) => (t ? turns.indexOf(t) : -1);
-                const moves = [
-                    ...classified.moves.map((move) => ({ at: at(trackedTurns[move.rangeIndex ?? 0]), move })),
-                    ...between.map((b) => ({ at: at(b.after) + 0.5, move: b.move })),
-                ].sort((x, y) => x.at - y.at).map((m) => m.move);
+                const classified = entries.length ? await classifyReflogMoves(start.root, entries, deadline) : { moves: [], ownCommits: [], owns: [] };
+                // Each turn's moves and its own commits as they came, then what changed before the next one began.
+                const at = (i: number | undefined) => turns.indexOf(trackedTurns[i ?? 0]!);
+                const events: { key: [number, number, number]; move?: BroughtMove; own?: string }[] = [
+                    ...classified.moves.map((move, i) => ({ key: [at(move.rangeIndex), 0, i] as [number, number, number], move })),
+                    ...classified.owns.map((o) => ({ key: [at(o.rangeIndex), 0, o.before - 0.5] as [number, number, number], own: o.commit })),
+                    ...between.map((b) => ({ key: [turns.indexOf(b.after), 1, 0] as [number, number, number], move: b.move })),
+                ].sort((x, y) => x.key[0] - y.key[0] || x.key[1] - y.key[1] || x.key[2] - y.key[2]);
+                const moves: BroughtMove[] = [];
+                let made: string[] = [];
+                for (const ev of events) {
+                    if (ev.own) made.push(ev.own);
+                    else if (ev.move) {
+                        const { owns: _, ...move } = ev.move;
+                        moves.push(made.length ? { ...move, owns: made } : move);
+                        made = [];
+                    }
+                }
                 if (moves.length) {
                     hasExternalMoves = true;
                     await this.ensureLocated(deadline);
@@ -1411,7 +1425,10 @@ export class TurnSnapshots {
             const theirs = new Set(firstTurn.notOurs ?? []);
             for (const c of candidates) if (theirs.has(c.path) || inWorktree(c.path)) drop.add(c.path);
         } else {
-            for (const c of candidates) if (inWorktree(c.path) || (allowed && !allowed.has(c.path))) drop.add(c.path);
+            // Others' edits in the folder while a turn ran are theirs, unless a turn of this session changed the file too.
+            // Where a stretch between turns couldn't be read, only the files a turn changed: the rest may be from then.
+            const theirs = new Set(turns.flatMap((t) => t.notOurs ?? []));
+            for (const c of candidates) if (inWorktree(c.path) || (allowed && !allowed.has(c.path) && (!gapsKnown || theirs.has(c.path)))) drop.add(c.path);
         }
 
         const changes: Change[] = [];

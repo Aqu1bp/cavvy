@@ -77,6 +77,13 @@ export interface BroughtMove {
     baseRoot?: string;
     /** The commit HEAD was at before the move (on the first of a merge's several): where the start state is kept for a way back. */
     leaves?: string;
+    /**
+     * The turn's own commits made since the move before, oldest first. A commit holds the file whole: the turn's lines,
+     * and whatever of it wasn't the turn's then (left uncommitted before it, changed by hand between turns). So the
+     * start state as it was when each was made is kept: that, not the commit, is what such a commit would hold had
+     * the turn written nothing.
+     */
+    owns?: string[];
     /** A merge the turn concluded by hand: where both sides changed the same lines, its resolution is the turn's work. */
     byHand?: true;
     /**
@@ -86,6 +93,13 @@ export interface BroughtMove {
      * session's (as they are now, against how the session found them).
      */
     between?: ReadonlyMap<string, TreeChange>;
+}
+
+/** One of the turn's own commits, and where among the moves it was made: before the move at index `before`. */
+export interface OwnCommit {
+    commit: string;
+    before: number;
+    rangeIndex?: number;
 }
 
 /** One file's entry as diff-tree reports it, before and after a commit transition. */
@@ -244,10 +258,13 @@ export async function classifyReflogMoves(
     entries: readonly ReflogEntry[],
     deadline: number,
     pin?: { gitDir: string; real: string },
-): Promise<{ moves: BroughtMove[]; ownCommits: [string, string][] }> {
+): Promise<{ moves: BroughtMove[]; ownCommits: [string, string][]; owns: OwnCommit[] }> {
     const moves: BroughtMove[] = [];
     const ownCommits: [string, string][] = [];
-    if (!entries.length) return { moves, ownCommits };
+    const owns: OwnCommit[] = [];
+    /** Its own commits since the last move: the next one's (BroughtMove.owns). */
+    let since: string[] = [];
+    if (!entries.length) return { moves, ownCommits, owns };
 
     const visited = new Set<string>();
     const created = new Set<string>();
@@ -263,7 +280,8 @@ export async function classifyReflogMoves(
     /** A move of the entry `e`: its turn, and (on its first) where HEAD was. */
     let left: ReflogEntry | undefined;
     const add = (e: ReflogEntry, move: BroughtMove, from = e.from) => {
-        moves.push({ ...move, ...(left !== e ? { leaves: from } : {}), ...(e.rangeIndex !== undefined ? { rangeIndex: e.rangeIndex } : {}) });
+        moves.push({ ...move, ...(left !== e ? { leaves: from } : {}), ...(e.rangeIndex !== undefined ? { rangeIndex: e.rangeIndex } : {}), ...(since.length ? { owns: since } : {}) });
+        since = [];
         left = e;
     };
     const roots = (e: ReflogEntry) => ({ ...(rootOf(e.to) !== e.to ? { root: rootOf(e.to) } : {}), ...(rootOf(e.from) !== e.from ? { baseRoot: rootOf(e.from) } : {}) });
@@ -309,6 +327,8 @@ export async function classifyReflogMoves(
         // Turn's own commits (and continuing a rebase started in an earlier turn).
         if (OWN_COMMIT.test(e.msg) || REBASE_CONTINUE.test(e.msg)) {
             ownCommits.push([e.from, e.to]);
+            owns.push({ commit: e.to, before: moves.length, ...(e.rangeIndex !== undefined ? { rangeIndex: e.rangeIndex } : {}) });
+            since.push(e.to);
             created.add(e.to);
             madeOn.set(e.to, e.from);
             visited.add(e.to);
@@ -322,9 +342,12 @@ export async function classifyReflogMoves(
             continue;
         }
 
-        // Reset: skip resets that only undo commits created within this same span.
+        // Reset: one that only undoes the turn's own commits (back down the commits it made, one on the other) brings
+        // nothing in. Not one that also drops what came in under them (a merge or a rebase it committed on top of).
         if (/^reset:/.test(e.msg)) {
-            if (created.has(e.from) && (visited.has(e.to) || created.has(e.to))) {
+            let under: string | undefined = e.from;
+            for (let n = 0; n < 4096 && under !== undefined && under !== e.to; n++) under = madeOn.get(under);
+            if (under === e.to) {
                 visited.add(e.to);
                 continue;
             }
@@ -361,7 +384,7 @@ export async function classifyReflogMoves(
         visited.add(e.to);
     }
 
-    return { moves, ownCommits };
+    return { moves, ownCommits, owns };
 }
 
 /**
@@ -602,6 +625,13 @@ export async function transportBaseline(o: {
     /** The start state as HEAD left each commit, within one turn: back there, it's that again. */
     const leftAt = new Map<string, { baseline: Map<string, BaselineEntry>; conflicts: Set<string>; applied: number; moved: Set<string> }>();
     let turnOf: number | undefined;
+    /** The start state as each of the turn's own commits was made (BroughtMove.owns). */
+    const madeAt = new Map<string, Map<string, BaselineEntry>>();
+    /** A file as one of its own commits would hold it had the turn written nothing; `otherwise` where that isn't known. */
+    const heldBy = (commit: string, p: string, otherwise: Entry | undefined) => {
+        const then = madeAt.get(commit);
+        return then ? (then.has(p) ? then.get(p)!.entry : startOf.get(p)) : otherwise;
+    };
 
     const loadBlobs = async (oids: readonly string[], env: Record<string, string>): Promise<void> => {
         const missing = [...new Set(oids.filter((id) => !blobCache.has(id) && !syntheticBlobs.has(id) && !o.extraBlobs?.has(id)))];
@@ -616,6 +646,10 @@ export async function transportBaseline(o: {
 
     for (const move of o.moves) {
         if (Date.now() >= o.deadline) break;
+        if (move.owns) {
+            const now = new Map(baseline);
+            for (const commit of move.owns) madeAt.set(commit, now);
+        }
         if (move.between || move.rangeIndex !== turnOf) leftAt.clear();
         turnOf = move.rangeIndex;
         if (move.leaves) leftAt.set(move.leaves, { baseline: new Map(baseline), conflicts: new Set(conflicts), applied: applied.length, moved: new Set(moved) });
@@ -738,12 +772,14 @@ export async function transportBaseline(o: {
                 moved = new Set(back.moved);
                 continue;
             }
-            // Each side without the turn's own commits there: what those did to a file stays the turn's work.
+            // Each side without the turn's own commits there: what those did to a file stays the turn's work. A file its
+            // commits changed is taken as they'd hold it had the turn written nothing (heldBy): with what of it wasn't
+            // the turn's when it was committed, which stays behind there too, and without what changed in it since.
             const there = move.root && move.root !== move.theirs ? await diffTreeEntries(o.root, move.root, move.theirs, o.deadline, o.pin) : undefined;
             const here = move.baseRoot && move.baseRoot !== move.base ? await diffTreeEntries(o.root, move.baseRoot, move.base, o.deadline, o.pin) : undefined;
             if (there?.size || here?.size) {
                 const raw = incoming;
-                incoming = new Map(paths.map((p) => [p, { path: p, old: here?.has(p) ? here.get(p)!.old : raw.get(p)!.old, now: there?.has(p) ? there.get(p)!.old : raw.get(p)!.now }]));
+                incoming = new Map(paths.map((p) => [p, { path: p, old: here?.has(p) ? heldBy(move.base, p, baseline.get(p)?.entry) : raw.get(p)!.old, now: there?.has(p) ? heldBy(move.theirs, p, there.get(p)!.old) : raw.get(p)!.now }]));
             }
         }
 
