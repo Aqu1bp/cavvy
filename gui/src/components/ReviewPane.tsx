@@ -1226,6 +1226,14 @@ function DiffReader(p: { handle: SessionHandle }) {
                             </div>
                         )}
                     </Show>
+                    {/* External Git history excluded from this turn or session view (merges, pulls, rebases, switches, resets). */}
+                    <Show when={shownScope() !== "cavvy" && git()?.setAside}>
+                        {(line) => (
+                            <div class="note selectable" role="status">
+                                <span class="note-body">{line()}</span>
+                            </div>
+                        )}
+                    </Show>
                     {/* A problem with the turn's snapshot, in one line; what Git or the snapshot said, on hover. */}
                     <Show when={shownScope() !== "cavvy" && (git()?.incomplete || git()?.notes?.length) ? incompleteLine(git()?.notes) : undefined}>
                         {(line) => (

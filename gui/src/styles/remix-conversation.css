@@ -1319,6 +1319,7 @@ pre.cmd-out {
     color: var(--amber);
     font-size: calc(12 * var(--sp));
 }
+.chg-note.muted { color: var(--text-3); }
 
 /* ---------- live line ---------- */
 

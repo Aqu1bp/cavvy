@@ -10,7 +10,7 @@ import { liveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
 import { linesLabel, linesPhrase, splitComments } from "../lib/review-comments";
 import { prefs } from "../state/prefs";
-import { fetchGitChanges, type GitView } from "../state/changes";
+import { fetchGitChanges, gitRefreshGen, sessionReadReady, type GitView } from "../state/changes";
 import { openInEditor, openReview, openWorktreeReview } from "../state/actions";
 import { findReveal, setViewedImage } from "../state/ui";
 import { imagesReady, promptImages, wholePromptImages, type PromptImage } from "../state/images";
@@ -18,7 +18,7 @@ import { ActivityGroup, groupBlocks, Stat, Thinking, WorkRun, type Item } from "
 import { Markdown } from "./blocks/Markdown";
 import { CopyButton, Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { activate, app, awayMachine, handleFor, loadTurn, restoredFrom, toast } from "../state/app";
+import { activate, app, awayMachine, handleFor, loadTurn, restoredFrom, sessionEpoch, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
@@ -364,41 +364,27 @@ export function SplitPath(p: { path: string; cwd?: string }) {
 
 const FILES_SHOWN = 6;
 
-/** What a changes card keeps of a turn's recorded diff: the file list, without the hunks. */
-type Recorded = Pick<GitView, "repo" | "turnId" | "error" | "snapshotAvailable" | "incomplete" | "notes" | "more" | "places" | "others"> & { files: Changed[] };
-/**
- * Turns' recorded diffs, by session and snapshot. A finished turn's never changes, so a card
- * mounted again (switching back to the session) has it at once instead of asking the server to
- * diff the turn again and sending every hunk (megabytes for a turn that touched hundreds of files).
- */
-const recordedTurns = new Map<string, Recorded>();
+const recordedTurns = new Map<string, GitView>();
 const RECORDED_KEPT = 400;
-
-function summarize(view: GitView): Recorded {
-    const { repo, turnId, error, snapshotAvailable, incomplete, notes, more, places, others } = view;
-    return { repo, turnId, error, snapshotAvailable, incomplete, notes, more, places, others, files: view.files.map((f) => ({ path: f.path, status: f.status, added: f.added, removed: f.removed, line: firstChangedLine(f), ...(f.pathToken ? { pathToken: f.pathToken } : {}) })) };
-}
 
 /** `branch`: the session's own folder's, for its row when the turn worked in other places too. */
 function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
-    // Loaded once the turn has ended, while later turns run too (a steered or queued one): the server answers once its
-    // closing snapshot is saved (TurnSnapshots.settled). An answer without it is asked for again when the session's idle.
     const [again, setAgain] = createSignal(0);
-    const snapshotKey = createMemo<string | undefined>(() => (p.turn.snapshotId === undefined ? undefined : JSON.stringify([p.sessionId, p.turn.snapshotId, again()])));
-    const [snapshot] = createResource(snapshotKey, (asked) => {
-        const [id, turnId] = JSON.parse(asked) as [string, number];
-        const key = JSON.stringify([id, turnId]);
+    const snapshotKey = createMemo(() => {
+        const turnId = p.turn.snapshotId;
+        const h = handleFor(p.sessionId);
+        if (turnId === undefined || (h && !sessionReadReady(h))) return undefined;
+        return { id: p.sessionId, turnId, key: `${p.sessionId}\0${turnId}\0${sessionEpoch()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}`, again: again() };
+    });
+    const [snapshot] = createResource(snapshotKey, ({ id, turnId, key }) => {
         const kept = recordedTurns.get(key);
         if (kept) return { id, turnId, view: kept };
-        return fetchGitChanges(id, "turn", undefined, undefined, turnId).then((view) => {
-            const summary = summarize(view);
-            // Only a complete result: after an error or an incomplete read the next card to mount asks again.
+        return fetchGitChanges(id, "turn", undefined, undefined, turnId, undefined, undefined, { summary: true }).then((view) => {
             if (!view.error && !view.incomplete) {
-                recordedTurns.delete(key);
-                recordedTurns.set(key, summary);
+                recordedTurns.set(key, view);
                 if (recordedTurns.size > RECORDED_KEPT) recordedTurns.delete(recordedTurns.keys().next().value!);
             }
-            return { id, turnId, view: summary };
+            return { id, turnId, view };
         });
     });
     const recorded = () => snapshot()?.id === p.sessionId && snapshot()?.turnId === p.turn.snapshotId ? snapshot()?.view : undefined;
@@ -419,7 +405,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     // The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
     // the repository): then those edits.
     const snapshotDiff = () => captured() && recorded()?.snapshotAvailable && !(recorded()!.files.length === 0 && !recorded()!.more && edits().length > 0);
-    const files = createMemo<Changed[]>(() => snapshotDiff() ? recorded()!.files : edits());
+    const files = createMemo<Changed[]>(() => (snapshotDiff() ? recorded()!.files.map((f) => ({ ...f, line: f.at ?? firstChangedLine(f) })) : edits()));
     /**
      * The snapshot was read and found nothing of the turn's edits (they're where Git doesn't look): they're shown from
      * the edits themselves, with no view of them to review, so a file opens in the editor.
@@ -603,6 +589,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                         </div>
                     </Match>
                 </Switch>
+                {snapshotDiff() && recorded()?.setAside ? <p class="chg-note muted">{recorded()!.setAside}</p> : null}
                 <Show when={shared()}>
                     {(line) => (
                         <p class="chg-note">

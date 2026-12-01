@@ -17,22 +17,29 @@ let places: unknown[] | undefined;
 let ownFiles = true;
 /** Who else worked in the session's folder while the turn ran, as the server records them. */
 let alsoHere: unknown[] | undefined;
+let setAside: string | undefined;
+let fileList: unknown[] | undefined;
+const [sessionEpoch, setSessionEpoch] = solid.createSignal(0);
+const [gitRefreshGen, setGitRefreshGen] = solid.createSignal(0);
+const [ignoreWs, setIgnoreWs] = solid.createSignal(true);
+const prefs = { get reviewIgnoreWhitespace() { return ignoreWs(); } };
 const worktreeReviews: unknown[][] = [];
 const hunk = { header: "@@ -1,1 +1,1 @@", oldStart: 1, newStart: 4, lines: [{ kind: "add", text: "x", newLine: 4 }] };
 const fetchGitChanges = async (...args: unknown[]) => {
     calls.push(args);
     if (fail) return { repo: true, turnId: args[4], error: "git failed", files: [] };
-    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: incomplete ? ["Couldn't read the snapshot."] : [], more: 0, places, others: alsoHere, files: ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : [] };
+    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: incomplete ? ["Couldn't read the snapshot."] : [], setAside, more: 0, places, others: alsoHere, files: fileList ?? (ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : []) };
 };
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
     RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview() {}, openInEditor() {},
     openWorktreeReview: (...args: unknown[]) => void worktreeReviews.push(args),
+    handleFor: () => undefined, sessionReadReady: () => true, sessionEpoch, gitRefreshGen, prefs,
     ...turnPlaces, agentProvider, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
     // The card's "+a −d" (blocks/DiffView.tsx Counts): only the sides that changed.
     Counts: (p: { added?: number; removed?: number }) => { const n = node("counts"); n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); return n; },
     // The design's "+a −d" (blocks/Activity.tsx Stat), as Counts above.
-    Stat: (p: { added?: number; removed?: number }) => { const n = node("stat"); n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); return n; },
+    Stat: (p: { added?: number; removed?: number }) => { const n = node("stat"); solid.createEffect(() => { n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); }); return n; },
     ExternalLink: stub,
     FileDiff: stub, SquareArrowOutUpRight: stub, Folder: stub, FolderGit2: stub, Info: stub, AlertTriangle: stub, ProviderIcon: stub, SplitPath: (p: { path: string }) => { const n = node("path"); n.text = p.path; return n; },
 });
@@ -279,4 +286,39 @@ test("a place whose summary failed offers no review: it would open its whole bra
     card.dispose();
     places = undefined;
     ownFiles = true;
+});
+
+test("server restart/update (new epoch), whitespace toggle, and refresh invalidate kept turn cards and render setAside", async () => {
+    calls.length = 0;
+    fileList = [{ path: "src/a.ts", status: "modified", added: 79, removed: 12, at: 1, hunks: [] }];
+    const card = mount(95);
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(text(card.root)).toContain("+79");
+    expect(text(card.root)).not.toContain("Excludes changes");
+
+    // Server updates under the open window (new epoch): card refetches and displays updated counts + setAside.
+    fileList = [{ path: "src/a.ts", status: "modified", added: 3, removed: 0, at: 1, hunks: [] }];
+    setAside = "Excludes changes from a merge.";
+    setSessionEpoch((n) => n + 1);
+    await settle();
+    expect(calls).toHaveLength(2);
+    expect(text(card.root)).toContain("+3");
+    expect(text(card.root)).not.toContain("+79");
+    expect(text(card.root)).toContain("Excludes changes from a merge.");
+
+    // Whitespace toggle invalidates and refetches.
+    setIgnoreWs(false);
+    await settle();
+    expect(calls).toHaveLength(3);
+
+    // Manual refresh invalidates and refetches.
+    setGitRefreshGen((n) => n + 1);
+    await settle();
+    expect(calls).toHaveLength(4);
+
+    card.dispose();
+    fileList = undefined;
+    setAside = undefined;
+    setIgnoreWs(true);
 });

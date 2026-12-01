@@ -104,7 +104,7 @@ function lastEnded(turns: readonly Turn[]): string | undefined {
 
 const [outside, setOutside] = createSignal(0);
 /** Refresh asked for (or a commit made): This session is read again on it, not on the rest of changedOutside(). */
-const [refreshed, setRefreshed] = createSignal(0);
+export const [gitRefreshGen, setRefreshed] = createSignal(0);
 /** Refresh every mounted git view after a user commits. */
 export const refreshGitChanges = () => batch(() => (setOutside((n) => n + 1), setRefreshed((n) => n + 1)));
 let watching = false;
@@ -139,7 +139,7 @@ export function useGitChanges(handle: () => SessionHandle, scope: () => GitScope
     const ended = createMemo(() => (scope() === "session" ? lastEnded(handle().view.turns) : undefined));
     return createResource(
         // `side`: its side chat's turns change the same folder (and it needn't be on screen): read again as one starts and ends.
-        () => sessionReadReady(handle()) && (scope() === "session" ? { id: handle().id, scope: scope(), worktree: worktree(), ws: prefs.reviewIgnoreWhitespace, ended: ended(), refreshed: refreshed() } : { id: handle().id, scope: scope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commit(), ws: prefs.reviewIgnoreWhitespace, n: handle().view.state.filesChanged, busy: handle().view.state.busy, side: handle().view.state.sideChat?.status, outside: changedOutside() }),
+        () => sessionReadReady(handle()) && (scope() === "session" ? { id: handle().id, scope: scope(), worktree: worktree(), ws: prefs.reviewIgnoreWhitespace, ended: ended(), refreshed: gitRefreshGen() } : { id: handle().id, scope: scope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commit(), ws: prefs.reviewIgnoreWhitespace, n: handle().view.state.filesChanged, busy: handle().view.state.busy, side: handle().view.state.sideChat?.status, outside: changedOutside() }),
         (asked) => fetchGitChanges(asked.id, asked.scope, "base" in asked ? asked.base : undefined, undefined, "turnId" in asked ? asked.turnId : undefined, asked.worktree, undefined, { commit: "commit" in asked ? asked.commit : undefined, why: JSON.stringify(asked), summary: o.summary, first: o.first }),
     );
 }
