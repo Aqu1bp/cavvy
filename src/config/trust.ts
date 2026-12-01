@@ -12,11 +12,11 @@
 import { createHash } from "crypto";
 import { existsSync, realpathSync } from "fs";
 import { homedir } from "os";
-import { basename, dirname, join, resolve } from "path";
+import { basename, dirname, join, relative, resolve } from "path";
 import { readJsonCached, readJsonForUpdate, writeJson } from "./settings";
 import { cavvyHome, paths } from "./paths";
 import { LEGACY } from "./legacy";
-import { localFolderOf } from "./shared-local";
+import { localFolderOf, sharedLocal } from "./shared-local";
 import { isInside } from "../util/files";
 import { readAgentConfig } from "../providers/registry";
 import { AGENT_CLIS, agentCli } from "../backends/defs";
@@ -191,7 +191,8 @@ export function projectConfigSummary(cwd: string, has: (path: string) => boolean
     const shared = localFolderOf(cwd);
     const local = shared === cwd ? undefined : paths.localSettings(cwd);
     if (!local) own("settings.local.json");
-    else if (!isTrusted(shared) && existsSync(local)) found.push(`${basename(dirname(local))}/settings.local.json`);
+    // Named from the main checkout's folder (alpha/.cavvy/…): it isn't in the worktree the prompt is for.
+    else if (!isTrusted(shared) && existsSync(local)) found.push(relative(dirname(sharedLocal(cwd)?.main ?? shared), local));
     if (has(paths.projectMcp(cwd))) found.push(".mcp.json");
     own("commands", "/");
     own("agents", "/");

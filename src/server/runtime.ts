@@ -546,7 +546,7 @@ export function modelSummary(m: ModelInfo): ModelSummary {
 }
 
 /** What a session made in a worktree of its own is told, with every model: the worktree starts on no branch. */
-export const OWN_WORKTREE_NOTE = "This session works in a git worktree made for it, which starts on no branch (a detached HEAD). Before your first commit, create a branch named for the work (`git switch -c <name>`), following the repository's conventions for branch names if it has any.";
+export const OWN_WORKTREE_NOTE = "This session works in a git worktree made for it, which starts on no branch (a detached HEAD). Before your first commit, create a branch named for what the change does (`git switch -c <name>`), not after the worktree's folder (named from the first message), following the repository's conventions for branch names if it has any.";
 
 export class Runtime {
     readonly session: Session;

@@ -1918,7 +1918,7 @@ export class Engine {
         let rt: Runtime;
         try {
             // Its worktree removed, say: its tools, shells and hooks would all fail there.
-            if (!isDir(session.meta.cwd)) throw new RpcError(`This session's folder, ${session.meta.cwd}, no longer exists (if it was a worktree, it was removed; its branch is still in the repository). The conversation is saved, but it can't be opened without its folder.`, "folder_missing");
+            if (!isDir(session.meta.cwd)) throw new RpcError(`This session's folder, ${session.meta.cwd}, no longer exists. The conversation is saved, but it can't be opened without its folder.`, "folder_missing");
             const ws = this.workspaceFor(session.meta.cwd);
             rt = new Runtime(this, ws, session, { mode: this.defaultMode(ws), resumed: true });
         } catch (e) {
@@ -2586,7 +2586,7 @@ export class Engine {
                 // Made again before (its session's open failed after, say): that one, not another made in its folder since.
                 if (isDir(removed.path)) {
                     const at = (await entry())?.at;
-                    if (removed.restoredAt === undefined || at !== removed.restoredAt) throw new RpcError("Another worktree is in its folder now.", "path_exists");
+                    if (removed.restoredAt === undefined || at !== removed.restoredAt) throw new RpcError("Something else is in its folder now.", "path_exists");
                     return { path: removed.path, at };
                 }
                 await restoreWorktree(removed, this.o.log);

@@ -316,7 +316,7 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
         try {
             expect(await u.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true, unused: true })).toMatchObject({ removed: true });
             await enterSessionWorktree({ cwd: u.main, name: "reused" });
-            await expect(u.call("session.open")).rejects.toMatchObject({ code: "folder_missing", message: expect.stringContaining("Another worktree is in its folder") });
+            await expect(u.call("session.open")).rejects.toMatchObject({ code: "folder_missing", message: expect.stringContaining("Something else is in its folder") });
         } finally { await u.engine.stop(); }
     });
 

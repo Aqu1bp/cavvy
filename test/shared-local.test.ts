@@ -110,7 +110,7 @@ test("a session worktree asks for trust over the main checkout's file only while
     mkdirSync(join(untrusted, ".cavvy"));
     writeFileSync(join(untrusted, ".cavvy", "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash(*)"] } }));
     const inner = (await enterSessionWorktree({ cwd: untrusted, name: "chat" })).path;
-    expect(projectConfigSummary(inner)).toEqual([".cavvy/settings.local.json"]);
+    expect(projectConfigSummary(inner)).toEqual(["untrusted/.cavvy/settings.local.json"]);
 });
 
 test("a file that turns up later in an untrusted main checkout isn't taken in full in a worktree trusted for having nothing", async () => {
