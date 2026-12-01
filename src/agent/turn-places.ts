@@ -859,7 +859,9 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     // Every one of them (not a list cut at its first 300), names only; a file moved, both its names.
     const open = turn.files ? undefined : await inTime(gitChanges(w.real, { scope: "uncommitted", names: true }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
     if (!turn.files && !open?.repo) return place;
-    const candidates = turn.files ? [...turn.files] : [...new Set([...ownFiles, ...(open!.allNames ?? [])])];
+    // And what the session's earlier turns left changed there: one this turn put back (a checkout of the files, a stash)
+    // isn't among what's uncommitted now.
+    const candidates = turn.files ? [...turn.files] : [...new Set([...ownFiles, ...(open!.allNames ?? []), ...(turn.prior?.entries.keys() ?? [])])];
     const during = await writtenSince(w, candidates, turn.since, deadline);
     const written = (p: string) => during === undefined || during.has(p);
     const mine = candidates.filter((p) => (turn.files ? written(p) : !turn.theirs?.has(p) && (ownFiles.has(p) || written(p))));

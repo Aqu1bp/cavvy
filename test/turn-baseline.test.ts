@@ -864,7 +864,7 @@ describe("table of cases — all four surfaces agree", () => {
         expect(sess.setAside).toBe("Excludes changes from a reset.");
     });
 
-    test("27. another worktree: merge-only session returns setAside, and between-turn pull on a touched file is preserved", async () => {
+    test("27. another worktree: merge-only session returns setAside, and what a merge between turns brings into a touched file is not the session's", async () => {
         // (a) Every turn in wt is merge-only -> sessionInDiff still returns setAside.
         const { cwd, snapshots } = setupRepo({ "a.txt": "top\nmid\nbot\n", "b.txt": "b0\n" });
         const wtOnly = join(cwd, ".claude", "worktrees", "wt-merge-only");
@@ -907,7 +907,7 @@ describe("table of cases — all four surfaces agree", () => {
 
         const wt2GitDir = git(wt2, ["rev-parse", "--absolute-git-dir"]).out.trim();
         const sess2 = await snapshots.sessionInDiff({ real: realpathSync(wt2), gitDir: wt2GitDir }, (p) => p === wt2, {});
-        expect(sess2.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 2, 0], ["b.txt", 1, 0]]);
+        expect(sess2.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0], ["b.txt", 1, 0]]);
     });
 
     test("28. another worktree: unrelated fast-forward does not drop an uncommitted edit to a filtered file", async () => {
