@@ -9,7 +9,7 @@ import { now } from "../lib/clock";
 import { plural, tokens } from "../lib/format";
 import { meterOf, planTitle, resetsBrief, windowTone } from "../lib/limits";
 import { costText, emptyText, liftsAt, rangeLabel, usd } from "../lib/usage-limits";
-import { scopedSummary } from "../lib/rail-plans";
+import { scopedSummary, windowRow } from "../lib/rail-plans";
 import { axisTicks, byAccount, pct, periodName, processed, share, sourceOf, SOURCES, type AccountTotal } from "../lib/usage";
 import { Segmented } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -79,9 +79,12 @@ function PlanLimitsGroup() {
                                 </Show>
                             </div>
                             <For each={m!.windows}>
-                                {(w) => (
+                                {(w, i) => (<>
+                                    <Show when={windowRow(w).group && windowRow(w).group !== windowRow(m!.windows[i() - 1] ?? { label: "" }).group}>
+                                        <div class="limit-group">{windowRow(w).group}</div>
+                                    </Show>
                                     <div class="row limit-row" data-tone={windowTone(w)}>
-                                        <span class="limit-label">{w.label}</span>
+                                        <span class="limit-label">{windowRow(w).label}</span>
                                         {/* At its limit, full (as the rail's card draws it), whatever share the CLI last gave: the figure has that.
                                             One that has reset since the report: empty, as usage started again then. */}
                                         <span class="bar" data-tone={TONE[windowTone(w)]} role="meter" aria-label={`${w.label} limit used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={w.reset ? undefined : barShare(w)} aria-valuetext={w.reset ? `Reset ${w.reset}` : undefined}>
@@ -90,7 +93,7 @@ function PlanLimitsGroup() {
                                         <span class="limit-pct num">{w.reset ? "" : w.pct !== undefined ? `${w.pct}%` : w.reached ? "Full" : "—"}</span>
                                         <span class="limit-reset">{w.reset ? `Reset ${w.reset}` : w.resets ? `Resets ${resetsBrief(w.resets)}` : ""}</span>
                                     </div>
-                                )}
+                                </>)}
                             </For>
                         </div>
                     )}

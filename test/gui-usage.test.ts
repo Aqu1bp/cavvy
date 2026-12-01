@@ -7,7 +7,7 @@ import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as usage from "../gui/src/lib/usage";
 import * as limits from "../gui/src/lib/limits";
 import * as usageLimits from "../gui/src/lib/usage-limits";
-import { scopedSummary } from "../gui/src/lib/rail-plans";
+import { scopedSummary, windowRow } from "../gui/src/lib/rail-plans";
 import { plural, tokens } from "../gui/src/lib/format";
 import { planLimitKey } from "../src/server/protocol";
 import type { UsageSummary, UsageTotals } from "../src/server/protocol";
@@ -33,7 +33,7 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
     const source = readFileSync(new URL("../gui/src/components/UsageView.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
     const compiled = transformSync(source, { filename: "UsageView.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
-    const scope = { renderer, ...solid, ...usage, ...limits, ...usageLimits, scopedSummary, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
+    const scope = { renderer, ...solid, ...usage, ...limits, ...usageLimits, scopedSummary, windowRow, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
         app: { limits: limitReports, providers }, windowMachine: undefined, refreshLimits: async () => { limitRefreshes++; }, checkLimits: async () => { limitChecks++; },
         noModel: () => noModel, setSettingsTab: (t: string) => void tabs.push(t),
         rpc: { call: (method: string, params: any) => { requests.push({ method, params }); return call(method, params); } },

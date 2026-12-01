@@ -368,6 +368,8 @@ const ANTIGRAVITY: AgentCliDef = {
         resolvesUnknownCommands: false,
         // Its own /compact, sent as a prompt; it compacts by itself otherwise (agy-1.5.17-acp-compact.jsonl).
         compact: "command",
+        // Its own /usage in print mode, without a turn (agents.ts agyUsage): each model group's weekly and 5-hour limits.
+        planLimits: "status-call",
     },
 };
 
