@@ -19,7 +19,7 @@ import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
 import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, placeBaselines, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
-import { classifyReflogMoves, diffTreeEntries, nonByteComparable, normalizeLf, readReflogEntries, reflogStamp, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type BroughtMove, type ReflogEntry, type ResetDecision, type TreeChange } from "./turn-baseline";
+import { classifyReflogMoves, commitsIn, diffTreeEntries, madeIn, nonByteComparable, normalizeLf, readReflogEntries, reflogStamp, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type BroughtMove, type ReflogEntry, type ResetDecision, type TreeChange } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -972,6 +972,12 @@ export class TurnSnapshots {
         return owned?.latest;
     }
 
+    /** The turns that changed files in another worktree (the folder `same` says is its), each with its number in the session. */
+    async turnsIn(same: (path: string) => boolean): Promise<{ id: number; prompt: string; startedAt: number; endedAt?: number; n: number }[]> {
+        await this.settled();
+        return this.shown().flatMap((t, i) => (t.end && t.places?.some((p) => p.files !== 0 && same(p.path)) ? [{ id: t.id, prompt: t.prompt, startedAt: t.startedAt, endedAt: t.endedAt, n: i + 1 }] : []));
+    }
+
     /**
      * What the session did in another worktree, by the folder `same` says is its: from where its first turn there began,
      * the files its turns there changed.
@@ -1270,13 +1276,43 @@ export class TurnSnapshots {
                 : [];
             const entries = gitDir ? trackedTurns.flatMap((t, i) => (t.moved ? t.moved.map((e) => ({ ...e, rangeIndex: i })) : read.filter((e) => e.rangeIndex === i))) : [];
             if (entries.length || between.length) {
-                const classified = entries.length ? await classifyReflogMoves(start.root, entries, deadline) : { moves: [], ownCommits: [], owns: [] };
+                // What the person committed or merged between two turns, where a turn then switched or reset: see
+                // classifyReflogMoves. `gap`: after which of `turns`.
+                const byPerson = gitDir && turns.length > 1 && entries.some((e) => /^(?:checkout|reset):/.test(e.msg))
+                    ? madeIn(await readReflogEntries(gitDir, {
+                        ranges: turns.slice(0, -1).map((t, i) => {
+                            const from = t.end?.reflog, to = turns[i + 1]!.start.reflog;
+                            return from && to && t.endedAt !== undefined ? { start: from, end: to, span: [t.endedAt, turns[i + 1]!.startedAt] as const } : { skip: true as const };
+                        }),
+                    }), (e) => e.rangeIndex ?? 0)
+                    : [];
+                const byHand = commitsIn(byPerson);
+                // Such a commit holds a file as the stretch left it only where it took the stretch's change to it: a file
+                // changed after the commit (not in it, or in it as the turn before left it), it holds as it was before.
+                const held = new Map<BroughtMove, BroughtMove>();
+                for (const b of between) {
+                    const mine = byHand.filter((e) => e.gap === turns.indexOf(b.after));
+                    if (!mine.length) continue;
+                    // From where HEAD was as the stretch began: what a merge made before the commit brought is in it too.
+                    const took = await diffTreeEntries(start.root, byPerson.find((e) => e.gap === mine[0]!.gap)!.from, mine.at(-1)!.to, deadline);
+                    const paths: string[] = [], part: [string, Entry | undefined][] = [];
+                    for (const [p, d] of b.move.between!) {
+                        const has = took.get(p);
+                        if (!has || sameEntry(has.now, d.old)) paths.push(p);
+                        else if (!sameEntry(has.now, d.now)) part.push([p, has.now]);
+                    }
+                    if (paths.length || part.length) held.set(b.move, { ...b.move, heldBefore: { commits: mine.map((e) => e.to), paths, part } });
+                }
                 // Each turn's moves and its own commits as they came, then what changed before the next one began.
                 const at = (i: number | undefined) => turns.indexOf(trackedTurns[i ?? 0]!);
+                // Read in that order too: each turn's entries, then what was made by hand after it.
+                const inOrder = byPerson.length ? [...entries.map((e) => ({ e, k: at(e.rangeIndex) * 2 })), ...byPerson.map((e) => ({ e, k: e.gap! * 2 + 1 }))].sort((x, y) => x.k - y.k).map((x) => x.e) : entries;
+                const classified = entries.length ? await classifyReflogMoves(start.root, inOrder, deadline) : { moves: [], ownCommits: [], owns: [] };
                 const events: { key: [number, number, number]; move?: BroughtMove; own?: string }[] = [
-                    ...classified.moves.map((move, i) => ({ key: [at(move.rangeIndex), 0, i] as [number, number, number], move })),
+                    ...classified.moves.map((move, i) => ({ key: (move.gap !== undefined ? [move.gap, 1, 1024 + i] : [at(move.rangeIndex), 0, i]) as [number, number, number], move })),
                     ...classified.owns.map((o) => ({ key: [at(o.rangeIndex), 0, o.before - 0.5] as [number, number, number], own: o.commit })),
-                    ...between.map((b) => ({ key: [turns.indexOf(b.after), 1, 0] as [number, number, number], move: b.move })),
+                    ...between.map((b) => ({ key: [turns.indexOf(b.after), 1, 0] as [number, number, number], move: held.get(b.move) ?? b.move })),
+                    ...byHand.map((e, i) => ({ key: [e.gap!, 1, 1 + i] as [number, number, number], own: e.to })),
                 ].sort((x, y) => x.key[0] - y.key[0] || x.key[1] - y.key[1] || x.key[2] - y.key[2]);
                 const moves: BroughtMove[] = [];
                 let made: string[] = [];

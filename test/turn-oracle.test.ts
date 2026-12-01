@@ -11,7 +11,13 @@
 // so Git merges them without conflict): then the lines one folder has and the other hasn't are the diff, whatever
 // algorithm draws it. Left out on purpose, because they're the turn's own by rule (docs/git.md): a cherry-pick, a
 // revert, `git am`, a squash merge. A hard reset is played only in a turn that began with nothing uncommitted: over
-// work that wasn't the turn's, throwing it away is the turn's doing, and the shadow would throw it away too.
+// work that wasn't the turn's, throwing it away is the turn's doing, and the shadow would throw it away too. Nor is one
+// played once a turn has begun over the person's uncommitted lines: a commit of the session's may hold them since, and
+// throwing that away is the session's doing likewise.
+//
+// One answer other than Git's is right too: a file that is the same when a turn ends as when it began isn't listed for
+// that turn, though a hard reset took a line of it out and the turn wrote the same line back. Nothing in the folder or
+// in the reflog tells that from a reset that left the files alone (`evened` in the tally).
 //
 // CAVVY_ORACLE_SEEDS=300 bun test ./test/turn-oracle.test.ts   plays more histories (CAVVY_ORACLE_FIRST: from which).
 import { afterAll, expect, test } from "bun:test";
@@ -123,7 +129,7 @@ interface Copy {
 }
 
 /** One history. What went wrong, if anything; and what it took. */
-async function play(seed: number): Promise<{ failures: string[]; turns: number; hedged: number; stopped?: string; log: string[] }> {
+async function play(seed: number): Promise<{ failures: string[]; turns: number; hedged: number; evened: number; stopped?: string; log: string[] }> {
     const r = random(seed);
     const base = join(realpathSync(iso.home), `oracle-${seed}`);
     const ext = join(base, "ext"), real = join(base, "real"), log: string[] = [];
@@ -158,7 +164,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
     copy(session.dir);
     const snapshots = new TurnSnapshots(join(base, "history"), real);
     const failures: string[] = [];
-    let hedged = 0, stopped: string | undefined, checked = 0;
+    let hedged = 0, evened = 0, stopped: string | undefined, checked = 0;
 
     /** The same Git commands in every copy; a copy where they end otherwise has left the others' history. */
     const each = (copies: Copy[], what: string, run: (c: Copy) => boolean) => {
@@ -187,6 +193,8 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
     });
 
     const turns = 2 + r.int(3);
+    /** By hand and not committed yet; a turn has begun over such lines. */
+    let pending = false, taken = false;
     for (let turn = 1; turn <= turns && !stopped; turn++) {
         // Between turns, by hand: in the real folder and the session's shadow alike.
         if (turn > 1) {
@@ -196,7 +204,8 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                     const e: Edit = { file: r.pick(FILES), zone: "h", at: r.int(5), ...(r.chance(0.7) ? { line: fresh("hand") } : {}) };
                     log.push(`by hand: ${JSON.stringify(e)}`);
                     for (const c of [mine, session]) edit(c.dir, e);
-                } else if (what === "commit") each([mine, session], "by hand: commit", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--allow-empty", "-m", "By hand").ok);
+                    pending = true;
+                } else if (what === "commit") pending = !each([mine, session], "by hand: commit", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--allow-empty", "-m", "By hand").ok);
                 else if (what === "pull") each([mine, session], "by hand: pull", (c) => moved(c, "pull", "-q", "--no-edit", "--no-rebase", "origin", "up"));
                 else {
                     log.push("elsewhere: more on up");
@@ -206,8 +215,10 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         }
         if (stopped) break;
         const cleanStart = !dirty(real, true);
+        taken ||= pending;
         const shadow: Copy = { dir: join(base, `turn-${turn}`), real: false };
         copy(shadow.dir);
+        const began = folder(real);
         const all = [mine, shadow, session];
         await snapshots.begin(turn, `turn ${turn}`);
         log.push(`--- turn ${turn}${cleanStart ? " (nothing uncommitted)" : ""}`);
@@ -257,12 +268,12 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                     own--;
                 }
             } else if (what === "hard") {
-                if (own && cleanStart) {
+                if (own && cleanStart && !taken) {
                     each(all, "git reset --hard HEAD~1", (c) => git(c.dir, "reset", "-q", "--hard", "HEAD~1").ok);
                     own--;
                 }
             } else if (what === "hard to") {
-                if (cleanStart) {
+                if (cleanStart && !taken) {
                     each(all, "git reset --hard origin/up", (c) => git(c.dir, "fetch", "-q", "origin").ok && git(c.dir, "reset", "-q", "--hard", "origin/up").ok);
                     own = 0;
                 }
@@ -276,8 +287,13 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         checked++;
         const said = (v: Awaited<ReturnType<typeof snapshots.changes>>) => v.files.map((f): [string, number, number] => [f.path, f.added, f.removed]).sort((x, y) => (x[0] < y[0] ? -1 : 1));
         const unsure = (v: Awaited<ReturnType<typeof snapshots.changes>>) => !!v.incomplete || (v.notes ?? []).some((n) => /^May include/.test(n));
+        const ended = folder(real);
         for (const [name, view, from] of [[`turn ${turn}`, await snapshots.changes({ scope: "turn", turnId: turn }), shadow.dir], [`the session after turn ${turn}`, await snapshots.changes({ scope: "session" }), session.dir]] as const) {
-            const want = JSON.stringify(written(from, real)), got = JSON.stringify(said(view));
+            // The turn's own view: not a file that ends as it began, where the view doesn't list it.
+            const even = (path: string) => from === shadow.dir && !view.files.some((f) => f.path === path) && JSON.stringify(began.get(path)) === JSON.stringify(ended.get(path));
+            const wrote = written(from, real);
+            evened += wrote.filter(([path]) => even(path)).length;
+            const want = JSON.stringify(wrote.filter(([path]) => !even(path))), got = JSON.stringify(said(view));
             if (want === got) continue;
             // Where it can't tell and says so, the files are shown whole: not a wrong number without a word.
             if (unsure(view)) hedged++;
@@ -291,21 +307,34 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         if (failures.length) break;
     }
     if (!failures.length) rmSync(base, { recursive: true, force: true });
-    return { failures, turns: checked, hedged, stopped, log };
+    return { failures, turns: checked, hedged, evened, stopped, log };
 }
 
 test(`what the turns wrote, by Git's own account: ${SEEDS} random histories`, async () => {
     const failures: string[] = [];
-    let turns = 0, hedged = 0, stopped = 0, failed = 0;
+    let turns = 0, hedged = 0, evened = 0, stopped = 0, failed = 0;
     for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
         const played = await play(seed);
         turns += played.turns;
         hedged += played.hedged;
+        evened += played.evened;
         if (played.stopped) stopped++;
         if (played.failures.length) failures.push(...played.failures, ...(failed++ < 3 ? played.log.map((l) => `    ${l}`) : []));
     }
-    console.log(`turn-oracle: ${SEEDS} histories from seed ${FIRST}: ${turns} turns checked, ${hedged} answers hedged with a note, ${stopped} histories cut short (Git ended differently in a copy)`);
+    console.log(`turn-oracle: ${SEEDS} histories from seed ${FIRST}: ${turns} turns checked, ${hedged} answers hedged with a note, ${evened} files that ended as they began, ${stopped} histories cut short (Git ended differently in a copy)`);
     expect(failures).toEqual([]);
     // Nearly every history is played to its end and answered outright: else the test says little.
     expect(turns).toBeGreaterThan(SEEDS);
 }, 60_000 + SEEDS * 20_000);
+
+// Histories a wider run once found wrong, each for a different reason: work from before the turn that one of its
+// commits took and a switch left behind; a commit by hand between turns that holds the session's lines, made before or
+// after an edit by hand; its commits rebased, or merged over while something was uncommitted, then switched away from;
+// a reset followed by the same merge again, or of a rebased commit made by hand; a rebase that only makes a line of
+// its history, or that moves another branch's commits with its own; a pull by hand over a commit by hand.
+const ONCE_WRONG = [64, 109, 111, 119, 121, 159, 204, 249, 287, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1493, 1966, 2149, 2233, 3021, 3245];
+test.skipIf(process.env.CAVVY_ORACLE_SEEDS !== undefined)(`the histories that were once told wrong: ${ONCE_WRONG.length}`, async () => {
+    const failures: string[] = [];
+    for (const seed of ONCE_WRONG) failures.push(...(await play(seed)).failures);
+    expect(failures).toEqual([]);
+}, ONCE_WRONG.length * 20_000);
