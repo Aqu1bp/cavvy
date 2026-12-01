@@ -825,7 +825,7 @@ const inflight = new Map<string, Slot<GitChangesInfo>>();
  * `only`: just these files (relative to the repository's top), before the list's cap: a turn's or a session's in a worktree.
  * `names`: every changed path only (allNames), none read: which of them are a turn's is picked from all of them.
  */
-export type GitChangesRequest = { scope: GitScope; base?: string; path?: string; turnId?: number; commit?: string; from?: string; only?: readonly string[]; names?: true } & DiffOptions;
+export type GitChangesRequest = { scope: GitScope; base?: string; path?: string; turnId?: number; commit?: string; from?: string; since?: string; only?: readonly string[]; names?: true } & DiffOptions;
 
 export function gitChanges(cwd: string, req: GitChangesRequest, snapshots?: TurnSnapshots, pin?: { gitDir: string }): Promise<GitChangesInfo> {
     const how = { ignoreWhitespace: req.ignoreWhitespace || undefined, full: (req.full && req.path !== undefined) || undefined };
@@ -879,7 +879,12 @@ async function repoRoot(cwd: string, scope: GitScope, deadline: number): Promise
     return root;
 }
 
-async function collect(cwd: string, req: { scope: GitScope; base?: string; from?: string; path?: string; only?: readonly string[]; names?: true }, how: DiffOptions = {}): Promise<GitChangesInfo> {
+/**
+ * `since` (branch scope, against the main branch): the commit the checkout started from (a session's own worktree),
+ * counted from when it's later than where HEAD left the main branch, as is where HEAD meets the local main branch: the
+ * main branch's commits not on its remote yet, there when it started or merged in since, aren't its work.
+ */
+async function collect(cwd: string, req: { scope: GitScope; base?: string; from?: string; since?: string; path?: string; only?: readonly string[]; names?: true }, how: DiffOptions = {}): Promise<GitChangesInfo> {
     const deadline = Date.now() + DEADLINE_MS;
     const inTime = () => {
         if (Date.now() > deadline) throw tooLong();
@@ -927,7 +932,25 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
         const mb = await git(root, ["merge-base", headSha, refs.full.get(name)!], { deadline });
         if (mb.code !== 0 || !mb.out.length) throw new RpcError(`${branchName ?? "HEAD"} and ${name} share no history.`, "invalid");
         baseSha = trimNl(mb.out);
-        base = { ref: name, sha: baseSha };
+        let ref = name;
+        if (req.since && OID_RE.test(req.since)) {
+            // And from where HEAD meets the local copy of the main branch, when later (merged in or rebased onto since),
+            // named so: what's merged into it isn't counted.
+            const short = name.slice(name.indexOf("/") + 1);
+            const local = refs.full.get(short);
+            const met = local?.startsWith("refs/heads/") ? await git(root, ["merge-base", headSha, local], { deadline }) : undefined;
+            for (const from of [req.since, met?.code === 0 ? trimNl(met.out) : undefined]) {
+                if (!from || from === baseSha) continue;
+                const [after, under] = await Promise.all([
+                    git(root, ["merge-base", "--is-ancestor", baseSha, from], { deadline }),
+                    git(root, ["merge-base", "--is-ancestor", from, headSha], { deadline }),
+                ]);
+                if (after.code !== 0 || under.code !== 0) continue;
+                baseSha = from;
+                if (from !== req.since) ref = short;
+            }
+        }
+        base = { ref, sha: baseSha };
     }
 
     // Where git can say which paths differ without running a program, only those are compared (and sized); the rest

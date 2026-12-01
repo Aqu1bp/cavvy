@@ -10,7 +10,7 @@ import { batch, createEffect, createMemo, createResource, createSignal, Match, o
 import { Bot, Copy, FileDiff, FolderGit2, FolderOpen, GitBranch, Globe, Maximize2, MessageSquareText, Minimize2, Plug, Smartphone, SquarePen, SquareTerminal } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, machineFor, reportError, revealsIn, rpc, toast } from "../state/app";
+import { app, awayMachine, homeFolderOf, machineFor, reportError, revealsIn, rpc, toast } from "../state/app";
 import { setPrefs } from "../state/prefs";
 import { inspectorPane, panelFull, review, setInspectorPane, setMcpOpen, setPanelFull, setReview } from "../state/ui";
 import { newSession, openReview } from "../state/actions";
@@ -67,7 +67,7 @@ function WorkspaceButton(p: { handle: SessionHandle }) {
                     <Copy size={14} />
                     <span class="menu-item-name">Copy folder path</span>
                 </button>
-                <button role="menuitem" class="menu-item" onClick={() => (close(), newSession(st().cwd, machineFor(p.handle.id)))}>
+                <button role="menuitem" class="menu-item" onClick={() => (close(), newSession(homeFolderOf(p.handle.id, st().cwd), machineFor(p.handle.id)))}>
                     <SquarePen size={14} />
                     <span class="menu-item-name">New session</span>
                 </button>
@@ -90,7 +90,7 @@ type Listed = { path: string; change: Change; added: number; removed: number; ki
  */
 function useFolderChanges(handle: () => SessionHandle) {
     const away = () => whereWorks(handle().view.state)?.path;
-    const [git] = useGitChanges(handle, () => (away() ? workView(handle().view.state) : defaultView(handle().id)), () => undefined, () => undefined, away, undefined, { summary: true });
+    const [git] = useGitChanges(handle, () => (away() ? workView(handle().view.state) : handle().view.state.ownBranch ? "branch" : defaultView(handle().id)), () => undefined, () => undefined, away, undefined, { summary: true });
     // Only asked for outside a repository, where git has nothing to say. On a yes or no, not on
     // git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
@@ -122,7 +122,7 @@ function useFolderChanges(handle: () => SessionHandle) {
 const openChanges = (h: SessionHandle) => {
     const w = whereWorks(h.view.state)?.path;
     if (w) setReview({ worktree: w });
-    else openReview(undefined, "session");
+    else openReview(undefined, h.view.state.ownBranch ? "branch" : "session");
 };
 
 /** Each view's name, at the head of its pane. */

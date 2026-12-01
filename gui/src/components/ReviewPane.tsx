@@ -732,8 +732,9 @@ function DiffReader(p: { handle: SessionHandle }) {
     const agentIn = createMemo(() => whereWorks(p.handle.view.state)?.path);
     // The view counted there (workView): memos, so only a change moves the reader.
     const counted = createMemo(() => workView(p.handle.view.state));
-    // Not opened before: This session (Uncommitted until it has something to show).
-    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: "session" }, agentIn(), undefined, counted());
+    // Not opened before: This session (Uncommitted until it has something to show), or its branch where its own folder is a
+    // worktree it made on a branch of its own (SessionState.ownBranch).
+    const start: ReviewPlace = saved ? { worktree: saved.worktree, scope: saved.scope ?? "session", base: saved.base, own: saved.own } : followAgent({ scope: p.handle.view.state.ownBranch ? "branch" : "session" }, agentIn(), undefined, counted());
     const [place, setPlace] = createSignal<ReviewPlace>(opened(start, review()));
     // The session moving while the reader is open: it follows. Where it was is kept from the start (a deferred `on` doesn't).
     let was = untrack(agentIn);

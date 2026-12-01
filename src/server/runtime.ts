@@ -18,8 +18,9 @@ import { SimulatorSession } from "../simulator/session";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, join } from "path";
+import { localFolderOf, sharedLocal } from "../config/shared-local";
 import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
@@ -73,7 +74,7 @@ import { expandMentions } from "../ui/mentions";
 import { expandMcpMentions, findMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { notifyAfterMs } from "../ui/notify";
-import { displayPath } from "../util/files";
+import { displayPath, isInside } from "../util/files";
 import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
 import { redact, redactPrefix, lineRedactor } from "../util/redact";
@@ -87,13 +88,13 @@ import { gitChanges, gitLog, replyLines } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
 import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
 import { sessionInPlace, turnInPlace } from "../agent/turn-places";
-import { excludeManagedWorktrees, mainCheckoutOf } from "./worktrees";
+import { excludeManagedWorktrees, mainCheckoutOf, readMarker } from "./worktrees";
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
 import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
-import { callText, lastMoved, MADE_SLACK_MS, madeBy, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
+import { callText, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeBy, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import type {
     AgentRun,
@@ -543,6 +544,9 @@ export function modelSummary(m: ModelInfo): ModelSummary {
         ...(steersMidTurn(m.provider) ? {} : { steers: false as const }),
     };
 }
+
+/** What a session made in a worktree of its own is told, with every model: the worktree starts on no branch. */
+export const OWN_WORKTREE_NOTE = "This session works in a git worktree made for it, which starts on no branch (a detached HEAD). Before your first commit, create a branch named for what the change does (`git switch -c <name>`), not after the worktree's folder (named from the first message), following the repository's conventions for branch names if it has any.";
 
 export class Runtime {
     readonly session: Session;
@@ -1392,7 +1396,7 @@ export class Runtime {
         return {
             id: this.id,
             cwd: this.ws.cwd,
-            projectName: basename(this.ws.cwd) || this.ws.cwd,
+            projectName: basename(this.session.meta.from ?? this.ws.cwd) || this.ws.cwd,
             title: this.session.title,
             createdAt: this.session.meta.createdAt,
             persisted: existsSync(this.session.path),
@@ -2752,6 +2756,8 @@ export class Runtime {
         this.placeAgent(this.model.provider);
         this.agent = new Agent({
             session: this.session,
+            // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
+            ...(this.session.meta.from ? { appendSystemPrompt: OWN_WORKTREE_NOTE } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
@@ -2777,7 +2783,8 @@ export class Runtime {
                     } catch (e) {
                         this.notice(`Allowed for this session only; the rule wasn't saved. ${redact((e as Error).message)}`, "warn");
                     }
-                    this.ws.reload();
+                    // With every open folder that reads the same file (a worktree made for a session, its main checkout's).
+                    this.engine.localSettingsChanged(this.ws.cwd);
                 },
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
@@ -3612,10 +3619,15 @@ export class Runtime {
      * The other worktree the session's latest work is in (SessionState.workedIn), as it is now; undefined once it's gone,
      * and while the agent works in another one (it moved there after: the header names that one).
      */
-    private async workedIn(): Promise<WorkingIn | undefined> {
+    /** `ownBranch`: SessionState.ownBranch. */
+    private async workedIn(): Promise<{ worked?: WorkingIn; ownBranch?: true }> {
         try {
             // Where it made worktrees, only those are its own: another's there (its turns ran as that one worked) isn't.
-            const made = await this.owned();
+            const all = await this.owned();
+            // The one it works in itself (a new chat's own worktree) isn't another worktree: its branch is its work, if of its own.
+            const isHome = (m: { path: string }) => this.isHome(m.path);
+            const home = all.some((m) => m.ownBranch && isHome(m)) ? { ownBranch: true as const } : {};
+            const made = all.filter((m) => !isHome(m));
             const owned = made.map((m) => m.path);
             // Where no turn recorded its work: the one on a branch of its own that last moved.
             const ownBranch = made.filter((m) => m.ownBranch);
@@ -3626,14 +3638,14 @@ export class Runtime {
             }
             // Once it's made one (even one removed since), only those it made count.
             const path = await this.turnSnapshots()?.workedIn(this.session.made.length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
-            if (path === undefined || this.closed) return undefined;
+            if (path === undefined || this.closed) return home;
             // One it made, as git's files for it have it (no git run): its branch counted whole where it's of its own
             // (owned), else what the session changed there. Another, as `git worktree list` has it.
             const mine = made.find((m) => ownedPath([m.made.path], path));
             const w = mine ? { ...mine.now, ...(mine.ownBranch ? { owned: true as const } : {}) } : this.worktreeAt(path);
-            return w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined;
+            return { worked: w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined, ...home };
         } catch {
-            return undefined;
+            return {};
         }
     }
 
@@ -3646,8 +3658,15 @@ export class Runtime {
         const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
         const mine = made.filter((w) => this.session.made.some((m) => sameMade(m, w)));
         const now = await Promise.all(mine.map(worktreeNow));
-        const own = await Promise.all(mine.map((w, i) => (now[i]?.branch ? onBranchOfItsOwn(w, now[i]!.branch!) : false)));
+        // On no branch, only the one it works in itself (a new chat's own starts so): another made so is to look at a commit.
+        const own = await Promise.all(mine.map((w, i) => (now[i]?.branch ? onBranchOfItsOwn(w, now[i]!.branch!) : now[i]?.head && this.isHome(w.path) ? detachedOfItsOwn(w, now[i]!.head!) : false)));
         return mine.flatMap((w, i) => (now[i] ? [{ path: w.path, made: w, now: now[i]!, ownBranch: own[i]! }] : []));
+    }
+
+    /** The worktree at `path` is where the session itself works (a new chat's own), not another it made. */
+    private isHome(path: string): boolean {
+        const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+        return isInside(this.ws.cwd, path) || isInside(real(this.ws.cwd), real(path));
     }
 
     /**
@@ -3725,12 +3744,22 @@ export class Runtime {
 
     /** Asked again since: an earlier answer is let go. */
     private workedInAsked = 0;
+    /**
+     * The worktree at `path` was made for it (a new chat's own, recorded once it's started): counted as its own from
+     * now, not once a turn ends, though it was looked for as it started.
+     */
+    addOwnWorktree(path: string, at: number) {
+        this.session.addMade(path, at);
+        this.updateWorkedIn();
+    }
+
     /** SessionState.workedIn read again (as the header shows the branches), set once it's known. */
     private updateWorkedIn() {
         const asked = ++this.workedInAsked;
-        void this.workedIn().then((worked) => {
+        void this.workedIn().then(({ worked, ownBranch }) => {
             if (asked !== this.workedInAsked || this.closed || !this.view) return;
             if (JSON.stringify(worked) !== JSON.stringify(this.view.state.workedIn)) this.setState({ workedIn: worked });
+            if (ownBranch !== this.view.state.ownBranch) this.setState({ ownBranch });
         });
     }
 
@@ -3932,7 +3961,8 @@ export class Runtime {
         // about for the file or hosts it names (the rule is for every such command, and is matched before those are
         // looked at), or what auto mode says it asks about every time. The choice for the session stays.
         const suggestions = (isShellTool(tool.name) && (decision.sensitive || decision.listedHosts?.length)) || decision.everyTime ? [] : (decision.suggestions ?? []);
-        const projectName = basename(this.ws.cwd);
+        // Where the rule is saved: a worktree made for a session shares its main checkout's (localFolderOf).
+        const projectName = basename(localFolderOf(this.ws.cwd));
         const it: PermissionInteraction = {
             kind: "permission",
             id: this.newId(),
@@ -5632,7 +5662,20 @@ export class Runtime {
                 const scoped = place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base };
                 info = await gitChanges(other.real, { ...scoped, ...(place.paths ? { only: place.paths } : {}), path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
                 info = turnInPlace(info, place, rest.turnId!);
-            } else info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, this.turnSnapshots());
+            } else if (other) {
+                // A new chat's own worktree against the main branch: from the commit it was made at, as its session counts it.
+                // Not one that took a branch already there (ownBranch false): that branch's earlier commits are its work too.
+                const shared = rest.scope === "branch" && rest.base === undefined ? sharedLocal(other.real) : undefined;
+                const since = shared && readMarker(shared.worktree)?.ownBranch !== false ? await startCommit(other) : undefined;
+                info = await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full, ...(since ? { since } : {}) }, undefined, { gitDir: other.gitDir });
+            }
+            else {
+                // Its own worktree, against the main branch: from the commit it was made at, when that's later (the main
+                // branch's commits not pushed yet aren't its work).
+                const home = rest.scope === "branch" && rest.base === undefined ? (await this.owned()).find((m) => m.ownBranch && this.isHome(m.path)) : undefined;
+                const since = home ? await startCommit(home.made) : undefined;
+                info = await gitChanges(this.ws.cwd, since ? { ...rest, since } : rest, this.turnSnapshots());
+            }
             // A turn of a session that made worktrees lists only those (and the main checkout, shared): another's it
             // ran beside isn't its work.
             // One it made and removed since was its own as the turn ran. One that's gone and that it has no record of

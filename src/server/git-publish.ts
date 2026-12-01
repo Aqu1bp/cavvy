@@ -268,6 +268,9 @@ async function prView(cwd: string, repo: string, branch: string, signal?: AbortS
 }
 
 export async function gitPrState(cwd: string, signal?: AbortSignal): Promise<GitPrInfo | undefined> {
+    // On no branch (a new chat's own worktree before its agent makes one): no pull request to look for.
+    await checkNetworkTrust(cwd);
+    if (!(await git(cwd, ["symbolic-ref", "--quiet", "HEAD"], signal, false, true))) return undefined;
     const info = await local(cwd, signal);
     const repo = githubRepo(info.url);
     if (!repo || !(await ghReady(cwd, signal))) return undefined;

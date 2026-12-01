@@ -8,6 +8,9 @@ import type { FollowUp } from "../agent/queue-store";
 import type { LspServerConfig } from "../lsp/config";
 import { stripJsonComments } from "../util/jsonc";
 import { applyPlugins, mergeEnabled, pluginsFor } from "../plugins/loader";
+import { localSaved, localTrusted } from "./trust";
+import { localFolderOf } from "./shared-local";
+import { inProjectDir } from "./legacy";
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export const EFFORT_LEVELS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -325,7 +328,7 @@ export function readJsonCached<T>(file: string): T | undefined {
  * can't be relied on (unreadable, not JSON, not an object, or with a rejection list that isn't a list); and whether
  * it exists but is empty. Broken files are warned of by name only: a parser's message can quote what's in them.
  */
-function readSettingsFile(file: string, warnOf = true): { settings: Settings; unreadable: boolean; empty: boolean } {
+function readSettingsFile(file: string, warnOf = true): { settings: Settings; unreadable: boolean; empty: boolean; text?: string } {
     const note = (msg: string) => {
         if (warnOf && !warned.has(msg)) {
             warned.add(msg);
@@ -354,7 +357,7 @@ function readSettingsFile(file: string, warnOf = true): { settings: Settings; un
         note(`${file} isn't a JSON object, so it's being ignored`);
         return { ...none, unreadable: true };
     }
-    return { settings: v as Settings, unreadable: "disabledMcpjsonServers" in v && !Array.isArray((v as Settings).disabledMcpjsonServers), empty: false };
+    return { settings: v as Settings, unreadable: "disabledMcpjsonServers" in v && !Array.isArray((v as Settings).disabledMcpjsonServers), empty: false, text };
 }
 
 /** A settings file that exists but can't be relied on to hold MCP approvals and rejections: an empty one counts too (a rejection may have been cut from it). */
@@ -498,10 +501,15 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     const trusted = opts.trusted ?? true;
     // Read once each: what an MCP approval is decided from, and whether its files could be read, agree.
     const userFile = readSettingsFile(settingsPath("user", cwd));
-    const localFile = readSettingsFile(settingsPath("local", cwd));
+    // Where its local file is (a worktree made for a session has its main checkout's), resolved once for reading it and
+    // for whether it counts.
+    const localAt = localFolderOf(cwd);
+    const localFile = readSettingsFile(inProjectDir(localAt, "settings.local.json"));
     const user = userFile.settings;
     const local = localFile.settings;
-    const layers = trusted ? [user, loadScope("project", cwd), local] : [user, restrictiveOnly(loadScope("project", cwd)), restrictiveOnly(local)];
+    // Its local file in full only where that counts (localTrusted: a worktree made for a session has its main checkout's).
+    const fullLocal = trusted && localTrusted(cwd, localAt, localFile.text);
+    const layers = trusted ? [user, loadScope("project", cwd), fullLocal ? local : restrictiveOnly(local)] : [user, restrictiveOnly(loadScope("project", cwd)), restrictiveOnly(local)];
     const merged: Settings = {};
     const warnings = new Set<string>();
     for (const s of layers) {
@@ -528,7 +536,7 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
         }
     }
     // Plugins: the user's own in any folder; a project's (and its local file's) only once it's trusted.
-    const enabled = mergeEnabled(trusted ? layers : [user]);
+    const enabled = mergeEnabled(trusted ? (fullLocal ? layers : layers.slice(0, 2)) : [user]);
     if (Object.keys(enabled).length) {
         merged.enabledPlugins = enabled;
         applyPlugins(merged, pluginsFor(enabled).plugins);
@@ -542,7 +550,7 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     // Any layer can turn the simulator off; none can turn it back on.
     if (layers.some((l) => !simulatorEnabled(l))) merged.simulator = { enabled: false };
     mergeSandbox(merged, layers, user);
-    mergeMcpApprovals(merged, trusted ? [user, local] : [user]);
+    mergeMcpApprovals(merged, fullLocal ? [user, local] : [user]);
     const unreadable = userFile.unreadable || userFile.empty ? settingsPath("user", cwd) : localFile.unreadable || localFile.empty ? settingsPath("local", cwd) : undefined;
     if (unreadable) unreadableWhenLoaded.set(merged, unreadable);
     if (warnings.size) hookWarnings.set(merged, [...warnings]);
@@ -612,10 +620,17 @@ function restrictiveOnly(s: Settings): Settings {
 /** Read-modify-write one settings file. */
 export function updateSettings(scope: SettingsScope, cwd: string, fn: (s: Settings) => void) {
     const file = settingsPath(scope, cwd);
-    const s = readJsonForUpdate<Settings>(file) ?? {};
+    const read = readJsonForUpdate<Settings>(file);
+    const s = read ?? {};
+    // As writeJson writes it: what was there, if anything (one read), and what's there now.
+    const before = read === undefined ? undefined : JSON.stringify(read, null, 2) + "\n";
     fn(s);
     writeJson(file, s);
-    if (scope === "local") ensureLocalGitignore(cwd);
+    if (scope === "local") {
+        ensureLocalGitignore(cwd);
+        // The user's own save: where a session worktree shares the file, what it holds may count there (localTrusted).
+        localSaved(cwd, before, JSON.stringify(s, null, 2) + "\n");
+    }
 }
 
 /** Keep settings.local.json out of git without touching the user's root .gitignore, and this file too: it's Cavvy's, not a change to commit. */
