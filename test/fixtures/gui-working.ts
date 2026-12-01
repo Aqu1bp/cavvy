@@ -43,10 +43,9 @@ const [turn, setTurn] = solid.createSignal<any>({ id: "turn", status: "running",
 const [state, setState] = solid.createSignal<any>({ id: "session", busy: true, interactions: [], activity: { label: "Thinking", since: 50_000 } });
 const [last, setLast] = solid.createSignal(true);
 const [held, setHeld] = solid.createSignal(false);
-let keepWorkOpen = false;
 const openChanges: boolean[] = [];
 const root = node("root");
-const dispose = renderer.render(() => TurnView({ get turn() { return turn(); }, get state() { return state(); }, get last() { return last(); }, get held() { return held(); }, keepWorkOpen: () => keepWorkOpen, onWorkOpen: (open: boolean) => openChanges.push(open) }), root);
+const dispose = renderer.render(() => TurnView({ get turn() { return turn(); }, get state() { return state(); }, get last() { return last(); }, get held() { return held(); }, onWorkOpen: (open: boolean) => openChanges.push(open) }), root);
 const hasClass = (n: Node, cls: string) => n.props.class?.split(" ").includes(cls);
 const lines = () => all(root).filter((n) => hasClass(n, "live-line"));
 const layers = () => all(root).filter((n) => hasClass(n, "layer"));
@@ -146,23 +145,27 @@ try {
     setTurn({ ...turn(), status: "running" });
     setTurn({ ...turn(), status: "done", endedAt: 126_000 });
     assert.equal(text(folds()[0]!), "Worked for 2m 5s");
-    assert.equal(logs().length, 0, "completion at the bottom folds work");
-    keepWorkOpen = true;
-    setTurn({ ...turn(), status: "running" });
-    assert.equal(logs().length, 1);
-    const readingLog = logs()[0];
-    setTurn({ ...turn(), status: "done", endedAt: 1341 });
-    assert.equal(logs().length, 1, "completion away from bottom keeps the reader's work mounted");
-    assert.equal(logs()[0], readingLog, "completion preserves mounted work and its nested disclosure state");
-    assert.equal(openChanges.at(-1), true, "retained log is remembered for session restoration");
+    assert.equal(logs().length, 0, "completion folds work into Worked for");
     const fold = folds()[0]!;
     fold.props.onClick({ currentTarget: fold });
-    assert.equal(logs().length, 0, "retained work can still be folded manually");
+    assert.equal(logs().length, 1, "folded work can be expanded manually");
+    assert.equal(openChanges.at(-1), true);
+    fold.props.onClick({ currentTarget: fold });
+    assert.equal(logs().length, 0, "and folded back manually");
     assert.equal(openChanges.at(-1), false);
-    keepWorkOpen = false;
-    setTurn({ ...turn(), status: "running" });
-    setTurn({ ...turn(), status: "done" });
-    assert.equal(logs().length, 0, "subsequent completion at bottom still folds");
+    // Compaction rules only offer "view summary" when there's an actual summary (not empty or legacy CLI placeholder).
+    const compactRule = (summary: string) => {
+        const host = node("root");
+        const off = renderer.render(() => TurnView({ turn: { id: "c", status: "done", archived: true, startedAt: 1000, blocks: [{ t: "compact", id: "c1", summary, auto: false, idle: true }] }, state: state(), last: true }), host);
+        const btn = all(host).find((n) => n.tag === "button" && hasClass(n, "link-btn"));
+        const label = text(all(host).find((n) => hasClass(n, "rule-label"))!);
+        off();
+        return { btn, label };
+    };
+    assert.equal(compactRule("").btn, undefined, "empty compaction summary hides view summary");
+    assert.equal(compactRule("").label, "Compacted while idle");
+    assert.equal(compactRule("Claude Code compacted its own context.").btn, undefined, "legacy CLI placeholder hides view summary");
+    assert.equal(compactRule("Real summary of prior work.").btn !== undefined, true, "real compaction summary keeps view summary");
     // Settings → Expand tool activity: finished turns keep their work open.
     prefs.expandActivity = true;
     const again = node("root");

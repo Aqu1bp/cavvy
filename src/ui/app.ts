@@ -1634,14 +1634,23 @@ export class App {
             case "compact_start":
                 this.verb = e.idle ? "Compacting while idle" : "Compacting conversation";
                 break;
-            case "compact_end":
-                this.screen.print(["", theme.muted(e.idle ? `✻ Compacted while idle, before the prompt cache expired · ${this.verbose ? "summary below" : "/summary to view"} · /config to turn off` : `✻ Conversation compacted · ${this.verbose ? "summary below" : "/summary to view the summary"}`)]);
-                if (this.verbose) {
+            case "compact_end": {
+                const hasSummary = Boolean(e.summary.trim());
+                this.screen.print([
+                    "",
+                    theme.muted(
+                        e.idle
+                            ? `✻ Compacted while idle, before the prompt cache expired${hasSummary ? ` · ${this.verbose ? "summary below" : "/summary to view"}` : ""} · /config to turn off`
+                            : `✻ Conversation compacted${hasSummary ? ` · ${this.verbose ? "summary below" : "/summary to view the summary"}` : ""}`,
+                    ),
+                ]);
+                if (this.verbose && hasSummary) {
                     const summary = e.summary;
                     this.screen.print((cols) => renderMarkdown(summary, cols - 4).map((l) => "  " + dim(l)));
                 }
                 this.verb = SPINNER_VERBS[Math.floor(Math.random() * SPINNER_VERBS.length)]!;
                 break;
+            }
             case "subagent":
                 this.onSubagentEvent(e.parentId, e.label, e.event);
                 break;

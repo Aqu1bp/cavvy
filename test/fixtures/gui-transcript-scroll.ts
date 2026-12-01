@@ -757,7 +757,7 @@ try {
     dispose = mount(running); scroll(0); dispose();
     running.view.turns.forEach((t) => { t.status = "done"; });
     restoredOpen = false; dispose = mount(running);
-    assert.ok(restoredOpen, "work that completed while unmounted restores open for an off-bottom reader");
+    assert.equal(restoredOpen, false, "work that completed while unmounted folds instead of staying forced open");
     for (const missingPart of [false, true]) {
         dispose();
         const promptSession = { id: `long-prompt-${missingPart}`, view: { state: {}, turns: turns(45) } };

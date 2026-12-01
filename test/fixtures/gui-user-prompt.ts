@@ -192,11 +192,8 @@ test("each kind keeps its look: a shell line, a command, a long prompt clamped w
     reviewed.dispose();
 });
 
-test("a wake row is unchanged: no bubble, no actions", () => {
-    const { row, dispose } = mount({ prompt: { text: "CI passed", wake: true }, startedAt: at });
-    expect(classOf(row)).toEqual(["wake-row"]);
-    expect(row.props["data-find"]).toBe("prompt");
-    expect(find(row, "msg-actions")).toBeUndefined();
-    expect(text(row)).toBe("CI passed");
+test("a non-peer wake renders no prompt row (it folds into the work log)", () => {
+    const { root, dispose } = mount({ prompt: { text: "CI passed", wake: true }, startedAt: at });
+    expect(kids(root)).toEqual([]);
     dispose();
 });

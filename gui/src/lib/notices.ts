@@ -139,9 +139,15 @@ export function shownBlocks(blocks: Block[]): Block[] {
     return blocks.filter((b) => !(b.t === "notice" && b.level === "warn" && b.limit && !b.limit.credits));
 }
 
-/** A turn its agent CLI started by itself, reporting on background work (TurnPrompt.background): it has no row of its own. */
+/** A turn started by a wake event (not by the user or another session): no row of its own; it folds into the work log. */
 export function quietWake(prompt: { wake?: boolean; background?: true; from?: unknown } | undefined): boolean {
-    return Boolean(prompt?.wake && prompt.background && !prompt.from);
+    return Boolean(prompt?.wake && !prompt.from);
+}
+
+/** Whether a compaction block has a real summary to show (not empty, and not a legacy CLI placeholder). */
+export function hasCompactSummary(summary: string): boolean {
+    const s = summary.trim();
+    return Boolean(s) && !/^.+ compacted its own context\.$/.test(s);
 }
 
 /**

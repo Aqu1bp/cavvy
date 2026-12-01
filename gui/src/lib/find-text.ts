@@ -10,7 +10,7 @@ import { commandLabel, commandMeta, firstStep, liveCommand, outputLines } from "
 import { stripAnsi } from "./format";
 import { renderMarkdown } from "./markdown";
 import { splitComments } from "./review-comments";
-import { noticeReads } from "./notices";
+import { hasCompactSummary, noticeReads } from "./notices";
 
 /** More than this and the count says "N+". */
 export const MAX_MATCHES = 5000;
@@ -122,7 +122,7 @@ function blockText(b: Block, counted = false): string | undefined {
             // As it reads opened (lib/notices.ts): its title or line, then what folds under it.
             return noticeReads(b, Date.now());
         case "compact":
-            return plain(b.summary);
+            return hasCompactSummary(b.summary) ? plain(b.summary) : undefined;
         case "shell":
             return `${b.command}\n${stripAnsi(b.output)}`;
         default:

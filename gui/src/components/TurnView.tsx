@@ -1,6 +1,6 @@
 import { RenderBoundary } from "./ui/ErrorBoundary";
 import { createComputed, createEffect, createMemo, createResource, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
-import { AlertTriangle, ArrowUpRight, BellRing, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
+import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, FileDiff as Diff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
 import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
@@ -21,7 +21,7 @@ import { ProviderIcon } from "./ui/ProviderIcon";
 import { activate, app, awayMachine, handleFor, loadTurn, restoredFrom, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
-import { hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
+import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
 import { LiveLine, motionMs } from "./LiveLine";
 
 /** A work log opened by a click: segments drawn at once, then in each frame after. */
@@ -152,15 +152,8 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
     // A message from the agent in another session that started this turn.
     const from = p.turn.prompt?.from;
     if (from) return <PeerQuote from={from} in={p.sessionId} text={text()} find="prompt" reveal={expanded()} />;
-    // Started by an event the agent asked to be woken for (a watched pull request), not by the user.
-    if (p.turn.prompt?.wake) {
-        return (
-            <div class="wake-row" data-find="prompt" title="Woken by this event">
-                <BellRing size={13} aria-hidden="true" />
-                <span class="wake-text">{text()}</span>
-            </div>
-        );
-    }
+    // Started by a wake event (PR watch, monitor, background work), not by the user: folded into the work log.
+    if (p.turn.prompt?.wake) return null;
     // At the right, as wide as its text: attachments above it, and under it, always there, Copy and Rewind.
     return (
         <div class={`msg-user ${p.turn.prompt?.steered ? "steered" : ""}`}>
@@ -286,20 +279,24 @@ function Imported(p: { block: ImportedBlock }) {
 
 function Compacted(p: { block: CompactBlock; leaving?: boolean }) {
     const [open, setOpen] = createSignal(false);
-    createEffect(on(findReveal, (r) => r?.part === p.block.id && setOpen(true)));
+    const hasSummary = () => hasCompactSummary(p.block.summary);
+    createEffect(on(findReveal, (r) => r?.part === p.block.id && hasSummary() && setOpen(true)));
     return (
-        <div class={`rule compacted ${p.leaving ? "leaving" : ""}`} data-open={open() || undefined} data-find={p.block.id}>
+        <div class={`rule compacted ${p.leaving ? "leaving" : ""}`} data-open={(open() && hasSummary()) || undefined} data-find={p.block.id}>
             <div class="rule-line" data-find-skip>
                 <span class="stopped-line" />
                 <span class="rule-label">
-                    {p.block.idle ? "Compacted while idle" : "Conversation compacted"} ·{" "}
-                    <button class="link-btn" aria-expanded={open()} onClick={() => setOpen(!open())}>
-                        {open() ? "hide summary" : "view summary"}
-                    </button>
+                    {p.block.idle ? "Compacted while idle" : "Conversation compacted"}
+                    <Show when={hasSummary()}>
+                        {" · "}
+                        <button class="link-btn" aria-expanded={open()} onClick={() => setOpen(!open())}>
+                            {open() ? "hide summary" : "view summary"}
+                        </button>
+                    </Show>
                 </span>
                 <span class="stopped-line" />
             </div>
-            <Show when={open()}>
+            <Show when={open() && hasSummary()}>
                 <div class="rule-detail compacted-summary">
                     <Markdown text={p.block.summary} class="small" />
                 </div>
@@ -665,7 +662,6 @@ type TurnViewProps = {
     onRewind?: (index: number) => void;
     onFork?: () => void;
     workOpen?: boolean;
-    keepWorkOpen?: () => boolean;
     onWorkOpen?: (open: boolean) => void;
     onToggleWork?: (el: HTMLElement, toggle: () => void) => void;
     /** Ended by a steer whose turn (or one after it) still runs: its work stays open until that chain ends. */
@@ -740,16 +736,14 @@ function TurnViewContent(p: TurnViewProps) {
     const [folding, setFolding] = createSignal(false);
     /** It finished here, in view of the reader: "Worked for" comes in (not on a turn built finished: a page of them). */
     const [arrived, setArrived] = createSignal(false);
-    // Run before DOM effects can remove the work the reader is inspecting.
-    // As it finishes, its work stays drawn if it's kept open or fades out first: said by a memo, so what reads it
-    // never sees the work gone for a moment before the computation below has set either (it would build the rows again).
-    const bridged = createMemo(on(foldable, (value, previous) => previous === false && value && !untrack(unfolded) && (Boolean(p.keepWorkOpen?.()) || motionMs(200) > 0)));
+    // Run before DOM effects can remove the work while it fades out: said by a memo, so what reads it never sees
+    // the work gone for a moment before the computation below sets `folding`.
+    const bridged = createMemo(on(foldable, (value, previous) => previous === false && value && !untrack(unfolded) && motionMs(200) > 0));
     const [settled, setSettled] = createSignal(false);
     createComputed(on(foldable, (value, previous) => {
         if (!value) (setBoxed(false), setSettled(false));
         if (previous === false && value) setArrived(true);
         if (previous !== false || !value || untrack(unfolded)) return;
-        if (p.keepWorkOpen?.()) return void (unfold(true), setSettled(true));
         const ms = motionMs(200);
         if (!ms) return void setBoxed(true);
         setFolding(true);

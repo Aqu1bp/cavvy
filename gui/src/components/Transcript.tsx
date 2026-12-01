@@ -1051,8 +1051,6 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         cancelAnimationFrame(frame);
         cancelAnimationFrame(jumpFrame);
         stopGlide();
-        // A running log can finish while this keyed view is unmounted.
-        if (!stick()) for (const turn of visible()) if (turn.status === "running") openWork.add(turn.id);
         // Where the last scroll left it (lastTop), not read from the page: by now the next session is in it, and reading
         // a scroll position lays that out there and then (43 ms of a switch to one ending in a 60 KB reply, headless).
         transcriptPositions.set(id, keyed(turns(), {
@@ -1603,7 +1601,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                         {/* As <For>, without keeping turns let go of (lib/keyed-list.ts). */}
                         <KeyedList each={visible()}>{(t) => <>
                             <TurnView turn={t} state={p.handle.view.state} agents={p.handle.view.agents} last={t === turns()[turns().length - 1]} onRewind={p.aside ? undefined : rewind} onFork={p.aside ? undefined : () => forkFrom(t)}
-                                workOpen={openWork.has(t.id)} keepWorkOpen={() => !stick()} onWorkOpen={(open) => open ? openWork.add(t.id) : openWork.delete(t.id)} onToggleWork={toggleWork} held={held().has(t.id)} rowsLive={t === turns()[turns().length - 1] ? heldLive : undefined} onElement={track} onFold={fold} gone={goneFlag(t.id)[0]} />
+                                workOpen={openWork.has(t.id)} onWorkOpen={(open) => open ? openWork.add(t.id) : openWork.delete(t.id)} onToggleWork={toggleWork} held={held().has(t.id)} rowsLive={t === turns()[turns().length - 1] ? heldLive : undefined} onElement={track} onFold={fold} gone={goneFlag(t.id)[0]} />
                             <Show when={p.handle.view.gap?.after === t.id && p.handle.view.gap}>{(g) => <LaterTurns count={g().count} fill={() => fillGap(p.handle, PAGE, (n) => setShown((s) => s + n)).then((r) => (trimAbove(), r))} root={() => scroller} />}</Show>
                         </>}</KeyedList>
                     </CardFoldsProvider>

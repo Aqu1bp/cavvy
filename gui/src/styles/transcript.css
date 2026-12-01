@@ -228,29 +228,6 @@
     color: var(--fg-2);
 }
 
-/* Started by an event the agent asked to be woken for. */
-.wake-row {
-    display: flex;
-    align-items: center;
-    gap: calc(8 * var(--sp));
-    max-width: 100%;
-    margin-bottom: calc(14 * var(--sp));
-    color: var(--fg-2);
-    font-size: 0.929rem;
-}
-
-.wake-row svg {
-    flex: none;
-    color: var(--warn-mark);
-}
-
-.wake-row .wake-text {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
 /* A message from the agent in another session (it isn't the user's): a card in the reply's column, with who sent it
    (a click opens that session), then what it wrote, as Markdown. */
 .peer-card {
