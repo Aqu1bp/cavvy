@@ -443,6 +443,19 @@ describe("Claude Code 2.1.322: windows by model, and /usage", () => {
         expect(mergeLimits(l, fable().limits, fable().partial).windows.map((w) => w.id)).toEqual(["seven_day", "seven_day_overage_included"]);
     });
 
+    test("/usage: 2.1.325's resets, with \"at\"", () => {
+        const f = fixture("claude-usage-2.1.325.json");
+        const l = parseClaudeUsage(f.result, f.at)!;
+        expect(l.windows).toEqual([
+            { id: "seven_day", label: "Weekly", usedPercent: 92, resetsAt: Date.UTC(2026, 11, 1, 20) },
+            { id: "seven_day_overage_included", label: "Weekly Fable", usedPercent: 67, resetsAt: Date.UTC(2026, 11, 1, 20), scope: "fable" },
+        ]);
+        const now = Date.UTC(2026, 10, 20, 9, 0);
+        expect(usageResetTime("Nov 24 at 1:30am (Asia/Kolkata)", now)).toBe(Date.UTC(2026, 10, 23, 20, 0));
+        expect(usageResetTime("at 1:59pm (UTC)", now)).toBe(Date.UTC(2026, 10, 20, 13, 59));
+        expect(usageResetTime("Nov 24 at at 8pm (UTC)", now)).toBeUndefined();
+    });
+
     test("/usage: a session window, a full one, other zones and times without a date", () => {
         const now = Date.UTC(2026, 10, 20, 9, 0);
         const text = "Current session: 100% used · resets 1:59pm (UTC)\nCurrent week (all models): 56% used · resets Nov 24, 8pm (Europe/London)\nCurrent week (Opus): 2.5% used · resets Nov 24, 8pm (UTC)\nCurrent month (all models): 3% used · resets Dec 1, 12am (UTC)\n\nWhat's contributing to your usage?\n  100%  some tip: 5% used";
