@@ -4,7 +4,7 @@
 // of themselves. Everything else is src/backends/acp/connection.ts, shared.
 
 import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from "fs";
-import { homedir } from "os";
+import { homedir, tmpdir } from "os";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import { isReadOnlyCommand } from "../../permissions/bash-safety";
 import type { PermissionMode } from "../../permissions/modes";
@@ -12,6 +12,8 @@ import type { ModelInfo, Usage } from "../../providers/types";
 import { canonical, expandPath } from "../../util/files";
 import { cliMessage, runCli } from "../cli";
 import { baseCli } from "../defs";
+import { parseAgyUsage } from "../limits";
+import type { PlanLimits } from "../../server/protocol";
 import type { SpawnConfig } from "../live/types";
 
 export interface AcpAgent {
@@ -24,6 +26,11 @@ export interface AcpAgent {
      * starts and answers initialize.
      */
     status?(bin: string, signal?: AbortSignal, env?: Record<string, string>): Promise<{ signedIn: boolean; description: string; free?: boolean }>;
+    /**
+     * Where its plan's limits stand, asked without a turn (its own usage command). Undefined when it can't be read:
+     * `why` is told the reason, in a few words for the log.
+     */
+    planLimits?(bin: string, signal?: AbortSignal, env?: Record<string, string>, why?: (reason: string) => void): Promise<PlanLimits | undefined>;
     /**
      * A line of its stderr that says the running prompt hit an error it's waiting out by itself, unsaid over ACP: why.
      * `sessionId`: the session Cavvy opened.
@@ -611,6 +618,61 @@ export async function agyModels(bin: string, signal?: AbortSignal, env?: Record<
     return { signedIn: true, models };
 }
 
+/** How long `agy -p /usage` may take (about 8 s measured, most of it agy starting). */
+const AGY_USAGE_MS = 45_000;
+
+/** agy binaries whose `/usage` wasn't its own answer (a turn, tokens, another shape): not asked again while Cavvy runs. */
+const agyUsageRefused = new Set<string>();
+
+/**
+ * Where its plan's limits stand: `agy -p /usage --output-format json`, which agy 1.5.20 answers by itself, with no
+ * turn and no tokens (about 8 s and 200 MB, measured), with `agy models` beside it to name each group's models. It
+ * takes no model that doesn't exist (it refuses one before the command), so the answer is checked instead: one that
+ * isn't the usage command's own (`command.name` usage, no turns, no tokens) may have reached a model, and agy isn't
+ * asked again while Cavvy runs. Run outside any project, so no folder's settings or trust apply.
+ */
+export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<string, string>, why?: (reason: string) => void): Promise<PlanLimits | undefined> {
+    if (agyUsageRefused.has(bin)) {
+        why?.("/usage wasn't answered by Antigravity itself, so it isn't asked again until Cavvy restarts");
+        return undefined;
+    }
+    const at = Date.now();
+    const [r, listed] = await Promise.all([
+        runCli(bin, ["-p", "/usage", "--output-format", "json"], { signal, timeoutMs: AGY_USAGE_MS, cwd: tmpdir(), env }),
+        agyModels(bin, signal, env).catch(() => undefined),
+    ]);
+    if (r.stopped || signal?.aborted || (r.code !== 0 && !r.stdout.trim())) {
+        if (r.stopped === "timeout") why?.("/usage didn't answer in time");
+        else if (!r.stopped && !signal?.aborted) why?.(`/usage exited with ${r.code}${cliMessage(r.stderr) ? `: ${cliMessage(r.stderr)}` : ""}`);
+        return undefined;
+    }
+    if (AGY_SIGNED_OUT.test(`${r.stdout}\n${r.stderr}`)) {
+        why?.("Antigravity isn't signed in");
+        return undefined;
+    }
+    let o: Record<string, any> | undefined;
+    try {
+        const j = JSON.parse(r.stdout);
+        o = j && typeof j === "object" ? j : undefined;
+    } catch {
+        o = undefined;
+    }
+    const u = o?.usage;
+    const tokens = u && typeof u === "object" ? Object.values(u).some((v) => typeof v === "number" && v !== 0) : false;
+    if (!o || o.command?.name !== "usage" || o.num_turns !== 0 || tokens || !o.command.data || typeof o.command.data !== "object") {
+        agyUsageRefused.add(bin);
+        why?.("/usage wasn't answered by Antigravity itself, so it isn't asked again until Cavvy restarts");
+        return undefined;
+    }
+    if (!listed?.signedIn) {
+        why?.(listed ? "Antigravity isn't signed in" : "agy models didn't answer, so the groups' models aren't known");
+        return undefined;
+    }
+    const limits = parseAgyUsage(o.command.data, listed.models, at);
+    if (!limits) why?.("/usage listed no limits");
+    return limits;
+}
+
 /**
  * Antigravity's CLI 1.5.17 (`agy acp`): test/fixtures/protocol/agy-1.5.17-acp-*.jsonl. It runs as it does on its own:
  * - Its modes are default, accept-edits, auto (where the account has it) and plan, set by session/set_mode, live
@@ -635,6 +697,7 @@ const ANTIGRAVITY: AcpAgent = {
         if (!l.signedIn) throw new Error("Antigravity isn't signed in. Run `agy` in a terminal to sign in.");
         return l.models;
     },
+    planLimits: agyUsage,
     async status(bin, signal, env) {
         const l = await agyModels(bin, signal, env);
         return l.signedIn ? { signedIn: true, description: `signed in, ${l.models.length} model${l.models.length === 1 ? "" : "s"}` } : { signedIn: false, description: "not signed in" };

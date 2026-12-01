@@ -230,6 +230,41 @@ export function parseClaudeUsage(text: unknown, at = Date.now(), accountId = "de
     return { provider: "claude-code", accountId, windows, at };
 }
 
+/**
+ * Antigravity's `/usage` (agy 1.5.20, print mode, `--output-format json`: its `command.data`): its models in groups
+ * ("Gemini Models", "Claude and GPT models"), each group's models sharing a weekly and a 5-hour limit (`buckets`:
+ * `window`, `remaining_fraction`, `reset_time`). A limit counts its group's models only, so each window is one of
+ * some models: its scope is the group's name ("Gemini"), its models those of `listed` (`agy models`) that the group
+ * names ("Models within this group: Gemini 4 Neon, …", by name without the effort: "Gemini 4 Neon (Medium)").
+ * Undefined when no limit could be read.
+ */
+export function parseAgyUsage(data: unknown, listed: readonly { id: string; name?: string }[], at = Date.now(), accountId = "default", provider = "antigravity"): PlanLimits | undefined {
+    const groups = data && typeof data === "object" ? (data as Record<string, unknown>).groups : undefined;
+    if (!Array.isArray(groups)) return undefined;
+    const windows: LimitWindow[] = [];
+    for (const g of groups.slice(0, 8)) {
+        if (!g || typeof g !== "object" || !Array.isArray(g.buckets) || typeof g.name !== "string") continue;
+        const group = label(g.name.replace(/\s+models?$/i, ""), 30);
+        if (!group) continue;
+        const named = new Set(typeof g.description === "string" ? (/:\s*(.+)$/s.exec(g.description)?.[1] ?? "").split(",").map((n) => n.trim()).filter(Boolean) : []);
+        const models = listed.filter((m) => m.name && (named.has(m.name) || named.has(m.name.replace(/\s*\([^()]*\)$/, "")))).map((m) => m.id);
+        // The 5-hour limit first, as Claude Code's are shown.
+        const buckets = g.buckets.slice(0, 4).sort((a: any, b: any) => Number(b?.window === "5h") - Number(a?.window === "5h"));
+        for (const b of buckets) {
+            if (!b || typeof b !== "object" || typeof b.remaining_fraction !== "number" || !Number.isFinite(b.remaining_fraction)) continue;
+            const left = Math.max(0, Math.min(1, b.remaining_fraction));
+            const period = b.window === "5h" ? "5-hour" : b.window === "weekly" ? "weekly" : typeof b.window === "string" ? label(b.window, 20) : "";
+            if (!period) continue;
+            const id = label(`${group.toLowerCase().replace(/[^a-z0-9]+/g, "-")}:${period}`, 60);
+            if (windows.some((w) => w.id === id)) continue;
+            const reset = typeof b.reset_time === "string" ? Date.parse(b.reset_time) : NaN;
+            windows.push({ id, label: `${group} ${period}`, usedPercent: percent(1 - left, 100), ...(Number.isFinite(reset) && reset > 0 ? { resetsAt: reset } : {}), reached: left <= 0, scope: group, models });
+        }
+    }
+    if (!windows.length) return undefined;
+    return { provider, accountId, windows, at };
+}
+
 /** Codex's reached types that credits don't get past: a workspace's cap, not the plan's limit. */
 const CODEX_WORKSPACE_STOPS = new Set(["workspace_owner_credits_depleted", "workspace_member_credits_depleted", "workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached"]);
 

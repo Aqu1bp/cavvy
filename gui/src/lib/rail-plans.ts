@@ -3,13 +3,16 @@
 
 import type { PlanLimits, ProviderInfo } from "@shared/protocol";
 import { planLimitKey } from "../../../src/server/protocol";
-import { meterOf, planTitle, planTone, resetLabel, resetsBrief, scopeName, windowLine, windowTone, type MeterWindow, type PlanTone } from "./limits";
+import { meterOf, planTitle, planTone, resetLabel, resetsBrief, scopeName, windowLine, windowRow, windowTone, windowWords, type MeterWindow, type PlanTone } from "./limits";
 
 export { planTone, windowTone, type PlanTone } from "./limits";
 
 /** One of a plan's windows (5-hour, weekly), for the usage card. */
 export interface RailWindow {
+    /** "5-hour", "Weekly"; a group's by its period, under its group's name (`group`). */
     label: string;
+    /** The model group it counts, shown once above its rows (Antigravity's "Gemini"). */
+    group?: string;
     /** 0-100; undefined when the CLI didn't say, or the window has reset since it did. */
     pct?: number;
     tone: PlanTone;
@@ -142,7 +145,7 @@ export function railFoot(o: {
         const partly = scopedSummary(meter.partly, short);
         const brief = meter.reached ? `Reached${meter.usingCredits ? " · using credits" : ""}${lifts ? `, resets ${lifts}` : ""}`
             : partly ? partly
-            : top ? `${top.pct}% of the ${top.label.toLowerCase()} limit`
+            : top ? `${top.pct}% of the ${windowWords(top.label)} limit`
             : `Reset since ${reported}`;
         const line = !meter.reached && !partly && top && meter.asOf ? `${top.label} ${top.pct}% as of ${reported}` : brief;
         // Only a model's limit reached: said under the plan's name, in the tooltip and the card, not only to a screen reader.
@@ -152,11 +155,11 @@ export function railFoot(o: {
         // The card's rows: a window that has reset since the report has no figure to show, only when it reset.
         const windows = meter.windows.map((w): RailWindow => {
             const shown = w.pct === undefined ? undefined : Math.min(100, w.pct);
-            return { label: w.label, pct: shown, tone: windowTone(w), reached: w.reached, ...(w.reset ? { reset: w.reset } : w.resets ? { resets: resetsBrief(w.resets) } : {}) };
+            return { ...windowRow(w), pct: shown, tone: windowTone(w), reached: w.reached, ...(w.reset ? { reset: w.reset } : w.resets ? { resets: resetsBrief(w.resets) } : {}) };
         });
         // A limit reached that none of the windows is (only that, or Codex's workspace limit beside
         // windows with room left): a row of its own says so, first.
-        if (meter.reached && !meter.windows.some((w) => w.reached && !w.scope)) windows.unshift({ label: "Limit", tone: "danger", reached: true, resets: lifts });
+        if (meter.planStop) windows.unshift({ label: "Limit", tone: "danger", reached: true, resets: lifts });
         const tone = meter.reached ? planTone(pct, true) : partly && planTone(pct) === "normal" ? "warn" : planTone(pct);
         return {
             provider: info.id, accountId, name, pct, tone, reached: meter.reached,

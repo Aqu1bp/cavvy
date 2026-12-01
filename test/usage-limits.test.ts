@@ -15,10 +15,12 @@ const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const trust = await import("../src/config/trust");
-const { parseClaudeRateLimit, parseClaudeUsage, parseCodexRateLimits, mergeLimits, resetPhrase, resetSentence, untilText, limitLines, limitNews, usageResetTime, limitStopReport, limitStopOf, limitPlanTitle, creditsNote } = await import("../src/backends/limits");
+const { parseAgyUsage, parseClaudeRateLimit, parseClaudeUsage, parseCodexRateLimits, mergeLimits, resetPhrase, resetSentence, untilText, limitLines, limitNews, usageResetTime, limitStopReport, limitStopOf, limitPlanTitle, creditsNote } = await import("../src/backends/limits");
 const { usageSummary, usageDays, usageBounds, clearUsageCache } = await import("../src/server/usage");
 const { slashCommand } = await import("../src/commands/custom");
-const { meterOf, windowLine, windowShort, resetLabel, resetsBrief, limitFor, limitName } = await import("../gui/src/lib/limits");
+const { meterOf, windowLine, windowShort, windowRow, resetLabel, resetsBrief, limitFor, limitName, nearLimit } = await import("../gui/src/lib/limits");
+const { planLimitsOf } = await import("../src/server/limits-store");
+const { agyUsage } = await import("../src/backends/acp/agents");
 const { costText, windowCaption, emptyText } = await import("../gui/src/lib/usage-limits");
 const { planNow, reportedOf, covers } = await import("../src/server/plan-meter");
 const { clientAction, slashName } = await import("../gui/src/lib/commands");
@@ -693,6 +695,126 @@ describe("Claude Code 2.1.322: windows by model, and /usage", () => {
 
     test("/usage it can't read leaves the last report: undefined", () => {
         for (const text of [undefined, "", "You are currently using API usage", "Current week (all models): lots used", "x".repeat(30_000)]) expect(parseClaudeUsage(text, Date.now())).toBeUndefined();
+    });
+});
+
+describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", () => {
+    // agy 1.5.20's `agy -p /usage --output-format json` and `agy models`, captured 2026-12-01.
+    const answer = () => fixture("agy-usage-1.5.20.json");
+    const listed = readFileSync(join(FIX, "agy-models-1.5.20.txt"), "utf-8").split("\n").flatMap((l) => {
+        const m = /^([\w.-]+)\t(.+)$/.exec(l.trim());
+        return m ? [{ id: m[1]!, name: m[2]! }] : [];
+    });
+    const at = Date.parse("2026-12-01T07:46:00Z");
+    const parsed = (data = answer().command.data) => parseAgyUsage(data, listed, at)!;
+    const gemini = listed.filter((m) => m.id.startsWith("gemini-")).map((m) => m.id);
+    const claude = listed.filter((m) => m.id.startsWith("claude-")).map((m) => m.id);
+    /** The answer with one group's 5-hour limit used up. */
+    const spent = (group: number) => {
+        const a = answer();
+        const b = a.command.data.groups[group].buckets.find((x: { window: string }) => x.window === "5h");
+        b.remaining_fraction = 0;
+        return a.command.data;
+    };
+
+    test("each group's limits, as windows of the models it names: used share, reset, its own name", () => {
+        const l = parsed();
+        expect(l.provider).toBe("antigravity");
+        expect(l.windows.map((w) => [w.id, w.label, w.usedPercent, w.reached, w.scope])).toEqual([
+            ["gemini:5-hour", "Gemini 5-hour", 13, false, "Gemini"],
+            ["gemini:weekly", "Gemini weekly", 3, false, "Gemini"],
+            ["claude-and-gpt:5-hour", "Claude and GPT 5-hour", 10, false, "Claude and GPT"],
+            ["claude-and-gpt:weekly", "Claude and GPT weekly", 5, false, "Claude and GPT"],
+        ]);
+        expect(l.windows[0]!.resetsAt).toBe(Date.parse("2026-12-01T11:49:36Z"));
+        // Shown under its group's name, by its period.
+        expect(l.windows.map((w) => windowRow(w))).toEqual([
+            { group: "Gemini", label: "5-hour" }, { group: "Gemini", label: "Weekly" },
+            { group: "Claude and GPT", label: "5-hour" }, { group: "Claude and GPT", label: "Weekly" },
+        ]);
+        expect(windowRow({ label: "Weekly Fable", scope: "fable" })).toEqual({ label: "Weekly Fable" });
+        // By name without the effort ("Gemini 4 Neon (Medium)"), and the orchestrators by their own ("Orchestrator (Neon)").
+        expect(l.windows[0]!.models!.sort()).toEqual(gemini.sort());
+        expect(l.windows[0]!.models).toContain("gemini-pro-orchestrator");
+        expect(l.windows[2]!.models!.sort()).toEqual(claude.sort());
+    });
+
+    test("the plan's figure is its fullest group limit; a group used up stops its own models only", () => {
+        let m = meterOf(parsed(), at)!;
+        expect(m.reached).toBe(false);
+        expect(m.top?.label).toBe("Gemini 5-hour");
+        expect(limitFor(m, { id: "gemini-4-neon-medium" })).toBeUndefined();
+        expect(nearLimit(m, { id: "gemini-4-neon-medium" })).toBeUndefined();
+
+        m = meterOf(parsed(spent(0)), at)!;
+        expect(m.reached).toBe(false);
+        expect(m.partly.map((w) => w.label)).toEqual(["Gemini 5-hour"]);
+        const st = limitFor(m, { id: "gemini-pro-orchestrator-neon" })!;
+        expect(limitName(st.window!)).toBe("Gemini");
+        expect(st.resets).toBe(resetLabel(Date.parse("2026-12-01T11:49:36Z"), at, true));
+        expect(limitFor(m, { id: "claude-opus-5-5-high" })).toBeUndefined();
+        // The figure shown for the plan is the fullest limit that still lets turns run.
+        expect(m.top?.label).toBe("Claude and GPT 5-hour");
+        expect(nearLimit(m, { id: "gemini-4-carbon-low" })).toMatchObject({ reached: true, window: "Gemini 5-hour", scope: "Gemini" });
+
+        // Both groups used up: no model is left, so the plan is at its limit, until the first group's lifts.
+        const both = spent(0);
+        both.groups[1].buckets[1].remaining_fraction = 0;
+        m = meterOf(parsed(both), at)!;
+        expect(m.reached).toBe(true);
+        expect(m.usingCredits).toBe(false);
+        expect(m.partly).toEqual([]);
+        expect(m.resets).toBe(resetLabel(Date.parse("2026-12-01T10:01:47Z"), at, true));
+        expect(limitName(limitFor(m, { id: "claude-sonnet-5-5-low" })!.window!)).toBe("Claude and GPT");
+        expect(limitName(limitFor(m, { id: "gemini-4-neon-low" })!.window!)).toBe("Gemini");
+        expect(m.top?.pct).toBe(100);
+        // Claude Code's report that names only a model's window isn't a plan of groups: Opus still runs.
+        const fableOnly = parseClaudeRateLimit({ status: "rejected", rateLimitType: "seven_day_overage_included", unifiedWindows: { seven_day_overage_included: { utilization: 1, resetsAt: at / 1000 + 86_400, status: "rejected" } } }, at)!.limits;
+        expect(meterOf(fableOnly, at)!.reached).toBe(false);
+    });
+
+    test("a group's listed models decide: a model it doesn't name isn't under it; an alias may be", () => {
+        const w = parsed().windows[0]!;
+        expect(covers(w.scope!, { id: "gemini-pro-orchestrator" }, w.models)).toBe(true);
+        expect(covers(w.scope!, { id: "claude-opus-5-5-low" }, w.models)).toBe(false);
+        expect(covers(w.scope!, { id: "default" }, w.models)).toBeUndefined();
+        // A model agy didn't list: not counted against a limit it may not be under.
+        expect(covers(w.scope!, { id: "gemini-9-new" }, w.models)).toBe(false);
+    });
+
+    test("kept across a restart with its groups and their models", () => {
+        const l = parsed(spent(0));
+        const back = planLimitsOf(JSON.parse(JSON.stringify(l)))!;
+        expect(back.windows).toEqual(l.windows);
+        expect(limitName(limitFor(meterOf(back, at)!, { id: "gemini-4-neon-low" })!.window!)).toBe("Gemini");
+    });
+
+    test("what it can't read is nothing: no groups, no limits, another shape", () => {
+        for (const data of [undefined, {}, { groups: [] }, { groups: [{ name: "Gemini Models", buckets: [{ window: "5h" }] }] }, { groups: "x" }]) expect(parseAgyUsage(data, listed, at)).toBeUndefined();
+        // A group whose models can't be matched still shows, and stops none.
+        const l = parseAgyUsage(spent(0), [], at)!;
+        expect(l.windows[0]!.models).toEqual([]);
+        expect(limitFor(meterOf(l, at)!, { id: "gemini-4-neon-low" })).toBeUndefined();
+    });
+
+    test("agy's own answer only: one that isn't (a turn, tokens) isn't asked for again", async () => {
+        const dir = tempDir("fake-agy-");
+        const out = join(dir, "usage.json");
+        const count = join(dir, "count");
+        const agy = join(dir, "agy");
+        writeFileSync(agy, `#!/bin/sh\nif [ "$1" = models ]; then cat "${join(FIX, "agy-models-1.5.20.txt")}"; exit 0; fi\necho x >> "${count}"\ncat "${out}"\n`);
+        chmodSync(agy, 0o755);
+        writeFileSync(out, JSON.stringify(answer()));
+        const reasons: string[] = [];
+        const l = await agyUsage(agy, undefined, undefined, (r) => reasons.push(r));
+        expect(l?.windows.map((w) => w.label)).toEqual(["Gemini 5-hour", "Gemini weekly", "Claude and GPT 5-hour", "Claude and GPT weekly"]);
+        // Sent to a model (a turn, tokens): not read, and never asked again while Cavvy runs.
+        writeFileSync(out, JSON.stringify({ ...answer(), num_turns: 1, usage: { input_tokens: 9000, total_tokens: 9100 } }));
+        expect(await agyUsage(agy, undefined, undefined, (r) => reasons.push(r))).toBeUndefined();
+        writeFileSync(out, JSON.stringify(answer()));
+        expect(await agyUsage(agy, undefined, undefined, (r) => reasons.push(r))).toBeUndefined();
+        expect(readFileSync(count, "utf-8").trim().split("\n")).toHaveLength(2);
+        expect(reasons.at(-1)).toMatch(/isn't asked again/);
     });
 });
 

@@ -31,9 +31,10 @@ function windowOf(v: unknown, provider: string): LimitWindow | undefined {
     // `at`: when this window was reported, if before its plan's report; a file without it has the plan's.
     const at = num(w.at);
     // `scope`: the model family a window of Claude Code's counts, by its id (a file from before scopes were saved
-    // has them too); none for another CLI's.
-    const scope = provider === "claude-code" ? CLAUDE_SCOPES[id] : undefined;
-    return { id, label, usedPercent: used === undefined ? undefined : Math.max(0, Math.min(100, used)), resetsAt: num(w.resetsAt), reached: typeof w.reached === "boolean" ? w.reached : undefined, ...credits(w.credits), ...(at === undefined ? {} : { at }), ...(scope ? { scope } : {}) };
+    // has them too); another CLI's only as a group with the models it counts (Antigravity's), none otherwise.
+    const models = provider !== "claude-code" && Array.isArray(w.models) ? w.models.slice(0, 100).filter((m): m is string => Boolean(str(m, 100))) : undefined;
+    const scope = provider === "claude-code" ? CLAUDE_SCOPES[id] : models ? str(w.scope, 60) : undefined;
+    return { id, label, usedPercent: used === undefined ? undefined : Math.max(0, Math.min(100, used)), resetsAt: num(w.resetsAt), reached: typeof w.reached === "boolean" ? w.reached : undefined, ...credits(w.credits), ...(at === undefined ? {} : { at }), ...(scope ? { scope } : {}), ...(scope && models ? { models } : {}) };
 }
 
 /** One saved report, or undefined when it isn't one (a hand-edited or older file). */
