@@ -6,7 +6,7 @@ Several agents work on this repository at the same time. These rules keep you ou
 
 - Before writing code, write down what the user will see in each case, failures included, then build to match it, even when an existing mechanism would be quicker. For example, if a steer message never reaches the model, the chat must not say "Steered in".
 - Don't guess what you can look up. To know whether a CLI read a message, check its session file rather than inferring it.
-- A claim that affects a decision (a cost, a risk, "this is faster", "this is safe") is backed by code you read or a measurement you ran, and says which. If you couldn't check it, say it's unchecked and don't base a recommendation on it.
+- A claim that affects a decision (a cost, a risk, "this is faster", "this is safe") is backed by code you read or a measurement you ran, and says which. If you couldn't check it, say it's unchecked and don't base a recommendation on it. A sub-agent's or a reviewer's finding is a claim too: open the file and line it cites, or rerun its command, before you act on it.
 - Put logic both apps need in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`) so the terminal and the GUI both get it. The front ends only show it.
 
 ## UI copy
@@ -21,12 +21,14 @@ The UI says only what the user needs to decide or act. Explanations go in `docs/
 
 ## Done means tested in the app
 
-Unit tests and reviews aren't enough to call a user-facing change done. Build the app, do what the user will do, and check what's on screen.
+Unit tests and reviews aren't enough to call a user-facing change done. Build the app, do what the user will do, and check what's on screen. Reading values back through a debug port only shows that a function works.
 
 - Build it with `bun run desktop:build`: the app is `desktop-electron/out/Cavvy-darwin-<arch>/Cavvy.app`.
 - Launch it isolated and directly: `CAVVY_HOME=<test home> CAVVY_ELECTRON_USER_DATA=<test dir> CAVVY_NO_KEYCHAIN=1 <path to Cavvy.app>/Contents/MacOS/cavvy-desktop`. Not with `open`: macOS then treats the build as its own app under the installed Cavvy's bundle id, and each one's answer to a folder prompt undoes the other's, so the user is asked again and again. Never use `desktop:install`: it quits the Cavvy your own session runs in.
 - Try the edge cases: Esc mid-turn, steering vs. queueing, each permission mode, reloading the session.
 - Run real CLIs only with harmless commands, in a scratch repository, and with a test HOME of their own (`HOME=<test home> claude`), never the person's. A CLI starts signed out there: ask the person to sign it in once (`/login` in it), and reuse that HOME for later runs. If they can't, stop and say so; don't fall back to the real HOME, where test sessions mix with theirs.
+- Stop only the processes you started, by the pid you recorded. Never kill by a pattern (`pkill -f`, a loop over `ps`): it can match the Cavvy your session runs in.
+- Don't call a change ready, or offer to merge it, while anything in it is untested: test it, or say exactly what blocks the test. A gap a user would hit is fixed in the same pull request, not listed as a follow-up.
 
 ## Branches
 
@@ -45,10 +47,11 @@ The whole suite takes about 20 minutes on a Mac, and agents running it at once t
 - Locally, run only the test files for what you changed (`bun run test ./test/foo.test.ts`: the `./` makes it a path, not a name filter) and the typechecks: `bun run typecheck`, plus `bun run gui:typecheck` for `gui/` and `bun run desktop:typecheck` for `desktop-electron/`.
 - Push and wait for CI. If it fails, read the failing job's log (`gh run view <run-id> --log-failed`, or your GitHub tools), fix the cause, and push again.
 - A test that fails and then passes when its job is rerun once is flaky. If you can't rerun, reproduce it locally, under load for anything timed, and check it fails the same way on the base branch. Open an issue with the log excerpt, trimmed as [It's public](#its-public) says, and fix what makes it flaky; don't add retries. A test that waits for something that lands after a call returns, instead of checking at once, isn't a retry.
+- CI runs a shard's test files in one process, so what one file leaves behind (fake timers, module state) can fail a later one. Reproduce it with both files in one command, `bun run test ./test/first.test.ts ./test/second.test.ts`, and fix the file that leaks.
 
 ## Performance
 
-A change that makes a reply, a turn or startup cost more has to say so and why. What we're aiming for is in `docs/performance-plan.md`. The guards:
+A change that makes a reply, a turn or startup cost more has to say so and why. What we're aiming for is in `docs/performance-plan.md`. The guards: Before building a saving, measure what it could save as a share of the total, and take the biggest first.
 
 - `test/perf-budgets.json` holds what things may cost, counted rather than timed: `test/perf-work.test.ts` and `bun run perf:budgets` (after `gui:build`) check them. Over budget fails. More than 10% under fails too, so a saving lowers the budget in the same PR.
 - CI refuses a raised budget unless the PR has the `perf-budget-raise` label and says why.
