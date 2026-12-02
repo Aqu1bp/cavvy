@@ -41,6 +41,8 @@ export interface PrSnapshot {
     head: string;
     mergeable: "mergeable" | "conflicting" | "unknown";
     checks: PrCheck[];
+    /** A workflow run with a required check in it is still going: it may yet add required checks (a job that waits on others). */
+    requiredOpen?: boolean;
     remarks: PrRemark[];
     viewer?: string;
     rateLimit?: { remaining: number; resetAt?: string };
@@ -89,10 +91,10 @@ function gate(checks: PrCheck[]): { gate: PrCheck[]; required: boolean } {
     return required.length ? { gate: required, required: true } : { gate: checks, required: false };
 }
 
-/** Each of the gate's checks finished and none failed: passed, skipped or neutral. */
-const allDone = (checks: PrCheck[]) => {
-    const g = gate(checks).gate;
-    return g.length > 0 && g.every((c) => c.status !== "pending" && !isFailed(c));
+/** Each of the gate's checks finished and none failed (passed, skipped or neutral), and no more required ones can appear. */
+const allDone = (snap: PrSnapshot) => {
+    const g = gate(snap.checks);
+    return g.gate.length > 0 && g.gate.every((c) => c.status !== "pending" && !isFailed(c)) && !(g.required && snap.requiredOpen);
 };
 
 /** What the watch starts from: everything already there is old news. */
@@ -100,7 +102,7 @@ export function initialState(snap: PrSnapshot): WatchState {
     return {
         headSha: snap.headSha,
         failed: snap.checks.filter(isFailed).map((c) => c.name),
-        passed: allDone(snap.checks),
+        passed: allDone(snap),
         seen: new Set(snap.remarks.map((r) => r.id)),
         conflicting: snap.mergeable === "conflicting",
         chatter: 0,
@@ -123,7 +125,7 @@ export function evaluate(prev: WatchState, snap: PrSnapshot): { changes: PrChang
         failed = nowFailed.map((c) => c.name);
         const g = gate(snap.checks);
         const key = g.gate.map((c) => c.name).sort().join("\0");
-        if (allDone(snap.checks)) {
+        if (allDone(snap)) {
             // The confirmation must come from this commit: the last one's green poll says nothing about it.
             if (!passed && (g.required || (!moved && prev.passing === key))) {
                 changes.push({ kind: "checks-done", count: g.gate.length, required: g.required, ...tally(g.gate) });
@@ -272,7 +274,7 @@ export function describeSnapshot(snap: PrSnapshot): string {
 
 const CHECK_FIELDS = `__typename
         ... on CheckRun { name status conclusion detailsUrl startedAt isRequired(pullRequestNumber: $number)
-          checkSuite { databaseId createdAt app { slug } workflowRun { workflow { databaseId } } } }
+          checkSuite { databaseId createdAt status app { slug } workflowRun { event workflow { databaseId } } } }
         ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }`;
 const THREAD_FIELDS = "comments(last: 10) { nodes { id author { login } body createdAt path url } }";
 
@@ -285,8 +287,8 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!) {
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
         ${CHECK_FIELDS}
       } } } } } }
-      comments(last: 50) { nodes { id author { login } body createdAt url } }
-      reviews(last: 30) { nodes { id author { login } body state submittedAt url } }
+      comments(last: 100) { nodes { id author { login } body createdAt url } }
+      reviews(last: 100) { nodes { id author { login } body state submittedAt url } }
       reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { ${THREAD_FIELDS} } }
     }
   }
@@ -338,11 +340,13 @@ const str = (v: unknown) => (typeof v === "string" ? v : "");
 /** A check and which run of its workflow (check suite) it came from. */
 interface Run {
     check: PrCheck;
-    /** The workflow (or app) whose runs replace each other. */
+    /** What a newer run replaces: one workflow for one kind of event, or one app's checks. */
     group?: string;
     suite?: string;
     suiteAt: number;
     startedAt: number;
+    /** Its workflow run hasn't finished: it can still add checks (a job that waits on others). */
+    open: boolean;
 }
 
 /** No start time yet (queued) sorts after any that started. */
@@ -351,10 +355,14 @@ const time = (v: unknown) => (typeof v === "string" && v ? Date.parse(v) || 0 : 
 function runOf(n: any): Run | undefined {
     const check = checkOf(n);
     if (!check) return undefined;
-    const suite = n?.checkSuite;
-    const workflow = suite?.workflowRun?.workflow?.databaseId;
-    const group = workflow != null ? `workflow:${workflow}` : str(suite?.app?.slug) ? `app:${str(suite.app.slug)}` : undefined;
-    return { check, group, suite: suite?.databaseId != null ? String(suite.databaseId) : undefined, suiteAt: time(suite?.createdAt), startedAt: time(n?.startedAt) };
+    const s = n?.checkSuite;
+    const workflow = s?.workflowRun?.workflow?.databaseId;
+    const app = str(s?.app?.slug);
+    // A workflow's push run and its pull_request run on one commit are both current; an app's checks are told apart by name only.
+    const group = workflow != null ? `workflow:${workflow}:${str(s.workflowRun.event)}` : app ? `app:${app}` : undefined;
+    const suite = workflow != null && s?.databaseId != null ? String(s.databaseId) : group;
+    const open = workflow != null && Boolean(str(s?.status)) && str(s.status).toUpperCase() !== "COMPLETED";
+    return { check, group, suite, suiteAt: workflow != null ? time(s?.createdAt) : 0, startedAt: time(n?.startedAt), open };
 }
 
 /**
@@ -362,17 +370,17 @@ function runOf(n: any): Run | undefined {
  * run and the real one once it's marked ready, a failed job and its re-run. Only the newest run of each workflow
  * counts, and within it the newest attempt of each check.
  */
-function latestRuns(runs: Run[]): PrCheck[] {
+function latestRuns(runs: Run[]): { checks: PrCheck[]; requiredOpen: boolean } {
     const newest = new Map<string, Run>();
     for (const r of runs) {
-        if (!r.group || !r.suite) continue;
+        if (!r.group) continue;
         const had = newest.get(r.group);
         if (!had || r.suiteAt > had.suiteAt) newest.set(r.group, r);
     }
     const kept = new Map<string, Run>();
     const out: PrCheck[] = [];
     for (const r of runs) {
-        if (!r.group || !r.suite) {
+        if (!r.group) {
             out.push(r.check);
             continue;
         }
@@ -381,7 +389,8 @@ function latestRuns(runs: Run[]): PrCheck[] {
         const had = kept.get(key);
         if (!had || r.startedAt > had.startedAt) kept.set(key, r);
     }
-    return [...out, ...[...kept.values()].map((r) => r.check)];
+    const current = [...kept.values()];
+    return { checks: [...out, ...current.map((r) => r.check)], requiredOpen: current.some((r) => r.check.required && r.open) };
 }
 
 function checkOf(n: any): PrCheck | undefined {
@@ -439,6 +448,7 @@ export function parseSnapshot(repo: string, json: string): PrSnapshot {
     const pr = data?.data?.repository?.pullRequest;
     if (!pr || !Number.isSafeInteger(pr.number)) throw new PrReadError("Pull request not found, or this gh account can't see it.", "missing");
     const contexts = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
+    const latest = latestRuns(contexts.map(runOf).filter((c: Run | undefined): c is Run => Boolean(c)));
     const remarks: PrRemark[] = [];
     for (const c of pr.comments?.nodes ?? []) if (c?.id) remarks.push({ id: c.id, kind: "comment", author: str(c.author?.login) || "ghost", body: str(c.body), url: str(c.url) || undefined, at: str(c.createdAt) });
     for (const r of pr.reviews?.nodes ?? []) {
@@ -464,7 +474,8 @@ export function parseSnapshot(repo: string, json: string): PrSnapshot {
         head: str(pr.headRefName),
         base: str(pr.baseRefName),
         mergeable: mergeable === "CONFLICTING" ? "conflicting" : mergeable === "MERGEABLE" ? "mergeable" : "unknown",
-        checks: mergeChecks(latestRuns(contexts.map(runOf).filter((c: Run | undefined): c is Run => Boolean(c)))),
+        checks: mergeChecks(latest.checks),
+        ...(latest.requiredOpen ? { requiredOpen: true } : {}),
         remarks,
         viewer: str(data?.data?.viewer?.login) || undefined,
         rateLimit: typeof rl?.remaining === "number" ? { remaining: rl.remaining, resetAt: str(rl.resetAt) || undefined } : undefined,
@@ -603,7 +614,7 @@ export class PrWatch {
     get detail(): string {
         const s = this.last;
         const failed = s.checks.filter(isFailed).length;
-        const pending = s.checks.some((c) => c.status === "pending");
+        const pending = s.checks.some((c) => c.status === "pending") || s.requiredOpen;
         const t = tally(s.checks);
         const done = t.passed === s.checks.length ? "checks passed" : t.skipped === s.checks.length ? "checks skipped" : "checks finished";
         const parts = [failed ? `${failed} check${failed === 1 ? "" : "s"} failing` : pending ? "checks running" : s.checks.length ? done : "no checks yet"];
@@ -650,7 +661,7 @@ export class PrWatch {
     }
 
     private interval(snap: PrSnapshot): number {
-        const busy = snap.checks.some((c) => c.status === "pending") || snap.mergeable === "unknown" || this.state.passing !== undefined;
+        const busy = snap.checks.some((c) => c.status === "pending") || snap.requiredOpen || snap.mergeable === "unknown" || this.state.passing !== undefined;
         return busy ? prWatchTiming.fastMs : prWatchTiming.slowMs;
     }
 
