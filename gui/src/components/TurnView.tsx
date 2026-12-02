@@ -495,6 +495,12 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                             </button>
                         </Show>
                     </Match>
+                    {/* Nothing of its own to list, and why is said below. */}
+                    <Match when={setAside() && shape() === "files"}>
+                        <header class="chg-head">
+                            <span class="chg-title">No changed files</span>
+                        </header>
+                    </Match>
                     {/* One other worktree: its files, with its branch beside Review. */}
                     <Match when={shape() === "worktree"}>
                         <header class="chg-head">
