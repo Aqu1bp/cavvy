@@ -19,7 +19,12 @@
 // that turn, though a hard reset took a line of it out and the turn wrote the same line back. Nothing in the folder or
 // in the reflog tells that from a reset that left the files alone (`evened` in the tally).
 //
-// CAVVY_ORACLE_SEEDS=300 bun test ./test/turn-oracle.test.ts   plays more histories (CAVVY_ORACLE_FIRST: from which).
+// From seed 10,000 on a history plays more of what Git offers: a turn also commits on a branch of its own and leaves it,
+// then merges it, rebases onto it, switches or resets to it; and by hand between turns the person pulls with a rebase,
+// switches, merges or rebases onto such a branch. The histories below it are played as they always were.
+//
+// CAVVY_ORACLE_SEEDS=300 bun test ./test/turn-oracle.test.ts   plays more histories of both kinds
+// (CAVVY_ORACLE_FIRST: from which seed, one kind only).
 import { afterAll, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -32,6 +37,8 @@ afterAll(() => iso.cleanup());
 
 const SEEDS = Number(process.env.CAVVY_ORACLE_SEEDS ?? 10);
 const FIRST = Number(process.env.CAVVY_ORACLE_FIRST ?? 1);
+/** Histories from this seed on play more: see `wide` in play(). */
+const WIDE_FROM = 10_000;
 const IDENTITY = ["-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Cavvy Test", "-c", "user.email=test@example.invalid", "-c", "advice.detachedHead=false"];
 
 function git(cwd: string, ...args: string[]): { ok: boolean; out: string } {
@@ -195,11 +202,16 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
     const turns = 2 + r.int(3);
     /** By hand and not committed yet; a turn has begun over such lines. */
     let pending = false, taken = false;
+    // From seed 10,000 on, the branches the turns made are merged, rebased onto, reset to and switched to as well, by
+    // the turns and by hand between them, and a pull by hand may rebase. Histories below it are played as they were.
+    const wide = seed >= WIDE_FROM;
+    const feats: string[] = [];
+    const local = () => r.pick(["main", "other", ...feats, ...feats]);
     for (let turn = 1; turn <= turns && !stopped; turn++) {
         // Between turns, by hand: in the real folder and the session's shadow alike.
         if (turn > 1) {
             for (let n = r.int(3); n > 0 && !stopped; n--) {
-                const what = r.pick(["edit", "edit", "commit", "pull", "upstream"] as const);
+                const what = r.pick(["edit", "edit", "commit", "pull", "upstream", ...(wide ? (["pull rebase", "switch", "switch", "merge local", "rebase local"] as const) : [])] as const);
                 if (what === "edit") {
                     const e: Edit = { file: r.pick(FILES), zone: "h", at: r.int(5), ...(r.chance(0.7) ? { line: fresh("hand") } : {}) };
                     log.push(`by hand: ${JSON.stringify(e)}`);
@@ -207,7 +219,12 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                     pending = true;
                 } else if (what === "commit") pending = !each([mine, session], "by hand: commit", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--allow-empty", "-m", "By hand").ok);
                 else if (what === "pull") each([mine, session], "by hand: pull", (c) => moved(c, "pull", "-q", "--no-edit", "--no-rebase", "origin", "up"));
-                else {
+                else if (what === "pull rebase") each([mine, session], "by hand: pull --rebase", (c) => moved(c, "pull", "-q", "--rebase", "origin", "up"));
+                else if (what === "switch" || what === "merge local" || what === "rebase local") {
+                    const to = local();
+                    const args = what === "switch" ? ["switch", "-q", to] : what === "merge local" ? ["merge", "-q", "--no-edit", ...(r.chance(0.3) ? ["--no-ff"] : []), to] : ["rebase", "-q", to];
+                    each([mine, session], `by hand: git ${args.join(" ")}`, (c) => moved(c, ...args));
+                } else {
                     log.push("elsewhere: more on up");
                     elsewhere("up", "u");
                 }
@@ -224,7 +241,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         log.push(`--- turn ${turn}${cleanStart ? " (nothing uncommitted)" : ""}`);
         let own = 0, branches = 0;
         for (let n = 3 + r.int(6); n > 0 && !stopped; n--) {
-            const what = r.pick(["write", "write", "write", "write", "new file", "commit", "commit", "amend", "merge", "merge", "pull", "rebase", "branch", "switch", "soft", "mixed", "hard", "hard to", "upstream", "append"] as const);
+            const what = r.pick(["write", "write", "write", "write", "new file", "commit", "commit", "amend", "merge", "merge", "pull", "rebase", "branch", "switch", "soft", "mixed", "hard", "hard to", "upstream", "append", ...(wide ? (["aside", "aside", "merge local", "merge local", "rebase local", "switch local", "switch local", "hard to local"] as const) : [])] as const);
             if (what === "write") {
                 const e: Edit = { file: r.pick(FILES), zone: "t", at: r.int(6), ...(r.chance(0.7) ? { line: fresh(`turn${turn}`) } : {}) };
                 log.push(`write: ${JSON.stringify(e)}`);
@@ -257,7 +274,29 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                 own = 0;
             } else if (what === "branch") {
                 const name = `feat-${turn}-${++branches}`;
-                each(all, `git switch -c ${name}`, (c) => git(c.dir, "switch", "-q", "-c", name).ok);
+                if (each(all, `git switch -c ${name}`, (c) => git(c.dir, "switch", "-q", "-c", name).ok)) feats.push(name);
+            } else if (what === "aside") {
+                // Work committed on a branch of its own and left there: for a merge, a rebase or a switch to find later.
+                const name = `feat-${turn}-${++branches}`;
+                if (!each(all, `git switch -c ${name}`, (c) => git(c.dir, "switch", "-q", "-c", name).ok)) continue;
+                feats.push(name);
+                const e: Edit = { file: r.pick(FILES), zone: "t", at: r.int(6), line: fresh(`turn${turn}`) };
+                log.push(`write: ${JSON.stringify(e)}`);
+                edit(real, e);
+                each(all, "git add -A && git commit", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--allow-empty", "-m", `Turn ${turn}, aside`).ok);
+                each(all, "git switch -", (c) => moved(c, "switch", "-q", "-"));
+                own = 0;
+            } else if (what === "merge local" || what === "rebase local" || what === "switch local") {
+                const to = local();
+                const args = what === "switch local" ? ["switch", "-q", to] : what === "merge local" ? ["merge", "-q", "--no-edit", ...(r.chance(0.3) ? ["--no-ff"] : []), to] : ["rebase", "-q", to];
+                each(all, `git ${args.join(" ")}`, (c) => moved(c, ...args));
+                own = 0;
+            } else if (what === "hard to local") {
+                if (cleanStart && !taken) {
+                    const to = local();
+                    each(all, `git reset --hard ${to}`, (c) => git(c.dir, "reset", "-q", "--hard", to).ok);
+                    own = 0;
+                }
             } else if (what === "switch") {
                 const to = r.pick(["main", "other", "main"]);
                 each(all, `git switch ${to}`, (c) => moved(c, "switch", "-q", to));
@@ -304,6 +343,8 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
             }
         }
         rmSync(shadow.dir, { recursive: true, force: true });
+        // CAVVY_ORACLE_LOG=1: with a history told wrong, where HEAD went in it.
+        if (failures.length && process.env.CAVVY_ORACLE_LOG) log.push(...git(real, "reflog", "-60", "--format=%h %gs").out.trim().split("\n").reverse().map((l) => `reflog: ${l}`));
         if (failures.length) break;
     }
     if (!failures.length) rmSync(base, { recursive: true, force: true });
@@ -319,6 +360,7 @@ test(`what the turns wrote, by Git's own account: ${SEEDS} random histories`, as
         hedged += played.hedged;
         evened += played.evened;
         if (played.stopped) stopped++;
+        if (process.env.CAVVY_ORACLE_LOG) console.log(`seed ${seed}${played.stopped ? `, cut short: ${played.stopped}` : ""}\n${played.log.map((l) => `    ${l}`).join("\n")}`);
         if (played.failures.length) failures.push(...played.failures, ...(failed++ < 3 ? played.log.map((l) => `    ${l}`) : []));
     }
     console.log(`turn-oracle: ${SEEDS} histories from seed ${FIRST}: ${turns} turns checked, ${hedged} answers hedged with a note, ${evened} files that ended as they began, ${stopped} histories cut short (Git ended differently in a copy)`);
@@ -331,8 +373,31 @@ test(`what the turns wrote, by Git's own account: ${SEEDS} random histories`, as
 // commits took and a switch left behind; a commit by hand between turns that holds the session's lines, made before or
 // after an edit by hand; its commits rebased, or merged over while something was uncommitted, then switched away from;
 // a reset followed by the same merge again, or of a rebased commit made by hand; a rebase that only makes a line of
-// its history, or that moves another branch's commits with its own; a pull by hand over a commit by hand.
-const ONCE_WRONG = [64, 109, 111, 119, 121, 159, 204, 249, 287, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1493, 1966, 2149, 2233, 3021, 3245];
+// its history, or that moves another branch's commits with its own; a pull by hand over a commit by hand. From 10,000:
+// lines uncommitted before the turn that it took out before committing and leaving; a switch by hand to a branch with
+// the session's commits next to lines of its own; a rebase by hand, then a switch by hand; the way back to where the
+// turn began after a commit took what was uncommitted there; commits moved onto an empty commit of the turn's; a
+// rebase that drops commits the branch had copies of; two of the session's branches merged by hand, their lines side
+// by side; a rebase onto the turn's own branch after a reset; the session's branch merged where its commit had taken
+// lines not yet committed.
+const WIDE = Number(process.env.CAVVY_ORACLE_SEEDS ?? 10);
+test.skipIf(process.env.CAVVY_ORACLE_FIRST !== undefined)(`the same, with the branches the turns made merged, rebased onto and switched to: ${WIDE} random histories`, async () => {
+    const failures: string[] = [];
+    let turns = 0, hedged = 0, evened = 0, stopped = 0, failed = 0;
+    for (let seed = WIDE_FROM + 1; seed <= WIDE_FROM + WIDE; seed++) {
+        const played = await play(seed);
+        turns += played.turns;
+        hedged += played.hedged;
+        evened += played.evened;
+        if (played.stopped) stopped++;
+        if (played.failures.length) failures.push(...played.failures, ...(failed++ < 3 ? played.log.map((l) => `    ${l}`) : []));
+    }
+    console.log(`turn-oracle: ${WIDE} histories from seed ${WIDE_FROM + 1}: ${turns} turns checked, ${hedged} answers hedged with a note, ${evened} files that ended as they began, ${stopped} histories cut short (Git ended differently in a copy)`);
+    expect(failures).toEqual([]);
+    expect(turns).toBeGreaterThan(WIDE);
+}, 60_000 + WIDE * 20_000);
+
+const ONCE_WRONG = [64, 109, 111, 119, 121, 159, 204, 249, 287, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1493, 1966, 2149, 2233, 3021, 3245, 10546, 11589, 11751, 11884, 12241, 12443, 13249, 13413, 15023, 15209, 16030, 19856, 23016, 23601, 28055, 28307, 28617, 29390, 31582];
 test.skipIf(process.env.CAVVY_ORACLE_SEEDS !== undefined)(`the histories that were once told wrong: ${ONCE_WRONG.length}`, async () => {
     const failures: string[] = [];
     for (const seed of ONCE_WRONG) failures.push(...(await play(seed)).failures);
