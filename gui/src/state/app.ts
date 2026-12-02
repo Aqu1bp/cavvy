@@ -217,10 +217,10 @@ export function homeCwdAfter(id: string): string | undefined {
 export function homeFolderOf(id: string, cwd: string): string {
     return (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.from ?? cwd;
 }
-/** A session made on another machine from one of its sessions opened here (a fork, a plan carried out): on there too. */
+/** A session made on another machine from one of its sessions opened here (a fork, a plan carried out, a side chat): on there too. */
 export function sameMachine(from: string, made: string) {
     const link = away.get(from);
-    if (!link) return;
+    if (!link || away.get(made) === link) return;
     away.set(made, link);
     awayOn.set(made, awayOn.get(from)!);
     setAwayCount((n) => n + 1);

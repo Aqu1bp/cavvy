@@ -189,6 +189,8 @@ export interface EngineOptions {
     guestIdleMs?: number;
     /** For tests: SIDE_CHAT_UNDO_MS. */
     sideChatUndoMs?: number;
+    /** For tests: SIDE_CHAT_KEEP_MS. */
+    sideChatKeepMs?: number;
     /** How long a window that went away has to come back to its terminals before they're stopped (tests shorten it). */
     terminalGraceMs?: number;
     /** The server's log (stderr), for details the GUI isn't shown. */
@@ -233,6 +235,12 @@ const RECENT_CLI_MS = 2 * 60_000;
 const UNLOAD_AFTER_MS = 30_000;
 /** How long a closed side chat can be brought back (the toast's Undo, which waits while it's pointed at). */
 const SIDE_CHAT_UNDO_MS = 60_000;
+/**
+ * How long a session with a side chat waits for a window that went away (a server's, whose network dropped, or whose
+ * laptop slept) before it's closed, and its side chat with it: longer than a reload's UNLOAD_AFTER_MS. Never while the
+ * side chat works: its answer is there when the window is back.
+ */
+const SIDE_CHAT_KEEP_MS = 10 * 60_000;
 /**
  * When plans are asked where they stand (refreshLimits): a check costs Claude Code a process of its own for a few
  * seconds. `freshMs`: one reported or checked this recently isn't asked again when its usage is opened. While a
@@ -2044,6 +2052,7 @@ export class Engine {
         const timer = this.unloadTimers.get(id);
         if (timer) clearTimeout(timer);
         this.unloadTimers.delete(id);
+        this.keptSince.delete(id);
         this.runtimes.delete(id);
         keepAwake.set(rt, false);
         this.summarySent.delete(id);
@@ -2092,10 +2101,33 @@ export class Engine {
         if (this.stopping || this.unloadTimers.has(id)) return;
         const t = setTimeout(() => {
             this.unloadTimers.delete(id);
+            if (this.keptForSideChat(id)) return this.unloadLater(id);
             this.unloadIfUnused(id);
         }, this.o.unloadAfterMs ?? UNLOAD_AFTER_MS);
         t.unref?.();
         this.unloadTimers.set(id, t);
+    }
+
+    /** Sessions whose window went away (dropClient), and since when none has shown them or their side chat worked. */
+    private keptSince = new Map<string, number>();
+    /**
+     * A session whose window went away, kept open for its side chat (closing it would discard that): while that works,
+     * and for SIDE_CHAT_KEEP_MS after. Not one a window closed (session.close).
+     */
+    private keptForSideChat(id: string): boolean {
+        const rt = this.runtimes.get(id);
+        const side = rt?.sideChat ? this.runtimes.get(rt.sideChat) : undefined;
+        const since = this.keptSince.get(id);
+        if (since === undefined || !side || [...this.clients].some((c) => c.subs.has(id))) {
+            this.keptSince.delete(id);
+            return false;
+        }
+        if (!side.idle) this.keptSince.set(id, Date.now());
+        else if (Date.now() - since >= (this.o.sideChatKeepMs ?? SIDE_CHAT_KEEP_MS)) {
+            this.keptSince.delete(id);
+            return false;
+        }
+        return true;
     }
 
     /** Ports of a server brought here for a window's sign-in card (servers.forward): closed with the card, or with the window. */
@@ -2199,12 +2231,17 @@ export class Engine {
             rt.setDrafting(client, false);
             rt.setDrafting(dialogOf(client), false);
         }
-        for (const id of client.subs) this.unloadLater(id);
+        for (const id of client.subs) {
+            this.keptSince.set(id, Date.now());
+            this.unloadLater(id);
+        }
     }
 
     /** The window shows the session from now on. If it went away while the session was being set up, it's closed later. */
     private watch(client: EngineClient, id: string) {
         client.subs.add(id);
+        // Back on screen: a later wait for it starts afresh.
+        this.keptSince.delete(id);
         if (!this.clients.has(client)) this.unloadLater(id);
     }
 
@@ -2260,6 +2297,7 @@ export class Engine {
                     if (this.turnsRunning.has(id)) this.idleNow(id);
                     clearTimeout(this.unloadTimers.get(id));
                     this.unloadTimers.delete(id);
+                    this.keptSince.delete(id);
                     // One a server's session is lent tools through: the session there gets a new one for its next call.
                     if (rt.guest) this.guestGone(rt);
                     await rt.close().catch(() => undefined);
@@ -4863,6 +4901,8 @@ export class Engine {
                 client.subs.delete(id);
                 this.runtimes.get(id)?.browser.unwatch(client);
                 this.runtimes.get(id)?.simulator.unwatch(client);
+                // Closed by a window: not kept for its side chat.
+                this.keptSince.delete(id);
                 this.unloadIfUnused(id);
                 return null;
             }
