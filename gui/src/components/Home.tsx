@@ -6,7 +6,7 @@
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Check, ChevronDown, FolderOpen, KeyRound, ShieldQuestion } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
-import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected } from "../state/app";
+import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, trustRequest } from "../state/app";
 import { chooseProject, connectCli, homeJumped, openProject, trustAndContinue } from "../state/actions";
 import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab, shellLayout } from "../state/ui";
 import { sp } from "../state/prefs";
@@ -114,12 +114,13 @@ export function Home() {
         if (inspected.loading || !app.homeCwd || !i) return;
         setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree), mode: i.startMode });
     });
-    // The default mode, or whether Bypass can be chosen, changed in Settings: the mode a session here starts in is asked for again.
-    // Not as Home moves to another machine: the folder is asked about then anyway.
+    // The default mode, or whether Bypass can be chosen, changed in Settings, or the trust dialog was answered (a
+    // message sent before the folder was trusted asks there): what the folder needs, and the mode a session here
+    // starts in, are asked for again. Not as Home moves to another machine: the folder is asked about then anyway.
     let modeFrom: [string | undefined, string] | undefined;
     createEffect(() => {
         const s = homeSettings();
-        const now: typeof modeFrom = [homeOn(), `${s.defaultMode}${s.allowBypass}`];
+        const now: typeof modeFrom = [homeOn(), `${s.defaultMode}${s.allowBypass}${Boolean(trustRequest())}`];
         if (modeFrom && modeFrom[0] === now[0] && modeFrom[1] !== now[1]) void refetch();
         modeFrom = now;
     });
