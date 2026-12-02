@@ -897,7 +897,9 @@ export async function transportBaseline(o: {
     const resets: Record<string, ResetDecision> = {};
     const left: LeftWork[] = [];
     /** Each switch or reset away from the turn's own commits: the commit left, the one its own were made on, and what they changed. */
-    const leaves: { at: string; root: string; changed: Map<string, TreeChange>; held: Map<string, Entry | undefined> }[] = [];
+    const leaves: { at: string; root: string; changed: Map<string, TreeChange>; held: Map<string, Entry | undefined>; /** The moves worked out before HEAD left it. */ before: number }[] = [];
+    /** Per commit of the turn's (its own, or one a move made on them): how many of the moves came before it was made. */
+    const madeBefore = new Map<string, number>((o.owns ?? []).map((own) => [own.commit, own.before]));
     const blobCache = new Map<string, Buffer>();
     /** Each transported path as the turn began. */
     const startOf = new Map<string, Entry | undefined>();
@@ -1084,10 +1086,10 @@ export async function transportBaseline(o: {
      * What the commit would hold of a file the start state has carried so far is said as HEAD leaves (the start state
      * then, where none of its commits say); of the others, below, once all moves are worked out.
      */
-    const leave = async (at: string, root: string) => {
+    const leave = async (at: string, root: string, before: number) => {
         const changed = new Map(await treeDiff(root, at)), held = new Map<string, Entry | undefined>();
         for (const p of changed.keys()) if (baseline.has(p)) held.set(p, await heldOn(at, p, root, baseline.get(p)!.entry));
-        leaves.push({ at, root, changed, held });
+        leaves.push({ at, root, changed, held, before });
     };
     let done = 0;
     for (const move of o.moves) {
@@ -1096,13 +1098,14 @@ export async function transportBaseline(o: {
         settle = undefined;
         // One of its own commits made again (as above) is known as it was made.
         if (move.settles && !settled.has(move.settles.makes) && !madeAt.has(move.settles.makes)) settled.set(move.settles.makes, { onto: move.settles.onto, files: new Map() });
+        if (move.settles && !madeBefore.has(move.settles.makes)) madeBefore.set(move.settles.makes, done + 1);
         if (move.owns) {
             const now = new Map(baseline);
             for (const commit of move.owns) madeAt.set(commit, now);
         }
-        if (o.head) for (const u of o.undone ?? []) if (u.before === done) await leave(u.at, u.root);
+        if (o.head) for (const u of o.undone ?? []) if (u.before === done) await leave(u.at, u.root, done);
         done++;
-        if (o.head && move.isReset && move.baseRoot && move.baseRoot !== move.base) await leave(move.base, move.baseRoot);
+        if (o.head && move.isReset && move.baseRoot && move.baseRoot !== move.base) await leave(move.base, move.baseRoot, done - 1);
         if (move.rangeIndex !== turnOf) leftAt.clear();
         turnOf = move.rangeIndex;
         if (move.leaves) leftAt.set(move.leaves, { baseline: new Map(baseline), conflicts: new Set(conflicts), applied: applied.length, moved: new Set(moved) });
@@ -1529,7 +1532,7 @@ export async function transportBaseline(o: {
                     changed.set(p, { path: p, old: x.has, now: x.has });
                     would.set(p, x.would);
                 }
-                leaves.push({ at: move.base, root: move.baseRoot!, changed, held: would });
+                leaves.push({ at: move.base, root: move.baseRoot!, changed, held: would, before: done - 1 });
             }
             // Back at a commit HEAD left earlier in the turn: nothing came in since, on balance. But in a file with
             // nothing uncommitted left in it where HEAD was (a commit of the turn's took it, and it stays there): that
@@ -1696,7 +1699,7 @@ export async function transportBaseline(o: {
         // Its commits made after the last move: the start state was then what it is now.
         const now = leaves.length || o.undone?.some((u) => u.before >= done) ? new Map(baseline) : undefined;
         for (const own of now ? (o.owns ?? []) : []) if (own.before >= o.moves.length && !madeAt.has(own.commit)) madeAt.set(own.commit, now!);
-        for (const u of o.undone ?? []) if (u.before >= done) await leave(u.at, u.root);
+        for (const u of o.undone ?? []) if (u.before >= done) await leave(u.at, u.root, done);
     }
     for (const l of o.head ? leaves : []) {
         if (Date.now() >= o.deadline) { unread = true; break; }
@@ -1705,6 +1708,9 @@ export async function transportBaseline(o: {
         const began = fresh.length ? await o.getStart(fresh) : new Map<string, Entry | undefined>();
         /** What `commit` (one of the turn's own, or made on them) would hold of `p` had the turn written nothing. */
         const would = async (commit: string, p: string): Promise<Entry | undefined> => {
+            // A submodule's entry is told by the commits alone (below).
+            const d = l.changed.get(p);
+            if (d && (d.old?.mode === "160000" || d.now?.mode === "160000")) return uncarried(commit, p);
             if (commit === l.at && l.held.has(p)) return l.held.get(p);
             if (startOf.has(p)) return heldOn(commit, p, l.root, startOf.get(p));
             // As heldAt has it, with the file's own start in place of a carried one.
@@ -1713,12 +1719,28 @@ export async function transportBaseline(o: {
                 const made = settled.get(c);
                 if (!made) {
                     const then = madeAt.get(c);
-                    return then?.has(p) ? then.get(p)!.entry : began.get(p);
+                    return then?.has(p) ? then.get(p)!.entry : uncarried(commit, p);
                 }
                 if (made.files.has(p)) return made.files.get(p);
                 c = made.onto;
             }
-            return began.get(p);
+            return uncarried(commit, p);
+        };
+        /**
+         * A file no move carried (the folder's files don't differ in it between the turn's two ends), which the commits
+         * the moves brought in changed all the same: as the turn began, then as each move before `commit` was made left
+         * it in the commits. A submodule's entry always goes this way, from the commit the turn's own were made on: a
+         * merge moves it and its folder stays where it was, so the folder doesn't say which commit it is at.
+         */
+        const uncarried = async (commit: string, p: string): Promise<Entry | undefined> => {
+            const d = l.changed.get(p);
+            let cur = d && (d.old?.mode === "160000" || d.now?.mode === "160000") ? d.old : began.get(p);
+            const upTo = Math.min(madeBefore.get(commit) ?? l.before, done);
+            for (let i = 0; i < upTo; i++) {
+                const came = (await treeDiff(o.moves[i]!.base, o.moves[i]!.theirs)).get(p);
+                if (came && sameEntry(cur, came.old)) cur = came.now;
+            }
+            return cur;
         };
         const both = l.at === o.head ? undefined : await mergeBase(o.root, l.at, o.head!, o.deadline, o.pin);
         const shared = both && both !== l.root && (settled.has(both) || madeAt.has(both)) ? await entriesAt(o.root, both, [...l.changed.keys()], o.deadline, o.pin) : undefined;

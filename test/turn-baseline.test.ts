@@ -2814,4 +2814,31 @@ describe("table of cases — all four surfaces agree", () => {
         git(cwd, ["switch", "-q", "feat"]);
         expect(marks(await snapshots.changes({ scope: "turn", turnId: 3 }))["y.bat"]).toBeUndefined();
     });
+
+    test("101. a submodule a merge moves, made on the turn's own commit, then work committed on a new branch and left: the left work is the turn's line, not the submodule or what the merge brought", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "f.txt": "f1\n" });
+        const first = git(cwd, ["rev-parse", "HEAD"]).out.trim();
+        mkdirSync(join(cwd, "sub"));
+        git(cwd, ["update-index", "--add", "--cacheinfo", `160000,${first},sub`]);
+        git(cwd, ["commit", "-q", "-m", "A submodule"]);
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "f.txt", "f1\nup1\n");
+        git(cwd, ["add", "f.txt"]);
+        git(cwd, ["update-index", "--cacheinfo", `160000,${git(cwd, ["rev-parse", "HEAD"]).out.trim()},sub`]);
+        git(cwd, ["commit", "-q", "-m", "Up"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "commit, merge, a new branch, commit there, back");
+        git(cwd, ["commit", "-q", "--allow-empty", "-m", "Empty"]);
+        git(cwd, ["merge", "-q", "--no-edit", "up"]);
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        write(cwd, "a.txt", "a1\nt1\n");
+        git(cwd, ["add", "a.txt"]);
+        git(cwd, ["commit", "-q", "-m", "t1"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.end();
+        for (const view of [await snapshots.changes({ scope: "turn", turnId: 1 }), await snapshots.changes({ scope: "session" })]) {
+            expect([view.files.map((f) => [f.path, f.added, f.removed, f.pieces?.map((x) => x.label.replace(/^Turn 1, on /, "On "))]), view.incomplete ?? false]).toEqual([[["a.txt", 1, 0, ["On feat"]]], false]);
+        }
+    });
 });
