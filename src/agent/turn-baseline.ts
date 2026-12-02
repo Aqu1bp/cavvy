@@ -1079,22 +1079,30 @@ export async function transportBaseline(o: {
         return { entry: { mode: cur.entry?.mode === base.mode || !cur.entry ? theirs.mode : cur.entry.mode, oid, size: buf.length }, buf, fromCommit: true };
     };
 
-    /** A reset away from the turn's own commits leaves them as a switch does: what each would hold is worked out below, once all moves are. */
-    const leave = async (at: string, root: string) => leaves.push({ at, root, changed: new Map(await treeDiff(root, at)), held: new Map() });
+    /**
+     * A reset away from the turn's own commits, or a switch that stays on the commit, leaves them as any switch does.
+     * What the commit would hold of a file the start state has carried so far is said as HEAD leaves (the start state
+     * then, where none of its commits say); of the others, below, once all moves are worked out.
+     */
+    const leave = async (at: string, root: string) => {
+        const changed = new Map(await treeDiff(root, at)), held = new Map<string, Entry | undefined>();
+        for (const p of changed.keys()) if (baseline.has(p)) held.set(p, await heldOn(at, p, root, baseline.get(p)!.entry));
+        leaves.push({ at, root, changed, held });
+    };
     let done = 0;
     for (const move of o.moves) {
         if (Date.now() >= o.deadline) break;
         settle?.();
         settle = undefined;
-        if (o.head) for (const u of o.undone ?? []) if (u.before === done) await leave(u.at, u.root);
-        done++;
-        if (o.head && move.isReset && move.baseRoot && move.baseRoot !== move.base) await leave(move.base, move.baseRoot);
         // One of its own commits made again (as above) is known as it was made.
         if (move.settles && !settled.has(move.settles.makes) && !madeAt.has(move.settles.makes)) settled.set(move.settles.makes, { onto: move.settles.onto, files: new Map() });
         if (move.owns) {
             const now = new Map(baseline);
             for (const commit of move.owns) madeAt.set(commit, now);
         }
+        if (o.head) for (const u of o.undone ?? []) if (u.before === done) await leave(u.at, u.root);
+        done++;
+        if (o.head && move.isReset && move.baseRoot && move.baseRoot !== move.base) await leave(move.base, move.baseRoot);
         if (move.rangeIndex !== turnOf) leftAt.clear();
         turnOf = move.rangeIndex;
         if (move.leaves) leftAt.set(move.leaves, { baseline: new Map(baseline), conflicts: new Set(conflicts), applied: applied.length, moved: new Set(moved) });
@@ -1683,10 +1691,12 @@ export async function transportBaseline(o: {
     // commit the folder ended on has too (its own commits under both: the two commits' merge base): that is in the
     // folder, and is the folder's comparison to show.
     if (o.head) {
-        for (const u of o.undone ?? []) if (u.before >= done) await leave(u.at, u.root);
+        settle?.();
+        settle = undefined;
         // Its commits made after the last move: the start state was then what it is now.
-        const now = leaves.length ? new Map(baseline) : undefined;
+        const now = leaves.length || o.undone?.some((u) => u.before >= done) ? new Map(baseline) : undefined;
         for (const own of now ? (o.owns ?? []) : []) if (own.before >= o.moves.length && !madeAt.has(own.commit)) madeAt.set(own.commit, now!);
+        for (const u of o.undone ?? []) if (u.before >= done) await leave(u.at, u.root);
     }
     for (const l of o.head ? leaves : []) {
         if (Date.now() >= o.deadline) { unread = true; break; }

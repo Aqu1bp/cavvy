@@ -2758,4 +2758,22 @@ describe("table of cases — all four surfaces agree", () => {
         const second = await snapshots.changes({ scope: "turn", turnId: 2 });
         expect([counts(second), second.files.map((f) => f.pieces?.map((x) => x.label)), counts(replyLines(second, { summary: true }))]).toEqual([[["a.txt", 1, 0], ["b.txt", 1, 0]], [["On upper2"], ["On upper2"]], [["a.txt", 1, 0], ["b.txt", 1, 0]]]);
     });
+
+    test("99. the turn's commit rebased onto what came in, then left by a reset on a new branch: listed as on the first branch with the turn's line only, none of what the rebase brought", async () => {
+        const { cwd, snapshots } = setupRepo({ "h.py": TEN });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "h.py", TEN.replace("h2\n", "h2 (up)\n"));
+        git(cwd, ["commit", "-q", "-am", "Up"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.begin(1, "commit, rebase, branch off, reset the new branch");
+        write(cwd, "h.py", TEN.replace("h9\n", "h9 (turn)\n"));
+        git(cwd, ["commit", "-q", "-am", "Turn"]);
+        git(cwd, ["rebase", "-q", "up"]);
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        git(cwd, ["reset", "-q", "--hard", "up"]);
+        await snapshots.end();
+        const { turnFull } = await expectAllFourAgree(snapshots, 1, { files: [["h.py", 1, 1]], added: 1, removed: 1, setAside: "Excludes changes from a rebase." });
+        expect(turnFull.files[0]!.pieces?.map((x) => x.label)).toEqual(["On main"]);
+        expect(turnFull.files[0]!.hunks.flatMap((h) => h.lines).filter((l) => l.t !== "ctx").map((l) => `${l.t} ${l.text}`)).toEqual(["del h9", "add h9 (turn)"]);
+    });
 });
