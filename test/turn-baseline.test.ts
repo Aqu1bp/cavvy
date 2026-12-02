@@ -2776,4 +2776,42 @@ describe("table of cases — all four surfaces agree", () => {
         expect(turnFull.files[0]!.pieces?.map((x) => x.label)).toEqual(["On main"]);
         expect(turnFull.files[0]!.hunks.flatMap((h) => h.lines).filter((l) => l.t !== "ctx").map((l) => `${l.t} ${l.text}`)).toEqual(["del h9", "add h9 (turn)"]);
     });
+
+    test("100. a file Git stores with other line endings than the folder has (eol=crlf), committed by a turn and checked out again: not marked while the folder has it as the turn left it, and a later turn's lines join the first's", async () => {
+        const { cwd, snapshots } = setupRepo({ ".gitattributes": "*.bat text eol=crlf\n", "x.bat": "one\r\ntwo\r\nthree\r\n", "y.bat": "y1\r\ny2\r\n" });
+        await snapshots.begin(1, "a line, committed on a new branch; away and back");
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        write(cwd, "x.bat", "one\r\ntwo\r\nturn1\r\nthree\r\n");
+        git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+        git(cwd, ["switch", "-q", "main"]);
+        git(cwd, ["switch", "-q", "feat"]);
+        await snapshots.end();
+        const first = await expectAllFourAgree(snapshots, 1, { files: [["x.bat", 1, 0]], added: 1, removed: 0 });
+        expect([marks(first.turnFull), marks(first.sessionFull)]).toEqual([{}, {}]);
+
+        await snapshots.begin(2, "another line, not committed");
+        write(cwd, "x.bat", "one\r\ntwo\r\nturn1\r\nthree\r\nturn2\r\n");
+        await snapshots.end();
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+            const session = await s.changes({ scope: "session" });
+            expect([counts(session), marks(session), session.files[0]!.pieces, session.files[0]!.between]).toEqual([[["x.bat", 2, 0]], {}, undefined, undefined]);
+        }
+        // Changed by hand since: marked.
+        write(cwd, "x.bat", "one\r\ntwo\r\nturn1\r\nthree\r\nturn2\r\nhand\r\n");
+        expect(marks(await snapshots.changes({ scope: "session" }))).toEqual({ "x.bat": "changed" });
+        git(cwd, ["checkout", "-q", "--", "x.bat"]);
+        write(cwd, "x.bat", "one\r\ntwo\r\nturn1\r\nthree\r\nturn2\r\n");
+
+        await snapshots.begin(3, "a line in another such file, committed, and the branch left");
+        write(cwd, "y.bat", "y1\r\ny2\r\nleft\r\n");
+        git(cwd, ["commit", "-q", "-m", "Turn 3", "y.bat"]);
+        git(cwd, ["stash", "-q"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.end();
+        const third = await snapshots.changes({ scope: "turn", turnId: 3 });
+        expect([third.files.find((f) => f.path === "y.bat")?.pieces?.map((x) => x.label), marks(third)["y.bat"]]).toEqual([["On feat"], "changed"]);
+        // Back on the branch by hand: the folder has the commit's file, with the line endings Git gives it.
+        git(cwd, ["switch", "-q", "feat"]);
+        expect(marks(await snapshots.changes({ scope: "turn", turnId: 3 }))["y.bat"]).toBeUndefined();
+    });
 });
