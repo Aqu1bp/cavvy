@@ -1485,6 +1485,9 @@ export async function transportBaseline(o: {
                     if (!merged) continue;
                     made.files.set(to, merged.entry);
                     made.files.set(from, undefined);
+                    // And so it comes into the start state: the file under its new name without the turn's lines,
+                    // as the one under its old name goes out of it without them.
+                    if (!move.settleOnly) incoming = new Map(incoming).set(to, { path: to, old: incoming.get(to)!.old, now: merged.entry });
                 }
             }
             for (const [p, d] of replayed ?? []) {
