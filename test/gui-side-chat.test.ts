@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { lastAnswer } from "../gui/src/lib/side-chat";
 import { clientAction } from "../gui/src/lib/commands";
-import { app, homeHere, homeOnLink, rpc, setApp, setToasts, toasts } from "../gui/src/state/app";
+import { app, awayMachine, homeHere, homeOnLink, rpc, sameMachine, setApp, setToasts, toasts } from "../gui/src/state/app";
 import { send } from "../gui/src/state/actions";
 import { inspectorPane, setInspectorPane } from "../gui/src/state/ui";
 
@@ -83,17 +83,36 @@ describe("/btw on Home, with no session yet", () => {
         }
     });
 
-    test("on another machine, it isn't asked there unseen: the box keeps it and a note says why", async () => {
+    test("on another machine, it's asked there, and its side chat is opened over that machine's connection", async () => {
         // Its lists are lists: what it answers is kept for "box" in the app's store, which the other test files run in
         // the same process share (test/gui-suggest-card.test.ts starts a task on a "box" too).
-        const there = { call: async (method: string) => (method === "models.list" || method === "providers.list" ? [] : {}) } as never;
+        const asked: [string, any][] = [];
+        const there = {
+            state: "open",
+            call: async (method: string, params: any) => {
+                asked.push([method, params]);
+                if (method === "session.create") return snapshot("onbox");
+                if (method === "session.open") return snapshot(params.id);
+                return method === "models.list" || method === "providers.list" || method === "commands.list" ? [] : { queued: false };
+            },
+        } as never;
         const call = spyOn(rpc, "call");
         try {
             homeOnLink("box", "/work/app", there);
-            expect(await send("/btw what's in here?")).toBe(false);
-            expect(call).not.toHaveBeenCalled();
-            expect(toasts.map((t) => t.message)).toEqual(["Side chats aren't available on box."]);
-            expect(inspectorPane()).toBeUndefined();
+            expect(await send("/btw what's in here?")).toBe(true);
+            expect(asked.map((a) => a[0])).toContain("session.create");
+            expect(asked.at(-1)).toEqual(["session.send", expect.objectContaining({ id: "onbox", text: "/btw what's in here?" })]);
+            expect(app.activeId).toBe("onbox");
+            expect(inspectorPane()).toBe("sidechat");
+            // The side chat it made there (SideChatPane links it to its session's machine): opened and sent to over the
+            // same connection, not this computer's.
+            sameMachine("onbox", "onbox-side");
+            asked.length = 0;
+            await rpc.call("session.send", { id: "onbox-side", text: "and this?" });
+            expect(asked).toEqual([["session.send", { id: "onbox-side", text: "and this?" }]]);
+            expect(awayMachine("onbox-side")).toBe("box");
+            // Only `rpc.call` itself: what the window's own connection would send goes nowhere (route took it).
+            expect(call.mock.calls.every((c) => c[0] !== "session.create")).toBe(true);
         } finally {
             homeHere();
             call.mockRestore();
