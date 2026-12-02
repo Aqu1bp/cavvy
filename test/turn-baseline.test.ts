@@ -2378,7 +2378,7 @@ describe("table of cases — all four surfaces agree", () => {
         }
     });
 
-    test("84. a turn that ends with a merge unfinished says what the merge put in the folder may be counted", async () => {
+    test("84. a turn that ends with a merge unfinished lists the files it couldn't merge, and says they may be counted; what Git merged by itself isn't the turn's", async () => {
         const { cwd, snapshots } = setupRepo({ "shared.txt": "header\noriginal\nfooter\n" });
         git(cwd, ["switch", "-q", "-c", "other"]);
         write(cwd, "shared.txt", "header\ntheirs\nfooter\n");
@@ -2396,12 +2396,13 @@ describe("table of cases — all four surfaces agree", () => {
         // On its card, in Turn 1 and in This session, and read again from its record, as after a restart.
         for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
             const turn = await s.changes({ scope: "turn", turnId: 1 });
-            expect(turn.files.map((f) => f.path)).toEqual(["shared.txt", "theirs.txt"]);
+            // The conflict's block. theirs.txt came in whole, as the merge's commit will have it.
+            expect([counts(turn), turn.setAside]).toEqual([[["shared.txt", 4, 0]], "Excludes changes from a merge."]);
             for (const view of [turn, replyLines(turn, { summary: true }), await s.changes({ scope: "session" })]) expect(view.notes ?? []).toContain(NOTE);
         }
 
-        // The next turn settles it and commits: nothing is said of that turn. The session is its turns' own changes, so it
-        // keeps what the first one listed, and what it said of it.
+        // The next turn settles it and commits: nothing is said of that turn. The session is its turns' own changes: the
+        // line it settled on, and what the first one said.
         await snapshots.begin(2, "settle the conflict and commit");
         write(cwd, "shared.txt", "header\nours + theirs\nfooter\n");
         git(cwd, ["add", "shared.txt"]);
@@ -2409,8 +2410,71 @@ describe("table of cases — all four surfaces agree", () => {
         await snapshots.end();
         expect((await snapshots.changes({ scope: "turn", turnId: 2 })).notes ?? []).not.toContain(NOTE);
         const session = await snapshots.changes({ scope: "session" });
-        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["shared.txt", 1, 1], ["theirs.txt", 1, 0]]);
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["shared.txt", 1, 1]]);
         expect(session.notes ?? []).toContain(NOTE);
+    });
+
+    test("84b. a merge one turn leaves unfinished and the next gives up: what Git had merged by itself goes out with it, and no turn is said to have taken it out", async () => {
+        const { cwd, snapshots } = setupRepo({ "shared.txt": "header\noriginal\nfooter\n", "both.txt": "1\n2\n3\n4\n5\n6\n7\n8\n" });
+        git(cwd, ["switch", "-q", "-c", "other"]);
+        write(cwd, "shared.txt", "header\ntheirs\nfooter\n");
+        write(cwd, "theirs.txt", "t\n");
+        write(cwd, "both.txt", "1\n2\n3\n4\n5\n6\n7\n8 theirs\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Other"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "both.txt", "1 ours\n2\n3\n4\n5\n6\n7\n8\n");
+        git(cwd, ["commit", "-q", "-am", "Ours, by hand"]);
+
+        await snapshots.begin(1, "a line and a file, committed; then a merge that stops");
+        write(cwd, "shared.txt", "header\nours\nfooter\n");
+        write(cwd, "mine.txt", "m\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Turn 1"]);
+        expect(git(cwd, ["merge", "other"], false).code).not.toBe(0);
+        await snapshots.end();
+        // Its own line with the conflict's block; both.txt (merged by Git) and theirs.txt aren't its work.
+        expect(counts(await snapshots.changes({ scope: "turn", turnId: 1 }))).toEqual([["mine.txt", 1, 0], ["shared.txt", 5, 1]]);
+
+        await snapshots.begin(2, "another line, with the merge as it is");
+        write(cwd, "mine.txt", "m\nmore\n");
+        await snapshots.end();
+        // The merge isn't this turn's: nothing is said of it here.
+        const two = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect([counts(two), two.notes ?? []]).toEqual([[["mine.txt", 1, 0]], []]);
+
+        await snapshots.begin(3, "give the merge up");
+        git(cwd, ["merge", "--abort"]);
+        await snapshots.end();
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+            // The block goes (Git keeps the line written since, in a file the merge didn't touch).
+            expect(counts(await s.changes({ scope: "turn", turnId: 3 }))).toEqual([["shared.txt", 0, 4]]);
+            expect(counts(await s.changes({ scope: "session" }))).toEqual([["mine.txt", 2, 0], ["shared.txt", 1, 1]]);
+        }
+    });
+
+    test("84c. a merge stopped before its commit with nothing to settle (`--no-commit`): what it brought isn't the turn's, and there's nothing to say", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\n" });
+        git(cwd, ["switch", "-q", "-c", "other"]);
+        write(cwd, "theirs.txt", "t\n");
+        write(cwd, "a.txt", "a1\na2\ntheirs\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Other"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "merge without committing, then a file of its own");
+        git(cwd, ["merge", "-q", "--no-commit", "--no-ff", "other"]);
+        write(cwd, "mine.txt", "m\n");
+        await snapshots.end();
+        const { turnFull } = await expectAllFourAgree(snapshots, 1, { files: [["mine.txt", 1, 0]], added: 1, removed: 0, setAside: "Excludes changes from a merge." });
+        expect(turnFull.notes ?? []).toEqual([]);
+
+        await snapshots.begin(2, "commit the merge");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "--no-edit"]);
+        await snapshots.end();
+        expect(counts(await snapshots.changes({ scope: "turn", turnId: 2 }))).toEqual([]);
+        expect(counts(await snapshots.changes({ scope: "session" }))).toEqual([["mine.txt", 1, 0]]);
     });
 
     test("85. between two turns that both wrote a file, a change by hand away from their lines: one diff, both turns' lines and none of the other change", async () => {
@@ -2856,5 +2920,138 @@ describe("table of cases — all four surfaces agree", () => {
         // The folder has the line still: taking it out is the turn's work, and it is on `two`.
         const { turnFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 0, 1]], added: 0, removed: 1 });
         expect([turnFull.files[0]!.pieces, marks(turnFull)]).toEqual([[{ label: "On two", hunks: 1, added: 0, removed: 1 }], { "a.txt": "changed" }]);
+    });
+
+    test("103. a rebase the turn starts that stops on a conflict: its commit is listed as on its branch, and the card says the rebase isn't finished; the next turn settles it and is told only that", async () => {
+        const ten = (n: string) => Array.from({ length: 10 }, (_, i) => `${n}${i + 1}`).join("\n") + "\n";
+        const { cwd, snapshots } = setupRepo({ "a.txt": ten("a"), "b.txt": ten("b"), "c.txt": ten("c") });
+        git(cwd, ["switch", "-q", "-c", "onto"]);
+        write(cwd, "a.txt", ten("a").replace("a5\n", "a5 onto\n"));
+        write(cwd, "onto-new.txt", "o1\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Onto"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "a.txt", ten("a").replace("a5\n", "a5 by hand\n"));
+        git(cwd, ["commit", "-q", "-am", "By hand"]);
+        write(cwd, "c.txt", ten("c").replace("c2\n", "c2 later\n"));
+        write(cwd, "later-new.txt", "l1\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Later, by hand"]);
+        const NOTE = "May include changes from an unfinished rebase.";
+
+        await snapshots.begin(1, "a line, committed on a new branch, then a rebase that stops");
+        git(cwd, ["switch", "-q", "-c", "topic"]);
+        write(cwd, "b.txt", ten("b") + "turn 1\n");
+        git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+        expect(git(cwd, ["rebase", "onto"], false).code).not.toBe(0);
+        await snapshots.end();
+        // The conflict's block is in the folder and can't be told from the turn's work: counted, and said. The commits
+        // not replayed yet (c.txt, later-new.txt, which the folder hasn't for now) aren't the turn's to have taken out.
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+            const turn = await s.changes({ scope: "turn", turnId: 1 });
+            expect([counts(turn), turn.files[1]!.pieces?.map((p) => p.label), marks(turn)]).toEqual([[["a.txt", 4, 0], ["b.txt", 1, 0]], ["On topic"], { "b.txt": "changed" }]);
+            for (const view of [turn, replyLines(turn, { summary: true }), await s.changes({ scope: "session" })]) expect(view.notes ?? []).toContain(NOTE);
+        }
+
+        await snapshots.begin(2, "settle the conflict and go on");
+        write(cwd, "a.txt", ten("a").replace("a5\n", "a5 both\n"));
+        git(cwd, ["add", "a.txt"]);
+        git(cwd, ["rebase", "--continue"], true, { GIT_EDITOR: "true" });
+        await snapshots.end();
+        expect(git(cwd, ["status", "--short", "--branch"]).out.trim()).toBe("## topic");
+        // What the rebase went on to replay (the later commit, the first turn's) came in with it.
+        const two = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect([counts(two), two.setAside, two.notes ?? []]).toEqual([[["a.txt", 1, 5]], "Excludes changes from a rebase.", []]);
+        const session = await snapshots.changes({ scope: "session" });
+        expect([counts(session), marks(session)]).toEqual([[["a.txt", 1, 1], ["b.txt", 1, 0]], {}]);
+    });
+
+    test("104. a rebase begun by hand and stopped on a conflict, which the turn settles and takes up again: the commits it goes on to replay aren't the turn's", async () => {
+        const ten = (n: string) => Array.from({ length: 10 }, (_, i) => `${n}${i + 1}`).join("\n") + "\n";
+        const { cwd, snapshots } = setupRepo({ "a.txt": ten("a"), "c.txt": ten("c") });
+        git(cwd, ["switch", "-q", "-c", "onto"]);
+        write(cwd, "a.txt", ten("a").replace("a5\n", "a5 onto\n"));
+        git(cwd, ["commit", "-q", "-am", "Onto"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "a.txt", ten("a").replace("a5\n", "a5 by hand\n"));
+        git(cwd, ["commit", "-q", "-am", "By hand"]);
+        for (const n of [1, 2]) {
+            write(cwd, "c.txt", ten("c") + "later\n".repeat(n));
+            write(cwd, `later-${n}.txt`, "l1\n");
+            git(cwd, ["add", "-A"]);
+            git(cwd, ["commit", "-q", "-m", `Later ${n}, by hand`]);
+        }
+        expect(git(cwd, ["rebase", "onto"], false).code).not.toBe(0);
+
+        await snapshots.begin(1, "settle the conflict and go on");
+        write(cwd, "a.txt", ten("a").replace("a5\n", "a5 both\n"));
+        git(cwd, ["add", "a.txt"]);
+        git(cwd, ["rebase", "--continue"], true, { GIT_EDITOR: "true" });
+        await snapshots.end();
+        expect(git(cwd, ["status", "--short", "--branch"]).out.trim()).toBe("## main");
+        // Its one line for the conflict's block, as with a merge it settles.
+        await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 5]], added: 1, removed: 5, setAside: "Excludes changes from a rebase." });
+    });
+
+    test("105. a file left on two branches is marked while the folder hasn't it as either one has it", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\na3\na4\na5\na6\na7\na8\n", "b.txt": "b1\n" });
+        await snapshots.begin(1, "a line on one branch, another on a second, back to main");
+        git(cwd, ["switch", "-q", "-c", "one"]);
+        write(cwd, "a.txt", "a1\non one\na2\na3\na4\na5\na6\na7\na8\n");
+        git(cwd, ["commit", "-q", "-am", "On one"]);
+        git(cwd, ["switch", "-q", "main"]);
+        git(cwd, ["switch", "-q", "-c", "two"]);
+        write(cwd, "a.txt", "a1\na2\na3\na4\na5\na6\na7\non two\na8\n");
+        git(cwd, ["commit", "-q", "-am", "On two"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.end();
+        const { turnFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 2, 0]], added: 2, removed: 0 });
+        expect([turnFull.files[0]!.pieces?.map((p) => p.label), marks(turnFull)]).toEqual([["On one", "On two"], { "a.txt": "changed" }]);
+        // On either of the two, the other's line isn't in the folder: whichever was left last.
+        for (const [n, branch] of [[2, "one"], [3, "two"], [4, "one"]] as const) {
+            git(cwd, ["switch", "-q", branch]);
+            await snapshots.begin(n, "another file");
+            write(cwd, "b.txt", `b1\n${n}\n`);
+            await snapshots.end();
+            for (const view of [await snapshots.changes({ scope: "session" }), await snapshots.changes({ scope: "turn", turnId: 1 })]) expect(marks(view)).toEqual({ "a.txt": "changed" });
+            git(cwd, ["checkout", "-q", "--", "b.txt"]);
+        }
+    });
+
+    test("106. work left on a branch, merged back, then more written in the file by a later turn: its mark doesn't come back while the folder has its lines, and does once they're gone", async () => {
+        const core = (lines: string[]) => ["c1", "c2", "c3", ...lines.slice(0, 1), "c4", "c5", "c6", "c7", "c8", "c9", ...lines.slice(1)].join("\n") + "\n";
+        const { cwd, snapshots } = setupRepo({ "core.js": core([]), "b.txt": "b1\n" });
+        const said = async () => {
+            const [turn, session] = [await snapshots.changes({ scope: "turn", turnId: 1 }), await snapshots.changes({ scope: "session" })];
+            return [counts(turn), turn.files[0]?.pieces?.map((p) => p.label), marks(turn), marks(replyLines(turn, { summary: true })), counts(session).find((f) => f[0] === "core.js"), marks(session)];
+        };
+        await snapshots.begin(1, "a line, committed on a new branch, and back");
+        git(cwd, ["switch", "-q", "-c", "left"]);
+        write(cwd, "core.js", core(["turn 1"]));
+        git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.end();
+        expect(await said()).toEqual([[["core.js", 1, 0]], ["On left"], { "core.js": "changed" }, { "core.js": "changed" }, ["core.js", 1, 0], { "core.js": "changed" }]);
+
+        await snapshots.begin(2, "merge it");
+        git(cwd, ["merge", "-q", "--no-edit", "left"]);
+        await snapshots.end();
+        expect(await said()).toEqual([[["core.js", 1, 0]], ["On left"], {}, {}, ["core.js", 1, 0], {}]);
+
+        await snapshots.begin(3, "two more lines, far from the first; committed, and the commit amended");
+        write(cwd, "core.js", core(["turn 1", "turn 3", "turn 3 too"]));
+        git(cwd, ["commit", "-q", "-am", "Turn 3"]);
+        git(cwd, ["commit", "-q", "--amend", "--no-edit"]);
+        await snapshots.end();
+        // The folder has the first turn's line still: nothing to mark, on its card, in Turn 1 or in the session.
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+            const turn = await s.changes({ scope: "turn", turnId: 1 });
+            expect([marks(turn), marks(replyLines(turn, { summary: true })), marks(await s.changes({ scope: "session" }))]).toEqual([{}, {}, {}]);
+        }
+        expect(await said()).toEqual([[["core.js", 1, 0]], ["On left"], {}, {}, ["core.js", 3, 0], {}]);
+
+        // Taken out by hand: the folder hasn't its work any more.
+        write(cwd, "core.js", core(["", "turn 3", "turn 3 too"]).replace("c3\n\n", "c3\n"));
+        expect(await said()).toEqual([[["core.js", 1, 0]], ["On left"], { "core.js": "changed" }, { "core.js": "changed" }, ["core.js", 3, 0], { "core.js": "changed" }]);
     });
 });

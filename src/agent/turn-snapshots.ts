@@ -18,8 +18,8 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT, textOf } from "../server/diffs";
 import type { GitChangesInfo, GitFileDiff, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, NOTE_UNFINISHED_MERGE, NOTE_UNREAD, placeBaselines, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
-import { classifyReflogMoves, diffTreeEntries, entriesAt, isAncestor, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type MoveKind, type ReflogEntry, type ResetDecision } from "./turn-baseline";
+import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE, NOTE_UNREAD, placeBaselines, rebaseUnderWay, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { classifyReflogMoves, diffTreeEntries, entriesAt, isAncestor, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type Merging, type MoveKind, type ReflogEntry, type ResetDecision } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -106,6 +106,13 @@ export interface SnapshotTurn {
      * change once the reflog is expired (git does that to entries a few months old) or deleted.
      */
     moved?: ReflogEntry[];
+    /**
+     * A merge under way in its folder as it ended, which moved no branch (stopped on a conflict, `--no-commit`).
+     * `began`: during the turn; else it was the turn before's, still under way as this one began (`mergeAtStart`).
+     */
+    merging?: Merging & { began?: true };
+    /** The turn before's unfinished merge, still under way as this one began. */
+    mergeAtStart?: Merging;
     /** What it changed on its own, kept once worked out (TurnOwn): its card, its Turn N, and its part of the session's view. */
     own?: TurnOwn;
 }
@@ -157,12 +164,13 @@ function validOwn(v: any): v is TurnOwn {
  */
 interface Piece { old?: Entry; now?: Entry; turns?: number[]; on?: string; at?: string; label?: string; /** OwnFile.r, of the turn that left it. */ raw?: Entry }
 /**
- * The piece of a file that says whether the folder still has it as the session left it: work left on a branch that is
- * still apart (while the folder hasn't that commit's file, the work isn't in it, whatever else of the file is); else
- * the last piece. A turn's view marks only the first kind (`left`).
+ * The pieces of a file that say whether the folder still has it as the session left it: work left on a branch, each
+ * branch's by itself (while the folder's file hasn't that work, it isn't in the folder, whatever else of the file
+ * is: markOf); else the last piece. A turn's view marks only the first kind (`left`).
  */
-function markedBy(f: Listed, marks: "all" | "left"): Piece | undefined {
-    return f.pieces.findLast((p) => p.at) ?? (marks === "all" ? f.pieces.at(-1) : undefined);
+function markedBy(f: Listed, marks: "all" | "left"): Piece[] {
+    const left = f.pieces.filter((p) => p.at);
+    return left.length ? left : marks === "all" ? f.pieces.slice(-1) : [];
 }
 
 /** A turn's answer as asked for: `made`, versions worked out for it that aren't stored (it couldn't be kept). */
@@ -172,6 +180,22 @@ interface Listed { path: string; pieces: Piece[]; note?: string; between?: true 
 
 /** HEAD moves kept with a turn, at most (one with more is read from the reflog each time). */
 const MAX_MOVED = 1024;
+
+/** Files a merge couldn't merge that are kept with a turn, at most (one with more is told as before: whole, and said). */
+const MAX_UNMERGED = 4096;
+
+function validMerging(value: unknown): value is Merging {
+    const v = value as Merging;
+    return !!v && typeof v === "object" && typeof v.head === "string" && OID.test(v.head) && typeof v.with === "string" && OID.test(v.with)
+        && Array.isArray(v.unmerged) && v.unmerged.length <= MAX_UNMERGED && v.unmerged.every((p) => typeof p === "string" && safePath(p));
+}
+
+/** The one commit a merge under way in `gitDir` is merging (MERGE_HEAD), if there is one (not several). */
+async function mergeHeadOf(gitDir: string): Promise<string | undefined> {
+    const text = await readFile(join(gitDir, "MERGE_HEAD"), "utf-8").catch(() => undefined);
+    const lines = text?.split("\n").filter(Boolean) ?? [];
+    return lines.length === 1 && OID.test(lines[0]!) ? lines[0] : undefined;
+}
 
 function validMoved(value: unknown): value is ReflogEntry[] {
     return Array.isArray(value) && value.length <= MAX_MOVED && value.every((e) => !!e && typeof e === "object" && typeof e.from === "string" && OID.test(e.from) && typeof e.to === "string" && OID.test(e.to)
@@ -857,6 +881,8 @@ export class TurnSnapshots {
                 if (r.notOurs !== undefined && !(Array.isArray(r.notOurs) && r.notOurs.every((f: unknown) => typeof f === "string" && safePath(f)))) delete r.notOurs;
                 if (r.rewound !== undefined && r.rewound !== true) delete r.rewound;
                 if (r.moved !== undefined && !validMoved(r.moved)) delete r.moved;
+                if (r.merging !== undefined && !validMerging(r.merging)) delete r.merging;
+                if (r.mergeAtStart !== undefined && !validMerging(r.mergeAtStart)) delete r.mergeAtStart;
                 // An answer that can't be read is worked out again (and kept again).
                 if (r.own !== undefined && !(r.end?.tree && validOwn(r.own))) delete r.own;
                 this.turns.set(r.id, { ...r, version: 2 });
@@ -1183,6 +1209,20 @@ export class TurnSnapshots {
     }
 
     /** Whether a turn carries reflog tracking (#390+) that lets external Git moves be separated from its own work. */
+    /** The merge under way in a folder: where HEAD is, the commit being merged, the files Git couldn't merge. */
+    private async mergeUnderWay(root: string, gitDir: string, deadline: number): Promise<Merging | undefined> {
+        const mergeHead = await mergeHeadOf(gitDir);
+        if (!mergeHead) return undefined;
+        // (The index is read as it is, not refreshed: nothing of the repository is written.)
+        const privateEnv = { GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" };
+        const [head, unmerged] = await Promise.all([git(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], { deadline, privateEnv }), git(root, ["ls-files", "--unmerged", "-z"], { deadline, privateEnv })]);
+        const at = head.code === 0 ? head.out.toString("utf-8").trim() : "";
+        if (!OID.test(at) || unmerged.code !== 0) return undefined;
+        // `<mode> <object> <stage>\t<path>`, a line per stage.
+        const paths = [...new Set(unmerged.out.toString("utf-8").split("\0").filter(Boolean).map((l) => l.slice(l.indexOf("\t") + 1)))];
+        return paths.length <= MAX_UNMERGED && paths.every(safePath) ? { head: at, with: mergeHead, unmerged: paths } : undefined;
+    }
+
     private hasReflogTracking(t: SnapshotTurn): boolean {
         return t.start.reflog !== undefined || t.start.reflogs !== undefined;
     }
@@ -1281,7 +1321,10 @@ export class TurnSnapshots {
             // Its moves as kept with it when it ended; the reflog itself for one that kept none.
             const entries: ReflogEntry[] = !gitDir ? [] : turn.moved ? turn.moved.map((e) => ({ ...e, rangeIndex: 0 }))
                 : await readReflogEntries(gitDir, { ranges: [{ start: start.reflog, end: end.reflog, span: [turn.startedAt, turn.endedAt ?? turn.startedAt] as const }], onUnread: () => (unread = true) });
-            const classified = entries.length ? await classifyReflogMoves(start.root, entries, deadline) : undefined;
+            // A merge under way that moved no branch has no entry: one the turn began, or one of the turn before's gone since.
+            const began = turn.merging?.began ? turn.merging : undefined;
+            const gone = turn.mergeAtStart && turn.merging?.with !== turn.mergeAtStart.with ? turn.mergeAtStart : undefined;
+            const classified = entries.length || began || gone ? await classifyReflogMoves(start.root, entries, deadline, undefined, { began, gone }) : undefined;
             if (classified?.unread) unread = true;
             // (A reset that only went back down the turn's own commits brought nothing in: but it left them.)
             if (classified?.moves.length || classified?.undone?.length) {
@@ -1323,7 +1366,7 @@ export class TurnSnapshots {
                     changed: [...rawDiffer.keys()],
                     readEnv: this.readEnv(),
                     isUnreadable: (p) => Object.hasOwn(end.skipped, p),
-                    head: entries.at(-1)!.to,
+                    head: entries.at(-1)?.to ?? (began ?? gone)!.head,
                     undone: classified.undone,
                     owns: classified.owns,
                     storedAsIs: (ps, dl) => this.storedAsIs([...ps], dl),
@@ -1340,7 +1383,7 @@ export class TurnSnapshots {
                     // Not what the commit the folder ended on has (it came back, or merged it), nor what another
                     // commit it left has as well (that one says it): by Git's own account, and by the turn's own
                     // commits, each made on the one before (an amended one in place of it).
-                    const head = entries.at(-1)!.to;
+                    const head = entries.at(-1)?.to ?? (began ?? gone)!.head;
                     const madeOn = new Map(classified.ownCommits.map(([from, to]) => [to, from]));
                     const under = (top: string, c: string) => {
                         for (let x: string | undefined = top, n = 0; x !== undefined && n < 4096; x = madeOn.get(x), n++) if (x === c) return true;
@@ -1666,7 +1709,11 @@ export class TurnSnapshots {
         delete captured.alsoHere;
         delete captured.ownEdits;
         delete captured.notOurs;
-        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured };
+        // The turn before's unfinished merge, where it's still under way (read only then).
+        let before: SnapshotTurn | undefined;
+        for (const t of this.turns.values()) before = t;
+        const merging = before?.merging && captured.reflog && (await mergeHeadOf(captured.reflog.gitDir)) === before.merging.with ? before.merging : undefined;
+        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured, ...(merging ? { mergeAtStart: { head: merging.head, with: merging.with, unmerged: merging.unmerged } } : {}) };
         this.persist(this.active);
         this.listenForWarming();
     }
@@ -1815,8 +1862,20 @@ export class TurnSnapshots {
         // A merge left unfinished as it ends (stopped on a conflict, `--no-commit`) hasn't moved HEAD: what it put in
         // the folder can't be told from the turn's work, and a turn that lists files says so. Not one begun before the
         // turn: what that put in the folder was there as it started (2 s: a file clock coarser than ours).
-        const merging = changes?.length && to ? await lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined) : undefined;
-        if (merging && merging.mtimeMs >= turn.startedAt - 2000) captured.notes.push(NOTE_UNFINISHED_MERGE);
+        // What Git merged by itself isn't the turn's (classifyReflogMoves): said only where there are files it couldn't
+        // merge, or which those are couldn't be kept.
+        const merging = to && (changes?.length || turn.mergeAtStart) ? await lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined) : undefined;
+        let began = !!merging && merging.mtimeMs >= turn.startedAt - 2000;
+        if (merging && to && turn.start.root && (began || turn.mergeAtStart)) {
+            const under = await this.mergeUnderWay(turn.start.root, to.gitDir, Date.now() + 5000).catch(() => undefined);
+            // (The turn before's, still: not begun here, however close the two turns were.)
+            if (under && under.with === turn.mergeAtStart?.with) began = false;
+            if (under && (began || turn.mergeAtStart)) turn.merging = { ...under, ...(began ? { began: true as const } : {}) };
+        }
+        if (began && changes?.length && !(turn.merging && !turn.merging.unmerged.length && this.hasReflogTracking(turn))) captured.notes.push(NOTE_UNFINISHED_MERGE);
+        // So with a rebase stopped part-way (on a conflict, to edit) that went on during the turn.
+        const rebasing = changes?.length && to ? await rebaseUnderWay(to.gitDir) : undefined;
+        if (rebasing !== undefined && rebasing >= turn.startedAt - 2000) captured.notes.push(NOTE_UNFINISHED_REBASE);
         // The other worktrees it worked in, summed up when its end was captured (marks).
         if (captured.worked?.length) turn.places = captured.worked;
         // Who else worked in its folder, unless all it lists there is what its own edits named.
@@ -4099,6 +4158,41 @@ export class TurnSnapshots {
     }
 
     /**
+     * A listed file's mark (markedBy, sinceOf). Work left on a branch is apart while the folder's file isn't that
+     * commit's and hasn't every line of the work either (holds: counted, as where the work is listed): on several
+     * branches, while that's so of any one. Once the folder has it (the branch merged or switched back to, whatever
+     * was written in the file since), the file goes by its last piece like any other: in the session's view, that
+     * compared exactly; in a turn's, no mark.
+     */
+    private async markOf(folder: string, f: Listed, marks: "all" | "left", linked: Map<string, boolean>, made: ReadonlyMap<string, Buffer>): Promise<"changed" | "gone" | undefined> {
+        let held = false;
+        for (const piece of markedBy(f, marks)) {
+            const since = await this.sinceOf(folder, f.path, piece.now, linked, { raw: piece.raw, left: !!piece.at }).catch(() => undefined);
+            if (!since) continue;
+            if (since === "changed" && piece.at && (await this.heldIn(folder, f.path, piece, made).catch(() => false))) held = true;
+            else return since;
+        }
+        const last = f.pieces.at(-1);
+        if (!held || marks !== "all" || !last) return undefined;
+        return this.sinceOf(folder, f.path, last.now, linked, { raw: last.raw, left: !!last.at }).catch(() => undefined);
+    }
+
+    /** Whether the file in `folder` has every line of a piece's change (holds), with the line endings a checkout gives it or without. */
+    private async heldIn(folder: string, path: string, piece: Piece, made: ReadonlyMap<string, Buffer>): Promise<boolean> {
+        const abs = join(folder, path);
+        const st = await lstat(abs).catch(() => undefined);
+        if (!st?.isFile() || st.size > MAX_DIFF_INPUT) return false;
+        const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES).catch(() => undefined))?.buf;
+        const side = piece.now ?? piece.old;
+        if (!buf || !side) return false;
+        for (const bytes of new Set([buf, normalizeLf(buf)])) {
+            const there: Entry = { mode: side.mode, oid: blobId(bytes, side.oid.length === 64 ? "sha256" : "sha1") };
+            if (await this.holds(piece.old, piece.now, there, Date.now() + 5000, new Map([...made, [there.oid, bytes]]))) return true;
+        }
+        return false;
+    }
+
+    /**
      * `listed` drawn into `out`: one engine for the counts and the lines (render), each piece of a file compared by
      * itself and the file's counts their sum. `marks`: which files are compared with `folder` as it is now (sinceOf,
      * markedBy): every one (the session's view), or those with work left on a branch (a turn's).
@@ -4188,9 +4282,8 @@ export class TurnSnapshots {
         // Against the folder as it is now.
         const linked = new Map<string, boolean>();
         await Promise.all(listed.map(async (f, i) => {
-            const piece = markedBy(f, o.marks);
-            if (!piece || files[i]!.note === o.missing) return;
-            const since = await this.sinceOf(o.folder, f.path, piece.now, linked, { raw: piece.raw, left: !!piece.at }).catch(() => undefined);
+            if (files[i]!.note === o.missing) return;
+            const since = await this.markOf(o.folder, f, o.marks, linked, o.made);
             if (since) files[i]!.since = since;
         }));
         out.files = files;
@@ -4346,10 +4439,9 @@ export class TurnSnapshots {
         const by = new Map(files.map((f) => [f.path, f]));
         const linked = new Map<string, boolean>();
         await Promise.all(listed.slice(0, 300).map(async (l) => {
-            const f = by.get(shown(l.path)), last = markedBy(l, "all");
-            if (!f || !last) return;
-            const since = await this.sinceOf(folder, l.path, last.now, linked, { raw: last.raw, left: !!last.at }).catch(() => undefined);
-            if (since) f.since = since;
+            const f = by.get(shown(l.path));
+            const since = f ? await this.markOf(folder, l, "all", linked, new Map()) : undefined;
+            if (since) f!.since = since;
         }));
     }
 }

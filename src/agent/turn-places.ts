@@ -32,6 +32,16 @@ export const MAX_PLACES = 16;
 export const NOTE_UNREAD = "May include merged-in lines: Git couldn't be read.";
 /** Said of a turn that ends with a merge unfinished (stopped on a conflict, `--no-commit`): what it put in the folder isn't told from the turn's work. */
 export const NOTE_UNFINISHED_MERGE = "May include changes from an unfinished merge.";
+/** The same of a rebase stopped part-way (on a conflict, to edit): what it had put in the folder by then, and its conflict's block. */
+export const NOTE_UNFINISHED_REBASE = "May include changes from an unfinished rebase.";
+/** When the rebase a Git directory has under way last went on (its own record's time), if it has one. */
+export async function rebaseUnderWay(gitDir: string): Promise<number | undefined> {
+    const merge = await lstat(join(gitDir, "rebase-merge")).catch(() => undefined);
+    if (merge?.isDirectory()) return merge.mtimeMs;
+    // (`git am` keeps its patches in the same place: not a rebase.)
+    const apply = (await lstat(join(gitDir, "rebase-apply", "rebasing")).catch(() => undefined)) && (await lstat(join(gitDir, "rebase-apply")).catch(() => undefined));
+    return apply ? apply.mtimeMs : undefined;
+}
 /**
  * The diff reader's answer for a worktree, as a turn's place there (summarize): only the turn's files, when it kept
  * their names, and answered as that turn's.
@@ -932,6 +942,7 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     // A merge left unfinished as it ends hasn't moved HEAD: what it put in the folder can't be told from the turn's
     // work, where it lists any.
     if (place.files && (await lstat(join(w.gitDir, "MERGE_HEAD")).catch(() => undefined))) said.push(NOTE_UNFINISHED_MERGE);
+    if (place.files && (await rebaseUnderWay(w.gitDir)) !== undefined) said.push(NOTE_UNFINISHED_REBASE);
     const notes = [...new Set([...(info?.notes ?? []), ...said])];
     if (notes.length) place.notes = notes;
     if (turn.mark) place.startMark = turn.mark;

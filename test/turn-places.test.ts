@@ -412,6 +412,24 @@ test("a turn that ends with a merge unfinished in a worktree says so there: on i
     }
 });
 
+test("a turn that ends with a rebase stopped on a conflict in a worktree says so there: on its row, in its review and in the session's", async () => {
+    const note = "May include changes from an unfinished rebase.";
+    const { cwd, dir, wt, snapshots } = setup(["home"]);
+    write(wt("home"), "a.txt", "one\ntwo there\n");
+    git(wt("home"), ["commit", "-q", "-am", "There, by hand"]);
+    write(cwd, "a.txt", "one\ntwo on main\n");
+    git(cwd, ["commit", "-q", "-am", "Main moves on"]);
+    await snapshots.begin(1, "rebase, and stop at the conflict");
+    snapshots.reach([wt("home")]);
+    expect(() => git(wt("home"), ["rebase", "main"])).toThrow();
+    await snapshots.end();
+    expect(git(wt("home"), ["status", "--short"]).trim()).toBe("UU a.txt");
+    for (const [row, review, session] of (await saidThere(snapshots, dir, cwd, wt("home"))) as [[number, string | undefined, string[] | undefined][], string[] | undefined, string[] | undefined][]) {
+        expect(row.map((r) => r[2]?.includes(note))).toEqual([true]);
+        expect([review?.includes(note), session?.includes(note)]).toEqual([true, true]);
+    }
+});
+
 test("more moves of HEAD in a worktree than a turn's are read: its row there says so, with no file of its own, and so do its review and the session's", async () => {
     const { cwd, dir, wt, snapshots } = setup(["home"]);
     git(cwd, ["branch", "orig"]);

@@ -30,6 +30,7 @@ const REBASE_FINISH = /^(?:rebase|pull\b[^:]*)\s+\(finish\):/;
 const REBASE_ABORT = /^(?:rebase|pull\b[^:]*)\s+\(abort\):/;
 const REBASE_STEP = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge|skip|finish|abort)\):/;
 /** Standalone rebase steps (continuing a rebase begun in an earlier turn): the turn's own commit work. */
+const REBASE_REPLAY = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|merge)\):/;
 const REBASE_CONTINUE = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge)\):/;
 const ZERO_OID = /^0+$/;
 /** At most this many external transitions processed for a single turn. */
@@ -100,6 +101,8 @@ export interface BroughtMove {
     owns?: string[];
     /** A merge the turn concluded by hand: where both sides changed the same lines, its resolution is the turn's work. */
     byHand?: true;
+    /** Files the move leaves as they are (a merge not finished yet: those it couldn't merge). */
+    skip?: string[];
     /**
      * The move made the commit `makes` out of `onto`, which holds the turn's own commits on `root`: a merge made on
      * them, or their rebase. What `makes` would hold of a file had the turn written nothing is worked out with the
@@ -328,11 +331,24 @@ export async function isAncestor(cwd: string, ancestor: string, descendant: stri
  * Classifies a chronological sequence of HEAD reflog entries into external `BroughtMove` transitions
  * (and records any commits made by the turn itself).
  */
+/**
+ * A merge under way that moved no branch: `head`, where HEAD was; `with`, the commit being merged (MERGE_HEAD);
+ * `unmerged`, the files Git couldn't merge (they hold its conflict blocks).
+ */
+export interface Merging { head: string; with: string; unmerged: string[] }
+
 export async function classifyReflogMoves(
     cwd: string,
     entries: readonly ReflogEntry[],
     deadline: number,
     pin?: { gitDir: string; real: string },
+    /**
+     * `began`: a merge the turn began and left unfinished as it ended. What Git merged by itself is in the folder as
+     * it will be in the merge's commit: brought in, as that commit would bring it. `gone`: a merge an earlier turn left
+     * so, still under way as this one began and not as it ended: unless the turn concluded it (a commit, read below),
+     * it gave it up, and what the merge had brought went out with it.
+     */
+    merges: { began?: Merging; gone?: Merging } = {},
 ): Promise<{
     moves: BroughtMove[];
     ownCommits: [string, string][];
@@ -351,7 +367,7 @@ export async function classifyReflogMoves(
     const undone: { at: string; root: string; before: number }[] = [];
     /** Its own commits since the last move: the next one's (BroughtMove.owns). */
     let since: string[] = [];
-    if (!entries.length) return { moves, ownCommits, owns };
+    if (!entries.length && !merges.began && !merges.gone) return { moves, ownCommits, owns };
 
     const visited = new Set<string>();
     const created = new Set<string>();
@@ -365,13 +381,15 @@ export async function classifyReflogMoves(
         for (let n = 0; n < 4096 && (madeOn.has(r) || mergedOn.has(r)); n++) r = madeOn.get(r) ?? mergedOn.get(r)!;
         return r;
     };
-    if (!isZero(entries[0]!.from)) visited.add(entries[0]!.from);
+    if (entries.length && !isZero(entries[0]!.from)) visited.add(entries[0]!.from);
     /** A move of the entry `e`: its turn, and (on its first) where HEAD was. */
     let left: ReflogEntry | undefined;
     /** The moves read so far of each turn: each has its own MAX_TRANSITIONS. */
     const read = new Map<number, number>();
     const turnOf = (e: ReflogEntry) => e.rangeIndex ?? 0;
     const full = (e: ReflogEntry) => (read.get(turnOf(e)) ?? 0) >= MAX_TRANSITIONS;
+    /** The turns that began a rebase which stopped part-way. */
+    const begun = new Set<number>();
     let unread = false;
     const add = (e: ReflogEntry, move: BroughtMove, from = e.from) => {
         read.set(turnOf(e), (read.get(turnOf(e)) ?? 0) + 1);
@@ -381,6 +399,15 @@ export async function classifyReflogMoves(
     };
     const rootsOf = (base: string, theirs: string) => ({ ...(rootOf(theirs) !== theirs ? { root: rootOf(theirs) } : {}), ...(rootOf(base) !== base ? { baseRoot: rootOf(base) } : {}) });
     const roots = (e: ReflogEntry) => rootsOf(e.from, e.to);
+    /** A merge under way, as a move: the reflog has no entry for it. */
+    const unfinished = async (m: Merging, back: boolean) => {
+        const mb = await mergeBase(cwd, m.head, m.with, deadline, pin);
+        if (!mb) unread = true;
+        if (!mb || mb === m.with) return;
+        const at: ReflogEntry = { from: m.head, to: m.head, time: 0, msg: "merge (unfinished)", rangeIndex: entries[0]?.rangeIndex };
+        add(at, { kind: "merge", ...(back ? { base: m.with, theirs: mb } : { base: mb, theirs: m.with, ...rootsOf(mb, m.with) }), ...(m.unmerged.length ? { skip: m.unmerged } : {}) });
+    };
+    if (merges.gone && !entries.some((e) => HAND_MERGE.test(e.msg))) await unfinished(merges.gone, true);
     for (let i = 0; i < entries.length; i++) {
         const e = entries[i]!;
         if (full(e)) {
@@ -412,6 +439,11 @@ export async function classifyReflogMoves(
             const endIdx = j < entries.length && REBASE_STEP.test(entries[j]!.msg) ? j : j - 1;
             const finalTo = entries[endIdx]!.to;
             i = endIdx;
+            // Stopped (on a conflict, to edit) and not taken up again in what's read: its branch is still where it
+            // was, with the turn's commits on it, and HEAD has left them as with a switch.
+            const ends = (s: ReflogEntry) => s.rangeIndex === e.rangeIndex && (REBASE_FINISH.test(s.msg) || REBASE_ABORT.test(s.msg));
+            if (rootOf(rStart) !== rStart && !entries.slice(i0 + 1).some(ends)) undone.push({ at: rStart, root: rootOf(rStart), before: moves.length });
+            if (!ends(entries[endIdx]!)) begun.add(turnOf(e));
             if (!aborted) {
                 const mb = await mergeBase(cwd, rStart, rOnto, deadline, pin);
                 if (!mb) unread = true;
@@ -443,6 +475,19 @@ export async function classifyReflogMoves(
             // A switch that stays on the commit (`switch -c`) brings nothing in: but it leaves the branch, with the
             // turn's commits on it.
             if (/^checkout:/.test(e.msg) && rootOf(e.from) !== e.from) undone.push({ at: e.from, root: rootOf(e.from), before: moves.length });
+            continue;
+        }
+
+        // A rebase begun before the turn (in an earlier one, or by hand), taken up again: each commit it goes on to
+        // replay was there before, and comes in with it. (The one it stopped on, made with what the turn settled, is
+        // the turn's own: below. So are those of a rebase the turn began itself, stopped and went on with after a
+        // commit of its own: some of what it replays is the turn's, and the reflog doesn't say which.)
+        if (REBASE_REPLAY.test(e.msg) && !begun.has(turnOf(e))) {
+            // One after the other: one move.
+            let last = e;
+            while (i + 1 < entries.length && REBASE_REPLAY.test(entries[i + 1]!.msg) && entries[i + 1]!.from === last.to && entries[i + 1]!.rangeIndex === e.rangeIndex) last = entries[++i]!;
+            add(e, { kind: /^pull\b/.test(e.msg) ? "pull" : "rebase", base: e.from, theirs: last.to, ...rootsOf(e.from, last.to) });
+            visited.add(last.to);
             continue;
         }
 
@@ -512,6 +557,7 @@ export async function classifyReflogMoves(
         visited.add(e.to);
     }
 
+    if (merges.began) await unfinished(merges.began, false);
     return { moves, ownCommits, owns, ...(undone.length ? { undone } : {}), ...(unread ? { unread: true } : {}) };
 }
 
@@ -1129,6 +1175,10 @@ export async function transportBaseline(o: {
         turnOf = move.rangeIndex;
         if (move.leaves) leftAt.set(move.leaves, { baseline: new Map(baseline), conflicts: new Set(conflicts), applied: applied.length, moved: new Set(moved) });
         let incoming: ReadonlyMap<string, TreeChange> = await treeDiff(move.base, move.theirs);
+        if (move.skip?.length) {
+            const skip = new Set(move.skip);
+            incoming = new Map([...incoming].filter(([p]) => !skip.has(p)));
+        }
         /**
          * Of a switch away from the turn's own commits: files those commits have as the commit before them does, which
          * they'd hold otherwise had the turn written nothing (below): what each would hold, and what it holds.

@@ -196,6 +196,24 @@ function mergeFile(current: Text, base: Text, other: Text): string | undefined {
 
 /** A change to a file as a turn's truth has it, and the session's truth as its turns' are combined: the pieces of each file. */
 interface Wrote { old: Text; now: Text; turns: number[]; left?: boolean }
+/**
+ * A file's mark against the folder's file (`there`; `has`: there is one), as the app says it. `lefts`: its pieces left
+ * on branches; `last`: its last piece, which the session's view (`all`) goes by where none is left, or the folder
+ * holds each one that is.
+ */
+function markOf(lefts: { old: Text; now: Text }[], last: { now: Text } | undefined, has: boolean, there: Text, all: boolean): "changed" | "gone" | undefined {
+    const since = (now: Text) => (!has ? (now === undefined ? undefined : "gone") : now !== there ? "changed" : undefined);
+    if (!lefts.length) return all && last ? since(last.now) : undefined;
+    let held = false;
+    for (const l of lefts) {
+        const s = since(l.now);
+        if (!s) continue;
+        // Apart while the folder's file hasn't every line of it.
+        if (s === "changed" && holds(l.old, l.now, there)) held = true;
+        else return s;
+    }
+    return held && all && last ? since(last.now) : undefined;
+}
 class Recorded {
     private files = new Map<string, { done: Wrote[]; cur: Wrote; apart?: true }>();
     /** The next turn's change to a file, joined to what the turns before did to it where that can be done exactly. */
@@ -217,16 +235,16 @@ class Recorded {
         return this.files.has(path);
     }
     /**
-     * As the view lists them: [path, added, removed], how many pieces, and the version the folder is held to (`last`):
-     * that of work left on a branch that's still apart, else the last one recorded.
+     * As the view lists them: [path, added, removed], how many pieces, and the versions the folder is held to (`last`):
+     * those of work left on branches that are still apart (each one), else the last one recorded.
      */
-    listed(): { path: string; added: number; removed: number; pieces: number; apart: boolean; last: Text }[] {
+    listed(): { path: string; added: number; removed: number; pieces: number; apart: boolean; lefts: Wrote[]; last: Wrote }[] {
         const out = [];
         for (const [path, st] of this.files) {
             const pieces = [...st.done, st.cur].filter((p) => p.old !== p.now);
             if (!pieces.length) continue;
             const counts = pieces.map((p) => count(p.old, p.now));
-            out.push({ path, added: counts.reduce((n, c) => n + c[0], 0), removed: counts.reduce((n, c) => n + c[1], 0), pieces: pieces.length, apart: !!st.apart && pieces.length > 1, last: (pieces.findLast((p) => p.left) ?? pieces.at(-1)!).now });
+            out.push({ path, added: counts.reduce((n, c) => n + c[0], 0), removed: counts.reduce((n, c) => n + c[1], 0), pieces: pieces.length, apart: !!st.apart && pieces.length > 1, lefts: pieces.filter((p) => p.left), last: pieces.at(-1)! });
         }
         return out.sort((x, y) => (x.path < y.path ? -1 : 1));
     }
@@ -461,7 +479,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         const unsure = (v: View) => !!v.incomplete || (v.notes ?? []).some((n) => /^May include/.test(n));
         // The lines it shows, to tell whose they are: each says who wrote it.
         const drawn = (v: View) => v.files.flatMap((f) => f.hunks.flatMap((h) => h.lines.filter((l) => l.t !== "ctx").map((l) => `${l.t === "add" ? "+" : "-"}${f.path}: ${l.text}`)));
-        const fail = (name: string, what: string, v: View) => failures.push(`seed ${seed}, ${name}: ${what}${v.setAside ? ` (${v.setAside})` : ""} ${JSON.stringify(drawn(v))}`);
+        const fail = (name: string, what: string, v: View) => failures.push(`seed ${seed}, ${name}: ${what}${v.setAside ? ` (${v.setAside})` : ""}${v.notes?.length ? ` (${v.notes.join(" ")})` : ""} ${JSON.stringify(drawn(v))}`);
         /** A file's counts are the lines its diff draws; and its pieces' counts add up to them. */
         const counted = (name: string, v: View) => {
             for (const f of v.files) {
@@ -491,7 +509,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         const at = (dir: string, branch: string) => new Map(git(dir, "ls-tree", "-r", "--name-only", branch).out.split("\n").filter(Boolean).map((path) => [path, git(dir, "show", `${branch}:${path}`).out] as const));
         const pieces = new Map<string, { old: Text; now: Text; left: boolean }[]>();
         const piece = (path: string, old: Text, text: Text, left = false) => pieces.set(path, [...(pieces.get(path) ?? []), { old, now: text, left }]);
-        const onBranch = new Map<string, Text>();
+        const onBranch = new Map<string, { old: Text; now: Text }[]>();
         const leftOn = new Set<string>();
         let inHead: Map<string, string> | undefined;
         for (const [branch, tip] of left) {
@@ -516,7 +534,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                 // The very change the folder shows for the file is said once, there.
                 if (old === shadowTexts.get(path) && is.get(path) === endedTexts.get(path) && JSON.stringify(began.get(path)) !== JSON.stringify(ended.get(path))) continue;
                 piece(path, old, is.get(path), true);
-                onBranch.set(path, is.get(path));
+                onBranch.set(path, [...(onBranch.get(path) ?? []), { old, now: is.get(path) }]);
                 leftOn.add(branch);
             }
         }
@@ -542,7 +560,8 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         } else {
             // Work left on a branch is marked while the folder hasn't the file as it was committed; nothing else on a turn's view is.
             for (const f of view.files) {
-                const want = !onBranch.has(f.path) ? undefined : !endedTexts.has(f.path) ? "gone" : endedTexts.get(f.path) !== onBranch.get(f.path) ? "changed" : undefined;
+                // (Left on several branches: while the folder hasn't it as any one of them has it.)
+                const want = markOf(onBranch.get(f.path) ?? [], undefined, endedTexts.has(f.path), endedTexts.get(f.path), false);
                 if (f.since !== want) fail(`turn ${turn}`, `${f.path} marked ${f.since}, should be ${want}`, view);
             }
         }
@@ -566,12 +585,13 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                 if ((f.pieces?.length ?? 1) !== w.pieces && !(w.pieces === 1 && f.pieces?.length === 1)) fail(name, `${f.path} in ${f.pieces?.length ?? 1} pieces, recorded in ${w.pieces}`, whole);
                 if (!!f.between !== w.apart) fail(name, `${f.path} ${f.between ? "said" : "not said"} to be changed between turns`, whole);
                 // The mark: the last version recorded against the folder's file, compared here.
-                const mark = !endedTexts.has(f.path) ? (w.last === undefined ? undefined : "gone") : w.last !== endedTexts.get(f.path) ? "changed" : undefined;
+                const mark = markOf(w.lefts, w.last, endedTexts.has(f.path), endedTexts.get(f.path), true);
                 if (f.since !== mark) fail(name, `${f.path} marked ${f.since}, should be ${mark}`, whole);
             }
         }
-        // Only what a turn's own truth lists.
-        for (const f of whole.files) if (!recorded.has(f.path)) fail(name, `${f.path} listed, which no turn wrote`, whole);
+        // Only what a turn's own truth lists. (A turn's answer that can't tell, and says so, shows a file whole: the
+        // session has it from there, with what the turn said.)
+        if (!unsure(whole)) for (const f of whole.files) if (!recorded.has(f.path)) fail(name, `${f.path} listed, which no turn wrote`, whole);
         // And what it meant before, while that's the same thing.
         if (untouched && shadowed && !unsure(whole)) {
             const before = JSON.stringify(written(session.dir, real));
@@ -636,7 +656,7 @@ test.skipIf(process.env.CAVVY_ORACLE_FIRST !== undefined).each([
     expect(turns).toBeGreaterThan(WIDE);
 }, 60_000 + WIDE * 20_000);
 
-const ONCE_WRONG = [64, 109, 111, 119, 121, 159, 204, 249, 287, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1493, 1966, 2149, 2233, 3021, 3245, 10546, 11589, 11751, 11884, 12241, 12443, 13249, 13413, 15023, 15209, 16030, 19856, 23016, 23601, 28055, 28307, 28617, 29390, 31582, 19844, 21616, 22042, 102257, 102307, 103074];
+const ONCE_WRONG = [64, 109, 111, 119, 121, 125, 159, 204, 249, 287, 328, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1489, 1493, 1966, 2149, 2233, 3021, 3245, 6391, 10546, 11589, 11751, 11884, 12241, 12443, 13249, 13413, 15023, 15209, 16030, 19844, 19856, 21616, 22042, 23016, 23601, 28055, 28307, 28617, 29390, 31582, 102257, 102307, 103074];
 test.skipIf(process.env.CAVVY_ORACLE_SEEDS !== undefined)(`the histories that were once told wrong: ${ONCE_WRONG.length}`, async () => {
     const failures: string[] = [];
     for (const seed of ONCE_WRONG) failures.push(...(await play(seed)).failures);
