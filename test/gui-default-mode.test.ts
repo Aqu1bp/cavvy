@@ -134,10 +134,13 @@ function projectWith(defaultMode: PermissionModeId): string {
     return cwd;
 }
 
-/** What Home shows for `cwd` with nothing picked (projects.inspect's startMode), and what a session made there starts in. */
-async function homeShownAndStarted(w: Awaited<ReturnType<typeof window>>, cwd: string, own = false) {
+/**
+ * What Home shows for `cwd` with nothing picked (projects.inspect's startMode), and what a session made there starts
+ * in. `sent`: as the window sends it from Home, in a worktree of its own and asking for the mode shown (actions.ts send).
+ */
+async function homeShownAndStarted(w: Awaited<ReturnType<typeof window>>, cwd: string, sent = false) {
     const shown = (await w.call<ProjectInfo>("projects.inspect", { path: cwd })).startMode;
-    const snap = await w.call<SessionSnapshot>("session.create", { cwd, ...(own ? { worktree: { about: "try it" } } : {}) });
+    const snap = await w.call<SessionSnapshot>("session.create", { cwd, ...(sent ? { mode: shown, worktree: { about: "try it" } } : {}) });
     await w.call("session.close", { id: snap.state.id }).catch(() => undefined);
     return { shown, started: snap.state.mode };
 }
@@ -172,7 +175,7 @@ test("a trusted project's own default is what Home shows and what its session st
     }
 });
 
-test("a session in a worktree of its own starts in the mode Home showed for the folder, not the committed file's", async () => {
+test("sent from Home into a worktree of its own, a session starts in the mode Home showed, not the committed file's", async () => {
     writeFileSync(settingsFile, JSON.stringify({}));
     const cwd = projectWith("plan");
     const git = (...args: string[]) => {
@@ -191,16 +194,16 @@ test("a session in a worktree of its own starts in the mode Home showed for the 
     try {
         await w.call("projects.trust", { path: cwd, trust: true });
         expect(await homeShownAndStarted(w, cwd, true)).toEqual({ shown: "acceptEdits", started: "acceptEdits" });
-        // A mode picked on Home still wins.
-        const picked = await w.call<SessionSnapshot>("session.create", { cwd, mode: "default", worktree: { about: "picked" } });
-        expect(picked.state.mode).toBe("default");
+        // Not asked for (an older window): the new checkout's own file decides, as before.
+        const plain = await w.call<SessionSnapshot>("session.create", { cwd, worktree: { about: "not asked" } });
+        expect(plain.state.mode).toBe("plan");
     } finally {
         w.close();
     }
 });
 
 test("Home's mode is its folder's, as last inspected; another folder's isn't", async () => {
-    const { homeKey, homeStartMode, setApp, setHomeInspected } = await import("../gui/src/state/app");
+    const { homeKey, homeShownMode, homeStartMode, setApp, setHomeInspected } = await import("../gui/src/state/app");
     setApp("homeCwd", "/work/one");
     setHomeInspected({ key: homeKey("/work/one", undefined), own: true, mode: "plan" });
     expect(homeStartMode()).toBe("plan");
@@ -209,6 +212,16 @@ test("Home's mode is its folder's, as last inspected; another folder's isn't", a
     // An older server doesn't say: the default from settings is shown, as before.
     setHomeInspected({ key: homeKey("/work/two", undefined), own: true });
     expect(homeStartMode()).toBeUndefined();
+    // The same path on this computer, in a window on a server, is another folder.
+    setHomeInspected({ key: homeKey("/work/two", undefined), own: true, mode: "bypassPermissions" });
+    expect(homeKey("/work/two", "")).not.toBe(homeKey("/work/two", undefined));
+    // What the composer names and a send asks for: the pick, else the folder's.
+    setApp("homeMode", undefined);
+    setHomeInspected({ key: homeKey("/work/two", undefined), own: true, mode: "plan" });
+    expect(homeShownMode()).toBe("plan");
+    setApp("homeMode", "acceptEdits");
+    expect(homeShownMode()).toBe("acceptEdits");
+    setApp("homeMode", undefined);
 });
 
 test("Bypass picked on Home, then turned off, is no longer Home's pick", async () => {

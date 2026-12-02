@@ -1197,9 +1197,9 @@ export class Engine {
     }
 
     /** `user`: the user's own settings, when the caller has just read them. */
-    bypassAllowed(cwd: string, user: Settings = loadScope("user", cwd)): boolean {
+    bypassAllowed(cwd: string, user?: Settings): boolean {
         // One of the user's servers runs without asking by default (servers/role.ts).
-        return Boolean(this.o.allowBypass) || onServer() || Boolean(user.permissions?.allowBypass);
+        return Boolean(this.o.allowBypass) || onServer() || Boolean((user ?? loadScope("user", cwd)).permissions?.allowBypass);
     }
 
     // -----------------------------------------------------------------------
@@ -1603,10 +1603,7 @@ export class Engine {
         if (this.declined.has(from)) this.declined.add(wt.cwd);
         else if (trustedByUser(from) && !isTrusted(wt.cwd) && wt.sameFolder && baseRef === "head") trustUntilExit(wt.cwd);
         try {
-            // In the mode the folder it was sent from starts sessions in (what Home showed), not the new checkout's:
-            // its settings file there is the committed one, which may say another.
-            const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.startModeIn(from);
-            const rt = await this.createSession(wt.cwd, { ...opts, mode, from });
+            const rt = await this.createSession(wt.cwd, { ...opts, from });
             // Its own, as a worktree one of its calls made is: the header counts its branch.
             const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
             if (made) rt.addOwnWorktree(made.path, made.at);
