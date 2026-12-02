@@ -43,7 +43,7 @@ function submit() {
     }).then((ok) => { if (ok) draft.clearSent(submitted, ok === "command"); return ok; });
 }
 mock.module("../../gui/src/state/app", () => ({
-    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => app.homeMode, homeAt: () => ({ mode: app.homeMode }), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
+    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
     toast: (text: string, _level: string, action: any) => notices.push({ text, action }),
     createSession: async (_cwd: string, at: { mode?: string }) => { created++; createdAt = at; return { id: "created" }; }, setApp: (key: string, value: any) => {
         Object.assign(app, { [key]: value });
@@ -171,8 +171,8 @@ failure = new RpcError("Unknown command /oops", "unknown_command");
 const before = created;
 assert.equal(await submit(), false);
 assert.equal(created, before + 1);
-// Asked for in the mode Home shows (homeShownMode), so it starts in it.
-assert.equal(createdAt?.mode, "default");
+// Asked for in the mode Home shows (homeShownMode), not left to the server: it starts in it.
+assert.equal(createdAt?.mode, "plan");
 assert.equal(app.activeId, undefined);
 assert.equal(composer.text(), "/oops");
 assert.equal(composer.attachments(), attachments);

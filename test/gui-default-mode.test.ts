@@ -222,6 +222,9 @@ test("Home's mode is its folder's, as last inspected; another folder's isn't", a
     setApp("homeMode", "acceptEdits");
     expect(homeShownMode()).toBe("acceptEdits");
     setApp("homeMode", undefined);
+    // Not heard of yet (or an older server): no mode is asked for, and the machine's own default decides, as before.
+    setHomeInspected(undefined);
+    expect(homeShownMode()).toBeUndefined();
 });
 
 test("Bypass picked on Home, then turned off, is no longer Home's pick", async () => {

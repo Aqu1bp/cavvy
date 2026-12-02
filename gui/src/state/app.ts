@@ -1449,6 +1449,8 @@ export const homeStartMode = () => inspectedAt(app.homeCwd, homeOn())?.mode;
 /**
  * The mode Home's composer names: the one picked there, else its folder's. A message sent from Home asks for it
  * (actions.ts send), as a Compare run does, so the session starts in what was shown whatever has changed since.
+ * Neither (the folder not heard of yet, or an older server): the composer names the settings' default and the send
+ * asks for none, as before, so the machine's own default decides.
  */
 export const homeShownMode = () => homeModeOf() ?? homeStartMode();
 /** A session sent from `cwd` on `on` gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
