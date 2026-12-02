@@ -892,12 +892,19 @@ pre.cmd-out {
     background: var(--fill-1);
 }
 
+/* Among a turn's rows, a row like them: none of a standalone line's pull. */
+.steps > .agents {
+    margin: 0;
+}
+
+/* Its mark, name and time under a call's row's icon, words and result (.tool-row and .steps .tool-line's insets, gap
+   and chevron, less the card's border). */
 .agent-row {
     display: flex;
     align-items: center;
-    gap: calc(10 * var(--sp));
+    gap: calc(8 * var(--sp));
     min-height: calc(46 * var(--sp));
-    padding: calc(6 * var(--sp)) calc(12 * var(--sp));
+    padding: calc(6 * var(--sp)) calc(37 * var(--sp) - 1px) calc(6 * var(--sp)) calc(8 * var(--sp) - 1px);
     text-align: left;
     transition: background 0.1s;
 }
