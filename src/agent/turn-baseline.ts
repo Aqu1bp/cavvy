@@ -103,6 +103,8 @@ export interface BroughtMove {
     byHand?: true;
     /** Files the move leaves as they are (a merge not finished yet: those it couldn't merge). */
     skip?: string[];
+    /** Part of the move before it (the commit a rebase stopped on): not said again as one more. */
+    part?: true;
     /**
      * The move made the commit `makes` out of `onto`, which holds the turn's own commits on `root`: a merge made on
      * them, or their rebase. What `makes` would hold of a file had the turn written nothing is worked out with the
@@ -387,7 +389,7 @@ export async function classifyReflogMoves(
         if (madeOn.has(at.stopped)) return;
         const [parent] = await parentsOf(cwd, at.stopped, deadline, pin);
         if (!parent) return void (unread = true);
-        add(e, { kind, base: parent, theirs: at.stopped, ...(at.unmerged.length ? { skip: at.unmerged } : {}) });
+        add(e, { kind, base: parent, theirs: at.stopped, part: true, ...(at.unmerged.length ? { skip: at.unmerged } : {}) });
     };
     /** Its own commits since the last move: the next one's (BroughtMove.owns). */
     let since: string[] = [];
@@ -1541,7 +1543,7 @@ export async function transportBaseline(o: {
 
         // Not one that brought nothing but the turn's own commits: nothing was left out for it.
         if (paths.length && (incoming === raw || paths.some((p) => !sameEntry(incoming.get(p)!.old, incoming.get(p)!.now)))) {
-            applied.push(move.kind);
+            if (!(move.part && applied.at(-1) === move.kind)) applied.push(move.kind);
             for (const p of paths) moved.add(p);
         }
         if (move.settles && settled.has(move.settles.makes)) {

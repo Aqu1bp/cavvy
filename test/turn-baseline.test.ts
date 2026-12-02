@@ -3125,7 +3125,7 @@ describe("table of cases — all four surfaces agree", () => {
         await snapshots.end();
         expect(git(cwd, ["status", "--short"]).out.trim().split("\n")).toEqual(["UU a.txt", "A  hand-new.txt"]);
         const one = await snapshots.changes({ scope: "turn", turnId: 1 });
-        expect([counts(one), one.files[1]!.pieces?.map((p) => p.label), marks(one)]).toEqual([[["a.txt", 4, 0], ["f.txt", 1, 0]], ["On topic"], { "f.txt": "changed" }]);
+        expect([counts(one), one.files[1]!.pieces?.map((p) => p.label), marks(one), one.setAside]).toEqual([[["a.txt", 4, 0], ["f.txt", 1, 0]], ["On topic"], { "f.txt": "changed" }, "Excludes changes from a rebase."]);
 
         await snapshots.begin(2, "settle the conflict and go on");
         write(cwd, "a.txt", thirty("a").replace("a5\n", "a5 both\n"));
