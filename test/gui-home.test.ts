@@ -27,7 +27,7 @@ const MIN = 60_000;
 const session = (id: string, o: Partial<CliSessionInfo> = {}): CliSessionInfo => ({ source: "claude-code", id, title: `Session ${id}`, updatedAt: Date.now() - 10 * MIN, messages: 4, partial: false, recent: false, ...o });
 const source = (o: Partial<CliSourceInfo> = {}): CliSourceInfo => ({ source: "claude-code", name: "Claude Code", enabled: true, more: 0, moreInCavvy: 0, ...o });
 
-function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], rows?: number, providers: { id: string; configured: boolean }[] = []) {
+function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], providers: { id: string; configured: boolean }[] = []) {
     const continued: string[] = [];
     const tabs: string[] = [];
     let refetched = 0;
@@ -37,6 +37,7 @@ function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], 
         createResource: () => [() => ({ sessions, sources }), { refetch: () => void refetched++ }],
         Dialog: tagged("Dialog"),
         ProviderIcon: tagged("ProviderIcon"),
+        ChevronRight: "ChevronRight",
         app: { conn: "open", providers },
         rpc: {},
         continueCliSession: async (_cwd: string, s: CliSessionInfo) => (continued.push(s.id), true),
@@ -45,117 +46,89 @@ function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], 
         basename: (p: string) => p.split("/").pop(),
         now: () => Date.now(),
     });
-    const tree = CliSessions({ cwd: "/work/cavvy", rows });
-    const rowsOf = () => byClass(tree, "div", "home-cli-row");
-    return { tree, continued, tabs, refetched: () => refetched, rows: rowsOf, text: text(tree) };
+    const tree = CliSessions({ cwd: "/work/cavvy" });
+    const row = () => byClass(tree, "div", "home-row")[0];
+    const opener = () => byClass(tree, "button", "home-cli-open")[0];
+    const dialog = () => elements(tree, "Dialog")[0]!;
+    const items = () => byClass(dialog(), "li", "cli-row");
+    const act = (item: Element) => (byClass(item, "button", "cli-btn")[0] ?? byClass(item, "button", "link-btn")[0])!;
+    return { tree, continued, tabs, refetched: () => refetched, row, opener, dialog, items, act, text: text(tree) };
 }
 
-test("Home lists the three newest sessions not yet in Cavvy, each with its mark, when and how long, and Import", () => {
+test("Home's card has a row saying how many sessions there are to import, with their CLIs' marks; it opens the list", () => {
     const r = cli([
         session("old", { updatedAt: Date.now() - 3 * 1440 * MIN }),
-        session("new", { updatedAt: Date.now() - 6 * MIN, messages: 5, partial: true, model: "Opus 5.5", recent: true }),
-        session("mid", { source: "codex", updatedAt: Date.now() - 2 * 60 * MIN, messages: 1, model: "GPT-6" }),
-        session("older", { updatedAt: Date.now() - 4 * 1440 * MIN }),
+        session("new", { updatedAt: Date.now() - 6 * MIN }),
+        session("mid", { source: "codex", updatedAt: Date.now() - 2 * 60 * MIN }),
         session("here", { updatedAt: Date.now(), cavvyId: "s1" }),
     ], [source(), source({ source: "codex", name: "Codex" })]);
-    // Newest first; the one already in Cavvy isn't offered here.
-    expect(r.rows().map((row) => row.props["aria-label"])).toEqual(["Import “Session new” from Claude Code", "Import “Session mid” from Codex", "Import “Session old” from Claude Code"]);
-    expect(elements(elements(r.tree, "section"), "ProviderIcon").map((i) => i.props.id)).toEqual(["claude-code", "codex", "claude-code"]);
-    const [first, second] = r.rows();
-    // Whose it is, when and how long: the row's tooltip; a session still open in a terminal says so under its title.
-    expect(first!.props.title).toBe("Claude Code · 6m ago · 5+ messages");
-    expect(text(byClass(first, "span", "row-sub"))).toBe("Still open in a terminal");
-    // Still open: the warning keeps saying why, in its tooltip.
-    expect(byClass(first, "span", "row-sub")[0]!.props.title).toBe("Using both at once mixes them.");
-    expect(second!.props.title).toBe("Codex · 2h ago · 1 message");
-    expect(byClass(second, "span", "row-sub")).toHaveLength(0);
-    expect(text(byClass(first, "span", "btn"))).toBe("Import");
-    expect(text(byClass(r.tree, "header", "home-cli-head"))).toBe("Continue from your terminalShow all 4");
+    expect(text(byClass(r.row(), "span", "home-label"))).toBe("From terminal");
+    // The one already in Cavvy isn't counted; each CLI's mark once, the newest one's first.
+    expect(text(byClass(r.opener(), "span", "select-value"))).toBe("3 sessions");
+    expect(elements(r.opener(), "ProviderIcon").map((i) => i.props.id)).toEqual(["claude-code", "codex"]);
+    expect(text(byClass(cli([session("a")]).opener(), "span", "select-value"))).toBe("1 session");
+    expect(r.opener()!.props["aria-haspopup"]).toBe("dialog");
+    expect(r.dialog().props.open).toBe(false);
+    r.opener()!.props.onClick();
+    // Opened, the list is asked for again.
+    expect(r.refetched()).toBe(1);
 });
 
-test("a row is a button: a click, Enter or Space imports it; one whose CLI is off goes to Settings → Providers", async () => {
-    const r = cli([session("a"), session("b", { source: "codex", updatedAt: Date.now() - 20 * MIN })], [source(), source({ source: "codex", name: "Codex", enabled: false })]);
-    const [a, b] = r.rows();
-    expect(a!.props.role).toBe("button");
-    expect(a!.props.tabIndex).toBe(0);
-    let prevented = 0;
-    a!.props.onKeyDown({ key: "Enter", preventDefault: () => prevented++ });
-    await Bun.sleep(0);
-    a!.props.onKeyDown({ key: " ", preventDefault: () => prevented++ });
-    a!.props.onKeyDown({ key: "x", preventDefault: () => prevented++ });
-    await Bun.sleep(0);
-    expect(r.continued).toEqual(["a", "a"]);
-    expect(prevented).toBe(2);
-    expect(text(byClass(b, "span", "link-btn"))).toBe("Turn on in Settings");
-    expect(byClass(b, "span", "btn")).toHaveLength(0);
-    expect(b!.props["aria-label"]).toBe("Turn on Codex in Settings → Providers to import “Session b”");
-    b!.props.onClick();
-    expect(r.tabs).toEqual(["providers"]);
-    expect(r.continued).toEqual(["a", "a"]);
-});
-
-test("a CLI turned on in Settings while Home is up imports at once: the providers say so, not the list from before", async () => {
-    const off = [source({ source: "codex", name: "Codex", enabled: false })];
-    const r = cli([session("b", { source: "codex" })], off, undefined, [{ id: "codex", configured: true }]);
-    const [b] = r.rows();
-    expect(b!.props["aria-label"]).toBe("Import “Session b” from Codex");
-    b!.props.onClick();
-    await Bun.sleep(0);
-    expect(r.continued).toEqual(["b"]);
-    expect(r.tabs).toEqual([]);
-    // Turned off there since the list came: Settings again.
-    const gone = cli([session("a")], [source()], undefined, [{ id: "claude-code", configured: false }]);
-    gone.rows()[0]!.props.onClick();
-    expect(gone.tabs).toEqual(["providers"]);
-});
-
-test("with nothing to import the section is gone, even with sessions already in Cavvy", () => {
+test("with nothing to import the row is gone, even with sessions already in Cavvy", () => {
     const r = cli([session("here", { cavvyId: "s1" })]);
-    expect(elements(r.tree, "section")).toHaveLength(0);
+    expect(r.row()).toBeUndefined();
     // The dialog stays mounted (closed), so an open one survives the list reloading.
     expect(elements(r.tree, "Dialog").map((d) => d.props.open)).toEqual([false]);
-    expect(elements(cli([]).tree, "section")).toHaveLength(0);
+    expect(cli([]).row()).toBeUndefined();
 });
 
-test("with no room for a row, what's to import is still reachable: the heading and Show all", () => {
-    const r = cli([session("a"), session("b")], [source()], 0);
-    expect(elements(r.tree, "section")).toHaveLength(1);
-    expect(r.rows()).toHaveLength(0);
-    expect(r.text).toContain("Show all 2");
-});
-
-test("a short column shows fewer rows; Show all is there only when it lists more", () => {
-    const short = cli([session("a"), session("b"), session("c")], [source()], 1);
-    expect(short.rows()).toHaveLength(1);
-    expect(short.text).toContain("Show all 3");
-    expect(cli([session("a")], [source()], 0).rows()).toHaveLength(0);
-    // Everything shows, and nothing is left out: no Show all (one already in Cavvy isn't listed there either).
-    expect(cli([session("a"), session("b")]).text).not.toContain("Show all");
-    expect(cli([session("a")], [source({ more: 2 })]).text).toContain("Show all 1");
-    expect(cli([session("a"), session("h", { cavvyId: "s1" })]).text).not.toContain("Show all");
-});
-
-test("Show all lists every one to import, and what isn't listed; none already in Cavvy", async () => {
+test("the list has every one to import, newest first, each with its mark, when and how long; none already in Cavvy", async () => {
     const r = cli(
-        [session("a", { updatedAt: Date.now() - 30 * MIN }), session("b", { updatedAt: Date.now() - 2 * MIN }), session("h", { cavvyId: "s9", title: "Already here" })],
+        [
+            session("a", { updatedAt: Date.now() - 30 * MIN }),
+            session("b", { updatedAt: Date.now() - 6 * MIN, messages: 5, partial: true, recent: true }),
+            session("c", { source: "codex", updatedAt: Date.now() - 2 * 60 * MIN, messages: 1 }),
+            session("h", { cavvyId: "s9", title: "Already here" }),
+        ],
         [source({ more: 1, moreInCavvy: 2 }), source({ source: "codex", name: "Codex", more: 3 })],
     );
-    const all = elements(r.tree, "button").find((b) => text(b) === "Show all 2")!;
-    all.props.onClick();
-    expect(r.refetched()).toBe(1);
-    const dialog = elements(r.tree, "Dialog")[0]!;
-    expect(dialog.props.title).toBe("Continue from your terminal");
-    const body = text(dialog.children);
-    expect(body).not.toContain("Already here");
-    const items = byClass(dialog, "li", "cli-row");
-    const acts = items.map((i) => byClass(i, "button", "cli-btn")[0]!);
-    expect(acts.map(text)).toEqual(["Import", "Import"]);
-    expect(text(items[0]!)).toContain("Session b");
+    expect(r.dialog().props.title).toBe("Continue from your terminal");
+    expect(r.dialog().props.subtitle).toBe("Claude Code and Codex sessions started in cavvy.");
+    expect(text(r.dialog().children)).not.toContain("Already here");
+    const [b, a, c] = r.items();
+    expect([b, a, c].map((i) => text(byClass(i, "span", "cli-title")))).toEqual(["Session b", "Session a", "Session c"]);
+    expect(elements(r.items(), "ProviderIcon").map((i) => i.props.id)).toEqual(["claude-code", "claude-code", "codex"]);
+    // Whose it is, when and how long: the row's tooltip; a session still open in a terminal says so under its title.
+    expect(b!.props.title).toBe("Claude Code · 6m ago · 5+ messages");
+    expect(text(byClass(b, "span", "row-sub"))).toBe("Still open in a terminal");
+    expect(byClass(b, "span", "row-sub")[0]!.props.title).toBe("Using both at once mixes them.");
+    expect(c!.props.title).toBe("Codex · 2h ago · 1 message");
+    expect(byClass(c, "span", "row-sub")).toHaveLength(0);
     // What isn't listed is said in the foot, beside Done.
-    expect(byClass(dialog.props.footer, "span", "dlg-foot-note").map(text)).toEqual(["4 older sessions not shown"]);
-    acts[1]!.props.onClick();
+    expect(byClass(r.dialog().props.footer, "span", "dlg-foot-note").map(text)).toEqual(["4 older sessions not shown"]);
+    expect([b, a, c].map((i) => text(r.act(i!)))).toEqual(["Import", "Import", "Import"]);
+    r.act(a!).props.onClick();
     await Bun.sleep(0);
     expect(r.continued).toEqual(["a"]);
+});
+
+test("one whose CLI is off goes to Settings → Providers; one turned on there while Home is up imports at once", async () => {
+    const r = cli([session("a"), session("b", { source: "codex", updatedAt: Date.now() - 20 * MIN })], [source(), source({ source: "codex", name: "Codex", enabled: false })]);
+    const [, b] = r.items();
+    expect(text(r.act(b!))).toBe("Turn on in Settings");
+    r.act(b!).props.onClick();
+    expect(r.tabs).toEqual(["providers"]);
+    expect(r.continued).toEqual([]);
+    // The providers say it's on now, not the list from before.
+    const on = cli([session("b", { source: "codex" })], [source({ source: "codex", name: "Codex", enabled: false })], [{ id: "codex", configured: true }]);
+    on.act(on.items()[0]!).props.onClick();
+    await Bun.sleep(0);
+    expect(on.continued).toEqual(["b"]);
+    expect(on.tabs).toEqual([]);
+    // Turned off there since the list came: Settings again.
+    const gone = cli([session("a")], [source()], [{ id: "claude-code", configured: false }]);
+    gone.act(gone.items()[0]!).props.onClick();
+    expect(gone.tabs).toEqual(["providers"]);
 });
 
 // ---- The card, the prefixes, the placeholder and the cards ------------------------------------------
@@ -187,7 +160,7 @@ test("a prefix goes in where the caret is, as typing would: an @ after a word ge
     expect(events).toEqual(["input", "input"]);
 });
 
-function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]; providers?: unknown[]; height?: number; width?: number } = {}) {
+function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]; providers?: unknown[]} = {}) {
     const trusts: unknown[] = [];
     const connected: string[] = [];
     const tabs: string[] = [];
@@ -206,7 +179,6 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         trustAndContinue: async (...args: unknown[]) => void trusts.push(args),
         homeJumped: () => false, inspect: stub, inspectedBefore: () => undefined, forgetInspected: stub,
         requestComposerFocus: stub, setSettingsTab: (t: string) => void tabs.push(t), homeHeld: () => false, setHomeHeld: stub,
-        columnHeight: () => "800px", shellLayout: () => ({ column: { w: o.width ?? 900, h: o.height ?? 800 } }), sp: (n: number) => n,
         ago: stub, basename: (p: string) => p.split("/").pop(), tildify: (p: string) => p, now: stub, isWindowShown: () => true,
         document: { execCommand: () => false },
         CliSessions: (p: Record<string, any>) => (cliProps.push(p), { tag: "CliSessions", props: p, children: [] }),
@@ -239,7 +211,8 @@ test("Home is a card asking what to work on, with the project, its folder and it
     expect(prevented).toBe(true);
     // No cards when there's nothing to ask.
     expect(byClass(h.tree, "section", "home-trust")).toHaveLength(0);
-    expect(h.cliProps[0]).toMatchObject({ cwd: "/work/cavvy", rows: 3 });
+    // Its terminal sessions: a row of the card.
+    expect(elements(h.card, "CliSessions").map((c) => c.props.cwd)).toEqual(["/work/cavvy"]);
 });
 
 test("/ and ! type only into an empty composer, as it is when clicked, whatever filled or cleared it; @ goes anywhere", () => {
@@ -291,8 +264,6 @@ test("the trust card lists the folder's files and keeps both answers", async () 
     await skip!.props.onClick();
     await trust!.props.onClick();
     expect(h.trusts).toEqual([["/work/cavvy", false], ["/work/cavvy", true]]);
-    // A card above the composer leaves less room for terminal rows.
-    expect(home({ needsTrust: [".mcp.json"], height: 600 }).cliProps[0]!.rows).toBeLessThan(home({ height: 600 }).cliProps[0]!.rows);
 });
 
 test("with no model the question asks for one, and the ways to connect sit in a row under it", async () => {
@@ -315,18 +286,6 @@ test("with no model the question asks for one, and the ways to connect sit in a 
     expect(elements(byClass(home({ models: [] }).tree, "div", "home-connect"), "button").map((b) => text(b))).toEqual(["API key"]);
     // With a model, neither.
     expect(byClass(home().tree, "div", "home-connect")).toHaveLength(0);
-});
-
-test("a short column shows fewer terminal rows, down to none, and a card in a narrow one takes more room", () => {
-    const rows = (o: Parameters<typeof home>[0]) => home(o).cliProps[0]!.rows;
-    // 1024×700 and 720×480 windows, and shorter.
-    // 1024×700 and 720×600 windows, and shorter.
-    expect(rows({ height: 700 })).toBe(3);
-    expect(rows({ height: 600, width: 700 })).toBe(1);
-    expect(rows({ height: 560 })).toBe(1);
-    expect(rows({ height: 500 })).toBe(0);
-    expect(rows({ height: 800, needsTrust: [".mcp.json"], width: 900 })).toBe(3);
-    expect(rows({ height: 800, needsTrust: [".mcp.json"], width: 500 })).toBe(2);
 });
 
 test("a folder with nothing to protect, not yet trusted, is asked about in a row at the top of the composer, by name: trusting it turns on checking edits", async () => {
