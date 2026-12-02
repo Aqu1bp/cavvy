@@ -425,7 +425,7 @@ describe("WatchPullRequest", () => {
         const r = await run(WatchPullRequestTool, {}, ctx);
         expect(r.isError).toBeFalsy();
         expect(r.content).toContain("Pull request #7");
-        expect(r.content).toContain("Checks: 0 passed or skipped, 1 pending, 0 failed");
+        expect(r.content).toContain("Checks: 0 passed, 0 skipped, 1 pending, 0 failed");
         expect(r.content).toContain('reviewer: "Please add a test"');
         expect(r.content).toContain("Watching it now.");
         expect(seen[0]).toEqual(expect.arrayContaining(["owner=example", "name=project", "number=7"]));
