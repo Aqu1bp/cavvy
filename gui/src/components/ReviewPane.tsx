@@ -19,7 +19,7 @@ import { prefs, setPrefs } from "../state/prefs";
 import { panelFull, review, reviewSplit, setCommitRequest, setReview, setReviewDrag, setReviewSplit, shellLayout } from "../state/ui";
 import { frameDrag } from "../lib/drag";
 import { viewFile } from "../lib/file-view";
-import { changedOutside, commitUnavailable, fetchGitChanges, lastView, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../state/changes";
+import { changedOutside, commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
 import { plural, since } from "../lib/format";
@@ -781,6 +781,7 @@ function DiffReader(p: { handle: SessionHandle }) {
     const viewScope = (): ReviewScope => (away() ? scope() : shownFor(scope(), sessionShown(id())));
     const gitScope = (): GitScope => (viewScope() === "cavvy" ? "uncommitted" : (viewScope() as GitScope));
     const commitOf = () => (gitScope() === "commit" ? commitSha() : undefined);
+    readerOpened();
     const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf, { first: true });
 
     // The repository's worktrees: listed once, and again each time the view menu opens, on Refresh, and when the
@@ -838,7 +839,7 @@ function DiffReader(p: { handle: SessionHandle }) {
     /** The folder the files on screen are relative to. */
     const shownRoot = () => (own() ? p.handle.view.state.cwd : (git()?.worktree ?? worktree() ?? p.handle.view.state.cwd));
     const [cavvy, { refetch: refetchCavvy }] = createResource(
-        () => sessionReadReady(p.handle) && shownScope() === "cavvy" && { id: id(), n: p.handle.view.state.filesChanged, busy: p.handle.view.state.busy, outside: changedOutside() },
+        () => sessionReadReady(p.handle) && shownScope() === "cavvy" && { id: id(), n: p.handle.view.state.filesChanged, edits: p.handle.view.state.edits, busy: p.handle.view.state.busy, outside: changedOutside() },
         ({ id }) =>
             rpc.call("session.changes", { id }).catch((e) => {
                 if (sessionReadReady(p.handle)) reportError(e);

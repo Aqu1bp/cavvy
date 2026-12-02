@@ -186,7 +186,7 @@ function ChangesChip(p: { handle: SessionHandle }) {
     // On a yes or no, not on git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
     const [edits] = createResource(
-        () => notRepo() && sessionReadReady(p.handle) && { id: p.handle.id, n: p.handle.view.state.filesChanged, busy: p.handle.view.state.busy },
+        () => notRepo() && sessionReadReady(p.handle) && { id: p.handle.id, n: p.handle.view.state.filesChanged, edits: p.handle.view.state.edits, busy: p.handle.view.state.busy },
         ({ id }) => rpc.call("session.changes", { id }).catch(() => undefined),
     );
     const changes = () => {

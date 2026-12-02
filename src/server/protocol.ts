@@ -992,6 +992,8 @@ export interface SessionState {
     mcp: McpStatus[];
     /** Files this session's edit tools changed (the Changes panel). */
     filesChanged: number;
+    /** Counts each edit its tools made, to a file already changed too: what shows the changes reads again on it. Not sent by older servers. */
+    edits?: number;
     /** Background shells started by the agent. */
     shells: { id: string; command: string; running: boolean; exitCode: number | null; startedAt: number; /** Started by Monitor: its lines wake the agent. */ monitor?: { description: string; events: number; expiresAt: number } }[];
     /** What the agent is watching in the background (pull requests): each wakes it when there's news. */

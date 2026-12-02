@@ -1791,6 +1791,8 @@ export class Runtime {
         return { tokensIn, tokensOut };
     }
 
+    /** SessionState.edits. */
+    private edits = 0;
     private filesChanged(): number {
         try {
             return new Set([...(FileHistory.for(this.session)?.originals().map((f) => f.path) ?? []), ...(TurnSnapshots.for(this.session, this.ws.cwd)?.changedPaths() ?? [])]).size;
@@ -3335,7 +3337,7 @@ export class Runtime {
         // says it started: its report comes when it ends.
         const sub = reportsAgent(call.name, result.isError) ? this.view.agents.find((a) => a.id === call.id) : undefined;
         if (sub && sub.status !== "running" && sub.status !== "waiting") this.agentPatch(call.id, { report: redact(withoutActionsNote(result.content)) });
-        if (patch.diff || b?.category === "edit") this.setState({ filesChanged: this.filesChanged() });
+        if (patch.diff || b?.category === "edit") this.setState({ filesChanged: this.filesChanged(), edits: ++this.edits });
         this.syncShells();
     }
 

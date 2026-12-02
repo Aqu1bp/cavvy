@@ -95,7 +95,7 @@ function useFolderChanges(handle: () => SessionHandle) {
     // git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
     const [edits] = createResource(
-        () => notRepo() && sessionReadReady(handle()) && { id: handle().id, n: handle().view.state.filesChanged, busy: handle().view.state.busy },
+        () => notRepo() && sessionReadReady(handle()) && { id: handle().id, n: handle().view.state.filesChanged, edits: handle().view.state.edits, busy: handle().view.state.busy },
         ({ id }) =>
             rpc.call("session.changes", { id }).catch((e): ChangesInfo & { error?: string } => {
                 if (sessionReadReady(handle())) reportError(e);
