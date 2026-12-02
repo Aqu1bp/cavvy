@@ -1920,4 +1920,81 @@ describe("table of cases — all four surfaces agree", () => {
             expect(view.setAside).toBe("Excludes changes from a merge.");
         }
     });
+
+    test("70. a line the session took out of a file its pull brought, committed by hand, and a branch then rebased onto it that adds lines right beside: taken out by the session still", async () => {
+        const top = "function mock(method) {\n  return {\n    method: method,\n    headers: {\n      host: 'localhost'\n    }\n  }\n}\n";
+        const less = top.slice(0, -2);
+        const rest = "\nfunction request(path) {\n  route(mock(path))\n}\n\n/**\n * Routes.\n */\n\nfunction route(path) {\n  go(path)\n}\n";
+        // The block ends as the function before it does: a line of the block is the line beside the one taken out.
+        const more =
+            "\n// --- Response\n\nvar Response = Class({\n  send: function(body) {\n    this.body = body\n  },\n  finish: function() {\n    this.finished = true\n  }\n})\n" +
+            "\nfunction request(path) {\n  var sent = new Response\n  route(mock(path), sent)\n  return sent\n}\n\nreset = function() {\n  routes = []\n}\n" +
+            "\n/**\n * Routes.\n */\n\nfunction route(path) {\n  go(path)\n}\n";
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n" });
+        // Upstream: the file. On a branch one commit further: a block after the empty line that follows the line
+        // the session takes out, and the function after it changed.
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "m.js", `${top}${rest}`);
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Up"]);
+        git(cwd, ["switch", "-q", "-c", "other"]);
+        write(cwd, "m.js", `${top}${more}`);
+        git(cwd, ["commit", "-q", "-am", "Other"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "pull, and take a line out");
+        git(cwd, ["merge", "-q", "--ff-only", "up"]);
+        write(cwd, "m.js", `${less}${rest}`);
+        await snapshots.end();
+
+        git(cwd, ["commit", "-q", "-am", "By hand"]);
+        git(cwd, ["switch", "-q", "other"]);
+
+        await snapshots.begin(2, "rebase the other branch, and come back");
+        git(cwd, ["rebase", "-q", "main"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "m.js", `${less}${rest.replace("  go(path)\n", "")}`);
+        await snapshots.end();
+
+        // Git moved the branch's commit without a conflict.
+        expect(git(cwd, ["show", "other:m.js"]).out).toBe(`${less}${more}`);
+        const session = await snapshots.changes({ scope: "session" });
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["m.js", 0, 2]]);
+        const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["m.js", 0, 1]]);
+    });
+
+    test("71. a turn's view and then the session's: Git is asked for a merge's base once", async () => {
+        const { base, cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "f.txt": "f1\n" });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "f.txt", "f1\nup1\n");
+        git(cwd, ["commit", "-q", "-am", "Up"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "commit and merge");
+        write(cwd, "a.txt", "a1\nt1\n");
+        git(cwd, ["commit", "-q", "-am", "t1"]);
+        git(cwd, ["merge", "-q", "--no-edit", "up"]);
+        await snapshots.end();
+        await snapshots.begin(2, "a line");
+        write(cwd, "a.txt", "a1\nt1\nt2\n");
+        await snapshots.end();
+
+        // A git that notes each `merge-base` it's asked for.
+        const bin = join(base, "bin"), asked = join(base, "asked"), real = Bun.which("git")!;
+        mkdirSync(bin);
+        writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" merge-base "*) echo asked >> '${asked}' ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+        writeFileSync(asked, "");
+        const path = process.env.PATH;
+        process.env.PATH = `${bin}:${path}`;
+        try {
+            const turn = await snapshots.changes({ scope: "turn", turnId: 1 });
+            expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+            const session = await snapshots.changes({ scope: "session" });
+            expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 2, 0]]);
+        } finally {
+            process.env.PATH = path;
+        }
+        expect(readFileSync(asked, "utf-8").trim().split("\n")).toEqual(["asked"]);
+    });
 });

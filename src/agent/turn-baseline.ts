@@ -277,17 +277,43 @@ function runGit(cwd: string, args: string[], deadline: number, pin?: { gitDir: s
     return git(cwd, args, { deadline, maxBytes: 16 * 1024 * 1024, privateEnv });
 }
 
-async function mergeBase(cwd: string, a: string, b: string, deadline: number, pin?: { gitDir: string; real: string }): Promise<string | undefined> {
-    const r = await runGit(cwd, ["merge-base", a, b], deadline, pin).catch(() => undefined);
-    if (!r || r.code || r.cut) return undefined;
-    const oid = r.out.toString("utf-8").trim();
-    return oid || undefined;
+/**
+ * What Git said of commits by their ids (two commits' merge base, a commit's parents), kept a minute: a card, its
+ * turn's view and the session's ask the same ones one after the other, and in a long history each answer takes Git a
+ * while. Not kept where Git gave none.
+ */
+const KEPT_MS = 60_000;
+const KEPT_MAX = 512;
+const kept = new Map<string, { at: number; answer: Promise<unknown> }>();
+function keptOr<T>(key: string, ask: () => Promise<T>, none: (v: T) => boolean): Promise<T> {
+    const hit = kept.get(key);
+    if (hit && Date.now() - hit.at < KEPT_MS) return hit.answer as Promise<T>;
+    const answer = ask();
+    kept.delete(key);
+    kept.set(key, { at: Date.now(), answer });
+    if (kept.size > KEPT_MAX) kept.delete(kept.keys().next().value!);
+    const drop = () => {
+        if (kept.get(key)?.answer === answer) kept.delete(key);
+    };
+    void answer.then((v) => none(v) && drop(), drop);
+    return answer;
 }
 
-async function parentsOf(cwd: string, oid: string, deadline: number, pin?: { gitDir: string; real: string }): Promise<string[]> {
-    const r = await runGit(cwd, ["rev-list", "--parents", "-n", "1", oid], deadline, pin).catch(() => undefined);
-    if (!r || r.code || r.cut) return [];
-    return r.out.toString("utf-8").trim().split(/\s+/).slice(1);
+function mergeBase(cwd: string, a: string, b: string, deadline: number, pin?: { gitDir: string; real: string }): Promise<string | undefined> {
+    return keptOr(`base\0${pin?.gitDir ?? cwd}\0${a}\0${b}`, async () => {
+        const r = await runGit(cwd, ["merge-base", a, b], deadline, pin).catch(() => undefined);
+        if (!r || r.code || r.cut) return undefined;
+        const oid = r.out.toString("utf-8").trim();
+        return oid || undefined;
+    }, (oid) => !oid);
+}
+
+function parentsOf(cwd: string, oid: string, deadline: number, pin?: { gitDir: string; real: string }): Promise<string[]> {
+    return keptOr(`parents\0${pin?.gitDir ?? cwd}\0${oid}`, async () => {
+        const r = await runGit(cwd, ["rev-list", "--parents", "-n", "1", oid], deadline, pin).catch(() => undefined);
+        if (!r || r.code || r.cut) return [];
+        return r.out.toString("utf-8").trim().split(/\s+/).slice(1);
+    }, (parents) => !parents.length);
 }
 
 export async function isAncestor(cwd: string, ancestor: string, descendant: string, deadline: number, pin?: { gitDir: string; real: string }): Promise<boolean> {
