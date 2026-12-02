@@ -10,7 +10,14 @@
 | **Accept edits** | The above, plus file edits inside the workspace. On Claude Code, its own accept-edits mode, which also runs file commands (`rm`, `mv`, `sed`) inside the workspace ([Claude Code and Codex](subscriptions.md)). |
 | **Plan** | Read-only research. Edits and state-changing commands are refused until you approve the plan the model presents. |
 | **Auto** | Edits in the workspace and temp directories, shell commands inside a sandbox, and anything else a reviewer model judges routine and asked for. Risky actions are turned back to the model with the reason; after repeated blocks, or when the reviewer can't decide, they're shown to you. See [Auto mode](#auto-mode). |
-| **Bypass permissions** | Everything. Only available when started with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, or with `permissions.allowBypass` in your user settings. In the desktop app, a default mode of Bypass (`permissions.defaultMode`) without one of those is Manual: that's what new sessions start in, and what the composer and Settings show. |
+| **Bypass permissions** | Everything. Only available when started with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, or with `permissions.allowBypass` in your user settings. |
+
+With no mode picked, a session starts in `permissions.defaultMode`: yours, or the project's own (`.cavvy/settings.json`, `.cavvy/settings.local.json`) in a folder you've trusted. A project can't make that Bypass. In the desktop app:
+
+- The new-session screen shows the mode the session will start in for the folder it's on, and Settings shows your own default.
+- A default of Bypass counts only while Bypass is available (above); otherwise it's Manual, in both places.
+- A session made in a worktree of its own starts in the mode of the folder it was sent from, as the screen showed it, even if the settings file committed there says another.
+- Started with `--dangerously-skip-permissions`, Bypass can be picked without the **Allow bypass mode** switch, which isn't shown then.
 
 Whatever the mode:
 

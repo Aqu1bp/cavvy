@@ -6,7 +6,7 @@
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Check, ChevronDown, FolderOpen, KeyRound, ShieldQuestion } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
-import { app, homeKey, homeOn, homeProjects, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected } from "../state/app";
+import { app, homeKey, homeOn, homeModeSettings, homeProjects, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected } from "../state/app";
 import { chooseProject, connectCli, homeJumped, openProject, trustAndContinue } from "../state/actions";
 import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab, shellLayout } from "../state/ui";
 import { sp } from "../state/prefs";
@@ -112,7 +112,16 @@ export function Home() {
     createEffect(() => {
         const i = info();
         if (inspected.loading || !app.homeCwd || !i) return;
-        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree) });
+        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree), mode: i.startMode });
+    });
+    // The default mode, or whether Bypass can be chosen, changed in Settings: the mode a session here starts in is asked for again.
+    // Not as they first arrive, nor as Home moves to another machine: the folder is asked about then anyway.
+    let modeFrom: ReturnType<typeof homeModeSettings>;
+    createEffect(() => {
+        const now = homeModeSettings();
+        if (!now) return;
+        if (modeFrom && modeFrom.on === now.on && modeFrom.says !== now.says) void refetch();
+        modeFrom = now;
     });
     // Claude Code / Codex on this computer that aren't turned on yet: the user's own plan, one click away.
     const clis = () => (homeOn() !== undefined ? [] : app.providers.filter((p) => p.agentCli?.installed && !p.configured));
