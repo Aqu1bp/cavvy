@@ -2,7 +2,7 @@
 // Every case asserts that all four surfaces — header chip (session summary), session view, turn card (turn summary),
 // and Turn N view — agree on files, +added / −removed counts, diff hunks, and set-aside notes.
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { isolate } from "./helpers/isolate";
 import { mergeText3, readReflogEntries, setAsideLine } from "../src/agent/turn-baseline";
@@ -2368,5 +2368,33 @@ describe("table of cases — all four surfaces agree", () => {
         const session = await snapshots.changes({ scope: "session" });
         expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["shared.txt", 1, 1]]);
         expect(session.notes ?? []).not.toContain(NOTE);
+    });
+
+    test("85. a merge left unfinished before the turn began: the turn that settles its conflict lists its own lines, and says nothing of the merge", async () => {
+        const { cwd, snapshots } = setupRepo({ "shared.txt": "header\noriginal\nfooter\n" });
+        git(cwd, ["switch", "-q", "-c", "other"]);
+        write(cwd, "shared.txt", "header\ntheirs\nfooter\n");
+        write(cwd, "theirs.txt", "t\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Other"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "shared.txt", "header\nours\nfooter\n");
+        git(cwd, ["commit", "-q", "-am", "Ours"]);
+        // By hand, a while before the turn.
+        expect(git(cwd, ["merge", "other"], false).code).not.toBe(0);
+        const before = new Date(Date.now() - 60_000);
+        utimesSync(join(cwd, ".git", "MERGE_HEAD"), before, before);
+        const conflicted = readFileSync(join(cwd, "shared.txt"), "utf8").split("\n").length - 1;
+
+        await snapshots.begin(1, "settle the conflict, don't commit");
+        write(cwd, "shared.txt", "header\nours + theirs\nfooter\n");
+        await snapshots.end();
+        expect(existsSync(join(cwd, ".git", "MERGE_HEAD"))).toBe(true);
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+            const turn = await s.changes({ scope: "turn", turnId: 1 });
+            // Its one line for the conflict's block: theirs.txt, which the merge brought, isn't the turn's.
+            expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["shared.txt", 1, conflicted - 2]]);
+            for (const view of [turn, replyLines(turn, { summary: true }), await s.changes({ scope: "session" })]) expect(view.notes ?? []).not.toContain("May include changes from an unfinished merge.");
+        }
     });
 });

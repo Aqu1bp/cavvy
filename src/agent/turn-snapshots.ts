@@ -1882,8 +1882,10 @@ export class TurnSnapshots {
             if (kept.length && validMoved(kept)) turn.moved = kept;
         }
         // A merge left unfinished as it ends (stopped on a conflict, `--no-commit`) hasn't moved HEAD: what it put in
-        // the folder can't be told from the turn's work, and a turn that lists files says so.
-        if (changes?.length && to && (await lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined))) captured.notes.push(NOTE_UNFINISHED_MERGE);
+        // the folder can't be told from the turn's work, and a turn that lists files says so. Not one begun before the
+        // turn: what that put in the folder was there as it started (2 s: a file clock coarser than ours).
+        const merging = changes?.length && to ? await lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined) : undefined;
+        if (merging && merging.mtimeMs >= turn.startedAt - 2000) captured.notes.push(NOTE_UNFINISHED_MERGE);
         // The other worktrees it worked in, summed up when its end was captured (marks).
         if (captured.worked?.length) turn.places = captured.worked;
         // Who else worked in its folder, unless all it lists there is what its own edits named.
