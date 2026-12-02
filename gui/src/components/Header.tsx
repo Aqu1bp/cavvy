@@ -170,9 +170,9 @@ function resumeCommand(id: string, cwd: string | undefined): string {
 /**
  * What changed where the agent works, as the diff reader shows it when no view is picked: in the session's folder,
  * This session's count once a turn has finished, else Uncommitted's (or Cavvy's own record of its edits outside a
- * repository); in another worktree (whereWorks), that worktree's branch against the main branch where the session
- * made it (or nothing of it is recorded there), else what the session changed there (workView). Opens (and closes) the
- * diff reader there.
+ * repository); in another worktree (whereWorks), what the session changed there, or that worktree's branch against the
+ * main branch where the session made it and no turn recorded its work there (workView). Opens (and closes) the diff
+ * reader there.
  */
 function ChangesChip(p: { handle: SessionHandle }) {
     // The diff reader is the focused session's: the other pane's chip isn't pressed.
@@ -186,7 +186,7 @@ function ChangesChip(p: { handle: SessionHandle }) {
     // On a yes or no, not on git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
     const [edits] = createResource(
-        () => notRepo() && sessionReadReady(p.handle) && { id: p.handle.id, n: p.handle.view.state.filesChanged, busy: p.handle.view.state.busy },
+        () => notRepo() && sessionReadReady(p.handle) && { id: p.handle.id, n: p.handle.view.state.filesChanged, edits: p.handle.view.state.edits, busy: p.handle.view.state.busy },
         ({ id }) => rpc.call("session.changes", { id }).catch(() => undefined),
     );
     const changes = () => {

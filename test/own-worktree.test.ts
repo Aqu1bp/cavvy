@@ -106,7 +106,7 @@ describe("session.create with a worktree of its own", () => {
         }
     }, 30_000);
 
-    test("its work there is counted as its branch, before it makes one and after: the header names it as the session's own", async () => {
+    test("its own folder isn't another worktree: its branch is counted until a turn has ended, then This session, as anywhere", async () => {
         const main = repo("header");
         // Another's work, on a branch of its own.
         git(main, "checkout", "-q", "-b", "other");
@@ -128,21 +128,27 @@ describe("session.create with a worktree of its own", () => {
             };
             const commit = (m: string, file: string) => `echo hi > ${file} && git add ${file} && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm ${m}`;
             const files = async () => (await rt.gitChanges({ scope: "branch" })).files.map((f: { path: string }) => f.path);
+            // Before any turn: its branch stands for its work (SessionState.ownBranch).
+            rt.updateWorkedIn();
+            await until(() => rt.view.state.ownBranch === true);
             // Committed on no branch: its own.
             await run(commit("todo", "todo.txt"));
             expect(git(snap.state.cwd, "log", "-1", "--format=%s")).toBe("todo");
-            // Its own folder isn't another worktree: what it did since the main branch is counted there (SessionState.ownBranch).
-            await until(() => rt.view.state.ownBranch === true);
-            expect(rt.view.state.ownBranch).toBe(true);
+            // A turn has ended: what its turns wrote is counted from now (This session), not what its branch holds. The
+            // Branch view is still there, from the commit the worktree was made at.
+            await until(() => rt.view.state.ownBranch === undefined);
+            expect((await rt.workedIn()).ownBranch).toBeUndefined();
             expect(rt.view.state.workedIn).toBeUndefined();
             expect(await files()).toEqual(["todo.txt"]);
-            // The branch its agent makes from there: still its own.
+            expect((await rt.gitChanges({ scope: "session" })).files.map((f: { path: string }) => f.path)).toEqual(["todo.txt"]);
+            // The branch its agent makes from there, and another's commit checked out on no branch: This session still.
             await run("git switch -q -c feat/todo");
             expect(git(snap.state.cwd, "branch", "--show-current")).toBe("feat/todo");
-            expect((await rt.workedIn()).ownBranch).toBe(true);
-            // Another's commit checked out on no branch: not its own.
+            expect((await rt.workedIn()).ownBranch).toBeUndefined();
             await run("git -c advice.detachedHead=false checkout -q --detach other");
             expect((await rt.workedIn()).ownBranch).toBeUndefined();
+            // What the switch brought in isn't the session's: nothing listed.
+            expect((await rt.gitChanges({ scope: "session" })).files).toEqual([]);
         } finally {
             await engine.stop();
         }

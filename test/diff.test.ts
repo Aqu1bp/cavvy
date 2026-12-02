@@ -168,6 +168,16 @@ describe("diffLines", () => {
         expect(newSide(ops)).toEqual(splitLines(b));
     });
 
+    test("more changed lines than a shortest script is worked out for: compared between the lines both have once", () => {
+        const a = Array.from({ length: 6000 }, (_, i) => `line ${i}`);
+        const b = a.map((l, i) => (i < 4000 && i % 2 ? `made ${i}` : l));
+        b.splice(5000, 0, "inserted");
+        const ops = diffLines(a.join("\n"), b.join("\n"));
+        expect(oldSide(ops)).toEqual(a);
+        expect(newSide(ops)).toEqual(b);
+        expect(diffStats(ops)).toEqual({ added: 2001, removed: 2000 });
+    });
+
     test("a small edit in a large file is fast and exact", () => {
         const base = Array.from({ length: 20000 }, (_, i) => `line ${i}`);
         const changed = [...base];

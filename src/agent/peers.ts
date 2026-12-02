@@ -54,7 +54,8 @@ export interface SessionPeers {
     /** Missing where sessions can't be driven from here (the terminal). Throws PeerError. */
     send?(id: string, text: string): Promise<{ summary: PeerSummary; delivery: Delivery }>;
     /** A new session in this one's folder, given `prompt` as a message from this one. Throws PeerError. */
-    start?(o: { prompt: string; title: string } & StartChoice): Promise<PeerSummary & { effort?: Effort }>;
+    /** `here`: in this session's folder itself; else in a worktree of its own there, where it's in a Git repository. */
+    start?(o: { prompt: string; title: string; here?: boolean } & StartChoice): Promise<PeerSummary & { effort?: Effort }>;
     /** Why a session couldn't be started on that model and effort (with the models there are), before the user is asked. */
     checkStart?(o: StartChoice): Promise<string | undefined>;
     /** The sessions on the user's other machines, where this one can reach them (src/server/far-peers.ts). */

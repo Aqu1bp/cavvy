@@ -17,22 +17,31 @@ let places: unknown[] | undefined;
 let ownFiles = true;
 /** Who else worked in the session's folder while the turn ran, as the server records them. */
 let alsoHere: unknown[] | undefined;
+let setAside: string | undefined;
+let extraNotes: string[] | undefined;
+let fileList: unknown[] | undefined;
+const [handleVersion, setHandleVersion] = solid.createSignal(0);
+const [handleEpoch, setHandleEpoch] = solid.createSignal<string | undefined>("e1");
+const [gitRefreshGen, setGitRefreshGen] = solid.createSignal(0);
+const [ignoreWs, setIgnoreWs] = solid.createSignal(true);
+const prefs = { get reviewIgnoreWhitespace() { return ignoreWs(); } };
 const worktreeReviews: unknown[][] = [];
 const hunk = { header: "@@ -1,1 +1,1 @@", oldStart: 1, newStart: 4, lines: [{ kind: "add", text: "x", newLine: 4 }] };
 const fetchGitChanges = async (...args: unknown[]) => {
     calls.push(args);
     if (fail) return { repo: true, turnId: args[4], error: "git failed", files: [] };
-    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: incomplete ? ["Couldn't read the snapshot."] : [], more: 0, places, others: alsoHere, files: ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : [] };
+    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: extraNotes ?? (incomplete ? ["Couldn't read the snapshot."] : []), setAside, more: 0, places, others: alsoHere, files: fileList ?? (ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : []) };
 };
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
     RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview() {}, openInEditor() {},
     openWorktreeReview: (...args: unknown[]) => void worktreeReviews.push(args),
+    handleFor: () => { handleVersion(); return { epoch: handleEpoch() }; }, sessionReadReady: () => true, handleVersion, gitRefreshGen, prefs,
     ...turnPlaces, agentProvider, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
     // The card's "+a −d" (blocks/DiffView.tsx Counts): only the sides that changed.
     Counts: (p: { added?: number; removed?: number }) => { const n = node("counts"); n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); return n; },
     // The design's "+a −d" (blocks/Activity.tsx Stat), as Counts above.
-    Stat: (p: { added?: number; removed?: number }) => { const n = node("stat"); n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); return n; },
+    Stat: (p: { added?: number; removed?: number }) => { const n = node("stat"); solid.createEffect(() => { n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); }); return n; },
     ExternalLink: stub,
     FileDiff: stub, SquareArrowOutUpRight: stub, Folder: stub, FolderGit2: stub, Info: stub, AlertTriangle: stub, ProviderIcon: stub, SplitPath: (p: { path: string }) => { const n = node("path"); n.text = p.path; return n; },
 });
@@ -279,4 +288,126 @@ test("a place whose summary failed offers no review: it would open its whole bra
     card.dispose();
     places = undefined;
     ownFiles = true;
+});
+
+test("server restart/update (new epoch), whitespace toggle, and refresh invalidate kept turn cards and render setAside", async () => {
+    calls.length = 0;
+    fileList = [{ path: "src/a.ts", status: "modified", added: 79, removed: 12, at: 1, hunks: [] }];
+    const card = mount(95);
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(text(card.root)).toContain("+79");
+    expect(text(card.root)).not.toContain("Excludes changes");
+
+    // Server updates under the open window (new epoch): card refetches and displays updated counts + setAside.
+    fileList = [{ path: "src/a.ts", status: "modified", added: 3, removed: 0, at: 1, hunks: [] }];
+    setAside = "Excludes changes from a merge.";
+    setHandleEpoch("e2");
+    setHandleVersion((n) => n + 1);
+    await settle();
+    expect(calls).toHaveLength(2);
+    expect(text(card.root)).toContain("+3");
+    expect(text(card.root)).not.toContain("+79");
+    expect(text(card.root)).toContain("Excludes changes from a merge.");
+
+    // Reopening a session whose handle was evicted and recreated with a new epoch invalidates kept cards too.
+    card.dispose();
+    fileList = [{ path: "src/a.ts", status: "modified", added: 1, removed: 0, at: 1, hunks: [] }];
+    setHandleEpoch("e3");
+    const reopened = mount(95);
+    await settle();
+    expect(calls).toHaveLength(3);
+    expect(text(reopened.root)).toContain("+1");
+    expect(text(reopened.root)).not.toContain("+3");
+
+    // Whitespace toggle invalidates and refetches.
+    setIgnoreWs(false);
+    await settle();
+    expect(calls).toHaveLength(4);
+
+    // Manual refresh invalidates and refetches.
+    setGitRefreshGen((n) => n + 1);
+    await settle();
+    expect(calls).toHaveLength(5);
+
+    reopened.dispose();
+    fileList = undefined;
+    setAside = undefined;
+    setIgnoreWs(true);
+    setHandleEpoch("e1");
+});
+
+test("merge-only turn renders setAside without an empty header, and worktree turns show setAside", async () => {
+    calls.length = 0;
+    ownFiles = false;
+    setAside = "Excludes changes from a merge.";
+    places = [{ path: "/w/repo/.claude/worktrees/ff", branch: "feat/ff", from: "a".repeat(40), files: 0, added: 0, removed: 0, paths: [], setAside: "Excludes changes from a merge." }];
+    const mergeOnly = mount(96);
+    await settle();
+    const t1 = text(mergeOnly.root);
+    expect(t1).toContain("Excludes changes from a merge.");
+    expect(t1).not.toContain("0 changed");
+    expect(t1).not.toContain("Review changes");
+    mergeOnly.dispose();
+
+    // Worktree turn with changes and setAside shows both the worktree header and the disclosure.
+    places = [{ path: "/w/repo/.claude/worktrees/ff", branch: "feat/ff", from: "a".repeat(40), files: 1, added: 2, removed: 0, top: [{ path: "fix.ts", change: "modified", added: 2, removed: 0 }], setAside: "Excludes changes from a merge." }];
+    const wtCard = mount(97);
+    await settle();
+    const t2 = text(wtCard.root);
+    expect(t2).toContain("1 changed file in another worktree");
+    expect(t2).toContain("Excludes changes from a merge.");
+    wtCard.dispose();
+
+    places = undefined;
+    setAside = undefined;
+    ownFiles = true;
+});
+
+test("a complete snapshot with a warning note (e.g. ambiguous reset) still displays the warning on the card", async () => {
+    calls.length = 0;
+    extraNotes = ["May include changes from a reset."];
+    const card = mount(98);
+    await settle();
+    const t = text(card.root);
+    expect(t).toContain("src/a.ts");
+    expect(t).toContain("May include changes from a reset.");
+    expect(t).not.toContain("Snapshot incomplete");
+    card.dispose();
+    extraNotes = undefined;
+});
+
+test("a failed answer doesn't take a good one's place: the card keeps what it showed until it's read again", async () => {
+    calls.length = 0;
+    // A turn that changed files with a command only (no edit of its own to fall back on), and one with an edit.
+    const edit = { t: "tool", id: "c4", status: "ok", diff: { path: "src/a.ts", status: "modified", added: 9, removed: 9, hunks: [hunk] } };
+    const shell = mount(99), edited = mount(100, "s1", { blocks: [edit] });
+    await settle();
+    const shown = text(shell.root);
+    expect(shown).toContain("1 changed file");
+    expect(shown).toContain("+3");
+    expect(text(edited.root)).toBe(shown);
+    fail = true;
+    // Refresh (or a commit made here), the whitespace toggle, a restarted server: each asks again.
+    const asks = [() => setGitRefreshGen((n) => n + 1), () => setIgnoreWs(false), () => setHandleEpoch("e2")];
+    for (const [i, ask] of asks.entries()) {
+        ask();
+        await settle();
+        expect(calls).toHaveLength(4 + 2 * i);
+        expect(text(shell.root)).toBe(shown);
+        // Nor its edits' sum (+9 −9) in the snapshot's place.
+        expect(text(edited.root)).toBe(shown);
+    }
+    // Read again once it works.
+    fail = false;
+    fileList = [{ path: "src/a.ts", status: "modified", added: 5, removed: 0, at: 1, hunks: [] }];
+    setGitRefreshGen((n) => n + 1);
+    await settle();
+    expect(text(shell.root)).toContain("+5");
+    expect(text(edited.root)).toContain("+5");
+    shell.dispose();
+    edited.dispose();
+    fileList = undefined;
+    setIgnoreWs(true);
+    setHandleEpoch("e1");
 });

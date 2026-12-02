@@ -916,9 +916,10 @@ export interface WorkingIn {
     /** Its commit, when it's on none (detached HEAD). */
     head?: string;
     /**
-     * SessionState.workedIn: the session made it on a branch of its own from the main branch (worktree-owners.ts), so
-     * that branch is the session's work: counted whole against the main branch, not as the session's files there. Left
-     * out by older servers.
+     * SessionState.workedIn: the session made it on a branch of its own from the main branch (worktree-owners.ts) and
+     * no turn of its recorded what it changed there (a session from before turns did): that branch stands for its work,
+     * counted whole against the main branch. Unset once a turn has: then it's what its turns changed there, like
+     * anywhere else. Left out by older servers.
      */
     owned?: true;
 }
@@ -949,8 +950,9 @@ export interface SessionState {
      */
     workedIn?: WorkingIn;
     /**
-     * The session's own folder is a worktree it made on a branch of its own (a new chat's own worktree): that branch's
-     * Branch view is its work, and what the title bar, the side panel and the diff reader count there.
+     * The session's own folder is a worktree it made on a branch of its own (a new chat's own worktree) and none of its
+     * turns has ended yet: that branch's Branch view stands for its work, and is what the title bar, the side panel and
+     * the diff reader count. Unset once a turn has ended: they count This session, as in any folder.
      */
     ownBranch?: true;
     model?: ModelSummary;
@@ -990,6 +992,8 @@ export interface SessionState {
     mcp: McpStatus[];
     /** Files this session's edit tools changed (the Changes panel). */
     filesChanged: number;
+    /** Counts each edit its tools made, to a file already changed too: what shows the changes reads again on it. Not sent by older servers. */
+    edits?: number;
     /** Background shells started by the agent. */
     shells: { id: string; command: string; running: boolean; exitCode: number | null; startedAt: number; /** Started by Monitor: its lines wake the agent. */ monitor?: { description: string; events: number; expiresAt: number } }[];
     /** What the agent is watching in the background (pull requests): each wakes it when there's news. */
@@ -1849,12 +1853,18 @@ export interface GitChangesInfo extends ChangesInfo {
     repo: boolean;
     reason?: string;
     scope: GitScope;
-    turns?: { id: number; prompt: string; startedAt: number; endedAt?: number }[];
+    /**
+     * The session's recorded turns, oldest first. For another worktree: those that changed files there, each with its
+     * number in the session (`n`); left out by older servers.
+     */
+    turns?: { id: number; prompt: string; startedAt: number; endedAt?: number; n?: number }[];
     turnId?: number;
     /** Both snapshot trees were available for comparison; an empty diff is authoritative. */
     snapshotAvailable?: boolean;
     incomplete?: boolean;
     notes?: string[];
+    /** Short disclosure when external Git history (merges, pulls, rebases, branch switches, resets) was excluded. */
+    setAside?: string;
     /** `branchToken`: the branch's name hides a registered value; send it (GitCommitHead) instead of the name. */
     head?: { branch?: string; sha?: string; branchToken?: string };
     /** Branch scope: the base branch and the commit this branch left it at. */
@@ -1914,6 +1924,14 @@ export interface TurnPlace {
      * kept in the session's store: its review shows them so, whatever later turns do there. Kept on the server: never sent.
      */
     frozen?: Record<string, { o?: [string, string]; n?: [string, string]; f?: string }>;
+    /**
+     * With `from`, where HEAD was moved there during the turn: the files the session's earlier turns left there that
+     * the turn didn't change itself, each as it was when the turn ended (`n`, none when it's gone): as a move left it (a
+     * switch away from the branch it was committed on took it out of the folder), or as it was. For the session's view
+     * there, and for the turn after to start from. Not the turn's work: its own counts and review leave them out.
+     * Kept on the server: never sent.
+     */
+    moved?: Record<string, { n?: [string, string] }>;
     /** With `from`: the turn's renamed files there, each to the path it had before. Kept on the server: never sent. */
     renamed?: Record<string, string>;
     /**
@@ -1921,6 +1939,16 @@ export interface TurnPlace {
      * did there can't be told from what they did (it ran a command there): some of its files may be theirs.
      */
     others?: TurnOther[];
+    /** Short disclosure when external Git history in this worktree was excluded. */
+    setAside?: string;
+    /** Warnings for this worktree (e.g. three-way baseline conflicts or ambiguous resets). */
+    notes?: string[];
+    /** Where the worktree's HEAD reflog began as the turn began: for exact span slicing. Kept on the server: never sent. */
+    startMark?: { gitDir: string; size: number };
+    /** Where the worktree's HEAD reflog ended as the turn ended: for exact span slicing. Kept on the server: never sent. */
+    endMark?: { gitDir: string; size: number };
+    /** Recorded reset mode decisions (`base:theirs` -> apply/skip/ambiguous). Kept on the server: never sent. */
+    resets?: Record<string, "apply" | "skip" | "ambiguous">;
 }
 
 /**

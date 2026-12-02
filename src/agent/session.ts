@@ -153,6 +153,7 @@ export type Line =
     | { t: "workdir"; path: string | null }
     /** A worktree its calls made (worktree-owners.ts): its folder, and when git made it (ms). Older versions skip these lines. */
     | { t: "made"; path: string; at: number }
+    | { t: "unmade"; path: string; at: number }
     /** Its calls from before worktrees were recorded as they were made have been matched with them (Runtime.backfillMade). */
     | { t: "madeScanned" };
 
@@ -740,6 +741,14 @@ export class Session {
         this.write({ t: "made", path, at });
     }
 
+    /** A worktree it had on record isn't one it made after all (another session did: worktree-owners.ts). */
+    dropMade(path: string, at: number) {
+        const kept = this.made.filter((m) => !(m.path === path && m.at === at));
+        if (kept.length === this.made.length) return;
+        this.made = kept;
+        this.write({ t: "unmade", path, at });
+    }
+
     /** Its earlier calls were matched with the worktrees made while they ran: not again. */
     setMadeScanned() {
         if (this.madeScanned) return;
@@ -1319,6 +1328,7 @@ export class Session {
             else if (l.t === "title") s.title = l.title;
             else if (l.t === "workdir") s.workdir = typeof l.path === "string" && l.path ? l.path : undefined;
             else if (l.t === "made" && typeof l.path === "string" && l.path && typeof l.at === "number" && !s.made.some((m) => m.path === l.path && m.at === l.at)) s.made.push({ path: l.path, at: l.at });
+            else if (l.t === "unmade") s.made = s.made.filter((m) => !(m.path === l.path && m.at === l.at));
             else if (l.t === "madeScanned") s.madeScanned = true;
             else if (l.t === "goal") s.goal = validGoal(l.goal);
             else if (l.t === "imagesRefused" && typeof l.model === "string" && Array.isArray(l.indexes)) {

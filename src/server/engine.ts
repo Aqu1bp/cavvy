@@ -28,6 +28,7 @@ import { RpcError } from "./rpc-error";
 export { RpcError };
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
+import { lstat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
@@ -629,6 +630,27 @@ export class Engine {
             for (const a of wrote.agents) into(a, { sessionId: rt.id, agentId: a.id, label: a.label });
         }
         return out;
+    }
+
+    /** A worktree says `by` made it: the other sessions that thought they had read where their work is again. */
+    worktreeClaimed(by: Runtime) {
+        for (const rt of this.runtimes.values()) if (rt !== by) rt.ownershipChanged();
+    }
+
+    /** Session `id` is a side chat of session `of`, open now. */
+    sideChatOf(id: string, of: string): boolean {
+        return this.runtimes.get(id)?.side?.of === of;
+    }
+
+    /**
+     * Session `id` is one of this Cavvy home's: open now, or saved in the folder named `keptIn` (as a worktree's note
+     * of who made it says, worktree-owners.ts claim). Not one deleted since, or another Cavvy home's. One file is
+     * looked for (as it is now: a session deleted since isn't remembered); no folder is listed.
+     */
+    async sessionHere(id: string, keptIn: string): Promise<boolean> {
+        if (this.runtimes.has(id)) return true;
+        if (!/^[A-Za-z0-9_-]+$/.test(id) || !/^[A-Za-z0-9-]{1,120}$/.test(keptIn)) return false;
+        return lstat(join(paths.projectsDir(), keptIn, `${id}.jsonl`)).then((st) => st.isFile(), () => false);
     }
 
     /** Worktrees being removed (real paths): no session opens in them meanwhile. */
@@ -1587,17 +1609,19 @@ export class Engine {
 
     /**
      * A new session in a worktree of its own: on no branch (its agent makes one, OWN_WORKTREE_NOTE), at the folder's
-     * commit (or origin/HEAD, as the `worktree.baseRef` setting says), named from `about` (its first message), where
+     * commit (or origin/HEAD, as the `worktree.baseRef` setting says; always the folder's for one another session's
+     * agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
      * `cavvy --worktree` puts one.
      * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
      * start leaves no worktree behind.
      */
-    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId }): Promise<Runtime> {
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
         const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
-        const { branchPrefix, baseRef } = worktreeSettings(settings);
+        const set = worktreeSettings(settings);
+        const branchPrefix = set.branchPrefix, baseRef = opts.startedBy ? "head" : set.baseRef;
         let wt;
         try {
             // Not in the folder of one removed as unused: opened again, that one's made again there (putBackWorktree).
@@ -1658,7 +1682,8 @@ export class Engine {
             },
             create: (cwd, o) => {
                 if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
-                return this.createSession(cwd, { mode: o.mode, accounts: o.accounts, startedBy: o.startedBy });
+                const opts = { mode: o.mode, accounts: o.accounts, startedBy: o.startedBy };
+                return o.ownWorktree ? this.createInOwnWorktree(cwd, o.ownWorktree.about, opts) : this.createSession(cwd, opts);
             },
             defaultMode: (ws) => this.defaultMode(ws),
             defaultModeIn: (cwd) => {
@@ -4816,7 +4841,10 @@ export class Engine {
                 const rt = this.openSession(id);
                 if (back) {
                     // Its own again (#395's records): the worktree made again is a new entry of Git's.
-                    if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) rt.session.addMade(back.path, back.at);
+                    if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) {
+                        rt.session.addMade(back.path, back.at);
+                        void rt.claimMade();
+                    }
                     updateStore((s) => {
                         if (s.unusedRemoved) delete s.unusedRemoved[id];
                     });

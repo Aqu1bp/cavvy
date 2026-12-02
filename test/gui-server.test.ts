@@ -985,6 +985,31 @@ describe("connecting", () => {
         }
     });
 
+    test("each edit counts, to a file already changed too: what shows the changes reads again on it", async () => {
+        const { engine, c, id, rt } = await engineWithSession();
+        try {
+            await engine.handle(c, "session.send", { id, text: "Hi" });
+            await whenIdle(rt);
+            const call = (n: string) => ({ type: "tool_call" as const, id: n, name: "Write", input: { file_path: "a.txt", content: n } });
+            const edit = (n: string) => {
+                (rt as any).onEvent({ type: "tool_start", call: call(n), title: "Write(a.txt)", tool: { category: "edit" } });
+                (rt as any).onEvent({ type: "tool_end", call: call(n), result: { content: "Wrote a.txt", isError: false }, durationMs: 5 });
+                return rt.snapshot().state.edits;
+            };
+            const before = rt.snapshot().state.edits ?? 0;
+            expect(edit("one")).toBe(before + 1);
+            // The same file again: the count of changed files stays, this one doesn't.
+            expect(edit("two")).toBe(before + 2);
+            // A command isn't an edit.
+            const bash = { type: "tool_call" as const, id: "b", name: "Bash", input: { command: "true" } };
+            (rt as any).onEvent({ type: "tool_start", call: bash, title: "Bash(true)", tool: { category: "execute" } });
+            (rt as any).onEvent({ type: "tool_end", call: bash, result: { content: "", isError: false }, durationMs: 5 });
+            expect(rt.snapshot().state.edits).toBe(before + 2);
+        } finally {
+            await engine.stop();
+        }
+    });
+
     test("once a call ends, the activity says the model is thinking, not the call's title", async () => {
         const { engine, c, id, rt } = await engineWithSession();
         try {

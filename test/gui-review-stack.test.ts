@@ -2,7 +2,8 @@
 // menu offers and calls each view, how tall a file not drawn yet is guessed to be, which file's header is
 // stuck, and how far the scroll moves when files above the view change height.
 import { describe, expect, test } from "bun:test";
-import { anchorShift, cardAt, defaultScope, foldsSmoothly, oneSided, refusesScope, sessionShownBy, shownFor, stackRows, viewLabel, viewMenu, VIEWS } from "../gui/src/lib/review-stack";
+import { anchorShift, cardAt, defaultScope, foldsSmoothly, oneSided, refusesScope, sessionShownBy, shownFor, stackRows } from "../gui/src/lib/review-stack";
+import { viewLabel, viewMenu, VIEWS } from "../gui/src/lib/review-menu";
 
 const line = (t: "add" | "del" | "ctx") => ({ t, text: "x" });
 const hunk = (lines: ReturnType<typeof line>[], oldStart = 1) => ({ oldStart, oldLines: 1, newStart: 1, newLines: 1, lines });

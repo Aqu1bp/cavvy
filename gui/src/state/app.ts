@@ -793,7 +793,7 @@ export const OPEN_TURNS = 100;
 export const OPEN_BYTES = 64 * 1024;
 /** Each handle's fetch of earlier turns under way: one at a time, so a page is never put in twice. */
 const loadingEarlier = new Map<string, Promise<boolean>>();
-const [handleVersion, setHandleVersion] = createSignal(0);
+export const [handleVersion, setHandleVersion] = createSignal(0);
 const KEEP_OPEN = 8;
 /** Sessions on screen besides the one in view (two side by side, state/split.ts sets it): kept open, as that one is. */
 export const onScreen: { beside: () => readonly string[] } = { beside: () => [] };
@@ -825,6 +825,7 @@ function adopt(snap: SessionSnapshot): SessionHandle {
     sessionPresent(id);
     const existing = handles.get(id);
     if (existing) {
+        const fresh = existing.epoch !== snap.epoch || !snap.epoch;
         existing.seq = snap.seq;
         existing.epoch = snap.epoch;
         existing.queue = [];
@@ -835,6 +836,7 @@ function adopt(snap: SessionSnapshot): SessionHandle {
         const kept = shown && forksMaking.has(id) && !state.busy && !state.queued?.length ? existing.view.turns.find((t) => t.id === shown) : undefined;
         if (shown && !kept) sending.delete(id);
         batch(() => {
+            if (fresh) setHandleVersion((v) => v + 1);
             existing.set(reconcile({ state, turns: kept ? [...snap.turns, { ...unwrap(kept) }] : snap.turns, agents: snap.agents ?? [], earlier: snap.earlier ?? 0, agentsMore: snap.agentsMore }, { key: "id", merge: false }));
             existing.setReady(true);
         });
