@@ -166,8 +166,11 @@ function useRowMenu(more: () => HTMLElement | undefined) {
 /** What a screen reader hears for a row: its title, then how it's doing, and whether it's selected. */
 function rowLabel(s: SessionSummary, unread: boolean, picked = false): string {
     const word = s.making ? "forking" : sessionStatus(s, now())?.text;
-    return [s.run ? `${runModelName(s.run)} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
+    return [s.run ? `${runModelName(s.run)} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, suggestedLabel(s), s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
 }
+
+/** Tasks its agent suggested that wait for the user, whether or not the session is open: "1 suggested". */
+const suggestedLabel = (s: SessionSummary) => (s.suggested ? `${s.suggested} suggested` : undefined);
 
 /** How a row's session is doing, as the design's status glyph says it. */
 function rowStatus(s: SessionSummary, unread?: boolean): "working" | "needs" | "failed" | "stopped" | "done" | "idle" {
@@ -210,10 +213,12 @@ function RowMeta(p: { s: SessionSummary; unread: boolean }) {
         p.s.making ? "Forking" : p.s.status === "running" ? sessionStatus(p.s, now())?.text : p.s.status === "error" ? "Stopped" : p.s.status !== "waiting" && p.unread ? (p.s.stopped ? "Stopped" : "Done") : p.s.woke ? "Woke" : undefined,
     );
     const tone = () => (p.s.making || p.s.status === "running" ? "working" : p.s.status === "error" ? "failed" : p.s.status === "waiting" ? "needs" : word() && word() !== "Stopped" ? "done" : undefined);
+    // Tasks it suggested wait for an answer whatever else it's doing: said in the word's place.
+    const suggested = () => suggestedLabel(p.s);
     return (
-        <span class="srow-meta" data-tone={tone()}>
+        <span class="srow-meta" data-tone={suggested() ? "suggest" : tone()}>
             <Show when={p.s.pinned}><Pin size={11} class="srow-pin" /></Show>
-            {word() ?? (isSnoozed(p.s) ? wakeTime(p.s.snoozedUntil!, now()) : (now(), since(p.s.updatedAt)))}
+            {suggested() ?? word() ?? (isSnoozed(p.s) ? wakeTime(p.s.snoozedUntil!, now()) : (now(), since(p.s.updatedAt)))}
         </span>
     );
 }

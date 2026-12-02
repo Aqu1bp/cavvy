@@ -300,6 +300,9 @@ function General() {
                         ]}
                     />
                 </Row>
+                <Row title="Suggest tasks" desc="Agents offer a card for problems they come across">
+                    <Toggle label="Suggest tasks" checked={s().suggestTasks !== false} onChange={(v) => void update({ suggestTasks: v })} />
+                </Row>
                 <Row
                     title="Compact while idle"
                     // Unset arrives as null over the wire: only a real choice shows Reset.

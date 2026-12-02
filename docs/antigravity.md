@@ -23,16 +23,24 @@ Cavvy can run Google's Antigravity CLI (`agy`) with your Antigravity plan, the w
 
   A mode change takes effect from your next message. A stricter one while it works stops the turn, and it goes on under the new mode. Switching to or from Bypass restarts `agy` on the same conversation.
 - **Permission prompts** are `agy`'s own: you see its question with Allow and Deny, and Cavvy's rules decide none of it. Your `agy` settings and rules apply as they do in a terminal. A Deny with a note sends the note to `agy` as your message, and it goes on with it. A Deny without one stops the turn.
+- **Its questions and steps.** A question `agy` asks you (its `ask_question`) is Cavvy's question card, with its choices and room to type your own; your answers go back to it and it goes on in the same turn. Skip tells it you skipped. Its step list (`update_steps`) is the Steps tray above the message box. A skipped or failed step counts as finished and says which.
+- **Its other tools** show as the tools that do the same: a web search, a subagent, a background task, a schedule, a workflow. A workflow asks first with the script it would run. A `schedule` timer keeps the turn running until it fires, as it does in a terminal.
 - **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions and your servers. `agy` asks before each MCP call; for the tools that check your rules themselves when they run, Cavvy answers that question for you, so you aren't asked twice. You answer the others (delegation, schedules, watches) as `agy`'s prompt.
 - **Skills and commands.** `agy`'s own (those in `~/.agents/skills` and its other folders) show in the `/` menu, and `/name` goes to `agy` as you typed it, also for one of Cavvy's skills that `agy` has under the same name. Cavvy's other skills are added to your message, as for other models.
 - **`/compact`** is `agy`'s own: it summarizes the conversation and goes on from the summary, with your instructions if you add any. Cavvy doesn't compact an `agy` conversation by itself, at a threshold or when idle.
 - `esc` stops the turn at once. The process stays for the next one.
-- **Steer** (a message you send while the turn runs) goes to `agy` at once, as a second prompt: it ends what it was doing there and goes on with the work and your message, as one Cavvy turn.
+- **Steer** (a message you send while the turn runs) goes to `agy` at once, as a second prompt: it ends what it was doing there and goes on with the work and your message, as one Cavvy turn. While it waits for your answer to a question or a permission prompt, `agy` takes no message: one you send then waits in the queue and goes once you've answered.
 - **Images and PDFs.** Images go in the message. A PDF is written to a folder only you can read and linked in the message, and `agy` reads it there without asking. Only its Gemini models read PDFs: with another, a message with a PDF can't be sent until you remove it. The files are kept while the session is open and deleted when it closes or Cavvy quits. Steering messages carry them the same way.
 - Changing the model switches it in the running conversation.
 - **Fork and rewind.** `agy` can't fork or rewind a conversation of its own, so a fork, or a rewind, starts a new one with the conversation so far as context.
 - **Titles.** `agy` can't answer a one-off request, so with no `smallModel` set, a session is named after its first prompt.
 - Usage is recorded in tokens only. It's covered by your plan, so no dollar cost is recorded.
+
+## Plan limits
+
+Antigravity's plan has a weekly and a 5-hour limit for each group of models (Gemini; Claude and GPT), and a group's models share them. Cavvy asks `agy -p /usage --output-format json`, which agy 1.5.20 answers by itself with no turn and no tokens, and `agy models` to know which models each group names. It asks when the rail's plan card or Settings → Usage opens, and every ten minutes while a window is connected, as for Claude Code (subscriptions.md). Each check starts agy for about 8 seconds (about 200 MB, measured). agy refuses a model name that doesn't exist before it runs `/usage`, so Cavvy can't guard it that way: it checks the answer instead, and an answer that isn't `/usage`'s own (a turn, or tokens used) isn't read, and agy isn't asked again until Cavvy restarts.
+
+The rail shows the fullest limit that still lets turns run ("13% of the Gemini 5-hour limit"). A group whose limit is used up stops its own models only: it's said in amber ("Gemini limit reached, resets 11:49 AM"), and a session on one of its models says so. Once every group has a limit used up, the plan is at its limit, in red, until the first group's lifts.
 
 ## The agent's credentials
 
@@ -40,7 +48,7 @@ Cavvy never reads, copies or stores Antigravity's sign-in. It starts your instal
 
 ## What isn't available
 
-- Several accounts, and plan limits.
+- Several accounts.
 - Cavvy's permission rules and hooks on the agent's own tool calls (they run on calls of Cavvy's tools).
 - Importing its conversations, and its usage logs.
 - One-off requests (titles, goal checks, summaries): set `smallModel` to another provider's model.

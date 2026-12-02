@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "url";
 import type { AgentRun, Block } from "../src/server/protocol";
 import { agentsByWorktree, agentWorktree, commandPaths, normalPath, shellWords, toolPaths, worktreeOf } from "../src/server/worktree-agents";
-import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, whereWorks, workingBranch, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
+import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, whereWorks, workingBranch, worktreeStanding, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
 import { viewMenu } from "../gui/src/lib/review-stack";
 
 const HOME = "/Users/me";
@@ -158,6 +158,26 @@ describe("what works in each worktree", () => {
         expect([...found.keys()]).toEqual([TMP, NESTED]);
         expect(found.get(TMP)).toEqual([{ id: working.id, sessionId: "s1", description: "Port the picker", waiting: false }]);
         expect(found.get(NESTED)).toEqual([{ id: waiting.id, sessionId: "s1", description: "Sub-agent", waiting: true }]);
+    });
+});
+
+describe("where a worktree is against the main branch", () => {
+    const base = "origin/main";
+
+    test("ahead, behind, both, or even", () => {
+        expect(worktreeStanding({ base, ahead: 2, behind: 0 })).toBe("2 commits ahead of origin/main");
+        expect(worktreeStanding({ base, ahead: 1, behind: 0 })).toBe("1 commit ahead of origin/main");
+        expect(worktreeStanding({ base, ahead: 0, behind: 6 })).toBe("6 commits behind origin/main");
+        expect(worktreeStanding({ base, ahead: 0, behind: 1 })).toBe("1 commit behind origin/main");
+        expect(worktreeStanding({ base, ahead: 2, behind: 6 })).toBe("2 ahead, 6 behind origin/main");
+        expect(worktreeStanding({ base, ahead: 0, behind: 0 })).toBe("Even with origin/main");
+    });
+
+    test("a side that wasn't counted isn't taken for none: no \"Even with\" on the ahead count alone", () => {
+        expect(worktreeStanding({ base, ahead: 0 })).toBe("");
+        expect(worktreeStanding({ base, ahead: 3 })).toBe("3 commits ahead of origin/main");
+        expect(worktreeStanding({ base })).toBe("");
+        expect(worktreeStanding({ ahead: 0, behind: 0 })).toBe("");
     });
 });
 

@@ -1,6 +1,6 @@
 import { RenderBoundary } from "./ui/ErrorBoundary";
 import { createComputed, createEffect, createMemo, createResource, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
-import { AlertTriangle, ArrowUpRight, BellRing, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
+import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, FileDiff as Diff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
 import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
@@ -21,7 +21,7 @@ import { ProviderIcon } from "./ui/ProviderIcon";
 import { activate, app, awayMachine, handleFor, loadTurn, restoredFrom, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
-import { hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
+import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
 import { LiveLine, motionMs } from "./LiveLine";
 
 /** A work log opened by a click: segments drawn at once, then in each frame after. */
@@ -63,7 +63,7 @@ function PromptImages(p: { sessionId?: string; turn: Turn; count: number }) {
     };
     const width = (k: number) => {
         const [w, h] = sizes()?.[k] ?? [0, 0];
-        return `calc(${w && h ? Math.min(220, Math.max(56, (76 * w) / h)) : 101} * var(--sp))`;
+        return `calc(${w && h ? Math.min(220, Math.max(56, (96 * w) / h)) : 128} * var(--sp))`;
     };
     const chip = () => (
         <Show when={sizes() && !failed()} fallback={<span class="msg-file">{label()}</span>}>
@@ -152,15 +152,8 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
     // A message from the agent in another session that started this turn.
     const from = p.turn.prompt?.from;
     if (from) return <PeerQuote from={from} in={p.sessionId} text={text()} find="prompt" reveal={expanded()} />;
-    // Started by an event the agent asked to be woken for (a watched pull request), not by the user.
-    if (p.turn.prompt?.wake) {
-        return (
-            <div class="wake-row" data-find="prompt" title="Woken by this event">
-                <BellRing size={13} aria-hidden="true" />
-                <span class="wake-text">{text()}</span>
-            </div>
-        );
-    }
+    // Started by a wake event (PR watch, monitor, background work), not by the user: folded into the work log.
+    if (p.turn.prompt?.wake) return null;
     // At the right, as wide as its text: attachments above it, and under it, always there, Copy and Rewind.
     return (
         <div class={`msg-user ${p.turn.prompt?.steered ? "steered" : ""}`}>
@@ -286,16 +279,20 @@ function Imported(p: { block: ImportedBlock }) {
 
 function Compacted(p: { block: CompactBlock; leaving?: boolean }) {
     const [open, setOpen] = createSignal(false);
-    createEffect(on(findReveal, (r) => r?.part === p.block.id && setOpen(true)));
+    const hasSummary = () => hasCompactSummary(p.block.summary);
+    createEffect(on(findReveal, (r) => r?.part === p.block.id && hasSummary() && setOpen(true)));
     return (
         <div class={`rule compacted ${p.leaving ? "leaving" : ""}`} data-open={open() || undefined} data-find={p.block.id}>
             <div class="rule-line" data-find-skip>
                 <span class="stopped-line" />
                 <span class="rule-label">
-                    {p.block.idle ? "Compacted while idle" : "Conversation compacted"} ·{" "}
-                    <button class="link-btn" aria-expanded={open()} onClick={() => setOpen(!open())}>
-                        {open() ? "hide summary" : "view summary"}
-                    </button>
+                    {p.block.idle ? "Compacted while idle" : "Conversation compacted"}
+                    <Show when={hasSummary()}>
+                        {" · "}
+                        <button class="link-btn" aria-expanded={open()} onClick={() => setOpen(!open())}>
+                            {open() ? "hide summary" : "view summary"}
+                        </button>
+                    </Show>
                 </span>
                 <span class="stopped-line" />
             </div>
@@ -665,6 +662,7 @@ type TurnViewProps = {
     onRewind?: (index: number) => void;
     onFork?: () => void;
     workOpen?: boolean;
+    /** The reader is reading away from the end (not just pushed there by a row they opened): as it ends, its work stays open. */
     keepWorkOpen?: () => boolean;
     onWorkOpen?: (open: boolean) => void;
     onToggleWork?: (el: HTMLElement, toggle: () => void) => void;
@@ -692,14 +690,15 @@ function TurnViewContent(p: TurnViewProps) {
     let article: HTMLElement | undefined;
     // A limit's card takes the place of the turn's earlier "limit reached" (lib/notices.ts).
     const running = () => p.turn.status === "running";
-    // The CLI's own turn, reporting on background work (a command, a sub-agent ended): no row says so. What ended is
-    // the first line of the turn's work, and folds away with it.
+    // A turn a wake started (a watched pull request, a monitor, background work ending), not the user or another
+    // session: no prompt row says so. What woke it is a quiet line, the first of the turn's work (folding away with
+    // it), or over the reply alone when there's no work.
     const quiet = untrack(() => quietWake(p.turn.prompt));
     const wokenBy: NoticeBlock | undefined = quiet ? { t: "notice", id: "prompt", level: "info", text: untrack(() => p.turn.prompt!.text), wake: true } : undefined;
     const items = createMemo(() => {
         // With something after it, a quiet turn's "limit reached" is old news: what came next says how things stand.
         const rows = groupBlocks(quietBlocks(shownBlocks(p.turn.blocks), quiet, p.last));
-        return wokenBy && rows.some(isWorkRow) ? [{ kind: "block" as const, block: wokenBy }, ...rows] : rows;
+        return wokenBy && rows.length ? [{ kind: "block" as const, block: wokenBy }, ...rows] : rows;
     });
     const segs = createMemo(() => workSegments(items()));
     // Nothing of it to show (its CLI was stopped by a limit before it did anything): no gap for it either.
@@ -749,6 +748,7 @@ function TurnViewContent(p: TurnViewProps) {
         if (!value) (setBoxed(false), setSettled(false));
         if (previous === false && value) setArrived(true);
         if (previous !== false || !value || untrack(unfolded)) return;
+        // Read away from the end by the reader: what they read stays put (it folds when they fold it).
         if (p.keepWorkOpen?.()) return void (unfold(true), setSettled(true));
         const ms = motionMs(200);
         if (!ms) return void setBoxed(true);
@@ -826,7 +826,7 @@ function TurnViewContent(p: TurnViewProps) {
                             {(t) => <Markdown text={t().text} streaming={writing() && t().id === lastText()} sessionId={p.state.id} find={t().id} class={leaving?.() ? "msg-agent leaving" : "msg-agent"} />}
                         </Match>
                         <Match when={b().t === "thinking" && (b() as ThinkingBlock)}>{(t) => <Show when={!liveThought(t())}><Thinking block={t()} live={false} /></Show>}</Match>
-                        <Match when={b().t === "notice" && (b() as NoticeBlock)}>{(n) => <Notice block={n()} state={p.state} leaving={leaving?.()} row={folds?.()} />}</Match>
+                        <Match when={b().t === "notice" && (b() as NoticeBlock)}>{(n) => <Notice block={n()} state={p.state} leaving={leaving?.()} row={folds?.() || n() === wokenBy} />}</Match>
                         <Match when={b().t === "compact" && (b() as CompactBlock)}>{(c) => <Compacted block={c()} leaving={leaving?.()} />}</Match>
                         <Match when={b().t === "imported" && (b() as ImportedBlock)}>{(c) => <Imported block={c()} />}</Match>
                         <Match when={b().t === "peer" && (b() as PeerBlock)}>{(m) => <PeerQuote from={m().from} in={p.state.id} text={m().text} find={m().id} reveal={findReveal()?.part === m().id} />}</Match>

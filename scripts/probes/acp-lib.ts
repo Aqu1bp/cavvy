@@ -98,6 +98,8 @@ export type AcpOpts = {
     sandbox?: boolean;
     /** Exact commands allowed to be approved (with allow_once) in this run. */
     safeCommands?: string[];
+    /** Offer forms (elicitation/create) in initialize, and answer each with this (its params in, its result out). */
+    elicit?: (params: any) => Record<string, unknown>;
 };
 
 export class Acp {
@@ -125,7 +127,11 @@ export class Acp {
             if (!f.method || f.id === undefined || this.answered.has(f)) continue;
             this.answered.add(f);
             if (f.method === "session/request_permission") void this.answerPermission(f);
-            else {
+            else if (f.method === "elicitation/create" && this.opts.elicit) {
+                const result = this.opts.elicit(f.params);
+                this.log.note(`elicitation/create answered ${JSON.stringify(result)}`);
+                this.send({ jsonrpc: "2.0", id: f.id, result });
+            } else {
                 this.log.note(`agent request ${f.method} answered with method-not-found`);
                 this.send({ jsonrpc: "2.0", id: f.id, error: { code: -32601, message: `Method not found: ${f.method}` } });
             }
@@ -188,7 +194,8 @@ export class Acp {
         this.send({ jsonrpc: "2.0", method, params });
     }
     initialize() {
-        return this.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "cavvy-probe", title: "Cavvy probe", version: "0.0.0" } });
+        const forms = this.opts.elicit ? { elicitation: { form: {} } } : {};
+        return this.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...forms }, clientInfo: { name: "cavvy-probe", title: "Cavvy probe", version: "0.0.0" } });
     }
     async newSession(extra: Record<string, unknown> = {}) {
         const r = await this.request("session/new", { cwd: this.opts.workspace, mcpServers: [], ...extra });

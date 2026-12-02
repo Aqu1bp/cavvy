@@ -13,6 +13,7 @@ import { formatDuration, type SelectItem } from "../ui/components";
 import { renderMarkdown } from "../ui/markdown";
 import { notificationMode, notifyAfterMs } from "../ui/notify";
 import { APP_TITLE, APP_VERSION, paths } from "../config/paths";
+import { localFolderOf } from "../config/shared-local";
 import { EFFORT_LEVELS, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
 import { MODE_INFO, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
@@ -1526,7 +1527,7 @@ function mcpCardLines(app: App, info: McpServerInfo): string[] {
         out.push(row("Env", info.envNames?.length ? `${info.envNames.join(", ")} ${theme.muted("(values not shown)")}` : theme.muted("none")));
     }
     if (info.declaredIn) out.push(row("Declared in", displayPath(info.declaredIn, app.cwd)));
-    out.push(row("Saved in", `${displayPath(paths.localSettings(app.cwd), app.cwd)} ${theme.muted("(this folder only)")}`));
+    out.push(row("Saved in", `${displayPath(paths.localSettings(app.cwd), app.cwd)} ${theme.muted(localFolderOf(app.cwd) === app.cwd ? "(this folder only)" : "(the project's, for its worktrees too)")}`));
     if (info.masked) out.push(theme.muted("Values that look like secrets are masked."));
     if (info.hidden) out.push(theme.warning("It contains invisible or control characters, shown as ⟨U+…⟩."));
     for (const c of info.cut ?? []) out.push(theme.warning(`Cut to fit: ${c}.`));

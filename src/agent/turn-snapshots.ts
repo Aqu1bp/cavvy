@@ -89,6 +89,9 @@ export interface SnapshotTurn {
 
 /** A turn's own work (TurnSnapshots.turnWork). */
 interface TurnWork { own: readonly string[]; places: ReadonlyMap<string, { from: string; files: readonly string[] }> }
+/** What was brought into a folder while a turn ran (TurnSnapshots.broughtIn). */
+interface Brought { at: ReadonlyMap<string, string>; committed: ReadonlySet<string> }
+const NOTHING_BROUGHT: Brought = { at: new Map(), committed: new Set() };
 
 export const MAX_SNAPSHOT_STORE_BYTES = 256 * 1024 * 1024;
 /** Past this many versions to keep from the repository's objects, they're copied as one pack (keep). */
@@ -918,19 +921,76 @@ export class TurnSnapshots {
         if (!root || t.start.reflogs === undefined) return { own, places: new Map(recorded) };
         const places = new Map<string, { from: string; files: readonly string[] }>();
         for (const [path, p] of recorded) places.set(path, { from: p.from, files: await this.unbrought(t, path, p.files) });
-        return { own: await this.unbrought(t, root, own), places };
+        return { own: await this.unbrought(t, root, own, t.end?.tree), places };
     }
 
-    /** Of `files` in `folder`, those not brought in while `t` ran (broughtIn). */
-    private async unbrought(t: SnapshotTurn, folder: string, files: readonly string[]): Promise<string[]> {
+    /**
+     * Of `files` in `folder`, those not brought in while `t` ran (broughtIn), or changed by it after: by its own commit, or
+     * (`end`: its own folder's closing capture) left otherwise than they were brought in.
+     */
+    private async unbrought(t: SnapshotTurn, folder: string, files: readonly string[], end?: string): Promise<string[]> {
         if (!files.length) return [];
         const brought = await this.broughtIn(t, folder);
-        return files.filter((f) => !brought.has(f));
+        const theirs = (f: string) => brought.at.has(f) && !brought.committed.has(f);
+        const maybe = files.filter(theirs);
+        const after = end && maybe.length ? await this.changedAfter(folder, end, maybe, brought.at).catch(() => new Set<string>()) : new Set<string>();
+        return files.filter((f) => !theirs(f) || after.has(f));
     }
 
-    /** What merges, pulls, rebases, checkouts and resets brought into a folder while a turn ran (its reflog), by turn and folder. */
-    private brought = new Map<string, Promise<Set<string>>>();
-    private broughtIn(t: SnapshotTurn, folder: string): Promise<Set<string>> {
+    /**
+     * Of `paths` in `root`, each brought in at its commit in `at`, those the capture `tree` has otherwise: changed since.
+     * A capture holds a file's bytes, which for one Git converts (storedAsIs) can differ from the commit's by line endings
+     * alone: those are compared with CR LF read as LF. One a filter, `ident` or an encoding converts can't be compared
+     * without running them, so it's taken as it came in.
+     */
+    private async changedAfter(root: string, tree: string, paths: readonly string[], at: ReadonlyMap<string, string>): Promise<Set<string>> {
+        const deadline = Date.now() + 10_000;
+        const plain = { GIT_NO_REPLACE_OBJECTS: "1" };
+        const entries = async (treeish: string, which: readonly string[], env: Record<string, string>) => {
+            const r = await git(root, ["ls-tree", "-z", "-r", treeish, "--", ...which], { deadline, privateEnv: { ...env, GIT_LITERAL_PATHSPECS: "1" } });
+            if (r.code || r.cut) throw new Error(`git ls-tree failed in ${root}`);
+            const found = new Map<string, Entry>();
+            for (const rec of r.out.toString("utf-8").split("\0")) {
+                const m = /^(\d+) \w+ ([0-9a-f]+)\t(.+)$/s.exec(rec);
+                if (m) found.set(m[3]!, { mode: m[1]!, oid: m[2]! });
+            }
+            return found;
+        };
+        const ended = await entries(tree, paths, this.readEnv());
+        const byCommit = new Map<string, string[]>();
+        for (const p of paths) byCommit.set(at.get(p)!, [...(byCommit.get(at.get(p)!) ?? []), p]);
+        const differ: { path: string; now?: Entry; was?: Entry }[] = [];
+        for (const [commit, which] of byCommit) {
+            const was = await entries(commit, which, plain);
+            for (const path of which) {
+                const [now, then] = [ended.get(path), was.get(path)];
+                if (now?.mode !== then?.mode || now?.oid !== then?.oid) differ.push({ path, now, was: then });
+            }
+        }
+        if (!differ.length) return new Set();
+        // Added, removed or of another mode is a change whatever converts it; the same file with other bytes may not be.
+        const asIs = await this.storedAsIs(differ.map((d) => d.path), deadline);
+        const unsure = differ.filter((d) => d.now && d.was && d.now.mode === d.was.mode && !asIs.has(d.path));
+        const same = new Set<string>();
+        if (unsure.length) {
+            const attrs = await git(root, ["check-attr", "-z", "--stdin", "filter", "ident", "working-tree-encoding"], { input: unsure.map((d) => d.path).join("\0") + "\0", deadline, privateEnv: plain });
+            if (attrs.code || attrs.cut) throw new Error(`git check-attr failed in ${root}`);
+            const fields = attrs.out.toString("utf-8").split("\0");
+            for (let i = 0; i + 2 < fields.length; i += 3) if (fields[i + 2] !== "unset" && fields[i + 2] !== "unspecified") same.add(fields[i]!);
+            const eol = unsure.filter((d) => !same.has(d.path));
+            const [mine, theirs] = await Promise.all([blobs(root, eol.map((d) => d.now!.oid), deadline, this.readEnv()), blobs(root, eol.map((d) => d.was!.oid), deadline, plain)]);
+            const lf = (b: Buffer | undefined) => b?.toString("latin1").replaceAll("\r\n", "\n");
+            for (const d of eol) if (mine.has(d.now!.oid) && lf(mine.get(d.now!.oid)) === lf(theirs.get(d.was!.oid))) same.add(d.path);
+        }
+        return new Set(differ.filter((d) => !same.has(d.path)).map((d) => d.path));
+    }
+
+    /**
+     * What merges, pulls, rebases, checkouts and resets brought into a folder while a turn ran (its reflog), by turn and
+     * folder: each file with the commit the last of them to change it went to; and the files its own commits changed then.
+     */
+    private brought = new Map<string, Promise<Brought>>();
+    private broughtIn(t: SnapshotTurn, folder: string): Promise<Brought> {
         const key = `${t.id}\0${folder}`;
         let found = this.brought.get(key);
         if (!found) {
@@ -943,10 +1003,12 @@ export class TurnSnapshots {
                 const listed = (await worktreeListOf(root).get(root, deadline)) ?? [];
                 const at = listed.find((x) => x.path === folder) ?? listed.find((x) => canonical(x.path) === canonical(folder));
                 const mark = at && (await reflogMark(at));
-                if (!mark || !(await movesWhile(mark.gitDir, spans, undefined, true)).length) return new Set<string>();
+                if (!mark || !(await movesWhile(mark.gitDir, spans, undefined, true)).length) return NOTHING_BROUGHT;
                 const w = await this.checks.check(root, at);
-                return w ? (await committedWhile(w, spans, deadline, undefined, true)).files : new Set<string>();
-            })().catch(() => new Set<string>());
+                if (!w) return NOTHING_BROUGHT;
+                const [theirs, mine] = await Promise.all([committedWhile(w, spans, deadline, undefined, true), committedWhile(w, spans, deadline)]);
+                return { at: theirs.last, committed: mine.files };
+            })().catch(() => NOTHING_BROUGHT);
             this.brought.set(key, found);
         }
         return found;
@@ -1132,6 +1194,9 @@ export class TurnSnapshots {
         if (!this.stopped) await settlesBy(this.settled(), Date.now() + (this.options.stopWaitMs ?? STOP_WAIT_MS));
         this.stopped = true;
         this.active = undefined;
+        // Its agent's host (the session's runtime) is reached through this: let go of, so whatever still reaches these
+        // snapshots for a while (the collector takes a stale word on the stack for one) doesn't keep the session with them.
+        this.others = undefined;
         this.stopWarming?.();
         this.stopWarming = undefined;
         clearTimeout(this.warmTimer);
@@ -3129,9 +3194,11 @@ export class TurnSnapshots {
         if (!turn.end) { out.notes!.push("The turn is still running, or ended without a closing snapshot."); return out; }
         const deadline = Date.now() + 20_000;
         try {
-            // Others' edits in its folder meanwhile are theirs.
+            // Its own work, as the session view counts it (turnWork): not others' edits in its folder meanwhile, nor what a
+            // merge, pull or checkout brought in. Others' edits only, when what it changed wasn't recorded.
             const theirs = new Set(turn.notOurs ?? []);
-            const all = (await this.compare(turn, deadline)).filter((c) => !theirs.has(c.path));
+            const own = turn.changed ? new Set((await this.turnWork(turn)).own) : undefined;
+            const all = (await this.compare(turn, deadline)).filter((c) => (own ? own.has(c.path) : !theirs.has(c.path)));
             await this.sizes(all, turn.start.root ?? this.cwd, deadline);
             out.snapshotAvailable = true;
             const root = turn.start.root ?? this.cwd;

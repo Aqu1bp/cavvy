@@ -56,6 +56,8 @@
 .fpick-empty {
     margin: auto;
     color: var(--text-3);
+    /* A double-click's second press goes to the list, which stays: "Loading…" is gone before the release. */
+    pointer-events: none;
 }
 
 /* New folder: a row at the list's top to name it in, and what went wrong under it. */
@@ -90,4 +92,11 @@
     margin: calc(4 * var(--sp)) 0 calc(4 * var(--sp)) calc(33 * var(--sp));
     color: var(--red);
     font-size: calc(12 * var(--sp));
+}
+
+/* The path asked for isn't a folder: said at the list's top, in line with its rows. */
+.fpick-path-error {
+    flex: none;
+    margin: calc(4 * var(--sp)) calc(9 * var(--sp));
+    overflow-wrap: anywhere;
 }

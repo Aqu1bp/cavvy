@@ -748,6 +748,113 @@ export interface PlanLink {
 export type { McpApprovalInfo, McpListInfo, McpServerInfo, McpServerStatus };
 
 /**
+ * A task an agent suggested (SuggestTask / suggest_task), shown as a card the user starts or dismisses. Its id is the
+ * tool call's. pending: waiting for the user. starting: a window claimed it and is starting it (session.suggestion
+ * "claim"). started: a session took it. dismissed: the user set it aside (Restore puts it back to pending).
+ */
+export type SuggestionStatus = "pending" | "starting" | "started" | "dismissed";
+
+export interface SuggestionState {
+    id: string;
+    title: string;
+    /** The new session's first message, as the agent wrote it. Missing on older resolved ones (not sent). */
+    prompt?: string;
+    /** One sentence: what the agent saw, and where. */
+    why: string;
+    /** What the agent proposed for the new session; the card preselects it when the target machine has it. */
+    hint?: { model?: string; effort?: EffortLevel };
+    /** When it was suggested, ms. */
+    at: number;
+    state: SuggestionStatus;
+    /** Set once started. */
+    started?: SuggestionStarted;
+    /** The last Start that failed (it went back to pending): what to show. Cleared by the next claim. */
+    failed?: string;
+    /** starting: when it was claimed, ms. A minute on with no started or failed (its window gone), claim may take it over. */
+    claimedAt?: number;
+    /** Where its turn is (as Turn.pos), so a window can go to its card in turns it hasn't fetched. Missing from older servers. */
+    pos?: { seg: number; index: number };
+}
+
+/** Where a suggestion went. */
+export interface SuggestionStarted {
+    sessionId: string;
+    /** The machine it runs on, as the window that started it names it; none: the suggesting session's own. */
+    machine?: string;
+    title: string;
+    cwd: string;
+    worktree?: { path: string; branch: string };
+    at: number;
+    /** It started, but its first message wasn't sent (StartTaskResult.failed). */
+    problem?: string;
+}
+
+/** Where a session came from, when it was started from a suggestion: in its state, and its file. */
+export interface SuggestedBy {
+    /** `<suggesting session id>#<suggestion id>`: tasks.start's idempotency key. */
+    key: string;
+    /** The suggesting session's id. */
+    session: string;
+    /** Its title, when the task was started. */
+    title: string;
+    /** Its machine, as the starting window names it; none: the same machine as this session. */
+    machine?: string;
+}
+
+/** Start a suggested task: a session on this machine (the target), attributed to the user. */
+export interface StartTaskParams {
+    /** The folder, on this machine. */
+    cwd: string;
+    /** The session's title. */
+    title: string;
+    /** Its first message, sent as the user's. */
+    prompt: string;
+    /** "provider:model". */
+    model: string;
+    effort?: EffortLevel;
+    /** In a new managed worktree of the folder's repository, on an automatic branch `fix/<slug>` (`-2`, `-3` if taken). */
+    worktree?: boolean;
+    /** A managed worktree an earlier attempt made (StartTaskResult.worktree.path), to start in instead of making one. */
+    resume?: string;
+    origin: SuggestedBy;
+}
+
+/**
+ * Checks fail before anything is made, as an RpcError with one of these codes (needs_trust carries the folder):
+ * no_folder, needs_trust, model_unavailable, effort_unavailable, not_git, worktree_failed. Once the session is made:
+ * model_unavailable, send_failed, or blocked (a UserPromptSubmit hook refused the prompt; its reason is the message),
+ * and the session goes. `failed` is only for failures after something was kept: the worktree (resume it), or the
+ * session too (open it).
+ */
+export type StartTaskCode = "no_folder" | "needs_trust" | "model_unavailable" | "effort_unavailable" | "not_git" | "worktree_failed" | "send_failed" | "blocked";
+
+export interface StartTaskResult {
+    sessionId?: string;
+    title: string;
+    cwd: string;
+    worktree?: { path: string; branch: string };
+    /** A session from an earlier call with the same origin key: nothing new was made. */
+    existing?: true;
+    failed?: { message: string; code?: StartTaskCode | string; folder?: string };
+}
+
+/**
+ * session.suggestion's actions. claim: pending → starting, refused (RpcError) unless pending or a claim a minute old
+ * with no word since (claimedAt: a repeat tasks.start on the same machine finds the session it made) ("not_pending"), or while
+ * another Cavvy process (a terminal) holds the session ("held": "Close this session in the terminal to start it.").
+ * started / failed: after tasks.start (failed goes back to pending, with the message); with the claim's claimedAt (send it), refused
+ * ("superseded") when another window has taken the claim over since; once one has, only a matching claimedAt is taken. Each machine finds only its own earlier start: a
+ * start taken over onto another machine can make a second session. dismissed: from pending.
+ * pending: Restore, from dismissed.
+ */
+export type SuggestionAction =
+    | { action: "claim" }
+    | { action: "started"; started: SuggestionStarted; claimedAt?: number }
+    | { action: "failed"; message: string; claimedAt?: number }
+    | { action: "dismissed" }
+    | { action: "pending" };
+
+/**
  * A queued message: "steer" joins the running turn at its next step, "queue" waits for it to end,
  * "turn" must wait (images, files, commands), "held" waits for the user: it came back after a restart, or the
  * session's CLI account was removed (queuedWhy says so; picking an account sends it).
@@ -841,6 +948,11 @@ export interface SessionState {
      * header names it, with what the session changed there.
      */
     workedIn?: WorkingIn;
+    /**
+     * The session's own folder is a worktree it made on a branch of its own (a new chat's own worktree): that branch's
+     * Branch view is its work, and what the title bar, the side panel and the diff reader count there.
+     */
+    ownBranch?: true;
     model?: ModelSummary;
     /** The model id the CLI said it served for the model (an alias's resolution, on the session's account); unset until its first usage. */
     servedModel?: string;
@@ -890,6 +1002,10 @@ export interface SessionState {
     backgroundTasks?: BackgroundTaskInfo[];
     plan?: PlanRef;
     planLinks?: PlanLink[];
+    /** Tasks its agent suggested, oldest first (none rewound away). */
+    suggestions?: SuggestionState[];
+    /** Started from another session's suggestion. */
+    suggestedBy?: SuggestedBy;
     /** Forked from this session (its title then). */
     forkOf?: { id: string; title: string };
     /** Its side chat, while one is open (session.sideChat), and whether it's working or waiting on the user. */
@@ -1013,8 +1129,12 @@ export interface SessionSummary {
     model?: string;
     /** Loaded in the server right now. */
     live: boolean;
+    /** The folder it was started from, when that isn't its own: Cavvy made it a worktree there. Listed under that project. */
+    from?: string;
     /** Started with other models from one prompt (runs.start). */
     run?: RunMember;
+    /** Suggested tasks waiting for the user (pending); set for loaded sessions only. */
+    suggested?: number;
     /**
      * The server it runs on; none: the user's own computer. Never sent: a window that lists every machine's sessions
      * sets it, from where it heard of each (gui/src/components/OtherMachines.tsx).
@@ -1159,6 +1279,8 @@ export interface ProjectInfo {
     askTrust?: boolean;
     branch?: string;
     git: boolean;
+    /** A new session here can have a worktree of its own (session.create's `worktree`). An older server doesn't say. */
+    ownWorktree?: true;
     openedAt?: number;
 }
 
@@ -1192,10 +1314,12 @@ export interface WorktreeAgent {
 export interface SessionWorktreeInfo extends WorktreeInfo {
     /** The running sub-agents of the sessions loaded in the server that work in it. */
     agents?: WorktreeAgent[];
-    /** What `ahead` counts from: the branch the Branch view compares with by default. */
+    /** What `ahead` and `behind` count from: the branch the Branch view compares with by default. */
     base?: string;
     /** Commits on its HEAD that `base` doesn't have. */
     ahead?: number;
+    /** Commits on `base` that its HEAD doesn't have. */
+    behind?: number;
     /** When its HEAD commit was made (ms since the epoch). */
     committedAt?: number;
 }
@@ -1299,6 +1423,11 @@ export interface ArchiveOffer {
     removable: boolean;
     /** Why the worktree would be kept. */
     reason?: string;
+    /**
+     * Nothing in it would be lost (no changes, no commits, no ignored files, still at its base), Cavvy made it, and the
+     * `worktree.cleanup` setting is "auto": archiving removes it, and its branch, without asking (session.archive's `unused`).
+     */
+    unused?: true;
 }
 
 export type ArchiveResult =
@@ -1434,10 +1563,13 @@ export interface LimitWindow {
     /** When this window was last reported (ms), when it's older than the plan's report (`at`): kept from an earlier one. */
     at?: number;
     /**
-     * Only for one of Claude Code's windows that count some models (Weekly Fable, Opus, Sonnet): the family it covers,
-     * a word of their model ids ("fable"). Reached, it stops those models, not the plan (plan-meter.ts covers).
+     * Only for a window that counts some models: Claude Code's (Weekly Fable, Opus, Sonnet), the family it covers, a
+     * word of their model ids ("fable"); Antigravity's, its model group's name ("Gemini"). Reached, it stops those
+     * models, not the plan (plan-meter.ts covers).
      */
     scope?: string;
+    /** The ids of the models a window of some models counts, when the CLI lists them (Antigravity's groups): exactly those. */
+    models?: string[];
     /**
      * Whether this window's limit is carried past by credits, as the report that named it said:
      * a Codex model's metered limit, a Claude Code rejection's window (PlanLimits.credits is the
@@ -1952,6 +2084,8 @@ export interface GuiSettings {
     fastMode?: boolean;
     defaultMode?: PermissionModeId;
     showThinking?: boolean;
+    /** Agents suggest tasks as cards (false turns it off; true, the default, is stored as unset). */
+    suggestTasks?: boolean;
     autoCompact?: boolean;
     /** Compact long conversations left idle (true, the default: one-hour caches; "always": five-minute ones too). */
     idleCompaction?: boolean | "always";
@@ -2688,7 +2822,11 @@ export interface Methods {
     "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId }; result: SessionSnapshot };
+    /**
+     * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
+     * a Git repository; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
+     */
+    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */
@@ -2801,11 +2939,20 @@ export interface Methods {
      * would be lost; otherwise it's kept and `kept` says why. Ignored files wait for `deleteIgnored`, as with
      * projects.removeWorktree, and the session isn't archived until then.
      */
-    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string }; result: ArchiveResult | null };
+    /** `unused`: remove the worktree only as ArchiveOffer's `unused` said (checked again: "not_unused" if not), with its branch. */
+    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string; unused?: boolean }; result: ArchiveResult | null };
     "session.archiveOffer": { params: { id: string }; result: ArchiveOffer };
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
     "session.implementPlan": { params: ImplementPlanParams; result: ImplementPlanResult };
+    /** A suggested task's card: claim it to start it, record how the start went, dismiss or restore it (SuggestionAction). */
+    "session.suggestion": { params: { id: string; suggestionId: string } & SuggestionAction; result: SuggestionState };
+    /**
+     * Start a suggested task on this machine, as the user: the window calls it on the target machine's connection.
+     * An earlier session with the same origin key is returned instead of making another. Never relayed, and never
+     * among what a server may ask this machine for.
+     */
+    "tasks.start": { params: StartTaskParams; result: StartTaskResult };
     /** Writes the plan as Markdown, in the session's folder or the Cavvy home; an existing file only with `replace`. */
     "session.savePlan": { params: { id: string; toolId?: string; path?: string; replace?: boolean }; result: { path: string } };
     "session.settle": { params: { id: string; settled: boolean }; result: null };

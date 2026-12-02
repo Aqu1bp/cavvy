@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import type { Block, NoticeBlock, ScheduleInfo } from "../src/server/protocol";
 
-const { codeRuns, errorParts, hasErrorCard, isWorkRow, leadingNotices, limitTitle, listedSchedules, noticeKind, noticeReads, plainOf, quietBlocks, quietWake, shownBlocks, switchLine, waitingResume, warnParts } = await import("../gui/src/lib/notices");
+const { codeRuns, errorParts, hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, limitTitle, listedSchedules, noticeKind, noticeReads, plainOf, quietBlocks, quietWake, shownBlocks, switchLine, waitingResume, warnParts } = await import("../gui/src/lib/notices");
 
 const at = (h: number, m = 0) => new Date(2026, 9, 23, h, m).getTime();
 const NOW = at(13, 35);
@@ -73,12 +73,19 @@ test("a limit's card takes the place of the turn's earlier warning; one on credi
     expect(hasErrorCard([reached])).toBe(false);
 });
 
-test("a turn the CLI started for its background work has no row; a watched event's and another session's keep theirs", () => {
+test("wake turns fold into the work log with no row of their own; another session's message keeps its card", () => {
     expect(quietWake({ wake: true, background: true })).toBe(true);
-    expect(quietWake({ wake: true })).toBe(false);
+    expect(quietWake({ wake: true })).toBe(true);
+    expect(quietWake({ wake: true, from: { id: "s", title: "Other" } })).toBe(false);
     expect(quietWake({ wake: true, background: true, from: { id: "s", title: "Other" } })).toBe(false);
     expect(quietWake({})).toBe(false);
     expect(quietWake(undefined)).toBe(false);
+});
+
+test("hasCompactSummary rejects empty summaries (the server clears the old CLI placeholder)", () => {
+    expect(hasCompactSummary("")).toBe(false);
+    expect(hasCompactSummary("   \n")).toBe(false);
+    expect(hasCompactSummary("Summarized 14 turns about authentication.")).toBe(true);
 });
 
 test("a quiet turn's limit reached goes once something comes after it; the last turn's, and one on credits, stay", () => {

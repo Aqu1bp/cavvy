@@ -199,6 +199,23 @@ export async function onBranchOfItsOwn(w: MadeWorktree, branch: string): Promise
     return (await mainTips(common)).has(first[0]!) || (await committedIn(w)).has(first[0]!);
 }
 
+/** The commit the worktree was made at: its HEAD's reflog's first entry, written as it was made. */
+export async function startCommit(w: Pick<MadeWorktree, "gitDir">): Promise<string | undefined> {
+    return /^0+ ([0-9a-f]{40,64}) /.exec(await firstLine(join(w.gitDir, "logs", "HEAD")))?.[1];
+}
+
+/**
+ * The worktree (one the session made) is on no branch, as a new chat's own starts (its agent makes one): made from a
+ * commit the main branch was at (its HEAD's reflog's first entry, written as it was made), and at that commit or one
+ * committed in it since. Then everything since the main branch is the session's, as onBranchOfItsOwn has it for a branch.
+ */
+export async function detachedOfItsOwn(w: MadeWorktree, head: string): Promise<boolean> {
+    const first = /^0+ ([0-9a-f]{40,64}) .*?> (\d+) [+-]\d{4}/.exec(await firstLine(join(w.gitDir, "logs", "HEAD")))?.slice(1);
+    if (!first || Number(first[1]) < Math.floor(w.at / 1000) - 1) return false;
+    if (!(await mainTips(dirname(dirname(w.gitDir)))).has(first[0]!)) return false;
+    return head === first[0] || (await committedIn(w)).has(head);
+}
+
 /** The commits made in a worktree (its HEAD's reflog): commits, cherry-picks, reverts, not what a checkout or reset moved it to. */
 async function committedIn(w: MadeWorktree): Promise<Set<string>> {
     const out = new Set<string>();

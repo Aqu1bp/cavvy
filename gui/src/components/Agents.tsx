@@ -10,7 +10,7 @@ import { LiveLine } from "./LiveLine";
 import { liveLine, workSegments } from "../lib/live-line";
 import { prefs } from "../state/prefs";
 import type { AgentRun, Block, NoticeBlock, TextBlock, ThinkingBlock } from "@shared/protocol";
-import { app, loadAgent, machineFor, type SessionHandle } from "../state/app";
+import { app, homeFolderOf, loadAgent, machineFor, type SessionHandle } from "../state/app";
 import { modelName, refLabel } from "./ModelPicker";
 import { newSession, stopAgent } from "../state/actions";
 import { paneDock, setAgentFocus } from "../state/ui";
@@ -160,7 +160,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
     return (
         <>
             <TitleBar end={<ClosePane />}>
-                <Crumb title={`New session in ${st().projectName}`} onClick={() => newSession(st().cwd, machineFor(p.handle.id))}>
+                <Crumb title={`New session in ${st().projectName}`} onClick={() => newSession(homeFolderOf(p.handle.id, st().cwd), machineFor(p.handle.id))}>
                     <Monogram name={st().projectName} size={14} />
                     <span class="truncate">{st().projectName}</span>
                 </Crumb>

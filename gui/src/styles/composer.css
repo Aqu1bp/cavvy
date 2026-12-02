@@ -213,7 +213,8 @@
 }
 
 /* The first row keeps clear of the expand button. */
-.composer-root.expandable .composer-input {
+.composer-root.expandable .composer-input,
+.composer-root.expandable .composer-mirror {
     padding-right: calc(34 * var(--sp));
 }
 
@@ -660,7 +661,7 @@ button.meter[aria-expanded="true"] {
 }
 
 /* With files or images attached to the answer, the card may be taller, so its options keep their room. */
-.ask:has(.q-attached) {
+.ask:has(.dock-attached) {
     max-height: min(calc(var(--column-h, 100vh) * 0.7), 760 * var(--sp));
 }
 
@@ -698,7 +699,7 @@ button.meter[aria-expanded="true"] {
     overflow-y: auto;
 }
 
-.q-mid:has(.q-attached) .itab-body:has(.q-option:nth-child(2), .q-desc) {
+.q-mid:has(.dock-attached) .itab-body:has(.q-option:nth-child(2), .q-desc) {
     min-height: calc(76 * var(--sp));
 }
 
@@ -726,15 +727,6 @@ button.meter[aria-expanded="true"] {
 .q-field .hb.sm {
     flex: none;
     border-radius: 50%;
-}
-
-.q-attached {
-    flex: none;
-    margin-top: calc(4 * var(--sp));
-}
-
-.q-attached .atts {
-    margin-bottom: 0;
 }
 
 /* Questions: numbered options, then a field for your own answer. */

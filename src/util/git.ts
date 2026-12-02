@@ -128,10 +128,11 @@ export async function gitAsync(cwd: string, args: string[], o: { timeoutMs?: num
         for (let c = await reader.read(); !c.done; c = await reader.read()) chunks.push(c.value);
         return Buffer.concat(chunks).toString();
     };
-    let timer: Timer | undefined;
     let stop: (() => void) | undefined;
+    let endDeadline = () => {};
     const deadline = new Promise<undefined>((resolve) => {
-        timer = setTimeout(resolve, o.timeoutMs ?? 3000);
+        const timer = setTimeout(resolve, o.timeoutMs ?? 3000);
+        endDeadline = () => clearTimeout(timer);
         o.signal?.addEventListener("abort", (stop = () => resolve(undefined)), { once: true });
     });
     try {
@@ -142,7 +143,7 @@ export async function gitAsync(cwd: string, args: string[], o: { timeoutMs?: num
     } catch {
         return undefined;
     } finally {
-        clearTimeout(timer);
+        endDeadline();
         if (stop) o.signal?.removeEventListener("abort", stop);
         untrack(p.pid);
         void reader.cancel().catch(() => undefined);

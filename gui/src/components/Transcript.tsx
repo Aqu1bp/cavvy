@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { ArrowDown, ArrowUpLeft, GitFork } from "lucide-solid";
 import type { Turn } from "@shared/protocol";
 import { fork, forkAnchor } from "../state/actions";
@@ -50,6 +50,8 @@ const LET_GO_MS = 5000;
  */
 const turnHeights = new Map<string, Map<string, number>>();
 const TURN_HEIGHTS_KEPT = 8;
+/** Sessions last left away from their end only because a row opened there pushed it (TranscriptView's openedAway). */
+const openedAwayIn = new Set<string>();
 /** What a turn put in again went in skipped with is let go of this long after it first comes near (as work-rendering's rows). */
 const AGAIN_MS = 2000;
 /**
@@ -102,6 +104,9 @@ export function Transcript(p: { handle: SessionHandle; dock?: number; aside?: bo
     return <Show when={placed()} keyed>{(s) => <TranscriptView handle={p.handle} dock={p.dock} aside={p.aside} saved={s} />}</Show>;
 }
 
+/** "N suggested", over the end of the conversation: with the card it goes to (blocks/SuggestCard.tsx). */
+const SuggestJump = lazy(() => import("./blocks/SuggestCard").then((m) => ({ default: m.SuggestJump })));
+
 function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boolean; saved?: TranscriptPosition }) {
     // In a split (state/split.ts): Find is the focused pane's, a floating inspector is over the rightmost, and each
     // pane is half the conversation column.
@@ -125,6 +130,15 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
     const saved = p.saved;
     const openWork = new Set(saved?.openWork);
     const [stick, setStick] = createSignal(saved?.bottom ?? true);
+    // Away from the end only because a row the reader opened there (a command, a tool call) pushed it down: a turn that
+    // ends then still folds into "Worked for". Gone once they leave the end themselves (a scroll up, Find, earlier turns).
+    // Kept across a switch to another session and back while its turn runs, as where it was read is.
+    let openedAway = !(saved?.bottom ?? true) && openedAwayIn.has(id);
+    createEffect(on(stick, (s) => s && (openedAway = false)));
+    /** Following the end, or gliding to it, as the pointer went down: the press stops a glide before the row toggles. */
+    let followedAtPress = false;
+    /** Read away from the end, the reader's own doing: a turn ending keeps its work open, so what they read stays put. */
+    const keepWorkOpen = () => !stick() && !openedAway;
     /** Scrolled all the way down: "Latest" has nothing to jump to, following the end or not. */
     const [scrolledDown, setScrolledDown] = createSignal(true);
     // At first only about two screens of turns: the last ones, or (reopened where it was being read) those around the
@@ -1052,7 +1066,8 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         cancelAnimationFrame(jumpFrame);
         stopGlide();
         // A running log can finish while this keyed view is unmounted.
-        if (!stick()) for (const turn of visible()) if (turn.status === "running") openWork.add(turn.id);
+        if (keepWorkOpen()) for (const turn of visible()) if (turn.status === "running") openWork.add(turn.id);
+        openedAwayIn[openedAway ? "add" : "delete"](id);
         // Where the last scroll left it (lastTop), not read from the page: by now the next session is in it, and reading
         // a scroll position lays that out there and then (43 ms of a switch to one ending in a 60 KB reply, headless).
         transcriptPositions.set(id, keyed(turns(), {
@@ -1100,6 +1115,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         reading = capture();
         smoothScroll = false;
         setStick(false);
+        openedAway = false;
         // A page more: the first few now, the rest a few a frame (grow), each above the place read, which stays put.
         // All at once, the click's frame laid a page of 40 turns out (58-104 ms, headless, a long session).
         const to = Math.max(shown(), goal()) + PAGE;
@@ -1145,6 +1161,8 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
     const toggledRow = () => {
         const t = toggled;
         toggled = undefined;
+        const pressFollowed = followedAtPress;
+        followedAtPress = false;
         if (!t || !scroller || !t.el.isConnected) return;
         // Where a running glide drew it is where the reader saw it: the glide stops, and the row stays there.
         stopGlide();
@@ -1152,7 +1170,9 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         const next = anchoredTop(scroller.scrollTop, t.el.getBoundingClientRect().top, t.top);
         if (Math.abs(next - scroller.scrollTop) > 0.5) scroller.scrollTop = next;
         // Followed again if the end is in view after it (folded with all of it showing): as a scroll there would.
+        const following = stick() || pressFollowed;
         setStick(trimmed() === 0 && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
+        if (following && !stick()) openedAway = true;
         wrote();
         reading = capture();
     };
@@ -1233,8 +1253,11 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
             wrote();
             return;
         }
-        if (up) setStick(false);
-        else if (trimmed() === 0 && atBottom(top, scroller.scrollHeight, scroller.clientHeight) && (gap <= 1 || top > lastTop + 0.5)) setStick(true);
+        if (up) {
+            setStick(false);
+            // A pointer down (the scrollbar dragged, a finger): the reader going up, not a row's growth.
+            if (pressed) openedAway = false;
+        } else if (trimmed() === 0 && atBottom(top, scroller.scrollHeight, scroller.clientHeight) && (gap <= 1 || top > lastTop + 0.5)) setStick(true);
         const moved = Math.abs(top - lastTop) > 0.5;
         lastTop = top;
         lastGap = gap;
@@ -1261,6 +1284,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         if (scroller && scroller.scrollTop < lastTop - 0.5) {
             smoothScroll = false;
             setStick(false);
+            openedAway = false;
         }
         reading = capture();
     };
@@ -1285,6 +1309,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
     };
     /** The reader scrolling up (wheel, touch, keys): it stops following at once, however near the end. */
     const scrollUp = () => {
+        openedAway = false;
         // Following an end it can't scroll up from (the whole conversation fits), there's nothing to stop.
         if (!smoothScroll && (!stick() || !scroller || scroller.scrollTop <= 0)) return;
         finishAtEnd();
@@ -1312,6 +1337,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
     onCleanup(() => clearTimeout(barWait));
     /** A pointer or finger down on the conversation: until it's lifted, scrolls up are the reader's even as it grows. */
     const press = (e?: Event) => {
+        followedAtPress = stick() || smoothScroll;
         finishAtEnd();
         interruptJump();
         // On the conversation's own box, not anything in it: its scrollbar.
@@ -1481,26 +1507,32 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
 
     // A message found from ⌘K: its turn, briefly marked, with the find bar on what was searched.
     const [anchor, setAnchor] = createSignal<FindAnchor>();
-    const jump = (j: { role: FindAnchor["role"]; query: string }, turn: Turn | undefined) => {
-        if (!turn) return toast("That message isn't here any more.");
+    /** The turn shown, at its top and marked for a moment, or at what `within` finds in it (a suggested task's card, which marks itself). */
+    const bring = (turn: Turn, within?: () => HTMLElement | null | undefined) => {
         show(turn.id);
-        setAnchor({ turnId: turn.id, role: j.role });
-        setFindQuery(j.query);
-        openFind();
         afterLayout(() => {
-            const el = turnEls.get(turn.id);
+            const el = within?.() ?? turnEls.get(turn.id);
             if (!el || !scroller) return;
             scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - BAR_ROOM;
             // Those let go of there built before this frame is drawn (its scroll event comes after).
             nearNow();
             wrote();
             reading = capture();
+            if (within) return;
             el.classList.remove("flash");
             void el.offsetWidth;
             el.classList.add("flash");
             setTimeout(() => el.classList.remove("flash"), 1800);
         });
     };
+    const jump = (j: { role: FindAnchor["role"]; query: string }, turn: Turn | undefined) => {
+        if (!turn) return toast("That message isn't here any more.");
+        setAnchor({ turnId: turn.id, role: j.role });
+        setFindQuery(j.query);
+        openFind();
+        bring(turn);
+    };
+
     createEffect(() => {
         const j = jumpTarget();
         if (!j || j.sessionId !== p.handle.id || !turns().length) return;
@@ -1603,7 +1635,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                         {/* As <For>, without keeping turns let go of (lib/keyed-list.ts). */}
                         <KeyedList each={visible()}>{(t) => <>
                             <TurnView turn={t} state={p.handle.view.state} agents={p.handle.view.agents} last={t === turns()[turns().length - 1]} onRewind={p.aside ? undefined : rewind} onFork={p.aside ? undefined : () => forkFrom(t)}
-                                workOpen={openWork.has(t.id)} keepWorkOpen={() => !stick()} onWorkOpen={(open) => open ? openWork.add(t.id) : openWork.delete(t.id)} onToggleWork={toggleWork} held={held().has(t.id)} rowsLive={t === turns()[turns().length - 1] ? heldLive : undefined} onElement={track} onFold={fold} gone={goneFlag(t.id)[0]} />
+                                workOpen={openWork.has(t.id)} keepWorkOpen={keepWorkOpen} onWorkOpen={(open) => open ? openWork.add(t.id) : openWork.delete(t.id)} onToggleWork={toggleWork} held={held().has(t.id)} rowsLive={t === turns()[turns().length - 1] ? heldLive : undefined} onElement={track} onFold={fold} gone={goneFlag(t.id)[0]} />
                             <Show when={p.handle.view.gap?.after === t.id && p.handle.view.gap}>{(g) => <LaterTurns count={g().count} fill={() => fillGap(p.handle, PAGE, (n) => setShown((s) => s + n)).then((r) => (trimAbove(), r))} root={() => scroller} />}</Show>
                         </>}</KeyedList>
                     </CardFoldsProvider>
@@ -1639,6 +1671,10 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                     </Show>
                     Latest
                 </button>
+            </Show>
+            {/* Its agent has suggested tasks: a way to a waiting card that's out of sight (loaded only then). */}
+            <Show when={p.handle.view.state.suggestions?.length}>
+                <SuggestJump handle={p.handle} go={bring} style={{ "--dock-h": dock(), "--over": floatOver() }} />
             </Show>
         </div>
     );
