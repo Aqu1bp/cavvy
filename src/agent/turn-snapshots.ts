@@ -19,7 +19,7 @@ import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT, textOf } from "../server/diffs";
 import type { GitChangesInfo, GitFileDiff, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
 import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, NOTE_UNFINISHED_MERGE, NOTE_UNREAD, placeBaselines, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
-import { classifyReflogMoves, diffTreeEntries, isAncestor, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type MoveKind, type ReflogEntry, type ResetDecision } from "./turn-baseline";
+import { classifyReflogMoves, diffTreeEntries, entriesAt, isAncestor, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type MoveKind, type ReflogEntry, type ResetDecision } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -1332,8 +1332,8 @@ export class TurnSnapshots {
                 unread ||= !!transported.unread;
                 if (transported.left?.length) {
                     // Not what the commit the folder ended on has (it came back, or merged it), nor what another
-                    // commit it left has (that one says it): by Git's own account, and by the turn's own commits,
-                    // each made on the one before (an amended one in place of it).
+                    // commit it left has as well (that one says it): by Git's own account, and by the turn's own
+                    // commits, each made on the one before (an amended one in place of it).
                     const head = entries.at(-1)!.to;
                     const madeOn = new Map(classified.ownCommits.map(([from, to]) => [to, from]));
                     const under = (top: string, c: string) => {
@@ -1342,25 +1342,43 @@ export class TurnSnapshots {
                     };
                     const within = async (top: string, c: string) => under(top, c) || (await isAncestor(start.root!, c, top, deadline));
                     for (const [i, l] of transported.left.entries()) {
-                        let held = head === l.at || (await within(head, l.at));
+                        // (A commit the folder's own has under it may still be left: a later commit there can have
+                        // taken its work out again. The files say, below.)
                         // The same commit left twice is said once, the last time.
-                        for (const [j, other] of transported.left.entries()) {
-                            if (held) break;
-                            if (j !== i) held = other.at === l.at ? j > i : await within(other.at, l.at);
-                        }
-                        if (held) continue;
+                        if (head === l.at || transported.left.some((other, j) => j > i && other.at === l.at)) continue;
                         // Nor what it went back to and threw away (a reset, the branch deleted or moved): left is what
                         // a branch still has, as Git says now.
-                        const on = await git(start.root, ["for-each-ref", "--count=1", "--format=%(refname)", "--contains", l.at, "refs/heads", "refs/remotes"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } }).catch(() => undefined);
-                        const has = !on || on.code || on.cut ? undefined : on.out.toString().trim();
+                        const on = await git(start.root, ["for-each-ref", "--format=%(objectname) %(refname)", "--contains", l.at, "refs/heads", "refs/remotes"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } }).catch(() => undefined);
+                        // (Not one at the commit the folder ended on: what that has is the folder's to show.)
+                        const has = !on || on.code || on.cut ? undefined : (on.out.toString().split("\n").find((line) => line && !line.startsWith(`${head} `))?.split(" ")[1] ?? "");
                         if (has === undefined) unread = true;
                         else if (!has) continue;
+                        // The turn's work that the commit left and the folder's commit both have isn't left: where
+                        // the folder's commit still has every line of it. Where a later commit there took some of it
+                        // out again, the file is listed with it, as the commit left has it.
+                        for (const [p, f] of l.files) {
+                            if (!f.shared) continue;
+                            if (!(await this.holds(f.shared.was, f.shared.has, f.shared.head, deadline, syntheticBlobs))) f.old = f.shared.alone;
+                            delete f.shared;
+                            if (sameEntry(f.old, f.now)) l.files.delete(p);
+                        }
+                        if (!l.files.size) continue;
                         // The branch, as the switch away from it named it (a commit's id: it was on none); after a
                         // reset away from it, one that has it.
                         const named = entries.findLast((e) => e.from === l.at && /^checkout: moving from \S+ to /.test(e.msg))?.msg.match(/^checkout: moving from (\S+) to /)?.[1]
                             ?? (entries.some((e) => e.from === l.at && /^checkout:/.test(e.msg)) ? undefined : has?.replace(/^refs\/(heads|remotes)\//, ""));
                         left.push({ at: l.at, ...(named && !l.at.startsWith(named) ? { on: named.slice(0, 256) } : {}), files: l.files });
                     }
+                    // What another commit left has as well, on top of this one, that one says: where it still has
+                    // every line of it (as above).
+                    for (const l of left) {
+                        for (const other of left) {
+                            if (other === l || !l.files.size || !(await within(other.at, l.at))) continue;
+                            const there = await entriesAt(start.root, other.at, [...l.files.keys()], deadline);
+                            for (const [p, f] of l.files) if (await this.holds(f.old, f.now, there.get(p), deadline, syntheticBlobs)) l.files.delete(p);
+                        }
+                    }
+                    left = left.filter((l) => l.files.size);
                 }
             }
         }
@@ -3957,6 +3975,34 @@ export class TurnSnapshots {
             // Asked of Git again after a restart.
         }
         return answer === "x" ? undefined : answer === "-" ? {} : { old: { mode, oid: answer } };
+    }
+
+    /**
+     * Whether `there` still has the change from `old` to `now`: every line that change put in, as often as `now` has
+     * it, and no more of a line it took out than `now` has. Lines are counted, not followed: a line moved is there
+     * still. Not text, or not read: only where `there` is `now` itself.
+     */
+    private async holds(old: Entry | undefined, now: Entry | undefined, there: Entry | undefined, deadline: number, made: Map<string, Buffer>): Promise<boolean> {
+        if (sameEntry(there, now)) return true;
+        const plain = (e?: Entry) => !e || e.mode === "100644" || e.mode === "100755";
+        if (!plain(old) || !plain(now) || !plain(there)) return false;
+        const need = [old, now, there].filter((e): e is Entry => !!e && !made.has(e.oid)).map((e) => e.oid);
+        const read = need.length ? await blobs(this.root ?? this.cwd, [...new Set(need)], deadline, this.readEnv()) : new Map<string, Buffer>();
+        const counted = (e?: Entry) => {
+            const buf = e ? (made.get(e.oid) ?? read.get(e.oid)) : Buffer.alloc(0);
+            const text = buf && buf.length <= MAX_DIFF_INPUT ? textOf(buf) : undefined;
+            if (text === undefined) return undefined;
+            const by = new Map<string, number>();
+            for (const line of (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n")) if (text.length) by.set(line, (by.get(line) ?? 0) + 1);
+            return by;
+        };
+        const a = counted(old), b = counted(now), c = counted(there);
+        if (!a || !b || !c) return false;
+        for (const line of new Set([...a.keys(), ...b.keys()])) {
+            const was = a.get(line) ?? 0, is = b.get(line) ?? 0, has = c.get(line) ?? 0;
+            if (is > was ? has < is : is < was && has > is) return false;
+        }
+        return true;
     }
 
     /**

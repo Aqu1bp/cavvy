@@ -2699,4 +2699,63 @@ describe("table of cases — all four surfaces agree", () => {
         const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 0]], added: 1, removed: 0 });
         expect([turnFull.files[0]!.pieces, marks(turnFull), marks(sessionFull)]).toEqual([undefined, {}, {}]);
     });
+
+    test("97. a line the turn committed on one branch and took out again on a new branch it went to: listed as on the first branch; work the new branch keeps whole is said once", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\n", "b.txt": "b1\n" });
+        await snapshots.begin(1, "commit a line, branch off, take it out again");
+        write(cwd, "a.txt", "a1\na2\nkept\n");
+        git(cwd, ["commit", "-q", "-am", "On main"]);
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        write(cwd, "a.txt", "a1\na2\n");
+        git(cwd, ["commit", "-q", "-am", "Taken out"]);
+        await snapshots.end();
+        // main has the line and the folder hasn't: it's on no other card.
+        const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 0]], added: 1, removed: 0 });
+        expect([turnFull.files[0]!.pieces, marks(turnFull), marks(sessionFull)]).toEqual([[{ label: "On main", hunks: 1, added: 1, removed: 0 }], { "a.txt": "changed" }, { "a.txt": "changed" }]);
+
+        await snapshots.begin(2, "commit, branch off, add to the same file");
+        write(cwd, "b.txt", "b1\nfirst\n");
+        git(cwd, ["commit", "-q", "-am", "First"]);
+        git(cwd, ["switch", "-q", "-c", "feat2"]);
+        write(cwd, "b.txt", "b1\nfirst\nsecond\n");
+        git(cwd, ["commit", "-q", "-am", "Second"]);
+        await snapshots.end();
+        // The branch left has nothing the folder hasn't: one diff, each line once.
+        const second = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect([counts(second), second.files[0]!.pieces, counts(replyLines(second, { summary: true }))]).toEqual([[["b.txt", 2, 0]], undefined, [["b.txt", 2, 0]]]);
+        expect(counts(await snapshots.changes({ scope: "session" }))).toEqual([["a.txt", 1, 0], ["b.txt", 2, 0]]);
+        // Back where the line is, by hand: no longer marked.
+        git(cwd, ["switch", "-q", "main"]);
+        expect(marks(await new TurnSnapshots(snapshots.dir, cwd).changes({ scope: "turn", turnId: 1 }))).toEqual({});
+    });
+
+    test("98. two branches of the turn's left, one on top of the other: a line the upper one took out again is listed as on the lower; one it kept is said once, on the upper", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\n", "b.txt": "b1\n" });
+        git(cwd, ["branch", "side"]);
+        await snapshots.begin(1, "a line on main, taken out on a branch from it, then away from both");
+        write(cwd, "a.txt", "a1\na2\nkept\n");
+        git(cwd, ["commit", "-q", "-am", "On main"]);
+        git(cwd, ["switch", "-q", "-c", "upper"]);
+        write(cwd, "a.txt", "a1\na2\n");
+        write(cwd, "b.txt", "b1\nupper\n");
+        git(cwd, ["commit", "-q", "-am", "Taken out, on upper"]);
+        git(cwd, ["switch", "-q", "side"]);
+        await snapshots.end();
+        const { turnFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 0], ["b.txt", 1, 0]], added: 2, removed: 0 });
+        expect(turnFull.files.map((f) => f.pieces?.map((x) => x.label))).toEqual([["On main"], ["On upper"]]);
+
+        git(cwd, ["switch", "-q", "main"]);
+        git(cwd, ["reset", "-q", "--hard", "side"]);
+        git(cwd, ["branch", "-q", "-D", "upper"]);
+        await snapshots.begin(2, "a line on main, kept on a branch from it, then away from both");
+        write(cwd, "a.txt", "a1\na2\nagain\n");
+        git(cwd, ["commit", "-q", "-am", "On main again"]);
+        git(cwd, ["switch", "-q", "-c", "upper2"]);
+        write(cwd, "b.txt", "b1\nupper2\n");
+        git(cwd, ["commit", "-q", "-am", "More, on upper2"]);
+        git(cwd, ["switch", "-q", "side"]);
+        await snapshots.end();
+        const second = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect([counts(second), second.files.map((f) => f.pieces?.map((x) => x.label)), counts(replyLines(second, { summary: true }))]).toEqual([[["a.txt", 1, 0], ["b.txt", 1, 0]], [["On upper2"], ["On upper2"]], [["a.txt", 1, 0], ["b.txt", 1, 0]]]);
+    });
 });

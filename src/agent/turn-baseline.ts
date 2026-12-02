@@ -165,8 +165,14 @@ export interface TransportResult {
  */
 export interface LeftWork {
     at: string;
-    /** `under`: the file as the commit those were made on has it. */
-    files: Map<string, { old?: Entry; now?: Entry; under?: Entry }>;
+    /**
+     * `under`: the file as the commit those were made on has it. `shared`: the turn's work in the file that both commits
+     * have, by their merge base (`was` had the turn written nothing, `has` as that commit holds it), which `old` has
+     * in it; `head`, the file in the commit the folder ended on, and `alone`, what `old` is without that work. A later
+     * commit there may have taken that work out again: the caller says whether `head` still has it, and where it
+     * hasn't the file is left as `alone` has it.
+     */
+    files: Map<string, { old?: Entry; now?: Entry; under?: Entry; shared?: { was?: Entry; has?: Entry; head?: Entry; alone?: Entry } }>;
 }
 
 const isZero = (oid: string) => ZERO_OID.test(oid);
@@ -331,7 +337,10 @@ export async function classifyReflogMoves(
     moves: BroughtMove[];
     ownCommits: [string, string][];
     owns: OwnCommit[];
-    /** Resets that only undid the turn's own commits (no move): the commit left, the one its own were made on, and the move it came before. */
+    /**
+     * Where HEAD left the turn's own commits and nothing came in (no move): a reset that only undid them, a switch to a
+     * new branch on the same commit. The commit left, the one its own were made on, and the move it came before.
+     */
     undone?: { at: string; root: string; before: number }[];
     /** Some of what moved HEAD wasn't read (a turn with more moves than are read, or Git couldn't say): it may be counted. */
     unread?: boolean;
@@ -430,7 +439,12 @@ export async function classifyReflogMoves(
             continue;
         }
 
-        if (e.from === e.to) continue;
+        if (e.from === e.to) {
+            // A switch that stays on the commit (`switch -c`) brings nothing in: but it leaves the branch, with the
+            // turn's commits on it.
+            if (/^checkout:/.test(e.msg) && rootOf(e.from) !== e.from) undone.push({ at: e.from, root: rootOf(e.from), before: moves.length });
+            continue;
+        }
 
         // Turn's own commits (and continuing a rebase started in an earlier turn).
         if (OWN_COMMIT.test(e.msg) || REBASE_CONTINUE.test(e.msg)) {
@@ -866,7 +880,7 @@ export async function transportBaseline(o: {
     isUnreadable?: (path: string, rangeIndex?: number) => boolean;
     /** Where HEAD was as the span ended: with it, the work committed and then left is worked out (TransportResult.left). */
     head?: string;
-    /** With `head`: the resets that only undid the turn's own commits, and its own commits in the order made (classifyReflogMoves). */
+    /** With `head`: where HEAD left the turn's own commits with no move, and its own commits in the order made (classifyReflogMoves). */
     undone?: readonly { at: string; root: string; before: number }[];
     owns?: readonly OwnCommit[];
     resetDecisions?: ReadonlyMap<string, ResetDecision>;
@@ -1698,9 +1712,11 @@ export async function transportBaseline(o: {
         };
         const both = l.at === o.head ? undefined : await mergeBase(o.root, l.at, o.head!, o.deadline, o.pin);
         const shared = both && both !== l.root && (settled.has(both) || madeAt.has(both)) ? await entriesAt(o.root, both, [...l.changed.keys()], o.deadline, o.pin) : undefined;
-        const files = new Map<string, { old?: Entry; now?: Entry; under?: Entry }>();
+        const inHead = shared && both !== o.head ? await entriesAt(o.root, o.head!, [...l.changed.keys()], o.deadline, o.pin) : shared;
+        const files: LeftWork["files"] = new Map();
         for (const [p, d] of l.changed) {
-            let from = await would(l.at, p);
+            const alone = await would(l.at, p);
+            let from = alone, both_: { was?: Entry; has?: Entry; head?: Entry; alone?: Entry } | undefined;
             if (shared) {
                 // The turn's own work in what both have, put onto it.
                 const was = await would(both!, p), has = shared.get(p);
@@ -1709,10 +1725,13 @@ export async function transportBaseline(o: {
                     await loadBlobs(oids, o.readEnv);
                     await loadBlobs(oids, repoEnv);
                     const with_ = tryMerge(was, { entry: from }, has, false);
-                    if (with_) from = with_.entry;
+                    if (with_) {
+                        from = with_.entry;
+                        both_ = { was, has, head: inHead!.get(p), alone };
+                    }
                 }
             }
-            if (!sameEntry(from, d.now)) files.set(p, { old: from, now: d.now, under: d.old });
+            if (both_ ? !sameEntry(alone, d.now) : !sameEntry(from, d.now)) files.set(p, { old: from, now: d.now, under: d.old, ...(both_ ? { shared: both_ } : {}) });
         }
         if (files.size) left.push({ at: l.at, files });
     }

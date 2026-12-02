@@ -170,6 +170,21 @@ function texts(dir: string): Map<string, string> {
 
 let merges = 0;
 /** `git merge-file -p current base other`, run here: its answer, or undefined on a conflict. A file that isn't there is an empty one. */
+/** Whether `there` has the change from `old` to `now` still, by a count of each line. */
+function holds(old: Text, now: Text, there: Text): boolean {
+    if (there === now) return true;
+    const counted = (text: Text) => {
+        const by = new Map<string, number>();
+        if (text) for (const line of text.replace(/\n$/, "").split("\n")) by.set(line, (by.get(line) ?? 0) + 1);
+        return by;
+    };
+    const a = counted(old), b = counted(now), c = counted(there);
+    return [...new Set([...a.keys(), ...b.keys()])].every((line) => {
+        const was = a.get(line) ?? 0, is = b.get(line) ?? 0, has = c.get(line) ?? 0;
+        return is > was ? has >= is : is < was ? has <= is : true;
+    });
+}
+
 function mergeFile(current: Text, base: Text, other: Text): string | undefined {
     const dir = join(realpathSync(iso.home), `merge-${++merges}`);
     mkdirSync(dir, { recursive: true });
@@ -462,32 +477,47 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         const shadowTexts = texts(shadow.dir);
         const head = git(real, "rev-parse", "HEAD").out.trim();
 
-        // What the turn wrote. On a branch it committed to and left: each branch whose tip it moved, that the commit
-        // the folder ended on doesn't have and no other such branch has. As the shadow's same branch has the file
+        // What the turn wrote. On a branch it committed to and left: each branch whose tip it moved, that isn't where
+        // the folder ended and that no other such branch has. As the shadow's same branch has the file
         // (the commit as it would be had the turn written nothing), and as the real one has it.
         const view = await snapshots.changes({ scope: "turn", turnId: turn });
         const now = tips();
-        const moved_ = [...now].filter(([b, tip]) => tipsBefore.get(b) !== tip && !git(real, "merge-base", "--is-ancestor", tip, head).ok);
-        const left = moved_.filter(([b, tip]) => !moved_.some(([other, top]) => other !== b && top !== tip && git(real, "merge-base", "--is-ancestor", tip, top).ok) && !moved_.some(([other, top]) => top === tip && other < b));
+        const moved_ = [...now].filter(([b, tip]) => tipsBefore.get(b) !== tip && tip !== head);
+        const left = moved_.filter(([b, tip]) => !moved_.some(([other, top]) => top === tip && other < b));
+        /** The other such branches with this one's commit under theirs: what they have of its work as well, they say. */
+        const over = new Map(left.map(([b, tip]) => [b, left.filter(([other, top]) => other !== b && top !== tip && git(real, "merge-base", "--is-ancestor", tip, top).ok).map(([other]) => other)]));
+        const trees = new Map<string, Map<string, string>>();
+        const tree = (branch: string) => trees.get(branch) ?? trees.set(branch, at(real, branch)).get(branch)!;
         const at = (dir: string, branch: string) => new Map(git(dir, "ls-tree", "-r", "--name-only", branch).out.split("\n").filter(Boolean).map((path) => [path, git(dir, "show", `${branch}:${path}`).out] as const));
         const pieces = new Map<string, { old: Text; now: Text; left: boolean }[]>();
         const piece = (path: string, old: Text, text: Text, left = false) => pieces.set(path, [...(pieces.get(path) ?? []), { old, now: text, left }]);
         const onBranch = new Map<string, Text>();
+        const leftOn = new Set<string>();
+        let inHead: Map<string, string> | undefined;
         for (const [branch, tip] of left) {
             const is = at(real, branch), was = at(shadow.dir, branch);
             // Not what the commit the folder ended on has too: what the turn wrote in the commit both have (where the
             // two parted) is in the folder. That, as the shadow's same commit and the real one differ, is put onto the
             // shadow's branch: from there to the real branch is what was left.
-            const parted = git(real, "merge-base", tip, head).out.trim(), partedShadow = git(shadow.dir, "merge-base", branch, "HEAD").out.trim();
+            // (The very commit where the shadow has it, one from before the turn: the shadow's own two may be one commit,
+            // where it made the same commit twice within a second.)
+            const parted = git(real, "merge-base", tip, head).out.trim(), partedShadow = parted && git(shadow.dir, "cat-file", "-e", `${parted}^{commit}`).ok ? parted : git(shadow.dir, "merge-base", branch, "HEAD").out.trim();
             const both = parted && partedShadow ? { is: at(real, parted), was: at(shadow.dir, partedShadow) } : undefined;
             for (const path of new Set([...was.keys(), ...is.keys()])) {
-                const put = both && both.was.get(path) !== both.is.get(path) ? mergeFile(was.get(path), both.was.get(path), both.is.get(path)) : undefined;
+                // Only where the commit the folder ended on still has that work: a later commit there may have taken it
+                // out again, and then the branch has it and the folder hasn't. It has it where every line that work put
+                // in is there as often, and no more of a line it took out.
+                const shared = !!both && both.was.get(path) !== both.is.get(path);
+                const whole = shared && holds(both!.was.get(path), both!.is.get(path), (inHead ??= at(real, head)).get(path));
+                const put = whole ? mergeFile(was.get(path), both!.was.get(path), both!.is.get(path)) : undefined;
                 const old = put === undefined || (put === "" && !was.has(path) && !both!.is.has(path)) ? was.get(path) : put;
                 if (old === is.get(path)) continue;
+                if (over.get(branch)!.some((other) => holds(old, is.get(path), tree(other).get(path)))) continue;
                 // The very change the folder shows for the file is said once, there.
                 if (old === shadowTexts.get(path) && is.get(path) === endedTexts.get(path) && JSON.stringify(began.get(path)) !== JSON.stringify(ended.get(path))) continue;
                 piece(path, old, is.get(path), true);
                 onBranch.set(path, is.get(path));
+                leftOn.add(branch);
             }
         }
         // In the folder: not a file that ends as it began, where the view doesn't list it in the folder.
@@ -503,7 +533,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
             piece(path, shadowTexts.get(path), endedTexts.get(path));
         }
         const wrote = [...pieces].map(([path, ps]): [string, number, number] => [path, ps.reduce((n, x) => n + count(x.old, x.now)[0], 0), ps.reduce((n, x) => n + count(x.old, x.now)[1], 0)]).sort((x, y) => (x[0] < y[0] ? -1 : 1));
-        if (process.env.CAVVY_ORACLE_DUMP) appendFileSync(process.env.CAVVY_ORACLE_DUMP, JSON.stringify({ seed, turn, files: said(view), lines: drawn(view), setAside: view.setAside, notes: view.notes, incomplete: !!view.incomplete, ...(left.length ? { left: left.map(([b]) => b) } : {}) }) + "\n");
+        if (process.env.CAVVY_ORACLE_DUMP) appendFileSync(process.env.CAVVY_ORACLE_DUMP, JSON.stringify({ seed, turn, files: said(view), lines: drawn(view), setAside: view.setAside, notes: view.notes, incomplete: !!view.incomplete, ...(leftOn.size ? { left: [...leftOn] } : {}) }) + "\n");
         counted(`turn ${turn}`, view);
         if (JSON.stringify(wrote) !== JSON.stringify(said(view))) {
             // Where it can't tell and says so, the files are shown whole: not a wrong number without a word.
@@ -516,7 +546,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                 if (f.since !== want) fail(`turn ${turn}`, `${f.path} marked ${f.since}, should be ${want}`, view);
             }
         }
-        if (left.length) untouched = false;
+        if (leftOn.size) untouched = false;
         // A command of the turn's (a switch, a merge) changed a file the turns before wrote: the folder no longer says what they did.
         for (const path of new Set([...beganTexts.keys(), ...shadowTexts.keys()])) if (recorded.has(path) && beganTexts.get(path) !== shadowTexts.get(path)) untouched = false;
 
