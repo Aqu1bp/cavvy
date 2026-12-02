@@ -2040,6 +2040,7 @@ export class Engine {
         const timer = this.unloadTimers.get(id);
         if (timer) clearTimeout(timer);
         this.unloadTimers.delete(id);
+        this.keptSince.delete(id);
         this.runtimes.delete(id);
         keepAwake.set(rt, false);
         this.summarySent.delete(id);
@@ -2095,24 +2096,26 @@ export class Engine {
         this.unloadTimers.set(id, t);
     }
 
-    /** Since when each session no window shows has been kept for its side chat (SIDE_CHAT_KEEP_MS). */
+    /** Sessions whose window went away (dropClient), and since when none has shown them or their side chat worked. */
     private keptSince = new Map<string, number>();
     /**
-     * A session no window shows any more, kept open for its side chat: while that works, and for SIDE_CHAT_KEEP_MS
-     * after (closing the session would discard it). Not when a window closes it (session.close, unloadIfUnused).
+     * A session whose window went away, kept open for its side chat (closing it would discard that): while that works,
+     * and for SIDE_CHAT_KEEP_MS after. Not one a window closed (session.close).
      */
     private keptForSideChat(id: string): boolean {
         const rt = this.runtimes.get(id);
         const side = rt?.sideChat ? this.runtimes.get(rt.sideChat) : undefined;
-        if (!side || [...this.clients].some((c) => c.subs.has(id))) {
+        const since = this.keptSince.get(id);
+        if (since === undefined || !side || [...this.clients].some((c) => c.subs.has(id))) {
             this.keptSince.delete(id);
             return false;
         }
-        const since = this.keptSince.get(id) ?? Date.now();
-        this.keptSince.set(id, since);
-        if (!side.idle || Date.now() - since < (this.o.sideChatKeepMs ?? SIDE_CHAT_KEEP_MS)) return true;
-        this.keptSince.delete(id);
-        return false;
+        if (!side.idle) this.keptSince.set(id, Date.now());
+        else if (Date.now() - since >= (this.o.sideChatKeepMs ?? SIDE_CHAT_KEEP_MS)) {
+            this.keptSince.delete(id);
+            return false;
+        }
+        return true;
     }
 
     /** Ports of a server brought here for a window's sign-in card (servers.forward): closed with the card, or with the window. */
@@ -2216,7 +2219,10 @@ export class Engine {
             rt.setDrafting(client, false);
             rt.setDrafting(dialogOf(client), false);
         }
-        for (const id of client.subs) this.unloadLater(id);
+        for (const id of client.subs) {
+            this.keptSince.set(id, Date.now());
+            this.unloadLater(id);
+        }
     }
 
     /** The window shows the session from now on. If it went away while the session was being set up, it's closed later. */
@@ -2279,6 +2285,7 @@ export class Engine {
                     if (this.turnsRunning.has(id)) this.idleNow(id);
                     clearTimeout(this.unloadTimers.get(id));
                     this.unloadTimers.delete(id);
+                    this.keptSince.delete(id);
                     // One a server's session is lent tools through: the session there gets a new one for its next call.
                     if (rt.guest) this.guestGone(rt);
                     await rt.close().catch(() => undefined);
@@ -4876,6 +4883,8 @@ export class Engine {
                 client.subs.delete(id);
                 this.runtimes.get(id)?.browser.unwatch(client);
                 this.runtimes.get(id)?.simulator.unwatch(client);
+                // Closed by a window: not kept for its side chat.
+                this.keptSince.delete(id);
                 this.unloadIfUnused(id);
                 return null;
             }

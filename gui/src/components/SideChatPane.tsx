@@ -144,7 +144,8 @@ function Chat(p: { parent: SessionHandle; id: string; views: ChatViews }) {
     const { Transcript, Composer } = p.views;
     // On the session's machine (another's, opened here): opened over its connection, as after a reload or Undo.
     sameMachine(p.parent.id, p.id);
-    const [h] = createResource(() => p.id, (id) => openSession(id).catch((e) => (reportError(e), undefined)));
+    // Opened once its session's connection is up: again when it's back, if it couldn't be before.
+    const [h] = createResource(() => p.parent.ready() && p.id, (id) => openSession(id).catch((e) => (reportError(e), undefined)));
     showAside(p.id);
     onCleanup(() => showAside(undefined));
     let stage: HTMLDivElement | undefined;
