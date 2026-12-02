@@ -5,8 +5,11 @@ export type DiffOp = { type: "equal" | "add" | "del"; line: string; oldNo?: numb
 /**
  * `ignoreWhitespace`: lines that differ only in whitespace are equal (as `git diff -w`); an equal line is the new
  * side's text, so what's shown is what's there now.
+ * `anchored`: a line each text has exactly once is never taken out and put back (see `anchored`): the script isn't
+ * always the shortest then. For telling whose line is whose, where the shortest script through a rewritten stretch can
+ * pair other lines across such a line.
  */
-export function diffLines(a: string, b: string, o: { ignoreWhitespace?: boolean } = {}): DiffOp[] {
+export function diffLines(a: string, b: string, o: { ignoreWhitespace?: boolean; anchored?: boolean } = {}): DiffOp[] {
     const A = splitLines(a);
     const B = splitLines(b);
     const ka = o.ignoreWhitespace ? A.map(noSpace) : A;
@@ -22,7 +25,15 @@ export function diffLines(a: string, b: string, o: { ignoreWhitespace?: boolean 
     }
     const ops: DiffOp[] = [];
     for (let i = 0; i < start; i++) ops.push({ type: "equal", line: B[i]!, oldNo: i + 1, newNo: i + 1 });
-    const mid = myers(ka.slice(start, endA), kb.slice(start, endB));
+    const midA = ka.slice(start, endA), midB = kb.slice(start, endB);
+    let mid = myers(midA, midB);
+    if (o.anchored && midA.length && midB.length) {
+        // Not where holding those lines costs much more than the shortest script: then the line one text has once
+        // isn't the line the other has once (a closing brace at the top of one and at the end of the other).
+        const edits = (ops: ("=" | "-" | "+")[]) => ops.reduce((n, op) => n + (op === "=" ? 0 : 1), 0);
+        const held = anchored(midA, midB);
+        if (held && edits(held) <= Math.floor(edits(mid) * ANCHORED_SLACK)) mid = held;
+    }
     let oi = start;
     let ni = start;
     for (const op of mid) {
@@ -35,6 +46,9 @@ export function diffLines(a: string, b: string, o: { ignoreWhitespace?: boolean 
 }
 
 const noSpace = (line: string) => line.replace(/\s+/g, "");
+
+/** How much longer than the shortest script one that holds the lines both texts have once may be (diffLines' `anchored`). */
+const ANCHORED_SLACK = 1.2;
 
 function splitLines(s: string): string[] {
     if (s === "") return [];

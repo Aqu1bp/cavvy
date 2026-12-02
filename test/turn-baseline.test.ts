@@ -2129,4 +2129,41 @@ describe("table of cases — all four surfaces agree", () => {
         const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
         expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
     });
+
+    test("77. the line merge: a line found once in each text isn't read as taken out and put back where the lines around it were rewritten", () => {
+        const text = (lines: string[]) => `${lines.join("\n")}\n`;
+        const head = Array.from({ length: 30 }, (_, i) => `head ${i}`), foot = Array.from({ length: 30 }, (_, i) => `foot ${i}`);
+        // (Lines found more than once, as empty lines and closing brackets are.)
+        const moved = ["", ")", "", ")"];
+        const base = [...head, ...moved, "before", "THE LINE", "after", ...foot];
+        // The other side rewrites half the head, and moves four lines from above the line to below it: the shortest
+        // script keeps those four, and takes the three they went past out and puts them back.
+        const theirs = [...head.map((l, i) => (i % 2 ? `${l} rewritten` : l)), "before", "THE LINE", "after", ...moved, ...foot];
+        const less = (lines: string[]) => lines.filter((l) => l !== "THE LINE");
+        expect(mergeText3(text(base), text(less(base)), text(theirs))).toBe(text(less(theirs)));
+        expect(mergeText3(text(base), text(theirs), text(less(base)))).toBe(text(less(theirs)));
+    });
+
+    test("78. a line of the person's, uncommitted, in a file that the branch switched to has under another name, changed: carried there, never the turn's", async () => {
+        const page = "!!!\n%html\n  %head\n    %title Upload\n  %body\n    %h1 Upload\n    = body\n    %p Thanks\n";
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "views/layout.haml.html": page, "views/other.html": "<p>other</p>\n" });
+        git(cwd, ["switch", "-q", "-c", "other"]);
+        git(cwd, ["mv", "views/layout.haml.html", "views/layout.html.haml"]);
+        write(cwd, "views/layout.html.haml", page.replace("    %p Thanks\n", "    %p Thank you\n"));
+        git(cwd, ["commit", "-q", "-am", "Rename the layout"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "views/layout.haml.html", page.replace("%html\n", "%html\n  -# mine\n"));
+
+        await snapshots.begin(1, "a line, and over to the other branch");
+        write(cwd, "a.txt", "a1\nt1\n");
+        git(cwd, ["stash", "-q"]);
+        git(cwd, ["switch", "-q", "other"]);
+        git(cwd, ["stash", "pop", "-q"]);
+        await snapshots.end();
+
+        expect(readFileSync(join(cwd, "views/layout.html.haml"), "utf-8")).toBe(page.replace("%html\n", "%html\n  -# mine\n").replace("    %p Thanks\n", "    %p Thank you\n"));
+        for (const view of [await snapshots.changes({ scope: "turn", turnId: 1 }), await snapshots.changes({ scope: "session" })]) {
+            expect(view.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+        }
+    });
 });

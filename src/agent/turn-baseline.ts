@@ -283,8 +283,8 @@ function runGit(cwd: string, args: string[], deadline: number, pin?: { gitDir: s
  * while. Not kept where Git gave none.
  */
 const KEPT_MS = 60_000;
-/** How many files named alike are compared with one taken away, to find it under its new name. */
-const RENAME_CANDIDATES = 8;
+/** How many files (named alike, or in its folder) are compared with one taken away, to find it under its new name. */
+const RENAME_CANDIDATES = 16;
 const KEPT_MAX = 512;
 const kept = new Map<string, { at: number; answer: Promise<unknown> }>();
 function keptOr<T>(key: string, ask: () => Promise<T>, none: (v: T) => boolean): Promise<T> {
@@ -611,7 +611,7 @@ export function mergeText3(
     if (ours === theirs) return ours;
 
     const baseLines = splitLines(base);
-    const opsA = diffLines(base, ours), opsB = diffLines(base, theirs);
+    const opsA = diffLines(base, ours, { anchored: true }), opsB = diffLines(base, theirs, { anchored: true });
     // One side's changes are all among the other's (the same commit reached both, and one has more since): the other,
     // whole. That is so when the lines changed from the base to it are those changed to the first and from there on,
     // and no fewer. Edit by edit below, the same change may be read as two (settleEdits) and put in twice.
@@ -741,7 +741,7 @@ export function carryOnto(base: string, ours: string, theirs: string): string {
         if (mine?.put) for (const i of mine.gone) instead[i] = true;
         mine = undefined;
     };
-    for (const op of diffLines(base, ours)) {
+    for (const op of diffLines(base, ours, { anchored: true })) {
         if (op.type === "equal") {
             closeMine();
             kept[at++] = true;
@@ -767,7 +767,7 @@ export function carryOnto(base: string, ours: string, theirs: string): string {
         });
         run = undefined;
     };
-    for (const op of diffLines(base, theirs)) {
+    for (const op of diffLines(base, theirs, { anchored: true })) {
         if (op.type === "equal") {
             close();
             at++;
@@ -1046,7 +1046,9 @@ export async function transportBaseline(o: {
             const free = come.filter((q) => !taken.has(q));
             let to = free.find((q) => nowOf(q).oid === old.oid && name(q) === name(from)) ?? free.find((q) => nowOf(q).oid === old.oid);
             if (!to) {
-                const alike = free.filter((q) => name(q) === name(from) || stem(q) === stem(from)).slice(0, RENAME_CANDIDATES);
+                // Named alike first, then the others in its folder.
+                const dir = (p: string) => p.slice(0, p.lastIndexOf("/") + 1);
+                const alike = [...free.filter((q) => name(q) === name(from) || stem(q) === stem(from)), ...free.filter((q) => dir(q) === dir(from) && name(q) !== name(from) && stem(q) !== stem(from))].slice(0, RENAME_CANDIDATES);
                 const oids = [old.oid, ...alike.map((q) => nowOf(q).oid)];
                 if (alike.length) for (const env of envs) await loadBlobs(oids, env);
                 const was = alike.length ? lines(old) : undefined;
