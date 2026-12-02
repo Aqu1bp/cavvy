@@ -543,7 +543,7 @@ export async function classifyReflogMoves(
  * Never runs repository filters or hooks.
  */
 /** `paths` as the commit `treeish` has them: those it has. */
-async function entriesAt(cwd: string, treeish: string, paths: readonly string[], deadline: number, pin?: { gitDir: string; real: string }): Promise<Map<string, Entry>> {
+export async function entriesAt(cwd: string, treeish: string, paths: readonly string[], deadline: number, pin?: { gitDir: string; real: string }): Promise<Map<string, Entry>> {
     const out = new Map<string, Entry>();
     const privateEnv: Record<string, string> = { GIT_NO_REPLACE_OBJECTS: "1", GIT_LITERAL_PATHSPECS: "1", ...(pin ? { GIT_DIR: pin.gitDir, GIT_WORK_TREE: pin.real } : {}) };
     const r = await git(cwd, ["ls-tree", "-z", "-r", treeish, "--", ...paths], { deadline, maxBytes: 16 * 1024 * 1024, privateEnv }).catch(() => undefined);
@@ -1210,6 +1210,8 @@ export async function transportBaseline(o: {
         // For a merge commit (P1 -> M): restrict to paths that actually changed in P1 -> M.
         let restrictDiff: Map<string, TreeChange> | undefined;
         let paths: string[];
+        /** Files a merge changed under another name than the change came in at, taken without the turn's own lines. */
+        const landed = new Set<string>();
         if (move.restrict) {
             restrictDiff = await treeDiff(move.restrict[0], move.restrict[1]);
             paths = [...incoming.keys()].filter((p) => restrictDiff!.has(p));
@@ -1218,7 +1220,31 @@ export async function transportBaseline(o: {
             if (move.whole && !move.settleOnly) {
                 const elsewhere = [...restrictDiff.keys()].filter((p) => !incoming.has(p));
                 if (elsewhere.length) {
-                    incoming = new Map([...incoming, ...elsewhere.map((p): [string, TreeChange] => [p, restrictDiff!.get(p)!])]);
+                    // Not what is the turn's own in it, though: its commit on the branch merged, to a file renamed
+                    // here since. That file takes what came in for it under its old name, without the turn's lines.
+                    const there = new Map<string, TreeChange>();
+                    if (move.root) {
+                        const file = (e: Entry | undefined): e is Entry => !!e && isFileMode(e.mode);
+                        const from = [...incoming.keys()].filter((p) => !restrictDiff!.has(p) && file(incoming.get(p)!.old) && file(incoming.get(p)!.now));
+                        const to = elsewhere.filter((q) => file(restrictDiff!.get(q)!.old) && file(restrictDiff!.get(q)!.now));
+                        for (const [p, q] of await renamedTo(from, to, (x) => incoming.get(x)!.old, (x) => restrictDiff!.get(x)!.old!, [repoEnv, o.readEnv])) {
+                            const inc = incoming.get(p)!, did = restrictDiff.get(q)!;
+                            const theirs = heldBy(move.theirs, p, inc.now);
+                            if (sameEntry(theirs, inc.now)) continue;
+                            let now = did.old;
+                            if (!sameEntry(theirs, inc.old)) {
+                                const oids = [inc.old, did.old, theirs].flatMap((x) => (file(x) ? [x.oid] : []));
+                                await loadBlobs(oids, o.readEnv);
+                                await loadBlobs(oids, repoEnv);
+                                const merged = tryMerge(inc.old, { entry: did.old }, theirs, false);
+                                if (!merged) continue;
+                                now = merged.entry;
+                            }
+                            there.set(q, { path: q, old: did.old, now });
+                            landed.add(q);
+                        }
+                    }
+                    incoming = new Map([...incoming, ...elsewhere.map((p): [string, TreeChange] => [p, there.get(p) ?? restrictDiff!.get(p)!])]);
                     paths.push(...elsewhere);
                 }
             }
@@ -1426,7 +1452,7 @@ export async function transportBaseline(o: {
                 const held = heldAt(move.restrict![0], p);
                 return "entry" in held && sameEntry(held.entry, from!.get(p)!.now);
             };
-            for (const p of paths) if (!under?.has(p) && !onto?.has(p) && (!from?.has(p) || plain(p))) byFolder.add(p);
+            for (const p of paths) if (!landed.has(p) && !under?.has(p) && !onto?.has(p) && (!from?.has(p) || plain(p))) byFolder.add(p);
             if (byFolder.size) incoming = new Map(paths.map((p) => [p, byFolder.has(p) ? restrictDiff!.get(p)! : raw.get(p)!]));
         }
         if (!move.replace && !move.between && (!move.rebased?.clean || byHistory.size) && (move.root || move.baseRoot)) {

@@ -2166,4 +2166,59 @@ describe("table of cases — all four surfaces agree", () => {
             expect(view.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
         }
     });
+
+    test("79. the session's commit on a branch, merged by a later turn into a branch where the file's folder was renamed: the session's line under the new name", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "lib/h.py": TEN });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        git(cwd, ["mv", "lib", "src"]);
+        git(cwd, ["commit", "-q", "-m", "Rename the folder"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "a line, committed on a branch, and back; then what's upstream");
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        write(cwd, "lib/h.py", TEN.replace("h5\n", "t1\n"));
+        git(cwd, ["commit", "-q", "-am", "t1"]);
+        git(cwd, ["switch", "-q", "main"]);
+        git(cwd, ["merge", "-q", "--ff-only", "up"]);
+        await snapshots.end();
+
+        await snapshots.begin(2, "merge the branch, and a line elsewhere");
+        git(cwd, ["merge", "-q", "--no-edit", "feat"]);
+        write(cwd, "a.txt", "a1\nt2\n");
+        await snapshots.end();
+
+        expect(readFileSync(join(cwd, "src/h.py"), "utf-8")).toBe(TEN.replace("h5\n", "t1\n"));
+        const session = await snapshots.changes({ scope: "session" });
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0], ["src/h.py", 1, 1]]);
+        const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+    });
+
+    test("80. the session's uncommitted line taken by hand to a branch where the file has another name, and committed there: the session's under that name", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "lib/h.py": TEN });
+        git(cwd, ["switch", "-q", "-c", "other"]);
+        git(cwd, ["mv", "lib", "src"]);
+        write(cwd, "src/h.py", TEN.replace("h9\n", "other9\n"));
+        git(cwd, ["commit", "-q", "-am", "Rename the folder"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "change a line");
+        write(cwd, "lib/h.py", TEN.replace("h5\n", "t1\n"));
+        await snapshots.end();
+
+        git(cwd, ["stash", "-q"]);
+        git(cwd, ["switch", "-q", "other"]);
+        git(cwd, ["stash", "pop", "-q"]);
+        git(cwd, ["commit", "-q", "-am", "By hand"]);
+
+        await snapshots.begin(2, "a line elsewhere");
+        write(cwd, "a.txt", "a1\nt2\n");
+        await snapshots.end();
+
+        expect(readFileSync(join(cwd, "src/h.py"), "utf-8")).toBe(TEN.replace("h5\n", "t1\n").replace("h9\n", "other9\n"));
+        const session = await snapshots.changes({ scope: "session" });
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0], ["src/h.py", 1, 1]]);
+        const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+    });
 });
