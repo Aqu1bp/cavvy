@@ -10,7 +10,7 @@
 | **Accept edits** | The above, plus file edits inside the workspace. On Claude Code, its own accept-edits mode, which also runs file commands (`rm`, `mv`, `sed`) inside the workspace ([Claude Code and Codex](subscriptions.md)). |
 | **Plan** | Read-only research. Edits and state-changing commands are refused until you approve the plan the model presents. |
 | **Auto** | Edits in the workspace and temp directories, shell commands inside a sandbox, and anything else a reviewer model judges routine and asked for. Risky actions are turned back to the model with the reason; after repeated blocks, or when the reviewer can't decide, they're shown to you. See [Auto mode](#auto-mode). |
-| **Bypass permissions** | Everything. Only available when started with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, or with `permissions.allowBypass` in your user settings. |
+| **Bypass permissions** | Everything. Only available when started with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, or with `permissions.allowBypass`, or a `defaultMode` of `bypassPermissions`, in your user settings. |
 
 Whatever the mode:
 
