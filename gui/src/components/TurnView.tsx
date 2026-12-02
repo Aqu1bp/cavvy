@@ -10,7 +10,7 @@ import { liveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
 import { linesLabel, linesPhrase, splitComments } from "../lib/review-comments";
 import { prefs } from "../state/prefs";
-import { fetchGitChanges, gitRefreshGen, lastEnded, sessionReadReady, type GitView } from "../state/changes";
+import { changedOutside, fetchGitChanges, gitRefreshGen, lastEnded, sessionReadReady, type GitView } from "../state/changes";
 import { openInEditor, openReview, openWorktreeReview } from "../state/actions";
 import { findReveal, setViewedImage } from "../state/ui";
 import { imagesReady, promptImages, wholePromptImages, type PromptImage } from "../state/images";
@@ -372,12 +372,13 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const [again, setAgain] = createSignal(0);
     /**
      * It lists work committed on a branch the folder then left: whether the folder has it now is read again as each
-     * later turn ends, as This session and its Turn N are, so the three say the same.
+     * later turn ends, as This session is, and when the folder may have changed behind the session's back
+     * (changedOutside), as its Turn N is: the card and Turn N say the same.
      */
     const [left, setLeft] = createSignal(false);
     const snapshotKey = createMemo(() => {
         const t = p.turn.snapshotId, h = handleFor(p.sessionId);
-        return t === undefined || (h && !sessionReadReady(h)) ? undefined : `${p.sessionId}\0${t}\0${h?.epoch ?? handleVersion()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}\0${left() && h ? lastEnded(h.view.turns) ?? "" : ""}\0${again()}`;
+        return t === undefined || (h && !sessionReadReady(h)) ? undefined : `${p.sessionId}\0${t}\0${h?.epoch ?? handleVersion()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}\0${left() && h ? `${lastEnded(h.view.turns) ?? ""}:${changedOutside()}` : ""}\0${again()}`;
     });
     const [snapshot] = createResource(snapshotKey, (asked, was: { value?: { asked: string; view: GitView } }) => {
         const key = asked.slice(0, asked.lastIndexOf("\0"));

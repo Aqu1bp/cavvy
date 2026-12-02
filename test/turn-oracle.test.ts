@@ -199,9 +199,10 @@ interface Wrote { old: Text; now: Text; turns: number[]; left?: boolean }
 /**
  * A file's mark against the folder's file (`there`; `has`: there is one), as the app says it. `lefts`: its pieces left
  * on branches; `last`: its last piece, which the session's view (`all`) goes by where none is left, or the folder
- * holds each one that is.
+ * holds each one that is: compared exactly, or, where the folder's file is one of those commits' as it is, by
+ * whether it has that piece's lines.
  */
-function markOf(lefts: { old: Text; now: Text }[], last: { now: Text } | undefined, has: boolean, there: Text, all: boolean): "changed" | "gone" | undefined {
+function markOf(lefts: { old: Text; now: Text }[], last: { old: Text; now: Text; left?: boolean } | undefined, has: boolean, there: Text, all: boolean): "changed" | "gone" | undefined {
     const since = (now: Text) => (!has ? (now === undefined ? undefined : "gone") : now !== there ? "changed" : undefined);
     if (!lefts.length) return all && last ? since(last.now) : undefined;
     let held = false, same = false;
@@ -212,7 +213,9 @@ function markOf(lefts: { old: Text; now: Text }[], last: { now: Text } | undefin
         else if (s === "changed" && holds(l.old, l.now, there)) held = true;
         else return s;
     }
-    return held && !same && all && last ? since(last.now) : undefined;
+    if (!all || !last || (!held && !same)) return undefined;
+    if (same) return last.left || holds(last.old, last.now, there) ? undefined : "changed";
+    return since(last.now);
 }
 class Recorded {
     private files = new Map<string, { done: Wrote[]; cur: Wrote; apart?: true }>();

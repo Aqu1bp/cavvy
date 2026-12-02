@@ -159,23 +159,27 @@ export interface TurnOwn {
      * Git couldn't merge then (`paths`), each told once over all those turns, as one turn that did it all would be
      * told (`files`; a path with none: no change). The stopping turn's answer has the conflict's whole block and this
      * one's takes the markers out, so the two add up to every line kept, the other side's too. The session's view
-     * takes these in place of those turns' own for the files; each turn's card stays as it was. `whole`: every such
-     * file is here (none was changed between the turns), so what the stopping turn said of it is settled.
+     * takes these in place of those turns' own for the files; each turn's card stays as it was. `left`: what of those
+     * files is still on a branch the folder left, once it's ended (a commit the rebase went on to replay isn't).
+     * `whole`: every such file is here (none was changed between the turns), so what the stopping turn said of it is
+     * settled. `aside`: the moves of HEAD left out over all those turns, each said once.
      */
-    over?: { since: number; paths: string[]; files: Record<string, OwnFile>; conflicts?: string[]; whole?: true };
+    over?: { since: number; paths: string[]; files: Record<string, OwnFile>; left?: TurnOwn["left"]; conflicts?: string[]; whole?: true; aside?: MoveKind[] };
 }
 
 const validKept = (e: unknown) => e === undefined || (Array.isArray(e) && e.length === 2 && typeof e[0] === "string" && /^[0-7]{5,6}$/.test(e[0]) && typeof e[1] === "string" && OID.test(e[1]));
 const validOwnFiles = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v) && Object.entries(v).every(([path, f]: [string, any]) => safePath(path) && !!f && typeof f === "object" && validKept(f.o) && validKept(f.n) && validKept(f.r) && (f.note === undefined || typeof f.note === "string"));
 const MOVE_KINDS: readonly string[] = ["merge", "pull", "rebase", "checkout", "reset"];
+const validLeft = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((l: any) => !!l && typeof l.at === "string" && OID.test(l.at) && (l.on === undefined || (typeof l.on === "string" && l.on.length <= 256)) && validOwnFiles(l.files)));
 function validOwn(v: any): v is TurnOwn {
     return !!v && typeof v === "object" && v.v === 1 && validOwnFiles(v.files)
-        && (v.left === undefined || (Array.isArray(v.left) && v.left.every((l: any) => !!l && typeof l.at === "string" && OID.test(l.at) && (l.on === undefined || (typeof l.on === "string" && l.on.length <= 256)) && validOwnFiles(l.files))))
+        && validLeft(v.left)
         && (v.aside === undefined || (Array.isArray(v.aside) && v.aside.every((k: unknown) => typeof k === "string" && MOVE_KINDS.includes(k))))
         && (v.conflicts === undefined || (Array.isArray(v.conflicts) && v.conflicts.every((c: unknown) => typeof c === "string")))
         && (v.ambiguous === undefined || v.ambiguous === true)
-        && (v.over === undefined || (!!v.over && Number.isSafeInteger(v.over.since) && Array.isArray(v.over.paths) && v.over.paths.every((c: unknown) => typeof c === "string") && validOwnFiles(v.over.files)
-            && (v.over.conflicts === undefined || (Array.isArray(v.over.conflicts) && v.over.conflicts.every((c: unknown) => typeof c === "string"))) && (v.over.whole === undefined || v.over.whole === true)));
+        && (v.over === undefined || (!!v.over && Number.isSafeInteger(v.over.since) && Array.isArray(v.over.paths) && v.over.paths.every((c: unknown) => typeof c === "string") && validOwnFiles(v.over.files) && validLeft(v.over.left)
+            && (v.over.conflicts === undefined || (Array.isArray(v.over.conflicts) && v.over.conflicts.every((c: unknown) => typeof c === "string"))) && (v.over.whole === undefined || v.over.whole === true)
+            && (v.over.aside === undefined || (Array.isArray(v.over.aside) && v.over.aside.every((k: unknown) => typeof k === "string" && MOVE_KINDS.includes(k))))));
 }
 
 /**
@@ -196,17 +200,37 @@ function markedBy(f: Listed, marks: "all" | "left"): Piece[] {
 /**
  * Of turns' answers in order: per turn, the files another one tells in its place (`cut`: TurnOwn.over, from the turn
  * that began a merge or rebase to the one that ended it), and the turns whose `over` is used (`by`): one whose
- * beginning turn isn't among them is not.
+ * beginning turn isn't among them is not. `moves`: per turn, the turn whose `over` says the moves of HEAD left out
+ * (TurnOwn.over.aside) for all of them, where one does.
  */
-function overridden(parts: readonly { id?: number; over?: TurnOwn["over"] }[]): { cut: (Set<string> | undefined)[]; by: Set<number> } {
+function overridden(parts: readonly { id?: number; over?: TurnOwn["over"] }[]): { cut: (Set<string> | undefined)[]; by: Set<number>; moves: (number | undefined)[] } {
     const cut: (Set<string> | undefined)[] = parts.map(() => undefined), by = new Set<number>();
+    const moves: (number | undefined)[] = parts.map(() => undefined);
     for (const [i, part] of parts.entries()) {
         const from = part.over ? parts.findIndex((p) => p.id === part.over!.since) : -1;
         if (from < 0 || from >= i) continue;
         by.add(i);
         for (let j = from; j <= i; j++) for (const path of part.over!.paths) (cut[j] ??= new Set()).add(path);
+        // (Not where one of those turns also ended an earlier one: each turn's moves are said once.)
+        if (part.over!.aside && moves.slice(from, i + 1).every((m) => m === undefined)) moves.fill(i, from, i + 1);
     }
-    return { cut, by };
+    return { cut, by, moves };
+}
+
+/**
+ * What a turn begins with of the merge or rebase the turn before it left stopped: where that's still under way as it
+ * begins (`under`: the commit being merged then; `rebasing`: a rebase is). The files Git couldn't merge are all those
+ * since it stopped: one settled and staged in a turn between is no longer in Git's list, and is the stop's still.
+ */
+function stopsCarried(before: SnapshotTurn | undefined, under: string | undefined, rebasing: boolean): Pick<SnapshotTurn, "mergeAtStart" | "rebaseAtStart"> {
+    const all = (...lists: (readonly string[] | undefined)[]) => [...new Set(lists.flatMap((l) => l ?? []))].slice(0, MAX_UNMERGED);
+    const merging = before?.merging && under === before.merging.with ? before.merging : undefined;
+    const same = merging && before!.mergeAtStart?.with === merging.with ? before!.mergeAtStart : undefined;
+    const stopped = before && (before.rebasing || (before.rebaseAtStart && !before.concludes)) && rebasing;
+    return {
+        ...(merging ? { mergeAtStart: { head: merging.head, with: merging.with, unmerged: all(same?.unmerged, merging.unmerged), since: merging.since ?? before!.id } } : {}),
+        ...(stopped ? { rebaseAtStart: { since: before!.rebaseAtStart?.since ?? before!.id, unmerged: all(before!.rebaseAtStart?.unmerged, before!.rebasing?.unmerged) } } : {}),
+    };
 }
 
 /** A turn's answer as asked for: `made`, versions worked out for it that aren't stored (it couldn't be kept). */
@@ -1344,7 +1368,6 @@ export class TurnSnapshots {
     private async computeSpan(turn: SnapshotTurn, deadline: number): Promise<{
         changes: Change[];
         syntheticBlobs: Map<string, Buffer>;
-        fromCommitOids: Set<string>;
         aside: MoveKind[];
         conflicts: string[];
         ambiguousReset?: boolean;
@@ -1355,7 +1378,6 @@ export class TurnSnapshots {
     }> {
         const start = turn.start, end = turn.end!;
         const syntheticBlobs = new Map<string, Buffer>();
-        const fromCommitOids = new Set<string>();
         let aside: MoveKind[] = [];
         let conflicts: string[] = [];
         let ambiguousReset = false;
@@ -1530,7 +1552,6 @@ export class TurnSnapshots {
                     const committed = ownCommitBlobs?.get(c.path);
                     if (committed && !sameEntry(c.old, committed)) {
                         overrideNow.set(c.path, committed);
-                        fromCommitOids.add(committed.oid);
                     } else {
                         drop.add(c.path);
                     }
@@ -1571,10 +1592,6 @@ export class TurnSnapshots {
             const now = overrideNow.get(c.path) ?? c.now;
             if (!c.skipped && sameEntry(old, now)) continue;
             if (c.now && now && !sameEntry(c.now, now)) raws.set(c.path, c.now);
-            if (c.fromCommit && old && !syntheticBlobs.has(old.oid)) fromCommitOids.add(old.oid);
-            // A file that ends as it began (what came in was taken out again) was never the session's to keep: it's as
-            // the repository has it.
-            if (now && !rawDiffer.has(c.path) && !syntheticBlobs.has(now.oid)) fromCommitOids.add(now.oid);
             changes.push({
                 path: c.path,
                 old,
@@ -1629,9 +1646,8 @@ export class TurnSnapshots {
                 }
             }
             left = left.filter((l) => l.files.size);
-            for (const l of left) for (const f of l.files.values()) for (const e of [f.old, f.now]) if (e && !syntheticBlobs.has(e.oid)) fromCommitOids.add(e.oid);
         }
-        return { raws, changes, syntheticBlobs, fromCommitOids, aside, conflicts, ...(ambiguousReset ? { ambiguousReset: true } : {}), ...(unread ? { unread: true } : {}), left };
+        return { raws, changes, syntheticBlobs, aside, conflicts, ...(ambiguousReset ? { ambiguousReset: true } : {}), ...(unread ? { unread: true } : {}), left };
     }
 
     /** The session's turns, as the review pane lists them: not those the conversation was rewound to before. */
@@ -1760,18 +1776,16 @@ export class TurnSnapshots {
         delete captured.alsoHere;
         delete captured.ownEdits;
         delete captured.notOurs;
-        // The turn before's unfinished merge, where it's still under way (read only then).
+        // The turn before's unfinished merge or rebase, where it's still under way (read only then). A turn before whose
+        // end isn't recorded yet (this one was asked for as that one ended) says once it is: finish.
+        const gitDir = captured.reflog?.gitDir;
+        const unrecorded = [...this.unrecorded.values()].at(-1);
         let before: SnapshotTurn | undefined;
-        for (const t of this.turns.values()) before = t;
-        const merging = before?.merging && captured.reflog && (await mergeHeadOf(captured.reflog.gitDir)) === before.merging.with ? before.merging : undefined;
-        // So with a rebase it left stopped (or found stopped by a turn before it, and didn't end).
-        const stopped = before && (before.rebasing || (before.rebaseAtStart && !before.concludes)) && captured.reflog && (await rebaseUnderWay(captured.reflog.gitDir)) !== undefined
-            ? { since: before.rebaseAtStart?.since ?? before.id, unmerged: [...new Set([...(before.rebaseAtStart?.unmerged ?? []), ...(before.rebasing?.unmerged ?? [])])].slice(0, MAX_UNMERGED) } : undefined;
-        this.active = {
-            version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured,
-            ...(merging ? { mergeAtStart: { head: merging.head, with: merging.with, unmerged: merging.unmerged, since: merging.since ?? before!.id } } : {}),
-            ...(stopped ? { rebaseAtStart: stopped } : {}),
-        };
+        if (!unrecorded) for (const t of this.turns.values()) before = t;
+        const under = gitDir && (unrecorded || before?.merging) ? await mergeHeadOf(gitDir) : undefined;
+        const rebasing = !!gitDir && (!!unrecorded || !!before?.rebasing || !!(before?.rebaseAtStart && !before.concludes)) && (await rebaseUnderWay(gitDir)) !== undefined;
+        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured, ...stopsCarried(before, under, rebasing) };
+        if (unrecorded) this.owed.set(unrecorded.id, { to: id, under, rebasing });
         this.persist(this.active);
         this.listenForWarming();
     }
@@ -1886,10 +1900,31 @@ export class TurnSnapshots {
         // Its start's listing has served (its end is marked): let it go, as the turn itself is kept.
         this.listedAt.delete(turn.start);
         this.active = undefined;
+        this.unrecorded.set(turn.id, turn);
         return turn;
     }
+    /** Turns that have ended and aren't recorded yet (close, finish), oldest first. */
+    private unrecorded = new Map<number, SnapshotTurn>();
+    /** By such a turn: the one begun meanwhile (`to`), and what was under way as it began (stopsCarried). */
+    private owed = new Map<number, { to: number; under?: string; rebasing: boolean }>();
 
     private async finish(turn: SnapshotTurn) {
+        try {
+            await this.recordEnd(turn);
+        } finally {
+            this.unrecorded.delete(turn.id);
+            // A turn begun before this one's end was recorded: what this one left stopped is told to it now.
+            const owed = this.owed.get(turn.id);
+            this.owed.delete(turn.id);
+            const next = owed && (this.active?.id === owed.to ? this.active : this.unrecorded.get(owed.to));
+            if (next && !this.stopped) {
+                Object.assign(next, stopsCarried(turn, owed.under, owed.rebasing));
+                if (next === this.active && (next.mergeAtStart || next.rebaseAtStart)) this.persist(next);
+            }
+        }
+    }
+
+    private async recordEnd(turn: SnapshotTurn) {
         const captured = turn.end!;
         if (this.stopped) return;
         let changes: Change[] | undefined;
@@ -3930,10 +3965,11 @@ export class TurnSnapshots {
         const span = await this.computeSpan(turn, deadline);
         const kept = (e?: Entry): Kept | undefined => (e ? [e.mode, e.oid] : undefined);
         const file = (old?: Entry, now?: Entry, note?: string, raw?: Entry): OwnFile => ({ ...(old ? { o: kept(old) } : {}), ...(now ? { n: kept(now) } : {}), ...(raw ? { r: kept(raw) } : {}), ...(note ? { note } : {}) });
+        const leftAs = (l: { at: string; on?: string; files: Map<string, { old?: Entry; now?: Entry }> }) => ({ at: l.at, ...(l.on ? { on: l.on } : {}), files: Object.fromEntries([...l.files].sort(([a], [b]) => a.localeCompare(b)).map(([p, f]) => [p, file(f.old, f.now)])) });
         const own: TurnOwn = {
             v: 1,
             files: Object.fromEntries(span.changes.map((c) => [c.path, file(c.old, c.now, c.note, span.raws.get(c.path))])),
-            ...(span.left.length ? { left: span.left.map((l) => ({ at: l.at, ...(l.on ? { on: l.on } : {}), files: Object.fromEntries([...l.files].sort(([a], [b]) => a.localeCompare(b)).map(([p, f]) => [p, file(f.old, f.now)])) })) } : {}),
+            ...(span.left.length ? { left: span.left.map(leftAs) } : {}),
             ...(span.aside.length ? { aside: span.aside } : {}),
             ...(span.conflicts.length ? { conflicts: span.conflicts } : {}),
             ...(span.ambiguousReset ? { ambiguous: true as const } : {}),
@@ -3942,8 +3978,8 @@ export class TurnSnapshots {
         // It ended a merge or rebase an earlier turn left stopped: the files unmerged then, told once over those turns.
         const over = turn.concludes && !span.unread ? await this.concluded(turn, turn.concludes, deadline).catch(() => undefined) : undefined;
         if (over) {
-            own.over = { since: over.since, paths: over.paths, files: Object.fromEntries(over.changes.map((c) => [c.path, file(c.old, c.now, undefined, over.raws.get(c.path))])), ...(over.conflicts.length ? { conflicts: over.conflicts } : {}), ...(over.whole ? { whole: true as const } : {}) };
-            entries.push(...over.changes.flatMap((c) => [c.old, c.now]).filter((e): e is Entry => !!e));
+            own.over = { since: over.since, paths: over.paths, files: Object.fromEntries(over.changes.map((c) => [c.path, file(c.old, c.now, undefined, over.raws.get(c.path))])), ...(over.left.length ? { left: over.left.map(leftAs) } : {}), ...(over.conflicts.length ? { conflicts: over.conflicts } : {}), ...(over.whole ? { whole: true as const } : {}), aside: over.aside };
+            entries.push(...[...over.changes.flatMap((c) => [c.old, c.now]), ...over.left.flatMap((l) => [...l.files.values()].flatMap((f) => [f.old, f.now]))].filter((e): e is Entry => !!e));
             for (const [oid, buf] of over.made) span.syntheticBlobs.set(oid, buf);
         }
         const keep = async (): Promise<boolean> => {
@@ -3966,10 +4002,10 @@ export class TurnSnapshots {
      * The files Git couldn't merge while a merge or rebase was stopped (`c`), over every turn from the one that began it
      * to `turn`, which ended it: as one turn from the first one's start to this one's end would be told (computeSpan),
      * with all their moves of HEAD. Only where that is the same thing: nothing moved HEAD between the turns, and each
-     * file is, where one of them ends and the next begins, the same. A file that isn't is left as the turns told it;
-     * undefined when none can be told this way.
+     * file is, where one of them ends and the next begins, the same. A file that isn't is left as the turns told it
+     * (`paths` may be none). `aside`: the moves of HEAD left out over all those turns, each said once.
      */
-    private async concluded(turn: SnapshotTurn, c: Stops, deadline: number): Promise<{ since: number; paths: string[]; changes: { path: string; old?: Entry; now?: Entry }[]; raws: Map<string, Entry>; conflicts: string[]; whole: boolean; made: Map<string, Buffer> } | undefined> {
+    private async concluded(turn: SnapshotTurn, c: Stops, deadline: number): Promise<{ since: number; paths: string[]; changes: { path: string; old?: Entry; now?: Entry }[]; raws: Map<string, Entry>; conflicts: string[]; whole: boolean; aside: MoveKind[]; left: { at: string; on?: string; files: Map<string, { old?: Entry; now?: Entry }> }[]; made: Map<string, Buffer> } | undefined> {
         const all = [...this.turns.values()];
         const from = all.findIndex((t) => t.id === c.since), to = all.findIndex((t) => t.id === turn.id);
         if (from < 0 || to <= from || !turn.end) return undefined;
@@ -3986,7 +4022,6 @@ export class TurnSnapshots {
             const [was, is] = await Promise.all([this.entriesIn(run[i - 1]!.end!, paths), this.entriesIn(run[i]!.start, paths)]);
             paths = paths.filter((p) => sameEntry(was.get(p), is.get(p)));
         }
-        if (!paths.length) return undefined;
         const moved = run.flatMap((t) => t.moved ?? []);
         const notOurs = [...new Set(run.flatMap((t) => t.notOurs ?? []))];
         const whole: SnapshotTurn = { version: 2, id: turn.id, prompt: "", startedAt: run[0]!.startedAt, endedAt: turn.endedAt, start: run[0]!.start, end: turn.end, ...(moved.length ? { moved } : {}), ...(notOurs.length ? { notOurs } : {}) };
@@ -3995,9 +4030,9 @@ export class TurnSnapshots {
         // (One that couldn't be captured stays as the turns said.)
         const noted = new Set(span.changes.filter((ch) => ch.note).map((ch) => ch.path));
         paths = paths.filter((p) => !noted.has(p) && !theirsIn(run, p));
-        if (!paths.length) return undefined;
         const set = new Set(paths);
-        return { since: c.since, paths, changes: span.changes.filter((ch) => set.has(ch.path)), raws: span.raws, conflicts: span.conflicts.filter((p) => set.has(p)), whole: paths.length === c.unmerged.length, made: span.syntheticBlobs };
+        const left = span.left.map((l) => ({ ...l, files: new Map([...l.files].filter(([p]) => set.has(p))) })).filter((l) => l.files.size);
+        return { since: c.since, paths, changes: span.changes.filter((ch) => set.has(ch.path)), raws: span.raws, conflicts: span.conflicts.filter((p) => set.has(p)), whole: paths.length > 0 && paths.length === c.unmerged.length, aside: span.aside, left, made: span.syntheticBlobs };
     }
 
     /** These versions in this session's own objects: `made` ones written, the rest copied from the repository's. Throws when one can't be. */
@@ -4078,7 +4113,9 @@ export class TurnSnapshots {
         // A file told once over several turns (TurnOwn.over) takes the place of what each of them said of it.
         const told = overridden(parts);
         for (const [i, part] of parts.entries()) {
-            for (const l of part.left ?? []) for (const [path, f] of Object.entries(l.files)) await add(part.n, path, f, { at: l.at, on: l.on ?? l.at.slice(0, 7) });
+            // (What they left of it on a branch too: a commit the rebase went on to replay is in the folder, not left.)
+            const lefts = [...(part.left ?? []).map((l) => ({ ...l, files: Object.entries(l.files).filter(([path]) => !told.cut[i]?.has(path)) })), ...(told.by.has(i) ? (part.over!.left ?? []).map((l) => ({ ...l, files: Object.entries(l.files) })) : [])];
+            for (const l of lefts) for (const [path, f] of l.files) await add(part.n, path, f, { at: l.at, on: l.on ?? l.at.slice(0, 7) });
             for (const [path, f] of Object.entries(part.files)) if (!told.cut[i]?.has(path)) await add(part.n, path, f);
             if (told.by.has(i)) for (const [path, f] of Object.entries(part.over!.files)) await add(part.n, path, f);
         }
@@ -4125,7 +4162,8 @@ export class TurnSnapshots {
         if (!plain(old) || !plain(now) || !plain(other)) return undefined;
         const id = (e?: Entry) => e?.oid ?? "-";
         const key = `${id(old)} ${id(now)} ${id(other)}`;
-        const mode = (other ?? now ?? old)?.mode ?? "100644";
+        // (The mode likewise: the turns' change of it taken out of the later one, where that still has it.)
+        const mode = old && now && other && other.mode === now.mode ? old.mode : ((other ?? now ?? old)?.mode ?? "100644");
         const file = join(this.storage, "joins");
         if (!this.joins) {
             this.joins = new Map();
@@ -4157,6 +4195,8 @@ export class TurnSnapshots {
         if ([a, b, c].every((x) => x.length <= MAX_DIFF_INPUT && textOf(x) !== undefined)) {
             const without = await this.mergeFile(a, b, c, deadline);
             const back = without && (await this.mergeFile(without, a, b, deadline));
+            // Git couldn't say (it took too long, or couldn't run): no answer, and none remembered.
+            if (without === undefined || back === undefined) return undefined;
             if (without && back?.equals(c)) {
                 // Nothing left of a file the turns made: there was none.
                 if (!old && !without.length) answer = "-";
@@ -4220,17 +4260,18 @@ export class TurnSnapshots {
 
     /**
      * `git merge-file -p current base other`: what `current` becomes with the change from `base` to `other` made to it.
-     * Undefined on a conflict, or when Git can't say. It reads three files in a folder of its own and no repository;
+     * Null on a conflict; undefined when Git can't say. It reads three files in a folder of its own and no repository;
      * the person's merge settings aren't read (they'd change what a conflict looks like, not whether there is one).
      */
-    private async mergeFile(current: Buffer, base: Buffer, other: Buffer, deadline: number): Promise<Buffer | undefined> {
+    private async mergeFile(current: Buffer, base: Buffer, other: Buffer, deadline: number): Promise<Buffer | null | undefined> {
         this.ensure();
         const dir = join(this.storage, `merge-${randomBytes(6).toString("hex")}`);
         await mkdir(dir, { mode: 0o700 });
         try {
             await Promise.all([writeFile(join(dir, "current"), current, { mode: 0o600 }), writeFile(join(dir, "base"), base, { mode: 0o600 }), writeFile(join(dir, "other"), other, { mode: 0o600 })]);
             const r = await git(dir, ["merge-file", "-p", "current", "base", "other"], { deadline, maxBytes: 3 * MAX_DIFF_INPUT + 1024, privateEnv: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: dirname(dir) } });
-            return r.code === 0 && !r.cut ? r.out : undefined;
+            // (Its exit code is the number of conflicts, up to 127; anything else is an error.)
+            return r.cut ? undefined : r.code === 0 ? r.out : r.code >= 1 && r.code <= 127 ? null : undefined;
         } catch {
             return undefined;
         } finally {
@@ -4283,18 +4324,22 @@ export class TurnSnapshots {
      * commit's and hasn't every line of the work either (holds: counted, as where the work is listed): on several
      * branches, while that's so of any one. Once the folder has it (the branch merged or switched back to, whatever
      * was written in the file since), the file goes by its last piece like any other: in the session's view, that
-     * compared exactly, unless the folder's file is one of those commits' as it is; in a turn's, no mark.
+     * compared exactly (where the folder's file is one of those commits' as it is: by whether it has that piece's
+     * lines); in a turn's, no mark.
      */
     private async markOf(folder: string, f: Listed, marks: "all" | "left", linked: Map<string, boolean>, made: ReadonlyMap<string, Buffer>): Promise<"changed" | "gone" | undefined> {
         let held = false, same = false;
         for (const piece of markedBy(f, marks)) {
             const since = await this.sinceOf(folder, f.path, piece.now, linked, { raw: piece.raw, left: !!piece.at }).catch(() => undefined);
-            if (!since) same = true;
+            if (!since) same ||= !!piece.at;
             else if (since === "changed" && piece.at && (await this.heldIn(folder, f.path, piece, made).catch(() => false))) held = true;
             else return since;
         }
         const last = f.pieces.at(-1);
-        if (!held || same || marks !== "all" || !last) return undefined;
+        if (marks !== "all" || !last || (!held && !same)) return undefined;
+        // (One of those commits' file as it is: nothing was written in it since, and what's asked is whether it has
+        // what the session left in the folder.)
+        if (same) return last.at || (await this.heldIn(folder, f.path, last, made).catch(() => false)) ? undefined : "changed";
         return this.sinceOf(folder, f.path, last.now, linked, { raw: last.raw, left: !!last.at }).catch(() => undefined);
     }
 
@@ -4306,6 +4351,8 @@ export class TurnSnapshots {
         const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES).catch(() => undefined))?.buf;
         const side = piece.now ?? piece.old;
         if (!buf || !side) return false;
+        // A change of the file's mode is there only while the folder's file has that mode.
+        if (piece.old && piece.now && piece.old.mode !== piece.now.mode && (st.mode & 0o111 ? "100755" : "100644") !== piece.now.mode) return false;
         const there: Entry = { mode: side.mode, oid: blobId(buf, side.oid.length === 64 ? "sha256" : "sha1") };
         // Asked once for the same three versions: a view read again reads the folder's file, and no more.
         const key = `${piece.old?.oid ?? "-"} ${piece.now?.oid ?? "-"} ${there.oid}`;
@@ -4491,10 +4538,9 @@ export class TurnSnapshots {
             return out;
         }
         const nth = (t: SnapshotTurn) => turns.indexOf(t) + 1;
-        // A turn with no capture at one end has no answer, and one cut off before its end none either (the last may
-        // still be running): nothing of theirs is listed, and the view says which.
-        const last = ended.at(-1)!;
-        const without = turns.filter((t) => (t.end ? !t.start.tree || !t.end.tree : t.id < last.id)).map(nth);
+        // A turn with no capture at one end has no answer, and one cut off before its end none either (not the one
+        // that's running): nothing of theirs is listed, and the view says which.
+        const without = turns.filter((t) => (t.end ? !t.start.tree || !t.end.tree : t.id !== this.active?.id)).map(nth);
         const whole = ended.filter((t) => t.start.tree && t.end!.tree);
         if (!whole.length) {
             out.incomplete = true;
@@ -4535,7 +4581,8 @@ export class TurnSnapshots {
         const omissions = Object.entries(Object.assign({}, ...whole.flatMap((t) => [t.start.skipped, t.end!.skipped])) as Record<string, string>);
         for (const [path, reason] of omissions.slice(0, 20)) out.notes!.push(`Not captured: ${path}: ${reason}`);
         if (omissions.length > 20) out.notes!.push(`${omissions.length - 20} other paths were not captured.`);
-        const setAside = setAsideLine(parts.flatMap((p) => p.own.aside ?? []));
+        // (The moves of a merge or rebase that ran through several turns: as one turn that did it all would say them.)
+        const setAside = setAsideLine(parts.flatMap((p, i) => (told.moves[i] === undefined ? (p.own.aside ?? []) : told.moves[i] === i ? p.own.over!.aside! : [])));
         if (setAside) out.setAside = setAside;
         // (What a turn said of a file that's told over several turns instead goes with it: what that telling says stands.)
         out.notes!.push(...this.ownNotes(parts.map((p, i) => (told.cut[i] ? { ...p.own, conflicts: [...(p.own.conflicts ?? []).filter((c) => !told.cut[i]!.has(c)), ...(told.by.has(i) ? (p.own.over!.conflicts ?? []) : [])] } : p.own)), unread));
