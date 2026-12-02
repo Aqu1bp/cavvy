@@ -1671,4 +1671,58 @@ describe("table of cases — all four surfaces agree", () => {
         const session = await snapshots.changes({ scope: "session" });
         expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 1], ["c.txt", 1, 0]]);
     });
+
+    test("62. a file a turn made, with lines added to it by hand between turns: the session's lines are the turn's only", async () => {
+        // Not committed at all; and committed by the turn, the lines by hand in a commit of their own.
+        for (const committed of [false, true]) {
+            const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "b.txt": "b1\n" });
+            await snapshots.begin(1, "a new file");
+            write(cwd, "n.txt", "n1\nn2\nn3\n");
+            if (committed) {
+                git(cwd, ["add", "-A"]);
+                git(cwd, ["commit", "-q", "-m", "t1"]);
+            }
+            await snapshots.end();
+            write(cwd, "n.txt", "n1\nn2\nn3\nhand1\nhand2\n");
+            if (committed) git(cwd, ["commit", "-q", "-am", "By hand"]);
+            await snapshots.begin(2, "another file");
+            write(cwd, "b.txt", "b1\nt2\n");
+            await snapshots.end();
+            const session = await snapshots.changes({ scope: "session" });
+            expect([committed, session.files.map((f) => [f.path, f.added, f.removed])]).toEqual([committed, [["b.txt", 1, 0], ["n.txt", 3, 0]]]);
+        }
+    });
+
+    test("63. the session's commit, then a fast-forward to a commit made on top of it elsewhere that changes the same file: its lines stay the session's", async () => {
+        // The file: made by the turn; there before, the turn adding lines at its end and the other commit right after
+        // them, or changing its first line. The fast-forward: by hand between turns, or by the next turn.
+        for (const [name, before, mine, theirs, counts] of [
+            ["made by the turn", undefined, "n1\nn2\nn3\n", "n1\nn2\nn3\nup1\nup2\n", [3, 0]],
+            ["lines after its lines", "n1\nn2\n", "n1\nn2\nt1\nt2\n", "n1\nn2\nt1\nt2\nup1\n", [2, 0]],
+            ["its first line", "n1\nn2\n", "n1\nn2\nt1\nt2\n", "N1\nn2\nt1\nt2\n", [2, 0]],
+        ] as const) {
+            for (const byTurn of [false, true]) {
+                const { base, cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "b.txt": "b1\n", ...(before ? { "n.txt": before } : {}) });
+                await snapshots.begin(1, "commit lines");
+                write(cwd, "n.txt", mine);
+                git(cwd, ["add", "-A"]);
+                git(cwd, ["commit", "-q", "-m", "t1"]);
+                await snapshots.end();
+                // Elsewhere (another checkout, as after a push): a commit on top of the session's.
+                const other = join(base, "other");
+                git(cwd, ["worktree", "add", "-q", "-b", "up", other]);
+                write(other, "n.txt", theirs);
+                git(other, ["commit", "-q", "-am", "Up"]);
+                if (!byTurn) git(cwd, ["merge", "-q", "--ff-only", "up"]);
+                await snapshots.begin(2, "another file");
+                if (byTurn) git(cwd, ["merge", "-q", "--ff-only", "up"]);
+                write(cwd, "b.txt", "b1\nt2\n");
+                await snapshots.end();
+                const session = await snapshots.changes({ scope: "session" });
+                expect([name, byTurn, session.files.map((f) => [f.path, f.added, f.removed])]).toEqual([name, byTurn, [["b.txt", 1, 0], ["n.txt", ...counts]]]);
+                const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
+                expect([name, byTurn, turn.files.map((f) => [f.path, f.added, f.removed])]).toEqual([name, byTurn, [["b.txt", 1, 0]]]);
+            }
+        }
+    });
 });
