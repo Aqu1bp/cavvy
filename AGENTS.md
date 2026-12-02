@@ -7,7 +7,7 @@ Several agents work on this repository at the same time. These rules keep you ou
 - Before writing code, write down what the user will see in each case, failures included, then build to match it, even when an existing mechanism would be quicker. For example, if a steer message never reaches the model, the chat must not say "Steered in".
 - Don't guess what you can look up. To know whether a CLI read a message, check its session file rather than inferring it.
 - A claim that affects a decision (a cost, a risk, "this is faster", "this is safe") is backed by code you read or a measurement you ran, and says which. If you couldn't check it, say it's unchecked and don't base a recommendation on it. A sub-agent's or a reviewer's finding is a claim too: open the file and line it cites, or rerun its command, before you act on it.
-- Put logic both apps need in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`) so the terminal and the GUI both get it. The front ends only show it.
+- Put logic both apps need in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`, `src/backends`, `src/browser`, `src/simulator`) so the terminal and the GUI both get it. The front ends only show it.
 
 ## UI copy
 
