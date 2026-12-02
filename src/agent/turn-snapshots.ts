@@ -1662,6 +1662,8 @@ export class TurnSnapshots {
             t.rewound = true;
             this.persist(t);
         }
+        // (One whose end is being recorded: that record, written once it's done, says so too.)
+        for (const t of this.unrecorded.values()) if (t.id >= from) t.rewound = true;
     }
 
     /** Every path a turn changed (worked out again only when a turn's been added: it's asked after every edit). */
@@ -1769,7 +1771,7 @@ export class TurnSnapshots {
 
     private async open(id: number, prompt: string, captured: TurnCapture | undefined) {
         if (!captured || this.stopped) return; // Not a repository, or this session was let go.
-        if (this.active) await this.finish(this.close(structuredClone(captured)));
+        if (this.active) await this.finish(await this.readStops(this.close(structuredClone(captured))));
         if (this.stopped) return;
         // What the turn before worked in is that turn's, not part of this one's start.
         delete captured.worked;
@@ -1814,7 +1816,8 @@ export class TurnSnapshots {
             // No turn starts here: only the worktrees this one reached are looked at.
             const captured = await this.marks(await this.capture(true, wroteNothing(reached)), reached, false, at);
             if (this.stopped) return;
-            const ended = this.close(captured ?? { incomplete: true, notes: ["The repository is no longer available."], skipped: pathMap(), durationMs: 0 }, at);
+            // What it leaves stopped is read here, before a turn asked for meanwhile can begin and end it.
+            const ended = await this.readStops(this.close(captured ?? { incomplete: true, notes: ["The repository is no longer available."], skipped: pathMap(), durationMs: 0 }, at));
             // Queued now, before this resolves: settled() finds it.
             finished = this.record(() => this.finish(ended));
         }).then(() => finished).finally(() => { this.ending--; });
@@ -1903,6 +1906,28 @@ export class TurnSnapshots {
         this.unrecorded.set(turn.id, turn);
         return turn;
     }
+    /**
+     * A merge or rebase under way in the folder as a turn's closing capture is taken (stopsAt), for `finish`: nothing
+     * but three looks at the repository's own folder where none is; Git is asked (for where HEAD is and the files it
+     * couldn't merge) only where one is, and it began in the turn or the turn before left it.
+     */
+    private async readStops(turn: SnapshotTurn): Promise<SnapshotTurn> {
+        const to = turn.end?.reflog, root = turn.start.root;
+        if (!to || this.stopped) return turn;
+        const read: { merge?: { mtimeMs: number; under?: Merging }; rebase?: { mtimeMs: number; stopped?: string; unmerged?: string[] } } = {};
+        const [merging, rebasing] = await Promise.all([lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined), rebaseUnderWay(to.gitDir).catch(() => undefined)]);
+        if (merging) read.merge = { mtimeMs: merging.mtimeMs, ...(root && (merging.mtimeMs >= turn.startedAt - 2000 || turn.mergeAtStart) ? { under: await this.mergeUnderWay(root, to.gitDir, Date.now() + 5000).catch(() => undefined) } : {}) };
+        if (rebasing !== undefined) {
+            read.rebase = { mtimeMs: rebasing };
+            if (rebasing >= turn.startedAt - 2000) {
+                const stopped = (await readFile(join(to.gitDir, "REBASE_HEAD"), "utf-8").catch(() => "")).trim();
+                if (OID.test(stopped) && root) Object.assign(read.rebase, { stopped, unmerged: await this.unmergedIn(root, Date.now() + 5000).catch(() => undefined) });
+            }
+        }
+        this.stopsAt.set(turn, read);
+        return turn;
+    }
+    private stopsAt = new WeakMap<SnapshotTurn, { merge?: { mtimeMs: number; under?: Merging }; rebase?: { mtimeMs: number; stopped?: string; unmerged?: string[] } }>();
     /** Turns that have ended and aren't recorded yet (close, finish), oldest first. */
     private unrecorded = new Map<number, SnapshotTurn>();
     /** By such a turn: the one begun meanwhile (`to`), and what was under way as it began (stopsCarried). */
@@ -1957,12 +1982,14 @@ export class TurnSnapshots {
         // turn: what that put in the folder was there as it started (2 s: a file clock coarser than ours).
         // What Git merged by itself isn't the turn's (classifyReflogMoves): said only where there are files it couldn't
         // merge, or which those are couldn't be kept.
-        const merging = to && (changes?.length || turn.mergeAtStart) ? await lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined) : undefined;
+        // (What was under way is as its closing capture found it, not as it is by now: the next turn may have begun.)
+        const stops = this.stopsAt.get(turn) ?? {};
+        const merging = to && (changes?.length || turn.mergeAtStart) ? stops.merge : undefined;
         let began = !!merging && merging.mtimeMs >= turn.startedAt - 2000;
         /** The turn before's merge is still the one under way (or which one is couldn't be read). */
         let still = !!merging;
         if (merging && to && turn.start.root && (began || turn.mergeAtStart)) {
-            const under = await this.mergeUnderWay(turn.start.root, to.gitDir, Date.now() + 5000).catch(() => undefined);
+            const under = merging.under;
             // (The turn before's, still: not begun here, however close the two turns were.)
             if (under && under.with === turn.mergeAtStart?.with) began = false;
             else if (under) still = false;
@@ -1970,16 +1997,14 @@ export class TurnSnapshots {
         }
         // An earlier turn's stopped merge or rebase that isn't under way any more: this turn concluded it, or gave it up.
         if (to && turn.mergeAtStart?.since !== undefined && !still) turn.concludes = { since: turn.mergeAtStart.since, unmerged: turn.mergeAtStart.unmerged };
-        else if (to && turn.rebaseAtStart && (await rebaseUnderWay(to.gitDir)) === undefined) turn.concludes = turn.rebaseAtStart;
+        else if (to && turn.rebaseAtStart && !stops.rebase) turn.concludes = turn.rebaseAtStart;
         if (began && changes?.length && !(turn.merging && !turn.merging.unmerged.length && this.hasReflogTracking(turn))) captured.notes.push(NOTE_UNFINISHED_MERGE);
         // So with a rebase stopped part-way (on a conflict, to edit) that went on during the turn.
-        const rebasing = changes?.length && to ? await rebaseUnderWay(to.gitDir) : undefined;
-        if (rebasing !== undefined && rebasing >= turn.startedAt - 2000) {
+        const rebasing = changes?.length && to ? stops.rebase : undefined;
+        if (rebasing && rebasing.mtimeMs >= turn.startedAt - 2000) {
             captured.notes.push(NOTE_UNFINISHED_REBASE);
             // The commit it stopped on (REBASE_HEAD, where a conflict stopped it), for what of it is in the folder.
-            const stopped = (await readFile(join(to!.gitDir, "REBASE_HEAD"), "utf-8").catch(() => "")).trim();
-            const unmerged = OID.test(stopped) && turn.start.root ? await this.unmergedIn(turn.start.root, Date.now() + 5000).catch(() => undefined) : undefined;
-            if (unmerged) turn.rebasing = { stopped, unmerged };
+            if (rebasing.stopped && rebasing.unmerged) turn.rebasing = { stopped: rebasing.stopped, unmerged: rebasing.unmerged };
         }
         // The other worktrees it worked in, summed up when its end was captured (marks).
         if (captured.worked?.length) turn.places = captured.worked;
@@ -4149,6 +4174,8 @@ export class TurnSnapshots {
 
     /** What `git merge-file` made of three versions before, by their blob ids: a version's id, "-" (no file), or "x" (they don't join). */
     private joins?: Map<string, string>;
+    /** How often Git couldn't say whether versions join: a view made meanwhile is made again the next time. */
+    private unanswered = 0;
 
     /**
      * `other` (the version a later turn began from) without the change from `old` to `now` (what the turns before it
@@ -4196,7 +4223,7 @@ export class TurnSnapshots {
             const without = await this.mergeFile(a, b, c, deadline);
             const back = without && (await this.mergeFile(without, a, b, deadline));
             // Git couldn't say (it took too long, or couldn't run): no answer, and none remembered.
-            if (without === undefined || back === undefined) return undefined;
+            if (without === undefined || back === undefined) return void this.unanswered++;
             if (without && back?.equals(c)) {
                 // Nothing left of a file the turns made: there was none.
                 if (!old && !without.length) answer = "-";
@@ -4339,7 +4366,7 @@ export class TurnSnapshots {
         if (marks !== "all" || !last || (!held && !same)) return undefined;
         // (One of those commits' file as it is: nothing was written in it since, and what's asked is whether it has
         // what the session left in the folder.)
-        if (same) return last.at || (await this.heldIn(folder, f.path, last, made).catch(() => false)) ? undefined : "changed";
+        if (same) return last.at || !(await this.sinceOf(folder, f.path, last.now, linked, { raw: last.raw }).catch(() => undefined)) || (await this.heldIn(folder, f.path, last, made).catch(() => false)) ? undefined : "changed";
         return this.sinceOf(folder, f.path, last.now, linked, { raw: last.raw, left: !!last.at }).catch(() => undefined);
     }
 
@@ -4593,7 +4620,9 @@ export class TurnSnapshots {
         let fine = kept && !unread;
         try {
             await this.ensureLocated(deadline);
+            const asked = this.unanswered;
             const listed = had?.listed ?? (await this.fold(parts.map((p) => ({ n: p.n, id: p.id, files: p.own.files, left: p.own.left, over: p.own.over })), deadline, made));
+            if (this.unanswered !== asked) fine = false;
             if (had) {
                 // Drawn before from the same answers: only the folder is looked at again.
                 Object.assign(out, { files: had.out.files.map((f) => { const { since: _, ...rest } = f; return rest; }), added: had.out.added, removed: had.out.removed, more: had.out.more, snapshotAvailable: true });

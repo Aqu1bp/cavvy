@@ -2,7 +2,7 @@
 // Every case asserts that all four surfaces — header chip (session summary), session view, turn card (turn summary),
 // and Turn N view — agree on files, +added / −removed counts, diff hunks, and set-aside notes.
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { isolate } from "./helpers/isolate";
 import { mergeText3, readReflogEntries, setAsideLine } from "../src/agent/turn-baseline";
@@ -3563,5 +3563,84 @@ describe("table of cases — all four surfaces agree", () => {
         const shown = new GitHandles().shown(info, "/tmp/wt");
         expect(JSON.stringify(shown)).not.toContain(secret);
         expect(shown.files[0]!.pieces![0]!.label.startsWith("On ")).toBe(true);
+    });
+
+    test("124. the next turn ends a merge or rebase before the stopping turn's end is recorded: what was under way is as that turn's closing capture found it", async () => {
+        const thirty = (at: number, text: string) => Array.from({ length: 30 }, (_, i) => (i + 1 === at ? text : `r${i + 1}`)).join("\n") + "\n";
+        for (const kind of ["merge", "rebase"] as const) {
+            const { cwd, snapshots } = setupRepo({ "r.txt": thirty(0, "") });
+            git(cwd, ["switch", "-q", "-c", "side"]);
+            write(cwd, "r.txt", thirty(5, "SIDE 5"));
+            git(cwd, ["commit", "-q", "-am", "Side"]);
+            git(cwd, ["switch", "-q", "main"]);
+            await snapshots.begin(1, "line 5 replaced, committed; it stops");
+            write(cwd, "r.txt", thirty(5, "TURN 5"));
+            git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+            expect(git(cwd, [kind, "side"], false).code).not.toBe(0);
+            const ending = snapshots.end();
+            await snapshots.begin(2, "settle it with both lines");
+            // Settled and ended at once, with the first turn's end not recorded yet.
+            write(cwd, "r.txt", thirty(5, "TURN 5\nSIDE 5"));
+            git(cwd, ["add", "-A"]);
+            git(cwd, kind === "merge" ? ["commit", "-q", "--no-edit"] : ["rebase", "--continue"], true, { GIT_EDITOR: "true" });
+            await ending;
+            await snapshots.end();
+            const NOTE = `May include changes from an unfinished ${kind}.`;
+            for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+                const [one, session] = [await s.changes({ scope: "turn", turnId: 1 }), await s.changes({ scope: "session" })];
+                expect([kind, counts(one), (one.notes ?? []).includes(NOTE), counts(session), (session.notes ?? []).filter((n) => /unfinished/.test(n))]).toEqual([kind, [["r.txt", 5, 1]], true, [["r.txt", 1, 0]], []]);
+            }
+        }
+    });
+
+    test("125. a rewind while a turn's end is being recorded takes that turn away too", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "b.txt": "b1\n" });
+        await snapshots.begin(1, "a line");
+        write(cwd, "a.txt", "a1\nturn 1\n");
+        const ending = snapshots.end();
+        await snapshots.begin(2, "another");
+        snapshots.rewound(1);
+        await ending;
+        await snapshots.settled();
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) expect(s.shown().map((t) => t.id)).toEqual([]);
+    });
+
+    test("126. a link the session left on a branch and made again in the folder, which has it: not marked", async () => {
+        const { cwd, snapshots } = setupRepo({ "l.txt": "l1\n", "t.txt": "t1\n" });
+        const link = () => {
+            rmSync(join(cwd, "l.txt"));
+            symlinkSync("t.txt", join(cwd, "l.txt"));
+        };
+        await snapshots.begin(1, "a link in the file's place, committed on a branch, back to main");
+        git(cwd, ["switch", "-q", "-c", "x"]);
+        link();
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Link"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.end();
+        write(cwd, "l.txt", "l1\nby hand\n");
+        await snapshots.begin(2, "the link again, in the folder");
+        link();
+        await snapshots.end();
+        const session = await snapshots.changes({ scope: "session", full: true });
+        expect([session.files.map((f) => [f.path, f.pieces?.length]), marks(session), marks(await snapshots.changes({ scope: "turn", turnId: 1 }))]).toEqual([[["l.txt", 2]], {}, {}]);
+    });
+
+    test("127. a view made while Git couldn't say whether two turns' changes join is made again the next time", async () => {
+        const thirty = (changed: Record<number, string>) => Array.from({ length: 30 }, (_, i) => changed[i + 1] ?? `f${i + 1}`).join("\n") + "\n";
+        const { cwd, snapshots } = setupRepo({ "f.txt": thirty({}) });
+        await snapshots.begin(1, "line 3");
+        write(cwd, "f.txt", thirty({ 3: "turn 1" }));
+        await snapshots.end();
+        write(cwd, "f.txt", thirty({ 3: "turn 1", 15: "by hand" }));
+        await snapshots.begin(2, "line 27");
+        write(cwd, "f.txt", thirty({ 3: "turn 1", 15: "by hand", 27: "turn 2" }));
+        await snapshots.end();
+        const asked = (snapshots as any).mergeFile;
+        (snapshots as any).mergeFile = async () => undefined;
+        const apart = await snapshots.changes({ scope: "session" });
+        (snapshots as any).mergeFile = asked;
+        const joined = await snapshots.changes({ scope: "session" });
+        expect([apart.files[0]!.pieces?.length, joined.files[0]!.pieces?.length, counts(joined)]).toEqual([2, undefined, [["f.txt", 2, 2]]]);
     });
 });
