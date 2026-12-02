@@ -1217,6 +1217,7 @@ export class TurnSnapshots {
         setAside?: string;
         conflicts: string[];
         ambiguousReset?: boolean;
+        unread?: boolean;
         unrecordedTurns: boolean;
     }> {
         const root = start.root ?? this.root ?? this.cwd;
@@ -1225,6 +1226,7 @@ export class TurnSnapshots {
         let setAside: string | undefined;
         let conflicts: string[] = [];
         let ambiguousReset = false;
+        let unread = false;
 
         const firstTurn = turns[0]!;
         const trackedTurns = turns.filter((t) => this.hasReflogTracking(t));
@@ -1413,6 +1415,7 @@ export class TurnSnapshots {
                     setAside = setAsideLine(transported.applied);
                     conflicts = transported.conflicts;
                     ambiguousReset = !!transported.ambiguousReset;
+                    unread = !!transported.unread;
                 }
             }
         }
@@ -1529,7 +1532,7 @@ export class TurnSnapshots {
         conflicts = conflicts.filter((p) => keptPaths.has(p));
         void hasExternalMoves;
         void root;
-        return { changes, syntheticBlobs, fromCommitOids, setAside, conflicts, ...(ambiguousReset ? { ambiguousReset: true } : {}), unrecordedTurns };
+        return { changes, syntheticBlobs, fromCommitOids, setAside, conflicts, ...(ambiguousReset ? { ambiguousReset: true } : {}), ...(unread ? { unread: true } : {}), unrecordedTurns };
     }
 
     /** The session's turns, as the review pane lists them: not those the conversation was rewound to before. */
@@ -3769,6 +3772,7 @@ export class TurnSnapshots {
             if (span.conflicts.length === 1) out.notes!.push(`May include merged-in lines in ${span.conflicts[0]}.`);
             else if (span.conflicts.length > 1) out.notes!.push(`May include merged-in lines in ${span.conflicts.length} files.`);
             if (span.ambiguousReset) out.notes!.push("May include changes from a reset.");
+            if (span.unread) out.notes!.push("May include merged-in lines: Git couldn't be read.");
             await this.renderSpan(out, span, turn.start.root ?? this.cwd, req, deadline, { sessionBlobs: false });
         } catch (e) {
             out.incomplete = true;
@@ -3887,6 +3891,7 @@ export class TurnSnapshots {
             if (span.conflicts.length === 1) out.notes!.push(`May include merged-in lines in ${span.conflicts[0]}.`);
             else if (span.conflicts.length > 1) out.notes!.push(`May include merged-in lines in ${span.conflicts.length} files.`);
             if (span.ambiguousReset) out.notes!.push("May include changes from a reset.");
+            if (span.unread) out.notes!.push("May include merged-in lines: Git couldn't be read.");
             await this.renderSpan(out, span, start.root ?? this.cwd, req, deadline, { sessionBlobs: true, onMissing: () => { whole = false; } });
         } catch (e) {
             whole = false;

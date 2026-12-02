@@ -177,6 +177,8 @@ export interface TransportResult {
     conflicts: string[];
     /** True when a reset to an ancestor could not be distinguished between `--soft`/`--mixed` and `--hard`. */
     ambiguousReset?: boolean;
+    /** Git couldn't say what a move brought in (the repository can't be read, or time ran out): it may be counted. */
+    unread?: boolean;
     /** Recorded reset mode decisions (`base:theirs` -> apply/skip/ambiguous). */
     resets?: Record<string, ResetDecision>;
     /** Paths committed by the turn's own commits (after external moves) — used for filtered files that can't be byte-compared. */
@@ -532,11 +534,16 @@ export async function diffTreeEntries(
     b: string,
     deadline: number,
     pin?: { gitDir: string; real: string },
+    /** Called where Git couldn't say (the answer is then empty, as for two commits alike). */
+    onFail?: () => void,
 ): Promise<Map<string, TreeChange>> {
     const out = new Map<string, TreeChange>();
     if (a === b) return out;
     const r = await runGit(cwd, ["diff-tree", "-r", "-z", "--no-renames", "--raw", "--no-abbrev", a, b], deadline, pin).catch(() => undefined);
-    if (!r || r.code || r.cut) return out;
+    if (!r || r.code || r.cut) {
+        onFail?.();
+        return out;
+    }
     const parts = r.out.toString("utf-8").split("\0");
     for (let i = 0; i + 1 < parts.length; i += 2) {
         const meta = parts[i]!;
@@ -576,8 +583,19 @@ export function mergeText3(
     if (ours === theirs) return ours;
 
     const baseLines = splitLines(base);
-    const editsA = extractEdits(diffLines(base, ours));
-    const editsB = extractEdits(diffLines(base, theirs));
+    const opsA = diffLines(base, ours), opsB = diffLines(base, theirs);
+    // One side's changes are all among the other's (the same commit reached both, and one has more since): the other,
+    // whole. That is so when the lines changed from the base to it are those changed to the first and from there on,
+    // and no fewer. Edit by edit below, the same change may be read as two (settleEdits) and put in twice.
+    const changed = (ops: ReturnType<typeof diffLines>) => ops.reduce((n, op) => n + (op.type === "equal" ? 0 : 1), 0);
+    const a = changed(opsA), b = changed(opsB);
+    if (a && b && a !== b) {
+        const apart = changed(diffLines(ours, theirs));
+        if (b === a + apart) return theirs;
+        if (a === b + apart) return ours;
+    }
+    const editsA = settleEdits(extractEdits(opsA), baseLines);
+    const editsB = settleEdits(extractEdits(opsB), baseLines);
 
     const out: string[] = [];
     let cursor = 0;
@@ -657,6 +675,80 @@ export function mergeText3(
     return out.join("\n") + (nl ? "\n" : "");
 }
 
+/**
+ * `ours` is a start state and `base` the file over it, with the lines the turns added and without the ones they took
+ * out. What `theirs` (the person, between turns) did to the base, done to ours, line by line of the base:
+ *
+ * - a line theirs added comes in where it put it, and one of ours it took out goes;
+ * - a line the turns added that it changed (as many lines put as taken, so line for line) is its own from then on,
+ *   and comes in. One it took out is gone, and nothing changes in ours for it;
+ * - a line the turns put in place of one of ours that it changed again is still the turns' change, as it is now: ours
+ *   keeps the line that was there;
+ * - the rest of ours stays, the lines the turns took out among it.
+ *
+ * mergeText3 gives up where a change of theirs touches lines the turns changed, which is every change inside a file
+ * they made. This always has an answer: it never has to weigh one side's lines against the other's.
+ */
+export function carryOnto(base: string, ours: string, theirs: string): string {
+    const lines = splitLines(base), n = lines.length;
+    /** Per line of the base: whether ours has it, or has others in its place. Before each (and after the last): the lines only ours has there. */
+    const kept = new Array<boolean>(n).fill(false), instead = new Array<boolean>(n).fill(false);
+    const only: string[][] = Array.from({ length: n + 1 }, () => []);
+    let at = 0;
+    let mine: { gone: number[]; put: number } | undefined;
+    const closeMine = () => {
+        if (mine?.put) for (const i of mine.gone) instead[i] = true;
+        mine = undefined;
+    };
+    for (const op of diffLines(base, ours)) {
+        if (op.type === "equal") {
+            closeMine();
+            kept[at++] = true;
+            continue;
+        }
+        mine ??= { gone: [], put: 0 };
+        if (op.type === "del") mine.gone.push(at++);
+        else {
+            only[mine.gone[0] ?? at]!.push(op.line);
+            mine.put++;
+        }
+    }
+    closeMine();
+    const taken = new Array<boolean>(n).fill(false);
+    const added: string[][] = Array.from({ length: n + 1 }, () => []);
+    at = 0;
+    let run: { gone: number[]; put: { line: string; at: number }[] } | undefined;
+    const close = () => {
+        // Put in place of as many: each for the line it stands where.
+        const paired = run && run.gone.length === run.put.length;
+        run?.put.forEach((x, j) => {
+            if (!paired || !instead[run!.gone[j]!]) added[x.at]!.push(x.line);
+        });
+        run = undefined;
+    };
+    for (const op of diffLines(base, theirs)) {
+        if (op.type === "equal") {
+            close();
+            at++;
+            continue;
+        }
+        run ??= { gone: [], put: [] };
+        if (op.type === "del") {
+            run.gone.push(at);
+            taken[at++] = true;
+        } else run.put.push({ line: op.line, at });
+    }
+    close();
+    const out: string[] = [];
+    for (let i = 0; i <= n; i++) {
+        out.push(...only[i]!, ...added[i]!);
+        if (i < n && kept[i] && !taken[i]) out.push(lines[i]!);
+    }
+    if (!out.length) return "";
+    const oursNl = ours.endsWith("\n"), theirsNl = theirs.endsWith("\n");
+    return out.join("\n") + ((ours === "" || oursNl === theirsNl || oursNl === base.endsWith("\n") ? theirsNl : oursNl) ? "\n" : "");
+}
+
 interface EditSpan {
     /** 0-based start line index in `base`. */
     start: number;
@@ -697,6 +789,31 @@ function extractEdits(ops: ReturnType<typeof diffLines>): EditSpan[] {
         }
     }
     if (cur) edits.push(cur);
+    return edits;
+}
+
+/**
+ * Lines put in or taken out among lines like them (blank lines, closing braces) can be said to be any of several: the
+ * diff picks one, and not the same one for the same change in two files that differ elsewhere. Each such edit is moved
+ * as far up as it goes, so that a change both sides made is the same edit on both, and is merged once.
+ */
+function settleEdits(edits: EditSpan[], base: readonly string[]): EditSpan[] {
+    let floor = 0;
+    for (const e of edits) {
+        if (e.start === e.end) {
+            while (e.start > floor && e.lines.length && base[e.start - 1] === e.lines[e.lines.length - 1]) {
+                e.lines.unshift(e.lines.pop()!);
+                e.start--;
+                e.end--;
+            }
+        } else if (!e.lines.length) {
+            while (e.start > floor && base[e.start - 1] === base[e.end - 1]) {
+                e.start--;
+                e.end--;
+            }
+        }
+        floor = e.end;
+    }
     return edits;
 }
 
@@ -753,6 +870,7 @@ export async function transportBaseline(o: {
     const applied: MoveKind[] = [];
     const conflicts = new Set<string>();
     let ambiguousReset = false;
+    let unread = false;
     const resets: Record<string, ResetDecision> = {};
     const blobCache = new Map<string, Buffer>();
     /** Each transported path as the turn began. */
@@ -790,6 +908,20 @@ export async function transportBaseline(o: {
         const held = heldAt(commit, p);
         return "at" in held ? otherwise : held.entry;
     };
+    /**
+     * The same where the turns' commits there are known to lie on `root`. A commit that says and is neither holds the
+     * file as it is: another's, which a rebase by hand put the turns' commits onto (`otherwise` is as the root has it).
+     */
+    const lookedUp = new Map<string, Promise<Entry | undefined>>();
+    const heldOn = async (commit: string, p: string, root: string | undefined, otherwise: Entry | undefined): Promise<Entry | undefined> => {
+        const held = heldAt(commit, p);
+        if (!("at" in held)) return held.entry;
+        if (held.at === commit || held.at === root) return otherwise;
+        const key = `${held.at}\0${p}`, at = held.at;
+        let found = lookedUp.get(key);
+        if (!found) lookedUp.set(key, (found = entriesAt(o.root, at, [p], o.deadline, o.pin).then((all) => all.get(p))));
+        return found;
+    };
 
     const loadBlobs = async (oids: readonly string[], env: Record<string, string>): Promise<void> => {
         const missing = [...new Set(oids.filter((id) => !blobCache.has(id) && !syntheticBlobs.has(id) && !o.extraBlobs?.has(id)))];
@@ -804,7 +936,7 @@ export async function transportBaseline(o: {
     const treeDiff = (a: string, b: string): Promise<Map<string, TreeChange>> => {
         const key = `${a}:${b}`;
         let d = asked.get(key);
-        if (!d) asked.set(key, (d = diffTreeEntries(o.root, a, b, o.deadline, o.pin)));
+        if (!d) asked.set(key, (d = diffTreeEntries(o.root, a, b, o.deadline, o.pin, () => (unread = true))));
         return d;
     };
 
@@ -851,6 +983,23 @@ export async function transportBaseline(o: {
         const oid = blobId(buf, o.algo);
         syntheticBlobs.set(oid, buf);
         return { entry: { mode, oid, size: buf.length }, buf, fromCommit: true };
+    };
+
+    /** By hand between turns, where the lines the turns added are in the way of a merge: see carryOnto. */
+    const tryCarry = (base: Entry | undefined, cur: BaselineEntry, theirs: Entry | undefined, made: boolean): BaselineEntry | undefined => {
+        if (!base || !theirs || (!cur.entry && !made)) return undefined;
+        if (!isFileMode(base.mode) || !isFileMode(theirs.mode) || (cur.entry && !isFileMode(cur.entry.mode))) return undefined;
+        const bBuf = getBuf(base), tBuf = getBuf(theirs), oBuf = cur.entry ? getBuf(cur.entry, cur.buf) : Buffer.alloc(0);
+        if (!bBuf || !tBuf || !oBuf || bBuf.length > MAX_DIFF_INPUT || tBuf.length > MAX_DIFF_INPUT || oBuf.length > MAX_DIFF_INPUT) return undefined;
+        const bText = textOf(bBuf), tText = textOf(tBuf), oText = textOf(oBuf);
+        if (bText === undefined || tText === undefined || oText === undefined) return undefined;
+        const carried = carryOnto(bText, oText, tText);
+        // A file the turns made, with nothing in it that isn't theirs: not there.
+        if (!carried.length && !cur.entry) return { entry: undefined, fromCommit: true };
+        const buf = Buffer.from(carried, "utf-8");
+        const oid = blobId(buf, o.algo);
+        syntheticBlobs.set(oid, buf);
+        return { entry: { mode: cur.entry?.mode === base.mode || !cur.entry ? theirs.mode : cur.entry.mode, oid, size: buf.length }, buf, fromCommit: true };
     };
 
     for (const move of o.moves) {
@@ -1108,7 +1257,9 @@ export async function transportBaseline(o: {
                     await loadBlobs(oids, repoEnv);
                     // Where the person changed some of those lines since, they're the person's: the rest come out.
                     const made = startOf.has(p) ? !startOf.get(p) : !(await o.getStart([p])).get(p);
-                    const merged = tryMerge(d.now, { entry: inc[side] }, lines, false, false, undefined, made) ?? tryMerge(d.now, { entry: inc[side] }, lines, false, true, undefined, made);
+                    // (Where they changed lines beside the turns' or among them: what they did to the commit's file,
+                    // done to it without the turns' lines.)
+                    const merged = tryMerge(d.now, { entry: inc[side] }, lines, false, false, undefined, made) ?? tryCarry(d.now, { entry: lines }, inc[side], made) ?? tryMerge(d.now, { entry: inc[side] }, lines, false, true, undefined, made);
                     if (merged) sides.set(p, { ...inc, [side]: merged.entry });
                 }
             };
@@ -1125,7 +1276,14 @@ export async function transportBaseline(o: {
             const from = move.settles && move.settles.root !== move.restrict![0] ? await treeDiff(move.settles.root, move.restrict![0]) : undefined;
             const under = move.baseRoot && move.baseRoot !== move.base ? await treeDiff(move.baseRoot, move.base) : undefined;
             const onto = move.root && move.root !== move.theirs ? await treeDiff(move.root, move.theirs) : undefined;
-            for (const p of paths) if (!from?.has(p) && !under?.has(p) && !onto?.has(p)) byFolder.add(p);
+            // So is one that changed under the commit HEAD was on, but by no commit of the turn's (others' commits, put
+            // onto the turn's by a rebase): that commit holds it as it would had the turn written nothing. What comes in
+            // may bring the same change again, which Git merges and a second merge here wouldn't.
+            const plain = (p: string) => {
+                const held = heldAt(move.restrict![0], p);
+                return "entry" in held && sameEntry(held.entry, from!.get(p)!.now);
+            };
+            for (const p of paths) if (!under?.has(p) && !onto?.has(p) && (!from?.has(p) || plain(p))) byFolder.add(p);
             if (byFolder.size) incoming = new Map(paths.map((p) => [p, byFolder.has(p) ? restrictDiff!.get(p)! : raw.get(p)!]));
         }
         if (!move.replace && !move.between && (!move.rebased?.clean || byHistory.size) && (move.root || move.baseRoot)) {
@@ -1135,15 +1293,15 @@ export async function transportBaseline(o: {
             const headWas = move.restrict?.[0] ?? move.leaves;
             if (here?.size || there?.size) {
                 const sofar = incoming;
-                incoming = new Map(paths.map((p) => {
+                incoming = new Map(await Promise.all(paths.map(async (p): Promise<[string, TreeChange]> => {
                     if ((move.rebased?.clean && !byHistory.has(p)) || byFolder.has(p)) return [p, sofar.get(p)!];
                     const d = raw.get(p)!;
                     // What comes in was made on top of the base, so it holds the base's own lines too: where it isn't
                     // known to (a commit made elsewhere on top of the turn's, after a push), both sides are left as
                     // they are, with those lines in each.
-                    const old = here?.has(p) && (there?.has(p) || !move.baseRoot || move.root) ? heldBy(move.base, p, move.base === headWas ? baseline.get(p)!.entry : here.get(p)!.old) : d.old;
-                    return [p, { path: p, old, now: there?.has(p) ? heldBy(move.theirs, p, there.get(p)!.old) : d.now }];
-                }));
+                    const old = here?.has(p) && (there?.has(p) || !move.baseRoot || move.root) ? await heldOn(move.base, p, move.baseRoot, move.base === headWas ? baseline.get(p)!.entry : here.get(p)!.old) : d.old;
+                    return [p, { path: p, old, now: there?.has(p) ? await heldOn(move.theirs, p, move.root, there.get(p)!.old) : d.now }];
+                })));
             }
         }
 
@@ -1232,7 +1390,7 @@ export async function transportBaseline(o: {
             const onTop = move.baseRoot && !move.root ? await isAncestor(o.root, move.base, move.theirs, o.deadline, o.pin) : move.root && !move.baseRoot ? await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin) : false;
             const here = !onTop && move.baseRoot && move.baseRoot !== move.base ? await treeDiff(move.baseRoot, move.base) : undefined;
             const held = new Map<string, Entry | undefined>();
-            for (const p of here ? paths : []) if (here!.has(p)) held.set(p, heldBy(move.base, p, baseline.get(p)?.entry));
+            for (const p of here ? paths : []) if (here!.has(p)) held.set(p, await heldOn(move.base, p, move.baseRoot, baseline.get(p)?.entry));
             // Back at a commit HEAD left earlier in the turn: nothing came in since, on balance. But in a file with
             // nothing uncommitted left in it where HEAD was (a commit of the turn's took it, and it stays there): that
             // one is as the commit come back to has it.
@@ -1261,7 +1419,7 @@ export async function transportBaseline(o: {
             const there = !onTop && move.root && move.root !== move.theirs ? await treeDiff(move.root, move.theirs) : undefined;
             if (there?.size || held.size) {
                 const raw = incoming;
-                incoming = new Map(paths.map((p) => [p, { path: p, old: held.has(p) ? held.get(p) : raw.get(p)!.old, now: there?.has(p) ? heldBy(move.theirs, p, there.get(p)!.old) : raw.get(p)!.now }]));
+                incoming = new Map(await Promise.all(paths.map(async (p): Promise<[string, TreeChange]> => [p, { path: p, old: held.has(p) ? held.get(p) : raw.get(p)!.old, now: there?.has(p) ? await heldOn(move.theirs, p, move.root, there.get(p)!.old) : raw.get(p)!.now }])));
             }
         }
 
@@ -1353,6 +1511,7 @@ export async function transportBaseline(o: {
             // lines is its work, shown against what was there.
             // Lines that came in beside them and couldn't be placed are counted with the turn's: said (conflicts).
             let lost = false;
+            if (!next && move.between && !eolNorm) next = tryCarry(inc.old, cur, inc.now, made);
             if (!next && (move.byHand || move.between)) next = tryMerge(inc.old, cur, inc.now, eolNorm, true, () => (lost = true), made);
             if (next && lost && move.byHand) conflicts.add(p);
             // Not where what came in holds the turn's own lines: the merge's commit has them too.
@@ -1390,7 +1549,7 @@ export async function transportBaseline(o: {
     // Moves that cancel out (away and back) left nothing out: nothing is said.
     if (applied.length && !conflicts.size && [...moved].every((p) => sameEntry(baseline.get(p)?.entry, startOf.get(p)))) applied.length = 0;
 
-    return { baseline, syntheticBlobs, applied, conflicts: [...conflicts].sort(), ...(ambiguousReset ? { ambiguousReset: true } : {}), ...(Object.keys(resets).length ? { resets } : {}), ownCommitBlobs };
+    return { baseline, syntheticBlobs, applied, conflicts: [...conflicts].sort(), ...(ambiguousReset ? { ambiguousReset: true } : {}), ...(unread ? { unread: true } : {}), ...(Object.keys(resets).length ? { resets } : {}), ownCommitBlobs };
 }
 
 /**

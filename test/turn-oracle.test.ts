@@ -403,7 +403,7 @@ test.skipIf(process.env.CAVVY_ORACLE_FIRST !== undefined).each([
     expect(turns).toBeGreaterThan(WIDE);
 }, 60_000 + WIDE * 20_000);
 
-const ONCE_WRONG = [64, 109, 111, 119, 121, 159, 204, 249, 287, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1493, 1966, 2149, 2233, 3021, 3245, 10546, 11589, 11751, 11884, 12241, 12443, 13249, 13413, 15023, 15209, 16030, 19856, 23016, 23601, 28055, 28307, 28617, 29390, 31582];
+const ONCE_WRONG = [64, 109, 111, 119, 121, 159, 204, 249, 287, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1493, 1966, 2149, 2233, 3021, 3245, 10546, 11589, 11751, 11884, 12241, 12443, 13249, 13413, 15023, 15209, 16030, 19856, 23016, 23601, 28055, 28307, 28617, 29390, 31582, 19844, 21616, 22042, 102257, 102307, 103074];
 test.skipIf(process.env.CAVVY_ORACLE_SEEDS !== undefined)(`the histories that were once told wrong: ${ONCE_WRONG.length}`, async () => {
     const failures: string[] = [];
     for (const seed of ONCE_WRONG) failures.push(...(await play(seed)).failures);

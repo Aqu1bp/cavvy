@@ -829,6 +829,7 @@ export async function transportedPlaceDiff(
     if (transported.conflicts.length === 1) notes.push(`May include merged-in lines in ${transported.conflicts[0]}.`);
     else if (transported.conflicts.length > 1) notes.push(`May include merged-in lines in ${transported.conflicts.length} files.`);
     if (transported.ambiguousReset) notes.push("May include changes from a reset.");
+    if (transported.unread) notes.push("May include merged-in lines: Git couldn't be read.");
     const info: GitChangesInfo = {
         repo: true,
         scope: "branch",

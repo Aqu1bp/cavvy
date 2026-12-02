@@ -105,6 +105,17 @@ describe("mergeText3 and setAsideLine", () => {
     test("identical edits on both sides converge cleanly", () => {
         const base = "a\nb\nc\n";
         expect(mergeText3(base, "a\nb2\nc\n", "a\nb2\nc\n")).toBe("a\nb2\nc\n");
+        // The same change on both sides and more on one, among lines alike (blank lines): where a diff says the lines
+        // were put is one of several places, and not the same one in both. Git merges these to the side with more.
+        const text = (lines: string[]) => lines.join("\n") + "\n";
+        for (const [b, mine, more] of [
+            [["a", "a", "a", "x", "", ""], ["a", "a", "a", "x", "", "", ""], ["a", "x", "", "", ""]],
+            [["z", "x", "", "x", "", "", "", "", ""], ["z", "x", "", "x", "", "", "x", "", "", "", "", "", ""], ["z", "x", "", "x", "", "", "x", "", "", "", "", "NEW", "NEW2", "", ""]],
+            [["a", "x", "", "x", "", "x", "", "", "", "b", "z", "b"], ["a", "x", "", "x", "a", "x", "", "", "x", "", "", "", "b", "z", "b"], ["a", "x", "", "x", "a", "x", "", "", "x", "", "", "", "b", "NEW", "NEW2", "z", "b"]],
+        ] as const) {
+            expect(mergeText3(text([...b]), text([...mine]), text([...more]))).toBe(text([...more]));
+            expect(mergeText3(text([...b]), text([...more]), text([...mine]))).toBe(text([...more]));
+        }
     });
 
     test("keeping ours over a conflict: theirs' lines beside ours come in line for line, or it says they couldn't be placed", () => {
@@ -1724,5 +1735,135 @@ describe("table of cases — all four surfaces agree", () => {
                 expect([name, byTurn, turn.files.map((f) => [f.path, f.added, f.removed])]).toEqual([name, byTurn, [["b.txt", 1, 0]]]);
             }
         }
+    });
+
+    test("64. lines put by hand between turns among the lines a turn added: the session's lines are the turn's that are left", async () => {
+        for (const [name, before, mine, theirs, counts] of [
+            // A file the turn made: a line put in its middle, and its first line changed (the person's from then on).
+            ["in a file the turn made", undefined, "n1\nn2\nn3\nn4\n", "N1\nn2\nhand1\nn3\nn4\n", [3, 0]],
+            // A file that was there: a line between the turn's two, and the line after them changed.
+            ["between the turn's lines", "a1\na2\na3\na4\n", "a1\na2\nt1\nt2\na3\na4\n", "a1\na2\nt1\nhand1\nt2\nA3\na4\n", [2, 0]],
+            // One of the turn's lines taken out, and two put beside the other.
+            ["one of them taken out", "a1\na2\na3\n", "a1\nt1\nt2\na2\na3\n", "a1\nt1\nhand1\nhand2\na2\na3\n", [1, 0]],
+            // Lines right after a line the turn changed, taken out.
+            ["lines after a changed line taken out", "a1\na2\na3\na4\na5\na6\na7\na8\n", "a1\na2\na3\nT4\na5\na6\na7\na8\n", "a1\na2\na3\nT4\na8\n", [1, 1]],
+            // One of two lines the turn changed, changed again by hand (still the turn's change, as it is now) or taken out.
+            ["a changed line changed again", "a1\na2\na3\na4\n", "a1\nT2\nT3\na4\n", "a1\nT2\nH3\na4\n", [2, 2]],
+            ["a changed line taken out", "a1\na2\na3\na4\n", "a1\nT2\nT3\na4\n", "a1\nT2\na4\n", [1, 2]],
+        ] as const) {
+            for (const committed of [false, true]) {
+                const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "b.txt": "b1\n", ...(before ? { "n.txt": before } : {}) });
+                await snapshots.begin(1, "lines");
+                write(cwd, "n.txt", mine);
+                if (committed) {
+                    git(cwd, ["add", "-A"]);
+                    git(cwd, ["commit", "-q", "-m", "t1"]);
+                }
+                await snapshots.end();
+                write(cwd, "n.txt", theirs);
+                if (committed) git(cwd, ["commit", "-q", "-am", "By hand"]);
+                await snapshots.begin(2, "another file");
+                write(cwd, "b.txt", "b1\nt2\n");
+                await snapshots.end();
+                const session = await snapshots.changes({ scope: "session" });
+                expect(`${name}, ${committed ? "committed" : "not committed"}: ${JSON.stringify(session.files.map((f) => [f.path, f.added, f.removed]))}`).toBe(`${name}, ${committed ? "committed" : "not committed"}: ${JSON.stringify([["b.txt", 1, 0], ["n.txt", ...counts]])}`);
+            }
+        }
+    });
+
+    test("65. another branch rebased by hand onto the session's, then a turn commits aside and comes back: what a merge brought stays set aside", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "f.txt": "f1\nf2\nf3\n" });
+        // Elsewhere: lines in f.txt, and on a branch one commit further, a change to a.txt.
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "f.txt", "f1\nup1\nup2\nup3\nf2\nf3\n");
+        git(cwd, ["commit", "-q", "-am", "Up"]);
+        git(cwd, ["switch", "-q", "-c", "other"]);
+        write(cwd, "a.txt", "a1\nother1\n");
+        git(cwd, ["commit", "-q", "-am", "Other"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "commit, and merge what's upstream");
+        write(cwd, "c.txt", "c1\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "t1"]);
+        git(cwd, ["merge", "-q", "--no-edit", "--no-ff", "up"]);
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        await snapshots.end();
+
+        git(cwd, ["switch", "-q", "other"]);
+        git(cwd, ["rebase", "-q", "feat"]);
+
+        await snapshots.begin(2, "a line on a branch aside");
+        git(cwd, ["switch", "-q", "-c", "aside"]);
+        write(cwd, "f.txt", "f1\nup1\nup2\nup3\nf2\nt2\nf3\n");
+        git(cwd, ["commit", "-q", "-am", "t2"]);
+        git(cwd, ["switch", "-q", "-"]);
+        await snapshots.end();
+
+        // The folder has upstream's lines and the session's file; the second turn's line is on its branch.
+        const session = await snapshots.changes({ scope: "session" });
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["c.txt", 1, 0]]);
+        const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([]);
+    });
+
+    test("66. upstream's commit rebased by hand onto the session's, then merged again with more: Git merges the two, and nothing of it is the session's", async () => {
+        const { base, cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "f.txt": "f1\nf2\nf3\nf4\nf5\nf6\nf7\nf8\n" });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "f.txt", "f1\nf2\nb1\nb2\nb3\nf3\nf4\nf5\nf6\nf7\nf8\n");
+        git(cwd, ["commit", "-q", "-am", "Up 1"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "a commit aside, then onto upstream");
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        write(cwd, "c.txt", "c1\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "t1"]);
+        git(cwd, ["switch", "-q", "-"]);
+        git(cwd, ["rebase", "-q", "up"]);
+        await snapshots.end();
+
+        // By hand: upstream's commit onto the session's. Elsewhere: upstream changes a line further down.
+        git(cwd, ["rebase", "-q", "feat"]);
+        const other = join(base, "other");
+        git(cwd, ["worktree", "add", "-q", other, "up"]);
+        write(other, "f.txt", "f1\nf2\nb1\nb2\nb3\nf3\nf4\nf5\nf6\nf7\nF8\n");
+        git(other, ["commit", "-q", "-am", "Up 2"]);
+
+        await snapshots.begin(2, "merge upstream");
+        git(cwd, ["merge", "-q", "--no-edit", "up"]);
+        write(cwd, "a.txt", "a1\nt2\n");
+        await snapshots.end();
+
+        expect(readFileSync(join(cwd, "f.txt"), "utf-8")).toBe("f1\nf2\nb1\nb2\nb3\nf3\nf4\nf5\nf6\nf7\nF8\n");
+        const session = await snapshots.changes({ scope: "session" });
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0], ["c.txt", 1, 0]]);
+        const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+    });
+
+    test("67. Git can't read the repository as the view is worked out: it says what a merge brought in may be counted", async () => {
+        // A submodule's entry, which a merge moves: Git reads .gitmodules to compare the two commits, and can't.
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "f.txt": "f1\n" });
+        const first = git(cwd, ["rev-parse", "HEAD"]).out.trim();
+        git(cwd, ["update-index", "--add", "--cacheinfo", `160000,${first},sub`]);
+        git(cwd, ["commit", "-q", "-m", "A submodule"]);
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "f.txt", "f1\nup1\n");
+        git(cwd, ["add", "f.txt"]);
+        git(cwd, ["update-index", "--cacheinfo", `160000,${git(cwd, ["rev-parse", "HEAD"]).out.trim()},sub`]);
+        git(cwd, ["commit", "-q", "-m", "Up"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.begin(1, "commit, merge, and a file Git can't read its settings from");
+        write(cwd, "a.txt", "a1\nt1\n");
+        git(cwd, ["add", "a.txt"]);
+        git(cwd, ["commit", "-q", "-m", "t1"]);
+        git(cwd, ["merge", "-q", "--no-edit", "up"]);
+        write(cwd, ".gitmodules", "this is no setting\n");
+        await snapshots.end();
+        const turn = await snapshots.changes({ scope: "turn", turnId: 1 });
+        // The merge's line is listed as the turn's, and the view says it may be.
+        expect(turn.files.filter((f) => f.path === "f.txt").map((f) => [f.path, f.added, f.removed])).toEqual([["f.txt", 1, 0]]);
+        expect(turn.notes ?? []).toContain("May include merged-in lines: Git couldn't be read.");
     });
 });
