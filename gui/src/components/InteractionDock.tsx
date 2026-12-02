@@ -7,7 +7,7 @@
 // number keys and Esc work when you're not typing.
 
 import { createEffect, createResource, createUniqueId, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
-import { AlertTriangle, Eye, EyeOff, FolderGit2, KeyRound, Save } from "lucide-solid";
+import { AlertTriangle, Eye, EyeOff } from "lucide-solid";
 import type { ConfirmInteraction, Interaction, PermissionInteraction, PlanInteraction, QuestionInteraction, SecretInteraction, SignInInteraction } from "@shared/protocol";
 import { openAgents, respond } from "../state/actions";
 import { handleFor, rpc } from "../state/app";
@@ -17,9 +17,10 @@ import { cardsKey, typingIn } from "../lib/card-keys";
 import { AgentMark } from "./ui/AgentMark";
 import { columnHeight, setPlanDialog, settingsTab } from "../state/ui";
 import { cardArrived } from "../lib/terminal-keys";
-import { Counts, DiffView } from "./blocks/DiffView";
+import { DiffView } from "./blocks/DiffView";
 import { Markdown } from "./blocks/Markdown";
-import { usePane } from "../state/split";
+import { keysHere, usePane } from "../state/split";
+import { useComposerBox } from "../lib/card-answer";
 
 const typing = () => typingIn(document.activeElement as HTMLElement | null);
 
@@ -28,6 +29,8 @@ export const mayFocus = () => !typing() && !settingsTab();
 
 /** A sign-in's card, loaded with the first one. */
 const SignInCard = lazy(() => import("./SignInCard"));
+/** A question's card, loaded with the first one (with what attaching to an answer takes). */
+const QuestionCard = lazy(() => import("./QuestionCard"));
 /** The card that asks before money is spent or something is deleted: in the same chunk. */
 const ConfirmCard = lazy(() => import("./SignInCard").then((m) => ({ default: m.ConfirmCard })));
 
@@ -43,7 +46,7 @@ export function useKeys(handler: (key: string) => boolean) {
         const onKey = (e: KeyboardEvent) => {
             if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing || !cardsKey(e.key, document.activeElement as HTMLElement | null) || document.querySelector(".dialog-backdrop, .popover")) return;
             // Nor while an edge is dragged (Esc is the drag's then: Panes.tsx).
-            if (performance.now() - shown < SETTLE_MS || !pane.focused() || document.body.classList.contains("resizing")) return;
+            if (performance.now() - shown < SETTLE_MS || !keysHere(pane) || document.body.classList.contains("resizing")) return;
             // Not while the card is out of sight: Settings over it (lib/cover.ts), or the terminal maximized
             // over the conversation (which hides it with visibility, seen by checkVisibility only when asked).
             // The one shown: not one kept out of sight (Panes.tsx), which can come first.
@@ -67,16 +70,20 @@ export function InteractionTab(p: { sessionId: string; items: Interaction[] }) {
             {(_id) => (
                 // A terminal that took the keyboard by itself gives it up, so the card's keys answer it.
                 cardArrived(),
-                <div class={`ask card-surface itab itab-${first()!.kind} ${(first()!.kind === "permission" && (first() as PermissionInteraction).dangerous) || (first()!.kind === "confirm" && (first() as ConfirmInteraction).danger) ? "danger" : ""}`} style={{ "--column-h": columnHeight() }} role="alertdialog" aria-label="Waiting for you">
+                <div class={`ask card-surface itab dock`} data-kind={first()!.kind} data-danger={(first()!.kind === "permission" && (first() as PermissionInteraction).dangerous) || (first()!.kind === "confirm" && (first() as ConfirmInteraction).danger) || undefined} style={{ "--column-h": columnHeight() }} role="alertdialog" aria-label="Waiting for you">
                     <Show when={p.items.length > 1}>
-                        <div class="itab-count">1 of {p.items.length} waiting</div>
+                        <div class="dock-pager">
+                            <span class="num">1 of {p.items.length} waiting</span>
+                        </div>
                     </Show>
                     <Switch>
                         <Match when={first()!.kind === "permission"}>
                             <PermissionCard sessionId={p.sessionId} it={first() as PermissionInteraction} />
                         </Match>
                         <Match when={first()!.kind === "question"}>
-                            <QuestionCard sessionId={p.sessionId} it={first() as QuestionInteraction} />
+                            <Suspense>
+                                <QuestionCard sessionId={p.sessionId} it={first() as QuestionInteraction} />
+                            </Suspense>
                         </Match>
                         <Match when={first()!.kind === "plan"}>
                             <PlanCard sessionId={p.sessionId} it={first() as PlanInteraction} />
@@ -106,12 +113,14 @@ export function InteractionTab(p: { sessionId: string; items: Interaction[] }) {
  * stays whole: "Always allow `cat, wc…` in project", not "… in proj".
  */
 function FitLabel(p: { text: string }) {
+    const parts = () => p.text.split(/(`[^`]+`)/).filter(Boolean);
+    const code = (part: string) => part.startsWith("`") && part.endsWith("`") && part.length > 2;
     return (
-        <span class="plabel">
-            <For each={p.text.split(/(`[^`]+`)/).filter(Boolean)}>
-                {(part) => (part.startsWith("`") && part.endsWith("`") && part.length > 2 ? <span class="mono plabel-c">{part.slice(1, -1)}</span> : <span class="plabel-t">{part}</span>)}
-            </For>
-        </span>
+        <Show when={parts().some(code)} fallback={<span class="dock-btn-label">{p.text}</span>}>
+            <span class="dock-btn-label plabel">
+                <For each={parts()}>{(part) => (code(part) ? <span class="mono plabel-c">{part.slice(1, -1)}</span> : <span class="plabel-t">{part}</span>)}</For>
+            </span>
+        </Show>
     );
 }
 
@@ -122,24 +131,35 @@ function FitLabel(p: { text: string }) {
 export function Head(p: { title: JSX.Element; sub?: JSX.Element; note?: string; end?: JSX.Element }) {
     return (
         <>
-            <div class="ask-h">
-                <span class="ask-title selectable">{p.title}</span>
-                <Show when={p.end}>
-                    <span class="ask-end">{p.end}</span>
-                </Show>
+            <div class="dock-head">
+                <h3 class="dock-title selectable">
+                    {p.title}
+                    {p.end}
+                </h3>
             </div>
             <Show when={p.sub}>
-                <div class="itab-sub selectable">{p.sub}</div>
+                <p class="dock-sub selectable">{p.sub}</p>
             </Show>
             <Show when={p.note}>
-                <div class="itab-sub selectable">{p.note}</div>
+                <p class="dock-line selectable">{p.note}</p>
             </Show>
         </>
     );
 }
 
+/** A key that answers the card, after its button's words (the number keys, Esc). */
+export function Key(p: { k: string }) {
+    return (
+        <span class="kbd-group" aria-hidden="true">
+            <kbd class="kbd">{p.k}</kbd>
+        </span>
+    );
+}
+
 function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
-    const [feedback, setFeedback] = createSignal<string | undefined>();
+    // What to do instead is typed in the message box (lib/card-answer.ts): a Deny then goes with it.
+    const box = useComposerBox();
+    const noted = () => Boolean(box?.text().trim());
     /** Who runs the sub-agent asking, as its row in the sub-agent card says; not known without its run. */
     const askerProvider = () => {
         const h = handleFor(p.sessionId);
@@ -149,12 +169,20 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
     // Its task, without the model's id after it ("(anthropic:claude-…)"): its mark says whose it is.
     const asker = () => p.it.agentLabel?.replace(/ \([^()\s]+:[^()\s]+\)$/, "");
     const [busy, setBusy] = createSignal(false);
-    const answer = async (choice: PermissionInteraction["options"][number]["id"]) => {
-        if (busy()) return;
+    const answer = async (choice: PermissionInteraction["options"][number]["id"], feedback?: string): Promise<boolean> => {
+        if (busy()) return false;
         setBusy(true);
         // Answered, the card goes away; if the answer didn't go through, it can be given again.
-        if (!(await respond(p.sessionId, p.it.id, { kind: "permission", choice, feedback: choice === "no" ? feedback() : undefined }))) setBusy(false);
+        const ok = await respond(p.sessionId, p.it.id, { kind: "permission", choice, feedback: choice === "no" ? feedback : undefined });
+        if (!ok) setBusy(false);
+        return ok;
     };
+    /** Deny: with what's in the box, which then goes as what to do instead (and the box is cleared). */
+    const deny = () => (box && noted() ? box.send() : answer("no"));
+    onMount(() => {
+        if (!box) return;
+        onCleanup(box.offer({ id: p.it.id, placeholder: "Tell it what to do instead…", send: "Deny, with this", attach: false, answer: (text) => answer("no", text || undefined) }));
+    });
     const choices = () => approvalChoices(p.it.options);
     const question = () => approvalQuestion(p.it);
     useKeys((k) => {
@@ -171,16 +199,13 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
     });
     const Choice = (c: { o: PermissionInteraction["options"][number]; key: number }) => (
         <button
-            class={`pbtn ${c.o.id === "yes" ? "primary" : c.o.id === "no" ? "quiet" : "outlined"}`}
+            class={`btn ${c.o.id === "yes" ? "btn-primary" : c.o.id === "no" ? "btn-danger" : ""}`}
             disabled={busy()}
             title={c.o.label.replaceAll("`", "")}
-            onClick={() => {
-                if (c.o.id === "no" && feedback() === undefined) setFeedback("");
-                else void answer(c.o.id);
-            }}
+            onClick={() => void (c.o.id === "no" ? deny() : answer(c.o.id))}
         >
-            <FitLabel text={c.o.id === "no" && feedback() !== undefined ? "Deny" : c.o.short ?? c.o.label} />
-            <kbd>{c.o.id === "no" ? "Esc" : c.key}</kbd>
+            <FitLabel text={c.o.short ?? c.o.label} />
+            <Key k={c.o.id === "no" ? "Esc" : String(c.key)} />
         </button>
     );
     return (
@@ -190,7 +215,7 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
                     <>
                         {question().before}
                         <Show when={question().code}>
-                            <code class="ask-code mono">{question().code}</code>
+                            <code>{question().code}</code>
                         </Show>
                         ?
                     </>
@@ -198,8 +223,13 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
                 end={
                     <Show when={p.it.diff}>
                         {(d) => (
-                            <span class="stat">
-                                <Counts added={d().added} removed={d().removed} />
+                            <span class="stat dock-stat">
+                                <Show when={d().added}>
+                                    <span class="stat-add">+{d().added!.toLocaleString()}</span>
+                                </Show>
+                                <Show when={d().removed}>
+                                    <span class="stat-del">−{d().removed!.toLocaleString()}</span>
+                                </Show>
                             </span>
                         )}
                     </Show>
@@ -212,7 +242,7 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
                         <>
                             <AgentMark provider={askerProvider()} size={12} /> Requested by sub-agent ·{" "}
                             <Show when={p.it.agentId} fallback={asker()}>
-                                <button class="link-btn" tabIndex={-1} title="See what it has done so far" onClick={() => openAgents(p.it.agentId)}>
+                                <button class="link-btn" tabIndex={-1} title="See its work so far" onClick={() => openAgents(p.it.agentId)}>
                                     {asker()}
                                 </button>
                             </Show>
@@ -220,152 +250,60 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
                     ) : undefined
                 }
             />
-            <div class="itab-body">
-                <Show when={p.it.plain}>
-                    <div class="itab-desc selectable">
-                        {p.it.plainLabel ?? "AI summary"}: <b>{p.it.plain}</b>
-                    </div>
+            <Show when={p.it.plain}>
+                <p class="dock-line selectable">
+                    <span class="dock-line-label">{p.it.plainLabel ?? "AI summary"}:</span> {p.it.plain}
+                </p>
+            </Show>
+            <Show when={p.it.dangerous}>
+                <p class="dock-warn selectable">
+                    <AlertTriangle size={13} /> {p.it.reason ?? "This action looks potentially destructive."}
+                </p>
+            </Show>
+            <Show when={p.it.command !== undefined}>
+                <Show when={!question().inline}>
+                    <pre class="dock-code">{p.it.command}</pre>
                 </Show>
-                <Show when={p.it.dangerous}>
-                    <div class="itab-warn selectable">
-                        <AlertTriangle size={14} /> {p.it.reason ?? "This action looks potentially destructive."}
-                    </div>
+                {/* Not a shell command's: those are the agent's own words for it, and the command is right there. */}
+                <Show when={p.it.description && p.it.toolName !== "Bash" && p.it.toolName !== "Monitor"}>
+                    <p class="dock-line selectable">{p.it.description}</p>
                 </Show>
-                <Show when={p.it.command !== undefined}>
-                    <Show when={!question().inline}>
-                        <pre class="itab-code ask-cmd mono">{p.it.command}</pre>
-                    </Show>
-                    {/* Not a shell command's: those are the agent's own words for it, and the command is right there. */}
-                    <Show when={p.it.description && p.it.toolName !== "Bash" && p.it.toolName !== "Monitor"}>
-                        <div class="itab-desc why selectable">{p.it.description}</div>
-                    </Show>
-                    <Show when={p.it.hosts?.length}>
-                        <div class="itab-desc why selectable">Sandboxed, with network access to {p.it.hosts!.join(", ")}</div>
-                    </Show>
-                    <Show when={p.it.secrets?.length}>
-                        <div class="itab-desc secret-names selectable">
-                            <KeyRound size={13} /> It gets <span class="mono">{p.it.secrets!.map((n) => `$${n}`).join(", ")}</span> in its environment.
-                        </div>
-                    </Show>
+                <Show when={p.it.hosts?.length}>
+                    <p class="dock-line selectable">Sandboxed, with network access to {p.it.hosts!.join(", ")}</p>
                 </Show>
-                <Show when={p.it.diff}>
-                    <DiffView diff={p.it.diff!} maxLines={40} class="inline itab-diff" />
+                <Show when={p.it.secrets?.length}>
+                    <p class="dock-line selectable">
+                        It gets <code>{p.it.secrets!.map((n) => `$${n}`).join(", ")}</code> in its environment.
+                    </p>
                 </Show>
-                <Show when={!p.it.diff && p.it.path && !question().inline}>
-                    <div class="itab-code mono">{p.it.path}</div>
-                </Show>
-                <Show when={p.it.url}>
-                    <div class="itab-code mono">{p.it.url}</div>
-                    <Show when={p.it.description}>
-                        <div class="itab-desc why selectable">{p.it.description}</div>
-                    </Show>
-                </Show>
-                <Show when={p.it.json}>
-                    <div class="itab-desc selectable">{p.it.title}</div>
-                    <pre class="itab-code mono">{p.it.json}</pre>
-                </Show>
-                {/* Nothing more to show: what it does in words, or, for a tool no heading names, its call. */}
-                <Show when={!p.it.command && !p.it.diff && !p.it.path && !p.it.url && !p.it.json && (p.it.description || p.it.heading === "Use a tool")}>
-                    <div class="itab-desc selectable">{p.it.description ?? p.it.title}</div>
-                </Show>
-                <Show when={!p.it.dangerous && p.it.reason && p.it.toolName !== "Bash" && p.it.toolName !== "Monitor"}>
-                    <div class="itab-desc why selectable">{p.it.reason}</div>
-                </Show>
-                <Show when={feedback() !== undefined}>
-                    <textarea
-                        class="itab-feedback"
-                        rows={2}
-                        placeholder="Tell it what to do instead (optional), then press Enter"
-                        value={feedback()}
-                        onInput={(e) => setFeedback(e.currentTarget.value)}
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter" && !e.shiftKey) {
-                                e.preventDefault();
-                                void answer("no");
-                            } else if (e.key === "Escape") {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setFeedback(undefined);
-                            }
-                        }}
-                        ref={(el) => requestAnimationFrame(() => el.focus())}
-                    />
-                </Show>
-            </div>
-            <div class="itab-actions ask-row perm-row">
-                <For each={choices().row}>{Choice}</For>
-            </div>
-        </>
-    );
-}
-
-function QuestionCard(p: { sessionId: string; it: QuestionInteraction }) {
-    const [picked, setPicked] = createSignal<string[]>([]);
-    const [other, setOther] = createSignal("");
-    const submit = (answers: string[] | undefined) => respond(p.sessionId, p.it.id, { kind: "question", answers });
-    const toggle = (label: string) => {
-        if (!p.it.multi) return void submit([label]);
-        setPicked((l) => (l.includes(label) ? l.filter((x) => x !== label) : [...l, label]));
-    };
-    useKeys((k) => {
-        const i = Number(k);
-        const o = p.it.options[i - 1];
-        if (o) {
-            toggle(o.label);
-            return true;
-        }
-        if (k === "Escape") {
-            void submit(undefined);
-            return true;
-        }
-        return false;
-    });
-    return (
-        <>
-            <Head title={p.it.question} sub={!p.it.options.length ? "Type your answer" : p.it.multi ? "Pick any that apply" : "Pick one, or type your own answer"} />
-            <div class="itab-body">
-                <div class="q-options">
-                    <For each={p.it.options}>
-                        {(o, i) => (
-                            <button class={`q-option ${picked().includes(o.label) ? "on" : ""}`} onClick={() => toggle(o.label)}>
-                                <kbd>{i() + 1}</kbd>
-                                <span class="q-text">
-                                    <span class="q-label">{o.label}</span>
-                                    <Show when={o.description}>
-                                        <span class="q-desc">{o.description}</span>
-                                    </Show>
-                                </span>
-                            </button>
-                        )}
-                    </For>
+            </Show>
+            <Show when={p.it.diff}>
+                <div class="tool-card dock-diff">
+                    <DiffView diff={p.it.diff!} maxLines={40} class="inline" />
                 </div>
-                <input
-                    class="itab-input"
-                    ref={(el) => {
-                        // Nothing to pick: the answer is typed, so the cursor goes there (unless it's in another field).
-                        const here = usePane().focused;
-                        if (!p.it.options.length) queueMicrotask(() => mayFocus() && here() && el.focus());
-                    }}
-                    value={other()}
-                    placeholder={p.it.options.length ? "Something else…" : "Your answer"}
-                    aria-label="Your own answer"
-                    onInput={(e) => setOther(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                        if (e.key === "Enter" && other().trim()) void submit([...picked(), other().trim()]);
-                        else if (e.key === "Escape" && !other()) void submit(undefined);
-                    }}
-                />
-            </div>
-            <div class="itab-actions ask-row">
-                <Show when={p.it.multi || other().trim()}>
-                    <button class="pbtn primary" disabled={!picked().length && !other().trim()} onClick={() => void submit([...picked(), ...(other().trim() ? [other().trim()] : [])])}>
-                        Answer
-                    </button>
+            </Show>
+            <Show when={!p.it.diff && p.it.path && !question().inline}>
+                <pre class="dock-code">{p.it.path}</pre>
+            </Show>
+            <Show when={p.it.url}>
+                <pre class="dock-code">{p.it.url}</pre>
+                <Show when={p.it.description}>
+                    <p class="dock-line selectable">{p.it.description}</p>
                 </Show>
-                <span class="grow" />
-                <button class="pbtn quiet" onClick={() => void submit(undefined)}>
-                    Skip <kbd>Esc</kbd>
-                </button>
+            </Show>
+            <Show when={p.it.json}>
+                <p class="dock-line selectable">{p.it.title}</p>
+                <pre class="dock-code">{p.it.json}</pre>
+            </Show>
+            {/* Nothing more to show: what it does in words, or, for a tool no heading names, its call. */}
+            <Show when={!p.it.command && !p.it.diff && !p.it.path && !p.it.url && !p.it.json && (p.it.description || p.it.heading === "Use a tool")}>
+                <p class="dock-line selectable">{p.it.description ?? p.it.title}</p>
+            </Show>
+            <Show when={!p.it.dangerous && p.it.reason && p.it.toolName !== "Bash" && p.it.toolName !== "Monitor"}>
+                <p class="dock-line selectable">{p.it.reason}</p>
+            </Show>
+            <div class="dock-actions">
+                <For each={choices().row}>{Choice}</For>
             </div>
         </>
     );
@@ -388,7 +326,9 @@ function SecretCard(p: { sessionId: string; it: SecretInteraction }) {
     const [busy, setBusy] = createSignal(false);
     // Exactly as typed: spaces can be part of a password.
     const value = () => input.value;
-    const check = () => setReady(value().length >= MIN_SECRET);
+    // Whether anything is typed, for the hint; the value itself stays in the input.
+    const [typed, setTyped] = createSignal(false);
+    const check = () => (setReady(value().length >= MIN_SECRET), setTyped(value().length > 0));
     const provide = async () => {
         if (busy() || !ready()) return;
         setBusy(true);
@@ -414,61 +354,75 @@ function SecretCard(p: { sessionId: string; it: SecretInteraction }) {
     });
     return (
         <>
-            <Head title={<>Provide <code class="ask-code mono">{p.it.name}</code>?</>} sub="Only its shell commands see the value" />
-            <div class="itab-body">
-                <p class="secret-purpose selectable" id={descriptionId}>{p.it.purpose}<span class="sr-only"> At least {MIN_SECRET} characters.</span></p>
-                <div class="secret-field">
-                    <input
-                        ref={input}
-                        class={`itab-input mono ${!shown() && MASKS ? "masked" : ""}`}
-                        type={shown() || MASKS ? "text" : "password"}
-                        name={`secret-${p.it.id}`}
-                        autocomplete={shown() || MASKS ? "off" : "new-password"}
-                        autocapitalize="off"
-                        autocorrect="off"
-                        spellcheck={false}
-                        data-1p-ignore=""
-                        data-lpignore="true"
-                        data-bwignore=""
-                        data-form-type="other"
-                        placeholder={`Value for ${p.it.name}`}
-                        aria-label={`Value for ${p.it.name}`}
-                        aria-describedby={descriptionId}
-                        onInput={check}
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                                e.preventDefault();
-                                void provide();
-                            } else if (e.key === "Escape") {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                decline();
-                            }
-                        }}
-                    />
-                    <button class="act hb sm" title={shown() ? "Hide" : "Show"} aria-label={shown() ? "Hide the value" : "Show the value"} aria-pressed={shown()} onClick={() => setShown((s) => !s)}>
-                        {shown() ? <EyeOff size={14} /> : <Eye size={14} />}
-                    </button>
-                </div>
+            <Head title={<>Provide <code>{p.it.name}</code>?</>} sub="Only its shell commands see the value" />
+            <p class="dock-line selectable" id={descriptionId}>{p.it.purpose}<span class="sr-only"> At least {MIN_SECRET} characters.</span></p>
+            <div class="dock-secret">
+                <input
+                    ref={input}
+                    class={`input mono ${!shown() && MASKS ? "masked" : ""}`}
+                    type={shown() || MASKS ? "text" : "password"}
+                    name={`secret-${p.it.id}`}
+                    autocomplete={shown() || MASKS ? "off" : "new-password"}
+                    autocapitalize="off"
+                    autocorrect="off"
+                    spellcheck={false}
+                    data-1p-ignore=""
+                    data-lpignore="true"
+                    data-bwignore=""
+                    data-form-type="other"
+                    placeholder={`Value for ${p.it.name}`}
+                    aria-label={`Value for ${p.it.name}`}
+                    aria-describedby={descriptionId}
+                    onInput={check}
+                    onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                            e.preventDefault();
+                            void provide();
+                        } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            decline();
+                        }
+                    }}
+                />
+                <button class="icon-btn" title={shown() ? "Hide" : "Show"} aria-label={shown() ? "Hide the value" : "Show the value"} aria-pressed={shown()} onClick={() => setShown((s) => !s)}>
+                    {shown() ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
             </div>
-            <div class="itab-actions ask-row">
-                <button class="pbtn primary" aria-busy={busy()} disabled={!ready() || busy()} title={ready() ? undefined : `At least ${MIN_SECRET} characters`} onClick={() => void provide()}>
-                    Provide
+            <div class="dock-actions">
+                <button class="btn btn-primary" aria-busy={busy()} disabled={!ready() || busy()} title={ready() ? undefined : `At least ${MIN_SECRET} characters`} onClick={() => void provide()}>
+                    <span class="dock-btn-label">Provide</span>
                 </button>
-                <span class="grow" />
-                <button class="pbtn quiet" onClick={decline}>
-                    Decline <kbd>Esc</kbd>
+                <button class="btn" onClick={decline}>
+                    <span class="dock-btn-label">Decline</span>
+                    <Key k="Esc" />
                 </button>
+                <Show when={typed() && !ready()}>
+                    <span class="dock-hint">At least {MIN_SECRET} characters</span>
+                </Show>
             </div>
         </>
     );
 }
 
 function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
-    const [feedback, setFeedback] = createSignal<string | undefined>();
+    // What should change is typed in the message box (lib/card-answer.ts): Keep planning then sends it.
+    const box = useComposerBox();
+    const noted = () => Boolean(box?.text().trim());
     const approve = (mode: "acceptEdits" | "default" | "auto") => respond(p.sessionId, p.it.id, { kind: "plan", approved: true, mode });
-    const reject = () => respond(p.sessionId, p.it.id, { kind: "plan", approved: false, feedback: feedback()?.trim() || undefined });
+    const reject = (feedback?: string) => respond(p.sessionId, p.it.id, { kind: "plan", approved: false, feedback: feedback?.trim() || undefined });
+    /** Keep planning: with what's in the box as what should change (and the box is cleared). */
+    const keepPlanning = () => (box && noted() ? box.send() : reject());
+    onMount(() => {
+        if (!box) return;
+        onCleanup(box.offer({ id: p.it.id, placeholder: "What should change in the plan?", send: "Send feedback", attach: false, answer: (text) => reject(text) }));
+    });
     let body: HTMLDivElement | undefined;
+    // The plan's first heading is its title, over the rest.
+    const planParts = () => {
+        const m = /^\s*#{1,3}\s+(.+)\n+/.exec(p.it.plan);
+        return m ? { title: m[1]!.trim(), body: p.it.plan.slice(m[0].length) } : { title: undefined, body: p.it.plan };
+    };
     createEffect(on(() => p.it.id, () => body?.scrollTo({ top: 0 })));
     // Whether there's a repository to make a worktree in (and, if not, why).
     const [info] = createResource(() => p.it.id, () => rpc.call("session.planInfo", { id: p.sessionId, toolId: p.it.toolId ?? p.it.id }).catch(() => undefined));
@@ -479,7 +433,9 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
         if (k === "1") return void approve("acceptEdits"), true;
         if (k === "2") return void approve("default"), true;
         if (k === "3") return void approve("auto"), true;
-        if (k === "4" || k === "Escape") return setFeedback((f) => f ?? ""), true;
+        if (k === "4") return void keepPlanning(), true;
+        // Not a way to reject it by mistake: to the box, to say what should change.
+        if (k === "Escape") return box?.focus(), true;
         if (k === "5") return worktree(), true;
         if (k === "6") return save(), true;
         return false;
@@ -487,59 +443,40 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
     return (
         <>
             <Head title="Go ahead with this plan?" sub="Nothing has been changed yet" />
-            <div class="itab-body">
-                <div class="plan-body" ref={body}>
-                    <Markdown text={p.it.plan} />
-                </div>
-                <Show when={feedback() !== undefined}>
-                    <textarea
-                        class="itab-feedback plan-fb"
-                        rows={2}
-                        placeholder="What should change? Enter sends, Esc cancels"
-                        aria-label="What should change in the plan"
-                        value={feedback()}
-                        onInput={(e) => setFeedback(e.currentTarget.value)}
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter" && !e.shiftKey) {
-                                e.preventDefault();
-                                void reject();
-                            } else if (e.key === "Escape") {
-                                // Like the permission card's: closes the field, without stopping the turn.
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setFeedback(undefined);
-                            }
-                        }}
-                        ref={(el) => requestAnimationFrame(() => el.focus())}
-                    />
-                </Show>
+            <div class="dock-plan" ref={body} tabIndex={0}>
+                <Show when={planParts().title}>{(t) => <h4 class="dock-plan-title">{t()}</h4>}</Show>
+                <Markdown text={planParts().body} />
             </div>
-            <div class="itab-actions ask-row plan-row">
-                <button class="pbtn primary" onClick={() => void approve("acceptEdits")}>
-                    Approve, auto-accept edits <kbd>1</kbd>
+            <div class="dock-actions">
+                <button class="btn btn-primary" onClick={() => void approve("acceptEdits")}>
+                    <span class="dock-btn-label">Approve, auto-accept edits</span>
+                    <Key k="1" />
                 </button>
-                <button class="pbtn outlined" onClick={() => void approve("default")}>
-                    Approve, ask for edits <kbd>2</kbd>
+                <button class="btn" onClick={() => void approve("default")}>
+                    <span class="dock-btn-label">Approve, ask for edits</span>
+                    <Key k="2" />
                 </button>
-                <button class="pbtn outlined" onClick={() => void approve("auto")}>
-                    Auto mode <kbd>3</kbd>
+                <button class="btn" onClick={() => void approve("auto")}>
+                    <span class="dock-btn-label">Auto mode</span>
+                    <Key k="3" />
+                </button>
+                <button class="btn" onClick={() => void keepPlanning()}>
+                    <span class="dock-btn-label">{noted() ? "Send feedback" : "Keep planning"}</span>
+                    <Key k="4" />
                 </button>
                 <span class="grow" />
-                <button class="pbtn quiet" onClick={() => (feedback() === undefined ? setFeedback("") : void reject())}>
-                    {feedback() === undefined ? "Keep planning" : "Send feedback"} <kbd>4</kbd>
-                </button>
-            </div>
-            <div class="itab-actions ask-row plan-row quiet-row">
                 <button
-                    class="pbtn quiet"
+                    class="btn"
                     disabled={!info()?.git}
                     title={info()?.notGit ?? "Implement in a new worktree; this session stops, still in plan mode"}
                     onClick={worktree}
                 >
-                    <FolderGit2 size={13} /> New worktree… <kbd>5</kbd>
+                    <span class="dock-btn-label">New worktree…</span>
+                    <Key k="5" />
                 </button>
-                <button class="pbtn quiet" title="Save the plan as a Markdown file" onClick={save}>
-                    <Save size={13} /> Save… <kbd>6</kbd>
+                <button class="btn" title="Save as Markdown" onClick={save}>
+                    <span class="dock-btn-label">Save…</span>
+                    <Key k="6" />
                 </button>
             </div>
         </>

@@ -7,6 +7,7 @@
 //   "question"       asks a multiple-choice question
 //   "mcpform" / "mcpsample" / "mcpresources"   an MCP server named "docs" asks for a form, for sampling; its resources
 //   "plan"           presents a plan for approval
+//   "suggestdemo"    suggests an unrelated task to the user (SuggestTask), then carries on; "suggestdemo twice", two of them
 //   "todo"           keeps a todo list while working
 //   "slow"           streams a long answer slowly
 //   "streamdemo"     a long markdown reply (headings, lists, code, a table) at a model's pace: uneven chunks, uneven gaps
@@ -17,6 +18,7 @@
 //                    time; "fastdemo N short": a two-line reply)
 //   "agents"         hands two reviews to sub-agents on other models (Task), then sums up
 //   "note"           a sub-agent that writes a file (asks permission in Manual mode)
+//   "writenote"      writes SIDE-NOTE.md itself (asks permission in Manual mode)
 //   "background"     a sub-agent in the background (Task run_in_background), and a turn that goes on meanwhile
 //   "first message"  says what the user's first message was, and how many they've sent
 //   "pause"          a short answer after a moment's wait (time to queue a message meanwhile)
@@ -24,7 +26,7 @@
 //   "reject400"      the request is refused (HTTP 400, as for a bad request)
 //   "hangforever"    nothing is ever sent back (until the request is cancelled)
 //   "emptyreply"     a response with no text and no tool calls
-//   "untitled"       the request for the session's title is refused (HTTP 400)
+//   "untitled"       the request for the session's title is refused (HTTP 400); so is Regenerate title's, once it's in the conversation
 //   "stubborn"       runs a command that ignores being told to stop (SIGTERM)
 //   "tooldemo"       a turn whose calls arrive slowly (a 4k-character Write, an Edit), between thoughts and a command:
 //                    the states a call goes through, and the moves between them
@@ -42,6 +44,7 @@
 //   "handoff"        finds another session of this project (ListSessions) and asks it to run the tests (SendToSession);
 //                    "handoff long" sends a 24-line message
 //   "spinoff"        starts a new session to write a README section (StartSession)
+//   "suggestbug"     comes across an unrelated bug while it works and suggests it as a task (SuggestTask), then carries on
 //   (a message)      answers a message from another session's agent
 //   "monitor"        watches a build log with Monitor; its lines wake the agent later
 //   "jsonfail"       a command that works, and one that fails after printing JSON (its last line is "}")
@@ -56,6 +59,8 @@
 //
 // Register it as a provider (no key needed) in ~/.cavvy/providers.json:
 //   { "custom": [{ "id": "mock", "name": "Mock", "baseUrl": "http://127.0.0.1:4010/v1", "requiresKey": false }] }
+
+import { appendFileSync } from "fs";
 
 type Json = Record<string, any>;
 
@@ -77,6 +82,8 @@ export interface MockOptions {
     site?: string;
     /** Milliseconds between streamed chunks. */
     delayMs?: number;
+    /** A file each request's body is added to, a line each: what the model was sent, to read while trying the GUI. */
+    dumpTo?: string;
 }
 
 const MODELS = [
@@ -224,6 +231,14 @@ function scenario(prompt: string, toolRounds: number, lastResult: string): Step 
         if (toolRounds === 1 && id) return { text: "Handing it over.", calls: [{ name: "SendToSession", args: { id, message } }] };
         return { text: toolRounds === 1 ? "There's no other session here to hand it to." : lastResult.split("\n")[0]! };
     }
+    if (/\bsuggestbug\b/.test(p)) {
+        if (toolRounds === 0)
+            return {
+                text: "While reading the auth module I noticed the session timeout ignores its setting. That's unrelated, so I'll suggest it as a task.",
+                calls: [{ name: "SuggestTask", args: { title: "Session timeout ignores its setting", why: "src/auth/session.ts hard-codes 30 minutes; settings.sessionTimeout is never read.", prompt: "In src/auth/session.ts the session timeout is hard-coded to 30 minutes, so settings.sessionTimeout has no effect. Read the setting there (keeping 30 minutes as its default), and add a test in test/auth.test.ts that a 5-minute setting expires a session after 5 minutes. Done when the test passes." } }],
+            };
+        return { text: `${lastResult.split("\n")[0]!} Back to the task: the auth module's entry point is src/auth/index.ts.` };
+    }
     if (/\bspinoff\b/.test(p)) {
         if (toolRounds === 0) return { text: "I'll start a session for that.", calls: [{ name: "StartSession", args: { prompt: "Write a README section about SSO sign-in.", title: "SSO README" } }] };
         return { text: lastResult.split("\n")[0]! };
@@ -273,6 +288,10 @@ function scenario(prompt: string, toolRounds: number, lastResult: string): Step 
             };
         if (toolRounds === 1) return { text: "While it works, the auth module:", calls: [{ name: "Read", args: { file_path: "src/auth/index.ts" } }] };
         return { text: "Strategies are registered in `src/auth/index.ts`. The test review is still running in the background; its findings come with your next message." };
+    }
+    if (/\bwritenote\b/.test(p)) {
+        if (toolRounds === 0) return { text: "Writing it.", calls: [{ name: "Write", args: { file_path: "SIDE-NOTE.md", content: "# Side note\n" } }] };
+        return { text: /^(File created|The file)/.test(lastResult) ? "Wrote `SIDE-NOTE.md`." : "I didn't write it." };
     }
     if (/\bnote\b/.test(p)) {
         if (toolRounds === 0)
@@ -351,7 +370,7 @@ function scenario(prompt: string, toolRounds: number, lastResult: string): Step 
         ];
         return steps[toolRounds];
     }
-    // Sets a server up for the user ("newserver aws-mumbai ubuntu@203.0.113.7"), adds one they have ("addserver box dev@box.example"), or deletes one ("deleteserver aws-mumbai").
+    // Sets a server up for the user ("newserver aws-mumbai ubuntu@203.0.113.7"), adds one they have ("addserver box dev@box.example", with its own key file: "… key=~/keys/box"), or deletes one ("deleteserver aws-mumbai").
     const newServer = /\bnewserver ([\w-]+) (\S+)/.exec(p);
     if (newServer) {
         const [, name, address] = newServer;
@@ -362,10 +381,18 @@ function scenario(prompt: string, toolRounds: number, lastResult: string): Step 
         }
         return { text: lastResult };
     }
-    const addServer = /\baddserver ([\w-]+) (\S+)/.exec(p);
-    if (addServer) return toolRounds === 0 ? { text: "Adding it.", calls: [{ name: "ServerAdd", args: { name: addServer[1], address: addServer[2] } }] } : { text: lastResult };
+    // From the prompt as written: a key file's path keeps its case.
+    const addServer = /\baddserver ([\w-]+) (\S+)(?: key=(\S+))?/i.exec(prompt);
+    if (addServer) return toolRounds === 0 ? { text: "Adding it.", calls: [{ name: "ServerAdd", args: { name: addServer[1]!.toLowerCase(), address: addServer[2], ...(addServer[3] ? { identity_file: addServer[3] } : {}) } }] } : { text: lastResult };
     const deleteServer = /\bdeleteserver ([\w-]+)/.exec(p);
     if (deleteServer) return toolRounds === 0 ? { text: "Deleting it.", calls: [{ name: "ServerRemove", args: { name: deleteServer[1] } }] } : { text: lastResult };
+    // Comes across something unrelated and suggests it as a task of its own, then carries on with its own.
+    if (/\bsuggestdemo\b/.test(p)) {
+        const flaky = { title: "Fix the flaky login test", why: "test/login.test.ts failed once and passed on the rerun, with no change between.", prompt: "test/login.test.ts is flaky: it failed once and passed on the rerun with nothing changed.\n\nSteps:\n1. Run `bun test ./test/login.test.ts` ten times in a row.\n2. Find the wait that races (it looks like the session cookie is read before it's set).\n\nDone when it passes 50 runs in a row under load." };
+        const typo = { title: "Fix the settings page typo", why: "The Settings page says “Recieve” in the notifications section.", prompt: "src/settings.ts spells “Receive” as “Recieve” in the notifications section. Fix it and check the other strings there." };
+        if (toolRounds === 0) return { text: "That test failure isn't part of this; I'll suggest it as its own task.", calls: [{ name: "SuggestTask", args: flaky }, ...(/\btwice\b/.test(p) ? [{ name: "SuggestTask", args: typo }] : [])] };
+        return { text: "Carrying on with what you asked." };
+    }
     // Asks the user to sign in to something ("signin gh", "signin fly on box"; "signin fly: fly auth login" offers a command Cavvy doesn't know), then carries on.
     const signIn = /\bsignin ([\w.-]+)(?: on ([\w.-]+))?(?:: ([\w .-]+))?/.exec(p);
     if (signIn) {
@@ -402,7 +429,11 @@ function scenario(prompt: string, toolRounds: number, lastResult: string): Step 
     }
     if (/\bquestion\b/.test(p)) {
         if (toolRounds === 0) return { text: "Before I start, one decision:", calls: [{ name: "AskUserQuestion", args: { question: "Which identity protocol should we support first?", options: [{ label: "SAML 2.0", description: "Most enterprise IdPs (Okta, Azure AD)" }, { label: "OpenID Connect", description: "Simpler, modern, JSON-based" }, { label: "Both", description: "More work up front" }] } }] };
-        return { text: `Great, going with that. (${lastResult.replace(/^The user answered: /, "")})` };
+        // What came attached to the answer: framed files, saved ones, images.
+        const got = [...lastResult.matchAll(/<attached-file name="([^"]+)"|The user attached "([^"]+)"/g)].map((m) => m[1] ?? m[2]);
+        const images = /^(An image|\d+ images) the user attached/m.exec(lastResult)?.[1]?.toLowerCase();
+        const also = [...got, ...(images ? [images] : [])];
+        return { text: `Great, going with that. (${lastResult.split("\n")[0]!.replace(/^The user answered: /, "")})${also.length ? ` I have ${also.join(", ")}.` : ""}` };
     }
     if (/\bplan\b/.test(p)) {
         if (toolRounds === 0) return { reasoning: "I'll research first, then propose.", calls: [{ name: "Glob", args: { pattern: "**/*.ts" } }] };
@@ -573,6 +604,27 @@ function goalVerdict(prompt: string): string {
     return JSON.stringify({ verdict: "met", reason: "The output shows 12 auth tests passing with 0 failures, and the linter is clean." });
 }
 
+/** A pull request's title and description, as a small model would draft it from what it's shown. */
+function prText(prompt: string): string {
+    const subject = /^- (.+)$/m.exec(prompt)?.[1]?.trim() ?? "Update the project";
+    const templated = /pull request template:\n/.test(prompt);
+    const files = [...prompt.matchAll(/^ (\S+) +\| /gm)].map((m) => m[1]).slice(0, 4);
+    const summary = `${subject}.${files.length ? ` Touches ${files.map((f) => `\`${f}\``).join(", ")}.` : ""}`;
+    return templated ? `${subject}\n\n## Summary\n\n${summary}\n\n## Testing\n\nNot stated in the commits.` : `${subject}\n\n${summary}`;
+}
+
+/** A branch name from the first words of the work described. */
+function branchFor(prompt: string): string {
+    const words = prompt.replace(/^The work:\n/, "").toLowerCase().match(/[a-z0-9]+/g) ?? ["update"];
+    return words.filter((w) => !["the", "a", "an", "to", "and", "of", "for", "in", "please"].includes(w)).slice(0, 4).join("-") || "update";
+}
+
+/** A title asked again from the conversation so far (Regenerate title): named after the user's latest request in it. */
+function latestAsk(prompt: string): string {
+    if (!prompt.startsWith("First request:")) return prompt;
+    return prompt.split("\n").filter((l) => l.startsWith("User: ")).at(-1)?.slice(6) ?? prompt;
+}
+
 function titleFor(prompt: string): string {
     const p = prompt.toLowerCase();
     if (/\bperfturn 9\d\d\b/.test(p)) return "Short session";
@@ -724,6 +776,14 @@ export function startMockLlm(o: MockOptions = {}) {
     let calls = 0;
     /** Each completion asked for, including the prompt/attachments and raw body sent. */
     const requests: { model: string; kind: "title" | "summary" | "turn"; body: string; prompt: string; images: number }[] = [];
+    if (o.dumpTo) {
+        const file = o.dumpTo;
+        const push = requests.push.bind(requests);
+        requests.push = (...rs) => {
+            for (const r of rs) appendFileSync(file, `${r.body}\n`);
+            return push(...rs);
+        };
+    }
     /** The latest requests' bodies as they arrived, for tests that check what the model was sent. */
     const bodies: Json[] = [];
     const server = Bun.serve({
@@ -790,7 +850,7 @@ export function startMockLlm(o: MockOptions = {}) {
             }
 
             let step: Step;
-            if (/name coding-assistant sessions/.test(system)) step = { text: titleFor(prompt) };
+            if (/name coding-assistant sessions/.test(system)) step = { text: titleFor(latestAsk(prompt)) };
             else if (/check whether a coding agent has reached a goal/.test(system)) {
                 // A real check takes a moment: long enough to see it (not in tests, which run with no delay).
                 if (delay) await Bun.sleep(delay * 100);
@@ -798,6 +858,9 @@ export function startMockLlm(o: MockOptions = {}) {
             }
             // A permission popup's one-line summary: none from the mock (its canned line said nothing about the action).
             else if (/for a permission popup/.test(system)) step = { text: "" };
+            // Drafted git text (src/server/git-generate.ts): a pull request, from its first commit's subject; a branch name.
+            else if (/Write a GitHub pull request title/.test(system)) step = { text: prText(prompt) };
+            else if (/Suggest a Git branch name/.test(system)) step = { text: branchFor(prompt) };
             else if (!body.tools?.length) step = { text: "Summary: the user asked for help; the work is in progress." };
             else if (/what was my first message/i.test(prompt)) step = { text: recall(messages) };
             else if (/\bfinishat (\d+)\b/.test(prompt)) {

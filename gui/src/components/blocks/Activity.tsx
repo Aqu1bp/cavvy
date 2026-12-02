@@ -4,11 +4,10 @@ import { RenderBoundary } from "../ui/ErrorBoundary";
 // suite"), which opens into a card with a row per call, which opens into the
 // call's details.
 
-import { createContext, createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, useContext, type JSX, type Signal } from "solid-js";
+import { createContext, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, useContext, type JSX, type Signal } from "solid-js";
 import {
     AlertTriangle,
     Bot,
-    Check,
     ChevronRight,
     CircleCheck,
     CircleX,
@@ -33,7 +32,7 @@ import {
     Smartphone,
     SquareTerminal,
     Wrench,
-    X, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow } from "lucide-solid";
+    X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow } from "lucide-solid";
 import type { AgentRun, Block, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "../../lib/format";
 import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../lib/tool-words";
@@ -48,14 +47,17 @@ import { prefs } from "../../state/prefs";
 import { openAgents, openInEditor, openReview, stopBackground } from "../../state/actions";
 import { findReveal, setViewedImage } from "../../state/ui";
 import { imagesReady, toolImage, toolThumb } from "../../state/images";
-import { CopyButton, Spinner } from "../ui/bits";
-import { AgentMark, ProviderStack } from "../ui/AgentMark";
+import { CopyButton, Shine, Spinner } from "../ui/bits";
+import { AgentMark } from "../ui/AgentMark";
 import { CodeBlock } from "./CodeBlock";
 import { Counts, DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
 import { cardOf, EDIT_TOOLS, type Card } from "../../lib/cards";
+
+/** A task the agent suggested, as a card: loaded with the first one (its styles too). */
+const SuggestCard = lazy(() => import("./SuggestCard"));
 
 export type Item =
     | { kind: "block"; block: Block }
@@ -146,6 +148,9 @@ function Inline(p: { text: string }) {
 // ---------------------------------------------------------------------------
 // A run of work in a turn: everything between two things the model said.
 
+/** A question the user answered: its images are what they attached, not what it looked at, and its answer is worth a look. */
+const answered = (t: ToolBlock) => t.name === "AskUserQuestion" && t.status === "ok" && Boolean(t.summary);
+
 /** One finished call, said as itself: what a command is for, the file an edit changed, else its verb and what it acted on. */
 function oneCall(t: ToolBlock): string {
     if (t.status === "denied" || t.status === "error" || t.agent) return summarize([t]);
@@ -184,57 +189,94 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
     // The line, once a step is done. The rows, while it's open; and before any step is done, whatever there is to
     // show (a thought, a call with no live line), with no card around it. One place for the rows either way, so a
     // row drawn before its run had a line is the same row after.
-    const lined = createMemo(() => done().length > 0);
+    // Sub-agents alone have their own line ("2 sub-agents · 1 working · 1 done"): no second one over it.
+    const onlyAgents = createMemo(() => tools().length > 0 && tools().every((t) => t.agent) && p.items.every((it) => it.kind === "activity"));
+    const lined = createMemo(() => done().length > 0 && !onlyAgents());
     // What its calls looked at (an image read, a screenshot): at the line's far right, the viewer a click away.
     const looked = createMemo(() => done().flatMap((t) => (t.imageKeys ?? []).map((_, index) => ({ tool: t, index }))).slice(0, 3));
     /** Its one step is an image read, and the image is all there is to see: the line opens the viewer, not a card. */
     const pictured = createMemo(() => {
         const only = done().length === 1 && tools().length === 1 && !p.items.some((it) => it.kind !== "activity") ? done()[0]! : undefined;
-        return only?.imageKeys?.length && !only.diff && only.status === "ok" ? only : undefined;
+        return only?.imageKeys?.length && !only.diff && only.status === "ok" && !answered(only) ? only : undefined;
+    });
+    /** Its one step is a question answered: what was answered and attached, after the question (the row opens to both in full). */
+    const answer = createMemo(() => {
+        const only = done().length === 1 ? done()[0]! : undefined;
+        return only && answered(only) ? only.summary : undefined;
     });
     return (
-        <div class={`run ${lined() && open() && !pictured() ? "open" : ""} ${looked().length ? "looked" : ""}`}>
-            <Show when={lined() && looked().length}>
-                <span class="run-thumbs">
-                    <For each={looked()}>{(l) => <ToolImage tool={l.tool} index={l.index} />}</For>
-                </span>
-            </Show>
+        <div class="tools run" data-open={(lined() && open() && !pictured()) || undefined}>
             <Show when={lined()}>
-                <button class={`run-h ${pictured() ? "pictured" : ""}`} data-find-skip aria-expanded={pictured() ? undefined : open()} onClick={(e) => (pictured() ? viewToolImages(folds.sessionId, pictured()!, 0, e.currentTarget) : folds.set(key(), !open()))}>
-                    <span class="run-t truncate">
-                        <Inline text={title()} />
-                    </span>
-                    <Show when={stats().added || stats().removed}>
-                        <span class="stat">
-                            <Counts added={stats().added} removed={stats().removed} />
-                        </span>
-                    </Show>
-                    <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
-                    <Show when={failed()}>
-                        <span class="wflag err" title={`${plural(failed(), "call")} failed`}>
-                            <AlertTriangle size={12} /> {failed()}
-                        </span>
-                    </Show>
-                    <Show when={denied()}>
-                        <span class="wflag warn" title={`${plural(denied(), "call")} declined`}>
-                            <X size={12} /> {denied()}
-                        </span>
-                    </Show>
-                    <Show when={unshown() && !open()}>
-                        <span class="wflag run-live" title={`${plural(unshown(), "call")} running`}>
-                            <Spinner size={12} class="tone-accent" />
-                            <span class="sr-only">{`${plural(unshown(), "call")} running`}</span>
-                        </span>
-                    </Show>
-                    <Show when={!pictured()}>
-                        <ChevronRight size={14} class="chev" />
-                    </Show>
-                </button>
+                <div class="tools-line">
+                    <button class={`tools-head run-h ${pictured() ? "pictured" : ""}`} data-find-skip aria-expanded={pictured() ? undefined : open()} onClick={(e) => (pictured() ? viewToolImages(folds.sessionId, pictured()!, 0, e.currentTarget) : folds.set(key(), !open()))}>
+                        <Show
+                            when={answer()}
+                            fallback={
+                                <span class="tools-summary truncate">
+                                    <Inline text={title()} />
+                                </span>
+                            }
+                        >
+                            {(a) => (
+                                // The answer whole, the question giving way to it; short of room for a few of its words, the
+                                // question steps aside (onto a line out of sight) and only the answer is cut: one "…" at most.
+                                <span class="run-qa">
+                                    <span class="run-q">
+                                        <span class="tools-summary truncate">
+                                            <Inline text={title()} />
+                                        </span>
+                                    </span>
+                                    <span class="run-a truncate">{a()}</span>
+                                </span>
+                            )}
+                        </Show>
+                        <Stat added={stats().added} removed={stats().removed} />
+                        <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
+                        <Show when={failed()}>
+                            <span class="tools-flag" data-tone="amber" title={`${plural(failed(), "call")} failed`}>
+                                <AlertTriangle size={12} />
+                                {failed()}
+                            </span>
+                        </Show>
+                        <Show when={denied()}>
+                            <span class="tools-flag" title={`${plural(denied(), "call")} declined`}>
+                                <Ban size={12} />
+                                {denied()}
+                            </span>
+                        </Show>
+                        <Show when={unshown() && !open()}>
+                            <span class="tools-flag run-live" title={`${plural(unshown(), "call")} running`}>
+                                <Spinner size={12} class="tone-accent" />
+                                <span class="sr-only">{`${plural(unshown(), "call")} running`}</span>
+                            </span>
+                        </Show>
+                        <Show when={!pictured()}>
+                            <ChevronRight size={13} class="chev" data-open={open() || undefined} />
+                        </Show>
+                    </button>
+                    <For each={looked()}>{(l) => <ToolImage tool={l.tool} index={l.index} />}</For>
+                </div>
             </Show>
             <Show when={!lined() || (open() && !pictured())}>
-                <div class={lined() ? "run-rows" : "run-bare"}>{p.children}</div>
+                <div class={lined() ? "tools-list run-rows" : "run-bare"}>{p.children}</div>
             </Show>
         </div>
+    );
+}
+
+/** What a step or a run added and removed (the design's .stat): nothing when it's neither. */
+export function Stat(p: { added?: number; removed?: number }) {
+    return (
+        <Show when={p.added || p.removed}>
+            <span class="stat">
+                <Show when={p.added}>
+                    <span class="stat-add">+{p.added!.toLocaleString()}</span>
+                </Show>
+                <Show when={p.removed}>
+                    <span class="stat-del">−{p.removed!.toLocaleString()}</span>
+                </Show>
+            </span>
+        </Show>
     );
 }
 
@@ -267,8 +309,16 @@ type GroupProps = {
 
 export function ActivityGroup(p: GroupProps) {
     const folds = useContext(CardFoldsContext);
+    // A suggested task's card, once the session has the suggestion: a call without one (a fork's copy, an older
+    // Cavvy's) is a plain row, with nothing to start.
+    const suggestion = () => {
+        const t = p.card === "suggest" ? p.tools[0] : undefined;
+        return t && folds.sessionId ? handleFor(folds.sessionId)?.view.state.suggestions?.find((s) => s.id === t.id) : undefined;
+    };
+    const plain = () => (p.flat ? <StepRows {...p} card={undefined} /> : <ActivityGroupContent {...p} card={undefined} />);
     return (
         <RenderBoundary raw={() => p.steps}>
+            <Show when={p.card !== "suggest"} fallback={<Show when={suggestion()?.id} keyed fallback={plain()}>{(_id: string) => <Suspense><SuggestCard suggestion={suggestion()!} sessionId={folds.sessionId!} /></Suspense>}</Show>}>
             <Show when={p.card && p.tools[0]} fallback={p.flat ? <StepRows {...p} /> : <ActivityGroupContent {...p} />}>
                 {(t) => (
                     <Show
@@ -282,13 +332,16 @@ export function ActivityGroup(p: GroupProps) {
                     </Show>
                 )}
             </Show>
+            </Show>
         </RenderBoundary>
     );
 }
 
 /**
- * The model's reasoning, as a quiet row: "Thought for 41s", opening into the text. While it's written, the turn's
- * live line shows it (with its latest line); Settings → Show thinking hides finished ones.
+ * The model's reasoning, as a row of the work's list like a call's: its icon, "Thought for 41s", and a chevron that
+ * opens it to the text. While it's written, the turn's live line shows it (with its latest line); Settings → Show
+ * thinking hides finished ones. Its own `.steps` around it, so it's drawn as the rows are wherever it is (between a
+ * run's calls, or before or after them).
  */
 export function Thinking(p: { block: ThinkingBlock; live: boolean }) {
     const [open, setOpen] = createSignal(false);
@@ -302,14 +355,24 @@ export function Thinking(p: { block: ThinkingBlock; live: boolean }) {
     const preview = () => p.block.text.trim().split("\n").filter(Boolean).slice(-2).join(" ");
     return (
         <Show when={prefs.showThinking || p.live}>
-            <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`wgroup thinking ${open() ? "open" : ""} ${p.live ? "live" : ""}`}>
-                <button class="acts-h wrow" onPointerEnter={fetch} onFocus={fetch} onClick={() => (fetch(), setOpen(!open()))} aria-expanded={open()}>
-                    <ChevronRight size={14} class="chev" />
-                    <span class={`wtext ${p.live ? "shimmer" : ""}`}>{label()}</span>
-                </button>
-                <Show when={open()} fallback={<Show when={p.live && preview()}><div class="thinking-peek">{preview()}</div></Show>}>
-                    <div class="thinking-text">{p.block.text.trim()}</div>
-                </Show>
+            <div class="steps">
+                <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool thinking ${p.live ? "live" : ""}`} data-state={p.live ? "running" : "done"} data-open={open() || undefined}>
+                    <div class="tool-head">
+                        <button class="tool-row tool-line" onPointerEnter={fetch} onFocus={fetch} onClick={() => (fetch(), setOpen(!open()))} aria-expanded={open()}>
+                            <span class="tool-icon">
+                                <Brain size={14} />
+                            </span>
+                            <span class={p.live ? "tool-verb shimmer" : "tool-verb"}>{label()}<Show when={p.live}><Shine text={label()} /></Show></span>
+                            <span class="tool-meta" />
+                            <ChevronRight size={13} class="chev" data-open={open() || undefined} />
+                        </button>
+                    </div>
+                    <Show when={open()} fallback={<Show when={p.live && preview()}><p class="think-text thinking-peek">{preview()}</p></Show>}>
+                        <div class="tool-detail">
+                            <p class="think-text">{p.block.text.trim()}</p>
+                        </div>
+                    </Show>
+                </div>
             </div>
         </Show>
     );
@@ -384,7 +447,7 @@ function ActivityGroupContent(p: GroupProps) {
         <div class={`acts ${open() ? "open" : ""} ${live() ? "live" : ""}`}>
             <Show when={done().length || live()}>
                 <button class="acts-h wrow" data-find-skip onClick={() => setOpen(!open())} aria-expanded={open()}>
-                    <Show when={live()} fallback={<ChevronRight size={14} class="chev" />}>
+                    <Show when={live()} fallback={<ChevronRight size={13} class="chev" />}>
                         <Spinner size={12} class="tone-accent" />
                     </Show>
                     <Show when={!working()} fallback={<span class="wtext">Working</span>}>
@@ -457,7 +520,8 @@ export function agentLine(a: AgentRun): string {
     return report ?? AGENT_STATUS[a.status];
 }
 
-/** "2 sub-agents · 1 working · 1 done", opening into a row per agent that opens its own view. */
+/** A row like a call's ("Ran 2 sub-agents", then what's worth knowing and how long), opening into a row per agent that
+ * opens its own view. */
 export function SubAgentsRow(p: { runs: AgentRun[] }) {
     const [open, setOpen] = createSignal(p.runs.some(agentLive));
     // Who runs each: its model's provider, else its parent's, else the session's.
@@ -465,38 +529,37 @@ export function SubAgentsRow(p: { runs: AgentRun[] }) {
     const view = () => handleFor(folds.sessionId)?.view;
     const providerOf = (a: AgentRun) => agentProvider(a, view()?.state.model?.provider, view()?.agents);
     createEffect(on(findReveal, (r) => r && p.runs.some((a) => a.id === r.part) && setOpen(true)));
-    const counts = () => {
-        const n = (s: AgentRun["status"][]) => p.runs.filter((a) => s.includes(a.status)).length;
-        return [
-            n(["running"]) && `${n(["running"])} working`,
-            n(["waiting"]) && `${n(["waiting"])} waiting for you`,
-            n(["done"]) && `${n(["done"])} done`,
-            n(["failed"]) && `${n(["failed"])} failed`,
-            n(["stopped"]) && `${n(["stopped"])} stopped`,
-        ].filter(Boolean) as string[];
-    };
-    const tone = () => (p.runs.some((a) => a.status === "waiting") ? "warn" : p.runs.some((a) => a.status === "running") ? "info" : p.runs.some((a) => a.status === "failed") ? "err" : "muted");
+    const live = () => p.runs.some(agentLive);
     const span = () => {
         const start = Math.min(...p.runs.map((a) => a.startedAt));
-        const end = p.runs.some(agentLive) ? now() : Math.max(...p.runs.map((a) => a.endedAt ?? a.startedAt));
+        const end = live() ? now() : Math.max(...p.runs.map((a) => a.endedAt ?? a.startedAt));
         return duration(Math.max(0, end - start)).replace(/^(\d+)ms$/, "0s");
     };
+    // At its end, only what the verb doesn't say (no "done" once all are, no "working" while they run), and how long.
+    const meta = () =>
+        (["waiting", "done", "failed", "stopped"] as const)
+            .map((s) => {
+                const k = p.runs.filter((a) => a.status === s).length;
+                return k && (s !== "done" || live()) ? `${k} ${s === "waiting" ? "needs you" : s}` : "";
+            })
+            .concat(span())
+            .filter(Boolean)
+            .join(" · ");
     return (
         // One agent: its row alone, which opens it. Several: how many and how they're doing, opening into a row each.
-        <Show when={p.runs.length > 1} fallback={<div class="subagents single"><Show when={p.runs[0]} keyed>{(a) => <AgentRow a={a} providerOf={providerOf} />}</Show></div>}>
-            <div class="subagents">
-                <button class="ag-head" aria-expanded={open()} onClick={() => setOpen(!open())}>
-                    <ProviderStack providers={p.runs.map(providerOf)} />
-                    <span class="ag-text">
-                        <span class="ag-title">{plural(p.runs.length, "sub-agent")}</span>
-                        <span class={`ag-sub tone-${tone()}`}>{counts().join(" · ")}</span>
-                    </span>
-                    <span class="grow" />
-                    <span class="ag-time num">{span()}</span>
-                    <ChevronRight size={14} class="chev" />
-                </button>
+        <Show when={p.runs.length > 1} fallback={<div class="agents subagents single"><div class="agents-list"><Show when={p.runs[0]} keyed>{(a) => <AgentRow a={a} providerOf={providerOf} />}</Show></div></div>}>
+            <div class="agents subagents" data-open={open() || undefined}>
+                {/* A call's row's parts, so its icon, words, end and chevron are where every other row's are. */}
+                <div class="tool-head">
+                    <button class="tool-row tool-line ag-head" aria-expanded={open()} onClick={() => setOpen(!open())}>
+                        <span class="tool-icon"><ToolIcon name="Task" size={14} /></span>
+                        <span class="tool-verb">{`${live() ? "Running" : "Ran"} ${plural(p.runs.length, "sub-agent")}`}</span>{" "}
+                        <span class="tool-meta num">{meta()}</span>
+                        <ChevronRight size={13} class="chev" data-open={open() || undefined} />
+                    </button>
+                </div>
                 <Show when={open()}>
-                    <div class="agl">
+                    <div class="agents-list">
                         <For each={p.runs}>{(a) => <AgentRow a={a} providerOf={providerOf} />}</For>
                     </div>
                 </Show>
@@ -513,20 +576,20 @@ function AgentRow(p: { a: AgentRun; providerOf: (a: AgentRun) => string | undefi
     // The whole call it's making, for the tooltip and a screen reader: the line says it in a few words.
     const full = () => (a.status === "running" ? agentStep(a)?.full : undefined);
     return (
-        <button class={`agr ${findReveal()?.part === a.id ? "found" : ""}`} data-find={a.id} onClick={() => openAgents(a.id)} title={a.model ? `${a.description ?? ""}\n${shortModelRef(a.model)}` : a.description}>
-            <span class="av">
+        <button class={`agent-row agr ${findReveal()?.part === a.id ? "found" : ""}`} data-find={a.id} onClick={() => openAgents(a.id)} title={a.model ? `${a.description ?? ""}\n${shortModelRef(a.model)}` : a.description}>
+            {/* Its maker's mark (the design's is a robot for every agent), and a dot for how it's doing. */}
+            <span class="agent-mark" data-state={a.status === "running" ? "working" : a.status}>
                 <AgentMark provider={providerOf(a)} />
-                <span class={`nd st-${a.status}`} />
+                <span class="agent-dot" />
             </span>
-            <span class="agr-text">
-                <span class="agr-name truncate">{a.description?.trim() || "Sub-agent"}</span>{" "}
-                <span class={`agr-sub truncate ${a.status === "failed" ? "tone-err" : ""}`} title={full()} aria-label={full() && `${meta()}${full()}`}>
+            <span class="agent-text">
+                <span class="agent-name">{a.description?.trim() || "Sub-agent"}</span>{" "}
+                <span class={`agent-sub ${a.status === "failed" ? "tone-err" : ""}`} title={full()} aria-label={full() && `${meta()}${full()}`}>
                     {meta()}
                     {agentLine(a)}
                 </span>
             </span>
-            <span class="ag-time num">{agentElapsed(a)}</span>
-            <ChevronRight size={14} class="chev" />
+            <span class="agent-when num">{agentElapsed(a)}</span>
         </button>
     );
 }
@@ -592,15 +655,48 @@ export function ToolRow(p: ToolRowProps) {
     return <RenderBoundary raw={() => p.tool}><ToolRowContent {...p} /></RenderBoundary>;
 }
 
+/** A call's state as the design's rows name it (data-state). */
+const STATE_OF: Partial<Record<ToolBlock["status"], string>> = { ok: "done", error: "failed", denied: "declined" };
+
+const CODE_TOOLS = new Set(["Bash", "Grep", "Glob", "Skill", "ToolSearch"]);
+/** What follows a row's verb: a file's path (its folder quiet, its name plain), code (a command, a pattern), or words. */
+function targetKind(t: ToolBlock): "path" | "code" | "plain" {
+    const k = toolKind(t.name);
+    if (FILE_TOOLS.has(k)) return "path";
+    return CODE_TOOLS.has(k) || /^mcp__(?!cavvy__)/.test(t.name) ? "code" : "plain";
+}
+
+/** A file's path as the design writes it: the folder quiet, the name plain. */
+export function Path(p: { path: string }) {
+    const cut = () => p.path.lastIndexOf("/");
+    return (
+        <span class="path" title={p.path}>
+            <Show when={cut() >= 0}>
+                <span class="path-dir">{p.path.slice(0, cut() + 1)}</span>
+            </Show>
+            <span class="path-base">{p.path.slice(cut() + 1)}</span>
+        </span>
+    );
+}
+
+/** A row's header that holds buttons of its own (so it isn't a button element): Enter or Space on it toggles, as on a button. */
+const headerKeys = (toggle: (e: Event) => void) => (e: KeyboardEvent) => {
+    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    toggle(e);
+};
+
 function ToolRowContent(p: ToolRowProps) {
     const [open, setOpen] = createSignal(false);
     const folds = useContext(CardFoldsContext);
     /** What it brought is an image, and the image is all there is to see: its row opens the viewer, not itself. */
-    const pictured = () => Boolean(p.tool.imageKeys?.length) && !p.tool.diff && !p.also?.length;
+    const pictured = () => Boolean(p.tool.imageKeys?.length) && !p.tool.diff && !p.also?.length && !answered(p.tool);
     createEffect(() => { if (p.detailsOnly) setOpen(true); });
     // Shown by find: its whole title, where the match may be past the cut.
     const found = () => findReveal()?.part === p.tool.id;
     const label = createMemo(() => toolLabel(p.tool));
+    /** Running in the turn's activity: its verb has the light crossing it. */
+    const shines = () => p.activity && isLive(p.tool) && p.tool.status !== "awaiting" && p.tool.status !== "queued";
     const all = () => [p.tool, ...(p.also ?? [])];
     // Opened, a counted row shows each different call once: the same file read three times is one output.
     const distinct = createMemo(() => {
@@ -611,6 +707,8 @@ function ToolRowContent(p: ToolRowProps) {
         });
     });
     const ms = () => (p.also?.length ? all().reduce((n, t) => n + (t.durationMs ?? 0), 0) : p.tool.durationMs);
+    const target = () => `tool-target tool-arg ${p.activity ? "warg" : ""}`;
+    const skip = () => p.tool.status === "streaming" || undefined;
     const meta = () => {
         const t = p.tool;
         // Counted calls each have their own result: they're in its details.
@@ -623,10 +721,22 @@ function ToolRowContent(p: ToolRowProps) {
         if (t.name === "GitCommit" && label().arg && t.summary?.endsWith(` ${label().arg}`)) return t.summary.slice(0, -label().arg!.length - 1);
         return resultOf(t.summary);
     };
+    /** Pictures in the row's end, in place of Open: what it brought, or what was attached to an answer. */
+    const thumbs = () => pictured() || (answered(p.tool) && p.tool.imageKeys?.length);
+    const toggle = (e: Event) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget as Element) : setOpen(!open()));
     return (
-        <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool ${open() ? "open" : ""} st-${p.tool.status} ${found() ? "found" : ""}`} data-find={p.tool.id}>
+        <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool st-${p.tool.status} ${found() ? "found" : ""}`} data-open={open() || undefined} data-state={STATE_OF[p.tool.status] ?? "running"} data-find={p.tool.id}>
             <div class="tool-head" style={p.detailsOnly ? { display: "none" } : undefined}>
-                <button class={p.activity ? `tool-line wrow ${isLive(p.tool) ? "live" : ""} ${p.tool.status === "awaiting" || p.tool.status === "queued" ? p.tool.status : ""}` : "tool-line"} onClick={(e) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget) : setOpen(!open()))} aria-expanded={pictured() ? undefined : open()}>
+                {/* Like an edit's or a command's header: the whole row is the toggle, and its Open button comes in on hover
+                    after the file, so the row's result and chevron stay where every other row's are. */}
+                <div
+                    class={p.activity ? `tool-row tool-line wrow ${isLive(p.tool) ? "live" : ""} ${p.tool.status === "awaiting" || p.tool.status === "queued" ? p.tool.status : ""}` : "tool-row tool-line"}
+                    role="button"
+                    tabindex={0}
+                    onClick={toggle}
+                    onKeyDown={headerKeys(toggle)}
+                    aria-expanded={pictured() ? undefined : open()}
+                >
                     <span class="tool-icon" title={p.tool.sandboxed ? "Ran in the sandbox" : undefined}>
                         <Switch fallback={<ToolIcon name={p.tool.name} agent={p.tool.agent} size={14} />}>
                             <Match when={p.activity && p.tool.status === "awaiting"}><Hand size={14} /></Match>
@@ -634,12 +744,29 @@ function ToolRowContent(p: ToolRowProps) {
                         </Switch>
                     </span>
                     {/* Spaces between the parts, as find counts them ("Read src/a.ts"); a flex row doesn't draw them. */}
-                    <span class={p.activity && isLive(p.tool) && p.tool.status !== "awaiting" && p.tool.status !== "queued" ? "tool-verb wverb shimmer" : p.activity && isLive(p.tool) ? "tool-verb wverb" : "tool-verb"} data-find-skip={isLive(p.tool) || undefined}>{p.activity && isLive(p.tool) ? runningVerb(p.tool) : label().verb}</span>{!isLive(p.tool) && " "}
+                    <span class={shines() ? "tool-verb wverb shimmer" : p.activity && isLive(p.tool) ? "tool-verb wverb" : "tool-verb"} data-find-skip={isLive(p.tool) || undefined}>{p.activity && isLive(p.tool) ? runningVerb(p.tool) : label().verb}<Show when={shines()}><Shine text={runningVerb(p.tool)} /></Show></span>{!isLive(p.tool) && " "}
                     <Show when={label().arg}>
-                        <span class={p.activity ? "tool-arg warg mono truncate" : "tool-arg truncate"} data-find-skip={p.tool.status === "streaming" || undefined}>{label().arg}</span>{!isLive(p.tool) && " "}
+                        {(arg) => (
+                            <Switch fallback={<span class={`${target()} tool-target-plain`} data-find-skip={skip()}>{arg()}</span>}>
+                                <Match when={targetKind(p.tool) === "path"}>
+                                    <span class={target()} data-find-skip={skip()}><Path path={arg()} /></span>
+                                </Match>
+                                <Match when={targetKind(p.tool) === "code"}>
+                                    <code class={target()} data-find-skip={skip()}>{arg()}</code>
+                                </Match>
+                            </Switch>
+                        )}
                     </Show>
+                    {!isLive(p.tool) && label().arg && " "}
                     <Show when={p.also?.length}>
                         <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
+                    </Show>
+                    <Show when={!thumbs() && toolFile(p.tool)}>
+                        {(f) => (
+                            <span class="tcard-tools" data-find-skip>
+                                <OpenFileButton path={f().path} line={f().line} />
+                            </span>
+                        )}
                     </Show>
                     <span class="tool-meta" data-find-skip={isLive(p.tool) || undefined}>
                         <Show when={p.activity && isLive(p.tool) && p.tool.job}>
@@ -648,13 +775,14 @@ function ToolRowContent(p: ToolRowProps) {
                         <Show when={p.activity && isLive(p.tool) && liveTime(p.tool)}>
                             {(time) => <span class="wtime num" data-find-skip>{time()}</span>}
                         </Show>
-                        <Show when={meta() && !pictured()}>
-                            <span class={`truncate ${p.tool.status === "error" ? "tone-err" : p.tool.status === "denied" ? "tone-warn" : ""}`}>{meta()}</span>
+                        <Show when={p.tool.status === "denied" && !p.also?.length}>
+                            <span class="tool-flag" data-tone="red">Declined</span>
+                        </Show>
+                        <Show when={meta() && meta() !== "Declined" && !pictured()}>
+                            <span class={`truncate ${p.tool.status === "error" ? "tone-err" : ""}`}>{meta()}</span>
                         </Show>
                         <Show when={p.tool.diff && p.tool.status === "ok"}>
-                            <span class="stat" data-find-skip>
-                                <Counts added={p.tool.diff!.added} removed={p.tool.diff!.removed} />
-                            </span>
+                            <Stat added={p.tool.diff!.added} removed={p.tool.diff!.removed} />
                         </Show>
                         <Show when={p.tool.diagnostics}>{(r) => <DiagnosticsChip report={r()} />}</Show>
                         <Show when={ms() !== undefined && ms()! >= 1000}>
@@ -664,9 +792,13 @@ function ToolRowContent(p: ToolRowProps) {
                         </Show>
                         <Show when={!p.activity || !isLive(p.tool)}><StatusIcon tool={p.tool} /></Show>
                     </span>
-                </button>
+                    <Show when={!pictured()}>
+                        <ChevronRight size={13} class="chev" data-open={open() || undefined} />
+                    </Show>
+                </div>
                 {/* What it brought, in place of its result's words (the file itself may be one the session can't open). */}
-                <Show when={pictured()} fallback={<Show when={toolFile(p.tool)}>{(f) => <OpenFileButton path={f().path} line={f().line} />}</Show>}>
+                {/* An answer's images are what was attached to it: there too. */}
+                <Show when={thumbs()}>
                     <span class="tool-thumbs">
                         <For each={p.tool.imageKeys!.slice(0, 3)}>{(_, i) => <ToolImage tool={p.tool} index={i()} />}</For>
                     </span>
@@ -793,17 +925,17 @@ function Approved(p: { tool: ToolBlock }) {
     );
 }
 
-/** An edit: the file, what it added and removed, and the change itself, open until folded. */
+/** An edit: the file, what it added and removed, and the change itself, folded until opened. */
 export function EditCard(p: { tool: ToolBlock }) {
     return <RenderBoundary raw={() => p.tool}><EditCardContent {...p} /></RenderBoundary>;
 }
 
 function EditCardContent(p: { tool: ToolBlock }) {
     const t = () => p.tool;
-    // Open on the change, a problem or a failure; an edit with only its input and output to show
-    // (no diff: a notebook edit, a MultiEdit) starts folded, as its row did, until it's opened.
-    const [folded, setFolded] = createSignal<boolean>();
-    createEffect(on(findReveal, (r) => r?.part === p.tool.id && setFolded(false)));
+    // Folded until the reader opens it (or asked for activity open in Settings), as a command's row is; kept in the
+    // session's folds, so it's as it was left when drawn again. Find opens it on a match.
+    const folds = useCardFolds();
+    createEffect(on(findReveal, (r) => r?.part === p.tool.id && folds.set(p.tool.id, true)));
     const label = createMemo(() => toolLabel(t()));
     const live = () => isLive(t());
     const ok = () => t().status === "ok";
@@ -816,8 +948,8 @@ function EditCardContent(p: { tool: ToolBlock }) {
     const input = () => (t().diff || refused() ? undefined : Object.keys(t().input ?? {}).length ? JSON.stringify(t().input, null, 2) : undefined);
     const showOutput = () => !refused() && (!t().diff || t().status === "error") && Boolean(t().output?.trim());
     const hasBody = () => Boolean(t().diff || t().diagnostics || input() || showOutput());
-    const open = () => !(folded() ?? !(t().diff || t().diagnostics || t().status === "error"));
-    const toggle = () => hasBody() && setFolded(open());
+    const open = () => folds.get(t().id) ?? prefs.expandActivity;
+    const toggle = () => hasBody() && folds.set(t().id, !open());
     // Under way: its time, once it has one (a write still arriving has only its size).
     const time = () => (t().status === "running" || t().status === "queued" ? liveTime(t()) : undefined);
     return (
@@ -829,20 +961,16 @@ function EditCardContent(p: { tool: ToolBlock }) {
                 tabindex={hasBody() ? 0 : undefined}
                 aria-expanded={hasBody() ? open() : undefined}
                 onClick={toggle}
-                onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-                    e.preventDefault();
-                    toggle();
-                }}
+                onKeyDown={headerKeys(toggle)}
             >
                 <span class="tcard-ic">
-                    <Show when={!live()} fallback={<Spinner size={12} class="tone-accent" />}>
+                    <Show when={!live()} fallback={<Spinner size={14} class="tone-accent" />}>
                         <Show when={t().diff?.status === "added" || (t().name === "Write" && !t().diff)} fallback={<FilePen size={14} />}>
                             <FilePlus2 size={14} />
                         </Show>
                     </Show>
                 </span>
-                <span class={`tcard-verb ${live() && t().status !== "awaiting" ? "shimmer" : ""}`} data-find-skip>{live() ? runningVerb(t()) : label().verb}{" "}</span>
+                <span class={`tcard-verb ${live() && t().status !== "awaiting" ? "shimmer" : ""}`} data-find-skip>{live() ? runningVerb(t()) : label().verb}<Show when={live() && t().status !== "awaiting"}><Shine text={runningVerb(t())} /></Show>{" "}</span>
                 {/* Still arriving, its file is named as soon as that much has (the server reads it from the start of the input). */}
                 <Show when={label().arg}>
                     <span class="tcard-p truncate" title={label().arg} data-find-skip={t().status === "streaming" || undefined}>{label().arg}</span>{!live() && " "}
@@ -871,7 +999,7 @@ function EditCardContent(p: { tool: ToolBlock }) {
                 </span>
                 <span class="chev-w" aria-hidden="true">
                     <Show when={hasBody()}>
-                        <ChevronRight size={14} class="chev" />
+                        <ChevronRight size={13} class="chev" />
                     </Show>
                 </span>
             </div>
@@ -1037,7 +1165,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
         }
     };
     return (
-        <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tcard cmd-card cmd-row st-${t().status} ${shown() ? "open" : ""} ${failed() ? "fail" : ""} ${background() ? "bg" : ""} ${findReveal()?.part === t().id ? "found" : ""}`} data-find={t().id}>
+        <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tcard cmd-card cmd-row st-${t().status} ${shown() ? "open" : ""} ${failed() ? "fail" : ""} ${background() ? "in-bg" : ""} ${findReveal()?.part === t().id ? "found" : ""}`} data-find={t().id}>
             <div
                 class="cmd-h"
                 role="button"
@@ -1045,17 +1173,13 @@ function CommandCardContent(p: { tool: ToolBlock }) {
                 aria-expanded={hasBody() ? shown() : undefined}
                 aria-disabled={hasBody() ? undefined : true}
                 onClick={toggle}
-                onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-                    e.preventDefault();
-                    toggle();
-                }}
+                onKeyDown={headerKeys(toggle)}
             >
                 {/* Its columns (the label, then tags, result, time, chevron) line up with the rows around it (transcript.css). */}
                 <span class="cmd-what">
                     <span class="ic" title={t().sandboxed ? "Ran in the sandbox" : undefined}>
                         <Show when={live() || background()} fallback={<SquareTerminal size={14} />}>
-                            <Spinner size={12} />
+                            <Spinner size={14} />
                         </Show>
                     </span>
                     <span class="sr-only" data-find-skip>{label().verb}{" "}</span>
@@ -1077,8 +1201,8 @@ function CommandCardContent(p: { tool: ToolBlock }) {
                 <span class="cmd-tags">
                     <Approved tool={t()} />
                     {/* Started in the background: how its task is doing, when the session still lists it. */}
-                    <Show when={task()} fallback={<Show when={t().input?.run_in_background === true && t().status === "ok"}><span class="cmd-tag badge" data-find-skip>Started in the background</span></Show>}>
-                        <span class="cmd-tag badge" data-find-skip>
+                    <Show when={task()} fallback={<Show when={t().input?.run_in_background === true && t().status === "ok"}><span class="cmd-tag cmd-bg" data-find-skip>Started in the background</span></Show>}>
+                        <span class="cmd-tag cmd-bg" data-find-skip>
                             {taskWord()}
                         </span>
                     </Show>
@@ -1101,7 +1225,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
                 <span class="cmd-time num" data-find-skip>{time()}</span>
                 <span class="chev-w" aria-hidden="true">
                     <Show when={hasBody()}>
-                        <ChevronRight size={14} class="chev" />
+                        <ChevronRight size={13} class="chev" />
                     </Show>
                 </span>
             </div>
@@ -1125,6 +1249,8 @@ export function LiveCommandBody(p: { tool: ToolBlock }) {
 
 /** An opened command: the whole of it after "$", highlighted, over its output; then how it ended. Built when first opened. */
 function CommandBody(p: { tool: ToolBlock; live: boolean; running: boolean; code: number | undefined; task: string | undefined; time: string | undefined }) {
+    // The conversation it's in (a side chat's is not the session shown).
+    const session = useContext(CardFoldsContext).sessionId;
     const command = () => String(p.tool.input?.command ?? "").trim();
     const tokens = createMemo(() => firstLine(highlightShell(command())));
     const token = (tk: ShellToken) => (tk.cls ? <span class={tk.cls}>{tk.text}</span> : tk.text);
@@ -1135,7 +1261,7 @@ function CommandBody(p: { tool: ToolBlock; live: boolean; running: boolean; code
     const load = async () => {
         setLoading(true);
         try {
-            setFull((await rpc.call("session.toolOutput", { id: app.activeId!, toolId: p.tool.id })).output);
+            setFull((await rpc.call("session.toolOutput", { id: session ?? app.activeId!, toolId: p.tool.id })).output);
         } catch (e) {
             reportError(e);
         } finally {
@@ -1152,50 +1278,55 @@ function CommandBody(p: { tool: ToolBlock; live: boolean; running: boolean; code
     const failed = () => p.tool.status === "error";
     return (
         <div class="cmd-body">
-            <div class="cmd-in">
-                <span class="ps" aria-hidden="true" data-find-skip>$</span>
+            <div class="cmd-in tsec">
+                <div class="tsec-head" data-find-skip>
+                    <span>Command</span>
+                    <Show when={!commandCut(command())}>
+                        <CopyButton text={command} label="Copy command" words="Copy" />
+                    </Show>
+                </div>
                 {/* Under way, find counts its first line, as the live line shows it (find.ts). */}
-                <pre>
+                <pre class="cmd-text">
+                    <span class="ps" aria-hidden="true" data-find-skip>${" "}</span>
                     <For each={tokens()[0]}>{token}</For>
                     <span data-find-skip={p.live || undefined}>
                         <For each={tokens()[1]}>{token}</For>
                     </span>
                 </pre>
-                <Show when={!commandCut(command())}>
-                    <span data-find-skip>
-                        <CopyButton text={command} label="Copy command" class="cp" />
-                    </span>
-                </Show>
             </div>
             {"\n"}
             {/* Under way, find counts only the command (find.ts): its output keeps changing. */}
-            <div class="cmd-out" data-find-skip={p.live || undefined}>
+            <div class="cmd-out tsec" data-find-skip={p.live || undefined}>
+                <div class="tsec-head" data-find-skip>
+                    <span>Output</span>
+                </div>
                 <Show
                     when={p.live}
                     fallback={
-                        <Show when={lines().length} fallback={<pre><span class="none" data-find-skip>{p.tool.status === "ok" || failed() ? "No output" : p.tool.status === "denied" ? "It didn't run" : "Nothing yet"}</span></pre>}>
+                        <Show when={lines().length} fallback={<p class="none" data-find-skip>{p.tool.status === "ok" || failed() ? "No output" : p.tool.status === "denied" ? "It didn't run" : "Nothing yet"}</p>}>
                             <pre class={failed() ? "err" : ""}>
                                 <For each={lines()}>{(l, i) => <>{i() > 0 && "\n"}<span class={lineTone(l) ?? ""}>{l}</span></>}</For>
                             </pre>
                         </Show>
                     }
                 >
-                    <pre ref={(el) => ((out = el), (atEnd = true))} onScroll={() => out && (atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 40)}>
-                        {progress() || <span class="none">Nothing yet</span>}
-                    </pre>
+                    <Show when={progress()} fallback={<p class="none">Nothing yet</p>}>
+                        <pre ref={(el) => ((out = el), (atEnd = true))} onScroll={() => out && (atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 40)}>
+                            {progress()}
+                        </pre>
+                    </Show>
                 </Show>
             </div>
             <div class="cmd-foot" data-find-skip>
-                <span class={failed() ? "exit" : ""}>{p.live ? "Running" : p.task ? p.task : p.tool.status === "denied" ? "Declined" : p.code !== undefined ? `Exit ${p.code}` : failed() ? "Failed" : "Exit 0"}</span>
+                <Show when={!p.live && !p.task && p.tool.status !== "denied"} fallback={<span>{p.live ? "Running" : p.task ? p.task : "Declined"}</span>}>
+                    <span class={`pill ${failed() ? "red" : ""}`}>{p.code !== undefined ? `Exit ${p.code}` : failed() ? "Failed" : "Exit 0"}</span>
+                </Show>
                 <Show when={p.time}>
-                    <span>·</span>
                     <span class="num">{p.time}</span>
                 </Show>
                 <Show when={!p.live && lines().length > 8}>
-                    <span>·</span>
                     <span class="num">{plural(lines().length, "line")}</span>
                 </Show>
-                <span class="grow" />
                 <Show when={!p.live && p.tool.outputTruncated && !full()}>
                     <button class="link-btn" disabled={loading()} onClick={(e) => (e.stopPropagation(), void load())}>
                         {loading() ? "Loading…" : "Show full output"}
@@ -1208,24 +1339,25 @@ function CommandBody(p: { tool: ToolBlock; live: boolean; running: boolean; code
 
 function Section(p: { label: string; children: JSX.Element; aside?: JSX.Element }) {
     return (
-        <div class="detail-section">
-            <div class="detail-label">
+        <section class="tsec">
+            <header class="tsec-head">
                 <span>{p.label}</span>
                 {p.aside}
-            </div>
+            </header>
             {p.children}
-        </div>
+        </section>
     );
 }
 
 function Output(p: { tool: ToolBlock; bare?: boolean }) {
+    const session = useContext(CardFoldsContext).sessionId;
     const [full, setFull] = createSignal<string>();
     const [loading, setLoading] = createSignal(false);
     const text = () => stripAnsi(full() ?? p.tool.output ?? "");
     const load = async () => {
         setLoading(true);
         try {
-            setFull((await rpc.call("session.toolOutput", { id: app.activeId!, toolId: p.tool.id })).output);
+            setFull((await rpc.call("session.toolOutput", { id: session ?? app.activeId!, toolId: p.tool.id })).output);
         } catch (e) {
             reportError(e);
         } finally {
@@ -1245,7 +1377,7 @@ function Output(p: { tool: ToolBlock; bare?: boolean }) {
                 when={p.bare}
                 fallback={
                     <Section label={p.tool.status === "error" ? "Error" : "Output"} aside={more()}>
-                        <pre class={`term ${p.tool.status === "error" ? "err" : ""}`}>{text()}</pre>
+                        <pre class={`term-out cmd-out ${p.tool.status === "error" ? "err" : ""}`}>{text()}</pre>
                     </Section>
                 }
             >
@@ -1285,15 +1417,15 @@ function DiagnosticsChip(p: { report: DiagnosticReport }) {
         return `Language server: ${parts.join(", ")}`;
     };
     return (
-        <span class="diag-chip" title={title()} data-find-skip>
+        <span class={`diag-chip ${c().errors ? "err" : c().warnings ? "" : "ok"}`} title={title()} data-find-skip>
             <Show when={c().errors}>
-                <span class="diag-err"><CircleX size={11} />{c().errors}</span>
+                <span><CircleX size={11} />{c().errors}</span>
             </Show>
             <Show when={c().warnings}>
-                <span class="diag-warn"><AlertTriangle size={11} />{c().warnings}</span>
+                <span><AlertTriangle size={11} />{c().warnings}</span>
             </Show>
             <Show when={!c().errors && !c().warnings && c().fixed}>
-                <span class="diag-ok"><CircleCheck size={11} />{c().fixed} fixed</span>
+                <span><CircleCheck size={11} />{c().fixed} fixed</span>
             </Show>
         </span>
     );
@@ -1310,7 +1442,7 @@ function Diagnostics(p: { report: DiagnosticReport }) {
     };
     return (
         <Section label="Diagnostics" aside={<span class="diag-aside">{aside()}</span>}>
-            <Show when={items().length} fallback={<div class="detail-note">The problems reported before are gone.</div>}>
+            <Show when={items().length} fallback={<div class="detail-note">Earlier problems are fixed.</div>}>
                 <ul class="diag-list">
                     <For each={items()}>
                         {(i) => (
@@ -1341,11 +1473,7 @@ function Todos(p: { todos: TodoEntry[] }) {
             <For each={p.todos}>
                 {(t) => (
                     <li class={t.status}>
-                        <span class="todo-box">
-                            <Show when={t.status === "completed"}>
-                                <Check size={11} />
-                            </Show>
-                        </span>
+                        <span class="todo-box" />
                         <span>{t.status === "in_progress" ? (t.activeForm ?? t.content) : t.content}</span>
                     </li>
                 )}
@@ -1356,7 +1484,7 @@ function Todos(p: { todos: TodoEntry[] }) {
 
 /** `openLink`: the row's header (and its open button) is hidden, so the details offer to open the file. */
 function ToolDetails(p: { tool: ToolBlock; openLink?: boolean }) {
-    return <RenderBoundary raw={() => p.tool}><ToolDetailsContent {...p} /></RenderBoundary>;
+    return <RenderBoundary raw={() => p.tool}><div class="tool-card"><ToolDetailsContent {...p} /></div></RenderBoundary>;
 }
 
 function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
@@ -1401,7 +1529,7 @@ function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
                     </Section>
                     <Show when={t().status === "running" && t().progress} fallback={<Output tool={t()} />}>
                         <Section label="Output">
-                            <pre class="term">{stripAnsi(t().progress ?? "")}</pre>
+                            <pre class="term-out cmd-out">{stripAnsi(t().progress ?? "")}</pre>
                         </Section>
                     </Show>
                 </Match>

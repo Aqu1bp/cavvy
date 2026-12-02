@@ -28,6 +28,10 @@ export interface SessionFlags {
     pinned: boolean;
     archived: boolean;
     settled: boolean;
+    /** Its row menu's Never auto-settle. */
+    neverSettle?: boolean;
+    /** Snoozed until then (ms): snoozed again on restore while that's still ahead. */
+    snoozedUntil?: number;
 }
 
 interface TrashEntry extends SessionFlags {
@@ -116,6 +120,22 @@ function removeTree(p: string, depth = 0) {
     if (depth > MAX_DEPTH) throw new Error(`${p} is nested too deep`);
     for (const name of readdirSync(p)) removeTree(join(p, name), depth + 1);
     rmdirSync(p);
+}
+
+/**
+ * What a session that never had a transcript left beside it (its ui log, file history and the like), removed: for one
+ * a suggested task's start made and then discarded (engine.ts). A session with a transcript is left alone.
+ */
+export function removeUnsavedSession(dir: string, id: string) {
+    checkId(id);
+    // As a delete is (locateSession): a project's folder, and each piece in a folder inside the home (not through a link).
+    if (dirname(dir) !== paths.projectsDir() || !SLUG.test(basename(dir))) throw new RpcError(`Unexpected session folder ${dir}, so nothing was removed.`);
+    const [transcript, ...rest] = pieces(dir, id);
+    if (present(transcript!.live)) return;
+    const gone = rest.filter((p) => present(p.live));
+    for (const p of gone) mustBeInHome(p.live);
+    for (const p of gone) removeTree(p.live);
+    forgetFileHistory(join(dir, "file-history", id));
 }
 
 /**
@@ -250,7 +270,7 @@ export function restoreSession(id: string, beforeRestore?: (cwd: string | undefi
         } catch {
             // purged later
         }
-        return { pinned: Boolean(meta.pinned), archived: Boolean(meta.archived), settled: Boolean(meta.settled) };
+        return { pinned: Boolean(meta.pinned), archived: Boolean(meta.archived), settled: Boolean(meta.settled), neverSettle: Boolean(meta.neverSettle), ...(typeof meta.snoozedUntil === "number" ? { snoozedUntil: meta.snoozedUntil } : {}) };
     } finally {
         release();
     }

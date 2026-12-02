@@ -194,10 +194,12 @@ test("a call from a session there is asked about there, under that session's mod
     await Bun.sleep(1500);
     const before = ran.filter((a) => a[2] === "bootstatus").length;
     await remote.call("session.send", { id, text: "simulator once again" });
+    // Allowed once the first time: asked again there; this machine still asks nothing of its own.
+    expect((await answer(remote, id, "yes")).kind).toBe("permission");
     await until("the second turn there to end", async () => (await remote.call("session.open", { id })).turns.length === 2 && (await lastTurn(remote, id)).status === "done");
-    // It ran here again (allowed for this session the first time, on both machines, as the tool is anywhere),
-    // and no second session was made here for it.
+    // It ran here again, and no second session was made here for it.
     expect(ran.filter((a) => a[2] === "bootstatus").length).toBe(before + 1);
+    expect(told(id)!.asks).toEqual([]);
     expect((await lentTo(id)).id).toBe(mineId);
 });
 
@@ -467,6 +469,79 @@ test("a call decided there under another mode than this machine's now is turned 
     }
 });
 
+test("a server removed here, its connection still finishing up: what it asks of this machine is turned away", async () => {
+    const { MachineWatch } = await import("../src/servers/watch");
+    const results: { callId: string; isError?: boolean; text?: string }[] = [];
+    let send: ((callId: string) => void) | undefined;
+    const srv = Bun.serve({
+        port: 0,
+        fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
+        websocket: {
+            message(ws, raw) {
+                const m = JSON.parse(String(raw));
+                if (m.method === "offers.result") return void results.push(m.params);
+                if (m.method !== "sessions.list") return;
+                ws.send(JSON.stringify({ id: m.id, result: [] }));
+                send = (callId) => ws.send(JSON.stringify({ event: { type: "offers.call", callId, tool: "SimulatorControl", input: { action: "list" }, mode: "default", session: { id: "s", title: "t" } } }));
+            },
+        },
+    });
+    const started: string[] = [];
+    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, lends: () => ["simulator"], lendMode: () => "default", lend: () => (started.push("ran"), Promise.resolve({ text: "ok" })) });
+    watch.start();
+    try {
+        await until("connected", () => send !== undefined);
+        send!("before");
+        await until("answered", () => results.length === 1);
+        watch.forget();
+        send!("after");
+        await until("answered again", () => results.length === 2);
+        expect(results[1]).toMatchObject({ callId: "after", isError: true });
+        expect(results[1]!.text).toContain("removed");
+        expect(started).toEqual(["ran"]);
+    } finally {
+        watch.stop();
+        void srv.stop(true);
+    }
+});
+
+test("what this machine lends changed without the app hearing (settings.json edited): the server is told when a window looks, once", async () => {
+    const { MachineWatch } = await import("../src/servers/watch");
+    const told: string[][] = [];
+    const srv = Bun.serve({
+        port: 0,
+        fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
+        websocket: {
+            message(ws, raw) {
+                const m = JSON.parse(String(raw));
+                if (m.method === "offers.set") return void told.push(m.params.kinds);
+                if (m.method === "sessions.list") ws.send(JSON.stringify({ id: m.id, result: [] }));
+            },
+        },
+    });
+    let kinds: ("simulator" | "browser")[] = ["simulator", "browser"];
+    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, lends: () => kinds, lendMode: () => "default", lend: async () => ({ text: "ok" }) });
+    watch.start();
+    try {
+        await until("told on connecting", () => told.length === 1);
+        // Unchanged: nothing said.
+        watch.relendIfChanged();
+        kinds = ["simulator"];
+        watch.relendIfChanged();
+        await until("told it changed", () => told.length === 2);
+        expect(told[1]).toEqual(["simulator"]);
+        kinds = ["simulator", "browser"];
+        watch.relendIfChanged();
+        watch.relendIfChanged();
+        await until("told it's back", () => told.length === 3);
+        await Bun.sleep(100);
+        expect(told).toEqual([["simulator", "browser"], ["simulator"], ["simulator", "browser"]]);
+    } finally {
+        watch.stop();
+        void srv.stop(true);
+    }
+});
+
 test("two of the user's machines can lend to one server: one leaving doesn't take the tools away while the other is there", async () => {
     const { Engine } = await import("../src/server/engine");
     const { lent } = await import("../src/tools/lent");
@@ -516,6 +591,20 @@ test("on a machine with no simulators, a session that's lent to sends its call t
         // answers; a Mac whose Xcode isn't usable says so), with not a word about another machine.
         expect((await list.run({ action: "list" }, ctx({}))).content).toStartWith("Simulators:");
     } finally {
+        simctl.setAvailability({ ok: true, developerDir: "/Applications/Xcode.app/Contents/Developer" });
+    }
+});
+
+test("a Mac server's own simulators aren't held to the lender's mode; a Linux server's lent ones are", async () => {
+    const { setLent, lentMode } = await import("../src/tools/lent");
+    setLent(["simulator"], "default");
+    try {
+        // Its calls run here (simulator-tools.ts), so its own session's mode decides them: Bypass doesn't ask.
+        expect(lentMode("SimulatorControl")).toBeUndefined();
+        simctl.setAvailability({ ok: false, error: "Simulators need macOS." });
+        expect(lentMode("SimulatorControl")).toBe("default");
+    } finally {
+        setLent([]);
         simctl.setAvailability({ ok: true, developerDir: "/Applications/Xcode.app/Contents/Developer" });
     }
 });

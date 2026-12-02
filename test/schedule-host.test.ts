@@ -189,13 +189,13 @@ describe("auto-resume after a usage limit", () => {
         expect(h.scheduler.size).toBe(0);
     });
 
-    test("unknown or past reset: no job, and a notice says so", () => {
+    test("unknown or past reset: no job; a past one says so, an unknown one says nothing more than the limit did", () => {
         const { h, clock, notices } = host();
         h.turnEnded("error", {});
+        expect(notices).toEqual([]);
         h.turnEnded("error", { resetsAt: clock.t - MIN });
         expect(h.scheduler.size).toBe(0);
-        expect(notices[0]).toMatch(/reset time isn't known/);
-        expect(notices[1]).toMatch(/still reached after the time it was to reset/);
+        expect(notices[0]).toMatch(/still reached after the time it was to reset/);
     });
 
     test("other errors and finished turns schedule nothing", () => {
@@ -292,7 +292,7 @@ describe("a switched account or model and the waiting resume (#411)", () => {
         expect(h.scheduler.size).toBe(0);
         expect(notices).toEqual([]);
         h.turnEnded("error", {});
-        expect(notices).toEqual(["It won't continue by itself: the reset time isn't known. Send a message when the limit resets."]);
+        expect(notices).toEqual([]);
         clock.advance(3 * HOUR);
         expect(runs).toEqual([]);
     });

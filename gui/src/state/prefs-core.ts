@@ -14,15 +14,15 @@ export type ContrastId = "standard" | "high";
 export type TintId = "clear" | "ocean" | "accent";
 
 export const ACCENTS: { id: AccentId; name: string; color: string }[] = [
-    { id: "blue", name: "Blue", color: "#2a6bff" },
+    { id: "blue", name: "Blue", color: "#2f55e8" },
     { id: "indigo", name: "Indigo", color: "#4f46e5" },
     { id: "violet", name: "Violet", color: "#7c3aed" },
-    { id: "pink", name: "Pink", color: "#db2777" },
-    { id: "red", name: "Red", color: "#dc2626" },
-    { id: "orange", name: "Orange", color: "#ea580c" },
-    { id: "green", name: "Green", color: "#16a34a" },
-    { id: "teal", name: "Teal", color: "#0d9488" },
-    { id: "graphite", name: "Graphite", color: "#52525b" },
+    { id: "pink", name: "Pink", color: "#d6336c" },
+    { id: "red", name: "Red", color: "#d93a2b" },
+    { id: "orange", name: "Orange", color: "#d9660b" },
+    { id: "green", name: "Green", color: "#1c8651" },
+    { id: "teal", name: "Teal", color: "#0c8a8a" },
+    { id: "graphite", name: "Graphite", color: "#6b675f" },
 ];
 
 export interface Prefs {
@@ -43,6 +43,8 @@ export interface Prefs {
     collapsedProjects: string[];
     /** Listed by date: the days (Pinned, Today…) whose sessions are folded under their heading. */
     foldedDays: DayLabel[];
+    /** The compare runs (by id) whose sessions are folded under their prompt. */
+    foldedRuns: string[];
     /** Enter sends (shift+enter for a newline); otherwise mod+enter sends. */
     enterSends: boolean;
     notifications: boolean;
@@ -53,6 +55,8 @@ export interface Prefs {
     terminalHeight: number;
     /** The docked review pane. */
     reviewWidth: number;
+    /** The review pane's diffs leave out changes of whitespace alone. */
+    reviewIgnoreWhitespace: boolean;
     /** Model refs, in the order they were starred. */
     favoriteModels: string[];
     chatWidth: "narrow" | "default" | "wide";
@@ -69,7 +73,8 @@ export const CHAT_WIDTHS: Record<Prefs["chatWidth"], number> = { narrow: 640, de
 
 export const PREF_DEFAULTS: Prefs = {
     scheme: "system",
-    glass: "glass",
+    // The design's opaque window; Glass and Tinted let the desktop through the rail.
+    glass: "solid",
     tint: "clear",
     contrast: "standard",
     density: "comfortable",
@@ -80,13 +85,15 @@ export const PREF_DEFAULTS: Prefs = {
     settledOpen: true,
     collapsedProjects: [],
     foldedDays: [],
+    foldedRuns: [],
     enterSends: true,
     notifications: true,
     expandActivity: false,
     showThinking: true,
-    sidebarWidth: 260,
+    sidebarWidth: 280,
     terminalHeight: 260,
-    reviewWidth: 720,
+    reviewWidth: 704,
+    reviewIgnoreWhitespace: true,
     favoriteModels: [],
     chatWidth: "default",
     // "instant" came from t3code; new installs get quick panels. Saved prefs keep their value (they're stored whole).
@@ -128,6 +135,7 @@ export function migratePrefs(saved: unknown): Partial<Prefs> {
     if ("themeId" in out && !(typeof out.themeId === "string" && THEME_ID.test(out.themeId))) delete out.themeId;
     // Folded projects: a list of paths, or the default (none).
     if ("collapsedProjects" in out && !(Array.isArray(out.collapsedProjects) && out.collapsedProjects.every((c) => typeof c === "string"))) delete out.collapsedProjects;
+    if ("foldedRuns" in out && !(Array.isArray(out.foldedRuns) && out.foldedRuns.every((c) => typeof c === "string"))) delete out.foldedRuns;
     if ("foldedDays" in out && !(Array.isArray(out.foldedDays) && out.foldedDays.every((d) => DAYS.includes(d as DayLabel)))) delete out.foldedDays;
     return out as Partial<Prefs>;
 }

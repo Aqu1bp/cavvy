@@ -47,6 +47,8 @@ export function scrub<T>(v: T, sessions = new Map<string, string>()): T {
         .replace(/\b(sk|sess|ghp|gho|xox[a-z])-[A-Za-z0-9_-]{16,}/g, "<token>")
         .replace(/(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})/g, "<jwt>")
         .replace(/("(?:[A-Za-z]*(?:account|org|organization|user|workspace|chatgpt|tenant|installation|device|machine|agent|instance)_?(?:id|uuid))"\s*:\s*)"[^"]*"/gi, '$1"<id>"')
+        // Antigravity names a sub-agent it started by an id of its own (send_message's Recipient).
+        .replace(/("Recipient"\s*:\s*)"[0-9a-f]{8}-[0-9a-f-]{27}"/g, '$1"<agent-id>"')
         .replace(/("(?:email|name|display_?name)"\s*:\s*)"[^"]*@[^"]*"/gi, '$1"<email>"')
         .replace(/\/Users\/[^/"\s]+/g, "/Users/<user>")
         // macOS's per-user temporary folder (a probe's scratch folder from mkdtemp), and Claude Code's name for it.
@@ -60,8 +62,12 @@ export function scrub<T>(v: T, sessions = new Map<string, string>()): T {
         .replace(/\/synced\/[0-9a-f]{8}-[0-9a-f-]{27}_[0-9a-f]{8}-[0-9a-f-]{27}/gi, "/synced/<org>_<account>")
         .replace(/("balance"\s*:\s*)"[^"]*"/g, '$1"<n>"')
         .replace(/("subscription_tier[A-Za-z_]*"\s*:\s*)"[^"]*"/g, '$1"<tier>"')
+        // Antigravity's plan, in its initialize answer's _meta ({tier: {name, id, upgradeUri}}).
+        .replace(/("tier"\s*:\s*\{\s*"name"\s*:\s*)"[^"]*"(\s*,\s*"id"\s*:\s*)"[^"]*"/g, '$1"<tier>"$2"<tier>"')
         // Grok's addresses for a subagent's run (subagent_spawned and its progress).
         .replace(/("(?:agentAddress|attempt_id|attemptId)"\s*:\s*)"[^"]*"/g, '$1"<id>"')
+        // An MCP call's progress token (Antigravity's names the request), also inside a note's quoted frame.
+        .replace(/(progressToken\\*"\s*:\s*\\*")[^"\\]+/g, "$1<token>")
         // Opaque, server-issued blobs (Grok's encrypted reasoning signatures).
         .replace(/("signature"\s*:\s*)"[^"]{40,}"/g, '$1"<signature>"');
     // A CLI's session id (its transcript's name, under the account's history): numbered in the order they come, and

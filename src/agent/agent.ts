@@ -8,6 +8,7 @@
 //   - every tool call gets exactly one tool result, even when interrupted
 //   - an interrupted (partial) model response is discarded, never stored
 
+import { randomUUID } from "crypto";
 import type {
     AttachedPart,
     AssistantMessage,
@@ -19,6 +20,7 @@ import type {
     ProviderClient,
     StreamEvent,
     TextPart,
+    TodoItem,
     ToolCallPart,
     ToolResultPart,
     Usage,
@@ -41,7 +43,7 @@ import { formatWakes, wakeDisplay, type Wake } from "./wakes";
 import { isReadOnly, isShellTool } from "../tools/types";
 import { coerceInput, validateInput, EXPLORE_TOOLS, toSchema } from "../tools/index";
 import { isReadOnlyCommand, notReadOnly } from "../permissions/bash-safety";
-import { mcpToolMatches } from "../permissions/rules";
+import { mcpToolMatches, workingBashRules } from "../permissions/rules";
 import { toolNameFor } from "../mcp/manager";
 import { costOf, promptTokens, type CostEstimate } from "../providers/pricing";
 import { redactMessage, Session } from "./session";
@@ -50,6 +52,7 @@ import { hookApplies, isAsync, matcherFn, runHandler, runHooks, runInBackground,
 import { FileWatchHooks, type FileEvent } from "./file-watch-hooks";
 import { instructionsLoadedHooks, sessionStartHooks } from "./session-hooks";
 import { compactRequestMessage, estimateTokens, summaryMessage, transcriptCompactRequest, compactTranscriptText, handoffTranscript } from "./compact";
+import { withContext } from "./side-chat";
 import { cacheTtl, idleCompactPlan, type CacheWindow, type IdleCompactPlan } from "./idle-compact";
 import { agentMemoryDir, agentMemoryPrompt, DEFAULT_MAX_TURNS, findSkill, loadAgents, readAgentMemory, type AgentDef } from "./agents";
 import { childMode, createAgentWorktree, finishAgentWorktree, fromServers, keepLocal, startAgentServers, withAgentHooks, worktreeNote, type AgentServers, type AgentWorktree, type WorktreeOutcome } from "./subagent-setup";
@@ -61,12 +64,13 @@ import type { Skill } from "./skills";
 import { limitNotice } from "../backends/limits";
 import { claudeAgents } from "../backends/claude-agents";
 import { isAgentBackend, type AgentBackendClient, type BackendPermission, type BackgroundStop, type BackendWake, type SessionEvent, type SessionHost, type TurnSink, type BackendResult, type BackendTurn, type OrchestratorServer, type PermissionAnswer, type SteerMessage } from "../backends/types";
-import { agentCli } from "../backends/defs";
+import { agentCli, baseCli } from "../backends/defs";
 import { getProvider, imageTypesOf } from "../providers/registry";
 import { ACCOUNT_PROVIDERS, accountPlace, type AccountPlace } from "../providers/accounts";
-import { forBackend, pastedTexts, readsPdf } from "../providers/files";
+import { attachedAsText, forBackend, pastedTexts, readsPdf } from "../providers/files";
 import { fitContent, fitToolImages, hasImages, imagesFor } from "../providers/images";
 import { cachedListings, type ProviderListing } from "../providers/models";
+import { loadAgentSecrets } from "../providers/agent-env";
 import { registerTools, type Registration, type ServerTool, type ServerToolResult } from "../mcp/server";
 import { inputKeysOf } from "../backends/served-tools";
 import { CRON_TOOL_NAMES, SCHEDULE_INSTRUCTIONS, scheduleServerTools } from "./schedule-tools";
@@ -84,11 +88,13 @@ import { SIMULATOR_INSTRUCTIONS, SimulatorControlTool, nativeSimulatorCall, serv
 import { nativeWorktreeCall, servedWorktreeFor, WORKTREE_INSTRUCTIONS, worktreeServerTools } from "../tools/worktree-tools";
 import { onServer } from "../servers/role";
 import { nativeSessionCall, servedSessionName, servedSessionTool, SESSION_TOOL_NAMES, sessionInstructions, sessionServerTools } from "../tools/session-tools";
+import { nativeSuggestCall, SERVED_SUGGEST_NAME, servedSuggestName, servedSuggestTool, SUGGEST_INSTRUCTIONS, SUGGEST_TOOL_NAMES, suggestServerTools, SuggestTaskTool } from "../tools/suggest-tools";
 import { offered } from "../tools/index";
 import { lostNote, SessionBackground, type BackgroundTaskInfo } from "./background";
 import { SECRET_INSTRUCTIONS, secretTools, secretToolTitle } from "./secret-tools";
 import { readFile } from "fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "path";
+import { homedir } from "os";
 import { shellWords, toolPaths } from "../server/worktree-agents";
 import { BashTool } from "../tools/bash";
 import { LspManager, DIAGNOSED_TOOLS, MAX_FILE_CHARS } from "../lsp/manager";
@@ -111,11 +117,10 @@ import {
     type ChildResult,
     type DelegatedTask,
 } from "./delegation";
-import { suggestBashRules } from "../permissions/bash-safety";
 import { isTrusted, trustedByUser } from "../config/trust";
 import { deniedWithin } from "../permissions/rules";
 import { canonical, expandPath, isInside } from "../util/files";
-import type { NoticeData, PlanLimits, StoppedTask } from "../server/protocol";
+import type { NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
 import type { NativeGoal } from "./goal";
 import { cavvyCompactAt, outputReserve } from "../backends/compact-at";
 import { endLeftRunning, leftNotice } from "../util/session-processes";
@@ -132,12 +137,12 @@ export type AgentEvent =
     | { type: "tool_call_delta"; id: string; partial: string }
     | { type: "server_tool"; name: string; detail: string }
     | { type: "assistant"; message: AssistantMessage; /** Full text of this answer, including linked continuations. */ answer?: string }
-    | { type: "tool_start"; call: ToolCallPart; title: string; tool?: Tool<any>; autoApproved?: string }
+    | { type: "tool_start"; call: ToolCallPart; title: string; tool?: Tool<any>; autoApproved?: string; /** Every file an edit of several writes, when its input names only one (Codex's). */ files?: string[] }
     | { type: "tool_progress"; id: string; text: string }
     | { type: "tool_approved"; id: string; reason: string; sandboxed?: boolean }
     | { type: "tool_end"; call: ToolCallPart; result: ToolResult; durationMs: number; /** Its title now, when what it did was only known at its end (a backend's web search). */ title?: string }
     | { type: "notice"; level: "info" | "warn" | "error"; message: string; /** What it is, for the GUI to draw (#426); `message` stays the whole of it, as text. */ data?: NoticeData }
-    | { type: "retry"; attempt: number; delayMs: number; reason: string }
+    | { type: "retry"; attempt: number; delayMs: number; reason: string; /** What it streamed stands: it goes on with the same response. */ keep?: boolean }
     | { type: "usage"; usage: Usage; cost: CostEstimate; contextTokens: number; /** Already accounted for by the backend; only updates a sub-agent's display. */ displayOnly?: boolean }
     /** `idle`: compacting a conversation left idle, before its prompt cache expires. */
     | { type: "compact_start"; auto: boolean; idle?: boolean }
@@ -196,6 +201,12 @@ export interface PermissionResponse {
 
 export interface AgentHost {
     emit(e: AgentEvent): void;
+    /**
+     * Who else in this app wrote in each of `folders` (other sessions, their sub-agents) from `since` (Date.now()) on,
+     * a path counted for the deepest of `all` (the repository's worktrees) holding it: a turn's changes card says so
+     * where its own work there can't be told from theirs (TurnSnapshots.others).
+     */
+    othersWorkingIn?(folders: string[], since: number, all: string[], until?: number): Map<string, OthersIn>;
     /** Missing in non-interactive mode: anything that needs approval is denied. */
     askPermission?(req: PermissionRequest): Promise<PermissionResponse>;
     /** Persist "don't ask again" rules. */
@@ -251,6 +262,8 @@ export interface RunOptions {
     admitted?: { context?: string };
     /** A wake that is another session's message: who sent it (kept with the prompt, so the transcript shows it). */
     from?: { id: string; title: string };
+    /** Once its UserPromptSubmit hooks have decided, before the turn goes on: the reason one blocked it, or none. */
+    admission?: (blocked?: string) => void;
 }
 
 /** What a queued message's hooks, and whether it can still go, decided (AgentHost.drainWaiting). */
@@ -346,6 +359,11 @@ export interface AgentOptions {
     parentFastMode?: () => boolean | undefined;
     /** The model catalog as the host last listed it (local servers aren't cached); the cache by default. */
     listings?: () => ProviderListing[];
+    /**
+     * A side chat's (src/agent/side-chat.ts): another session's conversation, sent before this one's own messages
+     * and never part of them. An agent CLI is handed it with its first prompt, as a conversation it joins.
+     */
+    context?: () => readonly Message[];
 }
 
 const MAX_RETRIES = 10;
@@ -483,11 +501,19 @@ interface PendingNote {
 const PLAN_NOTE =
     "Plan mode is now active. The user wants you to research and plan before changing anything. Do not edit files, run commands that change state, or commit; those tools will be refused. Explore with read-only tools, then present your plan with the ExitPlanMode tool. If the user only asked a question, just answer it.";
 
+/**
+ * What a mode means, for a model whose tools Cavvy checks. An agent CLI runs in its own counterpart of the mode
+ * (BackendPermission.ownMode), which asks for other things than Cavvy's does: it hears the mode's name only.
+ */
+function modeMeaning(to: PermissionMode, own: boolean): string {
+    return own ? "." : `: ${MODE_INFO[to].description}`;
+}
+
 /** What the model hears when the mode went from `from` (as it last heard) to `to`. */
-function modeNote(from: string, to: PermissionMode): string {
+function modeNote(from: string, to: PermissionMode, own = false): string {
     if (to === "plan") return PLAN_NOTE;
     if (from === "plan") return `Plan mode has ended. The permission mode is now "${MODE_INFO[to].label}"; you can make changes again.`;
-    return `The user switched the permission mode to "${MODE_INFO[to].label}": ${MODE_INFO[to].description}`;
+    return `The user switched the permission mode to "${MODE_INFO[to].label}"${modeMeaning(to, own)}`;
 }
 
 /** Which state a note (a reminder's text) reports, this version's wording or an earlier one's. */
@@ -600,6 +626,8 @@ export class Agent {
             this.state.fileHistory = FileHistory.for(o.session);
             // The session's own folder's, wherever its agent works now (a worktree it moved to, kept when the session was reopened).
             this.turnSnapshots = TurnSnapshots.for(o.session, this.state.projectRoot);
+            const others = o.host.othersWorkingIn?.bind(o.host);
+            if (this.turnSnapshots && others) this.turnSnapshots.others = others;
             // Language servers start on the first edit they handle and outlive this Agent (a model switch makes a new one).
             const root = this.state.projectRoot;
             this.state.lsp ??= new LspManager({ root, settings: o.settings, trusted: () => userTrusts(root) });
@@ -672,7 +700,7 @@ export class Agent {
         if (this.running && isAgentBackend(this.client)) this.client.setMode(to);
         // Each in the mode it works out under the new one: a read-only one stays read-only, one whose definition sets a mode keeps it (childMode).
         for (const c of this.children) if (isAgentBackend(c.client)) c.client.setMode(c.o.mode.get());
-        this.noteState("mode", from, to, (origin) => modeNote(origin, to));
+        this.noteState("mode", from, to, (origin) => modeNote(origin, to, isAgentBackend(this.client)));
     }
 
     /** The user picked another model (`from` is the one before, provider:id). */
@@ -800,11 +828,13 @@ export class Agent {
         } else if (opts.kind !== "wake") {
             const h = await this.promptHooks(promptText, signal);
             if (h.blocked) {
+                opts.admission?.(h.blocked);
                 this.emit({ type: "turn_end", reason: "blocked" });
                 return "blocked";
             }
             if (h.context) this.addReminder(h.context);
         }
+        opts.admission?.();
         // A turn its CLI started by itself (adopt) is sent nothing: Cavvy's notes, results and context all wait
         // for the next prompt that is sent, as they do for a /goal.
         const adopting = Boolean(opts.adopt);
@@ -1136,14 +1166,15 @@ export class Agent {
      * The UserPromptSubmit hooks, for a prompt the user sent: whether one blocked it (the user is told), or
      * the context they add, as a note for the model.
      */
-    private async promptHooks(promptText: string, signal: AbortSignal): Promise<{ blocked?: boolean; context?: string }> {
+    /** `blocked`: the hook's reason. */
+    private async promptHooks(promptText: string, signal: AbortSignal): Promise<{ blocked?: string; context?: string }> {
         if (this.o.isSubagent || !this.hookSettings().hooks?.UserPromptSubmit?.length) return {};
         const h = await this.hooks("UserPromptSubmit", { prompt: promptText }, signal);
         const blocked = h?.blocked ?? h?.stop;
         if (blocked) {
             this.hookStop = undefined;
             this.emit({ type: "notice", level: "warn", message: `Prompt blocked by hook: ${blocked}` });
-            return { blocked: true };
+            return { blocked };
         }
         return h?.additionalContext ? { context: `Context from a UserPromptSubmit hook:\n${h.additionalContext}` } : {};
     }
@@ -1238,7 +1269,7 @@ export class Agent {
         // The mode may have changed in the dropped turns: say what it is now.
         const mode = this.o.mode.get();
         this.pendingReminders = this.pendingReminders.filter((r) => r.kind !== "mode");
-        this.pendingReminders.push({ kind: "mode", from: "", text: mode === "plan" ? modeNote("", "plan") : `The permission mode is "${MODE_INFO[mode].label}": ${MODE_INFO[mode].description}` });
+        this.pendingReminders.push({ kind: "mode", from: "", text: mode === "plan" ? modeNote("", "plan") : `The permission mode is "${MODE_INFO[mode].label}"${modeMeaning(mode, isAgentBackend(this.client))}` });
         // So may the model, if a dropped prompt told it of a switch (a switch since is still queued).
         const switched = dropped.some((m) => m.role === "user" && promptNotes(m).some((n) => stateKind(n) === "model"));
         if (switched && !this.pendingReminders.some((r) => r.kind === "model")) {
@@ -1322,6 +1353,9 @@ export class Agent {
     /** Where the agent works now, as it last said (AgentEvent cwd): an agent CLI's can differ from the folder it started in. */
     private workingAt?: string;
 
+    /** Where each of its sub-agents works (by its call's id), as it last said or was started in: its commands run there. */
+    private subCwd = new Map<string, string>();
+
     /**
      * Where the open turn reaches, for its snapshot to tell the worktrees it worked in from ones that only changed
      * meanwhile (TurnSnapshots.reach): the folder the agent works in, and what its tool calls name (a relative path
@@ -1331,13 +1365,25 @@ export class Agent {
         const snapshots = this.turnSnapshots;
         if (!snapshots) return;
         if (e.type === "cwd") {
+            // Working there isn't changing it: only what its writing calls do there is (a CLI says where it works at
+            // each turn's start, and moves for a read-only `cd`).
             this.workingAt = e.cwd;
-            snapshots.reach([e.cwd]);
         } else if (e.type === "tool_start") {
             const here = this.workingAt ?? this.state.cwd;
-            if (!readsOnly(e)) snapshots.reach([here, ...reachedBy(e, here)]);
+            // A sub-agent's launch writes nothing itself (its own steps say where it worked), nor does moving to a worktree.
+            if (!readsOnly(e) && !SPAWNS_AGENT.has(e.call.name) && !MOVES.has(e.call.name)) reachFrom(snapshots, e, here);
         } else if (e.type === "subagent") {
-            snapshots.reach(reachedBy(e.event));
+            // Its own folder (as it says, or as it was started in): where its commands run.
+            let inner = e.event, id = e.parentId;
+            // Without one said, it works where the agent that started it does (the nearest that said).
+            let at = this.subCwd.get(id) ?? this.workingAt ?? this.state.cwd;
+            while (inner.type === "subagent") {
+                id = inner.parentId;
+                inner = inner.event;
+                at = this.subCwd.get(id) ?? at;
+            }
+            if (inner.type === "cwd") this.subCwd.set(id, inner.cwd);
+            else if (inner.type === "tool_start" && !readsOnly(inner) && !SPAWNS_AGENT.has(inner.call.name) && !MOVES.has(inner.call.name)) reachFrom(snapshots, inner, at);
         }
     }
 
@@ -1446,14 +1492,14 @@ export class Agent {
         if (this.o.isSubagent || this.running || this.lastEnd !== "done") return null;
         if (this.delegations?.running().length) return null;
         if (this.idleTried) return null;
-        if (isAgentBackend(this.client) && agentCli(this.model.provider)?.caps.compact === "none") return null;
+        if (isAgentBackend(this.client) && agentCli(this.model.provider)?.caps.compact !== "native") return null;
         return idleCompactPlan({ settings: this.o.settings(), cache: this.cache, contextTokens: this.contextTokens, now });
     }
 
     /** Estimated tokens in the next request. */
     estimatedContext(): number {
         const since = this.session.messagesSince(this.lastUsageTotal);
-        if (!this.contextTokens) return estimateTokens(this.session.messages) + Math.ceil(this.systemPrompt().length / 3.5) + this.tools.length * 300;
+        if (!this.contextTokens) return estimateTokens(withContext(this.o.context?.(), this.session.messages)) + Math.ceil(this.systemPrompt().length / 3.5) + this.tools.length * 300;
         return this.contextTokens + estimateTokens(since);
     }
 
@@ -1498,7 +1544,7 @@ export class Agent {
         return this.withRetries(signal, async () => {
             const last = (messages ?? this.session.messages).at(-1);
             this.emit({ type: "request_start", ...(last?.role === "user" && last.meta?.kind === "continuation" ? { continuation: true } : {}) });
-            const sendable = await this.sendable(messages ?? this.session.messages);
+            const sendable = await this.sendable(messages ?? withContext(this.o.context?.(), this.session.messages));
             // After any retries: the cache dates from the request that was answered.
             this.sentAt = Date.now();
             this.idleTried = false;
@@ -1703,7 +1749,7 @@ export class Agent {
             maxTurns: this.o.maxTurns,
             // Claude Code runs some of them itself; Codex only says what it does, so it hears of all of them.
             // Claude Code runs the plugins' hooks with the plugins (--plugin-dir), so only Cavvy's own are registered with it.
-            hooks: this.model.provider === "claude-code" ? backendOwnedHooks(this.hookSettings()) : s.hooks,
+            hooks: baseCli(this.model.provider) === "claude-code" ? backendOwnedHooks(this.hookSettings()) : s.hooks,
             orchestrator: this.orchestrator(),
             readOnly: this.o.readOnly,
             agents: this.nativeAgents(trusted),
@@ -1757,20 +1803,22 @@ export class Agent {
         // A watch wakes the session later: only one that stays open (not -p) has somewhere to wake.
         const watching = Boolean(this.state.wakes && this.state.watchers) && !this.oneShot;
         // Claude Code has a Monitor of its own; Codex gets Cavvy's.
-        const monitoring = watching && caller === "codex";
+        const monitoring = watching && baseCli(caller) === "codex";
         // None has a browser to show Cavvy's pane: its tools go to all.
         const browsing = offered(BrowserNavigateTool, this.o.settings());
         // Nor a simulator: its tools go to all, on a Mac with Xcode.
         const simulating = offered(SimulatorControlTool, this.o.settings());
         // Claude Code has EnterWorktree and ExitWorktree of its own; the others get Cavvy's.
-        const worktrees = caller === "codex" || acp;
+        const worktrees = baseCli(caller) === "codex" || acp;
         // The user's other sessions: where the host reaches them (not a -p run's).
         const peers = !this.oneShot ? this.state.peers : undefined;
         // The user's servers: from their own machine, where there's someone to say yes to what costs money.
         const servers = !this.oneShot && Boolean(this.state.servers && this.o.host.ui.confirm);
         // Cavvy's own window: where there's one on this machine to show a theme in.
         const theming = Boolean(this.o.host.ui.showTheme);
-        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !worktrees && !peers && !servers && !theming) return undefined;
+        // Suggested tasks: where there's a card to show them on (the app's sessions; not a -p run's).
+        const suggesting = !this.oneShot && Boolean(this.state.suggest) && offered(SuggestTaskTool, this.o.settings());
+        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !worktrees && !peers && !servers && !theming && !suggesting) return undefined;
         const tools: ServerTool[] = [];
         const instructions: string[] = [];
         /** Tools whose calls run Cavvy's checks themselves (runServed, authorizeServedTool). */
@@ -1827,7 +1875,7 @@ export class Agent {
             tools.push(...selfChecked(serverServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
             instructions.push(SERVER_INSTRUCTIONS);
         }
-        // First, where it's sure to be read: Claude Code keeps only the start of a server's instructions (about 4,000 characters).
+        // First, where it's sure to be read by an agent that keeps only the start of a server's instructions.
         else if (!this.oneShot && onServer()) instructions.unshift(SERVERS_ELSEWHERE_INSTRUCTIONS);
         if (theming) {
             tools.push(...selfChecked(themeServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
@@ -1838,12 +1886,19 @@ export class Agent {
             tools.push(...selfChecked(sessionServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId), drives)));
             instructions.push(sessionInstructions(drives));
         }
+        if (suggesting) {
+            tools.push(...selfChecked(suggestServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            // Claude Code lists the tool by name alone, and keeps only the start of a server's instructions, which the
+            // sections above fill: it gets these in its system prompt instead (suggestNote, claude-code.ts).
+            if (caller !== "claude-code") instructions.push(SUGGEST_INSTRUCTIONS);
+        }
         this.serverTools = tools;
         this.serverInstructions = instructions.join("\n\n");
-        // Claude Code puts MCP server instructions in its system prompt; Codex gets them as developer instructions.
+        // Codex gets them as developer instructions, and Claude Code in its appended system prompt: it keeps only about
+        // the first 4,000 characters of a server's instructions (measured on 2.1.325), and none of an appended prompt is cut.
         this.registration ??= registerTools(
             () => this.serverTools,
-            () => (this.model.provider === "codex" ? undefined : this.serverInstructions),
+            () => (baseCli(this.model.provider) === "codex" || baseCli(this.model.provider) === "claude-code" ? undefined : this.serverInstructions),
         );
         return {
             name: MCP_SERVER_NAME,
@@ -2264,7 +2319,8 @@ export class Agent {
      */
     private missedMessages(promptIndex: number, resume?: { synced: number }): Message[] {
         const from = resume ? resume.synced : 0;
-        const all = this.session.messagesSince(from).slice(0, Math.max(0, promptIndex - from));
+        // A side chat's CLI joins with the other session's conversation before its own.
+        const all = withContext(resume ? undefined : this.o.context?.(), this.session.messagesSince(from).slice(0, Math.max(0, promptIndex - from)));
         const has = (t: string) => all.some((x) => x.role === "user" && !x.meta?.resends && ((x.content[0]?.type === "text" && x.content[0].text === t) || textOf(x) === t));
         return all.filter((m) => !(m.role === "user" && m.meta?.resends?.length && m.meta.resends.every(has)));
     }
@@ -2320,12 +2376,12 @@ export class Agent {
             // Written after the backend sync cursor: a resumed CLI must see this
             // on its next prompt, including after reopening or switching models.
             if (this.backendStopReminders.length) {
-                this.session.push({ role: "user", content: [reminder(this.backendStopReminders.splice(0).join("\n"))], meta: { kind: "reminder" } });
+                this.session.push({ role: "user", content: [reminder(this.backendStopReminders.splice(0).join("\n"))], meta: { kind: "reminder", ended: true } });
             }
             // Messages its turn ended before taking: a note of their own, which says what it sends again.
             if (this.undeliveredNotes.length) {
                 const notes = this.undeliveredNotes.splice(0);
-                this.session.push({ role: "user", content: [reminder(notes.map((n) => n.text).join("\n")), ...notes.flatMap((n) => [...n.images, ...n.documents])], meta: { kind: "reminder", resends: notes.flatMap((n) => n.resends) } });
+                this.session.push({ role: "user", content: [reminder(notes.map((n) => n.text).join("\n")), ...notes.flatMap((n) => [...n.images, ...n.documents])], meta: { kind: "reminder", resends: notes.flatMap((n) => n.resends), ended: true } });
             }
         }
     }
@@ -2448,7 +2504,15 @@ export class Agent {
                 const ask = this.o.host.ui.askQuestion;
                 if (!ask) return undefined;
                 const out: string[][] = [];
+                const ui = this.o.host.ui;
                 for (const q of qs) {
+                    // The CLI's answer is text: what's attached goes in it, framed in or where it's saved.
+                    if (q.attach && ui.askQuestionAttaching) {
+                        const r = await ui.askQuestionAttaching(q.question, q.options, Boolean(q.multiSelect), "paths");
+                        if (!r || (!r.answers.length && !r.attached.length)) return undefined;
+                        out.push([...r.answers.map(redact), ...attachedAsText(r.attached)]);
+                        continue;
+                    }
                     const a = await ask(q.question, q.options, Boolean(q.multiSelect));
                     if (!a) return undefined;
                     out.push(a.map(redact));
@@ -2643,6 +2707,8 @@ export class Agent {
             declined = true;
             stopper.abort();
         };
+        // A secret variable another Cavvy saved since this one read them (a CLI is started synchronously).
+        await loadAgentSecrets(this.model.provider);
         const base = this.backendTurn(AbortSignal.any([signal, stopper.signal]), session, sink);
         this.runningIn = base.cwd;
         let stopRounds = 0;
@@ -2873,7 +2939,7 @@ export class Agent {
         const resume = this.backendResume(provider, place);
         if (!resume) return false;
         // Claude Code runs PreCompact and PostCompact hooks itself (they're registered with it); Codex can't.
-        const ownHooks = provider === "codex";
+        const ownHooks = baseCli(provider) === "codex";
         if (ownHooks && !(await this.preCompact(opts))) return false;
         this.emit({ type: "compact_start", auto: opts.auto, ...(opts.idle ? { idle: true } : {}) });
         const hostAccount = this.session.accountId(provider);
@@ -2897,20 +2963,22 @@ export class Agent {
             emit: (e) => {
                 // The CLI saying it compacted: this compaction's own rule (compact_end) says so.
                 if (e.type === "notice" && e.data?.compacted) return;
-                if (e.type === "notice" || e.type === "retry" || e.type === "limits") this.emit(e);
+                // Its commands too: listed as it reopened, they'd not be listed again.
+                if (e.type === "notice" || e.type === "retry" || e.type === "limits" || e.type === "cli_commands") this.emit(e);
             },
             drainQueued: () => [],
         };
         this.backendsUsed.add(backend);
+        await loadAgentSecrets(this.model.provider);
         const r = await backend.compact({ ...this.backendTurn(opts.signal, session, sink), resumeId: resume.id, forkSession: resume.fork, instructions: opts.instructions });
         if (r.reason === "aborted") throw new ProviderError("aborted");
         if (r.reason === "error") throw new Error(r.error ?? "Compaction failed");
         this.contextTokens = 0;
         this.cache = undefined;
-        this.emit({ type: "compact_end", summary: `${getProvider(provider)?.name ?? provider} compacted its own context.`, ...(opts.idle ? { idle: true } : {}) });
+        this.emit({ type: "compact_end", summary: "", ...(opts.idle ? { idle: true } : {}) });
         if (ownHooks && !this.o.isSubagent) void this.hooks("PostCompact", { trigger: opts.auto ? "auto" : "manual", compact_summary: "" });
         // Claude Code runs SessionStart (compact) itself (backendOwnedHooks); Cavvy runs it for Codex, and the memory files' InstructionsLoaded on both.
-        if (!this.o.isSubagent) void (provider === "claude-code" ? instructionsLoadedHooks(this.o.settings(), this.session, "compact", this.state.cwd, (msg, level = "warn") => this.emit({ type: "notice", level, message: msg }), this.hookServices()) : this.compacted());
+        if (!this.o.isSubagent) void (baseCli(provider) === "claude-code" ? instructionsLoadedHooks(this.o.settings(), this.session, "compact", this.state.cwd, (msg, level = "warn") => this.emit({ type: "notice", level, message: msg }), this.hookServices()) : this.compacted());
         return true;
     }
 
@@ -2975,17 +3043,24 @@ export class Agent {
         if (e.type === "tool_end") this.backendRequestAt = Date.now();
         e = redactBackendEvent(e);
         this.noteServedCall(e, this.servedMain);
+        // The CLI's own to-do list (Claude Code's TodoWrite, Antigravity's steps): the session's steps, as Cavvy's own TodoWrite's are.
+        if (e.type === "tool_end" && e.call.name === "TodoWrite" && !e.result.isError) {
+            const todos = todoItems((e.call.input as { todos?: unknown } | undefined)?.todos);
+            if (todos) this.state.todos = todos;
+        }
         // A command of the CLI's own whose output says something isn't signed in: Cavvy can't add to what its model read, so the pointer follows as news.
         if (e.type === "tool_end" && e.call.name === `mcp__${MCP_SERVER_NAME}__request_sign_in`) this.askedToSignIn((e.call.input as { target?: unknown } | undefined)?.target);
         if (e.type === "tool_end" && e.call.name === "Bash") {
             const recipe = this.sawSignedOut((e.call.input as { command?: unknown } | undefined)?.command, e.result.content, Boolean(e.result.isError));
             if (recipe) this.pointToSignIn(recipe);
         }
+        // A suggestion's row is SuggestTask from its first event: its card takes the row's place.
+        if (e.type === "tool_call_start" && e.name === SERVED_SUGGEST_NAME && this.findTool(SuggestTaskTool.name)) e = { ...e, name: SuggestTaskTool.name };
         // Cavvy's own tools it served (Monitor for Codex) show as those tools.
         if ((e.type === "tool_start" || e.type === "tool_end") && e.call.name.startsWith(`mcp__${MCP_SERVER_NAME}__`)) {
             const served = e.call.name.slice(`mcp__${MCP_SERVER_NAME}__`.length);
             const input = (e.call.input ?? {}) as Record<string, unknown>;
-            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeServerCall(served, input);
+            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeSuggestCall(served, input) ?? nativeServerCall(served, input);
             const tool = native && this.findTool(native.name);
             if (native && tool) {
                 const call = { ...e.call, ...native };
@@ -3111,11 +3186,11 @@ export class Agent {
             else this.servedRunning = this.servedRunning.filter((c) => c.id !== e.call.id);
         }
         // The session tools' calls by their arguments too: Claude Code sends no call id with them (servedSessionCaller).
-        if (servedSessionTool(MCP_SERVER_NAME, e.call.name)) {
+        if (servedSessionTool(MCP_SERVER_NAME, e.call.name) || servedSuggestTool(MCP_SERVER_NAME, e.call.name)) {
             if (e.type === "tool_start") this.sessionCalls.push({ id: e.call.id, name: e.call.name, input: (e.call.input ?? {}) as Record<string, unknown>, sub: into === this.servedSub, claimed: false });
             else this.sessionCalls = this.sessionCalls.filter((c) => c.id !== e.call.id);
         }
-        if (!e.call.name.startsWith(`mcp__${MCP_SERVER_NAME}__monitor`) && !servedSessionTool(MCP_SERVER_NAME, e.call.name)) return;
+        if (!e.call.name.startsWith(`mcp__${MCP_SERVER_NAME}__monitor`) && !servedSessionTool(MCP_SERVER_NAME, e.call.name) && !servedSuggestTool(MCP_SERVER_NAME, e.call.name)) return;
         if (e.type === "tool_start") into.add(e.call.id);
         else into.delete(e.call.id);
     }
@@ -3140,6 +3215,25 @@ export class Agent {
             await Bun.sleep(50);
         }
         return undefined;
+    }
+
+    /**
+     * A suggest_task call's id as the backend has it (the card stands in for that call), and whether a sub-agent made
+     * it. Claude Code sends no call id with it: found by its arguments, as the session tools' are. Not found: the main
+     * agent's, as far as can be told (it starts nothing either way).
+     */
+    private async servedSuggestCall(input: Record<string, unknown>, callId?: string): Promise<{ sub: boolean; id?: string }> {
+        if (callId) return { sub: await this.fromBackendSubagent(callId), id: callId };
+        const same = (a: Record<string, unknown>) => [...new Set([...Object.keys(a), ...Object.keys(input)])].every((k) => JSON.stringify(a[k]) === JSON.stringify(input[k]));
+        for (let i = 0; i < 40; i++) {
+            const c = this.sessionCalls.find((x) => !x.claimed && x.name === SERVED_SUGGEST_NAME && same(x.input));
+            if (c) {
+                c.claimed = true;
+                return { sub: c.sub, id: c.id };
+            }
+            await Bun.sleep(50);
+        }
+        return { sub: false };
     }
 
     /** A served call one of the backend's sub-agents made. Its event may come just after the call, so this waits a moment for it. */
@@ -3190,8 +3284,15 @@ export class Agent {
             if (caller === "sub") return { text: "Other sessions can't be reached from a sub-agent: only the main agent can reach them.", isError: true };
             if (caller === undefined && !isReadOnly(tool, input)) return { text: "Couldn't tell which agent made this call, so it wasn't sent. Only the main agent can send to or start sessions.", isError: true };
         }
+        // A suggestion's card is the main agent's to raise, and stands in for the backend's own call (by its id).
+        if (tool.name === SuggestTaskTool.name) {
+            const c = await this.servedSuggestCall(input, callId);
+            if (c.sub) return { text: "Tasks can't be suggested from a sub-agent. Put the problem in your report, with what you saw, and say it's unrelated: the main agent can suggest it.", isError: true };
+            // Not matched to the backend's call: an id of its own, never one an earlier card has.
+            callId = c.id ?? `suggest-${randomUUID()}`;
+        }
         // The CLI approves Cavvy's tools without asking: a rule naming the tool as served is enforced here, before the checks its own name gets.
-        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedServerName(tool.name) ?? servedThemeName(tool.name);
+        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedServerName(tool.name) ?? servedThemeName(tool.name);
         if (served) {
             // A rule's deny first; then a call that can't run is refused before a rule asks the user about it (prepare
             // checks it again, cheaply).
@@ -3266,15 +3367,48 @@ export class Agent {
     }
 
     /**
-     * A permission prompt from the backend. Its own permission system decided
-     * to ask; Cavvy's rules then apply: deny rules (and Cavvy's
-     * protected files) refuse it, an explicit allow rule approves it, and
-     * anything else goes to the user. Cavvy's mode defaults never
-     * approve on the user's behalf what the backend wanted confirmed, except
-     * where the ask says nothing of its own: Codex asking about every command,
-     * or a read-only agent asking because of Cavvy's own rule. There a
-     * read-only command Cavvy would run for its own models runs.
+     * A CLI's own ask (BackendPermission.native: Antigravity's): the user answers it, with Allow and Deny, and Cavvy's
+     * rules, mode and hooks decide none of it. Only a read-only agent of Cavvy's stays read-only, as it was asked to.
      */
+    private async nativePermission(req: BackendPermission, signal: AbortSignal): Promise<PermissionAnswer> {
+        const tool = this.findTool(req.toolName) ?? backendTool(req.toolName, req.title, req.readOnly);
+        const input = req.input;
+        if (this.o.readOnly) {
+            const reads = tool.category === "read" || tool.category === "network" || (tool.name === "Bash" && isReadOnlyCommand(String(input.command ?? "")));
+            if (!reads) return { allow: false, message: readOnlyRefusal(tool.name, String(input.command ?? "")), stop: false };
+        }
+        if (!this.o.host.askPermission) return { allow: false, message: `Permission to use ${tool.name} was not granted (non-interactive session).`, stop: false };
+        let title = req.title ?? tool.name;
+        try {
+            title = tool.title(input as any) || title;
+        } catch {
+            // keep the backend's title
+        }
+        let preview = req.preview;
+        if (!preview) {
+            try {
+                preview = await tool.preview?.(input, this.toolContext("", signal));
+            } catch {
+                // preview is optional
+            }
+        }
+        const answer = await this.o.host.askPermission({
+            tool,
+            input,
+            title,
+            decision: { behavior: "ask", ...(req.reason ? { reason: req.reason } : {}) },
+            preview: oneLineSummary(preview),
+            ...(req.agentLabel ? { agentLabel: req.agentLabel } : {}),
+            ...(req.callId ? { callId: req.callId } : {}),
+            ...(req.background ? { background: true, signal } : req.signal ? { signal } : {}),
+        });
+        if (signal.aborted) return { allow: false, message: "Interrupted by user", stop: true };
+        if (answer.allow) return { allow: true };
+        const fb = answer.feedback?.trim();
+        if (fb) return { allow: false, message: `The user declined this tool call and said:\n${redact(fb)}`, stop: false, fromUser: true };
+        return { allow: false, message: "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", stop: true };
+    }
+
     /**
      * A PermissionRequest hook approved other input than the backend asked about: it goes back to the
      * backend to run (Claude Code takes it; Codex refuses it), once it passes what the original had to.
@@ -3293,7 +3427,19 @@ export class Agent {
         return { allow: true, updatedInput: input };
     }
 
+    /**
+     * A permission prompt from the backend. Its own permission system decided
+     * to ask; Cavvy's rules then apply: deny rules (and Cavvy's
+     * protected files) refuse it, an explicit allow rule approves it, and
+     * anything else goes to the user. Cavvy's mode defaults never
+     * approve on the user's behalf what the backend wanted confirmed, except
+     * where the ask says nothing of its own: Codex asking about every command,
+     * or a read-only agent asking because of Cavvy's own rule. There a
+     * read-only command Cavvy would run for its own models runs. A CLI's own
+     * ask (native) goes to the user as it is (nativePermission).
+     */
     private async backendPermission(req: BackendPermission, signal: AbortSignal): Promise<PermissionAnswer> {
+        if (req.native) return this.nativePermission(req, signal);
         const tool = this.findTool(req.toolName) ?? backendTool(req.toolName, req.title, req.readOnly);
         // One of Cavvy's agents Claude Code runs: its own permissionMode, as when Cavvy runs it.
         const own = req.agentType ? this.nativeDefs.get(req.agentType) : undefined;
@@ -3318,8 +3464,11 @@ export class Agent {
             const reads = !req.widens && (tool.category === "read" || tool.category === "network" || (tool.name === "Bash" && isReadOnlyCommand(String(input.command ?? ""))));
             if (!reads) return { allow: false, message: readOnlyRefusal(tool.name, String(input.command ?? ""), req.widens ? "it asks for more access than the sandbox gives" : undefined), stop: false };
         }
-        // Approved without asking: by an allow rule, or an edit Cavvy's mode approves (accept edits: inside the workspace).
-        const approves = (d: Decision) => d.behavior === "allow" && (Boolean(d.rule) || d.remembered === true || tool.category === "edit");
+        // The CLI's own mode decided this needs the user. Not for a read-only agent: Cavvy has it ask (its own rule).
+        const ownMode = req.ownMode === true && !this.o.readOnly;
+        // Approved without asking: by an allow rule, an action the user allowed for the session, or an edit Cavvy's mode
+        // approves (accept edits: inside the workspace), unless the CLI's own mode decided it needs the user.
+        const approves = (d: Decision) => d.behavior === "allow" && (Boolean(d.rule) || d.remembered === true || (tool.category === "edit" && !ownMode));
         const memory = { memoryDir: this.o.memoryDir };
         let decision = this.o.checker.check(tool, input, mode, cwd, memory);
         let ruled = approves(decision);
@@ -3335,11 +3484,13 @@ export class Agent {
         if (mode === "bypassPermissions" && decision.behavior === "allow" && !req.ownBypassAsk) ruled = true;
         const command = tool.name === "Bash" ? String(input.command ?? "") : "";
         // Allowed as read-only by the checker: no ask rule, nothing with credentials, not left to a sandbox.
-        if (command && (req.asksAlways ?? this.o.readOnly) && decision.behavior === "allow" && !decision.sandbox && isReadOnlyCommand(command)) ruled = true;
+        const saysNothing = (req.asksAlways ?? this.o.readOnly) && !ownMode;
+        if (command && saysNothing && decision.behavior === "allow" && !decision.sandbox && isReadOnlyCommand(command)) ruled = true;
         // Likewise a read, search or listing (or a to-do list) Cavvy would let its own models do without asking.
-        if (req.asksAlways && decision.behavior === "allow" && (tool.category === "read" || tool.category === "meta" || tool.name === "WebSearch")) ruled = true;
+        if (req.asksAlways && !ownMode && decision.behavior === "allow" && (tool.category === "read" || tool.category === "meta" || tool.name === "WebSearch")) ruled = true;
         if (req.widens) {
-            // More access for the backend's sandbox: never in plan mode, never past a deny rule, never without asking.
+            // More access for the backend's sandbox: never in plan mode, never past a deny rule or into Cavvy's credential
+            // store, and asked about in every mode but bypass (which gives the CLI everything anyway).
             if (mode === "plan") return { allow: false, message: "Plan mode is active: no extra permissions until the user approves a plan.", stop: false };
             const deny = this.o.settings().permissions?.deny ?? [];
             const access: ["read" | "write", string[]][] = [
@@ -3364,10 +3515,19 @@ export class Agent {
         } catch {
             // keep the backend's title
         }
-        // Codex was told to ask only so PreToolUse hooks would see the call (bypass mode): the mode decides, as it would have.
+        // Bypass: whatever an agent CLI (or its sub-agent) still asks about runs (above), as in the CLI's own bypass mode,
+        // where it asks about nothing. Deny rules and Cavvy's credential store refused it above (extra sandbox access too).
+        // Codex and Grok told to ask only so PreToolUse hooks see the call (hooksOnly): the mode decides, as it would have.
         if (req.hooksOnly && decision.behavior === "allow") ruled = true;
+        // But what an agent CLI asks about in Bypass that is catastrophic (rm -rf ~, mkfs; on a server, a push to the
+        // default branch) reaches the user, whatever else allowed it.
+        const guarded = mode === "bypassPermissions" && decision.behavior === "allow" ? this.o.checker.bypassGuard(tool, input, cwd) : undefined;
+        if (guarded) {
+            decision = guarded;
+            ruled = false;
+        }
         // A PreToolUse hook that asks wants the user, whatever the rules say. So does a command in another folder
-        // (Grok, Antigravity), but for a read-only agent in a session in Bypass.
+        // (Grok), but for a read-only agent in a session in Bypass.
         if (req.hookDecision === "ask" || (req.elsewhere && mode !== "bypassPermissions")) ruled = false;
         if (ruled) return { allow: true };
         // A PreToolUse hook approved it: as for Cavvy's own tools, past everything but deny rules and dangerous commands.
@@ -3396,11 +3556,11 @@ export class Agent {
             ...(req.incomplete ? { ...decision, grant: undefined } : this.o.checker.withGrant(tool, input, decision, cwd)),
             behavior: "ask" as const,
             reason: decision.behavior === "ask" ? (decision.reason ?? req.reason) : req.reason,
-            suggestions: req.incomplete ? [] : (decision.suggestions ?? (command ? suggestBashRules(command) : tool.category === "mcp" ? [tool.name] : undefined)),
+            suggestions: req.incomplete ? [] : (decision.suggestions ?? (command ? workingBashRules(command) : tool.category === "mcp" ? [tool.name] : undefined)),
             sandbox: undefined,
             needsClassifier: undefined,
         };
-        const answer = await this.o.host.askPermission({ tool, input, title, decision: ask, preview, ...(req.agentLabel ? { agentLabel: req.agentLabel } : {}), ...(req.callId ? { callId: req.callId } : {}), ...(req.background ? { background: true, signal } : req.signal ? { signal } : {}) });
+        const answer = await this.o.host.askPermission({ tool, input, title, decision: ask, preview, ...(req.agentLabel || req.asker ? { agentLabel: req.agentLabel ?? req.asker } : {}), ...(req.callId ? { callId: req.callId } : {}), ...(req.background ? { background: true, signal } : req.signal ? { signal } : {}) });
         if (signal.aborted) return { allow: false, message: "Interrupted by user", stop: true };
         if (answer.setMode) this.o.mode.set(answer.setMode);
         if (answer.rules?.length) {
@@ -3409,7 +3569,8 @@ export class Agent {
         }
         if (answer.allow) {
             const grant = answer.grant ? ask.grant : undefined;
-            // A yes to part of a call isn't one to the next call that looks the same.
+            // "Allow once" covers this call; with a grant, so does the rest of the session. A yes to part of a call
+            // isn't one to the next call that looks the same, even for the session.
             if (!req.incomplete) this.o.checker.approve(tool, input, cwd, { sandbox: decision.sandbox, grant });
             if (grant) this.o.checker.applyGrant(grant);
             return { allow: true, mode: answer.setMode };
@@ -3582,13 +3743,13 @@ export class Agent {
         }
 
         // A tool another machine lends: no freer than that machine's own default (tools/lent.ts).
-        const lender = lentMode(tool.name);
+        const lender = lentMode(tool.name, this.state);
         // Read with it: what the reviewer or the user allows from here on was decided under this one.
-        if (lender) this.lentDecided.set(call, lentAs());
+        if (lender) this.lentDecided.set(call, lentAs(tool.name));
         const mode = lender ? narrowerMode(this.o.mode.get(), lender) : this.o.mode.get();
         let decision = this.o.checker.check(tool, input, mode, this.state.cwd, { memoryDir: this.o.memoryDir });
         if (decision.behavior === "deny") return { result: this.errorResult(call, decision.reason ?? "Permission denied", undefined, quiet) };
-        // What an approval is remembered by: the call as the model made it, before hosts are added.
+        // What an approval is recorded as: the call as the model made it, before hosts are added.
         const asked = input;
         // The hosts the checker opens by itself (settings, registries) join the ones the command listed.
         if (isShellTool(tool.name) && decision.sandbox && decision.hosts?.length) input = { ...input, allowedHosts: decision.hosts };
@@ -3682,7 +3843,7 @@ export class Agent {
             }
         }
         if (answer.allow) {
-            // This exact action needs no asking again; with a grant, what it covers doesn't either.
+            // "Allow once" covers this call only. With a grant, this exact action and what the grant covers run unasked for the session.
             const grant = answer.grant ? decision.grant : undefined;
             this.o.checker.approve(tool, asked, this.state.cwd, { sandbox, grant });
             if (grant) this.o.checker.applyGrant(grant);
@@ -3928,14 +4089,15 @@ export class Agent {
         if (def.isolation === "worktree") {
             try {
                 worktree = await createAgentWorktree({ cwd: this.state.cwd, projectRoot: this.state.projectRoot, agent: def.name });
-                // Its turn reaches the worktree its sub-agent works in (whose calls may name paths relative to it).
-                this.turnSnapshots?.reach([worktree.path]);
+                // Its turn made the worktree its sub-agent works in: a place of its own (whose calls may name paths relative to it).
+                this.turnSnapshots?.make([worktree.path]);
             } catch (e) {
                 return fail(`Couldn't create a git worktree for the ${def.name} agent (it has isolation: worktree): ${redact((e as Error).message ?? String(e))}`);
             }
         }
         const cwd = worktree?.cwd ?? this.state.cwd;
         const projectRoot = worktree?.projectRoot ?? this.state.projectRoot;
+        this.subCwd.set(callId, cwd);
 
         let servers: AgentServers | undefined;
         if (def.mcpServers?.length && backend) notes.push(`mcpServers apply to agents ${APP_TITLE} runs itself; on ${getProvider(model.provider)?.name ?? model.provider} it has the session's servers.`);
@@ -3947,7 +4109,7 @@ export class Agent {
             notes.push(...(servers?.notes ?? []));
         }
 
-        const exclude = new Set(["Task", "TaskStatus", "Monitor", "ListModels", "TodoWrite", "AskUserQuestion", "RequestSecret", "RequestSignIn", "ExitPlanMode", ...SERVER_TOOL_NAMES, ...CRON_TOOL_NAMES, ...SESSION_TOOL_NAMES, ...THEME_TOOL_NAMES]);
+        const exclude = new Set(["Task", "TaskStatus", "Monitor", "ListModels", "TodoWrite", "AskUserQuestion", "RequestSecret", "RequestSignIn", "ExitPlanMode", ...SERVER_TOOL_NAMES, ...CRON_TOOL_NAMES, ...SESSION_TOOL_NAMES, ...SUGGEST_TOOL_NAMES, ...THEME_TOOL_NAMES]);
         let tools = this.tools.filter((t) => !exclude.has(t.name));
         // Its own servers' tools (their names never match a configured server's: startAgentServers refuses those).
         if (servers?.tools.length) tools = [...tools, ...servers.tools];
@@ -4061,7 +4223,10 @@ export class Agent {
                 emit: (e) => {
                     if (e.type === "notice" && e.level === "error") lastError = e.message;
                     // What its own sub-agents do (Codex's, say) is named as theirs, under this one, as they ask.
-                    parentHost.emit({ type: "subagent", parentId: callId, label, event: e.type === "subagent" ? { ...e, label: nestedAgentLabel(label, e.label) } : e });
+                    const step: AgentEvent = { type: "subagent", parentId: callId, label, event: e.type === "subagent" ? { ...e, label: nestedAgentLabel(label, e.label) } : e };
+                    // Where it writes is the turn's work as much as the parent's own calls.
+                    this.noteReach(step);
+                    parentHost.emit(step);
                 },
                 // A stopped sub-agent's prompt is withdrawn (declined), so it can stop rather than wait for an answer.
                 // A backend's own sub-agent (one of Codex's) asks as itself, under this one.
@@ -4185,6 +4350,17 @@ const BACKEND_SUBAGENT = `You are working as a sub-agent of ${APP_TITLE}: anothe
 const BACKEND_READ_ONLY = "This task is read-only: read, search and run read-only commands, but don't change any files, and don't run tests, builds or scripts; those will be refused. Report what should be changed or run instead.";
 
 /** Stands in for a backend tool Cavvy has no tool of its own for (rules still match its name). */
+/** A CLI's TodoWrite list as the session's to-dos; undefined when it isn't one. */
+function todoItems(v: unknown): TodoItem[] | undefined {
+    if (!Array.isArray(v)) return undefined;
+    const out: TodoItem[] = [];
+    for (const t of v) {
+        if (!t || typeof t.content !== "string" || !["pending", "in_progress", "completed"].includes(t.status)) return undefined;
+        out.push({ content: t.content, status: t.status, ...(typeof t.activeForm === "string" ? { activeForm: t.activeForm } : {}) });
+    }
+    return out;
+}
+
 function backendTool(name: string, title?: string, readOnly = false): Tool<any> {
     return {
         name,
@@ -4225,25 +4401,96 @@ function nestedAgentLabel(parent: string, label: string): string {
 /** The mode a read-only agent on Claude Code or Codex runs in, under the session's mode. */
 export function readOnlyBackendMode(mode: PermissionMode, provider: string): PermissionMode {
     if (mode === "plan") return "plan";
-    return mode === "auto" && provider === "codex" ? "auto" : "default";
+    return mode === "auto" && baseCli(provider) === "codex" ? "auto" : "default";
 }
 
 /** A call that only reads (Read, Grep, a read-only command, as the permission check takes them): it can't have changed a worktree it names. */
 function readsOnly(e: Extract<AgentEvent, { type: "tool_start" }>): boolean {
     const tool = e.tool;
-    if (!tool) return false;
     const input = (e.call.input ?? {}) as Record<string, unknown>;
     try {
+        // An agent CLI's calls come by name alone (Claude Code's, Codex's and ACP agents' are shown as Cavvy's tools).
+        if (!tool) return CLI_READS.has(e.call.name) || (SHELL_TOOL.test(e.call.name) && typeof input.command === "string" && isReadOnlyCommand(input.command));
         return tool.category === "read" || isReadOnly(tool, input) || (tool.name === "Bash" && isReadOnlyCommand(String(input.command ?? "")));
     } catch {
         return false;
     }
 }
 
+/**
+ * Where a recorded call (a transcript's tool block) may have written, as a turn's reach counts it (reachFrom): none
+ * for one that only reads; an edit's file; anything else's folder (`here`, when known) and the paths it names. For
+ * telling who else wrote in a folder while a turn ran (Engine.othersIn).
+ */
+export function writesOf(call: { id?: string; name: string; input?: Record<string, unknown>; category?: string }, here?: string): { files: string[]; named: string[] } {
+    const none = { files: [], named: [] };
+    if (call.category === "read" || call.category === "network" || SPAWNS_AGENT.has(call.name) || MOVES.has(call.name)) return none;
+    const e: Extract<AgentEvent, { type: "tool_start" }> = { type: "tool_start", call: { type: "tool_call", id: call.id ?? "", name: call.name, input: call.input ?? {} }, title: call.name };
+    if (readsOnly(e)) return none;
+    const moved = ranIn(e, here);
+    here = moved.here;
+    const files = editedBy(moved.e, here);
+    return files.length ? { files, named: [] } : { files: [], named: [...(here ? [here] : []), ...reachedBy(moved.e, here)] };
+}
+
+/** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */
+const CLI_READS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "BashOutput", "TaskOutput", "TodoWrite", "ToolSearch"]);
+
+/** The calls that start a sub-agent (Cavvy's, Claude Code's). */
+const SPAWNS_AGENT = new Set(["Task", "Agent", DELEGATE_TOOL]);
+
+/**
+ * Where a command runs: a shell command that begins by moving (`cd <folder> && …`, as Codex shows one run elsewhere) runs
+ * there, the rest of it read from there (the call, without the move).
+ */
+function ranIn(e: Extract<AgentEvent, { type: "tool_start" }>, here?: string): { e: Extract<AgentEvent, { type: "tool_start" }>; here?: string } {
+    const command = (e.call.input as { command?: unknown } | undefined)?.command;
+    if (!SHELL_TOOL.test(e.call.name) || typeof command !== "string") return { e, here };
+    const m = /^\s*cd\s+("[^"$`]*"|'[^']*'|[^\s;&|$`'"]+)\s*&&\s*/.exec(command);
+    if (!m) return { e, here };
+    const dir = m[1]!.replace(/^(["'])(.*)\1$/, "$2");
+    const at = isAbsolute(dir) ? dir : here ? resolve(here, dir) : undefined;
+    return { e: { ...e, call: { ...e.call, input: { ...(e.call.input as Record<string, unknown>), command: command.slice(m[0].length) } } }, here: at ?? here };
+}
+
+/** The calls that only move the agent to another worktree: they write nothing there. */
+const MOVES = new Set(["EnterWorktree", "ExitWorktree"]);
+
+/** The tools that write one file, at the path they name: what they change is that file and nothing else. */
+const FILE_EDITS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+
+/**
+ * What a writing call reaches (TurnSnapshots.reach): a file edit, just its file; anything else, the folder it runs in
+ * (`here`, when known) and every path it names, since what it changes there can't be told from its input.
+ */
+function reachFrom(snapshots: TurnSnapshots, e: Extract<AgentEvent, { type: "tool_start" }>, here?: string) {
+    ({ e, here } = ranIn(e, here));
+    const files = editedBy(e, here);
+    if (files.length) snapshots.reach(files, "file");
+    else snapshots.reach([...(here ? [here] : []), ...reachedBy(e, here)]);
+}
+
+/** The files a call that writes just them names (FILE_EDITS), absolute or relative to `here`. */
+function editedBy(e: AgentEvent, here?: string): string[] {
+    if (e.type !== "tool_start" || !FILE_EDITS.has(e.call.name)) return [];
+    const input = (e.call.input ?? {}) as Record<string, unknown>;
+    const out: string[] = [];
+    // One change of several files (Codex's): all of them.
+    const many = e.files ?? [];
+    for (const v of [...["file_path", "notebook_path", "filePath", "path"].map((k) => input[k]), ...many]) {
+        if (typeof v !== "string" || !v) continue;
+        // As the file tools take it: ~/… is the home folder.
+        if (v.startsWith("~/")) out.push(join(homedir(), v.slice(2)));
+        else if (v.startsWith("~")) continue;
+        else if (isAbsolute(v)) out.push(v);
+        else if (here) out.push(resolve(here, v));
+    }
+    return out;
+}
+
 /** The paths a tool call names (absolute, or relative to `here` when that's known), a sub-agent's nested ones too; none for one that only reads. */
 function reachedBy(e: AgentEvent, here?: string): string[] {
     if (e.type === "subagent") return reachedBy(e.event);
-    if (e.type === "cwd") return [e.cwd];
     if (e.type !== "tool_start" || readsOnly(e)) return [];
     const input = (e.call.input ?? {}) as Record<string, unknown>;
     const out = toolPaths({ name: e.call.name, input }, undefined, here);

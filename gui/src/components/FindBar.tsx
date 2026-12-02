@@ -1,8 +1,8 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-solid";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
+import { ChevronDown, ChevronUp, X } from "lucide-solid";
 import type { SessionFindMatch, Turn } from "@shared/protocol";
 import { allMatches, clearPaint, MAX_MATCHES, paintMatches, revealInBoxes, textRanges, type FindMatch } from "../lib/find";
-import { FAR } from "../lib/transcript-scroll";
+import { buildAgain, FAR } from "../lib/transcript-scroll";
 import { findFocus, findQuery, setFindOpen, setFindQuery, setFindReveal } from "../state/ui";
 
 /** The top of the view the bar covers: the title bar's row (52px) and the find pill under it (58px down, 38px tall), with a little air. */
@@ -129,11 +129,15 @@ export function FindBar(p: {
         const scroller = p.scroller();
         if (!col || !scroller) return;
         const turn = col.querySelector(`[data-turn="${CSS.escape(m.turnId)}"]`);
-        const el = turn?.querySelector(`[data-find="${CSS.escape(m.part)}"]`) ?? turn;
+        // Its content let go of while it was far (Transcript): built again first, to find the match in.
+        buildAgain(turn);
+        // A part can be more than one element: a prompt's text, then the review comments sent with it.
+        const parts = [...(turn?.querySelectorAll<HTMLElement>(`[data-find="${CSS.escape(m.part)}"]`) ?? [])];
+        const el = parts[0] ?? turn;
         if (!el) return;
         // Drawn now, if it was skipped far from the view, so the boxes it scrolls in are measured.
         turn?.removeAttribute(FAR);
-        const ranges = textRanges(el, findQuery());
+        const ranges = parts.length ? parts.flatMap((part) => textRanges(part, findQuery())) : textRanges(el, findQuery());
         current = ranges[Math.min(m.n, ranges.length - 1)];
         repaint();
         if (!scroll) return;
@@ -288,19 +292,16 @@ export function FindBar(p: {
     };
 
     return (
-        <div class="find-bar glass" role="search" aria-label="Conversation" on:keydown={onBarKey}>
-            <Search size={14} class="find-ic" />
+        <div class="findbar find-bar" role="search" aria-label="Conversation" on:keydown={onBarKey}>
             <input ref={input} value={text()} onInput={(e) => onInput(e.currentTarget.value)} on:keydown={onKey} placeholder="Find in conversation" spellcheck={false} aria-label="Find in conversation" />
-            <span class="find-count num" role="status" aria-live="polite" aria-atomic="true">{count()}</span>
-            <Show when={matches().length > 1}>
-                <button class="find-btn" title="Previous (Shift+Enter)" aria-label="Previous match" onClick={() => go(cur() - 1)}>
-                    <ChevronLeft size={14} />
-                </button>
-                <button class="find-btn" title="Next (Enter)" aria-label="Next match" onClick={() => go(cur() + 1)}>
-                    <ChevronRight size={14} />
-                </button>
-            </Show>
-            <button class="find-btn" title="Close (Esc)" aria-label="Close find" onClick={close}>
+            <span class="findbar-count num" role="status" aria-live="polite" aria-atomic="true">{count()}</span>
+            <button class="icon-btn icon-btn-sm" title="Previous (Shift+Enter)" aria-label="Previous match" disabled={matches().length < 2} onClick={() => go(cur() - 1)}>
+                <ChevronUp size={14} />
+            </button>
+            <button class="icon-btn icon-btn-sm" title="Next (Enter)" aria-label="Next match" disabled={matches().length < 2} onClick={() => go(cur() + 1)}>
+                <ChevronDown size={14} />
+            </button>
+            <button class="icon-btn icon-btn-sm" title="Close (Esc)" aria-label="Close find" onClick={close}>
                 <X size={14} />
             </button>
         </div>

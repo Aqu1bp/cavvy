@@ -10,21 +10,27 @@
 // way. A change it makes without having asked, or without the gate (its own
 // settings overrode the spawn's), stops the turn: the tripwire.
 //
+// An agent that runs as it does on its own (AcpAgent.ownAsks: Antigravity) is
+// set to its own mode for Cavvy's, and what it asks about goes to the user with
+// its own choices, Cavvy's rules deciding none of it (ownAsk).
+//
 // A prompt is a turn: it ends when session/prompt answers. One at a time. A
 // message the user sends meanwhile to steer it joins it at its next step
 // (steer): each agent's way (AcpAgent.interject), and the turn ends once every
 // prompt it sent has answered.
 
 import { randomUUID } from "crypto";
-import { closeSync, constants, fstatSync, openSync, readSync } from "fs";
-import { isAbsolute, resolve } from "path";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, writeFileSync } from "fs";
+import { isAbsolute, join, resolve } from "path";
+import { pathToFileURL } from "url";
 import type { AgentEvent, TurnEndReason } from "../../agent/agent";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../../config/paths";
 import { stableStringify } from "../../permissions/classifier";
-import type { PermissionMode } from "../../permissions/modes";
-import type { Usage } from "../../providers/types";
+import { MODE_INFO, type PermissionMode } from "../../permissions/modes";
+import type { PdfPart, Usage } from "../../providers/types";
 import type { ToolDisplay } from "../../tools/types";
 import { titleFor } from "../claude-code";
+import { redact } from "../../util/redact";
 import type { JsonLinesProcess } from "../cli";
 import { servedToolArgs, servedToolName } from "../served-tools";
 import type { AgentCliDef, CliCapabilities } from "../defs";
@@ -32,7 +38,8 @@ import { liveDebug } from "../live/debug";
 import { PromptRefused } from "../live/session";
 import type { CliConnection, CliEventSink, LiveSettings, TurnInput } from "../live/types";
 import type { BackendPermission, OrchestratorServer, PermissionAnswer, SessionHost, SteerMessage } from "../types";
-import { gateDeadlineMs, type AcpAgent, type GateCall, type GateTool } from "./agents";
+import { askForm } from "../../mcp/elicitation";
+import { gateDeadlineMs, type AcpAgent, type GateCall, type GateTool, type OwnTool } from "./agents";
 import { AcpError, AcpGone, AcpRpc, METHOD_NOT_FOUND } from "./rpc";
 
 /** session/resume or session/load failed: the backend starts a new session with the conversation as context. */
@@ -51,6 +58,8 @@ interface ConfigOption {
 /** A tool call as its updates have told it so far (the first may say little: OpenCode's has no input). */
 interface ToolState {
     id: string;
+    /** Its tool's own name, where its updates say it (Antigravity's `name`). */
+    name?: string;
     kind?: string;
     title?: string;
     status?: string;
@@ -63,10 +72,16 @@ interface ToolState {
     call?: { name: string; input: Record<string, unknown>; title: string; started: number };
     /** The tripwire has noted it already. */
     noted?: boolean;
+    /** What the user answered its question (AcpAgent.elicits), one line per question. */
+    answered?: string;
 }
 
 interface Turn {
     ref: string;
+    /** Times its agent said it's waiting to try again (AcpAgent.stalled). */
+    retries?: number;
+    /** It said so, and nothing of the turn has come since: what comes next ends the wait. */
+    stalled?: boolean;
     tools: Map<string, ToolState>;
     /** Tool calls the agent asked about, or Cavvy's gate answered. */
     asked: Set<string>;
@@ -108,6 +123,8 @@ interface Turn {
     draining?: Promise<void>;
     /** Another drain was asked for while one ran. */
     again?: boolean;
+    /** What waits for none of its calls to wait for an answer (AcpAgent.holdsPromptsWhileAsking). */
+    unasked?: (() => void)[];
     /** Texts sent by the agent's own request (Interject), and when the last went. */
     interjected: string[];
     /**
@@ -125,10 +142,26 @@ interface Turn {
     deciding?: boolean;
     /** Those requests not answered yet: the turn doesn't end before they are. */
     acking: number;
+    /** What the user said with a no, on its way to the agent as a message (ownAsk): the turn doesn't end before it's sent. */
+    replies: number;
+    /** Its session/prompt calls sent so far: the last is its own, where a new one ends the one running (AcpAgent.steerReplaces). */
+    sent: number;
     /** Prompts the agent runs of its own for one of those (it came as the turn was ending): the turn waits for them. */
     own: Set<string>;
     /** Until then it waits for one to start, after its own prompt answered. */
     watchUntil?: number;
+}
+
+/**
+ * A session's attachments as files of Cavvy's (AcpAgent.pdfAsLink), each linked in the prompt for the agent to read:
+ * kept while the session is, so a conversation resumed in a new process can still read them.
+ */
+export interface AttachedFiles {
+    /** Only the user's, made when the first is written. */
+    dir: string;
+    /** Each one written: the agent's read of one is the user's own attachment, so it's let go. */
+    paths: Set<string>;
+    count: number;
 }
 
 /** Where the turn running takes the messages to steer it with (the backend's turn sink, TurnSink.drainQueued). */
@@ -183,6 +216,15 @@ export class AcpConnection implements CliConnection {
     private context?: { used?: number; size?: number };
     /** Its subagents' sessions (AcpGate.subagent): what their gated calls are labelled. */
     private children = new Map<string, string>();
+    /** The session modes it lists (AcpAgent.sessionModes); unknown until a session is open. */
+    private modesListed?: string[];
+    /** What to tell the user with the next turn (a mode its session doesn't have), once. */
+    private noticeNext?: string;
+    /** Its own commands and skills (AcpAgent.listsCommands), as it last listed them, and as last reported. */
+    private commands?: string[];
+    private commandsReported?: string;
+    /** The model Cavvy last set, as Cavvy names it: the session may say it otherwise (Antigravity's base id). */
+    private modelSet?: string;
     /** Its process went. */
     private gone = false;
 
@@ -197,17 +239,34 @@ export class AcpConnection implements CliConnection {
         private steering: () => SteerSource | undefined = () => undefined,
         /** Cavvy's MCP server for the session's turns (its worktree tools), if it has one. */
         private orchestrator: () => OrchestratorServer | undefined = () => undefined,
+        /** The turn running is a read-only agent's: it runs in the agent's plan mode (AcpAgent.sessionModes). */
+        private readOnly: () => boolean = () => false,
+        /** The session's attachments as files (AcpAgent.pdfAsLink): the backend's, kept with the session. */
+        private files: () => AttachedFiles | undefined = () => undefined,
     ) {
         this.caps = { ...def.caps };
         this.rpc = new AcpRpc(proc, (m, p) => this.onNotification(m, p), (m, p) => this.onRequest(m, p));
         this.done = this.rpc.done.then(() => this.lost());
+        // An error it waits out without a word over ACP (OpenCode's refusals): the turn says why it's waiting.
+        // What it streamed stays: it goes on with the same prompt.
+        if (agent.stalled) {
+            proc.onStderrLine = (line) => {
+                const turn = this.turn;
+                if (!turn || turn.ended || !this.sessionId) return;
+                const why = agent.stalled!(line, this.sessionId);
+                if (!why) return;
+                turn.stalled = true;
+                this.emit({ type: "retry", attempt: (turn.retries = (turn.retries ?? 0) + 1), delayMs: 0, reason: redact(why), keep: true });
+            };
+        }
     }
 
     /** initialize: no file system or terminal offered. */
     async initialize(): Promise<Record<string, any>> {
         const r = await this.rpc.request("initialize", {
             protocolVersion: 1,
-            clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+            // Forms, for an agent that asks its own questions with them (AcpAgent.elicits).
+            clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(this.agent.elicits ? { elicitation: { form: {} } } : {}) },
             clientInfo: { name: APP_TITLE.toLowerCase(), title: APP_TITLE, version: APP_VERSION },
         });
         if (r?.protocolVersion !== 1) throw new Error(`${this.def.name} speaks ACP version ${String(r?.protocolVersion)}, not 1`);
@@ -253,6 +312,34 @@ export class AcpConnection implements CliConnection {
         return { sessionId: this.sessionId! };
     }
 
+    /** A PDF as a file of Cavvy's, linked (AcpAgent.pdfAsLink): the agent reads it with its own tool. */
+    private linkFile(d: PdfPart): Record<string, unknown> | undefined {
+        const files = this.files();
+        if (!files) return undefined;
+        mkdirSync(files.dir, { recursive: true, mode: 0o700 });
+        const name = (d.name.split(/[\\/]/).pop() ?? "").replace(/[^\w.-]+/g, "_").replace(/^\.+/, "").slice(-80) || "document.pdf";
+        const path = join(files.dir, `${++files.count}-${name.endsWith(".pdf") ? name : `${name}.pdf`}`);
+        writeFileSync(path, Buffer.from(d.data, "base64"), { mode: 0o600 });
+        files.paths.add(path);
+        return { type: "resource_link", uri: pathToFileURL(path).href, name: d.name, mimeType: "application/pdf" };
+    }
+
+    /** Its own commands and skills as it lists them (AcpAgent.listsCommands). */
+    private noteCommands(list: unknown) {
+        if (!this.agent.listsCommands || !Array.isArray(list)) return;
+        this.commands = [...new Set(list.map((c: any) => c?.name).filter((n: unknown): n is string => typeof n === "string" && /^[\w:.-]+$/.test(n)))].sort();
+        if (this.turn && !this.turn.ended) this.reportCommands();
+    }
+
+    /** Its own commands and skills, to Cavvy's menus (AcpAgent.listsCommands): when they changed since last said. */
+    private reportCommands() {
+        if (!this.agent.listsCommands || !this.commands || !this.turn) return;
+        const said = JSON.stringify(this.commands);
+        if (said === this.commandsReported) return;
+        this.commandsReported = said;
+        this.emit({ type: "cli_commands", provider: this.def.id, names: this.commands });
+    }
+
     /** Whether session/list has the session in this folder: yes too when it can't say (it fails, or lists too many). */
     private async listed(sessionId: string): Promise<boolean> {
         let cursor: string | undefined;
@@ -266,10 +353,10 @@ export class AcpConnection implements CliConnection {
         return true;
     }
 
-    /** Cavvy's MCP server, to an agent that takes one over HTTP (ACP's mcpCapabilities). */
+    /** Cavvy's MCP server, to an agent that takes one over HTTP (ACP's mcpCapabilities, or AcpAgent.mcpHttp). */
     private mcpServers(): unknown[] {
         const o = this.orchestrator();
-        if (!o || !this.init.agentCapabilities?.mcpCapabilities?.http) return [];
+        if (!o || !(this.init.agentCapabilities?.mcpCapabilities?.http || this.agent.mcpHttp)) return [];
         return [{ type: "http", name: o.name, url: o.url, headers: [{ name: "Authorization", value: o.authorization }] }];
     }
 
@@ -277,12 +364,14 @@ export class AcpConnection implements CliConnection {
         if (Array.isArray(r?.configOptions)) this.config = r.configOptions;
         if (r?.models && typeof r.models === "object") this.models = r.models;
         this.modeId = typeof r?.modes?.currentModeId === "string" ? r.modes.currentModeId : undefined;
+        const listed = Array.isArray(r?.modes?.availableModes) ? r.modes.availableModes.map((m: any) => m?.id).filter((id: unknown): id is string => typeof id === "string") : undefined;
+        this.modesListed = listed?.length ? listed : undefined;
     }
 
     async prompt(input: TurnInput): Promise<{ ref: string }> {
         if (!this.sessionId) throw new PromptRefused(`${this.def.name} has no session open`);
         if (this.turn && !this.turn.ended) throw new PromptRefused(`${this.def.name} is still finishing its last turn. Try again in a moment.`);
-        const turn: Turn = { ref: randomUUID(), tools: new Map(), asked: new Set(), gated: new Map(), waiting: new Set(), text: "", open: 0, answers: [], group: 0, interjected: [], untaken: [], acking: 0, own: new Set() };
+        const turn: Turn = { ref: randomUUID(), tools: new Map(), asked: new Set(), gated: new Map(), waiting: new Set(), text: "", open: 0, answers: [], group: 0, interjected: [], untaken: [], acking: 0, replies: 0, sent: 0, own: new Set() };
         this.turn = turn;
         try {
             turn.since = this.agent.interject?.record?.size(this.sessionId);
@@ -290,10 +379,21 @@ export class AcpConnection implements CliConnection {
             liveDebug("acp", "steer record unread", { error: errorText(e) });
         }
         if (input.images.length && !this.caps.images) this.emit({ type: "notice", level: "warn", message: `${this.def.name} doesn't take images, so ${input.images.length === 1 ? "the image wasn't" : "the images weren't"} sent.` });
-        if (!(await this.send(turn, input, true))) {
+        if (this.noticeNext) this.emit({ type: "notice", level: "warn", message: this.noticeNext });
+        this.noticeNext = undefined;
+        this.reportCommands();
+        let sent: boolean;
+        try {
+            sent = await this.send(turn, input, true);
+        } catch (e) {
+            // An attachment it couldn't write (AcpAgent.pdfAsLink): nothing went.
+            sent = false;
+            turn.failed = e;
+        }
+        if (!sent) {
             turn.ended = true;
             if (this.turn === turn) this.turn = undefined;
-            throw new PromptRefused(`${this.def.name} had stopped before the prompt reached it`);
+            throw new PromptRefused(turn.failed !== undefined ? `Couldn't attach the files: ${errorText(turn.failed)}` : `${this.def.name} had stopped before the prompt reached it`);
         }
         liveDebug("acp", "prompt", { ref: turn.ref, images: input.images.length });
         // One queued to steer with before the turn was under way goes now.
@@ -302,16 +402,24 @@ export class AcpConnection implements CliConnection {
     }
 
     /** A session/prompt of the turn's: its own, or one steering it. Whether it reached the agent. */
-    private async send(turn: Turn, input: Pick<TurnInput, "text" | "images">, own: boolean): Promise<boolean> {
+    private async send(turn: Turn, input: Pick<TurnInput, "text" | "images" | "documents">, own: boolean): Promise<boolean> {
         const blocks: Record<string, unknown>[] = [{ type: "text", text: input.text }];
         if (input.images.length && this.caps.images) for (const i of input.images) blocks.push({ type: "image", mimeType: i.mediaType, data: i.data });
+        for (const d of input.documents ?? []) {
+            const link = this.agent.pdfAsLink ? this.linkFile(d) : undefined;
+            if (link) blocks.push(link);
+        }
         // Sent while another of the turn's runs, it's folded into that one (an agent that steers by Interject queues it).
         const group = this.agent.interject ? undefined : turn.open > 0 && turn.closed !== turn.group ? turn.group : ++turn.group;
         const { sent, result } = this.rpc.call("session/prompt", { sessionId: this.sessionId, prompt: blocks });
         turn.open++;
+        const n = ++turn.sent;
+        // Its own: the turn's first, or the last sent, where one sent ends the one running (and so is running again).
+        const mine = () => (this.agent.steerReplaces ? n === turn.sent : own);
+        if (this.agent.steerReplaces) turn.answered = false;
         result.then(
-            (r) => this.answer(turn, r, own, group),
-            (e) => this.answerFailed(turn, e, own),
+            (r) => this.answer(turn, r, mine(), group),
+            (e) => this.answerFailed(turn, e, mine()),
         );
         return sent;
     }
@@ -364,7 +472,30 @@ export class AcpConnection implements CliConnection {
      */
     steerQueued() {
         const turn = this.turn;
-        if (turn && this.steering() && this.steerable(turn)) void this.drain(turn);
+        if (turn && this.steering() && this.steerable(turn) && !this.asking(turn)) void this.drain(turn);
+    }
+
+    /**
+     * One of the turn's calls waits for an answer, so the agent refuses a prompt now (AcpAgent.holdsPromptsWhileAsking):
+     * its status says so (pending), or Cavvy hasn't answered an ask yet.
+     */
+    private asking(turn: Turn): boolean {
+        if (!this.agent.holdsPromptsWhileAsking || turn.ended) return false;
+        return turn.waiting.size > 0 || [...turn.tools.values()].some((t) => t.status === "pending");
+    }
+
+    /** Once none of the turn's calls waits for an answer (or the turn has ended). */
+    private unasked(turn: Turn): Promise<void> {
+        if (!this.asking(turn)) return Promise.resolve();
+        return new Promise((r) => (turn.unasked ??= []).push(r));
+    }
+
+    /** Nothing waits for an answer any more: what waited for that goes on, and what was queued to steer with goes. */
+    private askingEnded(turn: Turn) {
+        if (!this.agent.holdsPromptsWhileAsking || this.asking(turn)) return;
+        for (const r of turn.unasked?.splice(0) ?? []) r();
+        // Not before the words of a no on their way (they answer what it asked): those send what's queued after them.
+        if (!turn.replies) this.steerQueued();
     }
 
     private drain(turn: Turn): Promise<void> {
@@ -383,7 +514,11 @@ export class AcpConnection implements CliConnection {
                     // What it said so far goes before them.
                     const taken = await source.drain(() => this.steerable(turn), () => this.flushText(turn));
                     for (const m of taken) {
-                        const ok = await this.deliver(turn, m);
+                        // One whose attachment couldn't be written didn't go: handed back as one that didn't.
+                        const ok = await this.deliver(turn, m).catch((e) => {
+                            liveDebug("acp", "steer not sent", { ref: turn.ref, error: errorText(e) });
+                            return false;
+                        });
                         if (m.settle) await m.settle(ok);
                         else if (!ok) unsent.push(m);
                     }
@@ -406,10 +541,15 @@ export class AcpConnection implements CliConnection {
      */
     private async deliver(turn: Turn, m: SteerMessage): Promise<boolean> {
         const input = { text: m.text, images: m.images, documents: m.documents };
+        // Refused while it waits for an answer: it goes once it has the answer.
+        await this.unasked(turn);
         if (this.steerable(turn)) return this.steer(turn.ref, input, m);
         if (this.turn !== turn || turn.ended || turn.cancelling || turn.tripped || turn.failed !== undefined) return false;
         liveDebug("acp", "steer after the prompt answered: a prompt of its own", { ref: turn.ref });
-        return this.send(turn, input, false);
+        const sent = await this.send(turn, input, false);
+        // Where it's the turn's own prompt now (AcpAgent.steerReplaces), it can be steered again: what was queued meanwhile goes.
+        if (sent && this.agent.steerReplaces) this.steerQueued();
+        return sent;
     }
 
     async interrupt(ref: string): Promise<void> {
@@ -498,7 +638,8 @@ export class AcpConnection implements CliConnection {
         if (s.mode !== undefined && this.agent.sessionMeta && JSON.stringify(this.agent.sessionMeta(s.mode) ?? null) !== this.opened) return "restart";
         const model = s.model?.id;
         if (model && model !== "default" && model !== this.currentModel()) await this.setModel(model);
-        if (s.effort !== undefined || model) await this.setEffort(s.effort);
+        if (!this.agent.effortInModel && (s.effort !== undefined || model)) await this.setEffort(s.effort);
+        if (s.mode !== undefined && this.agent.sessionModes) await this.setOwnMode(s.mode);
         const plan = this.agent.planMode;
         if (s.mode !== undefined && plan) {
             const want = s.mode === "plan" ? plan.plan : plan.normal;
@@ -513,7 +654,25 @@ export class AcpConnection implements CliConnection {
         return "applied";
     }
 
+    /**
+     * Its own mode for Cavvy's (AcpAgent.sessionModes), from its next prompt: a read-only agent's its plan mode. One its
+     * session doesn't list runs as Manual's, and the user is told with the next turn.
+     */
+    private async setOwnMode(mode: PermissionMode) {
+        const own = this.agent.sessionModes!;
+        const as: PermissionMode = this.readOnly() ? "plan" : mode;
+        let want = own[as];
+        if (this.modesListed && !this.modesListed.includes(want)) {
+            this.noticeNext = `${this.def.name} has no ${MODE_INFO[as].label} here. Using ${MODE_INFO.default.label}.`;
+            want = own.default;
+        }
+        if (this.modeId === want) return;
+        await this.rpc.request("session/set_mode", { sessionId: this.sessionId, modeId: want }).catch(said);
+        this.modeId = want;
+    }
+
     private currentModel(): string | undefined {
+        if (this.modelSet) return this.modelSet;
         const opt = this.config.find((c) => c.category === "model");
         return typeof opt?.currentValue === "string" ? opt.currentValue : this.models?.currentModelId;
     }
@@ -526,6 +685,7 @@ export class AcpConnection implements CliConnection {
             await this.rpc.request("session/set_model", { sessionId: this.sessionId, modelId: id }).catch(said);
             this.models = { ...this.models, currentModelId: id };
         } else throw new Error(`${this.def.name} can't switch models`);
+        this.modelSet = id;
     }
 
     /** Through the model's effort option (category thought_level), when it has one with this level; otherwise left as it is. */
@@ -554,6 +714,8 @@ export class AcpConnection implements CliConnection {
         // A subagent starting, said in whichever session started it (a subagent's own, for one it starts).
         const sub = this.replaying ? undefined : this.agent.gate?.subagent?.(method, p);
         if (sub) this.children.set(sub.sessionId, sub.label);
+        // Its own commands and skills: said just after session/new's answer, maybe before its id is noted here.
+        if (method === "session/update" && p?.update?.sessionUpdate === "available_commands_update" && (this.sessionId === undefined || p.sessionId === this.sessionId)) return this.noteCommands(p.update.availableCommands);
         if (this.replaying || !p || p.sessionId !== this.sessionId) return;
         if (method !== "session/update") {
             if (this.turn && !this.turn.ended && this.agent.interject) this.ownPrompt(this.turn, method, p);
@@ -563,6 +725,11 @@ export class AcpConnection implements CliConnection {
             return;
         }
         const u = p.update ?? {};
+        // Going on after a wait it said (AcpAgent.stalled): no longer retrying.
+        if (this.turn?.stalled && !this.turn.ended && /^(agent_message_chunk|agent_thought_chunk|tool_call)/.test(String(u.sessionUpdate))) {
+            this.turn.stalled = false;
+            this.emit({ type: "activity" });
+        }
         switch (u.sessionUpdate) {
             case "config_option_update":
                 if (Array.isArray(u.configOptions)) this.config = u.configOptions;
@@ -615,6 +782,7 @@ export class AcpConnection implements CliConnection {
         if (!id) return;
         let t = turn.tools.get(id);
         if (!t) turn.tools.set(id, (t = { id }));
+        const wasAsking = this.asking(turn);
         merge(t, u);
         // A command that failed ran too (it may have done something first), unless it says it never ran. Not an edit
         // that failed: OpenCode fails some before asking ("must read file first").
@@ -639,6 +807,7 @@ export class AcpConnection implements CliConnection {
             this.endTool(turn, t, t.status === "failed");
             for (const x of turn.untaken) if (!x.pending) x.after = true;
         }
+        if (wasAsking) this.askingEnded(turn);
     }
 
     private tripwire(mode: PermissionMode): "stop" | "notice" | undefined {
@@ -647,11 +816,11 @@ export class AcpConnection implements CliConnection {
     }
 
     /** Its row, as its updates say so far, or `as` the gate checked it. */
-    private startTool(turn: Turn, t: ToolState, as?: { name: string; input: Record<string, unknown> }) {
+    private startTool(turn: Turn, t: ToolState, as?: OwnTool) {
         if (t.call) return;
         this.flushText(turn);
-        const { name, input } = as ?? cavvyTool(t, this.cwd, this.orchestrator());
-        t.call = { name, input, title: name === t.title || !CAVVY_TOOLS.has(name) ? (t.title ?? name) : titleFor(name, input), started: Date.now() };
+        const { name, input, title } = as ?? cavvyTool(t, this.cwd, this.orchestrator(), this.agent);
+        t.call = { name, input, title: title ?? (name === t.title || !CAVVY_TOOLS.has(name) ? (t.title ?? name) : titleFor(name, input)), started: Date.now() };
         this.emit({ type: "tool_start", call: { type: "tool_call", id: t.id, name, input }, title: t.call.title });
     }
 
@@ -659,7 +828,9 @@ export class AcpConnection implements CliConnection {
         this.startTool(turn, t);
         turn.tools.delete(t.id);
         const c = t.call!;
-        const { text, display } = toolOutput(t, this.cwd);
+        const out = toolOutput(t, this.cwd);
+        const display = out.display ?? (!isError ? ownSummary(c, t.answered) : undefined);
+        const text = out.text || (!isError && t.answered) || "";
         this.emit({ type: "tool_end", call: { type: "tool_call", id: t.id, name: c.name, input: c.input }, result: { content: content ?? (text || (isError ? "Failed" : "Done")), isError, ...(display ? { display } : {}) }, durationMs: Date.now() - c.started });
     }
 
@@ -719,7 +890,7 @@ export class AcpConnection implements CliConnection {
 
     /** The turn ends once its own prompt and every one steering it have answered, and nothing is still being sent. */
     private settleTurn(turn: Turn) {
-        if (turn.ended || this.turn !== turn || turn.open > 0 || turn.draining || turn.acking > 0 || turn.own.size || turn.deciding) return;
+        if (turn.ended || this.turn !== turn || turn.open > 0 || turn.draining || turn.acking > 0 || turn.replies > 0 || turn.own.size || turn.deciding) return;
         if (!turn.answered && turn.failed === undefined) return;
         if (!turn.cancelling && turn.watchUntil && Date.now() < turn.watchUntil) return;
         if (turn.failed !== undefined) return this.finish(turn, "error", turn.tripped ?? this.failure(turn.failed));
@@ -797,6 +968,7 @@ export class AcpConnection implements CliConnection {
         turn.ended = true;
         turn.gated.clear();
         for (const w of [...turn.waiting]) w(CANCELLED);
+        for (const r of turn.unasked?.splice(0) ?? []) r();
         this.flushText(turn);
         // What never ended (the turn was stopped, or it said nothing more of them).
         for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, true, "Cancelled: the turn ended before it finished.");
@@ -828,6 +1000,7 @@ export class AcpConnection implements CliConnection {
         // Its record was being waited for: handed back now, while the turn's steering is still there.
         if (turn.deciding) this.handBackNow(turn);
         for (const w of [...turn.waiting]) w(CANCELLED);
+        for (const r of turn.unasked?.splice(0) ?? []) r();
         this.flushText(turn);
         for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, true, `Cancelled: ${this.def.name} stopped before it finished.`);
     }
@@ -837,6 +1010,9 @@ export class AcpConnection implements CliConnection {
         switch (method) {
             case "session/request_permission":
                 return this.permission(p);
+            case "elicitation/create":
+                if (this.agent.elicits) return this.elicitation(p);
+                throw new AcpError(`${APP_TITLE} doesn't offer ${method}`, METHOD_NOT_FOUND);
             case "fs/write_text_file":
                 // Not offered, yet OpenCode sends one after writing the file itself (ask-check.jsonl): what's there already is a yes.
                 if (typeof p?.path === "string" && typeof p.content === "string" && isAbsolute(p.path) && holds(p.path, p.content)) return {};
@@ -860,6 +1036,7 @@ export class AcpConnection implements CliConnection {
         if (!turn || turn.ended || turn.cancelling) return CANCELLED;
         const id = typeof toolCall?.toolCallId === "string" ? toolCall.toolCallId : "";
         if (id) turn.asked.add(id);
+        if (this.agent.ownAsks) return this.ownAsk(turn, toolCall, options, id);
         // The gate let it go by Cavvy's decision just now (Grok asks right after, in its default mode): yes, once, for
         // that call as it was checked, in the mode it was checked in. Otherwise (the mode changed since) it's checked again.
         const sessions = [p?.sessionId, toolCall?._meta?.["x.ai/requestingSessionId"]].filter((s): s is string => typeof s === "string");
@@ -896,7 +1073,9 @@ export class AcpConnection implements CliConnection {
         // Its own plan file, in plan mode, checked here again (a yes at the gate to one it cut isn't kept): as there, deny rules and Cavvy's protections only.
         const path = typeof req.input.file_path === "string" ? req.input.file_path : undefined;
         const plan = this.host.mode() === "plan" && path && (req.toolName === "Write" || req.toolName === "Edit") && !req.otherPaths?.length && !("operation" in req.input) && this.agent.gate?.planFile?.(path, this.sessionId);
-        const asked: BackendPermission = { ...req, asksAlways: true, ...(plan ? { exempt: true, planFile: path } : {}), ...(this.host.mode() === "bypassPermissions" ? { hooksOnly: true } : {}), ...(id ? { callId: id } : {}) };
+        // In auto, an agent with a gate (Grok) runs its own reviewer, which decided this needs the user (BackendPermission.ownMode).
+        const own = this.host.mode() === "auto" && this.agent.gate ? { ownMode: true } : {};
+        const asked: BackendPermission = { ...req, asksAlways: true, ...own, ...(plan ? { exempt: true, planFile: path } : {}), ...(this.host.mode() === "bypassPermissions" ? { hooksOnly: true } : {}), ...(id ? { callId: id } : {}) };
         let settle!: (outcome: Record<string, unknown>) => void;
         const stopped = new Promise<Record<string, unknown>>((r) => (settle = r));
         turn.waiting.add(settle);
@@ -923,6 +1102,134 @@ export class AcpConnection implements CliConnection {
             return reject();
         } finally {
             turn.waiting.delete(settle);
+            this.askingEnded(turn);
+        }
+    }
+
+    /**
+     * What the agent asks the user with a form (AcpAgent.elicits): its own questions (Antigravity's ask_question,
+     * agy-1.5.21-acp-ask.jsonl) on Cavvy's question card, each choice sent as its value and anything typed as the
+     * question's "Other"; another form (an MCP server's, passed on) as Cavvy asks for one. Dismissed, it's declined;
+     * with the turn stopped, cancelled.
+     */
+    private async elicitation(p: any): Promise<unknown> {
+        const turn = this.turn;
+        if (!turn || turn.ended || turn.cancelling) return { action: "cancel" };
+        if (p?.mode !== undefined && p.mode !== "form") return { action: "decline" };
+        let settle!: (outcome: Record<string, unknown>) => void;
+        const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
+        turn.waiting.add(settle);
+        try {
+            const form = questionForm(p?.requestedSchema);
+            if (!form) {
+                const message = str(p?.message)?.trim();
+                const asked = askForm(`${this.def.name} asks${message ? `: ${message}` : "."}`, p?.requestedSchema, (qs) => this.host.askQuestions(qs), (m) => this.emit({ type: "notice", level: "warn", message: m }), this.def.name);
+                const r = await Promise.race([asked, stopped]);
+                return !r || turn.ended || turn.cancelling ? { action: "cancel" } : r;
+            }
+            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, attach: true }))), stopped]);
+            if (turn.ended || turn.cancelling) return { action: "cancel" };
+            if (!answers) return { action: "decline" };
+            const content: Record<string, unknown> = {};
+            for (const [i, f] of form.entries()) {
+                const picked = answers[i] ?? [];
+                const chosen = picked.map((a) => f.options.find((o) => o.label === a)?.value);
+                const values = chosen.filter((v): v is string => v !== undefined);
+                const typed = picked.filter((_, j) => chosen[j] === undefined);
+                if (values.length) content[f.key] = f.multi ? values : values[0];
+                if (typed.length && f.other) content[f.other] = typed.join("\n");
+                else if (typed.length && !values.length) content[f.key] = f.multi ? typed : typed.join("\n");
+            }
+            const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
+            if (t) t.answered = form.length === 1 ? (answers[0] ?? []).join(", ") : form.map((f, i) => `${f.question}: ${(answers[i] ?? []).join(", ")}`).join("; ");
+            return { action: "accept", content };
+        } finally {
+            turn.waiting.delete(settle);
+            this.askingEnded(turn);
+        }
+    }
+
+    /**
+     * An ask of an agent that runs as it does on its own (AcpAgent.ownAsks): the user answers it, with its own choices
+     * (Antigravity's Allow and Deny), and Cavvy's rules decide none of it. But for what is asked already: Bypass,
+     * where nothing is asked about (it asks until its process restarts with its own flag), a call of one of Cavvy's
+     * MCP tools that checks its calls itself, and a read of a file the user attached. A no with words goes on with them, as a message steering
+     * the turn; a no without stops the turn.
+     */
+    private async ownAsk(turn: Turn, toolCall: any, options: any[], id: string): Promise<unknown> {
+        const pick = (...kinds: string[]) => {
+            for (const k of kinds) {
+                const o = options.find((x) => x?.kind === k && typeof x.optionId === "string");
+                if (o) return { outcome: { outcome: "selected", optionId: o.optionId as string } };
+            }
+            return CANCELLED;
+        };
+        const yes = () => pick("allow_once", "allow_always");
+        const no = () => pick("reject_once", "reject_always");
+        if (this.host.mode() === "bypassPermissions") return yes();
+        const known = id ? turn.tools.get(id) : undefined;
+        const o = this.orchestrator();
+        const mine = servedCall({ kind: toolCall?.kind ?? known?.kind, title: toolCall?.title ?? known?.title, rawInput: toolCall?.rawInput ?? known?.rawInput }, o, this.agent);
+        // One of Cavvy's tools that checks the call itself, as it runs (asking the user if it must): asked about once.
+        if (mine && o?.checksItself?.includes(mine.tool)) {
+            liveDebug("acp", "ask about Cavvy's own tool: yes", { id });
+            return yes();
+        }
+        const files = this.files();
+        const read = str(toolCall?.kind) ?? known?.kind;
+        const paths = pathsOf(toolCall?.rawInput ?? known?.rawInput, toolCall?.locations ?? known?.locations, this.cwd);
+        if (read === "read" && files && paths.length && paths.every((p) => files.paths.has(p))) return yes();
+        if (id && !known?.call) {
+            // Asked about before any update said what it is: its row starts from the ask.
+            const t = known ?? { id };
+            merge(t, toolCall);
+            turn.tools.set(id, t);
+            this.startTool(turn, t);
+        }
+        // How the prompt shows it: a command, a change with its diff, a read, an address, or the agent's own words for it.
+        const title = str(toolCall?.title);
+        // One of its own (its workflow, say): as the tool that does the same, with all it would run.
+        const ownCall = { name: str(toolCall?.name) ?? known?.name, title: title ?? known?.title };
+        const named = this.agent.ownTool && (read === undefined || read === "other") ? ownName(ownCall) : undefined;
+        const own = named ? this.agent.ownTool!(named, toolCall?.rawInput ?? known?.rawInput ?? {}) : undefined;
+        const shown = (mine ? { toolName: mine.name, input: mine.input } : undefined) ??
+            (read === "read" && paths[0] ? { toolName: "Read", input: { file_path: paths[0] }, title } : undefined) ??
+            (own ? { toolName: own.name, input: toolCall?.rawInput ?? known?.rawInput ?? {}, title: own.title } : undefined) ??
+            permissionFor(this.def, toolCall, known, this.cwd) ?? { toolName: this.def.name, input: toolCall?.rawInput ?? {}, title: title ?? `${this.def.name} asks to use a tool` };
+        let settle!: (outcome: Record<string, unknown>) => void;
+        const stopped = new Promise<Record<string, unknown>>((r) => (settle = r));
+        turn.waiting.add(settle);
+        // The question goes once nothing waits for its answer (the turn stopped, or a stricter mode restarted it).
+        const withdraw = new AbortController();
+        try {
+            const a = await Promise.race([this.host.permission({ ...shown, native: true, signal: withdraw.signal, ...(id ? { callId: id } : {}) }), stopped]);
+            if (!("allow" in a)) {
+                withdraw.abort();
+                return a;
+            }
+            const answer = a as PermissionAnswer;
+            if (turn.ended || turn.cancelling) return CANCELLED;
+            if (answer.allow) return yes();
+            turn.refused = true;
+            if (answer.stop) this.stopAtNo(turn, settle);
+            // What to do instead reaches it as a message steering the turn, once its no has gone (the turn waits for it, as
+            // it ends its prompt at a no); the user is told if it can't.
+            else if (answer.fromUser) {
+                turn.replies++;
+                setTimeout(async () => {
+                    const sent = await this.deliver(turn, { text: answer.message, images: [], documents: [] }).catch(() => false);
+                    turn.replies--;
+                    if (this.agent.holdsPromptsWhileAsking) this.steerQueued();
+                    if (!sent) this.emit({ type: "notice", level: "warn", message: `${this.def.name} didn't get your reply. Send it again.` });
+                    this.settleTurn(turn);
+                }, 0);
+            }
+            return no();
+        } catch {
+            return no();
+        } finally {
+            turn.waiting.delete(settle);
+            this.askingEnded(turn);
         }
     }
 
@@ -1079,6 +1386,7 @@ function rewritten(a: Extract<PermissionAnswer, { allow: true }>, input: Record<
 const CAVVY_TOOLS = new Set(["Bash", "Edit", "Write", "Read", "Grep", "Glob", "WebFetch", "WebSearch", "Task"]);
 
 function merge(t: ToolState, u: any) {
+    if (typeof u.name === "string" && u.name) t.name = u.name;
     if (typeof u.kind === "string") t.kind = u.kind;
     if (typeof u.title === "string" && u.title) t.title = u.title;
     if (typeof u.status === "string") t.status = u.status;
@@ -1100,18 +1408,27 @@ const abs = (p: string, cwd: string) => (isAbsolute(p) ? p : resolve(cwd, p));
 /** The paths a call names: its input's, then its locations'. */
 function pathsOf(raw: Record<string, any> | undefined, locations: { path: string }[] | undefined, cwd: string): string[] {
     const out: string[] = [];
-    for (const k of ["filePath", "filepath", "file_path", "target_file", "path"]) if (str(raw?.[k])) out.push(raw![k]);
+    // Antigravity's are Path, AbsolutePath, TargetFile (agy-1.5.17-acp-mode-default.jsonl).
+    for (const k of ["filePath", "filepath", "file_path", "target_file", "path", "Path", "AbsolutePath", "TargetFile", "FilePath"]) if (str(raw?.[k])) out.push(raw![k]);
     for (const l of locations ?? []) out.push(l.path);
     return [...new Set(out.map((p) => abs(p, cwd)))];
 }
 
 /**
  * A call of Cavvy's own MCP tools (the ones its server offers this turn), by its MCP name: Grok's goes through its
- * use_tool (the tool's name and arguments in its input), OpenCode's is named for the tool. Cavvy checks it as it runs,
- * as its own call.
+ * use_tool (the tool's name and arguments in its input), OpenCode's is named for the tool, Antigravity's its own way
+ * (AcpAgent.mcpTool). Cavvy checks it as it runs, as its own call.
  */
-function servedCall(t: Pick<ToolState, "kind" | "title" | "rawInput">, o: OrchestratorServer | undefined): { tool: string; name: string; input: Record<string, unknown> } | undefined {
+function servedCall(t: Pick<ToolState, "kind" | "title" | "rawInput">, o: OrchestratorServer | undefined, agent?: Pick<AcpAgent, "mcpTool">): { tool: string; name: string; input: Record<string, unknown> } | undefined {
     const raw = t.rawInput ?? {};
+    // Named its own way, it's that or none. Its arguments as the server gets them: what else its input has is the
+    // agent's own (Antigravity's toolSummary).
+    if (agent?.mcpTool) {
+        const own = o && agent.mcpTool(t, o.name);
+        if (!own || !o.tools.includes(own)) return undefined;
+        const keys = o.inputKeys?.[own] ?? [];
+        return { tool: own, name: `mcp__${o.name}__${own}`, input: Object.fromEntries(Object.entries(raw).filter(([k]) => keys.includes(k))) };
+    }
     const viaUse = servedToolName(raw.tool_name, o);
     if (viaUse) {
         const input = raw.tool_input && typeof raw.tool_input === "object" && !Array.isArray(raw.tool_input) ? raw.tool_input : {};
@@ -1124,29 +1441,100 @@ function servedCall(t: Pick<ToolState, "kind" | "title" | "rawInput">, o: Orches
     return named && servedToolArgs(o, named, raw) ? { tool: named, name: `mcp__${APP_NAME}__${named}`, input: raw } : undefined;
 }
 
-/** A call as one of Cavvy's tools, by its kind; another kind as its own name. */
-function cavvyTool(t: ToolState, cwd: string, o: OrchestratorServer | undefined): { name: string; input: Record<string, unknown> } {
+/** A command's text, as the agent names it (Antigravity's run_command: CommandLine). */
+function commandOf(raw: Record<string, any> | undefined): string | undefined {
+    return str(raw?.command) ?? str(raw?.CommandLine);
+}
+
+/** An edit's whole new content, when it says the file's whole new content (a write, not a replacement). */
+function wholeContent(raw: Record<string, any>): string | undefined {
+    if (raw.oldString !== undefined || raw.old_string !== undefined) return undefined;
+    return typeof raw.content === "string" ? raw.content : typeof raw.Content === "string" ? raw.Content : undefined;
+}
+
+/** The agent's own name for a call's tool: as its updates say, or its title does ("Run update_steps"). */
+function ownName(t: Pick<ToolState, "name" | "title">): string | undefined {
+    return t.name ?? /^Run ([a-z][a-z\d_]*)$/.exec(t.title ?? "")?.[1];
+}
+
+/**
+ * A call as one of Cavvy's tools: one of the agent's own as the tool that does the same (AcpAgent.ownTool), others
+ * by their kind; another as the agent's name for it, in words, or its title.
+ */
+function cavvyTool(t: ToolState, cwd: string, o: OrchestratorServer | undefined, agent?: Pick<AcpAgent, "mcpTool" | "ownTool">): OwnTool {
     const raw = t.rawInput ?? {};
-    const served = servedCall(t, o);
+    const served = servedCall(t, o, agent);
     if (served) return served;
+    const named = agent?.ownTool ? ownName(t) : undefined;
+    const own = named && agent!.ownTool!(named, raw);
+    if (own) return own;
     const path = pathsOf(raw, t.locations, cwd)[0];
     switch (t.kind) {
-        case "execute":
-            return str(raw.command) ? { name: "Bash", input: { command: raw.command, ...(str(raw.description) ? { description: raw.description } : {}) } } : { name: t.title ?? "command", input: raw };
+        case "execute": {
+            const command = commandOf(raw);
+            const description = str(raw.description) ?? str(raw.toolSummary);
+            return command ? { name: "Bash", input: { command, ...(description ? { description } : {}) } } : { name: t.title ?? "command", input: raw };
+        }
         case "edit":
             if (!path) break;
-            return typeof raw.content === "string" && raw.oldString === undefined ? { name: "Write", input: { file_path: path } } : { name: "Edit", input: { file_path: path } };
+            return wholeContent(raw) !== undefined ? { name: "Write", input: { file_path: path } } : { name: "Edit", input: { file_path: path } };
         case "read":
             if (path) return { name: "Read", input: { file_path: path } };
             break;
         case "fetch":
-            if (str(raw.url)) return { name: "WebFetch", input: { url: raw.url } };
+            if (str(raw.url) ?? str(raw.Url)) return { name: "WebFetch", input: { url: str(raw.url) ?? raw.Url } };
             break;
-        case "search":
-            if (str(raw.pattern)) return { name: "Grep", input: { pattern: raw.pattern, ...(path ? { path } : {}) } };
+        case "search": {
+            const pattern = str(raw.pattern) ?? str(raw.Query);
+            if (pattern) return { name: "Grep", input: { pattern, ...(path ? { path } : {}) } };
             break;
+        }
     }
+    // One of its own it says no more of ("Run foo_bar"): its name, which reads as "Foo bar". Not an MCP server's
+    // ("Run mcp_github_create_issue"), whose server and tool can't be told apart in it.
+    if (named && (t.kind === undefined || t.kind === "other") && !named.startsWith("mcp_")) return { name: named, input: raw, title: named };
     return { name: t.title ?? t.kind ?? "tool", input: raw };
+}
+
+/** A question of an agent's form: the field its choice goes in, and the one for anything typed instead. */
+interface FormQuestion {
+    key: string;
+    other?: string;
+    question: string;
+    options: { label: string; value: string }[];
+    multi: boolean;
+}
+
+/**
+ * An agent's questions as its form asks them (Antigravity 1.5.21: q1, q2… each a choice, oneOf, or several, an
+ * array of anyOf, and q1_other… for anything else, agy-1.5.21-acp-ask.jsonl). Undefined for a form that isn't one.
+ */
+function questionForm(schema: any): FormQuestion[] | undefined {
+    const props = schema?.properties;
+    if (!props || typeof props !== "object" || Array.isArray(props)) return undefined;
+    const keys = Object.keys(props);
+    const out: FormQuestion[] = [];
+    for (const key of keys) {
+        const s = props[key];
+        if (/^q\d+_other$/.test(key) && keys.includes(key.slice(0, -"_other".length)) && s?.type === "string") continue;
+        if (!/^q\d+$/.test(key) || typeof s?.title !== "string") return undefined;
+        const multi = s.type === "array";
+        const list = multi ? (s.items?.anyOf ?? s.items?.oneOf) : s.oneOf;
+        if ((!multi && s.type !== "string") || !Array.isArray(list) || !list.every((o: any) => typeof o?.const === "string")) return undefined;
+        const options = list.map((o: any) => ({ value: o.const as string, label: typeof o.title === "string" && o.title ? o.title : (o.const as string) }));
+        out.push({ key, question: s.title, options, multi, ...(keys.includes(`${key}_other`) ? { other: `${key}_other` } : {}) });
+    }
+    return out.length ? out : undefined;
+}
+
+/** The line a finished call of the agent's own shows: its to-dos' progress, what the user answered its question. */
+function ownSummary(c: { name: string; input: Record<string, unknown> }, answered?: string): ToolDisplay | undefined {
+    if (c.name === "AskUserQuestion" && answered) return { summary: answered };
+    if (c.name === "TodoWrite" && Array.isArray(c.input.todos)) {
+        const todos = c.input.todos as { status?: string }[];
+        return { summary: `${todos.filter((x) => x.status === "completed").length}/${todos.length} done` };
+    }
+    return undefined;
 }
 
 /** What a finished call said, and a diff to show for an edit. */
@@ -1179,7 +1567,7 @@ export function permissionFor(def: AgentCliDef, toolCall: any, known: Pick<ToolS
     const title = str(toolCall.title);
     switch (kind) {
         case "execute": {
-            const command = str(raw.command) ?? str(known?.rawInput?.command);
+            const command = commandOf(raw) ?? commandOf(known?.rawInput);
             return command ? { toolName: "Bash", input: { command }, title } : undefined;
         }
         case "edit":
@@ -1196,12 +1584,12 @@ export function permissionFor(def: AgentCliDef, toolCall: any, known: Pick<ToolS
             const preview: ToolDisplay | undefined = kind === "delete" ? { summary: "Deletes the file" } : diff ? { diff: { path: rel(abs(String(diff.path ?? all[0]), cwd)), before: typeof diff.oldText === "string" ? diff.oldText : "", after: diff.newText } } : undefined;
             // Cavvy remembers a yes by tool and input: an edit whose whole new content it says is a Write of that
             // content, so the yes covers only that; a delete or move says so, so a yes to an edit doesn't cover it.
-            const full = diff ? diff.newText : typeof raw.content === "string" && raw.oldString === undefined && raw.old_string === undefined ? raw.content : undefined;
+            const full = diff ? diff.newText : wholeContent(raw);
             const input = kind === "edit" && full !== undefined ? { file_path: all[0], content: full } : { file_path: all[0], ...(kind === "edit" ? {} : { operation: kind }) };
             return { toolName: "content" in input ? "Write" : "Edit", input, title, otherPaths: all.slice(1), ...(all.length > 1 ? { reason: `This change also writes ${all.slice(1).join(", ")}.` } : {}), ...(preview ? { preview } : {}) };
         }
         case "fetch": {
-            const url = str(raw.url);
+            const url = str(raw.url) ?? str(raw.Url);
             return url ? { toolName: "WebFetch", input: { url }, title } : undefined;
         }
     }

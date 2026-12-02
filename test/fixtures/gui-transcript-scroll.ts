@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
-import { AGAIN, anchoredTop, atBottom, FAR, STAGED, firstBelow, firstShown, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, positionCache, turnHeight, TURN_PAGE, type TurnKey } from "../../gui/src/lib/transcript-scroll";
+import { AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstShown, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, positionCache, turnHeight, TURN_PAGE, type TurnKey } from "../../gui/src/lib/transcript-scroll";
 import { GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity } from "../../gui/src/lib/live-line";
 import { finishEntrances, finishEntrancesIn } from "../../gui/src/lib/entrances";
 import { ROOM_KEPT, ROOM_WRITTEN_MS, roomFor } from "../../gui/src/lib/follow";
@@ -74,6 +74,10 @@ const matches = (n: Node, selector: string) => selector.split(", ").some((s) => 
 const glides: { el: Node; from: number; duration: number; anim: { playState: string; cancel(): void } }[] = [];
 /** The far-turn observer (Transcript.tsx): what it watches, how, and its callback (report() says what's near). */
 const io = { targets: new Set<Node>(), options: undefined as any, cb: undefined as undefined | ((entries: any[]) => void) };
+/** The other one: whether a turn is within reach (KEEP_SCREENS), its content let go of a while after it isn't. */
+const reach = { targets: new Set<Node>(), options: undefined as any, cb: undefined as undefined | ((entries: any[]) => void) };
+/** Each turn's `gone` (TurnView's prop): only its box left, at the size it was drawn at. */
+const goneOf = new Map<string, () => boolean>();
 let shiftNow = 0;
 /** The conversation's moves while the panels slide (Transcript.tsx hold): what each translates from, and its timing. */
 const slides: { from: string; options: { duration: number; easing?: string }; anim: { playState: string; startTime?: number } }[] = [];
@@ -153,11 +157,14 @@ const renews = new Map<string, () => (() => void) | void>();
 const resets = new Map<string, () => void>();
 /** The work log each turn was last drawn with open or not (TurnView's workOpen), by turn id. */
 const workOpen = new Map<string, boolean>();
+/** Whether each turn's work stays open as it ends (TurnView's keepWorkOpen), by turn id. */
+const keepOpen = new Map<string, () => boolean>();
 /** What the conversation let go of (state/app.ts forgetEarlier): how many turns it kept each time. */
 const forgets: number[] = [];
 const scope = {
     loadEarlier: (h: any, how: any) => loadMore(h, how),
     forgetEarlier: (_h: any, keep: number) => void forgets.push(keep),
+    transcriptMounted: () => {},
     loadTurn: async () => {},
     rpc: { call: async () => ({ matches: [] }) },
     loadEarlierTo: (h: any, key: TurnKey) => loadTo(h, key),
@@ -166,7 +173,7 @@ const scope = {
     keyed, placedAgain,
     setFollowing() {},
     renderer: { ...solid, ...renderer, createElement: create },
-    AGAIN, anchoredTop, atBottom, FAR, STAGED, firstBelow, firstWindow, lazyHeights, MORE_TURNS, restoredShown, turnHeight, window: { innerHeight: 500 }, transcriptPositions: cache, PAGE: TURN_PAGE, prefs, GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity, revealing: () => revealingNow, wordsFlowing: flowingNow, finishEntrances, finishEntrancesIn, DrawnAgain, BuiltFromEnd, KeyedList,
+    AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, lazyHeights, MORE_TURNS, restoredShown, turnHeight, window: { innerHeight: 500 }, transcriptPositions: cache, PAGE: TURN_PAGE, prefs, GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity, revealing: () => revealingNow, wordsFlowing: flowingNow, finishEntrances, finishEntrancesIn, DrawnAgain, BuiltFromEnd, KeyedList,
     // The glide for each new line, as before (lib/follow.ts); the room it follows in is tried below, on its own.
     FOLLOW_ROOM: false, roomFor, ROOM_KEPT, ROOM_WRITTEN_MS,
     LiveLine: () => node("live-line"), Spinner: () => node("spinner"),
@@ -192,6 +199,11 @@ const scope = {
     },
     // The far turns' observer (lib/settling-observer.ts), as a plain one: when it lets go of its targets is its own test's.
     settlingObserver: (cb: (entries: any[]) => void, options: any) => {
+        if (options.rootMargin !== "100% 0px") {
+            reach.cb = cb;
+            reach.options = options;
+            return { observe: (target: Node) => reach.targets.add(target), unobserve: (target: Node) => reach.targets.delete(target), disconnect: () => reach.targets.clear(), wake() {} };
+        }
         io.cb = cb;
         io.options = options;
         return { observe: (target: Node) => io.targets.add(target), unobserve: (target: Node) => io.targets.delete(target), disconnect: () => io.targets.clear(), wake() {} };
@@ -203,7 +215,7 @@ const scope = {
     },
     observeWorkRendering: () => () => {},
     matchMedia: () => ({ matches: reduced }), CSS: { escape: (s: string) => s },
-    jumpTarget: jump, setJumpTarget: setJump, findOpen: findShown, panelHold, usePane: () => ({ focused: () => paneFocused, parked: () => !paneFocused, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), shellLayout: () => ({ inspector: { open: false, mode: "dock", width: 360 } }),
+    jumpTarget: jump, setJumpTarget: setJump, findOpen: findShown, panelHold, keysHere: (pane: { focused: () => boolean }) => pane.focused(), usePane: () => ({ focused: () => paneFocused, parked: () => !paneFocused, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), shellLayout: () => ({ inspector: { open: false, mode: "dock", width: 360 } }),
     takeDockGlide: () => { const glides = dockGlide; dockGlide = false; return glides; }, GROW_MS: 240, GROW_EASE: "cubic-bezier(0.2, 0.8, 0.2, 1)",
     openFind() {}, setFindQuery() {}, toast() { throw new Error("unexpected toast"); },
     turnAt: (turns: any[], _seg: number, index: number) => turns[index], BAR_ROOM: 48,
@@ -215,8 +227,10 @@ const scope = {
     TurnView: (p: any) => {
         restoredOpen ||= p.workOpen;
         workOpen.set(p.turn.id, p.workOpen);
+        keepOpen.set(p.turn.id, p.keepWorkOpen);
         workToggles.set(p.turn.id, p.onToggleWork);
         const n = create("article"); n.props["data-turn"] = p.turn.id;
+        if (p.gone) goneOf.set(p.turn.id, p.gone);
         p.onElement?.(n, p.turn.id);
         onFolds.set(p.turn.id, p.onFold);
         if (omitPromptPart && p.turn.id === "turn-5") return n;
@@ -707,6 +721,24 @@ try {
     assert.equal(top, bottom(), "and growth after it glides as it does when following");
     glides.forEach((g) => g.anim.cancel()); live.view.turns[44]!.status = "done";
     turnHeights.clear(); dispose();
+    // A row opened at the end while the view glides there ("Latest"): the press stops the glide first, and the reader
+    // still opened it from the end, so the turn folds as it ends.
+    live.view.turns[44]!.status = "running"; turnHeights.set("turn-44", 1200);
+    dispose = mount(live); resize(); flush();
+    scroller().props.onWheel({ deltaY: -100 }); scroll(bottom() - 1500);
+    button("jump").props.onClick();
+    scroll(bottom() - 120);
+    const glidingRow = turn("turn-44").children[0];
+    glidingRow.props["aria-expanded"] = false;
+    glidingRow.closest = (selector: string) => (selector.includes("aria-expanded") ? glidingRow : null);
+    scroller().props.onPointerDown({ target: glidingRow });
+    scroller().listeners.click?.({ type: "click", target: glidingRow });
+    turnHeights.set("turn-44", 2400);
+    scroller().props.onClick?.({ type: "click", target: glidingRow });
+    resize(); flush();
+    assert.equal(keepOpen.get("turn-44")!(), false, "a row opened mid-glide to the end: the turn still folds as it ends");
+    glides.forEach((g) => g.anim.cancel()); live.view.turns[44]!.status = "done";
+    turnHeights.clear(); dispose();
     // A short conversation, all of it in view, still running: a row opened makes it overflow (the end isn't
     // followed while it's read); folded again, it all fits, and no scroll event can come to say the end is in
     // view. It follows the end again, as a scroll there would, and later growth is followed.
@@ -725,8 +757,8 @@ try {
     };
     press(1800);
     assert.ok(button("jump"), "opened past the view's end: not followed");
-    // The turn's end folding its work meanwhile (TurnView keeps it open for the reader, keepWorkOpen): nothing of
-    // what's read moves, no fold glide.
+    assert.equal(keepOpen.get("turn-1")!(), false, "away only because a row opened at the end: the turn still folds as it ends");
+    // The turn's end folding its work meanwhile: nothing of what's read moves, no fold glide.
     const readOpen = top, movesBefore = glides.length;
     onFolds.get("turn-1")!(turn("turn-1"), () => {});
     assert.deepEqual([top, glides.length], [readOpen, movesBefore], "a row the reader opened isn't moved by the fold");
@@ -738,6 +770,7 @@ try {
     scroll(0);
     scroller().props.onWheel({ deltaY: -3 });
     assert.ok(button("jump"));
+    assert.equal(keepOpen.get("turn-1")!(), true, "read away from the end by the reader: the turn's work stays open as it ends");
     turnHeights.set("turn-1", 300); resize(); flush();
     assert.equal(button("jump"), undefined, "with nothing left to scroll, the end is followed");
     viewportHeight = 500;
@@ -816,6 +849,28 @@ try {
     const removed = turn("turn-89");
     setFarTurns(farTurns().slice(0, 89));
     assert.ok(!io.targets.has(removed) && io.targets.has(turn("turn-9")), "a turn removed is no longer watched (and one paged in is)");
+    // Out of reach (three screens) a while, a far turn keeps only its box, at the size it was drawn at; back within
+    // reach, it's built again at once, its entrances already over.
+    assert.equal(reach.targets.size, io.targets.size, "each turn drawn is watched for whether it's within reach too");
+    assert.deepEqual(reach.options, { root: scroller(), rootMargin: "300% 0px" }, "within three screens of the view");
+    const inReach = (ids: string[], near: boolean) => reach.cb!(ids.map((id) => ({ target: turn(id), isIntersecting: near })));
+    inReach(["turn-10", "turn-11", "turn-50"], false);
+    settle();
+    assert.equal(goneOf.get("turn-10")!(), false, "not at once");
+    for (let i = 0; i < 3; i++) settle();
+    assert.deepEqual(["turn-10", "turn-11"].map((id) => goneOf.get(id)!()), [true, true], "a far turn out of reach a while keeps only its box");
+    assert.equal(goneOf.get("turn-50")!(), false, "not one drawn now (not far)");
+    inReach(["turn-10"], true);
+    assert.equal(goneOf.get("turn-10")!(), false, "back within reach, it's built again at once");
+    assert.equal(turn("turn-10").props[AGAIN], "", "with its entrances already over");
+    // A jump or the scrollbar moves the view further in a frame than the observer reaches: those near it then are built
+    // before it's drawn.
+    const eleven = turn("turn-11");
+    const elevenBox = eleven.getBoundingClientRect;
+    eleven.getBoundingClientRect = () => ({ top: 10, bottom: 300, height: 290 });
+    scroll(scroller().scrollTop - 1);
+    assert.equal(goneOf.get("turn-11")!(), false, "one in view after a scroll is built in that frame");
+    eleven.getBoundingClientRect = elevenBox;
     skippedAt.clear(); turnHeights.clear();
     dispose();
     assert.equal(io.targets.size, 0, "nor is any once the conversation is closed");

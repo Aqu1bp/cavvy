@@ -80,6 +80,10 @@ export interface CliSessionEntry {
     cwd: string;
     /** The client that started it (Codex's session_meta originator). */
     originator?: string;
+    /** How it was started, as Claude Code records it: "cli" in a terminal, "sdk-cli" by a program driving it. */
+    entrypoint?: string;
+    /** Codex Desktop's copy of a conversation it imported (from Claude Code), not continued in Codex since. */
+    copy?: boolean;
     title: string;
     /** Its own title (Claude Code's custom or generated one, Codex's thread name), not the first prompt. */
     named: boolean;
@@ -101,12 +105,22 @@ export interface CliListing {
     moreHeld: number;
 }
 
+/** What a session's own files say about where it came from. */
+export interface CliOrigin {
+    /** Codex: the client that started it. */
+    originator?: string;
+    /** Claude Code: how it was started ("cli", "sdk-cli", …). */
+    entrypoint?: string;
+    /** Codex: a copy Codex Desktop imported from another tool, not continued since. */
+    copy?: boolean;
+}
+
 /**
- * How a listing treats a session, from its id and the client that started it
- * (Codex): one to offer, one already in Cavvy, or one to leave out (a run
- * of Cavvy's own sub-agents).
+ * How a listing treats a session, from its id and where it came from: one to
+ * offer, one already in Cavvy, or one to leave out (a run of Cavvy's own, or
+ * of another program).
  */
-export type CliSort = (id: string, originator: string | undefined) => "new" | "held" | "hidden";
+export type CliSort = (id: string, origin: CliOrigin) => "new" | "held" | "hidden";
 
 // ---------------------------------------------------------------------------
 // Reading files
@@ -217,10 +231,11 @@ function headAndTail(file: string, size: number, limits: CliLimits, each: (v: Re
     if (size > limits.head) readJsonLines(file, Math.max(limits.head, size - limits.head), size, limits.line, (v) => each(v, true));
 }
 
-/** What the first lines say about a session: the folder it ran in, and (Codex) the client that started it. */
+/** What the first lines say about a session: the folder it ran in, and how it was started (Codex's client, Claude Code's entrypoint). */
 interface Probe {
     cwd?: string;
     originator?: string;
+    entrypoint?: string;
 }
 
 /** A string field of a first line too long to parse (Codex's holds its whole system prompt). */
@@ -251,7 +266,7 @@ function probe(file: string, size: number, limits: CliLimits): Probe {
             const meta = v.type === "session_meta" && v.payload && typeof v.payload === "object" ? v.payload : undefined;
             const cwd = typeof v.cwd === "string" ? v.cwd : typeof meta?.cwd === "string" ? meta.cwd : undefined;
             if (cwd) {
-                found = { cwd, originator: typeof meta?.originator === "string" ? meta.originator : undefined };
+                found = meta ? { cwd, originator: typeof meta.originator === "string" ? meta.originator : undefined } : { cwd, entrypoint: typeof v.entrypoint === "string" ? v.entrypoint : undefined };
                 return false;
             }
         });
@@ -259,7 +274,7 @@ function probe(file: string, size: number, limits: CliLimits): Probe {
         if (!lines) {
             const text = headText(file, Math.min(end, 64 * 1024));
             const cwd = fieldOfFirstLine(text, "cwd");
-            if (cwd) return { cwd, originator: fieldOfFirstLine(text, "originator") };
+            if (cwd) return { cwd, originator: fieldOfFirstLine(text, "originator"), entrypoint: fieldOfFirstLine(text, "entrypoint") };
         }
         if (end >= size) break;
     }
@@ -376,7 +391,7 @@ export function listCliSessions(source: CliSource, cwd: string, o: { root?: stri
         }
         const p = probe(c.file, c.size, limits);
         if (!p.cwd || !isFolder(p.cwd, real, cache)) return;
-        const kind = o.sort?.(c.id, p.originator) ?? "new";
+        const kind = o.sort?.(c.id, { originator: p.originator, entrypoint: p.entrypoint, copy: source === "codex" && codexImportCopy(c, limits) }) ?? "new";
         if (kind === "hidden") return;
         const list = kind === "held" ? out.held : out.sessions;
         // Counted without being read: the limit is reached.
@@ -523,6 +538,7 @@ function claudePromptText(e: Record<string, any>): { text: string; command?: boo
 
 function claudeEntry(c: Candidate, limits: CliLimits): CliSessionEntry | undefined {
     let cwd: string | undefined;
+    let entrypoint: string | undefined;
     let first: string | undefined;
     let title: string | undefined;
     let startedAt: number | undefined;
@@ -538,7 +554,10 @@ function claudeEntry(c: Candidate, limits: CliLimits): CliSessionEntry | undefin
         else if (e.type === "ai-title" && typeof e.aiTitle === "string" && e.aiTitle.trim()) title ??= e.aiTitle;
         else if (e.type === "summary" && typeof e.summary === "string" && e.summary.trim()) title ??= e.summary;
         if (e.isSidechain) return;
-        if (!cwd && typeof e.cwd === "string") cwd = e.cwd;
+        if (!cwd && typeof e.cwd === "string") {
+            cwd = e.cwd;
+            if (typeof e.entrypoint === "string") entrypoint = e.entrypoint;
+        }
         if (!inTail) startedAt ??= time(e.timestamp);
         const p = claudePromptText(e);
         if (p) {
@@ -570,6 +589,7 @@ function claudeEntry(c: Candidate, limits: CliLimits): CliSessionEntry | undefin
         id: c.id,
         file: c.file,
         cwd,
+        ...(entrypoint ? { entrypoint } : {}),
         title: shortTitle(title ?? first ?? "(untitled)"),
         named: Boolean(title),
         startedAt,
@@ -671,6 +691,7 @@ function codexEntry(c: Candidate, limits: CliLimits, titles: Map<string, string>
         file: c.file,
         cwd,
         ...(originator ? { originator } : {}),
+        ...(codexImportCopy(c, limits) ? { copy: true } : {}),
         title: shortTitle(name ?? first ?? "(untitled)"),
         named: Boolean(name),
         startedAt,
@@ -680,6 +701,54 @@ function codexEntry(c: Candidate, limits: CliLimits, titles: Map<string, string>
         partial: c.size > limits.head,
         model: model ? redact(model) : undefined,
     };
+}
+
+/** Codex Desktop's turns in a conversation it imported from another tool: "external-import-turn-1", … */
+const IMPORTED_TURN = "external-import-turn-";
+/** Written as each turn Codex runs itself starts; an import's turns have none. */
+const CODEX_TURN = Buffer.from('"type":"turn_context"');
+const copies = new Map<string, { size: number; mtimeMs: number; copy: boolean }>();
+
+/**
+ * Codex Desktop's copy of a conversation it imported (Claude Code's): its first turn is an import's, and no turn Codex
+ * ran itself follows. The whole file is searched for one, once for each size and time it has.
+ */
+function codexImportCopy(c: Candidate, limits: CliLimits): boolean {
+    const known = copies.get(c.file);
+    if (known && known.size === c.size && known.mtimeMs === c.mtimeMs) return known.copy;
+    let imported = false;
+    readJsonLines(c.file, 0, Math.min(c.size, limits.head), limits.line, (v) => {
+        if (v.type === "turn_context") return false;
+        if (v.type === "event_msg" && v.payload?.type === "task_started") {
+            imported = typeof v.payload.turn_id === "string" && v.payload.turn_id.startsWith(IMPORTED_TURN);
+            return false;
+        }
+    });
+    const copy = imported && !fileHas(c.file, CODEX_TURN);
+    copies.set(c.file, { size: c.size, mtimeMs: c.mtimeMs, copy });
+    return copy;
+}
+
+/** The bytes are in the file (read a MB at a time). Unreadable: no. */
+function fileHas(file: string, needle: Buffer): boolean {
+    const fd = openRegular(file);
+    if (fd === undefined) return false;
+    try {
+        const buf = Buffer.alloc(1024 * 1024);
+        // The end of the last read, kept in front: a match across two reads is found.
+        let kept = 0;
+        for (let pos = 0; ; ) {
+            const n = readSync(fd, buf, kept, buf.length - kept, pos);
+            if (n <= 0) return false;
+            pos += n;
+            const len = kept + n;
+            if (buf.subarray(0, len).indexOf(needle) >= 0) return true;
+            kept = Math.min(needle.length - 1, len);
+            buf.copy(buf, 0, len - kept, len);
+        }
+    } finally {
+        closeSync(fd);
+    }
 }
 
 // ---------------------------------------------------------------------------

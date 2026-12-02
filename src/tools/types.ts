@@ -1,7 +1,7 @@
 import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced, ThemeReport } from "../server/protocol";
 import type { SecretStore } from "../agent/secrets";
-import type { ImagePart, TodoItem } from "../providers/types";
+import type { AttachedPart, ImagePart, TodoItem } from "../providers/types";
 import type { Settings } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 import type { Sandbox } from "../permissions/sandbox";
@@ -15,6 +15,7 @@ import type { BrowserSession } from "../browser/session";
 import type { SimulatorSession } from "../simulator/session";
 import type { Lends } from "./lent";
 import type { SessionPeers } from "../agent/peers";
+import type { SuggestHost } from "../agent/suggestions";
 import type { ServerSetup } from "./server-tools";
 import type { SignInAnswer, SignInRequest } from "../agent/sign-ins";
 import type { ConfirmInteraction } from "../server/protocol";
@@ -100,8 +101,18 @@ export interface ToolState {
     browser?: BrowserSession;
     /** The session's use of Xcode's simulators (src/simulator); made when it's first needed, closed with the session, shared with its sub-agents. */
     simulator?: SimulatorSession;
-    /** The way to a machine that lends this one tools it hasn't got (the user's Mac and its simulators: src/tools/lent.ts). */
+    /** The way to a machine that lends this one tools (the user's Mac: simulators and browser: src/tools/lent.ts). */
     lends?: Lends;
+    /**
+     * On a server: whether this session's pages are on the user's Mac now, the last known address, and what the
+     * page's elements were called in what the Mac last sent back (`<tab>:<ref>` → `button "Save"`) and the tab it
+     * reported last, for the approval card.
+     */
+    lentBrowser?: { active: boolean; lastUrl?: string; names?: Map<string, string>; tab?: number };
+    /** On a server: the tab an approval card named an element of, by the call it asked about (lentPinKey), for when it runs. */
+    lentPins?: Map<string, number>;
+    /** On a server: set when the Mac went away while this session had pages there, until a new BrowserNavigate opens locally. */
+    lentBrowserLost?: string;
     /** This session runs tools for a session on another of the user's machines (Runtime.guestOf): nothing is kept here for it, and what's refused doesn't describe this machine. */
     forAnother?: boolean;
     /** Events that wake the session's agent (watched pull requests, monitors); the host starts a turn for them when idle. */
@@ -114,6 +125,8 @@ export interface ToolState {
     peers?: SessionPeers;
     /** The user's servers, for ServerKey, ServerAdd and ServerRemove: on their own machine, in a session that stays open. */
     servers?: ServerSetup;
+    /** Where a suggested task goes as a card (SuggestTask): the app's sessions; not given to sub-agents, one-shot runs or the terminal. */
+    suggest?: SuggestHost;
 }
 
 /** Something a tool left running that raises wakes (a pull request watch, a monitor). */
@@ -138,6 +151,12 @@ export interface UiBridge {
     onScreen?(): boolean;
     /** Ask the user a multiple-choice question (AskUserQuestion tool). */
     askQuestion?(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined>;
+    /**
+     * The same, where the user can attach images and files to the answer (`answers` can then be empty): as content
+     * for the model (`content`), or, for an answer that's text only, saved and named (`paths`: each a text or saved
+     * file). Missing where nothing can be attached: askQuestion then.
+     */
+    askQuestionAttaching?(question: string, options: { label: string; description?: string }[], multi: boolean, as: "content" | "paths"): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined>;
     /**
      * Present a plan for approval (ExitPlanMode). Returns the chosen next mode or undefined if rejected.
      * `handoff`: not approved here because the user is carrying it out in another session; `feedback` says where.

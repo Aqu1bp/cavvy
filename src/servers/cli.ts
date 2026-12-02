@@ -10,13 +10,13 @@ import { loadScope } from "../config/settings";
 import { childEnv } from "../util/env";
 import { thisBuild, UNKNOWN_BUILD } from "./build";
 import { ServerLink, type LinkState } from "./connect";
-import { countCopied, describeCopy, describeLeft, planCopy, sendCopy } from "./copy";
 import type { HostCheck, HostStatus } from "./host";
 import { ensureBuildThere, ServerBusy, setUpServer, type SetupProgress, type SetupResult } from "./install";
-import { LOGIN_EXIT, probeServer, REMOTE_CURRENT, REMOTE_DIR, remoteBuildDir } from "./remote";
-import { applyBuild, NotSetUp, previousBuild, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, UpdateFailed, type ServiceReport } from "./service";
+import { LOGIN, LOGIN_EXIT, NOT_SET_UP, probeServer, REMOTE_CURRENT, REMOTE_DIR, remoteBuildDir } from "./remote";
+import { applyBuild, BOOT_TAKEN, bootCommand, NotSetUp, previousBuild, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, UpdateFailed, type ServiceReport } from "./service";
 import { hostOf, offeredHostKey, printable, remoteSh, shQuote, ssh, sshCommandArgv, SshError, trustHostKey } from "./ssh";
-import { draftServer, listServers, removeServer, requireServer, saveServer, ServerError, thisDesktop, type ServerEntry } from "./store";
+import { draftServer, listServers, removeServer, requireServer, saveServer, ServerError, setServerSync, thisDesktop, type ServerEntry } from "./store";
+import { ServerLinks } from "./manager";
 import type { PermissionMode } from "../permissions/modes";
 
 const out = (line = "") => process.stdout.write(line + "\n");
@@ -28,18 +28,20 @@ export const SERVERS_HELP = `Usage:
   ${APP_NAME} servers add <name> <user@host>   add one, and set Cavvy up on it
       --port <n>                             its SSH port, when it isn't 22
       --identity <file>                      the private key to use
-      --copy / --no-copy                     copy your settings there, or don't (asked otherwise)
+      --sync / --no-sync                     keep it in sync with this machine, or don't (asked otherwise)
   ${APP_NAME} servers check [name]             what a server has, and what it's missing
-  ${APP_NAME} servers login <name> [cli]       sign Claude Code or Codex in there, and turn it on
+  ${APP_NAME} servers sync [name]              sync now; --on / --off keeps it in sync, or stops
+  ${APP_NAME} servers login <name> [cli]       sign Claude Code or Codex in there (--account <id>)
   ${APP_NAME} servers update <name>            bring its Cavvy up to this machine's (--force: whatever it runs)
   ${APP_NAME} servers rollback <name>          put it back on the version it ran before its last update
   ${APP_NAME} servers stop <name>              stop Cavvy there
+  ${APP_NAME} servers boot <name>              have a Mac start Cavvy at boot (asks for your password there)
   ${APP_NAME} servers remove <name>            forget it here, and sign this machine out of it
 
   ${APP_NAME} --server <name>[:<folder>]       the terminal app, running on the server
   ${APP_NAME} gui --server <name>              the server's GUI, in your browser
 
-A server is any Linux machine you reach with ssh. Your SSH config, keys and agent are used as they are.`;
+A server is any Linux machine, or a Mac with Apple silicon, that you reach with ssh. Your SSH config, keys and agent are used as they are.`;
 
 /** Says why something on a server failed, as the user needs it. False for anything that isn't theirs to read. */
 function report(e: unknown): boolean {
@@ -134,10 +136,20 @@ function setupOptions(e: ServerEntry, o: { force?: boolean; update?: boolean } =
     };
 }
 
-/** Said when a server can't keep Cavvy as a service. */
-function serviceLines(service: ServiceReport | undefined): string[] {
+/** Said when server `name` can't keep Cavvy as a service: with what fixes that, run on it, or (a Mac) here. */
+function serviceLines(name: string, service: ServiceReport | undefined): string[] {
     if (!service || service.service) return [];
-    return [service.lingerFix ? `It won't start Cavvy again after a reboot. To fix that, run on it: ${service.lingerFix}` : "It won't start Cavvy again after a reboot."];
+    const wont = "It won't start Cavvy again after a reboot.";
+    if (service.bootFix) return [`${wont} To fix that, run on it: ${service.bootFix}`];
+    return [service.bootHere ? `${wont} To fix that, run here: ${APP_NAME} servers boot ${name}` : wont];
+}
+
+/** Said of a Mac whose Xcode can't build or run an iOS app yet. */
+function xcodeLines(c: HostCheck): string[] {
+    if (c.xcode === "missing") return ["Xcode isn't installed there: iOS and Mac apps need it."];
+    if (c.xcode === "unopened") return ["Xcode there hasn't been opened yet. Open it once at the Mac's screen."];
+    if (c.xcode === "no-simulator") return ["No iOS simulator there. On it: xcodebuild -downloadPlatform iOS"];
+    return [];
 }
 
 type CheckedCli = HostCheck["clis"][number];
@@ -154,7 +166,7 @@ function noCliLines(c: HostCheck): string[] {
 
 /** What server `name` lacks, as lines: only what the user would act on. */
 export function checkLines(name: string, c: HostCheck, service?: ServiceReport): string[] {
-    const lines = serviceLines(service);
+    const lines = serviceLines(name, service);
     const have = c.clis.filter((x) => x.installed);
     for (const cli of have) {
         if (needsSignIn(cli)) lines.push(`${cli.product} isn't signed in there: ${APP_NAME} servers login ${name}`);
@@ -165,6 +177,7 @@ export function checkLines(name: string, c: HostCheck, service?: ServiceReport):
     if (!c.gh.installed) lines.push("The GitHub CLI isn't installed there: pull requests need it.");
     else if (c.gh.signedIn === false) lines.push("The GitHub CLI isn't signed in there. On it: gh auth login");
     if (!c.browser) lines.push("No Chrome there: the Browser tool needs one.");
+    lines.push(...xcodeLines(c));
     return lines;
 }
 
@@ -199,7 +212,7 @@ function statusLine(e: ServerEntry, s: HostStatus | undefined): string {
 interface AddFlags {
     port?: number;
     identityFile?: string;
-    copy?: boolean;
+    sync?: boolean;
 }
 
 function parseAdd(args: string[]): { name?: string; destination?: string; flags: AddFlags } {
@@ -214,71 +227,25 @@ function parseAdd(args: string[]): { name?: string; destination?: string; flags:
         };
         if (a === "--port" || a === "-p") flags.port = Number(value());
         else if (a === "--identity" || a === "-i") flags.identityFile = value();
-        else if (a === "--copy") flags.copy = true;
-        else if (a === "--no-copy") flags.copy = false;
+        else if (a === "--sync") flags.sync = true;
+        // --copy was a one-off copy without keys: sync sends them, so it's asked for by name.
+        else if (a === "--copy") throw new ServerError("--copy is now --sync, which keeps the server in sync and sends your API keys too.");
+        else if (a === "--no-sync" || a === "--no-copy") flags.sync = false;
         else if (a.startsWith("-")) throw new ServerError(`Unknown option ${a}.`);
         else rest.push(a);
     }
     return { name: rest[0], destination: rest[1], flags };
 }
 
-/** The one-time copy. It's an extra: failing, it's said and the server is still added. */
-async function offerCopy(e: ServerEntry, wanted: boolean | undefined) {
-    if (wanted === false) return;
-    let plan: ReturnType<typeof planCopy> | undefined;
-    // The copies made ready to send don't outlive this, however it ends.
-    const interrupted = () => {
-        plan?.cleanup();
-        process.exit(130);
-    };
-    process.on("SIGINT", interrupted);
-    process.on("SIGTERM", interrupted);
-    try {
-        let settings;
-        try {
-            settings = loadScope("user", process.cwd());
-        } catch {
-            settings = undefined;
-        }
-        plan = planCopy(settings);
-        const what = describeCopy(plan.counts);
-        // Not in silence: they're in the settings here, and the user would look for them there.
-        const left = describeLeft(plan.left);
-        const sayLeft = () => left && err(`Not copied, since they could hold a key or need this machine: ${left}.`);
-        if (!what) return void sayLeft();
-        if (wanted === undefined && !(await ask(`Copy your ${what} to ${e.name}?`, ["Keys, and what reads like one, stay here."], "Copy", "Skip"))) return;
-        // What the server took, which isn't always what was offered: it keeps what it has.
-        const took = describeCopy(countCopied(await sendCopy(e, plan)));
-        err(took ? `Copied your ${took}.` : `${e.name} already had them.`);
-        sayLeft();
-    } catch (x) {
-        if (x instanceof ServerError) report(x);
-        // Settings this can't read as it expects (an MCP server written some other way): nothing was copied.
-        else err(`Couldn't copy your settings: ${printable((x as Error)?.message ?? String(x))}`);
-    } finally {
-        process.off("SIGINT", interrupted);
-        process.off("SIGTERM", interrupted);
-        plan?.cleanup();
-    }
-}
-
-/** Not set up there (exit ${NOT_SET_UP}), or `cavvy host login` for CLI $1 with this terminal. */
-const NOT_SET_UP = 46;
-const LOGIN = `
-b="${REMOTE_CURRENT}"
-[ -x "$b" ] || exit ${NOT_SET_UP}
-exec "$b" host login "$1"
-`;
-
 /**
  * Signs a CLI in on the server and turns it on in the Cavvy there. The CLI's own sign-in has this terminal for as
  * long as it runs: its link is opened here, and what's typed goes to it alone. True once it's usable there.
  */
-async function signInThere(e: ServerEntry, cli: CheckedCli): Promise<boolean> {
+async function signInThere(e: ServerEntry, cli: CheckedCli, accountId?: string): Promise<boolean> {
     // The CLI talks of a browser that didn't open: it's on the server, and the browser is here.
-    if (needsSignIn(cli)) err(`Open the link ${cli.product} shows in a browser on this machine.`);
+    if (needsSignIn(cli) || accountId) err(`Open the link ${cli.product} shows in a browser on this machine.`);
     const tty = interactive();
-    const proc = Bun.spawn(sshCommandArgv(e, remoteSh(LOGIN, [cli.id]), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
+    const proc = Bun.spawn(sshCommandArgv(e, remoteSh(LOGIN, [cli.id, accountId ?? ""]), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
     // With a terminal, Ctrl+C is typed to the other end. Without one it reaches this and ssh both, and ssh ends.
     let interrupted = false;
     const onInterrupt = () => {
@@ -328,9 +295,25 @@ async function offerSignIns(e: ServerEntry, c: HostCheck): Promise<boolean> {
 }
 
 async function login(args: string[]): Promise<number> {
-    const [name, id] = args.filter((a) => !a.startsWith("-"));
+    let accountId: string | undefined;
+    const pos: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "--account" || a === "-a") {
+            const v = args[++i];
+            if (!v) throw new ServerError(`${a} needs an account id.`);
+            accountId = v;
+        } else if (!a.startsWith("-")) {
+            pos.push(a);
+        }
+    }
+    const [name, id] = pos;
     if (!name) {
-        err(`Usage: ${APP_NAME} servers login <name> [cli]`);
+        err(`Usage: ${APP_NAME} servers login <name> [cli] [--account <id>]`);
+        return 1;
+    }
+    if (accountId && !id) {
+        err("Give the CLI name with --account (e.g. claude-code or codex).");
         return 1;
     }
     let e = requireServer(name);
@@ -353,12 +336,56 @@ async function login(args: string[]): Promise<number> {
     }
     // One that's signed in there only needs turning on, which is done with a terminal or without. A sign-in shows a
     // link and may take a code: without a terminal those are said, and left.
-    const now = interactive() ? todo : todo.filter((x) => x.signedIn === true);
+    const now = interactive() ? todo : todo.filter((x) => x.signedIn === true && !accountId);
     let failed = 0;
-    for (const cli of now) if (!(await signInThere(e, cli))) failed++;
+    for (const cli of now) if (!(await signInThere(e, cli, accountId))) failed++;
     if (now.length < todo.length) {
         err("Signing in needs a terminal.");
         failed++;
+    }
+    return failed ? 1 : 0;
+}
+
+async function syncCommand(args: string[]): Promise<number> {
+    let keys: boolean | undefined;
+    let name: string | undefined;
+    for (const a of args) {
+        if (a === "--on") keys = true;
+        else if (a === "--off") keys = false;
+        else if (a.startsWith("-")) throw new ServerError(`Unknown option ${a}.`);
+        else if (!name) name = a;
+        else throw new ServerError(`Unexpected argument ${a}.`);
+    }
+    if (keys !== undefined && !name) {
+        throw new ServerError(`Name the server: ${APP_NAME} servers sync <name> ${keys ? "--on" : "--off"}`);
+    }
+    const targets = name ? [requireServer(name)] : listServers();
+    if (!targets.length) {
+        out(`No servers yet. Add one: ${APP_NAME} servers add <name> <user@host>`);
+        return 0;
+    }
+    const links = new ServerLinks({ sync: true, signIns: true });
+    if (keys !== undefined && name) links.setSync(targets[0]!.name, keys);
+    let failed = 0;
+    try {
+        const results = await links.syncNow(name);
+        for (const r of results) {
+            if (r.ok) out(`${r.name}: ${r.summary || "Up to date"}.`);
+            else {
+                err(`${r.name}: ${r.error ?? "Sync failed."}`);
+                for (const w of (r.warnings ?? []).slice(1)) err(`  ${w}`);
+                failed++;
+            }
+            // It answered, even with something else to say: the keys were dealt with. One that didn't still has them.
+            if (keys === false && !r.keysLeft?.length) out(r.ok || r.warnings?.length ? `  ${r.name} no longer has your API keys.` : `  Your API keys leave ${r.name} when it next syncs.`);
+            if (r.missingClis?.length) out(`  Not installed there: ${r.missingClis.join(", ")}.`);
+            for (const s of r.needsSignIn ?? []) {
+                const acc = s.accountId === "default" ? "" : ` --account ${s.accountId}`;
+                out(`  Sign in to ${s.provider}${s.accountId === "default" ? "" : ` (${s.name})`}: ${APP_NAME} servers login ${r.name} ${s.provider}${acc}`);
+            }
+        }
+    } finally {
+        await links.stopAll();
     }
     return failed ? 1 : 0;
 }
@@ -377,21 +404,24 @@ async function add(args: string[]): Promise<number> {
     } catch (x) {
         // It's there and working, on its own version: added, and updated another time.
         if (!(x instanceof ServerBusy)) throw x;
-        saveServer(e);
+        saveServer(flags.sync === undefined ? e : { ...e, sync: flags.sync });
         out(`${e.name} is added. It's working, so Cavvy there wasn't updated: ${APP_NAME} servers update ${e.name}`);
         return 0;
     }
     saveServer(e);
-    await offerCopy(e, flags.copy);
     out(setup.kept === "newer" ? `${e.name} is ready. It runs a newer Cavvy than this machine.` : `${e.name} is ready.`);
+    let syncFailed = false;
+    const sync = flags.sync ?? (await ask(`Keep ${e.name} in sync with this machine?`, ["Settings, skills, plugins and API keys, and the agent CLIs you use installed there. Sign-ins stay on each machine."], "Sync", "Not now"));
+    if (sync) syncFailed = (await syncCommand([e.name, "--on"])) !== 0;
+    else saveServer({ ...e, sync: false });
     out("Only put credentials on it that you'd accept an agent using.");
     let c = await check(e);
     if (c?.mode === "bypassPermissions") out("Sessions there run without asking (Bypass).");
     // Asked about one at a time; what's said afterwards is the server as that left it.
     if (c && (await offerSignIns(e, c))) c = await check(e);
-    for (const line of c ? checkLines(e.name, c, setup.service) : serviceLines(setup.service)) out(line);
+    for (const line of c ? checkLines(e.name, c, setup.service) : serviceLines(e.name, setup.service)) out(line);
     out(`Work there: ${APP_NAME} --server ${e.name}   or   ${APP_NAME} gui --server ${e.name}`);
-    return 0;
+    return syncFailed ? 1 : 0;
 }
 
 async function checkCommand(names: string[]): Promise<number> {
@@ -433,8 +463,45 @@ async function update(args: string[]): Promise<number> {
     if (r.kept === "newer") out(`${e.name} runs a newer Cavvy than this machine, so it was left as it is. Update Cavvy here, or use --force.`);
     else if (r.kept) out(`${e.name} was left on its own version.`);
     else out(r.replaced ? `${e.name} is updated.` : `${e.name} is up to date.`);
-    for (const line of serviceLines(r.service)) out(line);
+    for (const line of serviceLines(e.name, r.service)) out(line);
     return 0;
+}
+
+/**
+ * Has a Mac start Cavvy at boot, where its sudo asks for a password: root there writes the LaunchDaemon, and sudo
+ * has this terminal to ask in. What's typed goes to it alone.
+ */
+async function boot(args: string[]): Promise<number> {
+    const name = args.find((a) => !a.startsWith("-"));
+    if (!name) {
+        err(`Usage: ${APP_NAME} servers boot <name>`);
+        return 1;
+    }
+    let e = requireServer(name);
+    const { value: facts } = await withTrust(e, (entry) => probeServer(entry), { saved: true, onTrusted: (entry) => (e = entry) });
+    const taken = `Another account on ${hostOf(e)} already starts its own Cavvy at boot.`;
+    const now = serviceReport(facts);
+    if (now.service) {
+        out(`${e.name} already starts Cavvy at boot.`);
+        return 0;
+    }
+    if (!now.bootHere) {
+        // Not a Mac, or one where it can't be done: what there is to say, as `check` says it.
+        err(facts.launchDaemon === "other" ? taken : serviceLines(e.name, now)[0]!);
+        return 1;
+    }
+    const tty = interactive();
+    const proc = Bun.spawn(sshCommandArgv(e, bootCommand(), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
+    const code = await proc.exited;
+    if (code === 0 && serviceReport(await probeServer(e)).service) {
+        out(`${e.name} will start Cavvy at boot.`);
+        return 0;
+    }
+    if (code === BOOT_TAKEN) err(taken);
+    else if (code === 255 || proc.signalCode) err(`Connection to ${e.name} lost.`);
+    // sudo's own words, or the Mac's, are on the lines above.
+    else err(tty ? `${e.name} wasn't set up to start Cavvy at boot.` : `${e.name} wasn't set up to start Cavvy at boot. Run this in a terminal: sudo there asks for your password.`);
+    return 1;
 }
 
 /** Puts a server back on the build it ran before its last update: for an update that starts but doesn't work. */
@@ -512,6 +579,16 @@ async function remove(args: string[]): Promise<number> {
         err(`Usage: ${APP_NAME} servers remove <name>`);
         return 1;
     }
+    // Synced with this machine: its keys are taken off it first, as the app does when it's reachable (manager.ts).
+    if (requireServer(name).sync === true) {
+        const links = new ServerLinks({ sync: true });
+        try {
+            links.setSync(name, false);
+            await Promise.race([links.syncNow(name).catch(() => undefined), Bun.sleep(20_000)]);
+        } finally {
+            await links.stopAll();
+        }
+    }
     const e = removeServer(name);
     let signedOut = true;
     try {
@@ -539,10 +616,12 @@ export async function serversCommand(args: string[]): Promise<number> {
         }
         if (sub === "add") return await add(args.slice(1));
         if (sub === "check") return await checkCommand(args.slice(1).filter((a) => !a.startsWith("-")));
+        if (sub === "sync") return await syncCommand(args.slice(1));
         if (sub === "login") return await login(args.slice(1));
         if (sub === "update") return await update(args.slice(1));
         if (sub === "rollback") return await rollback(args.slice(1));
         if (sub === "stop") return await stop(args.slice(1));
+        if (sub === "boot") return await boot(args.slice(1));
         if (sub === "remove" || sub === "rm") return await remove(args.slice(1));
         (sub === "-h" || sub === "--help" || sub === "help" ? out : err)(SERVERS_HELP);
         return sub === "-h" || sub === "--help" || sub === "help" ? 0 : 1;

@@ -39,6 +39,7 @@ import type { PlanLimits } from "../server/protocol";
 import { cliNotice } from "./notice-data";
 import { creditsNote, limitAccountLabel, limitNews, limitNotice, limitStopOf, limitStopReport, mergeLimits, nearLimitWords, parseClaudeRateLimit, parseClaudeUsage, resetPhrase, resetSentence } from "./limits";
 import { accountEnv, defaultAccount } from "../providers/accounts";
+import { cliEnv } from "../providers/agent-env";
 import { claudeCodeWindow } from "../providers/anthropic-models";
 import { signInAdvice } from "./account-login";
 import { accountProtectionFolders } from "./account-permissions";
@@ -66,6 +67,7 @@ import type { AgentCliStatus } from "./index";
 import { servedBrowserTool } from "../tools/browser-tools";
 import { servedSimulatorTool } from "../tools/simulator-tools";
 import { servedSessionTool } from "../tools/session-tools";
+import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
 import { SESSION_VAR } from "../util/session-processes";
 
 /** checkAgentCli, imported when it's asked for (index.ts imports this file). */
@@ -191,14 +193,13 @@ export const CLAUDE_SCHEDULE_TOOLS = ["CronCreate", "CronDelete", "CronList", "S
 const STREAM_ARGS = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"];
 
 /**
- * Claude Code's modes for Cavvy's. Not acceptEdits for acceptEdits:
- * Claude Code's own also runs file commands (rm, mv, sed) without asking,
- * where Cavvy's still asks for shell commands. It runs in default mode
- * instead, and Cavvy approves its edits inside the workspace itself.
+ * Claude Code's modes for Cavvy's: each its own counterpart, which decides
+ * what it asks the user about (its acceptEdits also runs file commands such
+ * as rm, mv and sed without asking).
  */
 export const MODES: Record<PermissionMode, string> = {
     default: "default",
-    acceptEdits: "default",
+    acceptEdits: "acceptEdits",
     plan: "plan",
     auto: "auto",
     bypassPermissions: "bypassPermissions",
@@ -211,12 +212,22 @@ export interface ClaudeStatus {
     apiProvider?: string;
     email?: string;
     subscriptionType?: string;
+    /** True when status was inferred from non-zero text output rather than a definitive structured response. */
+    unconfirmed?: boolean;
+}
+
+/**
+ * The plan's name from Claude Code's two words for it: `subscriptionType` still says "max" for both of the plans
+ * that were Max, and `planTier` tells them apart ("max_20x": the one now called Ultra). Seen on 2.1.325.
+ */
+export function claudePlan(subscriptionType: string | undefined, planTier: string | undefined): string | undefined {
+    return subscriptionType === "max" && planTier === "max_20x" ? "ultra" : subscriptionType;
 }
 
 /** `claude auth status --json`: Claude Code's own report of its sign-in. */
 export async function claudeStatus(providerId = "claude-code", signal?: AbortSignal, accountId?: string): Promise<ClaudeStatus> {
     const bin = requireCli(providerId, CLAUDE_CLI);
-    const r = await runCli(bin, ["auth", "status", "--json"], { signal, timeoutMs: 20_000, env: accountEnv(providerId, accountId) });
+    const r = await runCli(bin, ["auth", "status", "--json"], { signal, timeoutMs: 20_000, env: cliEnv(providerId, accountId) });
     // Stopped before it finished: it didn't say, whatever it had written.
     if (r.stopped) throw new ProviderError(`claude auth status didn't answer (${r.stopped === "timeout" ? "out of time" : "cancelled"})`);
     let j: Record<string, unknown> | undefined;
@@ -226,12 +237,13 @@ export async function claudeStatus(providerId = "claude-code", signal?: AbortSig
         // older versions print text
     }
     if (!j || typeof j !== "object") {
-        if (/not (logged|signed) in/i.test(r.stdout || r.stderr)) return { loggedIn: false };
+        if (/not (logged|signed) in/i.test(r.stdout || r.stderr)) return { loggedIn: false, ...(r.code !== 0 ? { unconfirmed: true } : {}) };
         if (r.code !== 0) throw new ProviderError(`claude auth status failed: ${cliMessage(r.stderr || r.stdout) || `exit ${r.code}`}`);
         return { loggedIn: !/not (logged|signed) in/i.test(r.stdout) };
     }
     const str = (k: string) => cliStatusString(j![k]);
-    return { loggedIn: j.loggedIn === true, authMethod: str("authMethod"), apiProvider: str("apiProvider"), email: str("email"), subscriptionType: str("subscriptionType") };
+    if (typeof j.loggedIn !== "boolean") throw new ProviderError("claude auth status returned an unexpected response");
+    return { loggedIn: j.loggedIn, authMethod: str("authMethod"), apiProvider: str("apiProvider"), email: str("email"), subscriptionType: claudePlan(str("subscriptionType"), str("planTier")) };
 }
 
 export function describeClaudeAuth(s: ClaudeStatus): string {
@@ -247,24 +259,38 @@ export function describeClaudeAuth(s: ClaudeStatus): string {
  * no model call (2.1.322: no turns, no cost; about 3.5 s and 360 MB on a 2-core Linux server). It's run with a
  * model that doesn't exist (USAGE_NO_MODEL): `/usage` doesn't need one, and a CLI that sent it to the model instead
  * would fail before any request (2.1.322 refuses an unknown model without an API call). Versions before 2.1.322
- * aren't asked. An account whose answer isn't a local `/usage` one (no `local_command`, a turn or a cost, an
- * error, a shape not known) isn't asked again while Cavvy runs. MCP servers and hooks stay off for it; times come
- * in UTC. Undefined when it can't be read.
+ * aren't asked. An account whose answer isn't `/usage`'s own (no `local_command`, a turn or a cost, a shape not
+ * known) isn't asked again while Cavvy runs. Its own answer with an error, or with no limits in it (2.1.332 signed
+ * out: a session's cost alone), says nothing this time, and is asked for again. MCP servers and hooks stay off for
+ * it; times come in UTC. Undefined when it can't be read: `why` is told the reason, in a few words for the log.
  */
-export async function claudeUsage(providerId = "claude-code", signal?: AbortSignal, accountId?: string): Promise<PlanLimits | undefined> {
+export async function claudeUsage(providerId = "claude-code", signal?: AbortSignal, accountId?: string, why?: (reason: string) => void): Promise<PlanLimits | undefined> {
     const bin = requireCli(providerId, CLAUDE_CLI);
     const refusal = `${bin}\0${accountId ?? "default"}`;
-    if (usageRefused.has(refusal)) return undefined;
+    if (usageRefused.has(refusal)) {
+        why?.(USAGE_REFUSED);
+        return undefined;
+    }
     const env = accountEnv(providerId, accountId);
     const version = await runCli(bin, ["--version"], { signal, timeoutMs: 10_000, env });
-    if (version.stopped) return undefined;
-    if (!claudeVersionAtLeast(/^\s*(\S+)/.exec(version.stdout)?.[1], 322)) return undefined;
+    if (version.stopped) {
+        if (version.stopped === "timeout") why?.("claude --version didn't answer in time");
+        return undefined;
+    }
+    if (!claudeVersionAtLeast(/^\s*(\S+)/.exec(version.stdout)?.[1], 322)) {
+        why?.("Claude Code is older than 2.1.322");
+        return undefined;
+    }
     // Stopped meanwhile (the account removed, the server stopping): /usage isn't started.
     if (signal?.aborted) return undefined;
     const at = Date.now();
     const r = await runCli(bin, ["-p", "/usage", "--model", USAGE_NO_MODEL, "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true })], { signal, timeoutMs: 30_000, cwd: tmpdir(), env: { ...env, TZ: "UTC" } });
     // Stopped (cancelled, out of time: its output may be cut short) or crashed: nothing was said either way.
-    if (r.stopped || signal?.aborted || (r.code !== 0 && !r.stdout.trim())) return undefined;
+    if (r.stopped || signal?.aborted || (r.code !== 0 && !r.stdout.trim())) {
+        if (r.stopped === "timeout") why?.("/usage didn't answer in time");
+        else if (!r.stopped && !signal?.aborted) why?.(`/usage exited with ${r.code}`);
+        return undefined;
+    }
     let j: unknown;
     try {
         j = JSON.parse(r.stdout);
@@ -272,11 +298,20 @@ export async function claudeUsage(providerId = "claude-code", signal?: AbortSign
         j = undefined;
     }
     const o = j && typeof j === "object" ? (j as Record<string, unknown>) : undefined;
-    if (!o || o.local_command !== "usage" || o.num_turns !== 0 || o.total_cost_usd !== 0 || o.is_error !== false || typeof o.result !== "string") {
+    // Not /usage's own answer (sent to a model, or a shape not known): this account isn't asked again.
+    if (!o || o.local_command !== "usage" || o.num_turns !== 0 || o.total_cost_usd !== 0 || typeof o.is_error !== "boolean" || (!o.is_error && typeof o.result !== "string")) {
         usageRefused.add(refusal);
+        why?.(USAGE_REFUSED);
         return undefined;
     }
-    return parseClaudeUsage(o.result, at, accountId ?? "default");
+    // Its own, with an error: nothing was said this time.
+    if (o.is_error) {
+        why?.("/usage answered with an error");
+        return undefined;
+    }
+    const limits = parseClaudeUsage(o.result, at, accountId ?? "default");
+    if (!limits) why?.("/usage listed no limits");
+    return limits;
 }
 
 /** The model `/usage` is run with: none by this name, so nothing can reach a model. */
@@ -284,10 +319,16 @@ export const USAGE_NO_MODEL = "cavvy-usage-no-model";
 
 /** Claude Code binaries and accounts (bin \0 account) whose `/usage` wasn't answered locally. */
 const usageRefused = new Set<string>();
+const USAGE_REFUSED = "/usage wasn't answered by Claude Code itself, so it isn't asked again until Cavvy restarts";
 
 /** Noninteractive fast mode via --settings was added in 2.1.205. */
 export function claudeFastModeVersion(version: unknown): boolean {
     return claudeVersionAtLeast(version, 205);
+}
+
+/** `--thinking-display` came in 2.1.94: an earlier CLI refuses to start with it. */
+export function claudeThinkingSummaryVersion(version: unknown): boolean {
+    return claudeVersionAtLeast(version, 94);
 }
 
 export function claudeVersionAtLeast(version: unknown, minPatch: number): boolean {
@@ -358,7 +399,7 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         const args = [...extraArgs(this.def.id), ...STREAM_ARGS, "--tools", "", "--disable-slash-commands", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", req.system, ...model];
         // Without the CLI's own telemetry, update and flag requests: a title cost 0.77 -> 0.42 CPU-s to its answer (measured,
         // Linux, the bench's stand-in API), the same model answering. Only here: a session's CLI and the model list keep them.
-        const env = { ...accountEnv(this.def.id, req.account ?? defaultAccount(this.def.id)), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+        const env = { ...cliEnv(this.def.id, req.account ?? defaultAccount(this.def.id)), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
         const proc = new JsonLinesProcess(bin, args, { cwd: homedir(), env });
         const kill = () => void proc.kill();
         req.signal?.addEventListener("abort", kill, { once: true });
@@ -386,7 +427,7 @@ export class ClaudeCodeBackend implements AgentBackendClient {
     async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
         const bin = requireCli(this.def.id, CLAUDE_CLI);
         // No settings, MCP servers or session file: this only asks for the list.
-        const proc = new JsonLinesProcess(bin, [...extraArgs(this.def.id), ...STREAM_ARGS, "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"], { cwd: homedir(), env: accountEnv(this.def.id, defaultAccount(this.def.id)) });
+        const proc = new JsonLinesProcess(bin, [...extraArgs(this.def.id), ...STREAM_ARGS, "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"], { cwd: homedir(), env: cliEnv(this.def.id, defaultAccount(this.def.id)) });
         const kill = () => void proc.kill();
         signal?.addEventListener("abort", kill, { once: true });
         const timer = setTimeout(kill, 30_000);
@@ -402,6 +443,7 @@ export class ClaudeCodeBackend implements AgentBackendClient {
                     .map((x) =>
                         backendModel(this.def.id, x.value, typeof x.displayName === "string" ? `${x.displayName}${x.resolvedModel && x.resolvedModel !== x.value ? ` (${x.resolvedModel})` : ""}` : undefined, {
                             supportsFastMode: x.supportsFastMode === true && claudeFastModeVersion(m.response.response?.claude_code_version),
+                            summarizesThinking: claudeThinkingSummaryVersion(m.response.response?.claude_code_version),
                             effortLevels: Array.isArray(x.supportedEffortLevels) ? x.supportedEffortLevels : undefined,
                             // Its result says the window; until then, the size it serves the model at.
                             contextWindow: claudeCodeWindow(x.value) ?? claudeCodeWindow(typeof x.resolvedModel === "string" ? x.resolvedModel : undefined),
@@ -795,7 +837,7 @@ class ClaudeTurn {
             pluginDir: this.pluginDir,
             memoryDir: claudeMemoryDirectory(claudeConfigDir(this.def.id, t), t.cwd, t.trusted),
             agentsPath: this.agentsFile?.path,
-            append: [t.appendSystemPrompt, t.goalContext,
+            append: [t.appendSystemPrompt, t.goalContext, t.readOnly ? undefined : suggestNote(t.orchestrator),
                 `After an answer, Cavvy waits for a reported background Bash command until its own \`timeout\` runs out, counted from its start (at most ${span(backgroundTiming.commandMaxTimeoutMs)}); for one without a timeout, and for each monitor, it waits up to ${claudeBackgroundWaitMs(t.backgroundWaitSec) / 1000} seconds after the answer. ${Number.isFinite(backgroundTiming.maxWaitMs) ? `Sub-agents and other background work have a ${span(backgroundTiming.maxWaitMs)} limit, which doesn't cut short a command still within its own timeout (nor, while one is, any sub-agent or workflow).` : "Sub-agents and other background work run until they finish or the user stops them, with no time limit."} For a long finite job in the background (a test suite, a build, a benchmark), pass \`timeout\` with \`run_in_background\`, set to how long it may take. Background commands and monitors do not survive process shutdown, a user interrupt, or the end of their wait. Recognized dev servers/watchers are stopped without waiting after the answer, timeout or not. Consume finite-work results before declaring success; do not expect a background server to outlive the turn. Work not reported by the CLI cannot be waited for.`,
             ],
         });
@@ -1381,7 +1423,7 @@ class ClaudeTurn {
         if (signal.aborted) return { reason: "aborted", text: "", actions: [], refused: true };
         let env: ReturnType<typeof accountEnv>;
         try {
-            env = accountEnv(this.def.id, this.t.accountId, this.t.cwd);
+            env = cliEnv(this.def.id, this.t.accountId, this.t.cwd);
             // Marked as its session's, as a live process is (LiveCliSession.start): a sub-agent's turns run here.
             this.proc = new JsonLinesProcess(this.bin, this.args(), { cwd: this.t.cwd, env: this.t.processMark ? { ...env, [SESSION_VAR]: this.t.processMark } : env });
         } catch (e) {
@@ -2071,7 +2113,7 @@ class ClaudeTurn {
         if (!cb || !this.cliSession.hookHandler) return {};
         const input: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
         // Cavvy's browser, simulator and session tools run the hooks themselves, as BrowserAct and the rest: this CLI's run would be a second one.
-        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name)) return {};
+        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name) || servedSuggestTool(this.t.orchestrator?.name, input.tool_name)) return {};
         const r = await this.cliSession.hookHandler(cb.event, cb.hook, input, this.t.signal);
         return claudeCodeHookOutput(cb.event, r);
     }
@@ -2104,6 +2146,7 @@ class ClaudeTurn {
                 header: typeof q?.header === "string" ? q.header : undefined,
                 options: (Array.isArray(q?.options) ? q.options : []).map((o: any) => ({ label: String(o?.label ?? ""), description: typeof o?.description === "string" ? o.description : undefined })),
                 multiSelect: Boolean(q?.multiSelect),
+                attach: true,
             }));
             const answers = await this.cliSession.askQuestions(questions);
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
@@ -2127,9 +2170,13 @@ class ClaudeTurn {
         const { name, input } = toCavvy(String(req.tool_name ?? ""), raw);
         const reason = typeof req.decision_reason === "string" && req.decision_reason.trim() ? req.decision_reason : undefined;
         const agentType = typeof req.agent_id === "string" ? this.agentTypes.get(req.agent_id) : undefined;
+        // Its sub-agent asks (agent_id, its task's id): by its task, as the sub-agent's card names it.
+        const call = typeof req.agent_id === "string" ? [...this.agentTasks].find(([, task]) => task === req.agent_id)?.[0] : undefined;
+        const asker = typeof req.agent_id === "string" ? ((call && this.agentLabels.get(call)) || agentType) : undefined;
         // Asked while it runs in its own bypass mode: not Cavvy's to wave through (a hook of the user's said to ask).
         const ownBypassAsk = MODES[this.cliSession.mode()] === "bypassPermissions";
-        const a = await this.cliSession.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ...(agentType ? { agentType } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
+        // Asked in its own mode, which decided this needs the user (BackendPermission.ownMode).
+        const a = await this.cliSession.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
         if (a.allow) return { behavior: "allow", updatedInput: a.updatedInput ?? raw, ...(a.mode ? { updatedPermissions: [{ type: "setMode", mode: MODES[a.mode], destination: "session" }] } : {}) };
         return { behavior: "deny", message: a.message, interrupt: a.stop };
     }
@@ -2166,9 +2213,12 @@ export function claudeArgs(defId: string, t: ClaudeSpawnSettings, o: { pluginDir
     const a = [...extraArgs(defId), ...STREAM_ARGS, "--include-partial-messages", "--permission-prompt-tool=stdio", "--permission-mode", MODES[t.mode]];
     if (t.model.id !== "default") a.push("--model", t.model.id);
     if (t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort))) a.push("--effort", t.effort);
+    // A summary of its thinking: in -p, Claude Code asks for none (thinking blocks come empty) and ignores showThinkingSummaries.
+    if (t.model.summarizesThinking) a.push("--thinking-display", "summarized");
     if (t.resumeId) a.push("--resume", t.resumeId, ...(t.forkSession ? ["--fork-session"] : []));
     if (t.maxTurns && Number.isFinite(t.maxTurns)) a.push("--max-turns", String(t.maxTurns));
-    const append = o.append.filter(Boolean).join("\n\n");
+    // Cavvy's tools' instructions too, where none is cut (its MCP server sends Claude Code none: Agent.orchestrator).
+    const append = [...o.append, t.readOnly ? undefined : t.orchestrator?.instructions].filter(Boolean).join("\n\n");
     if (append) a.push("--append-system-prompt", append);
     for (const d of t.additionalDirectories) a.push("--add-dir", d);
     if (o.pluginDir) a.push("--plugin-dir", o.pluginDir);
@@ -2181,6 +2231,9 @@ export function claudeArgs(defId: string, t: ClaudeSpawnSettings, o: { pluginDir
     // Cavvy's deny and ask rules also cover what Claude Code would do without asking.
     // Named accounts add only deny rules for their folders (#375): nothing that changes how Claude Code asks or sandboxes.
     const permissions = claudePermissions(t.rules, o.accountDenies !== false);
+    // Edits to Cavvy's own configuration ask in every mode but bypass, as for Cavvy's own tools: Claude Code's own
+    // modes (accept edits, auto) would otherwise make them without asking.
+    permissions.ask.push(...cavvyConfigAsks([t.rules.root, ...t.additionalDirectories]));
     // Its own schedules would fire only while its process runs (it's stopped at a turn's end, or when idle): Cavvy's schedule tools keep them instead.
     if (t.orchestrator?.tools.includes("schedule_create")) permissions.deny.push(...CLAUDE_SCHEDULE_TOOLS);
     // Always override external preferences: an unsupported model must not silently switch to Opus.
@@ -2277,6 +2330,17 @@ export function claudePermissions(r: { deny: string[]; ask: string[]; root: stri
     const folders = (accounts ? [...accountProtectionFolders(), ...aliases.map((h) => join(h, "accounts"))] : []).flatMap((folder) => [`Read(/${folder})`, `Read(/${folder}/**)`, `Edit(/${folder})`, `Edit(/${folder}/**)`]);
     const map = (rules: string[]) => [...new Set(rules.flatMap((x) => claudeRule(x, r.root)))];
     return { deny: [...map(r.deny), ...store, ...folders], ask: map(r.ask) };
+}
+
+/**
+ * Ask rules for edits to Cavvy's own configuration (a project's .cavvy/ and .mcp.json, at any depth, and the settings
+ * files in Cavvy's home): the model mustn't widen its own permissions unseen. Claude Code's edit tools only: in accept edits, its
+ * file commands (sed, mv) aren't covered.
+ */
+export function cavvyConfigAsks(roots: string[]): string[] {
+    const abs = (p: string) => `Edit(/${p})`;
+    const projects = [...new Set(roots)].flatMap((r) => [join(r, ".cavvy/**"), join(r, "**/.cavvy/**"), join(r, ".mcp.json"), join(r, "**/.mcp.json")]);
+    return [...projects, join(cavvyHome(), "*.json")].map(abs);
 }
 
 /** Claude Code's tool name and input as Cavvy's own tool sees them (for rules, titles, previews). */

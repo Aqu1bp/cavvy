@@ -6,6 +6,14 @@ export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypa
 
 export const PERMISSION_MODES: PermissionMode[] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
 
+/** How much a mode lets an agent do on its own: higher is stricter. */
+export const STRICTNESS: Record<PermissionMode, number> = { bypassPermissions: 0, auto: 1, acceptEdits: 2, default: 3, plan: 4 };
+
+/** The stricter of two modes. */
+export function stricter(a: PermissionMode, b: PermissionMode): PermissionMode {
+    return STRICTNESS[a] >= STRICTNESS[b] ? a : b;
+}
+
 export const MODE_INFO: Record<PermissionMode, { label: string; short: string; description: string; color: (s: string) => string; symbol: string }> = {
     default: {
         label: "Manual",
@@ -94,10 +102,18 @@ export function startMode(asked: PermissionMode | undefined, settings: Settings,
 }
 
 /**
+ * `mode` as a session runs in it: Manual for a Bypass that isn't turned on (`bypassOn`). What a session starts in
+ * (Runtime) and what's shown as the default before there's one (the GUI's settings) both come through here, so they
+ * can't name different modes.
+ */
+export function modeAllowed(mode: PermissionMode, bypassOn: boolean): PermissionMode {
+    return mode === "bypassPermissions" && !bypassOn ? "default" : mode;
+}
+
+/**
  * The mode this machine holds another machine's calls to (a server's session using its Simulator): its default, and
  * Manual where that's a Bypass that isn't turned on here, as for its own sessions (Runtime).
  */
 export function lendingMode(settings: Settings, cwd: string, bypassOn: boolean): PermissionMode {
-    const mode = defaultMode(settings, cwd).mode;
-    return mode === "bypassPermissions" && !bypassOn ? "default" : mode;
+    return modeAllowed(defaultMode(settings, cwd).mode, bypassOn);
 }

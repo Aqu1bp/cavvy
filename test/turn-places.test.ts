@@ -47,15 +47,16 @@ function work(path: string, tag: string) {
     write(path, `${tag}.txt`, "new\nfile\nhere\n");
 }
 
-test("a turn that works in a worktree inside the folder lists it as a place: its branch against main, committed or not", async () => {
+test("a turn that works in a worktree inside the folder lists it as a place: what it changed there since it began, committed or not", async () => {
     const { wt, snapshots } = setup(["home", "idle"]);
+    const startHead = git(wt("home"), ["rev-parse", "HEAD"]).trim();
     await snapshots.begin(1, "port the home screen");
     // As a tool call names a file there.
     snapshots.reach([join(wt("home"), "a.txt")]);
     work(wt("home"), "home");
     await snapshots.end();
     const info = await snapshots.changes({ scope: "turn", turnId: 1 });
-    expect(info.places?.map((p) => [p.path, p.branch, p.base, p.files, p.added, p.removed, p.commits])).toEqual([[wt("home"), "agent/home", "main", 2, 4, 0, 1]]);
+    expect(info.places?.map((p) => [p.path, p.branch, p.from, p.files, p.added, p.removed, p.commits])).toEqual([[wt("home"), "agent/home", startHead, 2, 4, 0, 1]]);
     expect(info.places![0]!.top).toEqual([
         { path: "home.txt", change: "added", added: 3, removed: 0 },
         { path: "a.txt", change: "modified", added: 1, removed: 0 },
@@ -152,6 +153,44 @@ test("a worktree outside the folder counts once the turn reached it, and only th
     expect((await snapshots.changes({ scope: "turn", turnId: 2 })).places?.map((p) => p.branch)).toEqual(["agent/outside"]);
 });
 
+test("with more worktrees than are marked as a turn begins, one past them it works in counts too, from where it stood then", async () => {
+    const { MAX_PLACES } = await import("../src/agent/turn-places");
+    const { cwd, wt, snapshots } = setup();
+    // Made a while ago (the reflog says when), and the last one with work of its own since: listed after the marked ones.
+    const old = (path: string, args: string[]) => {
+        const env = gitEnv();
+        for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
+        const r = Bun.spawnSync(gitArgv([...IDENTITY, ...args]), { cwd: path, env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z", GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z" }, stdout: "pipe", stderr: "pipe" });
+        if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+    };
+    const names = Array.from({ length: MAX_PLACES + 2 }, (_, i) => `w${String(i).padStart(2, "0")}`);
+    for (const n of names) old(cwd, ["worktree", "add", "-q", "-b", `agent/${n}`, wt(n)]);
+    const far = names.at(-1)!;
+    write(wt(far), "earlier.txt", "before the session\n");
+    old(wt(far), ["add", "-A"]);
+    old(wt(far), ["commit", "-q", "-m", "Earlier"]);
+    const startHead = git(wt(far), ["rev-parse", "HEAD"]).trim();
+    await snapshots.begin(1, "work in the last one, and make another");
+    snapshots.reach([join(wt(far), "a.txt"), wt("fresh")]);
+    write(wt(far), "a.txt", "one\ntwo\nthree\n");
+    git(cwd, ["worktree", "add", "-q", "-b", "agent/fresh", wt("fresh")]);
+    work(wt("fresh"), "fresh");
+    await snapshots.end();
+    const places = (await snapshots.changes({ scope: "turn", turnId: 1 })).places ?? [];
+    // The far one: from where its HEAD was as the turn began, only the turn's file (not its earlier commit).
+    expect(places.find((p) => p.branch === `agent/${far}`)).toMatchObject({ from: startHead, files: 1, added: 1, removed: 0 });
+    // The one made during it: from where it was made.
+    expect(places.find((p) => p.branch === "agent/fresh")).toMatchObject({ files: 2 });
+    expect(places).toHaveLength(2);
+    // The next prompt's capture taken while this turn still runs (and that prompt then held): this turn's is still its own.
+    await snapshots.begin(2, "again in the last one");
+    snapshots.reach([join(wt(far), "b.txt")], "file");
+    write(wt(far), "b.txt", "b\n");
+    await snapshots.prepare();
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "turn", turnId: 2 })).places?.map((p) => [p.branch, p.files])).toEqual([[`agent/${far}`, 1]]);
+});
+
 test("a worktree an agent made outside the folder during the turn counts", async () => {
     const { base, cwd, snapshots } = setup();
     const outside = join(base, "made-meanwhile");
@@ -172,7 +211,7 @@ test("a turn in a linked worktree records edits in the main checkout", async () 
     await snapshots.end();
     const info = await snapshots.changes({ scope: "turn", turnId: 1 });
     expect(info.files).toEqual([]);
-    expect(info.places?.map((p) => [p.path, p.branch])).toEqual([[cwd, "main"]]);
+    expect(info.places?.map((p) => [p.path, p.branch, p.main])).toEqual([[cwd, "main", true]]);
     expect(info.places![0]!.top).toContainEqual({ path: "a.txt", change: "modified", added: 1, removed: 0 });
     await snapshots.begin(2, "leave main untouched");
     write(wt("task"), "a.txt", "one\ntwo\nlinked edit\n");
@@ -438,3 +477,29 @@ test("a pipe where a linked worktree's .git file should be doesn't stop the serv
     // Waiting on the pipe, nothing else in the server would run until it's let go of.
     expect(Date.now() - started).toBeLessThan(2000);
 }, 30_000);
+
+test("a worktree's review keeps a renamed file as a rename, and nothing through a folder swapped for a link", async () => {
+    const { wt, snapshots, base } = setup(["home"]);
+    write(wt("home"), "lib/a.txt", "tracked\n");
+    git(wt("home"), ["add", "-A"]);
+    git(wt("home"), ["commit", "-q", "-m", "Lib"]);
+    await snapshots.begin(1, "rename it");
+    snapshots.reach([wt("home")]);
+    git(wt("home"), ["mv", "a.txt", "b.txt"]);
+    await snapshots.end();
+    const place = snapshots.list().find((t) => t.id === 1)!.places![0]!;
+    expect(place.frozen?.["b.txt"]?.f).toBe("a.txt");
+    const review = await snapshots.placeDiff(place, 1, wt("home"), {});
+    expect(review.files.map((f) => [f.path, f.change, f.from])).toEqual([["b.txt", "renamed", "a.txt"]]);
+    // A tracked folder swapped for a link to outside: nothing read through it.
+    const outside = join(base, "outside");
+    await snapshots.begin(2, "swap a folder");
+    snapshots.reach([wt("home")]);
+    write(outside, "a.txt", "not the worktree's\n");
+    rmSync(join(wt("home"), "lib"), { recursive: true });
+    symlinkSync(outside, join(wt("home"), "lib"));
+    await snapshots.end();
+    const swapped = snapshots.list().find((t) => t.id === 2)!.places![0]!;
+    expect(swapped.paths).toContain("lib/a.txt");
+    expect(swapped.frozen).toBeUndefined();
+});

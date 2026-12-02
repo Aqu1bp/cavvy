@@ -12,7 +12,7 @@ import { router } from "expo-router";
 import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import { ago } from "../../../gui/src/lib/format";
 import { sessionStatus } from "../../../gui/src/lib/session-status";
-import { MARKS } from "../../../gui/src/lib/provider-marks";
+import { hasProviderIcon } from "../../../gui/src/lib/provider-marks";
 import { machineById, openSession, type Row } from "../state/app";
 import { Spinner } from "../transcript/Spinner";
 import { ProviderIcon } from "../ui/ProviderIcon";
@@ -68,7 +68,7 @@ function Avatar({ row }: { row: Row }) {
                 <View style={{ position: "absolute", width: AVATAR + 8, height: AVATAR + 8, borderRadius: (AVATAR + 8) / 2, borderWidth: 2, borderColor: ring }} />
             ) : null}
             <View style={{ width: AVATAR, height: AVATAR, borderRadius: AVATAR / 2, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center", opacity: row.settled ? 0.55 : 1 }}>
-                {provider && MARKS[provider] ? <ProviderIcon id={provider} size={20} /> : <Bot size={20} color={p.fg3} strokeWidth={1.8} />}
+                {provider && hasProviderIcon(provider) ? <ProviderIcon id={provider} size={20} /> : <Bot size={20} color={p.fg3} strokeWidth={1.8} />}
             </View>
         </View>
     );

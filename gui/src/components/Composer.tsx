@@ -1,19 +1,20 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { isMod, machine, mod } from "../lib/platform";
-import { ArrowUp, CornerDownRight, Database, FileText, Folder, KeyRound, ListEnd, Maximize2, Minimize2, Slash, Sparkles, SquareTerminal, Plus, X } from "lucide-solid";
+import { ArrowUp, CornerDownRight, Database, FileText, Folder, KeyRound, ListEnd, Maximize2, Minimize2, Slash, Sparkles, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, McpResourceInfo, PermissionModeId } from "@shared/protocol";
-import { app, awayMachine, connFor, handleFor, homeDraftKey, homeModeOf, homeSettings, modelsFor, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
+import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
-import { comparePicks, setComparePicks, focusComposer, modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
+import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
 import { keymap, matchKey, shortcut, shortcutHint, withShortcut } from "../state/keybindings";
 import { eventStrokes } from "../lib/keystrokes";
 import type { MatchResult } from "../../../src/keybindings/core";
-import { ModelPicker, type CompareOption } from "./ModelPicker";
+import { ModelPicker, refLabel, type CompareOption } from "./ModelPicker";
 import { startRun } from "./RunSheet";
 import { ModePicker, nextMode } from "./ModePicker";
-import { usePane } from "../state/split";
+import { keysHere, usePane } from "../state/split";
 import { InteractionTab } from "./InteractionDock";
+import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
@@ -26,7 +27,7 @@ import { fitComposerBar } from "../lib/composer-fit";
 import { plural } from "../lib/format";
 import { putOffSignIn, signInCardFor, signInMark, signInPressed } from "../lib/card-keys";
 import { aroundOf, newCommentId, reviewComments } from "../state/review-comments";
-import { blockedBy, fromWire, isLongPaste, pastedText, readAttachment } from "../lib/attachments";
+import { blockedBy, fromWire, isLongPaste, pastedText, readAttachment, type Attachment } from "../lib/attachments";
 import { createLifetimeGuard } from "../lib/lifetime";
 import { createComposerDraft } from "../lib/composer-draft";
 import { expandedDown, expandedHeight, grow, GROW_MS } from "../lib/composer-size";
@@ -40,12 +41,26 @@ import { canStop } from "../lib/session-status";
 import { listedSchedules } from "../lib/notices";
 import { QueueTab } from "./QueueTab";
 import { StashTray } from "./StashTray";
-import { StepsTray } from "./StepsTray";
+import { StepsTray, stepsTrayShown } from "./StepsTray";
 
 /** `mention`: a skill picked from the $ menu, which goes in where the $ is. */
 type MenuItem = { kind: "command"; cmd: CommandInfo; mention?: boolean } | { kind: "file"; path: string } | { kind: "resource"; res: McpResourceInfo };
 
+/** Whether `query`'s characters are in `path` in order, as any file the @ search finds has them (ignoring case). */
+function inOrder(query: string, path: string): boolean {
+    const p = path.toLowerCase();
+    let at = 0;
+    for (const c of query.toLowerCase()) {
+        at = p.indexOf(c, at);
+        if (at < 0) return false;
+        at++;
+    }
+    return true;
+}
+
 /** A mention's own name: `email.ts` of `src/auth/email.ts`, `auth/` of `src/auth/`. */
+/** Joins a composer's draft key and a card's id: that card's answer's draft (below). */
+const CARD = "#card:";
 const fileName = (path: string) => path.replace(/\/$/, "").split("/").pop()! + (path.endsWith("/") ? "/" : "");
 /** The folder it's in, said after its name: `src/auth` of `src/auth/email.ts`; "" at the top. */
 const fileDir = (path: string) => path.replace(/\/$/, "").split("/").slice(0, -1).join("/");
@@ -53,7 +68,17 @@ const fileDir = (path: string) => path.replace(/\/$/, "").split("/").slice(0, -1
 /** The field grows with its text in CSS (field-sizing: content, composer.css), where the engine has it. */
 const SIZED_BY_CSS = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
 
-export function Composer(p: { sessionId?: string; placeholder?: string; autofocus?: boolean; variant?: "home" | "session"; /** Tucked under the card, like a drawer (Home's project, worktree and the composer's prefixes). */ strip?: JSX.Element; /** Home: sending to several models at once. */ compare?: CompareOption; /** Home: told what's in the box each time it changes. */ onText?: (text: string) => void }) {
+/**
+ * A side chat's (SideChatPane), in the side panel: `of`, the session it's about. Its messages go as they're written (no
+ * commands); its model is its own. With none open yet (no `sessionId`), sending opens one (`open`), and there's no
+ * model or mode to pick until then.
+ */
+export interface ComposerAside {
+    of: string;
+    open?: (text: string, attachments: Attachment[]) => Promise<boolean>;
+}
+
+export function Composer(p: { sessionId?: string; placeholder?: string; autofocus?: boolean; variant?: "home" | "session"; aside?: ComposerAside; /** A row at the top of the card (Home: trusting the folder). */ lead?: JSX.Element; /** Under the card, at its far end (Home: the composer's prefixes). */ under?: JSX.Element; /** Home: sending to several models at once. */ compare?: CompareOption; /** Home: told what's in the box each time it changes. */ onText?: (text: string) => void }) {
     /** The last @ search asked MCP servers too, so its empty state says so. */
     const [searchedResources, setSearchedResources] = createSignal(false);
     const whileMounted = createLifetimeGuard();
@@ -64,10 +89,27 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     let bar: HTMLDivElement | undefined;
     // Tight, the controls give way a step at a time (lib/composer-fit.ts).
     onMount(() => onCleanup(fitComposerBar(bar!)));
-    const draftKey = () => p.sessionId ?? homeDraftKey();
+    /** The request card up over the box that takes its words (lib/card-answer.ts): what's sent goes to it. */
+    const [cardTarget, setCardTarget] = createSignal<CardTarget>();
+    /** What's typed goes to that card now, `!` included. */
+    const answering = cardTarget;
+    const baseKey = () => p.sessionId ?? (p.aside ? `aside:${p.aside.of}` : homeDraftKey());
+    /** The session whose machine it's on: a side chat not open yet is on its session's. */
+    const onId = () => p.sessionId ?? p.aside?.of;
+    // A card's answer is a draft of its own: an unfinished message waits under it, and what's typed for a card that
+    // went (answered or skipped) doesn't come back for the next one or as a message.
+    const draftKey = () => (cardTarget() ? `${baseKey()}${CARD}${cardTarget()!.id}` : baseKey());
+    const draftGone = (key: string) => {
+        const at = key.indexOf(CARD);
+        if (at < 0) return wasDeleted(key);
+        const session = key.slice(0, at);
+        const id = key.slice(at + CARD.length);
+        return wasDeleted(session) || !handleFor(session)?.view.state.interactions.some((i) => i.id === id);
+    };
     // In a split (state/split.ts), focus and the pickers opened from the keyboard are the focused pane's.
     const pane = usePane();
-    const draft = createComposerDraft(draftKey, wasDeleted);
+    // Each window showing a card clears its answer when the card goes: no marker needed against another's edit.
+    const draft = createComposerDraft(draftKey, draftGone, (key) => key.includes(CARD));
     const { text, setText, attachments, setAttachments } = draft;
     const [menu, setMenu] = createSignal<MenuItem[]>([]);
     const [menuSel, setMenuSel] = createSignal(0);
@@ -92,12 +134,16 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
 
     const h = () => handleFor(p.sessionId);
     const st = () => h()?.view.state;
+    /** The folder its @ menu searches: the session's, a side chat's session's, or Home's. */
+    const cwd = () => st()?.cwd ?? (p.aside ? handleFor(p.aside.of)?.view.state.cwd : app.homeCwd);
     const busy = () => Boolean(st()?.busy);
     // Home's are its machine's (another's, in a folder of its).
     const settings = () => (p.sessionId ? app.settings : homeSettings());
-    const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeModeOf()) ?? settings().defaultMode ?? "default";
+    // Home's: the one picked there, else what its server says a session in that folder starts in (an older one: the default).
+    const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeShownMode()) ?? settings().defaultMode ?? "default";
     const bypassAllowed = () => Boolean(st()?.bypassAllowed || settings().allowBypass);
-    const shell = () => text().startsWith("!");
+    // A side chat runs no shell lines: what's written is what's asked.
+    const shell = () => !p.aside && !answering() && text().startsWith("!");
     /** Review comments left in this session's diff; they go with the next message. */
     const comments = () => (p.sessionId && !wasDeleted(p.sessionId) ? reviewComments.list(p.sessionId) : []);
     /** A command or a shell line doesn't take them: they wait for the next message. */
@@ -113,9 +159,9 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** The text's height at the large size (lib/composer-size): up from the window's foot to near the column's top, or (Home) down to near the page's foot. */
     const largeHeight = () => {
         if (!ta || !root) return least;
-        const stage = root.closest(".stage");
-        if (stage) return expandedHeight({ text: ta.offsetHeight, top: root.getBoundingClientRect().top, columnTop: stage.getBoundingClientRect().top, column: shellLayout().column.h || stage.clientHeight, least });
-        const page = root.closest(".home") ?? document.documentElement;
+        const stage = root.closest(".stage, .home");
+        if (stage) return expandedHeight({ text: ta.offsetHeight, top: root.getBoundingClientRect().top, columnTop: stage.getBoundingClientRect().top, column: (!p.aside && shellLayout().column.h) || stage.clientHeight, least });
+        const page = document.documentElement;
         return expandedDown({ text: ta.offsetHeight, bottom: root.getBoundingClientRect().bottom, pageBottom: page.getBoundingClientRect().bottom, least });
     };
     const resize = () => {
@@ -136,20 +182,14 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         ta.style.height = `${ta.scrollHeight}px`;
         setOverflows(ta.scrollHeight > ta.clientHeight + 1);
     };
-    /** At its modest height's cap (a ResizeObserver says): only then can more text overflow it, and is it measured. */
+    /** At its modest height's cap (a ResizeObserver says, below): only then can more text overflow it, and is it measured. */
     let atMost = false;
-    onMount(() => {
-        if (!SIZED_BY_CSS || !ta || typeof ResizeObserver === "undefined") return;
-        const field = ta;
-        const ro = new ResizeObserver(() => {
-            if (expanded()) return;
-            const cap = parseFloat(getComputedStyle(field).maxHeight);
-            atMost = Number.isFinite(cap) && field.offsetHeight >= cap - 1;
-            setOverflows(atMost && field.scrollHeight > field.clientHeight + 1);
-        });
-        ro.observe(field);
-        onCleanup(() => ro.disconnect());
-    });
+    const atCap = (field: HTMLTextAreaElement) => {
+        if (!SIZED_BY_CSS || expanded()) return;
+        const cap = parseFloat(getComputedStyle(field).maxHeight);
+        atMost = Number.isFinite(cap) && field.offsetHeight >= cap - 1;
+        setOverflows(atMost && field.scrollHeight > field.clientHeight + 1);
+    };
     // What will run, in color: while the text has a /command or a $skill, a layer behind it draws the same lines with
     // them in the accent and what the command takes after it, and the textarea's own letters go clear. The caret,
     // selection, typing and spellcheck stay the textarea's.
@@ -166,11 +206,21 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         mirror.style.height = `${ta.clientHeight}px`;
         mirror.scrollTop = ta.scrollTop;
     };
-    createEffect(on(marked, () => syncMirror()));
+    createEffect(on(marked, syncMirror));
+    /** The field scrolled or changed size: the layer goes with it, and the field is marked while it's scrolled, since
+     *  only then is its top faded (composer.css). Where it's scrolled to is read first, while it's still laid out, and
+     *  the mark made last, after what else is measured here (`first`): it restyles the field. */
+    const fieldMoved = (first?: () => void) => {
+        const scrolled = ta!.scrollTop > 0;
+        first?.();
+        syncMirror();
+        ta!.toggleAttribute("data-scrolled", scrolled);
+    };
     onMount(() => {
         if (!ta || typeof ResizeObserver === "undefined") return;
-        const observer = new ResizeObserver(() => syncMirror());
-        observer.observe(ta);
+        const field = ta;
+        const observer = new ResizeObserver(() => fieldMoved(() => atCap(field)));
+        observer.observe(field);
         onCleanup(() => observer.disconnect());
     });
     /** Opens the large size or closes it: laid out at once, drawn growing from where it was (lib/composer-size), the conversation gliding with it. */
@@ -185,7 +235,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         // Closed with the caret at the end: the end is what shows.
         if (!open && ta.selectionEnd === text().length) ta.scrollTop = ta.scrollHeight;
         if (p.variant !== "home") glideDock();
-        grow(box, from, box.offsetHeight, p.variant === "home" ? "top" : "bottom", motionMs(GROW_MS));
+        grow(box, from, box.offsetHeight, "bottom", motionMs(GROW_MS));
         ta.focus();
     };
 
@@ -232,13 +282,16 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const d = h()?.draft();
         if (d === undefined) return;
         // A steer waits for a send under way to clear what it sent, and for a command being typed to go.
-        if (d.after && restoreWaits(text(), sending())) return;
+        if (d.after && !answering() && restoreWaits(text(), sending())) return;
         h()!.setDraft(undefined);
         // Comments sent with it come back as comments, not as their markup.
         const back = splitComments(d.text);
         if (back.comments.length) reviewComments.restore(h()!.id, back.comments.map((c) => ({ ...c, ...aroundOf(h()!.id, c), id: newCommentId(), created: Date.now() })));
-        if (back.text) setText((t) => withDraft(t, back.text, d.after));
-        if (d.images?.length || d.files?.length) setAttachments((a) => [...a, ...fromWire(d.images, d.files)]);
+        // It's a message, not the answer of a card that's up: it goes in the session's own draft, under the card's.
+        if (back.text || d.images?.length || d.files?.length) {
+            const files = d.images?.length || d.files?.length ? fromWire(d.images, d.files) : [];
+            draft.edit(baseKey(), (now) => ({ text: back.text ? withDraft(now.text, back.text, d.after) : now.text, attachments: [...now.attachments, ...files] }));
+        }
         // Restored without focus while Settings covers it: that would take focus from what's typed there.
         requestAnimationFrame(() => {
             resize();
@@ -284,7 +337,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         on(
             // MCP prompts are commands too: the list is read again when a server's prompts come or go.
             // Its machine's: a session of another machine's (or Home on one) reads that machine's commands and skills.
-            [() => (connFor(p.sessionId) === "open" ? st()?.cwd ?? app.homeCwd : undefined), () => st()?.model?.provider, () => (st()?.mcp ?? []).map((m) => `${m.name}:${m.prompts ?? 0}`).join("\0")],
+            // A side chat takes no commands: no / or $ menu.
+            [() => (connFor(p.sessionId) === "open" && !p.aside ? cwd() : undefined), () => st()?.model?.provider, () => (st()?.mcp ?? []).map((m) => `${m.name}:${m.prompts ?? 0}`).join("\0")],
             ([cwd, provider]) => {
                 let current = true;
                 onCleanup(() => { current = false; });
@@ -335,9 +389,11 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     };
     /** `refresh`: a menu that just opened asks the server again, which reads new skills. */
     const updateMenu = (refresh = true) => {
+        // A card's answer is words, not a command or a file: Enter sends it.
+        if (answering()) return dismissMenu();
         // Typing on in an open menu: its rows stay until the next ones come, so it doesn't blink empty at each key
         // (and pop open again). The @ menu's come from a search; the / and $ menus' at once, below.
-        const files = Boolean(token()) && rowsFrom === (st()?.cwd ?? app.homeCwd) && menu().some((m) => m.kind !== "command");
+        const files = Boolean(token()) && rowsFrom === cwd() && menu().some((m) => m.kind !== "command");
         const names = (/^\/\S*$/.test(text()) || Boolean(skillAtCursor())) && menu().some((m) => m.kind === "command");
         const typingOn = (files || names) && menuDismissedFor() !== text();
         if (typingOn) staleSearch();
@@ -367,9 +423,18 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             return;
         }
         const tok = token();
-        const cwd = st()?.cwd ?? app.homeCwd;
+        const folder = cwd();
         // Home (no session yet) searches its folder's files.
-        if (tok && cwd) {
+        if (tok && folder) {
+            // Across a network the answer is a round trip away: meanwhile, the rows shown that still match narrow as
+            // you type (the answer then puts in what's best). None left: they stay, as before, rather than blink shut.
+            if (files && overLink(onId())) {
+                const narrowed = menu().filter((m) => m.kind !== "file" || inOrder(tok.query, m.path));
+                if (narrowed.length < menu().length && narrowed.some((m) => m.kind === "file")) {
+                    setMenu(narrowed);
+                    setMenuSel(0);
+                }
+            }
             // "Searching…" only for a search that's slow: a quick answer opens the menu with its rows.
             if (!typingOn) slowTimer = setTimeout(() => version === mentionVersion && !menu().length && setMenuStatus("loading"), 180);
             const sid = p.sessionId;
@@ -379,12 +444,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 try {
                     const [found, resources] = await Promise.all([
                         // Of the folder on the session's machine (another machine's, opened here: rpcFor).
-                        rpcFor(sid).call("fs.mentions", { cwd, query: tok.query }),
+                        rpcFor(onId()).call("fs.mentions", { cwd: folder, query: tok.query }),
                         hasResources && tok.query ? rpc.call("session.mcpResources", { id: sid!, query: tok.query }).catch(() => [] as McpResourceInfo[]) : Promise.resolve([] as McpResourceInfo[]),
                     ]);
                     if (version !== mentionVersion) return;
                     clearTimeout(slowTimer);
-                    rowsFrom = cwd;
+                    rowsFrom = folder;
                     const files = found.map((path) => ({ kind: "file" as const, path }));
                     const res = resources.map((r) => ({ kind: "resource" as const, res: r }));
                     // "server:" asks for that server's resources first; otherwise files lead.
@@ -406,7 +471,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     onCleanup(dismissMenu);
     // Home keeps its draft while switching projects. Invalidate both displayed
     // suggestions and in-flight replies immediately, independently of commands.list.
-    createEffect(on(() => st()?.cwd ?? app.homeCwd, () => updateMenu(false), { defer: true }));
+    createEffect(on(cwd, () => updateMenu(false), { defer: true }));
 
     const apply = (item: MenuItem, run: boolean) => {
         if (item.kind === "command" && item.mention) {
@@ -419,10 +484,13 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             dismissMenu();
             requestAnimationFrame(() => ta!.setSelectionRange(pos, pos));
         } else if (item.kind === "command") {
-            const next = `/${item.cmd.name}${item.cmd.args ? " " : ""}`;
-            setText(next);
+            // Typed in full, Enter runs one that takes nothing. Picked from part of its name, it's filled in with room
+            // to write after it (a skill's or a command's prompt), and Enter again sends it.
+            const whole = text().trim() === `/${item.cmd.name}`;
+            const runs = run && whole && !item.cmd.args;
+            setText(`/${item.cmd.name}${runs ? "" : " "}`);
             dismissMenu();
-            if (run && !item.cmd.args) void submit();
+            if (runs) void submit();
         } else {
             const tok = token();
             if (!tok || !ta) return;
@@ -447,17 +515,30 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** mod+shift held in the box: the send button shows the other. */
     const [flipped, setFlipped] = createSignal(false);
     const shown = () => followUp(flipped());
+    const composerBox: ComposerBox = {
+        text,
+        attachments,
+        offer: (target) => {
+            setCardTarget(() => target);
+            return () => setCardTarget((t) => (t === target ? undefined : t));
+        },
+        send: () => submit(),
+        focus: () => ta?.focus(),
+    };
     const submit = async (opposite = false) => {
-        if (connFor(p.sessionId) !== "open") return toast("Not sent: not connected");
+        if (connFor(onId()) !== "open") return toast("Not sent: not connected");
         const t = text();
         if (!canSend() || sending()) return;
+        // The card that's up takes what's in the box as its answer, not the agent.
+        const card = answering();
+        if (card && attachments().length && !card.attach) return toast("This answer can't take files", "warn");
         const picks = runPicks();
-        if (picks && (picks.length < 2 || !app.homeCwd)) return toast(picks.length < 2 ? "Pick 2–4 models, or turn off Compare" : "Choose a project folder first.", "warn");
+        if (picks && (picks.length < 2 || !app.homeCwd)) return toast(picks.length < 2 ? "Pick 2–4 models" : "Choose a project folder first", "warn");
         setSending(true);
         const submitted = draft.capture();
         const { attachments: atts } = submitted.draft;
         const sessionId = p.sessionId;
-        const sentComments = sessionId && !holdsComments() ? [...comments()] : [];
+        const sentComments = sessionId && !card && !holdsComments() ? [...comments()] : [];
         const message = withComments(t, sentComments);
         // A toast retry may finish after Home has unmounted too.
         const resizeAfterSend = whileMounted(() => requestAnimationFrame(resize));
@@ -477,9 +558,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         });
         // A plain message to a session that isn't working: on screen at once, the box cleared, as its turn will be; put
         // back if the send fails.
-        const quick = !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
+        const quick = !card && !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
         if (quick) sent();
-        const ok = picks ? await startRun({ path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode() }) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, sent, accepted: (id) => {
+        const opening = p.aside && !sessionId ? p.aside.open : undefined;
+        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : picks ? await startRun({ path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode() }) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // Sent: out of the box and the diff. Ones added meanwhile stay for the next message.
             if (sentComments.length) reviewComments.removeSent(id, sentComments);
@@ -578,11 +660,13 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 return;
             case "chat:cycleMode":
                 e.preventDefault();
-                void setMode(nextMode(mode(), bypassAllowed()));
+                // A side chat not opened yet has no mode to change.
+                if (p.aside && !p.sessionId) return;
+                void setMode(nextMode(mode(), bypassAllowed()), p.sessionId);
                 return;
             case "chat:submit":
                 e.preventDefault();
-                // Sending with the menu open takes the suggestion (and runs a command).
+                // Sending with the menu open takes the suggestion (and runs a command typed in full).
                 if (items.length) return apply(items[menuSel()] ?? items[0]!, true);
                 void submit();
                 return;
@@ -646,7 +730,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             return;
         }
         const pasted = e.clipboardData?.getData("text/plain") ?? "";
-        if (isLongPaste(pasted)) {
+        // A long paste becomes a file, but for a card whose answer can't take one.
+        if (isLongPaste(pasted) && (!answering() || answering()!.attach)) {
             e.preventDefault();
             setAttachments((list) => [...list, pastedText(pasted, list)]);
         }
@@ -663,10 +748,25 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             ta?.focus();
         });
     };
+    // Sent here from elsewhere (the terminal's Add to chat).
+    createEffect(on(composerAdd, (a) => {
+        if (!a || a.sessionId !== p.sessionId) return;
+        setComposerAdd(undefined);
+        if (a.attach) setAttachments((list) => [...list, a.attach!(list)]);
+        else setText((t) => (t.trim() ? `${t.trimEnd()}\n\n` : "") + a.text);
+        requestAnimationFrame(() => (resize(), ta?.focus()));
+    }, { defer: true }));
     /** The model this message goes to: the session's, or (Home) the one a new session starts with. */
-    const model = () => st()?.model ?? modelsFor(p.sessionId).flatMap((g) => g.models).find((m) => m.ref === settings().model);
-    /** Its CLI has no reviewer for auto mode (Antigravity): the mode menu says what auto does there. */
-    const autoAsks = () => Boolean(app.providers.find((pr) => pr.id === model()?.provider)?.agentCli?.autoAsks);
+    /**
+     * The model a new session starts on: the saved default, or what's picked with none (Automatic) when there's none or
+     * it names a provider that was removed or turned off. A session's own comes from it.
+     */
+    const savedRef = () => {
+        const ref = settings().model;
+        const listed = modelsFor(p.sessionId);
+        return ref && (!listed.length || !refLabel(ref, listed).unavailable) ? ref : (settings().autoModel ?? ref);
+    };
+    const model = () => st()?.model ?? modelsFor(p.sessionId).flatMap((g) => g.models).find((m) => m.ref === savedRef());
     // Run members are validated separately by the server; the default model is irrelevant.
     const readsPdf = () => Boolean(runPicks()) || model()?.supportsPdf !== false;
     // Unknown isn't text-only: only a model known to take no images is refused them.
@@ -682,7 +782,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (queueId === undefined || !p.sessionId || !handle) return;
         try {
             const r = await rpc.call("session.dequeue", { id: p.sessionId, queueId, edit });
-            if (!r.removed) toast("That message has already been sent", "info");
+            if (!r.removed) toast("Already sent", "info");
             else if (edit) handle.addDraft({ text: r.text ?? "", images: r.images, files: r.files });
         } catch (e) {
             reportError(e);
@@ -698,22 +798,25 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     };
 
     const placeholder = () => {
+        if (cardTarget()) return cardTarget()!.placeholder;
         if (shell()) return "Run a shell command";
         // A message doesn't wait for an idle compaction: it stops it and goes.
-        if (busy() && st()?.activity?.idle) return "Send a message to stop compacting and carry on…";
+        if (busy() && st()?.activity?.idle) return "Send to stop compacting…";
         if (busy()) return labels().placeholder;
         return p.placeholder ?? "Ask, plan, or describe a change…";
     };
-    const hasContent = () => Boolean(text().trim() || attachments().length || comments().length);
+    // Review comments don't go with a card's answer: alone, they're no answer.
+    const hasContent = () => Boolean(text().trim() || attachments().length || (!answering() && comments().length));
     /** While a turn runs: what Enter does now and what the steer-or-queue key does, in the box and on the send button. */
     const labels = () => followUpLabels({ mode: followUp(), steers: steers(), send: prefs.enterSends ? "Enter" : `${mod}+Enter`, other: shortcut("chat:submitOtherWay"), click: `${mod}-click`, who: st()?.model?.providerName });
-    const sendTitle = () => labels().title;
+    const sendTitle = () => answering()?.send ?? labels().title;
     /**
      * What the send button does, as a hint over it while it's pointed at (or focused): with a turn running, the key
      * that sends this way and the one that sends the other; with nothing written, the key that stops it.
      */
     const sendHint = (): [string, string][] | undefined => {
-        if (runPicks() || connFor(p.sessionId) !== "open") return undefined;
+        if (runPicks() || connFor(onId()) !== "open") return undefined;
+        if (answering() && hasContent()) return [[prefs.enterSends ? "Enter" : `${mod} Enter`, answering()!.send]];
         if (canStop(st()) && !hasContent()) {
             const k = shortcut("app:interrupt");
             return [[k === "Esc" ? "esc" : k ?? "", busy() ? "Stop" : "Pause the goal"]];
@@ -726,25 +829,17 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const otherKey = shortcutHint("chat:submitOtherWay");
         return [[enter, FOLLOW_UP_WORDS[shown()]], [otherKey || `${mod}-click`, FOLLOW_UP_WORDS[other]]];
     };
-    const canSend = createMemo(() => hasContent() && !blocked());
-    // The pickers open from their own button, left-aligned with it (design/glass placePop): above it in a
-    // session, at the bottom of the window; below it on Home, which has the page below it. Each flips if there's no room.
-    const menuSide = () => (p.variant === "home" ? "bottom" : "top");
-    // Home: the @ and / menu opens downward, from just under the card (over the strip under it), and is as tall as
-    // the window has room for there (CSS caps it as ever). The card grows as you write, so it follows the text.
-    createEffect(on([menuOpen, text], ([open]) => {
-        if (!open || p.variant !== "home") return;
-        requestAnimationFrame(() => {
-            const el = menuList;
-            if (!el?.isConnected || !box || !root) return;
-            const top = box.offsetTop + box.offsetHeight + 6;
-            el.style.setProperty("--menu-top", `${top}px`);
-            el.style.setProperty("--room", `${Math.max(140, window.innerHeight - root.getBoundingClientRect().top - top - 16)}px`);
-        });
-    }));
+    // An answer's files are the card's to judge (a question's PDF goes as a file whichever the model).
+    const canSend = createMemo(() => hasContent() && (Boolean(answering()) || !blocked()));
+    // The pickers open from their own button, left-aligned with it (design/glass placePop), above it: the composer is
+    // at the column's foot, on Home too. Each flips if there's no room.
+    const menuSide = () => "top" as const;
     const interactions = () => st()?.interactions ?? [];
     /** A sign-in's card is up for this put-off row: the row isn't shown beside its own card. */
     const signInCardUp = (watchId: string) => interactions().some((i) => i.kind === "signin" && signInCardFor(watchId, i));
+    const laterSignIns = () => (p.sessionId ? st()?.watches?.filter((w) => w.kind === "sign-in" && !signInCardUp(w.id)) ?? [] : []);
+    /** A tray sits on the box: its top corners square off to meet it. */
+    const attached = () => Boolean((p.sessionId && h() && stepsTrayShown(p.sessionId, h()!.view)) || (p.sessionId && st()?.queued.length) || laterSignIns().length);
     /** A turn runs, and no request card is up: what it's doing is the turn's live line (LiveLine.tsx), not a row here. */
     const working = () => Boolean(p.sessionId && busy() && !interactions().length && !far.asks?.(p.sessionId));
 
@@ -752,24 +847,25 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     // Worked out once, here: a prop like `open={a() && b()}` makes a memo each time it's read, and the pickers read it
     // from their listeners too (a click, the page's pointerdown), where nothing owns it: each was kept for good, and with
     // it this composer and its conversation (ui/Popover.tsx).
-    const modelOpen = createMemo(() => modelPickerOpen() && pane.focused());
-    const modeOpen = createMemo(() => modePickerOpen() && pane.focused());
+    const modelOpen = createMemo(() => modelPickerOpen() && keysHere(pane));
+    const modeOpen = createMemo(() => modePickerOpen() && keysHere(pane));
     const pickers = () => (
-        <>
+        // A side chat not opened yet: its model and mode come with it.
+        <Show when={!p.aside || p.sessionId}>
             <ModelPicker
-                sessionId={p.sessionId} current={st()?.model} currentRef={settings().model} open={modelOpen()} setOpen={setModelPickerOpen} placement={menuSide()} compare={p.sessionId ? undefined : p.compare}
+                sessionId={p.sessionId} ownOnly={Boolean(p.aside)} current={st()?.model} currentRef={savedRef()} open={modelOpen()} setOpen={setModelPickerOpen} placement={menuSide()} compare={p.sessionId ? undefined : p.compare}
                 effort={st() ? st()!.effort : settings().effort} fast={st() ? st()!.fastMode : settings().fastMode} busy={st()?.busy && !st()?.activity?.idle}
             />
-            <ModePicker mode={mode()} bypassAllowed={bypassAllowed()} autoAsks={autoAsks()} open={modeOpen()} setOpen={setModePickerOpen} placement={menuSide()} />
-        </>
+            <ModePicker sessionId={p.sessionId} mode={mode()} bypassAllowed={bypassAllowed()} open={modeOpen()} setOpen={setModePickerOpen} placement={menuSide()} />
+        </Show>
     );
     // The model a turn would use: listed, else the configured reference's id (a model not in the list yet).
-    const meterModel = () => model() ?? refModel(settings().model);
-    const meter = () => <ComposerMeter sessionId={p.sessionId} provider={st()?.model?.provider ?? settings().model?.split(":")[0]} model={meterModel()} home={p.variant === "home"} />;
+    const meterModel = () => model() ?? refModel(savedRef());
+    const meter = () => <ComposerMeter sessionId={p.sessionId} provider={st()?.model?.provider ?? savedRef()?.split(":")[0]} model={meterModel()} home={p.variant === "home"} aside={Boolean(p.aside)} />;
     return (
         <div
             ref={root}
-            class={`composer v-${p.variant ?? "session"} ${shell() ? "shell" : ""} ${dragging() ? "dragging" : ""} ${working() ? "running" : ""} ${expanded() ? "expanded" : ""} ${expanded() || overflows() ? "expandable" : ""}`}
+            class={`composer-root v-${p.variant ?? "session"} ${p.aside ? "aside" : ""} ${shell() ? "shell" : ""} ${dragging() ? "dragging" : ""} ${working() ? "running" : ""} ${expanded() ? "expanded" : ""} ${expanded() || overflows() ? "expandable" : ""}`}
             onDragEnter={(e) => {
                 if (!e.dataTransfer?.types.includes("Files")) return;
                 dragDepth++;
@@ -794,18 +890,21 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             }}
         >
             {/* One at a time (each card takes the number keys and Esc): what this computer asks for a session on a server comes first. */}
-            <Show
-                when={far.asks?.(p.sessionId ?? "")}
-                fallback={
-                    <Show when={p.sessionId && interactions().length}>
-                        <InteractionTab sessionId={p.sessionId!} items={interactions()} />
-                    </Show>
-                }
-            >
-                {(a) => <InteractionTab sessionId={a().id} items={a().items} />}
-            </Show>
+            <ComposerBoxContext.Provider value={composerBox}>
+                <Show
+                    when={far.asks?.(p.sessionId ?? "")}
+                    fallback={
+                        <Show when={p.sessionId && interactions().length}>
+                            <InteractionTab sessionId={p.sessionId!} items={interactions()} />
+                        </Show>
+                    }
+                >
+                    {(a) => <InteractionTab sessionId={a().id} items={a().items} />}
+                </Show>
+            </ComposerBoxContext.Provider>
+            <div class="composer-stack">
             <Show when={menuOpen()}>
-                <div class={`composer-menu ${menu().some((m) => m.kind !== "command") ? "files" : ""}`} ref={menuList} id={menuId} role="listbox" aria-label="Composer suggestions" aria-busy={menuStatus() === "loading"}>
+                <div class={`suggest menu ${menu().some((m) => m.kind !== "command") ? "files" : ""}`} ref={menuList} id={menuId} role="listbox" aria-label="Composer suggestions" aria-busy={menuStatus() === "loading"}>
                     <For each={menu()}>
                         {(item, i) => (
                             <button
@@ -813,10 +912,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                                 role="option"
                                 aria-selected={i() === menuSel()}
                                 tabIndex={-1}
-                                class={`cm-item ${i() === menuSel() ? "sel" : ""}`}
+                                class={`suggest-item ${i() === menuSel() ? "sel" : ""}`}
+                                data-active={i() === menuSel() || undefined}
                                 onMouseDown={(e) => {
                                     e.preventDefault();
-                                    apply(item, true);
+                                    // A click fills it in; it's sent from the box.
+                                    apply(item, false);
                                 }}
                                 onMouseMove={() => setMenuSel(i())}
                             >
@@ -824,21 +925,19 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                                     <Match when={item.kind === "command" && item}>
                                         {(c) => (
                                             <>
-                                                <span class={`cm-icon ${c().cmd.skill ? "skill" : ""}`}>
-                                                    <Show when={c().cmd.skill} fallback={<Slash size={13} />}>
-                                                        <Sparkles size={13} />
-                                                    </Show>
-                                                </span>
-                                                <span class="cm-name mono">
+                                                <Show when={c().cmd.skill} fallback={<Slash size={13} class="suggest-icon" />}>
+                                                    <Sparkles size={13} class="suggest-icon" />
+                                                </Show>
+                                                <span class="suggest-name">
                                                     {c().mention ? "$" : ""}
                                                     {c().cmd.name}
-                                                    <Show when={c().cmd.args && !c().mention}>
-                                                        <span class="cm-args"> {c().cmd.args}</span>
-                                                    </Show>
                                                 </span>
+                                                <Show when={c().cmd.args && !c().mention}>
+                                                    <span class="suggest-args">{c().cmd.args}</span>
+                                                </Show>
                                                 {/* /compact and the like answer without the model: what's attached would be lost, so the server refuses it. */}
-                                                <Show when={c().cmd.noAttachments && !c().mention && attachments().length} fallback={<span class="cm-desc truncate">{c().cmd.description}</span>}>
-                                                    <span class="cm-desc cm-warn truncate">Doesn't take attachments: send them on their own</span>
+                                                <Show when={c().cmd.noAttachments && !c().mention && attachments().length} fallback={<span class="suggest-desc">{c().cmd.description}</span>}>
+                                                    <span class="suggest-desc warn">Send attachments on their own</span>
                                                 </Show>
                                             </>
                                         )}
@@ -846,22 +945,20 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                                     <Match when={item.kind === "resource" && item}>
                                         {(r) => (
                                             <>
-                                                <span class="cm-icon" title="MCP resource">
-                                                    <Database size={13} />
-                                                </span>
-                                                <span class="cm-name mono truncate">
+                                                <Database size={13} class="suggest-icon" aria-label="MCP resource" />
+                                                <span class="suggest-name truncate">
                                                     {r().res.server}:{r().res.uri}
                                                 </span>
-                                                <span class="cm-desc truncate">{r().res.title ?? (r().res.name !== r().res.uri ? r().res.name : r().res.description)}</span>
+                                                <span class="suggest-desc">{r().res.title ?? (r().res.name !== r().res.uri ? r().res.name : r().res.description)}</span>
                                             </>
                                         )}
                                     </Match>
                                     <Match when={item.kind === "file" && item}>
                                         {(f) => (
                                             <>
-                                                <span class="cm-icon">{f().path.endsWith("/") ? <Folder size={14} /> : <FileText size={14} />}</span>
-                                                <span class="cm-name truncate">{fileName(f().path)}</span>
-                                                <span class="cm-dir truncate">{fileDir(f().path)}</span>
+                                                {f().path.endsWith("/") ? <Folder size={13} class="suggest-icon" /> : <FileText size={13} class="suggest-icon" />}
+                                                <span class="suggest-name file truncate">{fileName(f().path)}</span>
+                                                <span class="suggest-desc">{fileDir(f().path)}</span>
                                             </>
                                         )}
                                     </Match>
@@ -870,7 +967,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         )}
                     </For>
                     <Show when={menuStatus()}>
-                        <div class="cm-status" role="status">
+                        <div class="suggest-empty" role="status">
                             {menuStatus() === "loading" ? "Searching…" : menuStatus() === "empty" ? (searchedResources() ? "No matching files or resources" : "No matching files") : menuStatus() === "no-skills" ? (
                                 <>No skills yet. Add one as <span class="mono">&lt;name&gt;/SKILL.md</span> in <span class="mono">~/.cavvy/skills</span> or the project's <span class="mono">.cavvy/skills</span>.</>
                             ) : "Could not search files"}
@@ -878,53 +975,45 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                     </Show>
                 </div>
             </Show>
-            <Show when={p.sessionId ? h() : undefined}>{(handle) => <StepsTray sessionId={p.sessionId!} view={handle().view} />}</Show>
-            <Show when={p.sessionId && st()?.queued.length}>
-                <QueueTab sessionId={p.sessionId!} state={st()!} dequeue={(i, edit) => void dequeue(i, edit)} />
-            </Show>
             <Show when={draft.stashes().length}>
                 <StashTray items={draft.stashes()} box={() => ta} onRestore={restoreStash} onDiscard={discardStash} />
             </Show>
-            {/* Sign-ins put off with Later: a strip of its own above the box, until each is signed in or dismissed. Not the one whose card is up. */}
-            <Show when={p.sessionId ? st()?.watches?.filter((w) => w.kind === "sign-in" && !signInCardUp(w.id)) : undefined}>
-                {(items) => (
-                    <Show when={items().length}>
-                        <div class="si-later card-surface" role="status">
-                            <For each={items()}>
-                                {(w) => {
-                                    // A session on a server doesn't know what this machine calls it: the window does.
-                                    const what = putOffSignIn(w.label, machine);
-                                    return (
-                                        <div class="si-later-row" title={w.label}>
-                                            {/* The service's own mark where there is one; a key for the rest (and for several at once). */}
-                                            <Show when={signInMark(w.id)} fallback={<KeyRound size={14} class="si-later-icon" />}>
-                                                {(mark) => <ProviderIcon id={mark()} size={15} class="si-later-icon" />}
-                                            </Show>
-                                            <span class="si-later-what truncate">
-                                                {what.name}
-                                                <span class="si-later-why">
-                                                    Not signed in
-                                                    <Show when={what.on}>
-                                                        {" on "}
-                                                        <span class="mono">{what.on}</span>
-                                                    </Show>
-                                                </span>
-                                            </span>
-                                            <button class="pbtn sm" onClick={() => { signInPressed.at = Date.now(); void rpc.call("session.signIn", { id: p.sessionId!, watchId: w.id }).catch(reportError); }}>
-                                                Sign in
-                                            </button>
-                                            <button class="hb sm" title="Dismiss" aria-label={`Dismiss: ${w.label}`} onClick={() => void rpc.call("session.stopWatch", { id: p.sessionId!, watchId: w.id }).catch(reportError)}>
-                                                <X size={14} />
-                                            </button>
-                                        </div>
-                                    );
-                                }}
-                            </For>
-                        </div>
-                    </Show>
-                )}
-            </Show>
-            <div class="composer-box card-surface" ref={box}>
+            <div class="trays">
+                <Show when={p.sessionId ? h() : undefined}>{(handle) => <StepsTray sessionId={p.sessionId!} view={handle().view} />}</Show>
+                <Show when={p.sessionId && st()?.queued.length}>
+                    <QueueTab sessionId={p.sessionId!} state={st()!} dequeue={(i, edit) => void dequeue(i, edit)} />
+                </Show>
+                {/* Sign-ins put off with Later: a tray each above the box, until each is signed in or dismissed. Not the one whose card is up. */}
+                <For each={laterSignIns()}>
+                    {(w) => {
+                        // A session on a server doesn't know what this machine calls it: the window does.
+                        const what = putOffSignIn(w.label, machine);
+                        return (
+                            <div class="tray tray-signin" role="status" title={w.label}>
+                                {/* The service's own mark where there is one; a key for the rest (and for several at once). */}
+                                <Show when={signInMark(w.id)} fallback={<KeyRound size={14} />}>
+                                    {(mark) => <ProviderIcon id={mark()} size={14} />}
+                                </Show>
+                                <span class="tray-text">
+                                    <b>{what.name}</b> Not signed in
+                                    <Show when={what.on}>
+                                        {" on "}
+                                        <span class="mono">{what.on}</span>
+                                    </Show>
+                                </span>
+                                <button type="button" class="btn btn-sm" onClick={() => { signInPressed.at = Date.now(); void rpc.call("session.signIn", { id: p.sessionId!, watchId: w.id }).catch(reportError); }}>
+                                    Sign in
+                                </button>
+                                <button type="button" class="icon-btn icon-btn-sm" title="Dismiss" aria-label={`Dismiss: ${w.label}`} onClick={() => void rpc.call("session.stopWatch", { id: p.sessionId!, watchId: w.id }).catch(reportError)}>
+                                    <X size={13} />
+                                </button>
+                            </div>
+                        );
+                    }}
+                </For>
+            </div>
+            <div class="composer-box card-surface" classList={{ composer: true, "composer-attached": attached() }} data-dropping={dragging() || undefined} ref={box}>
+                {p.lead}
                 <Show when={p.sessionId ? st()?.goal : undefined}>
                     {(goal) => <GoalTab sessionId={p.sessionId!} goal={goal()} />}
                 </Show>
@@ -938,7 +1027,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 <Show when={comments().length}>
                     <ReviewCommentChips
                         items={comments()}
-                        held={holdsComments() ? "Review comments wait: commands and shell lines don't take them" : undefined}
+                        held={holdsComments() ? "Comments wait: commands don't take them" : undefined}
                         onOpen={(c) => setReview({ path: c.path })}
                         onRemove={(c) => reviewComments.remove(p.sessionId!, [c.id])}
                         onClear={() => reviewComments.remove(p.sessionId!, comments().map((c) => c.id))}
@@ -947,18 +1036,17 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 <Show when={attachments().length}>
                     <AttachmentChips items={attachments()} readsPdf={readsPdf()} blocked={blocked()} onRemove={(i) => setAttachments((list) => list.filter((_, j) => j !== i))} onToText={toText} />
                 </Show>
-                <div class="composer-input">
+                <div class="composer-field" classList={{ marked: Boolean(marked()) }}>
                     <Show when={shell()}>
-                        <span class="shell-badge" title="Runs in your shell; the output is shared with the model">
-                            <SquareTerminal size={14} />
+                        <span class="shell-badge" title="Runs in your shell; the model sees the output">
+                            <SquareTerminal size={13} />
                         </span>
                     </Show>
-                    <div class="composer-field" classList={{ marked: Boolean(marked()) }}>
                         <Show when={marked()}>
                             {(m) => (
                                 <div ref={mirror} class="composer-mirror" aria-hidden="true">
-                                    <For each={m().pieces}>{(piece) => (piece.kind ? <span class={`ctok ${piece.kind}`}>{piece.text}</span> : piece.text)}</For>
-                                    <Show when={m().hint}>{(hint) => <span class="ctok-hint">{hint()}</span>}</Show>
+                                    <For each={m().pieces}>{(piece) => (piece.kind ? <span class={piece.kind === "skill" ? "hl-skill" : "hl-cmd"}>{piece.text}</span> : piece.text)}</For>
+                                    <Show when={m().hint}>{(hint) => <span class="hl-hint">{hint()}</span>}</Show>
                                     {/* A last line that's empty is a line in the textarea too. */}
                                     {"\u200b"}
                                 </div>
@@ -966,6 +1054,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         </Show>
                         <textarea
                             ref={ta}
+                            class="composer-input"
+                            data-shell={shell() || undefined}
                             rows={1}
                             style={{ "--column-h": columnHeight() }}
                             value={text()}
@@ -989,7 +1079,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                             onBlur={() => setFlipped(false)}
                             onPaste={onPaste}
                             onClick={() => updateMenu()}
-                            onScroll={syncMirror}
+                            onScroll={() => fieldMoved()}
                             aria-label="Message"
                             role="combobox"
                             aria-autocomplete="list"
@@ -998,7 +1088,20 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                             aria-controls={menuOpen() ? menuId : undefined}
                             aria-activedescendant={menu().length ? `${menuId}-${menuSel()}` : undefined}
                         />
-                    </div>
+                        {/* Past its modest height the text scrolls: this opens it large (and closes it again). */}
+                        <Show when={expanded() || overflows()}>
+                            <button
+                                class="icon-btn icon-btn-sm composer-expand"
+                                title={withShortcut(expanded() ? "Collapse" : "Expand", "chat:expand")}
+                                aria-label={expanded() ? "Collapse the message box" : "Expand the message box"}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => toggleExpanded()}
+                            >
+                                <Show when={expanded()} fallback={<Maximize2 size={13} />}>
+                                    <Minimize2 size={13} />
+                                </Show>
+                            </button>
+                        </Show>
                 </div>
                 <div ref={bar} class="composer-bar">
                     <input
@@ -1013,13 +1116,11 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                             input.value = "";
                         }}
                     />
-                    <button class="cb" title="Attach files" aria-label="Attach files" onClick={() => fileInput?.click()}>
-                        <Plus size={17} />
+                    <button class="icon-btn bar-attach" title="Attach files" aria-label="Attach files" onClick={() => fileInput?.click()}>
+                        <Plus size={16} />
                     </button>
                     {pickers()}
-                    <span class="grow" />
-                    {/* Home has no context yet: only a plan near its limit shows, here. In a session the context is under the card. */}
-                    <Show when={p.variant === "home"}>{meter()}</Show>
+                    <span class="composer-spacer" />
                     <span class="send-wrap">
                     <Show when={sendHint()}>
                         {(rows) => (
@@ -1027,7 +1128,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                                 <For each={rows()}>
                                     {([key, what]) => (
                                         <span class="sh-row">
-                                            <kbd>{key}</kbd>
+                                            <kbd class="kbd">{key}</kbd>
                                             <span>{what}</span>
                                         </span>
                                     )}
@@ -1039,50 +1140,34 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         when={canStop(st()) && !hasContent()}
                         fallback={
                             <button
-                                class={`send ${(runPicks()?.length ?? 0) >= 2 ? "wide" : ""} ${busy() ? `mid-${shown()}` : ""}`}
-                                disabled={connFor(p.sessionId) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
+                                class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
+                                disabled={connFor(onId()) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
                                 onClick={(e) => void submit(busy() && isMod(e))}
-                                title={connFor(p.sessionId) !== "open" ? "Not connected" : runPicks() ? "Each model gets this prompt in a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
-                                aria-description={connFor(p.sessionId) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
-                                aria-label={runPicks() ? `Send to ${runPicks()!.length} models` : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
+                                title={connFor(onId()) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
+                                aria-description={connFor(onId()) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
+                                aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : answering() ? answering()!.send : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
                             >
                                 <Show when={(runPicks()?.length ?? 0) >= 2}><span>Send to {runPicks()!.length} models</span></Show>
-                                <Show when={busy()} fallback={shell() ? <SquareTerminal size={16} stroke-width={2.25} /> : <ArrowUp size={17} stroke-width={2.4} />}>
-                                    {shown() === "steer" ? <CornerDownRight size={16} stroke-width={2.4} /> : <ListEnd size={16} stroke-width={2.4} />}
+                                {/* Answering the card that's up: a plain send, not a steer or a queue. */}
+                                <Show when={busy() && !answering()} fallback={shell() ? <SquareTerminal size={16} stroke-width={2.2} /> : <ArrowUp size={16} stroke-width={2.2} />}>
+                                    {shown() === "steer" ? <CornerDownRight size={16} stroke-width={2.2} /> : <ListEnd size={16} stroke-width={2.2} />}
                                 </Show>
                             </button>
                         }
                     >
-                        <button class="send stop" onClick={() => interrupt(p.sessionId)} aria-label={busy() ? "Stop" : "Pause the goal"} aria-keyshortcuts="Escape">
-                            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                                <rect x="1" y="1" width="10" height="10" rx="2.5" fill="currentColor" />
-                            </svg>
+                        <button class="send-btn send-stop" onClick={() => interrupt(p.sessionId)} aria-label={busy() ? "Stop" : "Pause the goal"} aria-keyshortcuts="Escape">
+                            <Square size={11} fill="currentColor" stroke-width={0} />
                         </button>
                     </Show>
                     </span>
                 </div>
-                {/* Past its modest height the text scrolls: this opens it large (and closes it again). */}
-                <Show when={expanded() || overflows()}>
-                    <button
-                        class="cb c-expand"
-                        title={withShortcut(expanded() ? "Collapse" : "Expand", "chat:expand")}
-                        aria-label={expanded() ? "Collapse the message box" : "Expand the message box"}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => toggleExpanded()}
-                    >
-                        <Show when={expanded()} fallback={<Maximize2 size={14} />}>
-                            <Minimize2 size={14} />
-                        </Show>
-                    </button>
-                </Show>
             </div>
-            {/* How full the context is: a few quiet words under the card, at its far end. */}
-            <Show when={p.variant !== "home"}>
-                <div class="composer-under">{meter()}</div>
-            </Show>
-            <Show when={p.strip}>
-                <div class="composer-strip">{p.strip}</div>
-            </Show>
+            </div>
+            {/* How full the context is (Home: only a plan near its limit), a few quiet words under the card; then what Home puts at its far end. */}
+            <div class="composer-under">
+                {meter()}
+                {p.under}
+            </div>
         </div>
     );
 }

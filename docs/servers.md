@@ -1,6 +1,6 @@
 # Servers
 
-Cavvy can run on another machine and be used from this one: a VPS, a build box, anything running Linux that you reach with `ssh`. The sessions, the agent CLIs, the files and the commands are all on the server, and they keep going when your laptop sleeps or the connection drops.
+Cavvy can run on another machine and be used from this one: a VPS, a build box, a Mac mini, anything running Linux or macOS that you reach with `ssh`. The sessions, the agent CLIs, the files and the commands are all on the server, and they keep going when your laptop sleeps or the connection drops.
 
 ```bash
 cavvy servers add box me@box.example     # connect, put Cavvy there, start it
@@ -11,7 +11,7 @@ cavvy gui --server box                   # the server's GUI, in your browser
 
 `--port` and `--identity <file>` say how to connect when that isn't in your SSH config. Everything else in `~/.ssh/config` applies (a `Host` alias, `ProxyJump`, your agent): Cavvy runs the system's `ssh`.
 
-A server needs Linux on x64 or arm64 with glibc (so not Alpine), about 400 MB of disk, and nothing installed beforehand. Your login shell there has to be sh, bash, zsh, dash or ksh (not csh or tcsh). Only put credentials on a server that you'd accept an agent using: agents there run as the user you signed in as, so they can read what that user can.
+A server needs Linux on x64 or arm64 with glibc (so not Alpine), or a Mac with Apple silicon ([a Mac as a server](#a-mac-as-a-server)); about 400 MB of disk; and nothing installed beforehand. Your login shell there has to be sh, bash, zsh, dash or ksh (not csh or tcsh). Only put credentials on a server that you'd accept an agent using: agents there run as the user you signed in as, so they can read what that user can.
 
 ## Adding a server
 
@@ -21,9 +21,22 @@ A CLI that's installed there and not signed in is offered at once: `Sign in to C
 
 API keys for the server are added there too (`cavvy --server box auth add`, or Settings in its GUI) and are kept in a file only your user there can read.
 
-You're offered a one-time copy of this machine's settings, memory, skills and commands (`--copy` or `--no-copy` to answer ahead). Nothing already on the server is replaced, and Cavvy says what the server took.
+When it's added you're asked `Keep box in sync with this machine?` (`Sync box with this Mac?` in the desktop app; `--sync` or `--no-sync` to answer ahead; afterwards the sync button beside it in the Machines menu, or `cavvy servers sync box --on` / `--off`). With sync on, while the desktop app is open and connected to it (or whenever you run `cavvy servers sync [name]`), the server is kept level with this machine:
 
-While the desktop app is open and connected to the server, your skills and commands stay the same there as here, copy or not (so the app's copy leaves them out): one you add, change or delete here is added, changed or deleted there within a few seconds. A skill or command that's the server's own (one an agent there made, or one you changed there) is left as it is. A file named like a key, or with a key of a known format in it, stays here, as in the copy.
+- **Files:** skills (`~/.cavvy/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`), commands (`~/.cavvy/commands`, `~/.claude/commands`), custom agents (`~/.cavvy/agents`, `~/.claude/agents`, `~/.cavvy/agent-memory`), user memory and rules (`~/.cavvy/CAVVY.md`, `~/.claude/CLAUDE.md`, `~/.claude/rules`, `~/.codex/AGENTS.md`, `~/.codex/AGENTS.override.md`), themes (`~/.cavvy/themes`), and keybindings (`~/.cavvy/keybindings.json`). Up to 3,000 files and 20 MB a sync, no file over 1 MB: past that, the smallest skills, agents and files go first, and the biggest skill gets what room is left, so part of it may be missing on the server.
+- **Settings, plugins and providers:** portable Cavvy settings, plain permission rules and portable MCP servers, remote plugin marketplaces and user-scoped plugins, non-local custom API providers, Vertex metadata, which agent CLIs and Cavvy-managed named accounts you use, each CLI's environment variables, and its named copies (Claude Code · OpenRouter: their name, models and variables; their path and arguments are each machine's).
+- **API keys and secrets:** your Cavvy API keys, search keys, remote MCP server secrets (`env`/`headers`) and the CLIs' secret variables. On the server they're in a file under `~/.cavvy` that your user there can read, and sessions there run in Bypass, so an agent there can read them too.
+- **Agent CLIs:** one you use here that the server lacks is installed there with its own installer (Claude Code, Codex, OpenCode, Grok Build, Antigravity), in the background. A failed install isn't tried again until the server's Cavvy restarts (an update does that): meanwhile Settings → Providers shows **Install** for it, which runs the installer in a terminal you can watch. Signing it in is still yours: **Sign in** in the same place. That table has a column for each machine, and it's the same in a window on this machine or on a server; a sign-in on this machine or another server, started in a window on a server, runs in a terminal on this machine.
+
+Turning sync off takes the keys and secrets sync put there off the server (a key you changed on the server stays) and leaves the rest as it is. A server that can't be reached keeps them until it's next reached. Removing a server takes them off first when it's reachable. Sessions there that used one of those keys say `No API key for …` on their next request.
+
+Two of your computers can sync the same server. It keeps what both send: each computer's skills, settings and keys are there, and nothing on a computer changes, since sync only goes to the server. When both have the same thing (a skill, a setting, a key for one provider, one CLI's variables, which go together) in different versions, the server has the most recent change: a computer sends something again only once it changed there, so the other one doesn't put its own back. A computer that starts syncing adds what the server lacks and leaves what the other sent. Something goes from the server once neither computer has it. Removing the server from a computer lets go of what only that computer sent: the next sync from the other takes its settings and keys off (its files stay, as files always do).
+
+A server you haven't answered for (one added before sync could be turned on) gets your skills and commands, as servers always did, and nothing else.
+
+What a server has of its own (or a synced file or setting you changed there) is left as it is; machine-local settings (`permissions.defaultMode`, `sandbox`, `browser`, `simulator`, `editor`, `hooks`, `statusLine`, `env`) stay local to each machine. So does what couldn't work on a server: an MCP server that runs a program from this machine (`node server.js`) or sits at a local address, and a model server on this machine. A file named like a key, or with a key of a known format in it, never syncs.
+
+**CLI subscription sign-ins never sync:** Cavvy never reads, copies or sends Claude Code's, Codex's or other CLIs' own sign-in credentials, nor a CLI variable that signs it in (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or one holding a sign-in token). Sync mirrors your enabled CLIs and managed named account layout, and each server keeps its own independent login (`cavvy servers login <name> [cli] [--account <id>]`, or Settings → Providers on the server).
 
 Never copied: keys and sign-ins, hooks and the status line (they're commands, and would run there), and the permission mode. Permission rules and MCP servers can have a key written into them anywhere (an address's path, an option's value), so they go only when every word in them reads as a name: a rule of plain words with no options in it (`Bash(npm run lint:*)`), and an MCP server that's just a package to run (`npx -y @scope/server`) or a public address with a plain path. A long run of letters and digits, or groups of them, reads as a key and stays. A password that's an ordinary word can't be told from a command's own words, so look through your rules for one before you copy. The rest stay, and Cavvy says how many; add those on the server yourself (`cavvy --server box mcp add …`). A memory, skill or command file is left out when it's named like a key file or has a key of a known format in it.
 
@@ -36,8 +49,34 @@ What can go wrong, and what you see:
 | Your key needs its passphrase, and no agent holds it | `This key needs its passphrase. Add it to ssh-agent, then retry.`, with the `ssh-add` command. Cavvy never asks for a passphrase or a password. |
 | First connection | Its key's fingerprint, and `Trust <host>?`. Only the key you were shown is saved: to your `known_hosts`, or to Cavvy's own list when your SSH config keeps no keys for that host. Without a terminal to ask at, nothing is trusted. |
 | Its key changed | `<host>'s identity changed.`, with the `ssh-keygen -R` command that removes the old one. Cavvy never accepts a changed key itself. |
-| It can't run Cavvy | `Cavvy can't run on <host>:` and why (not Linux, the processor, musl, no room). |
+| It can't run Cavvy | `Cavvy can't run on <host>:` and why (not Linux or macOS, the processor, an Intel Mac, musl, no room). |
 | The copy arrived changed, or doesn't start there | It says so, and nothing is installed. |
+
+## A Mac as a server
+
+A Mac is added like any other server, and is the one kind that can do iOS and Mac work by itself: Xcode builds, and its own Simulator, with nobody at it.
+
+```bash
+cavvy servers add mini me@mini.example
+```
+
+What it needs:
+
+- **Apple silicon.** An Intel Mac is refused.
+- **Remote Login** turned on (System Settings → General → Sharing), so `ssh` reaches it.
+- **Xcode, opened once at the Mac's screen**, for iOS and Mac work. Cavvy doesn't install Xcode. macOS asks at the screen whether a newly installed Xcode may run, and Xcode installs the rest of itself there; until then its tools don't run over SSH. `cavvy servers check` says which of these is missing:
+
+  | | |
+  |---|---|
+  | `Xcode isn't installed there` | Install it on the Mac (the App Store, or Apple's developer downloads). |
+  | `Xcode there hasn't been opened yet` | Open it once at the Mac's screen (or over Screen Sharing) and let it finish. |
+  | `No iOS simulator there` | On the Mac: `xcodebuild -downloadPlatform iOS`. It needs no Apple Account. |
+
+- **An administrator, once, for starting at boot.** See [keeping it running](#keeping-it-running-and-updating).
+
+A session on a Mac server has the simulator tools, and they use that Mac's own simulators (not your Mac's): the session's Simulator tab shows the device there. Agent CLIs sign in there as on any server (`cavvy servers login mini`); the Mac's keychain isn't used.
+
+While a session there is working, Cavvy keeps the Mac from going to sleep for being idle, so a Mac mini on its default settings doesn't stop a build part way. Once nothing is working it sleeps as it's set to, and a sleeping Mac can't be reached: if you want it there whenever you connect, turn sleep off in its settings.
 
 ## Having an agent set one up
 
@@ -77,9 +116,9 @@ A `LocalForward` in your SSH config for that host is opened along with Cavvy's o
 
 ### In the desktop app
 
-Under a new session's composer, the machine it will run on (**This Mac ▾**) lists your machines: this one and each server. **Add server…** asks for a name, an address (`user@host`) and, if ssh wouldn't find it by itself, a key file; it then does what `cavvy servers add` does: shows the server's key when this machine hasn't seen it, puts Cavvy there, offers the one-time copy, and says what the server lacks.
+Under a new session's composer, the machine it will run on (**This Mac ▾**) lists your machines: this one and each server. **Add server…** asks for a name, an address (`user@host`) and, if ssh wouldn't find it by itself, a key file; it then does what `cavvy servers add` does: shows the server's key when this machine hasn't seen it, puts Cavvy there, asks whether to keep it in sync with this machine, and says what the server lacks.
 
-The sidebar is one list of every machine's sessions. One on a server says which under its title (`box · my-app`); one on this machine doesn't. A click opens any of them. What a row offers (rename, pin, settle, archive, delete, and Undo) works whichever machine the session is on. Grouped by project, a folder on a server is its own project, named with the server. Archiving a session that works in a worktree from another machine's window keeps the worktree and says so; a window on its own machine asks whether to remove it.
+The sidebar is one list of every machine's sessions. One on a server says which under its title (`box · my-app`); one on this machine doesn't. A click opens any of them. What a row offers (rename, regenerate title, pin, settle, snooze, never auto-settle, archive, delete, and Undo) works whichever machine the session is on. Grouped by project, a folder on a server is its own project, named with the server. Archiving a session that works in a worktree from another machine's window keeps the worktree and says so; a window on its own machine asks whether to remove it.
 
 A new session starts on the machine named first in the strip under its composer (**This Mac**, or a server's name): pick another there. The model you had picked goes with you, with its effort and fast mode, when the other machine has that model and can run it that way (they become its defaults, as a pick made there would); otherwise that machine's own show. The permission mode is always the machine's own. Starting a session on a server takes the window to that server: while it's there, the folders, models and settings the window shows are that server's.
 
@@ -91,9 +130,11 @@ A click on a server's session in the sidebar opens it in the window you're in, w
 
 To list a server's sessions this machine stays connected to it, as a window on it would: a Cavvy there that isn't running (the server rebooted) is started, one you stopped is left stopped, and nothing is installed or updated. When a session on a machine other than the open one's finishes or needs you, the notification names the machine first (`box: Fix the login test`), and a click on it opens that session.
 
-What a window on a server doesn't have: the desktop app's own browser pane and the Finder (choosing a folder uses Cavvy's own list of the server's folders; Reveal isn't offered). The Browser tool there needs a Chrome on the server.
+What a window on a server doesn't have: the Finder (choosing a folder uses Cavvy's own list of the server's folders; Reveal isn't offered). The Browser pane uses your Mac's own desktop browser while the desktop app is connected ([below](#your-macs-browser-from-a-server)), and falls back to a Chrome on the server when the app isn't connected.
 
-If the connection drops, the window keeps what it shows and says why beside `Reconnecting…`; it comes back by itself. A message you send while it's down stays in the box. When getting back needs you, the window asks: the server's key is one this machine hasn't seen (**Trust**), the Cavvy there is another version (**Update**, which asks first if that would stop work there), or Cavvy there was stopped on purpose (**Start**: a window never starts it again by itself). The same goes for a server's session opened in a window on another machine: it shows `Reconnecting…` while its server can't be reached, and comes back by itself; when the server needs your word first, the banner says why and offers to go to that server, where it's asked. Opening one while its server can't be reached says why, and a click tries again. Its Browser and Simulator are seen in a window on its server: their panes offer one.
+On a slow link (a phone's, say) a server's session works as on a fast one, only slower: the diff reader shows the first files while the rest come as you scroll to them, and images in the transcript come as small previews until you open one. A connection that's busy isn't taken for one that's gone.
+
+If the connection drops, the window keeps what it shows and says why beside `Reconnecting…`; it comes back by itself. A message you send while it's down stays in the box. When getting back needs you, the window asks: the server's key is one this machine hasn't seen (**Trust**), the Cavvy there is another version (**Update**, which asks first if that would stop work there), or Cavvy there was stopped on purpose (**Start**: a window never starts it again by itself). The same goes for a server's session opened in a window on another machine: it shows `Reconnecting…` while its server can't be reached, and comes back by itself; when the server needs your word first, the banner says why and offers to go to that server, where it's asked. Opening one while its server can't be reached says why, and a click tries again. Its Browser and Simulator panes work both in a window on that server and in a window on This Mac.
 
 Removing a server (the bin beside it, from a window that isn't on it) forgets it here at once and then signs this machine out there; Cavvy and the sessions on the server stay. **Undo** puts it back.
 
@@ -101,7 +142,7 @@ Sessions on a server are its own: its folders, its `~/.cavvy`, its settings and 
 
 ## Your Mac's Simulator, from a server
 
-A server has no iOS simulators. Your Mac has, and while the desktop app is open it lends them to the servers it's connected to: a session there then has the simulator tools (`SimulatorControl`, `SimulatorSnapshot`, `SimulatorAct`, `SimulatorScreenshot`), and each call runs on your Mac. That's for sessions opened from the desktop app or `cavvy gui --server`; one run in a terminal with `cavvy --server box` doesn't have them.
+A Linux server has no iOS simulators (a Mac server uses [its own](#a-mac-as-a-server)). Your Mac has, and while the desktop app is open it lends them to the servers it's connected to: a session there then has the simulator tools (`SimulatorControl`, `SimulatorSnapshot`, `SimulatorAct`, `SimulatorScreenshot`), and each call runs on your Mac. That's for sessions opened from the desktop app or `cavvy gui --server`; one run in a terminal with `cavvy --server box` doesn't have them.
 
 It all shows in the session on the server: its side panel has the Simulator tab, with the device on your Mac that you can watch and use by hand.
 
@@ -115,7 +156,17 @@ A screenshot comes back to the server and is kept there, so the chat on the serv
 
 - It needs the desktop app open on a Mac with Xcode, the Simulator turned on in its settings, and a model set up there.
 - With the app closed, sessions on the server don't have the tools. One that calls them just as the app goes is told your Mac went away.
-- Only the simulator tools are lent. To put an app on a device, the `.app` has to be on your Mac: a server can't build one for iOS.
+- To put an app on a device, the `.app` has to be on your Mac: a Linux server can't build one for iOS.
+
+## Your Mac's Browser, from a server
+
+While the desktop app is open on your Mac and connected to a server (Linux or Mac), it lends the app's own Chromium browser to sessions on that server. When a session on the server has no tabs open in the server's own Chrome, its Browser tools (`BrowserNavigate`, `BrowserSnapshot`, `BrowserAct`, `BrowserScreenshot`, `BrowserEval`, `BrowserLogs`) and its Browser pane run the real page directly in the desktop app on your Mac — no streamed frames, with local scrolling, selection, copy, IME, tab strip and floating view, in windows on the server and in windows on This Mac alike.
+
+- **Network and profile.** Every request from a lent page goes over an SSH SOCKS5 forward to that server, so `http://localhost:<port>` and `http://127.0.0.1:<port>` reach the server's dev server and external sites see the server's network. Plain `http` goes there through a proxy in the app that sends a page's requests at once, on one connection, so a dev server's hundreds of module files don't wait on each other (Chromium opens at most 6 connections to a site). If the forward drops, loads fail closed until it reconnects automatically; pages never fall back to your Mac's network. Two things a page can ask for are looked up by name on your Mac, though they still connect through the server: a DNS-prefetch hint (`<link rel=dns-prefetch>`) and a WebRTC relay (TURN) server given by name. Chromium does those lookups itself, and Electron can't send them elsewhere for one profile. Cookies and storage are kept between runs in a browser profile of that server's own, isolated from local projects and other servers; a different server added later under the same name starts with an empty one.
+- **Permissions and safety.** A call is asked about once, in the server session's chat, under the stricter of that session's permission mode and your Mac's default mode (Plan on your Mac counts as Manual). Your Mac's own deny rules and URL policy still hold, and `file:` addresses are refused: serve server files over HTTP (`python3 -m http.server 8000`) and open `http://localhost:8000/…`. Screenshots are saved on the server so the chat there shows them.
+- **Fallback and moving tabs.** If the desktop app isn't connected when a session opens its first page (or in `cavvy gui --server`, the terminal, or `-p` runs), it uses the server's own Chrome as before. A session whose tabs are already in the server's Chrome keeps them there when your Mac reconnects; its Browser pane on your Mac shows a **Run on this Mac** button in the bar to reopen those tabs (same addresses and active tab) on your Mac and close them on the server. If your Mac goes away while a session has pages on it, the agent's next browser call is told the browser on your Mac is gone (naming the last address if known) and its next navigate opens in the server's Chrome.
+- **Other viewers.** A browser on `cavvy gui --server` or another machine viewing a session whose pages are open on your Mac sees `This page is open on your Mac.` in the pane.
+- **Turning it off.** Set `"browser": { "lend": false }` in `~/.cavvy/settings.json` on your Mac (default `true`, user settings only) to keep server sessions in the server's own Chrome.
 
 ## Permissions on a server
 
@@ -127,23 +178,38 @@ A server is there to run agents freely, and it can be rebuilt. So in the Cavvy t
 
 This goes for every session of that Cavvy, whether you reach it from another machine or start it on the server yourself (`~/.cavvy/server/current/cavvy`). Another copy of Cavvy installed on the same machine keeps the rules of a computer of your own.
 
-Claude Code and Codex apply their own sandboxes and rules to what they run: in Bypass they run under their own, and what they ask Cavvy about is theirs to decide, so the list above is what Cavvy checks when it's asked. Cavvy's sandbox is for models used with an API key, in Auto mode: on Linux it's bubblewrap, off until `"sandbox": true` in the server's settings. `cavvy servers check` says which mode sessions start in and how the sandbox stands.
+Claude Code and Codex apply their own sandboxes and rules to what they run: in Bypass they run under their own, and what they ask Cavvy about is theirs to decide, so the list above is what Cavvy checks when it's asked. Cavvy's sandbox is for models used with an API key, in Auto mode: on Linux it's bubblewrap, off until `"sandbox": true` in the server's settings; on a Mac it's Seatbelt, and on. `cavvy servers check` says which mode sessions start in and how the sandbox stands.
 
 ## Keeping it running, and updating
 
 Where the server has systemd, Cavvy runs as a user service: started at boot, restarted if it crashes. That needs "lingering" for your user, which Cavvy turns on itself; where the server refuses, Cavvy still runs but won't come back after a reboot, and `cavvy servers check` gives the command an administrator runs to fix that (`sudo loginctl enable-linger <user>`).
 
+On a Mac, launchd keeps it running and restarts it if it crashes. Starting at boot, with nobody signed in at the Mac, takes a LaunchDaemon (it runs Cavvy as your user, not as root), and installing one takes an administrator:
+
+- If `sudo` on the Mac doesn't ask your user for a password, Cavvy installs it during set-up.
+- Otherwise Cavvy runs until the Mac restarts, and set-up and `cavvy servers check` give the command to run on your own computer, in a terminal:
+
+  ```bash
+  cavvy servers boot mini
+  ```
+
+  `sudo` on the Mac asks for your password there, in that terminal; Cavvy doesn't see it. It takes effect at the next restart. What's running now isn't touched.
+
+Either way the daemon's file is written by root on the Mac, from a script Cavvy sends: your account there is named by `sudo`, its home is the one the Mac has on record, and nothing is copied from a file an agent working as you could have changed.
+
 ```bash
 cavvy servers                 # the servers you've added
 cavvy servers check [name]    # is Cavvy running there, and what's missing
-cavvy servers login <name>    # sign Claude Code or Codex in there, and turn it on
+cavvy servers sync [name]     # sync now (--on / --off: keep it in sync, or stop)
+cavvy servers login <name>    # sign Claude Code or Codex in there (--account <id>)
 cavvy servers update <name>   # bring its Cavvy up to this machine's
 cavvy servers rollback <name> # put it back on the version before its last update
 cavvy servers stop <name>     # stop Cavvy there
+cavvy servers boot <name>     # a Mac: start Cavvy at boot (asks for your password there)
 cavvy servers remove <name>   # forget it here, and sign this machine out of it
 ```
 
-A server runs the build of Cavvy that the machine setting it up runs. Where that build comes from depends on the Cavvy doing the setting up: run from a checkout, it makes the build from that checkout; the installed desktop app carries the builds for Linux servers it was installed with (about 110 MB of the app); any other copy can't set a server up yet: it will download the build Cavvy published for it, and use it only if Cavvy's release key signed it, once builds are published ([publishing builds](releasing.md)). `update` restarts Cavvy there, which cuts off turns in flight and drops questions waiting for an answer, so it asks first when sessions are working (`Stop work on <name> to update?`). What was cut off isn't lost: see [after a restart](#after-a-restart). The new build is tried before the old one is given up: if it doesn't start, the build before it is put back and started. When a server the app is connected to runs another version that isn't newer, the app says so once (`box runs another version of Cavvy`, with **Update**), and the Machines menu keeps an update button on its row; if sessions are working there, it asks before stopping them. A server on a newer build than this machine's is left alone, so two machines that share a server don't each put their own version back; `--force` replaces it anyway.
+A server runs the build of Cavvy that the machine setting it up runs. Where that build comes from depends on the Cavvy doing the setting up: run from a checkout, it makes the build from that checkout; the desktop app installed from a checkout (`bun run desktop:install`) carries the builds for Linux servers it was installed with (about 110 MB of the app), and on Apple silicon sends a Mac server its own program, so it carries nothing more for Macs; any other copy can't set a server up yet: it will download the build Cavvy published for it, and use it only if Cavvy's release key signed it, once builds are published ([publishing builds](releasing.md)). `update` restarts Cavvy there, which cuts off turns in flight and drops questions waiting for an answer, so it asks first when sessions are working (`Stop work on <name> to update?`). What was cut off isn't lost: see [after a restart](#after-a-restart). The new build is tried before the old one is given up: if it doesn't start, the build before it is put back and started. When a server the app is connected to runs another version that isn't newer, the app says so once (`box runs another version of Cavvy`, with **Update**), and the Machines menu keeps an update button on its row; if sessions are working there, it asks before stopping them. A server on a newer build than this machine's is left alone, so two machines that share a server don't each put their own version back; `--force` replaces it anyway.
 
 An update that starts and then turns out not to work can be undone: `rollback` puts the server back on the build it ran before (kept there for this), asking first when sessions are working. `update` brings it level again.
 

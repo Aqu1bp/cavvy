@@ -19,6 +19,7 @@ const opts = new Map<string, string>();
 const flags = new Set<string>();
 let port: string | undefined;
 let forward: string | undefined;
+let dynamic: string | undefined;
 let i = 0;
 for (; i < argv.length && argv[i] !== "--"; i++) {
     const a = argv[i]!;
@@ -29,6 +30,7 @@ for (; i < argv.length && argv[i] !== "--"; i++) {
     } else if (a === "-p") port = argv[++i];
     else if (a === "-i") opts.set("IdentityFile", argv[++i]!);
     else if (a === "-L") forward = argv[++i];
+    else if (a === "-D") dynamic = argv[++i];
     else flags.add(a);
 }
 const separated = argv[i] === "--";
@@ -52,9 +54,22 @@ interface Behavior {
     vanishSessionAfterMs?: number;
     /** A connection that's slow to be made: having got as far as signing in, it waits until this file is there. */
     holdUntil?: string;
+    /** A slow network between the two machines (fake-ssh.ts `link`). */
+    link?: Link;
+}
+
+interface Link {
+    /** Round trip, in milliseconds. */
+    rttMs: number;
+    /** What the link carries each way, in kilobits a second. */
+    kbps: number;
+    /** Round trips ssh spends before a command runs or a forward is up (TCP, key exchange, signing in). */
+    handshakeRtts: number;
+    /** Bytes a direction holds before what sends into it waits (the network's and the sockets' buffers). */
+    queueBytes: number;
 }
 const behavior: Behavior = existsSync(join(dir, "behavior.json")) ? JSON.parse(readFileSync(join(dir, "behavior.json"), "utf-8")) : {};
-appendFileSync(join(dir, "calls.jsonl"), JSON.stringify({ opts: Object.fromEntries(opts), flags: [...flags], port, forward, separated, dest, command }) + "\n");
+appendFileSync(join(dir, "calls.jsonl"), JSON.stringify({ opts: Object.fromEntries(opts), flags: [...flags], port, forward, dynamic, separated, dest, command }) + "\n");
 
 const fail = (text: string): never => {
     process.stderr.write(text + "\n");
@@ -116,6 +131,87 @@ if (behavior.fail === "auth") fail(`${dest}: Permission denied (publickey).`);
 
 if (behavior.holdUntil) while (!existsSync(behavior.holdUntil)) await Bun.sleep(20);
 
+const link = behavior.link;
+// Making the connection: its round trips, and the command line going up.
+if (link) await Bun.sleep(link.handshakeRtts * link.rttMs + ((command?.length ?? 0) * 8) / link.kbps);
+
+/**
+ * One direction of the slow link, shared by every channel of this connection, as ssh's one TCP connection is: what's
+ * sent waits behind what was sent before it, goes at the link's rate, and arrives half a round trip later. Sending
+ * stops (the socket's paused) while more than `queueBytes` is in flight.
+ */
+class Way {
+    private busyUntil = 0;
+    private inFlight = 0;
+    private waiting = new Set<() => void>();
+    /** What's on its way, in the order it was sent: it arrives in that order (a timer each could fire out of it). */
+    private queue: { at: number; piece: Buffer; deliver: (b: Buffer) => void }[] = [];
+    private timer?: ReturnType<typeof setTimeout>;
+    /** Every byte this direction has carried. */
+    total = 0;
+    constructor(private l: Link) {}
+
+    send(data: Buffer, deliver: (b: Buffer) => void, pause: () => void, resume: () => void) {
+        const bytesPerMs = (this.l.kbps * 1000) / 8 / 1000;
+        this.total += data.length;
+        countLater();
+        for (let at = 0; at < data.length; at += 16_384) {
+            const piece = data.subarray(at, at + 16_384);
+            this.busyUntil = Math.max(Date.now(), this.busyUntil) + piece.length / bytesPerMs;
+            this.inFlight += piece.length;
+            this.queue.push({ at: this.busyUntil + this.l.rttMs / 2, piece, deliver });
+        }
+        this.pump();
+        if (this.inFlight > this.l.queueBytes) {
+            pause();
+            this.waiting.add(resume);
+        }
+    }
+
+    private pump() {
+        if (this.timer || !this.queue.length) return;
+        this.timer = setTimeout(() => {
+            this.timer = undefined;
+            const now = Date.now();
+            while (this.queue.length && this.queue[0]!.at <= now) {
+                const { piece, deliver } = this.queue.shift()!;
+                this.inFlight -= piece.length;
+                deliver(piece);
+            }
+            if (this.inFlight <= this.l.queueBytes) for (const go of [...this.waiting]) (this.waiting.delete(go), go());
+            this.pump();
+        }, Math.max(0, this.queue[0]!.at - Date.now()));
+    }
+}
+const up = link && new Way(link);
+const down = link && new Way(link);
+// What crossed the link, for a benchmark to add up: one file per connection, written a moment after it changes.
+let counting: ReturnType<typeof setTimeout> | undefined;
+function countLater() {
+    counting ??= setTimeout(() => {
+        counting = undefined;
+        writeFileSync(join(dir, `link-bytes-${process.pid}.json`), JSON.stringify({ up: up?.total ?? 0, down: down?.total ?? 0 }));
+    }, 200);
+}
+
+if (flags.has("-N") && dynamic) {
+    // -D 127.0.0.1:<local>: minimal SOCKS5 no-auth listener for SocksForward tests.
+    const parts = dynamic.split(":");
+    const bind = parts.length === 2 ? parts[0]! : "127.0.0.1";
+    const local = Number(parts.at(-1));
+    const server = createServer((socket) => {
+        socket.once("data", (buf) => {
+            if (buf.length >= 2 && buf[0] === 0x05) socket.write(Buffer.from([0x05, 0x00]));
+            else socket.destroy();
+        });
+        socket.on("error", () => socket.destroy());
+    });
+    server.on("error", (e) => fail(`bind [${bind}]:${local}: ${(e as NodeJS.ErrnoException).code === "EADDRINUSE" ? "Address already in use" : e.message}\nchannel_setup_fwd_listener_tcpip: cannot listen to port: ${local}\nCould not request local forwarding.`));
+    server.listen(local, bind, () => writeFileSync(join(dir, "socks.pid"), String(process.pid)));
+    process.on("SIGTERM", () => process.exit(0));
+    await new Promise(() => {});
+}
+
 if (flags.has("-N")) {
     // -L 127.0.0.1:<local>:127.0.0.1:<remote>
     const parts = (forward ?? "").split(":");
@@ -123,16 +219,41 @@ if (flags.has("-N")) {
     const remote = Number(parts[3]);
     const server = createServer((from) => {
         const to = connect(remote, "127.0.0.1");
-        from.pipe(to);
-        to.pipe(from);
         const end = () => {
             from.destroy();
             to.destroy();
         };
-        from.on("error", end);
-        to.on("error", end);
-        from.on("close", end);
-        to.on("close", end);
+        if (up && down) {
+            // A channel is opened over the link before anything goes through it: a round trip. What one end sent
+            // before it closed still arrives at the other, after the link's delay, and only then is that closed too.
+            let toFar = 0;
+            let toNear = 0;
+            const closed = { from: false, to: false };
+            const settle = () => {
+                if ((closed.from && toFar === 0) || (closed.to && toNear === 0)) end();
+            };
+            from.pause();
+            setTimeout(() => from.resume(), link!.rttMs);
+            from.on("data", (d: Buffer) => {
+                toFar++;
+                up.send(d, (b) => (to.destroyed || to.write(b), b.byteOffset + b.length >= d.byteOffset + d.length && (toFar--, settle())), () => from.pause(), () => from.resume());
+            });
+            to.on("data", (d: Buffer) => {
+                toNear++;
+                down.send(d, (b) => (from.destroyed || from.write(b), b.byteOffset + b.length >= d.byteOffset + d.length && (toNear--, settle())), () => to.pause(), () => to.resume());
+            });
+            from.on("error", end);
+            to.on("error", end);
+            from.on("close", () => ((closed.from = true), settle()));
+            to.on("close", () => ((closed.to = true), settle()));
+        } else {
+            from.pipe(to);
+            to.pipe(from);
+            from.on("error", end);
+            to.on("error", end);
+            from.on("close", end);
+            to.on("close", end);
+        }
     });
     server.on("error", (e) => fail(`bind [127.0.0.1]:${local}: ${(e as NodeJS.ErrnoException).code === "EADDRINUSE" ? "Address already in use" : e.message}\nchannel_setup_fwd_listener_tcpip: cannot listen to port: ${local}\nCould not request local forwarding.`));
     server.listen(local, "127.0.0.1", () => writeFileSync(join(dir, "tunnel.pid"), String(process.pid)));

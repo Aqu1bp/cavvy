@@ -37,5 +37,8 @@ export const MARKS: Record<string, Mark> = {
 
 /** Providers that resell another's models still get their own mark; unknown ones get a monogram. */
 export function hasProviderIcon(id: string): boolean {
-    return id in MARKS;
+    return markId(id) in MARKS;
 }
+
+/** A named instance of an agent CLI (claude-code@openrouter) has its CLI's mark. */
+export const markId = (id: string) => id.split("@")[0]!;

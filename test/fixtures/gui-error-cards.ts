@@ -14,6 +14,8 @@ const byClass = (root: Node, cls: string) => all(root).filter((n) => has(n, cls)
 const buttons = (root: Node) => all(root).filter((n) => n.tag === "button");
 const button = (root: Node, label: string) => buttons(root).find((n) => n.props["aria-label"] === label || text(n).trim() === label);
 const icon = () => null;
+/** solid-js/web's Portal, which the test renderer lacks: the toasts render where they're written. */
+const inPlace = (p: { children: unknown }) => p.children;
 const settle = () => Bun.sleep(0);
 
 /** A stand-in for state/app's toast store: just what the components read and call. */
@@ -44,8 +46,8 @@ const roomy = {
 
 /** ErrorCards.tsx loaded once: its places share which of them shows. */
 function cardsModule(s: ReturnType<typeof store>, settings: () => string | undefined = () => undefined, shellLayout: () => WindowLayout = () => windowLayout(roomy), dialogOpen: () => boolean = () => false) {
-    const ToastItem = component(strip(read("Toasts")), "ToastItem", { ...s.deps, CircleCheck: icon, Info: icon, TriangleAlert: icon, X: icon });
-    const ErrorCards = component(strip(read("ErrorCards")), "ErrorCards", { ...s.deps, ...errorText, settingsTab: settings, shellLayout, coversComposer, dialogOpen, ToastItem, CircleAlert: icon, Copy: icon, X: icon });
+    const ToastItem = component(strip(read("Toasts")), "ToastItem", { ...s.deps, X: icon });
+    const ErrorCards = component(strip(read("ErrorCards")), "ErrorCards", { ...s.deps, ...errorText, settingsTab: settings, shellLayout, coversComposer, dialogOpen, ToastItem, renderer: { ...solid, ...renderer, Portal: inPlace }, CircleAlert: icon, Copy: icon, X: icon });
     return (place: string) => mountWith(ErrorCards, place);
 }
 
@@ -66,7 +68,7 @@ test("errors show as cards with the whole message, and confirmations as pills ov
     const cards = mount("composer", s);
     try {
         // The pills: only the confirmation, in a polite region of its own.
-        const pills = byClass(cards.root, "toast-region")[0]!;
+        const pills = byClass(cards.root, "toasts")[0]!;
         expect(pills.props).toMatchObject({ role: "status", "aria-live": "polite" });
         expect(text(pills)).toContain("Session settled");
         expect(text(pills)).not.toContain("signed in");
@@ -132,8 +134,8 @@ test("the toast's actions are the card's buttons, the first primary, then Copy e
     try {
         const labels = buttons(cards.root).map((b) => b.props["aria-label"] ?? text(b).trim());
         expect(labels).toEqual(["Undo", "Details", "Copy error", "Dismiss"]);
-        expect(has(button(cards.root, "Undo")!, "primary")).toBe(true);
-        expect(has(button(cards.root, "Details")!, "ghost")).toBe(true);
+        expect(has(button(cards.root, "Undo")!, "btn-primary")).toBe(true);
+        expect(has(button(cards.root, "Details")!, "btn-ghost")).toBe(true);
         button(cards.root, "Details")!.props.onClick();
         expect(s.calls.ran).toEqual([[id, 1]]);
         await button(cards.root, "Copy error")!.props.onClick();
@@ -262,10 +264,13 @@ function providerRow(info: Record<string, any>, handler: (method: string, params
     const stubs = Object.fromEntries(imported.filter((n) => !(n in solid)).map((n) => [n, icon]));
     const s = store();
     const MessageText = component(strip(read("ErrorCards")), "MessageText", { ...s.deps, ...errorText, settingsTab: () => undefined, CircleAlert: icon, Copy: icon, X: icon });
+    const link = { call: (method: string, params: any) => { calls.push(method); return handler(method, params); } };
     const ProviderRow = component(source, "ProviderRow", {
         ...stubs, ...errorText, MessageText,
         app: { providers: [], models: [] }, prefs: {}, settingsTab: () => undefined, mod: "⌘",
-        rpc: { call: (method: string, params: any) => { calls.push(method); return handler(method, params); } },
+        rpc: link,
+        // The window's own machine (state/providers-at.ts): the row calls it there.
+        useProvidersAt: () => ({ link, list: () => [], refresh: async () => {}, changed: async () => {} }),
         reportError: (e: unknown) => reported.push(e),
         toast: (m: string, level = "info") => toasts.push([m, level]),
         copyText: async (v: string) => { copied.push(v); return true; },
@@ -280,7 +285,7 @@ function providerRow(info: Record<string, any>, handler: (method: string, params
                 failed(e);
                 return false;
             }
-            toasts.push([`Using your ${pr.agentCli?.plan ?? pr.name} through ${pr.name} (${r.description})`, "success"]);
+            toasts.push([`Using your ${pr.agentCli?.plan ?? pr.name}`, "success"]);
             if (r.warning) toasts.push([r.warning, "warn"]);
             return true;
         },
@@ -321,9 +326,8 @@ test("a CLI row that can't connect says why on the row, copies the command, and 
         expect(r.toasts).toEqual([["Copied codex login", "success"]]);
         // Checking again, still not signed in: the row flashes again.
         button(r.root, "Check again")!.props.onClick();
-        const check = buttons(r.root).find((b) => b.props.class === "btn primary sm")!;
-        expect(all(check).some((n) => n.tag === "spinner")).toBe(true);
-        expect(text(check)).toBe("Checking");
+        const check = buttons(r.root).find((b) => text(b).startsWith("Check"))!;
+        expect(text(check)).toBe("Checking…");
         expect(check.props.disabled).toBe(true);
         await settle();
         expect(r.row().props["data-flash"]).toBe("b");
@@ -335,7 +339,7 @@ test("a CLI row that can't connect says why on the row, copies the command, and 
         await settle();
         expect(has(r.row(), "err")).toBe(false);
         expect(byClass(r.root, "prov-err-line")).toHaveLength(0);
-        expect(r.toasts.at(-1)).toEqual(["Using your ChatGPT plan through Codex (Signed in with ChatGPT)", "success"]);
+        expect(r.toasts.at(-1)).toEqual(["Using your ChatGPT plan", "success"]);
         expect(r.reported).toEqual([]);
     } finally {
         r.dispose();
@@ -353,8 +357,8 @@ test("a key that isn't saved says so on its row; the row clears once the provide
         await settle();
         expect(r.reported).toEqual([]);
         expect(has(r.row(), "err")).toBe(true);
-        expect(text(all(r.root).find((n) => has(n, "prov-name"))!)).toContain("Key not saved");
-        expect(text(all(r.root).find((n) => has(n, "prov-sub"))!)).toBe("OpenAI rejected the key (401 invalid). Nothing was saved.");
+        expect(text(all(r.root).find((n) => has(n, "prow-name"))!)).toContain("Key not saved");
+        expect(text(all(r.root).find((n) => has(n, "prow-problem"))!)).toBe("OpenAI rejected the key (401 invalid). Nothing was saved.");
         // No command in it: nothing to copy.
         expect(button(r.root, "Copy command")).toBeUndefined();
         r.setPr({ id: "openai", name: "OpenAI", requiresKey: true, configured: true, masked: "sk-…a91f" });

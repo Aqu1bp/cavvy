@@ -13,11 +13,13 @@
 import { createHmac, randomBytes } from "crypto";
 import { readFileSync, realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
+import { runPlace, sharedLocal } from "../config/shared-local";
 import { ensureDir, cavvyHome, paths } from "../config/paths";
 import { unreadableMcpApprovals, unreadableSettings, updateSettings, type McpServerConfig, type Settings } from "../config/settings";
 import { expandPath } from "../util/files";
 import { redact } from "../util/redact";
 import type { McpApprovalInfo, McpServerInfo, McpServerStatus } from "./info";
+import { baseCli } from "../backends/defs";
 
 /** A request the caller got wrong, or one this folder's state refuses. */
 export class McpApprovalError extends Error {
@@ -96,12 +98,15 @@ function entries(o: unknown): unknown {
  * symlink points at a moment later.
  */
 export function mcpFingerprint(config: McpServerConfig, projectCwd: string, runCwd?: string): string {
+    // A worktree Cavvy made for a session is its main checkout (sharedLocal), where its approvals are kept; a folder the
+    // server runs in inside it, the same place there (runPlace). Anywhere else (another worktree, say), where it is.
+    const shared = sharedLocal(projectCwd);
     const what = {
         // The same folder reached through a symlink (the GUI and the terminal may name it differently) is the same approval.
-        folder: real(resolve(projectCwd)),
+        folder: real(resolve(shared?.at ?? projectCwd)),
         command: config.command ?? null,
         args: config.args ?? [],
-        cwd: config.url ? null : (runCwd ?? serverCwd(config, projectCwd)),
+        cwd: config.url ? null : runPlace(runCwd ?? serverCwd(config, projectCwd), shared),
         env: entries(config.env),
         url: config.url ?? null,
         headers: entries(config.headers),
@@ -207,11 +212,11 @@ export const LIMITS = { label: 100, command: 1000, arg: 400, args: 64, argChars:
 /** Control, format (bidi, zero-width) and non-ASCII space characters: shown, never rendered. */
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}   -   　]/gu;
 
-/** With `lineBreaks` (for error text), a line break stays one; everything else invisible is still shown. */
+/** With `lineBreaks` (for error text, a prompt), a line break and a tab stay as they are; everything else invisible is still shown. */
 export function visible(s: string, o: { lineBreaks?: boolean } = {}): { text: string; hidden: boolean } {
     let hidden = false;
     const text = (o.lineBreaks ? s.replace(/\r\n/g, "\n") : s).replace(INVISIBLE, (c) => {
-        if (o.lineBreaks && c === "\n") return c;
+        if (o.lineBreaks && (c === "\n" || c === "\t")) return c;
         hidden = true;
         return `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
     });
@@ -444,12 +449,12 @@ export function describeServer(st: DescribeInput, projectCwd: string): McpServer
 /** The facts behind the approve button, for both front ends. */
 export function approvalMeaning(provider: string | undefined, userTrusted: boolean): string {
     const here = "Approving starts the server in Cavvy for this folder, and its tools go to sessions here that run on Cavvy's own models.";
-    if (provider === "claude-code") {
+    if (baseCli(provider) === "claude-code") {
         return userTrusted
             ? `${here} This session runs on Claude Code, which starts its own copies from .mcp.json. Cavvy enables only project servers its manager permits starting whose definitions still match the approved configuration and whose working directory matches this folder. All other project servers are disabled; if Cavvy cannot safely check the configuration, it isolates Claude Code from project MCP servers. (Read-only sub-agents get no MCP servers.)`
             : `${here} This session runs on Claude Code, which doesn't get them. It gets no servers from .mcp.json in this folder either, because you haven't trusted the folder yourself.`;
     }
-    if (provider === "codex") return `${here} This session runs on Codex, which doesn't get them and takes its MCP servers from its own config, not from .mcp.json.`;
+    if (baseCli(provider) === "codex") return `${here} This session runs on Codex, which doesn't get them and takes its MCP servers from its own config, not from .mcp.json.`;
     return here;
 }
 

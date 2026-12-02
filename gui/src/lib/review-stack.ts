@@ -7,7 +7,6 @@
 import type { DiffHunk, GitFileDiff } from "@shared/protocol";
 import type { ReviewScope } from "../state/changes";
 import type { ReviewPlace } from "./worktree-work";
-import { OTHER_WORKTREE_SCOPES } from "./worktree-work";
 
 /**
  * One side: a new, untracked or deleted file, every line of it that side's. Git's change wins over the
@@ -19,13 +18,46 @@ export function oneSided(f: { status: "added" | "modified" | "deleted"; change?:
     return side !== undefined && f.hunks.every((h) => h.lines.every((l) => l.t === side));
 }
 
-/** The four views, by the names the menu and its button show. What each covers is in docs/git.md. */
+/**
+ * The views, by the names the menu and its button show. What each covers is in docs/git.md. Cavvy's own record of its
+ * edits is This session where there's no Git repository; Last turn is the newest Turn N, and isn't in the menu.
+ */
 export const VIEWS: Record<Exclude<ReviewScope, "turn">, { label: string }> = {
+    session: { label: "This session" },
     uncommitted: { label: "Uncommitted" },
     branch: { label: "Branch" },
+    commit: { label: "Commit" },
     "last-turn": { label: "Last turn" },
-    cavvy: { label: "Cavvy edits" },
+    cavvy: { label: "This session" },
 };
+
+/** The menu's Changes, in order. Commit is the Branch view's commit picker's. */
+const MENU: ViewItem["scope"][] = ["session", "uncommitted", "branch"];
+
+/**
+ * Whether This session has something to show, as the session's server said on its folder's last answer
+ * (GitChangesInfo.sessionShown); undefined when it hasn't: not yet, or never (an older server, which can't
+ * show it). Another worktree's answers, and failed ones, say nothing of it.
+ */
+export function sessionShownBy(answer: { sessionShown?: boolean; error?: string; worktree?: string } | undefined): boolean | undefined {
+    return answer && answer.worktree === undefined && !answer.error && typeof answer.sessionShown === "boolean" ? answer.sessionShown : undefined;
+}
+
+/**
+ * A refusal of the "session" scope as an older server gives it (it checks the scope against the ones it knows): the
+ * session's server was rolled back since it said This session has something to show.
+ */
+export function refusesScope(e: unknown): boolean {
+    const code = (e as { code?: string } | undefined)?.code;
+    const msg = (e as Error | undefined)?.message ?? "";
+    return code === "invalid" && /unknown changes scope/i.test(msg);
+}
+
+/** The view the diff reader opens on when none is asked for or remembered: This session once it has something to show, else Uncommitted. */
+export const defaultScope = (shown: boolean | undefined): "session" | "uncommitted" => (shown ? "session" : "uncommitted");
+
+/** The view shown for the one picked: This session, until it has something to show (or with a server that can't show it), is Uncommitted. */
+export const shownFor = (scope: ReviewScope, shown: boolean | undefined): ReviewScope => (scope === "session" && !shown ? "uncommitted" : scope);
 
 /** A recorded turn as git's answer lists it, oldest first. */
 export type RecordedTurn = { id: number; prompt: string; startedAt: number; endedAt?: number };
@@ -57,18 +89,22 @@ export interface TurnItem {
 }
 
 /**
- * The view menu's Changes and Recorded turns. Another worktree has Git's views only (turns and Cavvy
- * edits are the session's own folder's); outside a Git repository Cavvy edits is all there is. The
- * turn under way (the last, not ended, while the session works) shows its changes once it ends.
+ * The view menu's Changes and Recorded turns. Another worktree has no turns (they're the session's own
+ * folder's); outside a Git repository This session, Cavvy's record of its edits, is all there is. This
+ * session is offered once the server has said whether it has something to show (`session`:
+ * GitChangesInfo.sessionShown; an older server never does), and in another worktree only where the
+ * session's latest changes are (SessionState.workedIn). The turn under way (the last, not ended, while
+ * the session works) shows its changes once it ends.
  */
-export function viewMenu(o: { place: ReviewPlace; turnId?: number; repo: boolean; reason?: string; turns?: readonly RecordedTurn[]; busy: boolean; branch?: string; base?: string }): { views: ViewItem[]; turns: TurnItem[] } {
+export function viewMenu(o: { place: ReviewPlace; turnId?: number; repo: boolean; reason?: string; turns?: readonly RecordedTurn[]; busy: boolean; branch?: string; base?: string; session?: boolean }): { views: ViewItem[]; turns: TurnItem[] } {
     const away = o.place.worktree !== undefined;
-    const shown: ReviewScope = !o.repo && !away ? "cavvy" : o.place.scope;
-    const views = (Object.keys(VIEWS) as ViewItem["scope"][]).map((scope): ViewItem => {
-        const v = VIEWS[scope];
-        const disabled = away && !OTHER_WORKTREE_SCOPES.has(scope) ? "Only in this session's folder" : !o.repo && !away && scope !== "cavvy" ? (o.reason ?? "Not a Git repository") : undefined;
+    if (!o.repo && !away) return { views: [{ scope: "cavvy", label: VIEWS.cavvy.label, on: true }], turns: [] };
+    const shown = away ? o.place.scope : shownFor(o.place.scope, o.session);
+    const rows = MENU.filter((s) => s !== "session" || o.session !== undefined);
+    const views = rows.map((scope): ViewItem => {
+        const disabled = scope === "session" && !o.session ? "Nothing recorded yet" : undefined;
         const desc = disabled ?? (scope === "branch" && o.base ? `vs ${o.base}` : undefined);
-        return { scope, label: v.label, ...(desc ? { desc } : {}), on: shown === scope, ...(disabled ? { disabled } : {}) };
+        return { scope, label: VIEWS[scope].label, ...(desc ? { desc } : {}), on: shown === scope, ...(disabled ? { disabled } : {}) };
     });
     const list = !o.repo || away ? [] : (o.turns ?? []);
     const turns = list

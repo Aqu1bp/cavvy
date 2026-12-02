@@ -13,6 +13,7 @@ import { formatDuration, type SelectItem } from "../ui/components";
 import { renderMarkdown } from "../ui/markdown";
 import { notificationMode, notifyAfterMs } from "../ui/notify";
 import { APP_TITLE, APP_VERSION, paths } from "../config/paths";
+import { localFolderOf } from "../config/shared-local";
 import { EFFORT_LEVELS, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
 import { MODE_INFO, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
@@ -24,7 +25,6 @@ import {
     readAgentConfig,
     readProvidersFileForUpdate,
     readVertexConfig,
-    removeAgentConfig,
     removeVertexConfig,
     resolveBaseUrl,
     saveAgentConfig,
@@ -38,9 +38,11 @@ import {
     type VertexConfig,
     type WireKind,
 } from "../providers/registry";
+import { turnOffAgent } from "../providers/agent-env";
 import { GcloudError } from "../providers/vertex";
 import { checkVertex, enableVertexApi, gcloudAccounts, gcloudProjects, type VertexCheck } from "../auth/gcloud";
 import { forgetClient, defaultModelFrom, type ProviderListing } from "../providers/models";
+import { forgetRemovedProvider, resetNote } from "../providers/model-refs";
 import { continuationGroups, modelRef, parseModelRef, textOf, type ModelInfo } from "../providers/types";
 import { formatCost, formatPrice, formatTokens, formatUsd } from "../providers/pricing";
 import { attachmentsNote } from "../providers/files";
@@ -64,12 +66,12 @@ import { expandCommand, pluginCommandFor, type CustomCommand } from "./custom";
 import { pluginCommand } from "./plugins";
 import { runsPluginCommand } from "../plugins/native";
 import { formatSkill, loadSkills, sameSkills, skillRoots, type Skill } from "../agent/skills";
-import { cliRunsSkills } from "../backends/native-skills";
+import { cliRunsSkill } from "../backends/native-skills";
 import { rewindCommand } from "./rewind";
 import { GoalController, goalClearedNotice, goalSummary, parseGoalCommand } from "../agent/goal";
 import { checkAgentCli, vendorOf, type AgentCliStatus } from "../backends/index";
 import { findCli } from "../backends/cli";
-import { agentCli } from "../backends/defs";
+import { agentCli, baseCli } from "../backends/defs";
 import { acpAgent } from "../backends/acp/agents";
 import { account, accountSharingWarning, addAccount, holdLogin, listAccounts } from "../providers/accounts";
 import { loginCommand as accountLoginCommand } from "../backends/account-login";
@@ -453,7 +455,7 @@ async function agentLogin(app: App, providerId: string) {
     // How it's asked: its own status command, or (an ACP agent) whether it answers initialize.
     // An ACP agent with a status of its own (Grok: `grok models`) is asked that instead.
     const acpHow = agent.protocol === "acp" ? (acpAgent(providerId).status ? `${cli.command} models` : `${cli.command} ${(agent.acpArgs ?? []).join(" ")} · initialize`) : undefined;
-    const how = acpHow ?? (agent.protocol === "agy-stream-json" ? `${cli.command} models` : providerId === "codex" ? "codex app-server · account/read" : "claude auth status");
+    const how = acpHow ?? (baseCli(providerId) === "codex" ? "codex app-server · account/read" : "claude auth status");
     let st: AgentCliStatus | undefined;
     try {
         st = await withProgress(app, [theme.permission(bold(`Checking ${def.name}…`)), theme.muted(how)], (signal) => checkAgentCli(providerId, signal));
@@ -491,10 +493,8 @@ async function agentLogin(app: App, providerId: string) {
     ]);
     if (st.apiKey) app.notice(`${def.name} is signed in with an API key, so its usage is billed to that key, not a subscription. \`${st.signIn}\` switches it to your account.`, "warn");
     // It loads this folder's own configuration (hooks, skills, MCP servers) only if you trust the folder.
-    const projectConfig = [...agentProjectConfig(app.cwd, providerId), ...(providerId === "claude-code" && existsSync(paths.projectMcp(app.cwd)) ? [".mcp.json"] : [])];
+    const projectConfig = [...agentProjectConfig(app.cwd, providerId), ...(baseCli(providerId) === "claude-code" && existsSync(paths.projectMcp(app.cwd)) ? [".mcp.json"] : [])];
     if (projectConfig.length && !trustedByUser(app.cwd)) {
-        // Antigravity can't be started without them: it doesn't run here until the folder is trusted.
-        const always = agent.projectConfigAlways;
         const trust = await confirm(
             app,
             `Trust this folder's ${def.name} configuration?`,
@@ -503,10 +503,10 @@ async function agentLogin(app: App, providerId: string) {
                 "",
                 `${def.name} would load ${projectConfig.join(", ")} from this folder.`,
                 theme.muted("Hooks, MCP servers and skills there can run commands on your machine; permission rules there can approve actions."),
-                theme.muted(always ? `Until you trust the folder, ${def.name} doesn't run here.` : `Until you trust the folder, ${def.name} runs without them.`),
+                theme.muted(`Until you trust the folder, ${def.name} runs without them.`),
             ],
             "Yes, trust this folder",
-            always ? "Not now" : "No, run without them",
+            "No, run without them",
         );
         if (trust) {
             try {
@@ -562,7 +562,7 @@ async function addCliAccount(app: App, provider: string) {
     app.notice(`Created ${selected.name}: ${selected.folder}`);
     const sharing = accountSharingWarning(provider, selected.id);
     if (sharing) app.notice(sharing, "warn");
-    if (provider === "claude-code") app.notice("Claude Console sign-ins without an API key are stored outside the config folder and are not isolated per account.", "warn");
+    if (baseCli(provider) === "claude-code") app.notice("Claude Console sign-ins without an API key are stored outside the config folder and are not isolated per account.", "warn");
     await signInCliAccount(app, provider, selected.id);
 }
 
@@ -855,7 +855,7 @@ async function logoutCommand(app: App, args: string) {
     if (row.source === "gcloud" || row.source === "cli") {
         try {
             if (row.source === "gcloud") removeVertexConfig();
-            else removeAgentConfig(id);
+            else await turnOffAgent(id);
         } catch (e) {
             app.notice(redact((e as Error).message), "error");
             return;
@@ -871,6 +871,11 @@ async function logoutCommand(app: App, args: string) {
               ? `${theme.success("✔")} Turned off ${bold(row.name)} ${theme.muted(`(it stays signed in; ${signOut} signs it out)`)}`
               : `${theme.success("✔")} Removed the ${bold(row.name)} key`,
     ]);
+    const reset = await forgetRemovedProvider(app.cwd, id).catch(() => []);
+    if (reset.length) {
+        app.reloadSettings();
+        app.print([theme.muted(resetNote(reset))]);
+    }
     const current = app.model?.provider === id ? app.model.id : undefined;
     await app.keyChanged(id);
     if (current && !app.model) app.notice(`The current model (${current}) used ${row.source === "gcloud" || row.source === "cli" ? "this setup" : "this key"}; pick another with /model.`, "warn");
@@ -1522,7 +1527,7 @@ function mcpCardLines(app: App, info: McpServerInfo): string[] {
         out.push(row("Env", info.envNames?.length ? `${info.envNames.join(", ")} ${theme.muted("(values not shown)")}` : theme.muted("none")));
     }
     if (info.declaredIn) out.push(row("Declared in", displayPath(info.declaredIn, app.cwd)));
-    out.push(row("Saved in", `${displayPath(paths.localSettings(app.cwd), app.cwd)} ${theme.muted("(this folder only)")}`));
+    out.push(row("Saved in", `${displayPath(paths.localSettings(app.cwd), app.cwd)} ${theme.muted(localFolderOf(app.cwd) === app.cwd ? "(this folder only)" : "(the project's, for its worktrees too)")}`));
     if (info.masked) out.push(theme.muted("Values that look like secrets are masked."));
     if (info.hidden) out.push(theme.warning("It contains invisible or control characters, shown as ⟨U+…⟩."));
     for (const c of info.cut ?? []) out.push(theme.warning(`Cut to fit: ${c}.`));
@@ -1783,7 +1788,7 @@ async function memoryCommand(app: App) {
 function agentsCommand(app: App) {
     const agents = loadAgents(app.cwd);
     // On Claude Code its own Agent tool runs them, except those on another provider's model (the delegate tool's).
-    const claude = app.model?.provider === "claude-code";
+    const claude = baseCli(app.model?.provider) === "claude-code";
     const lines = ["", heading("Sub-agents"), theme.muted(claude ? "  Claude Code runs these with its own Agent tool (built-in ones are its own)." : "  The model starts these with the Task tool.")];
     for (const a of agents) {
         const where = claude && a.source !== "builtin" && !claudeModel(a.model) ? "through delegate on Claude Code" : "";
@@ -2225,8 +2230,10 @@ function skillToCommand(s: Skill): Command {
         images: true,
         run: (app, args, draft) => {
             const display = `/${s.name}${args ? " " + args : ""}`;
-            // Claude Code and Codex run skills themselves, with their own handling (allowed-tools and the rest): they're sent the /name.
-            if (cliRunsSkills(app.model?.provider)) return app.startTurn(display, { draft });
+            // Claude Code and Codex run skills themselves, with their own handling (allowed-tools and the rest): they're sent the
+            // /name. So is a CLI with skills of its own, one it lists (Antigravity).
+            const listed = app.cliCommands?.provider === app.model?.provider ? app.cliCommands?.names : undefined;
+            if (cliRunsSkill(app.model?.provider, s.name, listed)) return app.startTurn(display, { draft });
             const text = formatSkill(s, args);
             if (text === undefined) {
                 app.notice(`The ${s.name} skill is gone: ${displayPath(s.file, app.cwd)} can't be read. Run /skills to read them again.`, "error");
@@ -2323,7 +2330,13 @@ export async function runCommand(app: App, text: string, draft?: Draft): Promise
         // One the session's agent CLI runs itself (Claude Code's /code-review, its skills and plugins).
         // Until it has listed them (before the first turn), let Claude Code resolve the name.
         const cli = app.cliCommands?.provider === app.model?.provider ? app.cliCommands?.names : undefined;
-        if (cli?.has(name) || (!cli && app.model?.provider === "claude-code")) return false;
+        if (cli?.has(name) || (!cli && baseCli(app.model?.provider) === "claude-code")) return false;
+        // The desktop app's side chat: not a command here, nor a message (it would join the session).
+        if (name === "btw") {
+            app.notice("Side chats are only in the desktop app.", "warn");
+            if (draft?.attachments.size) app.editor.restore([draft]);
+            return true;
+        }
         app.notice(`Unknown command /${name}. Type /help to see the commands${app.skills?.length ? " and /skills for skills" : ""}.`, "error");
         if (draft?.attachments.size) app.editor.restore([draft]);
         return true;

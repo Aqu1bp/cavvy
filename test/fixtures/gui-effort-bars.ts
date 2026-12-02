@@ -3,13 +3,13 @@ import { expect, mock, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
-import { effortAt, effortKey, effortLevels, effortOf, takesEffort } from "../../gui/src/lib/effort";
+import { effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort } from "../../gui/src/lib/effort";
 
 const key = (k: string) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false });
 const source = () => readFileSync(new URL("../../gui/src/components/ModelPicker.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 
 test("EffortSlider: the knob at the value, a dot per level, hover grows the one a click would pick, applies on click, drag and keys", () => {
-    const Slider = component(source(), "EffortSlider", { effortAt, effortKey });
+    const Slider = component(source(), "EffortSlider", { effortAt, effortKey, pickerSlot: {} });
     const levels = effortLevels({ effortLevels: ["low", "medium", "high", "xhigh"] });
     const [value, setValue] = solid.createSignal<string | undefined>("medium");
     const picked: string[] = [];
@@ -18,10 +18,12 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
     try {
         const slider = all(root).find((n) => n.props.role === "slider")!;
         Object.assign(slider, { getBoundingClientRect: () => ({ left: 0, width: 100 }), focus() {}, setPointerCapture() {} });
-        const place = () => Number(slider.props.style["--p"]);
-        const dots = () => all(slider).find((n) => n.props.class === "es-stops")!.children;
-        const lit = () => dots().map((d: Node) => /\bon\b/.test(d.props.class)).filter(Boolean).length;
-        const hovered = () => dots().findIndex((d: Node) => /\bhov\b/.test(d.props.class));
+        // Where the knob is along the track, 0 to 1.
+        const place = () => parseFloat(all(slider).find((n) => n.props.class === "effort-thumb")!.props.style.left) / 100;
+        const dots = () => all(slider).filter((n) => n.props.class === "effort-stop");
+        const lit = () => dots().filter((d: Node) => d.props["data-on"]).length;
+        const hovered = () => dots().findIndex((d: Node) => d.props["data-hov"]);
+        const outer = () => all(root).find((n) => /^effort\b/.test(n.props.class ?? ""))!;
         const press = (k: string) => {
             const e = { ...key(k), prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {} };
             slider.props.onKeyDown(e);
@@ -34,7 +36,7 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
         expect(slider.props["aria-valuetext"]).toBe("Medium");
         // Medium is the second of four stops: a third of the way along.
         expect(place()).toBeCloseTo(1 / 3);
-        expect(slider.props.class).not.toContain("unset");
+        expect(outer().props["data-unset"]).toBeUndefined();
         // A dot per level, named; those up to the knob lit.
         expect(dots().map((d: Node) => d.props.title)).toEqual(["Low", "Medium", "High", "Extra high"]);
         expect(lit()).toBe(2);
@@ -52,13 +54,13 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
         // Click, then drag: it applies as it moves, once per stop; the knob is held while it does.
         pointer("onPointerDown", 60);
         expect(picked).toEqual(["high"]);
-        expect(slider.props.class).toContain("drag");
+        expect(slider.props["data-drag"]).toBe(true);
         pointer("onPointerMove", 70);
         pointer("onPointerMove", 90);
         pointer("onPointerMove", 10);
         pointer("onPointerUp", 10);
         expect(picked).toEqual(["high", "xhigh", "low"]);
-        expect(slider.props.class).not.toContain("drag");
+        expect(slider.props["data-drag"]).toBeUndefined();
         pointer("onPointerMove", 90);
         expect(picked).toEqual(["high", "xhigh", "low"]);
         expect(place()).toBe(0);
@@ -73,7 +75,7 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
 
         // A value the model doesn't name (its default): an empty track, and it says so.
         setValue(undefined);
-        expect(slider.props.class).toContain("unset");
+        expect(outer().props["data-unset"]).toBe(true);
         expect(place()).toBe(0);
         expect(lit()).toBe(0);
         expect(slider.props["aria-valuenow"]).toBeUndefined();
@@ -84,7 +86,7 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
 });
 
 test("EffortSlider: a secondary or middle press changes nothing and starts no drag", () => {
-    const Slider = component(source(), "EffortSlider", { effortAt, effortKey });
+    const Slider = component(source(), "EffortSlider", { effortAt, effortKey, pickerSlot: {} });
     const levels = effortLevels({ effortLevels: ["low", "medium", "high", "xhigh"] });
     const picked: string[] = [];
     const root = node("root");
@@ -123,17 +125,17 @@ test("the model picker's effort: a change the server refuses goes back to the le
     const names = (list: string[]) => Object.fromEntries(list.map((n) => [n, stub]));
     mock.module("../../gui/src/state/app", () => ({
         // On Home the picker shows the saved default, which only a saved change moves.
-        app, rpc, reportError: (e: unknown) => errors.push(e), toast: stub, awayMachine: () => undefined, homeAt: () => ({}),
+        app, rpc, reportError: (e: unknown) => errors.push(e), toast: stub, awayMachine: () => undefined, overLink: () => false, homeAt: () => ({}),
         noModel: () => false,
         setApp: (key: string, field: string, value: string) => { if (key === "settings" && field === "effort") setSessionEffort(value); },
         agentReady: async () => {},
-        ...names(["activate", "awayUnopened", "connFor", "createSession", "homeCwdAfter", "homeHere", "homeModeOf", "homeDraftKey", "homeOn", "homeOnMachine", "machineFor", "rpcFor", "setHomeAwayMode", "updateHomeSettings", "dropHandle", "forkMakingOf", "forkSession", "handleFor", "importCliSession", "markSeen", "refreshModels", "refreshProjects", "refreshProviders", "refreshSessions", "refreshSettings", "requestTrust", "revealBackground", "serversUi"]),
+        ...names(["activate", "awayUnopened", "connFor", "createSession", "homeCwdAfter", "homeHere", "homeModeOf", "homeShownMode", "homeDraftKey", "homeKey", "asksOwnWorktree", "setHomeDirect", "setHomeMaking", "homeOn", "homeOnMachine", "machineFor", "rpcFor", "setHomeAwayMode", "updateHomeSettings", "dropHandle", "forkMakingOf", "forkSession", "handleFor", "importCliSession", "markSeen", "refreshModels", "refreshProjects", "refreshProviders", "refreshSessions", "refreshSettings", "requestTrust", "revealBackground", "serversUi"]),
     }));
     // No servers here: the window is on this computer.
     mock.module("../../gui/src/lib/platform", () => ({ ...names(["copyText", "pickFolder"]), machine: undefined }));
     mock.module("../../gui/src/state/prefs", () => ({ prefs: {}, setPrefs: stub }));
     mock.module("../../gui/src/state/ui", () => ({
-        ...names(["freeRail", "railOpen", "requestComposerFocus", "setAgentFocus", "setArchiveRequest", "setContextCardOpen", "setFolderPickerOpen", "setMcpOpen", "setModePickerOpen", "setModelPickerOpen", "setRailOpen", "review", "setReview", "setRewindOpen", "setSettingsTab", "setTerminalMax"]),
+        ...names(["freeRail", "railOpen", "requestComposerFocus", "setAgentFocus", "setArchiveRequest", "setContextCardOpen", "setFolderPickerOpen", "setMcpOpen", "setModePickerOpen", "setModelPickerOpen", "setRailOpen", "review", "setReview", "setRewindOpen", "setSettingsTab", "setTerminalMax", "setInspectorPane", "setAskSideChat"]),
         shellLayout: () => ({ railMode: "dock" }),
         splitActions: {},
     }));
@@ -141,12 +143,13 @@ test("the model picker's effort: a change the server refuses goes back to the le
     // The model picker holds the effort now: it opens on the slider, under the model's name, and the level in force
     // follows the name on the button ("Opus 5.5 xhigh").
     const Picker = component(source(), "ModelPicker", {
-        app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortKey, effortLevels, effortOf, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
+        pickerSlot: {},
+        app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
         Menu: (p: { open: boolean; children: unknown }) => solid.createMemo(() => (p.open ? p.children : null)),
         menuIndex: () => 0, menuTypeahead: () => () => -1, comparePicks: () => undefined, setComparePicks: stub, planLimitKey: () => "", meterOf: () => undefined, nearLimit: () => undefined, limitBadge: () => "", planTitle: () => ({ title: "", plan: "" }), limitFor: () => undefined, limitName: () => "", covers: () => false, resolvedOn: () => undefined, servedFor: () => ({}),
         now: () => 0, sendsAccountPick: () => false, setAccount: stub, prefs: { favoriteModels: [] }, setPrefs: stub, handleFor: () => undefined, noModel: () => false, refreshModels: stub, setModel: stub,
         setAddAccountFor: stub, toast: stub, isMod: () => false, mod: "Ctrl", withShortcut: (label: string) => label, requestAnimationFrame: () => 0,
-        ...names(["ProviderIcon", "Spinner", "Check", "ChevronDown", "ChevronLeft", "ChevronRight", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "Zap"]),
+        ...names(["ProviderIcon", "Spinner", "ArrowLeft", "Check", "ChevronDown", "ChevronLeft", "ChevronRight", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "Zap"]),
     });
     Object.assign(app, { providers: [], limits: {} });
     const current = { id: "m", ref: "mock:m", name: "M", provider: "mock", supportsReasoning: true, effortLevels: ["low", "medium", "high", "xhigh"] };
@@ -163,8 +166,8 @@ test("the model picker's effort: a change the server refuses goes back to the le
             slider().props.onPointerUp({});
         };
         // On the button, after the model's name; and beside the name in the popover, over the slider.
-        const label = () => text(all(root).find((n) => n.props.class === "lbl pick-eff")!).replace(/ effort$/, "");
-        const inPopover = () => text(all(root).find((n) => n.props.class === "mpe-eff")!);
+        const label = () => text(all(root).filter((n) => n.props.class === "bar-dim")[0]!).replace(/ effort$/, "");
+        const inPopover = () => text(all(root).find((n) => n.props.class === "mp-current")!.children.find((n: Node) => n.props.class === "bar-dim")!);
         expect(label()).toBe("medium");
         expect(inPopover()).toBe("medium");
 

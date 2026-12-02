@@ -133,6 +133,24 @@ describe("settings scopes", () => {
         rmSync(paths.userSettings());
     });
 
+    test("suggested tasks: any file can turn them off, none back on", () => {
+        const cwd = project();
+        // The user's switch, and a project that says otherwise: off.
+        write(paths.userSettings(), { suggestTasks: false });
+        write(paths.projectSettings(cwd), { suggestTasks: true });
+        write(paths.localSettings(cwd), { suggestTasks: true });
+        expect(settings.loadSettings(cwd).suggestTasks).toBe(false);
+        // A project turns them off for itself.
+        rmSync(paths.userSettings());
+        write(paths.projectSettings(cwd), { suggestTasks: false });
+        write(paths.localSettings(cwd), {});
+        expect(settings.loadSettings(cwd).suggestTasks).toBe(false);
+        // Only while it's trusted: its file says nothing otherwise, and on is the default.
+        expect(settings.loadSettings(cwd, { trusted: false }).suggestTasks).toBeUndefined();
+        write(paths.projectSettings(cwd), {});
+        expect(settings.loadSettings(cwd).suggestTasks).toBeUndefined();
+    });
+
     test("no files: empty settings", () => {
         const cwd = project();
         expect(settings.loadSettings(cwd)).toEqual({});
@@ -184,7 +202,7 @@ describe("permission rules", () => {
         settings.addPermissionRule("local", cwd, "ask", "Write");
         expect(read(paths.localSettings(cwd))).toEqual({ permissions: { ask: ["Write"] } });
         const gi = join(cwd, ".cavvy", ".gitignore");
-        expect(readFileSync(gi, "utf-8")).toBe("settings.local.json\n");
+        expect(readFileSync(gi, "utf-8")).toBe("/.gitignore\nsettings.local.json\n");
         writeFileSync(gi, "custom\n");
         settings.addPermissionRule("local", cwd, "ask", "Edit");
         expect(readFileSync(gi, "utf-8")).toBe("custom\n");

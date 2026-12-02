@@ -21,11 +21,16 @@ const budgets = JSON.parse(readFileSync(join(import.meta.dir, "../perf-budgets.j
 /** Over budget, which gits ran is said too: the count alone doesn't say which one was new. */
 function gitsWithin(name: string, since: number) {
     const ran = gitRuns().slice(since);
-    if (ran.length > budgets[name]!) console.error(`${name}: ${ran.length} gits ran\n${ran.map((r) => `  git ${r}`).join("\n")}`);
+    if (ran.length > budgets[name]!) {
+        console.error(`${name}: ${ran.length} gits ran\n${ran.map((r) => `  git ${r}`).join("\n")}`);
+        // Before that Bun the folder's watch isn't relied on (folder-watch.ts), so every capture lists the folder with git.
+        if (!watchTrusted()) console.error(`This is Bun ${Bun.version}: the budgets are for Bun ${WATCH_FROM_BUN} or later, which CI and the app run.`);
+    }
     withinBudget(name, ran.length);
 }
 
 const { startServer } = await import("../../src/server/server");
+const { watchTrusted, WATCH_FROM_BUN } = await import("../../src/agent/folder-watch");
 const { startMockLlm, STREAM_DEMO } = await import("../../scripts/mock-llm");
 const { createDemoProject } = await import("../../scripts/demo-project");
 

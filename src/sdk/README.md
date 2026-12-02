@@ -33,7 +33,7 @@ Returns a `Query`, an async generator of `SDKMessage`. Nothing runs until you st
 |---|---|
 | `cwd` | The project folder. Default `process.cwd()`. |
 | `model` | `"provider:model"`, as in `cavvy models`. Default: as the CLI (your settings, then the first model with a key). |
-| `permissionMode` | `"default"`, `"acceptEdits"`, `"plan"`, `"auto"` or `"bypassPermissions"`. Default: your settings' `defaultMode` (bypass only from user settings), else `"default"`. |
+| `permissionMode` | `"default"`, `"acceptEdits"`, `"plan"`, `"auto"` or `"bypassPermissions"`. Default: your settings' `defaultMode` (bypass only from user settings), else `"default"` (`"bypassPermissions"` on one of your Cavvy servers). |
 | `allowedTools`, `disallowedTools` | Permission rules, as `--allowedTools` and `--disallowedTools`: `"Bash(npm test:*)"`, `"Edit(src/**)"`, `"WebFetch"`. Deny rules beat everything. |
 | `additionalDirectories` | More folders the agent may work in, as `--add-dir`. |
 | `canUseTool` | Answers the calls that would otherwise prompt you. Without it they're denied, as in `cavvy -p`. |
@@ -54,7 +54,7 @@ Returns a `Query`, an async generator of `SDKMessage`. Nothing runs until you st
 | | |
 |---|---|
 | `interrupt()` | Stop the running turn. Its result has subtype `error_aborted`. A conversation goes on with the next message. |
-| `steer(text)` | Send a message to the running turn: the model gets it between steps (Codex takes it into its running turn at once), as when you type while the agent works. With no turn running, it becomes the next turn. Resolves `false` when the query is over. |
+| `steer(text)` | Send a message to the running turn: the model gets it between steps (Claude Code and Codex take it into the running turn at once), as when you type while the agent works. With no turn running, it becomes the next turn. Resolves `false` when the query is over. |
 | `setPermissionMode(mode)` | For the rest of the query, the running turn included (Claude Code and Codex turns too). The model is told with its next message, as in the terminal. |
 | `close()` | End the query: stop the turn, run SessionEnd hooks, stop background shells and MCP servers, let go of the session. `break` out of `for await` does the same, and so does `await using q = query(…)`. |
 | `sessionId` | A promise of the session's id. |
@@ -65,7 +65,7 @@ These are also what `cavvy -p --output-format stream-json` prints, one per line.
 
 | `type` | |
 |---|---|
-| `system` / `init` | First: `session_id`, `cwd`, `model`, `permission_mode`, `tools`, `mcp_servers`, and `agent_backend` for Claude Code or Codex. |
+| `system` / `init` | First: `session_id`, `cwd`, `model`, `permission_mode`, `tools`, `mcp_servers`, and `agent_backend` for an agent CLI (Claude Code, Codex, OpenCode, Grok Build, Antigravity). |
 | `system` / `notice` | Warnings and errors, as the CLI shows them (`level`, `message`). |
 | `system` / `retry`, `system` / `compact` | A request being retried; the conversation compacted. |
 | `assistant` | One model response: `message.content` is `text`, `thinking` and `tool_call` blocks. A sub-agent's have `parent_tool_use_id`. |
@@ -103,7 +103,7 @@ const lookup = tool(
 );
 ```
 
-The input schema is JSON Schema. The handler returns a string, or `{ content, isError }`; a thrown error becomes an error result the model sees, and the turn goes on. Your tools run without a permission prompt (you wrote them), but deny rules and ask rules on their names still apply, and in plan mode only those marked `readOnly` run. Names can't clash with the built-in tools, `Skill` included. Claude Code and Codex models run their own tools, so they aren't offered yours; the query says so in a notice.
+The input schema is JSON Schema. The handler returns a string, or `{ content, isError }`; a thrown error becomes an error result the model sees, and the turn goes on. Your tools run without a permission prompt (you wrote them), but deny rules and ask rules on their names still apply, and in plan mode only those marked `readOnly` run. Names can't clash with the built-in tools, `Skill` included. An agent CLI's models run their own tools, so they aren't offered yours; the query says so in a notice.
 
 ## Errors
 

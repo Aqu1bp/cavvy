@@ -17,10 +17,12 @@ import { attachedPrompt } from "./attachments";
 import { fileDiff, trimInput, truncateText } from "./diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
 import { DELEGATE_TOOL } from "../agent/delegation";
+import { shownCompactSummary } from "../agent/compact";
 import { addNotice, noticesUpTo, savingRetry, turnNotice, type TurnNotice } from "../agent/session";
 import { eachLine, linesFromEnd } from "../util/lines";
 import { nextSlice } from "../util/slices";
 import { allProviders, getProvider } from "../providers/registry";
+import { agentCli } from "../backends/defs";
 
 /** Tool output sent inline; longer output is fetched when the row is opened. */
 export const INLINE_OUTPUT = 4000;
@@ -750,9 +752,10 @@ export function withoutActionsNote(text: string): string {
 
 function actionsNoteRe(): RegExp {
     if (!actionsNote) {
+        // A CLI's named instances (added later, or removed since) are "<its name> · <theirs>".
         const names = allProviders()
-            .filter((p) => p.kind === "agent")
-            .map((p) => p.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+            .filter((p) => p.kind === "agent" && !p.instanceOf)
+            .map((p) => `${p.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: · [^\\]\\n]+?)?`);
         actionsNote = new RegExp(`(^|\\n\\n)\\[(?:${names.join("|")}) used: ([\\s\\S]*?)\\](?=\\n\\n|$)`, "g");
     }
     actionsNote.lastIndex = 0;
@@ -920,7 +923,8 @@ export function replay(o: ReplayInput): Turn[] {
     const backends = new Map<string, boolean>();
     const isBackend = (provider: string) => {
         let b = backends.get(provider);
-        if (b === undefined) backends.set(provider, (b = getProvider(provider)?.kind === "agent"));
+        // A named instance removed since is still its CLI's (agentCli takes its CLI's id).
+        if (b === undefined) backends.set(provider, (b = getProvider(provider)?.kind === "agent" || Boolean(agentCli(provider))));
         return b;
     };
     const last = o.segments[o.segments.length - 1];
@@ -945,7 +949,7 @@ export function replay(o: ReplayInput): Turn[] {
         if (si > 0 && !(i === 0 && o.from?.marked) && !midway) {
             // Before any prompt of its segment: what a search finds there leads here.
             const t = start(undefined, undefined, -1);
-            t.blocks.push({ t: "compact", id: o.newId(), summary: seg.summary ?? "", auto: false, ...(seg.idle ? { idle: true } : {}) });
+            t.blocks.push({ t: "compact", id: o.newId(), summary: shownCompactSummary(seg.summary), auto: false, ...(seg.idle ? { idle: true } : {}) });
             turn = undefined;
         }
         if (seg.imported && !midway) {

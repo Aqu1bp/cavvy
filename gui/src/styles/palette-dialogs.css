@@ -1,0 +1,6 @@
+/* ---- The branch and pull request dialogs: the palette's shape (overlays.css), and what only they have. */
+
+.branch-dialog .pal-foot b {
+    color: var(--text);
+    font: 500 1em var(--font-mono);
+}

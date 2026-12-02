@@ -133,6 +133,14 @@ export function allocatedPort(stderr: string): number | undefined {
     return Number.isInteger(n) && n > 0 && n < 65536 ? n : undefined;
 }
 
+/**
+ * argv for a SOCKS5 forward on this machine's loopback through the server (`ssh -N -D`): every page request from a
+ * lent browser leaves from the server, including localhost and 127.0.0.1. Bound to 127.0.0.1 only.
+ */
+export function sshSocksArgv(e: ServerEntry, local: number): string[] {
+    return [sshBin(), ...baseOptions(e, { forwardings: true }), "-N", "-T", "-D", `127.0.0.1:${local}`, "--", e.destination];
+}
+
 const lines = (text: string) =>
     text
         .split("\n")

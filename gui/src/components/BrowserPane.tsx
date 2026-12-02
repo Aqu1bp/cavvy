@@ -2,18 +2,21 @@
 // (src/browser); the page arrives as frames drawn on a canvas, and clicks, keys and scrolls on the canvas go back to
 // it. A person using the page takes the tab from the agent (until they hand it back). The page is sized to the pane.
 
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { ArrowLeft, ArrowRight, Globe, Plus, RotateCw, X } from "lucide-solid";
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { awayMachine, connOn, reportError, rpcFor } from "../state/app";
-import { adoptBrowserState, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
+import { app, awayMachine, connOn, reportError, rpcFor } from "../state/app";
+import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
 import { panelHold, settingsTab } from "../state/ui";
-import { electron, machine } from "../lib/platform";
 import type { Follow } from "../lib/follow-box";
 import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
 import type { BrowserImageFrame } from "@shared/browser-wire";
-import { Spinner } from "./ui/bits";
+import { Kbd, Spinner } from "./ui/bits";
+import { pageTarget, type PageView } from "../lib/browser-view";
+import { paneTools, savedView } from "./BrowserTools";
+import { hostedTargets } from "../state/browser-host";
+import "../styles/browser-pane.css";
 
 /**
  * In the Electron desktop app the page isn't pictures: the tab is a real Chromium view in the window, which the app
@@ -32,16 +35,31 @@ function decode(data: string | Uint8Array<ArrayBuffer>): Promise<ImageBitmap> {
  * The pane of a session's browser. One on another machine than the window's (a server's, in a window on this computer)
  * is watched over that machine's connection (the panel is made again for each session: App).
  */
+const [lentLoaded, setLentLoaded] = createSignal(false);
+
+/** A server's session: what this computer lends it is loaded first (lib/lent.ts), so the pane asks the right machine. */
 export function BrowserPane(p: { handle: SessionHandle }) {
+    const away = () => awayMachine(p.handle.id) !== undefined;
+    createEffect(() => away() && !lentLoaded() && void import("../lib/lent").then(() => setLentLoaded(true), reportError));
+    return (
+        <Show when={!away() || lentLoaded()}>
+            <Pane handle={p.handle} />
+        </Show>
+    );
+}
+
+function Pane(p: { handle: SessionHandle }) {
     const id = () => p.handle.id;
     const its = awayMachine(p.handle.id);
-    // The desktop app shows this computer's pages in views of its own; a server's are pictures sent from there, as in a browser.
-    const native = electron !== undefined && !machine && its === undefined;
-    const stream = rpcFor(p.handle.id).browserStream();
+    // Real Chromium view on this Mac (local session, or a server session lent this Mac's browser); else streamed pictures.
+    const native = () => br.native(id());
+    const stream = br.stream?.(id) ?? rpcFor(id()).browserStream();
     const [connected, setConnected] = createSignal(stream.state === "open");
     const state = () => browserState(id());
     const tab = () => currentTab(state());
     const status = () => paneStatus(state());
+    /** The agent drove the tab last and its turn is still going: what's said beside the tabs. */
+    const agentUsing = createMemo(() => status() === "agent" && app.sessions.find((s) => s.id === id())?.status === "running");
     let box: HTMLDivElement | undefined;
     let canvas: HTMLCanvasElement | undefined;
     let address: HTMLInputElement | undefined;
@@ -58,14 +76,22 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     let frame: Size | undefined;
     let sized: Size | undefined;
     const [draft, setDraft] = createSignal<string>();
+    const [movingToMac, setMovingToMac] = createSignal(false);
     const [hasPicture, setHasPicture] = createSignal(false);
     const [dialogText, setDialogText] = createSignal("");
     const [visible, setVisible] = createSignal(document.visibilityState === "visible");
+    /** A device size or zoom picked in the pane's menu (BrowserTools.tsx); none: the page fills the pane. */
+    const [view, setView] = createSignal<PageView | undefined>(savedView(id()));
+    let root: HTMLDivElement | undefined;
 
     // -----------------------------------------------------------------------
     // The page's picture
 
     const boxSize = (): Size => ({ width: box?.clientWidth ?? 0, height: box?.clientHeight ?? 0 });
+    /** The box's size as last seen, for what the strip says of it (BrowserTools.tsx). */
+    const [paneBox, setPaneBox] = createSignal<Size>({ width: 0, height: 0 });
+    /** Where a frame is drawn: a device's page no larger than it is (at its zoom). */
+    const placed = (f: Size) => placeFrame(boxSize(), f, view()?.device ? view()!.zoom : undefined);
 
     const draw = () => {
         const ctx = canvas?.getContext("2d");
@@ -74,7 +100,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         if (!bitmap || !frame) return;
-        const at = placeFrame(boxSize(), frame);
+        const at = placed(frame);
         ctx.drawImage(bitmap, at.x, at.y, at.width, at.height);
     };
 
@@ -126,14 +152,14 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     // Watching: the server sizes the page to the pane and streams it while the pane shows.
 
     // Once the session is open on its machine again after a reconnect: watched before, it's refused there.
-    const watching = () => visible() && !settingsTab() && connOn(its) === "open" && connected() && p.handle.ready();
+    const watching = () => visible() && !settingsTab() && connOn(its) === "open" && (native() || connected()) && p.handle.ready();
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const watch = () => {
-        if (native) return;
+        if (native()) return;
         const size = paneSize(boxSize());
         if (size.width < 1 || size.height < 1) return;
         sized = size;
-        void stream.call("browser.watch", { id: id(), ...size, scale: window.devicePixelRatio || 1 }).then((s) => adoptBrowserState(id(), s), reportError);
+        void stream.call("browser.watch", { id: id(), ...pageTarget(size, window.devicePixelRatio || 1, view()) }).then((s) => adoptBrowserState(id(), s), reportError);
     };
 
     onMount(() => {
@@ -148,6 +174,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         void loadBrowserState(id()).catch(() => undefined);
         const observer = new ResizeObserver(() => {
             fit();
+            setPaneBox(boxSize());
             if (!watching()) return;
             clearTimeout(resizeTimer);
             resizeTimer = setTimeout(() => resized(sized, paneSize(boxSize())) && watch(), RESIZE_MS);
@@ -182,10 +209,20 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         bitmap = undefined;
     });
 
-    // Watched again after a reconnect (the server lets go of a window that went away), and not while hidden or covered.
+    // Watched again after a reconnect (the server lets go of a window that went away), and not while hidden, covered, or native.
     createEffect(
-        on(watching, (on) => {
-            if (native) return;
+        on([watching, native], ([on, isNative], was) => {
+            if (isNative) {
+                generation++;
+                cancelInput();
+                void stream.call("browser.unwatch", { id: id() }).catch(() => undefined);
+                return;
+            }
+            // Its pages went back to the server's browser while the pane was up: their pictures, from now on.
+            if (was?.[1] && stream.state !== "open") {
+                setConnected(false);
+                return void stream.connect();
+            }
             if (on) {
                 sized = undefined;
                 watch();
@@ -197,19 +234,57 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         }),
     );
 
+    // Another size or zoom from the menu: the page is asked for it, and what's drawn is placed for it.
+    createEffect(on(view, () => {
+        draw();
+        if (!native() && watching()) watch();
+    }, { defer: true }));
+
     // The tab's own page (BrowserHostLayer) is kept over the page box (lib/page-follow.ts, loaded here: only the
     // desktop app has such a page). What moves or hides it besides the box itself: a panel's slide beginning or
-    // ending, another tab, the pane covered or uncovered.
-    if (native) {
-        onMount(() => {
-            let follow: Follow | undefined;
-            void import("../lib/page-follow").then((m) => {
-                if (!disposed) follow = m.followPage(box!, () => (watching() ? tab()?.targetId : undefined), () => !!panelHold()?.slide);
-            }, reportError);
-            createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching], () => follow?.kick()));
-            onCleanup(() => follow?.stop());
+    // ending, another tab, the pane covered or uncovered. Made again when the pages move to this Mac or back.
+    // `grow`: height a bar over the page is about to give back, which the page takes first (giveBack).
+    const [grow, setGrow] = createSignal(0);
+    let follow: Follow | undefined;
+    createEffect(() => {
+        if (!native()) return;
+        let gone = false;
+        void import("../lib/page-follow").then((m) => {
+            if (!gone && !disposed) follow = m.followPage(box!, () => (watching() ? tab()?.targetId : undefined), () => !!panelHold()?.slide, () => view()?.device, grow);
+        }, reportError);
+        createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching, view, grow], () => follow?.kick()));
+        onCleanup(() => {
+            gone = true;
+            follow?.stop();
+            follow = undefined;
         });
-    }
+    });
+    /**
+     * A bar over the page (find) closes, giving back `px` of height: in the desktop app the page is given that height
+     * first, under the bar, and the bar goes once it has drawn at it. Closed at once, the page drew at the new height a
+     * moment after the box had it, and that strip of the box was blank meanwhile. `close` is the bar going.
+     */
+    let giving = 0;
+    const giveBack = (px: number, close: () => void) => {
+        const target = tab()?.targetId;
+        const mine = ++giving;
+        // A device's page keeps its size (drawn a little larger): nothing to wait for. Nor on a headless page's frames.
+        if (!native() || !target || !watching() || view()?.device || px <= 0) return close();
+        setGrow(px);
+        // The follow places it on the next frame, at that height; then it's drawn at it.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            void import("../lib/page-painted").then((m) => m.pagePainted(target)).finally(() => {
+                if (mine !== giving || disposed) return;
+                follow?.kick();
+                batch(() => {
+                    close();
+                    setGrow(0);
+                });
+            });
+        }));
+    };
+
+    const tools = paneTools({ id, native, tab, view, setView, box: paneBox, giveBack, root: () => root, address: () => address, keyboard: () => keyboard, status, reload: () => command("reload", { tab: tab()?.id }), dropDraft: () => setDraft(undefined) });
 
     // The tab changed: what was drawn belongs to the one before. Its id alone, kept: `on` runs again whenever what it
     // read changes, and finding the tab reads the whole list, so another tab opening or closing would clear this one's
@@ -252,7 +327,7 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     };
     const pointOf = (e: MouseEvent): Point | undefined => {
         const rect = canvas!.getBoundingClientRect();
-        return frame ? pagePoint({ x: e.clientX - rect.left, y: e.clientY - rect.top }, placeFrame(boxSize(), frame), frame) : undefined;
+        return frame ? pagePoint({ x: e.clientX - rect.left, y: e.clientY - rect.top }, placed(frame), frame) : undefined;
     };
 
     // Pointer moves come faster than frames: the latest goes once a frame.
@@ -336,13 +411,32 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     // -----------------------------------------------------------------------
     // The address bar and the tabs
 
-    const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => void stream.call("browser.command", { id: id(), command: c, ...extra }).then((s) => adoptBrowserState(id(), s), reportError);
+    const call = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => stream.call("browser.command", { id: id(), command: c, ...extra }).then((s) => adoptBrowserState(id(), s), reportError);
+    const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => void call(c, extra);
+    const moveToMac = () => {
+        if (movingToMac() || !br.move) return;
+        setMovingToMac(true);
+        void br.move(id()).catch(reportError).finally(() => setMovingToMac(false));
+    };
+    /** A new tab, the address bar ready for where it goes (as a browser's own new tab is). */
+    const newTab = () => {
+        address?.focus();
+        void call("new_tab").then(() => requestAnimationFrame(() => address?.focus()));
+    };
+    /** The desktop app's own view of the current tab's page (BrowserHostLayer). */
+    const pageView = () => {
+        const target = tab()?.targetId;
+        const key = target ? Object.entries(hostedTargets()).find(([, t]) => t === target)?.[0] : undefined;
+        return (key ? document.querySelector<HTMLElement>(`webview[data-key="${key}"]`) : null) ?? undefined;
+    };
     const go = (e: SubmitEvent) => {
         e.preventDefault();
         const url = draft();
         setDraft(undefined);
         if (url?.trim()) command("goto", { url, tab: tab()?.id });
-        keyboard?.focus({ preventScroll: true });
+        // The keyboard to the page, as a browser's address bar gives it: in the desktop app that's the page's own view.
+        if (native()) pageView()?.focus();
+        else keyboard?.focus({ preventScroll: true });
     };
     // `list`: the list the person picked in, as this pane had it (another may have been opened since, from elsewhere).
     const choose = (list: number, index?: number) => void stream.call("browser.choose", { id: id(), index, tab: tab()?.id, list }).catch(reportError);
@@ -352,21 +446,58 @@ export function BrowserPane(p: { handle: SessionHandle }) {
         void stream.call("browser.dialog", { id: id(), accept, ...(tab()?.dialog?.type === "prompt" ? { text } : {}), tab: tab()?.id }).catch(reportError);
     };
 
+    /** The page has the keyboard (its input field has the focus): said on its edge, with the key that gives it back. */
+    const [driving, setDriving] = createSignal(false);
+    const host = () => {
+        try {
+            return new URL(tab()?.url ?? "").host || addressOf(tab()?.url ?? "");
+        } catch {
+            return addressOf(tab()?.url ?? "");
+        }
+    };
+    /** What the page asks shows over its foot, with the first answer ready for the keyboard when nothing else has it
+     *  (or the page has, a streamed one's through `keyboard`): typed in the composer or the address bar, the next Enter mustn't answer the page. */
+    const ready = (el: HTMLElement) =>
+        requestAnimationFrame(() => {
+            const at = document.activeElement;
+            if (el.isConnected && (!at || at === document.body || at === keyboard || at.localName === "webview")) el.focus({ preventScroll: true });
+        });
+
     return (
-        <div class="browser-pane">
+        <div class="br" ref={root}>
+            <div class="br-tabs" role="tablist" aria-label="Browser tabs">
+                <For each={state()?.tabs}>
+                    {(t) => (
+                        <div class="br-tab" data-on={t.id === state()?.active || undefined}>
+                            <button role="tab" aria-selected={t.id === state()?.active} class="br-tab-main" title={t.url || undefined} onClick={() => t.id !== state()?.active && command("switch_tab", { tab: t.id })}>
+                                <Show when={agentUsing() && t.id === state()?.active}>
+                                    <span class="br-live on" role="img" aria-label="Agent is using this tab" />
+                                </Show>
+                                <span class="br-tab-title">{tabLabel(t)}</span>
+                            </button>
+                            <button class="br-tab-x" aria-label={`Close ${tabLabel(t)}`} title="Close tab" onClick={() => command("close_tab", { tab: t.id })}>
+                                <X size={12} />
+                            </button>
+                        </div>
+                    )}
+                </For>
+                <button class="icon-btn icon-btn-sm" aria-label="New tab" title="New tab" disabled={status() === "unavailable"} onClick={newTab}>
+                    <Plus size={14} />
+                </button>
+            </div>
             <div class="br-bar">
-                <button class="hb sm" aria-label="Back" title="Back" disabled={!tab()?.canGoBack} onClick={() => command("back", { tab: tab()?.id })}>
-                    <ArrowLeft size={14} />
+                <button class="icon-btn icon-btn-sm" aria-label="Back" title="Back" disabled={!tab()?.canGoBack} onClick={() => command("back", { tab: tab()?.id })}>
+                    <ArrowLeft size={15} />
                 </button>
-                <button class="hb sm" aria-label="Forward" title="Forward" disabled={!tab()?.canGoForward} onClick={() => command("forward", { tab: tab()?.id })}>
-                    <ArrowRight size={14} />
+                <button class="icon-btn icon-btn-sm" aria-label="Forward" title="Forward" disabled={!tab()?.canGoForward} onClick={() => command("forward", { tab: tab()?.id })}>
+                    <ArrowRight size={15} />
                 </button>
-                <button class="hb sm" aria-label="Reload" title="Reload" disabled={!tab()} onClick={() => command("reload", { tab: tab()?.id })}>
+                <button class="icon-btn icon-btn-sm" aria-label="Reload" title="Reload" disabled={!tab()} onClick={() => command("reload", { tab: tab()?.id })}>
                     <Show when={tab()?.loading} fallback={<RotateCw size={14} />}>
                         <Spinner size={14} />
                     </Show>
                 </button>
-                <form class="br-address" onSubmit={go}>
+                <form class="br-addr" onSubmit={go}>
                     <input
                         ref={address}
                         type="text"
@@ -380,7 +511,8 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                         disabled={status() === "unavailable"}
                         onFocus={(e) => e.currentTarget.select()}
                         onInput={(e) => setDraft(e.currentTarget.value)}
-                        onBlur={() => setDraft(undefined)}
+                        // Left, what was typed goes; to Find in page (Ctrl+F) it stays, and the keyboard comes back to it.
+                        onBlur={(e) => tools.keepsDraft(e.relatedTarget) || setDraft(undefined)}
                         onKeyDown={(e) => {
                             if (e.key !== "Escape") return;
                             e.stopPropagation();
@@ -388,34 +520,26 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                             e.currentTarget.blur();
                         }}
                     />
+                    <Show when={driving()}>
+                        <Kbd keys="⇧+Esc" />
+                    </Show>
                 </form>
-            </div>
-            <div class="br-tabs" role="tablist" aria-label="Browser tabs">
-                <For each={state()?.tabs}>
-                    {(t) => (
-                        <div class="br-tab" classList={{ on: t.id === state()?.active }}>
-                            <button role="tab" aria-selected={t.id === state()?.active} class="br-tab-main" title={t.url || undefined} onClick={() => t.id !== state()?.active && command("switch_tab", { tab: t.id })}>
-                                <span class="truncate">{tabLabel(t)}</span>
-                            </button>
-                            <button class="br-tab-x" aria-label={`Close ${tabLabel(t)}`} title="Close tab" onClick={() => command("close_tab", { tab: t.id })}>
-                                <X size={12} />
-                            </button>
-                        </div>
-                    )}
-                </For>
-                <button class="hb sm" aria-label="New tab" title="New tab" disabled={status() === "unavailable"} onClick={() => command("new_tab")}>
-                    <Plus size={14} />
-                </button>
-                <span class="grow" />
-                <Show when={status() === "agent"}>
-                    <span class="br-who" title="You can use the page too: the agent is told when you have">
-                        <span class="br-dot" />
-                        <span class="truncate">Agent is using this tab</span>
-                    </span>
+                <Show when={br.canMove?.(id())}>
+                    <button class="hb sm" aria-label="Run on this Mac" title="Run on this Mac" disabled={movingToMac()} onClick={moveToMac}>
+                        <Laptop size={14} />
+                    </button>
                 </Show>
+                {tools.menu()}
             </div>
-            <div class="br-view" ref={box}>
-                <Show when={!native}>
+            <Show when={agentUsing()}>
+                <div class="br-who" role="status" title="The agent is using this tab. You can too.">
+                    <span class="br-live on" />
+                    Agent is using this tab
+                </div>
+            </Show>
+            {tools.bars()}
+            <div class="br-view" ref={box} data-device={view()?.device ? "" : undefined} data-wait={!native() && tab() ? (!hasPicture() ? "load" : !connected() ? "reconnect" : undefined) : undefined}>
+                <Show when={!native()}>
                     <canvas
                         ref={canvas}
                         class="br-canvas"
@@ -437,7 +561,8 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                         onKeyDown={onKey("down")}
                         onKeyUp={onKey("up")}
                         onPaste={onPaste}
-                        onBlur={cancelInput}
+                        onFocus={() => setDriving(true)}
+                        onBlur={() => (setDriving(false), cancelInput())}
                         onCompositionStart={() => { composing = true; compositionTab = tab()?.id; }}
                         onCompositionEnd={(e) => {
                             const commit = composing && compositionTab === tab()?.id;
@@ -453,57 +578,85 @@ export function BrowserPane(p: { handle: SessionHandle }) {
                         }}
                     />
                 </Show>
-                <Show when={!native && tab() && (!connected() || !hasPicture())}>
-                    <div class="br-connection" role="status"><Spinner size={14} />{connected() ? "Loading page…" : "Reconnecting browser…"}</div>
+                <Show when={!native() && tab() && (!connected() || !hasPicture())}>
+                    <div class="br-status" role="status">{connected() ? "Loading page…" : "Reconnecting browser…"}</div>
                 </Show>
                 <Show when={!tab()}>
-                    <div class="br-blank">
-                        <Show
-                            when={status() !== "unavailable"}
-                            fallback={
-                                <div class="blank">
-                                    <Globe size={22} class="ic" />
-                                    <b>No browser to run</b>
-                                    <span class="selectable">{state()?.error}</span>
-                                </div>
-                            }
-                        >
-                            <div class="blank">
-                                <Show when={status() === "starting"} fallback={<Globe size={22} class="ic" />}>
-                                    <Spinner size={22} class="ic" />
-                                </Show>
-                                <b>{status() === "starting" ? "Starting the browser…" : status() === "crashed" ? "The browser stopped" : "No page open"}</b>
-                                <Show when={status() === "crashed"}>{state()?.error}</Show>
-                            </div>
+                    <div class="blank">
+                        <Show when={status() === "starting" && !state()?.onMac}>
+                            <Spinner size={16} class="blank-spinner" />
+                        </Show>
+                        <p class="blank-title">{state()?.onMac ? "This page is open on your Mac." : status() === "unavailable" ? "No browser to run" : status() === "starting" ? "Starting the browser…" : status() === "crashed" ? "The browser stopped" : "No page open"}</p>
+                        <Show when={!state()?.onMac && (status() === "unavailable" || status() === "crashed") && state()?.error}>
+                            {(error) => <p class="br-fix selectable">{error()}</p>}
                         </Show>
                     </div>
                 </Show>
-                {/* A dropdown's options: the list the page would open takes no click from here (src/browser/interact.ts). */}
+                {/* A dropdown's options: the list the page would open takes no click from here (src/browser/interact.ts).
+                    Over the page's foot, which the desktop app's page stops short of (lib/page-follow.ts, .br-dialog). */}
                 <Show when={tab()?.choice}>
                     {(c) => (
-                        <div class="br-note br-dialog" role="listbox" aria-label={c().label || "Options"} style="max-height:60%;overflow:auto;flex-direction:column;align-items:stretch;flex-wrap:nowrap">
-                            <For each={c().options}>{(o, i) => <button class={`btn ${i() === c().selected ? "primary" : "ghost"} sm`} role="option" aria-selected={i() === c().selected} disabled={o.disabled} onClick={() => choose(c().id, i())}>{o.label}</button>}</For>
-                            <button class="btn ghost sm" onClick={() => choose(c().id)}>
-                                Cancel
-                            </button>
+                        <div
+                            class="br-sheet br-dialog"
+                            role="listbox"
+                            aria-label={c().label || "Options"}
+                            onKeyDown={(e) => {
+                                if (e.key !== "Escape") return;
+                                e.stopPropagation();
+                                choose(c().id);
+                            }}
+                        >
+                            <Show when={c().label}><p class="br-sheet-label">{c().label}</p></Show>
+                            <div class="br-options">
+                                <For each={c().options}>
+                                    {(o, i) => (
+                                        <button ref={(el) => i() === c().selected && ready(el)} class="menu-item" role="option" aria-selected={i() === c().selected} disabled={o.disabled} onClick={() => choose(c().id, i())}>
+                                            <span class="menu-check">
+                                                <Show when={i() === c().selected}><Check size={14} /></Show>
+                                            </span>
+                                            <span class="menu-item-name">{o.label}</span>
+                                        </button>
+                                    )}
+                                </For>
+                            </div>
+                            <div class="br-sheet-foot">
+                                <button class="btn btn-sm" onClick={() => choose(c().id)}>
+                                    Cancel
+                                </button>
+                            </div>
                         </div>
                     )}
                 </Show>
                 {/* Over the page, which it blocks anyway: the page keeps its size. */}
                 <Show when={tab()?.dialog}>
                     {(d) => (
-                        <div class="br-note br-dialog" role="alertdialog" aria-label={`The page asks: ${d().message}`}>
-                            <span class="br-note-text selectable">{d().message}</span>
+                        <form
+                            class="br-sheet br-ask br-dialog"
+                            role="alertdialog"
+                            aria-label={`The page asks: ${d().message}`}
+                            onSubmit={(e) => (e.preventDefault(), answer(true))}
+                            onKeyDown={(e) => {
+                                if (e.key !== "Escape") return;
+                                e.stopPropagation();
+                                answer(false);
+                            }}
+                        >
+                            <p class="br-sheet-label">{host() ? `${host()} says` : "The page says"}</p>
+                            <p class="br-ask-text selectable">{d().message}</p>
                             <Show when={d().type === "prompt"}>
-                                <input aria-label="Answer" value={dialogText()} placeholder={d().defaultPrompt} onInput={(e) => setDialogText(e.currentTarget.value)} />
+                                <input ref={ready} class="input input-sm" aria-label="Answer" value={dialogText()} placeholder={d().defaultPrompt} onInput={(e) => setDialogText(e.currentTarget.value)} />
                             </Show>
-                            <button class="btn primary sm" onClick={() => answer(true)}>
-                                OK
-                            </button>
-                            <button class="btn ghost sm" onClick={() => answer(false)}>
-                                Cancel
-                            </button>
-                        </div>
+                            <div class="br-sheet-foot">
+                                <Show when={d().type !== "alert"}>
+                                    <button type="button" class="btn btn-sm" onClick={() => answer(false)}>
+                                        Cancel
+                                    </button>
+                                </Show>
+                                <button ref={(el) => d().type !== "prompt" && ready(el)} type="submit" class="btn btn-sm btn-primary">
+                                    OK
+                                </button>
+                            </div>
+                        </form>
                     )}
                 </Show>
             </div>

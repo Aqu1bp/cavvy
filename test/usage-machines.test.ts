@@ -114,7 +114,9 @@ test("a slow server doesn't hold this computer's own figures: they're answered a
     engine.clients.add(client as never);
     let asked = 0;
     let answer!: (v: unknown) => void;
-    const slow = { ask: () => (asked++, new Promise((r) => (answer = r))) };
+    // Each asking, as it happens: the engine asks a server only after reading this computer's own, which takes a while.
+    let onAsk = () => {};
+    const slow = { ask: () => (asked++, onAsk(), new Promise((r) => (answer = r))) };
     (engine as any).serverLinks = { stopWatching() {}, list: () => [{ name: "box" }], connectedServers: () => new Map([["box", slow]]) };
     try {
         const first = (await engine.handle(client as never, "usage.summary", { days: 1, first: true } as never)) as { waiting?: string[]; uncounted?: string[] };
@@ -124,8 +126,9 @@ test("a slow server doesn't hold this computer's own figures: they're answered a
         answer({ not: "a summary" });
         expect([(await rest).waiting, (await rest).uncounted, asked]).toEqual([undefined, ["box"], 1]);
         // Asked afresh, the server is asked again. A window that doesn't ask for its own first waits for the whole.
+        const askedAgain = new Promise<void>((r) => (onAsk = r));
         const whole = engine.handle(client as never, "usage.summary", { days: 1 }) as Promise<{ waiting?: string[]; uncounted?: string[] }>;
-        await Bun.sleep(20);
+        await askedAgain;
         expect(asked).toBe(2);
         answer({});
         expect([(await whole).waiting, (await whole).uncounted]).toEqual([undefined, ["box"]]);
@@ -134,4 +137,21 @@ test("a slow server doesn't hold this computer's own figures: they're answered a
         await engine.stop();
         iso.cleanup();
     }
+});
+
+test("a model on its plan here and on a key on a server is two rows, each saying which", async () => {
+    const own = summary(300, "default");
+    const box = summary(500, "default");
+    box.rows[0]!.plan = false;
+    const all = await usageEverywhere(1, Promise.resolve(own), { names: ["box"], connected: new Map([["box", server(wire(box))]]) });
+    expect(all.rows.map((r) => [r.model, r.plan, r.cost]).sort((a, b) => Number(a[2]) - Number(b[2]))).toEqual([["opus", true, 300], ["opus", false, 500]]);
+    expect(all.totals.cost).toBe(800);
+});
+
+test("a model with no price to find keeps that on its row when a server says it", async () => {
+    const own = summary(300, "default");
+    const box = summary(0, "default");
+    Object.assign(box.rows[0]!, { provider: "codex", model: "codex-auto-review", unknown: true, unlisted: true });
+    const all = await usageEverywhere(1, Promise.resolve(own), { names: ["box"], connected: new Map([["box", server(wire(box))]]) });
+    expect(all.rows.find((r) => r.model === "codex-auto-review")).toMatchObject({ unknown: true, unlisted: true });
 });

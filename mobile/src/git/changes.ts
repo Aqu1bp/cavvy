@@ -45,10 +45,12 @@ export interface Listing {
 
 /** The views' names, as the desktop's menu has them (gui/src/lib/review-stack.ts). */
 export const VIEW_LABEL: Record<Exclude<Scope, "turn">, string> = {
+    session: "This session",
     uncommitted: "Uncommitted",
     branch: "Branch",
+    commit: "Commit",
     "last-turn": "Last turn",
-    cavvy: "Cavvy edits",
+    cavvy: "This session",
 };
 
 /** A view's words for nothing changed, as the desktop's reader says it. */

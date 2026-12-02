@@ -3,14 +3,14 @@
 import { useId } from "react";
 import { View } from "react-native";
 import { SvgXml } from "react-native-svg";
-import { MARKS } from "../../../gui/src/lib/provider-marks";
+import { MARKS, markId } from "../../../gui/src/lib/provider-marks";
 import { T } from "./Text";
 import { usePalette } from "./theme";
 
 export function ProviderIcon({ id, name, size = 16 }: { id: string; name?: string; size?: number }) {
     const p = usePalette();
     const uid = useId().replace(/[^A-Za-z0-9]/g, "");
-    const m = MARKS[id];
+    const m = MARKS[markId(id)];
     if (!m) {
         return (
             <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center" }}>

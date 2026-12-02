@@ -2,15 +2,18 @@
 // browser.state events), the frames of the tab being watched, and whether the agent opened a page while the
 // Browser pane wasn't in view.
 
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { BrowserState, ServerEvent } from "@shared/protocol";
 import { agentOpened } from "../lib/browser";
-import { app, rpc, rpcFor, toast } from "./app";
+import { electron, machine } from "../lib/platform";
+import type { Rpc } from "../lib/rpc";
+import { app, awayMachine, rpc, rpcFor, toast } from "./app";
 import { setPrefs } from "./prefs";
-import { setInspectorPane } from "./ui";
+import { setInspectorPane, setReview } from "./ui";
 
 export type BrowserFrame = Extract<ServerEvent, { type: "browser.frame" }>;
+export type BrStream = Pick<Rpc, "state" | "connect" | "close" | "onState" | "onEvent" | "onFrame" | "notify" | "call">;
 
 const [states, setStates] = createStore<Record<string, BrowserState | undefined>>({});
 /** Sessions whose agent opened a page while the pane wasn't showing, until it's looked at. */
@@ -51,15 +54,37 @@ export function adoptBrowserState(id: string, state: BrowserState) {
     setStates(id, reconcile(state));
 }
 
+/**
+ * Where a session's browser is asked of and shown from. For a server's session on this Mac,
+ * lib/lent.ts routes it to this Mac's own Cavvy and its desktop browser.
+ */
+export const br: {
+    state: (id: string) => Promise<BrowserState>;
+    /** Unset: the session's own connection (BrowserPane). */
+    stream?: (id: () => string) => BrStream;
+    native: (id: string) => boolean;
+    onServerState: (id: string, state: BrowserState) => void;
+    canMove?: (id: string) => boolean;
+    move?: (id: string) => Promise<void>;
+} = {
+    state: (id) => rpcFor(id).call("browser.state", { id }),
+    native: (id) => !!electron && !machine && awayMachine(id) === undefined,
+    onServerState: changed,
+};
+
 /** Reads where the session's browser stands. */
 export async function loadBrowserState(id: string): Promise<void> {
-    adoptBrowserState(id, await rpcFor(id).call("browser.state", { id }));
+    adoptBrowserState(id, await br.state(id));
 }
 
 /** Shows the Browser pane: the panel open, on its tab. */
 export function showBrowser() {
-    setPrefs("panel", true);
-    setInspectorPane("browser");
+    // Over the diff reader too, as the panel's Browser icon goes (RightPanel.tsx): the page opened is in sight.
+    batch(() => {
+        setReview(undefined);
+        setPrefs("panel", true);
+        setInspectorPane("browser");
+    });
 }
 
 /** The agent's tab opened, went somewhere, or (re)loaded. */
@@ -77,11 +102,11 @@ function changed(id: string, state: BrowserState) {
     if (!agentOpened(before, state) || shown().has(id)) return;
     setUnseen(id, true);
     // Told of where it happens, only in the session on screen: not pulled to it.
-    if (app.activeId === id) toast("The agent opened a page in the browser.", "info", { label: "Show", run: showBrowser });
+    if (app.activeId === id) toast("The agent opened a page", "info", { label: "Show", run: showBrowser });
 }
 
 rpc.onEvent((e) => {
-    if (e.type === "browser.state") changed(e.sessionId, e.state);
+    if (e.type === "browser.state") br.onServerState(e.sessionId, e.state);
     else if (e.type === "browser.frame") frameListeners.get(e.sessionId)?.(e);
 });
 

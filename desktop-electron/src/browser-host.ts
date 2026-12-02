@@ -18,10 +18,15 @@
 // being drawn (tab-rest.ts). Any command for it, or a pane showing it, wakes it first, so the agent never finds it
 // different. Not one still loading.
 
-import { app, session, type BrowserWindow, type BrowserWindowConstructorOptions, type Input, type KeyboardInputEvent, type Session, type WebContents } from "electron";
+import { app, BrowserWindow, nativeTheme, screen, session, type BrowserWindowConstructorOptions, type Input, type KeyboardInputEvent, type Session, type WebContents } from "electron";
 import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DEVTOOLS_MIN, LINUX_FRAME, NO_FRAME, devToolsBounds, devToolsTitle } from "./devtools-place";
+import type { Rect } from "./window-state";
 import { sendToTab, strayKeyEvents, strayTarget, tabbedIn } from "./guest-input";
 import { nextRest } from "./tab-rest";
+import { frontFor, isFrontCert, type FrontLease } from "./lent-front";
 
 /**
  * The colour a browser paints a page's canvas: its root's background, else its body's, else the canvas of the colour
@@ -39,6 +44,8 @@ const CANVAS_JS = `(() => {
 })()`;
 /** The world CANVAS_JS runs in: not the page's (0), nor Electron's own (999). */
 const CANVAS_WORLD = 1001;
+/** The most `painted` waits for a page to draw at a new size. */
+const PAINT_WAIT_MS = 2000;
 
 interface Tab {
     targetId: string;
@@ -93,10 +100,22 @@ interface Channel {
     id: string;
     partition: string;
     session: Session;
+    /** SOCKS5 proxy on 127.0.0.1 for a lent server browser (set on the session before any load). */
+    proxy?: string;
+    /** The HTTP/2 proxy its plain http goes through to that SOCKS forward, while the channel is open (lent-front.ts). */
+    front?: FrontLease;
+    closed?: boolean;
+    /** Refuse file: URLs in this channel (lent server browsers must never read Mac files). */
+    noFiles?: boolean;
+    /** Resolves once proxy setup has finished; every command awaits it before opening or loading a tab. */
+    ready: Promise<void>;
     tabs: Map<string, Tab>;
     /** When the server was last told it's in use (Cavvy.inUse). */
     inUseAt: number;
 }
+
+/** Strict format for a lent browser's local SOCKS5 proxy. */
+const SOCKS5_LOOPBACK = /^socks5:\/\/127\.0\.0\.1:\d+$/;
 
 /** Webviews the GUI is making: will-attach-webview names them (by src), did-attach-webview hands over their page. */
 const WEBVIEW_SRC = /^about:blank#(tab-\d+)$/;
@@ -146,9 +165,20 @@ const POPUP: BrowserWindowConstructorOptions = {
     webPreferences: { nodeIntegration: false, nodeIntegrationInSubFrames: false, contextIsolation: true, sandbox: true, webSecurity: true, spellcheck: false },
 };
 
+/** The longest a DevTools window waits to be shown for DevTools to have loaded in it. */
+const DEVTOOLS_SHOW_MS = 1500;
+
+/** Ctrl+F, or ⌘F on a Mac, alone. */
+/** F5, or Ctrl+R (⌘R; with Shift too): a browser's reload. */
+const reloadKey = (input: Input) => input.type === "keyDown" && !input.alt && ((input.key === "F5" && !input.control && !input.meta) || (input.key.toLowerCase() === "r" && (process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta)));
+const findKey = (input: Input) => input.type === "keyDown" && input.key.toLowerCase() === "f" && (process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta) && !input.alt && !input.shift;
+
 export class BrowserHost {
     private ws?: WebSocket;
     private channels = new Map<string, Channel>();
+    private configuredSessions = new WeakSet<Session>();
+    private noFilesSessions = new WeakSet<Session>();
+    private lentSessions = new WeakSet<Session>();
     private tabsBySid = new Map<string, Tab>();
     /** A tab's frames from other sites, by their sessions. */
     private childOf = new Map<string, Tab>();
@@ -158,8 +188,10 @@ export class BrowserHost {
     /** Counts the times a page became the person's (theirs). */
     private personSeq = 0;
     private attaching: string[] = [];
-    private attachWaiters = new Map<string, (wc: WebContents) => void>();
+    private attachWaiters = new Map<string, { partition: string; resolve: (wc: WebContents) => void }>();
     private closing = false;
+    /** Each tab's DevTools window, by the GUI's key for the tab. */
+    private devToolsWindows = new Map<string, BrowserWindow>();
     /** The tabs a pane or the floating view shows (by the GUI's keys): never frozen. */
     private onScreen = new Set<string>();
     readonly stats = { frozen: 0, woken: 0, refused: 0, resleeps: 0, hideSent: 0, showSent: 0, hiddenPlaying: 0, lastShown: [] as string[] };
@@ -202,7 +234,8 @@ export class BrowserHost {
         gui.on("will-attach-webview", (e, prefs, params) => {
             const key = WEBVIEW_SRC.exec(params.src ?? "")?.[1];
             const partition = params.partition ?? "";
-            if (!key || !this.attachWaiters.has(key) || ![...this.channels.values()].some((c) => c.partition === partition)) {
+            const waiter = key ? this.attachWaiters.get(key) : undefined;
+            if (!key || !waiter || waiter.partition !== partition) {
                 e.preventDefault();
                 return;
             }
@@ -218,9 +251,9 @@ export class BrowserHost {
         });
         gui.on("did-attach-webview", (_e, wc) => {
             const key = this.attaching.shift();
-            const done = key ? this.attachWaiters.get(key) : undefined;
+            const waiter = key ? this.attachWaiters.get(key) : undefined;
             if (key) this.attachWaiters.delete(key);
-            if (done) done(wc);
+            if (waiter) waiter.resolve(wc);
             else wc.close();
         });
     }
@@ -229,11 +262,19 @@ export class BrowserHost {
     shown(keys: string[]) {
         this.onScreen = new Set(keys);
         this.stats.lastShown = keys;
+        const byChannel = new Map<Channel, string[]>();
         for (const key of keys) {
             const tab = this.tabsByKey.get(key);
             if (!tab) continue;
             void this.wake(tab);
-            this.inUse(tab.channel);
+            const list = byChannel.get(tab.channel) ?? [];
+            list.push(tab.targetId);
+            byChannel.set(tab.channel, list);
+        }
+        // Told at once, whatever was last told of its channel: a tab just shown is its session's first sign of use.
+        for (const [channel, targetIds] of byChannel) {
+            channel.inUseAt = 0;
+            this.inUse(channel, Date.now(), targetIds);
         }
     }
 
@@ -281,15 +322,15 @@ export class BrowserHost {
      */
     private reportInUse(now: number) {
         for (const channel of this.channels.values()) {
-            const used = [...channel.tabs.values()].some((t) => !t.closed && (this.onScreen.has(t.key) || now - t.personAt < IN_USE_EVERY_MS));
-            if (used) this.inUse(channel, now);
+            const targetIds = [...channel.tabs.values()].filter((t) => !t.closed && (this.onScreen.has(t.key) || now - t.personAt < IN_USE_EVERY_MS)).map((t) => t.targetId);
+            if (targetIds.length) this.inUse(channel, now, targetIds);
         }
     }
 
-    private inUse(channel: Channel, now = Date.now()) {
+    private inUse(channel: Channel, now = Date.now(), targetIds?: string[]) {
         if (now - channel.inUseAt < IN_USE_EVERY_MS) return;
         channel.inUseAt = now;
-        this.event(channel, "Cavvy.inUse", {});
+        this.event(channel, "Cavvy.inUse", targetIds ? { targetIds } : {});
     }
 
     private async resleep(tab: Tab) {
@@ -359,6 +400,142 @@ export class BrowserHost {
      */
     back(seen?: number) {
         for (const tab of this.tabsByKey.values()) if (seen === undefined || (tab.theirsSeq ?? 0) <= seen) tab.theirs = false;
+    }
+
+    /**
+     * The person asked for a tab's DevTools (the Browser pane's menu): Chromium's own, for that page alone, in a window
+     * the app makes for them, titled for the page, placed beside the app's window (devtools-place.ts: where it was
+     * last while that's on screen and off the Browser pane, else beside the window, else away from the pane, a step off
+     * another tab's DevTools; `pane` in the window's CSS pixels) and closed with
+     * the tab. Asked again, the one that's open comes to the front. The tab is woken first, so they're never looking at
+     * a page that's asleep.
+     */
+    devTools(key: string, pane?: Rect) {
+        const tab = this.tabsByKey.get(key);
+        if (!tab || tab.closed || tab.wc.isDestroyed()) return;
+        const open = this.devToolsWindows.get(key);
+        if (open && !open.isDestroyed()) {
+            if (open.isMinimized()) open.restore();
+            open.show();
+            open.focus();
+            return;
+        }
+        const placed = this.devToolsPlace(pane);
+        void this.wake(tab).then(() => {
+            if (tab.closed || tab.wc.isDestroyed() || this.devToolsWindows.get(key)?.isDestroyed() === false) return;
+            const wc = tab.wc;
+            const dt = new BrowserWindow({
+                width: placed.width,
+                height: placed.height,
+                // Placed as it's created where the system honours that; on Linux window managers place a new window by
+                // their own rules (and count a place given now twice over its frame), so there it's placed once shown.
+                ...(process.platform === "linux" ? {} : { x: placed.x, y: placed.y }),
+                minWidth: DEVTOOLS_MIN.width,
+                minHeight: DEVTOOLS_MIN.height,
+                title: devToolsTitle(wc.getTitle()),
+                show: false,
+                autoHideMenuBar: true,
+                // DevTools' own background, so it doesn't flash white in the dark.
+                backgroundColor: nativeTheme.shouldUseDarkColors ? "#282828" : "#ffffff",
+                webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
+            });
+            this.devToolsWindows.set(key, dt);
+            // Its own page would title it "DevTools - <address>": the page's title instead, as the person knows it.
+            dt.on("page-title-updated", (e) => e.preventDefault());
+            const retitle = () => !dt.isDestroyed() && dt.setTitle(devToolsTitle(wc.getTitle()));
+            wc.on("page-title-updated", retitle);
+            wc.on("did-navigate", retitle);
+            // Closed from elsewhere (the page's own DevTools shortcut toggling them off): the window goes too.
+            const closed = () => !dt.isDestroyed() && dt.close();
+            wc.on("devtools-closed", closed);
+            keepDevToolsPlace(dt);
+            // Shown once DevTools have drawn, so it doesn't open blank; at the latest a moment after.
+            const show = () => {
+                if (dt.isDestroyed() || dt.isVisible()) return;
+                dt.show();
+                dt.setBounds(placed);
+            };
+            dt.webContents.once("did-finish-load", show);
+            setTimeout(show, DEVTOOLS_SHOW_MS);
+            dt.once("closed", () => {
+                if (this.devToolsWindows.get(key) === dt) this.devToolsWindows.delete(key);
+                if (wc.isDestroyed()) return;
+                wc.off("page-title-updated", retitle);
+                wc.off("did-navigate", retitle);
+                wc.off("devtools-closed", closed);
+                if (wc.isDevToolsOpened()) wc.closeDevTools();
+            });
+            try {
+                wc.setDevToolsWebContents(dt.webContents);
+                wc.openDevTools({ mode: "detach", activate: true });
+            } catch (e) {
+                console.error(`[cavvy] couldn't open DevTools: ${(e as Error).message}`);
+                dt.destroy();
+            }
+        });
+    }
+
+    /** Where a DevTools window opens now (devtools-place.ts), `pane` being the Browser pane in the window's CSS pixels. */
+    private devToolsPlace(pane?: Rect): Rect {
+        const win = this.window();
+        const app = win && !win.isDestroyed() ? win.getBounds() : screen.getPrimaryDisplay().workArea;
+        const content = win && !win.isDestroyed() ? win.getContentBounds() : app;
+        const zoom = win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1;
+        const onScreen = pane && { x: content.x + pane.x * zoom, y: content.y + pane.y * zoom, width: pane.width * zoom, height: pane.height * zoom };
+        const others = [...this.devToolsWindows.values()].filter((w) => !w.isDestroyed() && w.isVisible() && !w.isMinimized()).map((w) => w.getBounds());
+        return devToolsBounds({
+            app,
+            pane: onScreen,
+            work: screen.getDisplayMatching(app).workArea,
+            displays: screen.getAllDisplays().map((d) => d.workArea),
+            saved: readDevToolsPlace(),
+            // Linux window managers frame a window outside the bounds it's given: room for the title bar is kept.
+            frame: process.platform === "linux" ? LINUX_FRAME : NO_FRAME,
+            others,
+        });
+    }
+
+    /**
+     * Whether the tab's page has laid itself out at this size (the webview's, in the window's CSS pixels) and drawn a
+     * frame at it, waited for up to PAINT_WAIT_MS. The GUI keeps a page it has just given another size out of sight
+     * until then: the window otherwise draws its picture at the old size, stretched or cut, for a frame or more.
+     * Looked at in the canvas colour's world, which the page's scripts neither see nor change.
+     */
+    async painted(key: string, size: { width: number; height: number }): Promise<boolean> {
+        const tab = this.tabsByKey.get(key);
+        if (!tab || tab.closed || tab.hidden || tab.wc.isDestroyed()) return false;
+        const zoom = tab.wc.getZoomFactor();
+        const [w, h] = [size.width, size.height].map((n) => Math.round(n));
+        const code = `new Promise((done) => {
+            const end = performance.now() + ${PAINT_WAIT_MS};
+            const look = () => {
+                if (Math.abs(innerWidth * ${zoom} - ${w}) <= 2 && Math.abs(innerHeight * ${zoom} - ${h}) <= 2) requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+                else if (performance.now() > end) done(false);
+                else requestAnimationFrame(look);
+            };
+            look();
+        })`;
+        try {
+            return (await tab.wc.executeJavaScriptInIsolatedWorld(CANVAS_WORLD, [{ code }])) === true;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Where the person was in a tab's page as its find bar opens (`keep`), and back there as it closes (`restore`), as a
+     * browser's find bar does. Searching moves the page's selection to what it found, which takes the focus off the
+     * field they were typing in: given the keyboard back, the page had it on nothing and their typing went nowhere.
+     * Kept in the canvas colour's world, which the page's scripts neither see nor change.
+     */
+    pageFocus(key: string, what: "keep" | "restore") {
+        const tab = this.tabsByKey.get(key);
+        if (!tab || tab.closed || tab.wc.isDestroyed()) return;
+        const code =
+            what === "keep"
+                ? "globalThis.__cavvyFocus = document.activeElement !== document.body ? document.activeElement : null; 0"
+                : "(() => { const el = globalThis.__cavvyFocus; globalThis.__cavvyFocus = null; if (el && el.isConnected && document.activeElement !== el) el.focus({ preventScroll: true }); return 0; })()";
+        void tab.wc.executeJavaScriptInIsolatedWorld(CANVAS_WORLD, [{ code }]).catch(() => undefined);
     }
 
     /** The GUI laid a tab's webview out at this size: its page's real viewport. */
@@ -505,17 +682,22 @@ export class BrowserHost {
     }
 
     private receive(raw: string) {
-        let msg: { channel?: string; open?: { profile?: string }; data?: string; close?: boolean };
+        let msg: { channel?: string; open?: { profile?: string; proxy?: string; noFiles?: boolean }; proxy?: string; data?: string; close?: boolean };
         try {
             msg = JSON.parse(raw);
         } catch {
             return;
         }
         if (typeof msg.channel !== "string") return;
-        if (msg.open) return this.openChannel(msg.channel, String(msg.open.profile ?? "default"));
+        if (msg.open) return this.openChannel(msg.channel, msg.open);
         const channel = this.channels.get(msg.channel);
         if (!channel) return;
         if (msg.close) return this.closeChannel(channel, false);
+        if (typeof msg.proxy === "string" && SOCKS5_LOOPBACK.test(msg.proxy)) {
+            channel.proxy = msg.proxy;
+            channel.ready = this.lentProxy(channel, msg.proxy);
+            return;
+        }
         if (typeof msg.data !== "string") return;
         let cmd: { id: number; method: string; params?: Record<string, unknown>; sessionId?: string };
         try {
@@ -527,26 +709,69 @@ export class BrowserHost {
         void this.command(channel, cmd).catch((e) => this.fail(channel, cmd.id, (e as Error).message ?? String(e)));
     }
 
-    /** A project's browser: its own cookies and storage, kept between runs (the profile names them). */
-    private openChannel(id: string, profile: string) {
-        const partition = `persist:browser-${createHash("sha256").update(profile).digest("hex").slice(0, 16)}`;
+    /** A project's (or lent server's) browser: its own cookies and storage, kept between runs (the profile names them). */
+    private openChannel(id: string, open: { profile?: string; proxy?: string; noFiles?: boolean }) {
+        const profile = String(open.profile ?? "default");
+        const proxy = open.proxy !== undefined ? String(open.proxy) : undefined;
+        // Fail closed: if a proxy was asked for, it must be a valid loopback SOCKS5 address.
+        if (proxy !== undefined && !SOCKS5_LOOPBACK.test(proxy)) {
+            this.write({ channel: id, closed: true });
+            return;
+        }
+        const noFiles = open.noFiles === true || proxy !== undefined;
+        const hash = createHash("sha256").update(profile).digest("hex").slice(0, 16);
+        // Lent server browsers get their own partition namespace, never sharing storage with local projects.
+        const partition = proxy ? `persist:server-${hash}` : `persist:browser-${hash}`;
         const ses = session.fromPartition(partition);
-        // As Chrome, not as this app: no Electron or app name for sites to refuse.
-        ses.setUserAgent(app.userAgentFallback.replace(/ Electron\/\S+/, "").replace(new RegExp(` ${app.getName()}/\\S+`, "i"), "").replace(/ cavvy-desktop-electron\/\S+/i, ""));
-        // A page can't put files on the disk: refused, and told to the tab it came from (as Browser.setDownloadBehavior deny).
-        ses.on("will-download", (e, item, wc) => {
-            e.preventDefault();
-            const tab = this.tabOf(wc);
-            if (tab) this.event(tab.channel, "Browser.downloadWillBegin", { frameId: tab.targetId, url: item.getURL(), suggestedFilename: item.getFilename() });
-        });
-        // No camera, microphone, location or notifications for pages; full screen stays in the view.
-        ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === "fullscreen" || permission === "clipboard-sanitized-write"));
-        this.channels.set(id, { id, partition, session: ses, tabs: new Map(), inUseAt: 0 });
+        if (!this.configuredSessions.has(ses)) {
+            this.configuredSessions.add(ses);
+            // As Chrome, not as this app: no Electron or app name for sites to refuse.
+            ses.setUserAgent(app.userAgentFallback.replace(/ Electron\/\S+/, "").replace(new RegExp(` ${app.getName()}/\\S+`, "i"), "").replace(/ cavvy-desktop-electron\/\S+/i, ""));
+            // A page can't put files on the disk: refused, and told to the tab it came from (as Browser.setDownloadBehavior deny).
+            ses.on("will-download", (e, item, wc) => {
+                e.preventDefault();
+                const tab = this.tabOf(wc);
+                if (tab) this.event(tab.channel, "Browser.downloadWillBegin", { frameId: tab.targetId, url: item.getURL(), suggestedFilename: item.getFilename() });
+            });
+            // No camera, microphone, location or notifications for pages; full screen stays in the view.
+            ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === "fullscreen" || permission === "clipboard-sanitized-write"));
+        }
+        if (proxy && !this.lentSessions.has(ses)) {
+            this.lentSessions.add(ses);
+            // The proxy its plain http goes through (lent-front.ts) has a certificate of its own, made for this run:
+            // trusted for that alone. Every other certificate is Chromium's to judge, as it would be.
+            ses.setCertificateVerifyProc((req, done) => done(req.hostname === "127.0.0.1" && isFrontCert(req.certificate.data) ? 0 : -3));
+        }
+        if (noFiles && !this.noFilesSessions.has(ses)) {
+            this.noFilesSessions.add(ses);
+            ses.webRequest.onBeforeRequest({ urls: ["file://*"] }, (_details, done) => done({ cancel: true }));
+        }
+        const channel: Channel = { id, partition, session: ses, proxy, noFiles, ready: Promise.resolve(), tabs: new Map(), inUseAt: 0 };
+        // Proxy is set before any tab is created or navigated; <-loopback> sends localhost/127.0.0.1 through the server's SOCKS5 tunnel.
+        if (proxy) channel.ready = this.lentProxy(channel, proxy);
+        this.channels.set(id, channel);
+    }
+
+    /**
+     * Points a lent channel's session at the server: plain http through an HTTP/2 proxy here, so a page's many requests
+     * go at once (lent-front.ts), the rest straight to the SOCKS forward. Without that proxy, all of it to the forward.
+     */
+    private async lentProxy(channel: Channel, socks: string): Promise<void> {
+        const before = channel.front;
+        const lease = await frontFor(socks).catch(() => undefined);
+        // Moved on meanwhile (closed, or another forward said since): this one isn't wanted.
+        if (channel.closed || channel.proxy !== socks) return lease?.release();
+        await channel.session.setProxy({ proxyRules: lease?.rules ?? socks, proxyBypassRules: "<-loopback>" });
+        channel.front = lease;
+        if (before !== lease) before?.release();
     }
 
     private closeChannel(channel: Channel, tell: boolean) {
         for (const tab of [...channel.tabs.values()]) this.closeTab(tab, false);
         this.channels.delete(channel.id);
+        channel.closed = true;
+        channel.front?.release();
+        channel.front = undefined;
         if (tell) this.write({ channel: channel.id, closed: true });
     }
 
@@ -555,6 +780,7 @@ export class BrowserHost {
     }
 
     private async command(channel: Channel, cmd: { id: number; method: string; params?: Record<string, unknown>; sessionId?: string }) {
+        await channel.ready;
         const p = cmd.params ?? {};
         const frameOf = cmd.sessionId ? this.childOf.get(cmd.sessionId) : undefined;
         if (frameOf) {
@@ -638,17 +864,33 @@ export class BrowserHost {
                 this.attachWaiters.delete(key);
                 reject(new Error("The window didn't make the tab"));
             }, 10_000);
-            this.attachWaiters.set(key, (w) => {
-                clearTimeout(timer);
-                resolve(w);
+            this.attachWaiters.set(key, {
+                partition: channel.partition,
+                resolve: (w) => {
+                    clearTimeout(timer);
+                    resolve(w);
+                },
             });
             this.toGui({ type: "create", key, partition: channel.partition });
         });
+        if (channel.proxy) wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+        if (channel.noFiles) {
+            const blockFile = (e: { preventDefault(): void }, url: string) => {
+                if (/^file:/i.test(url)) e.preventDefault();
+            };
+            wc.on("will-navigate", blockFile);
+            wc.on("will-redirect", blockFile);
+        }
         // A page process to talk to, as a new Chrome tab has: commands the pool sends while setting it up need one.
         if (wc.isLoading()) await new Promise<void>((r) => wc.once("did-stop-loading", () => r()));
         wc.debugger.attach("1.3");
         const { targetInfo } = (await wc.debugger.sendCommand("Target.getTargetInfo")) as { targetInfo: { targetId: string } };
         const tab: Tab = { targetId: targetInfo.targetId, sid: `desktop-${n}`, key, wc, channel, openerId, agentInputs: 0, closed: false, usedAt: Date.now(), personAt: 0, agentAt: 0, popups: new Set(), children: new Map(), frozen: false, hidden: false };
+        // Its channel closed while it was being made (its server removed, say): the page goes, not left open unowned.
+        if (channel.closed) {
+            this.closeTab(tab, false);
+            throw new Error("The browser closed while the tab was opening.");
+        }
         channel.tabs.set(tab.targetId, tab);
         this.tabsById.set(tab.targetId, tab);
         this.tabsBySid.set(tab.sid, tab);
@@ -715,11 +957,16 @@ export class BrowserHost {
                 }, PRESS_LOOK_MS);
             } else this.toGui({ type: "person", key, press: false });
             this.event(channel, "Cavvy.humanInput", { type }, tab.sid);
-            this.inUse(channel);
+            this.inUse(channel, Date.now(), [tab.targetId]);
         };
         wc.on("before-input-event", (e, input) => {
             // Typed in the window while the page had the keyboard for the agent: the window's, not the page's.
             if (this.strayKey(tab, input)) return e.preventDefault();
+            // Ctrl+F (⌘F) of the person's in the page opens the pane's find bar, as a browser's own find does, rather
+            // than reaching the page.
+            if (findKey(input) && !tab.agentKeys) return void (e.preventDefault(), this.toGui({ type: "find", key }));
+            // So does F5 or Ctrl+R (⌘R): the pane reloads it, as its Reload button does.
+            if (reloadKey(input) && !tab.agentKeys) return void (e.preventDefault(), this.toGui({ type: "reload", key }));
             person(input.type);
             if (tab.agentInputs === 0) this.tabKey(input);
         });
@@ -736,6 +983,7 @@ export class BrowserHost {
         tab.popups.add(popup);
         popup.once("closed", () => tab.popups.delete(popup));
         const wc = popup.webContents;
+        if (tab.channel.proxy) wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
         const stay = (e: { preventDefault(): void }, url: string) => {
             if (!popupUrl(url)) e.preventDefault();
         };
@@ -779,6 +1027,10 @@ export class BrowserHost {
         }
         for (const popup of tab.popups) if (!popup.isDestroyed()) popup.destroy();
         tab.popups.clear();
+        // Its DevTools close with it.
+        const devTools = this.devToolsWindows.get(tab.key);
+        this.devToolsWindows.delete(tab.key);
+        if (devTools && !devTools.isDestroyed()) devTools.destroy();
         // The GUI drops the webview, and its page with it.
         this.toGui({ type: "destroy", key: tab.key });
         if (tell) {
@@ -786,4 +1038,42 @@ export class BrowserHost {
             this.event(tab.channel, "Target.targetDestroyed", { targetId: tab.targetId });
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Where the DevTools windows were last (one place for all of them), kept between launches.
+
+const devToolsFile = () => join(app.getPath("userData"), "devtools-window.json");
+
+function readDevToolsPlace(): unknown {
+    try {
+        return JSON.parse(readFileSync(devToolsFile(), "utf8"));
+    } catch {
+        return undefined;
+    }
+}
+
+/** Saves where a DevTools window is as it's moved or resized (a moment after it stops) and as it closes. */
+function keepDevToolsPlace(w: BrowserWindow) {
+    let timer: NodeJS.Timeout | undefined;
+    const save = () => {
+        clearTimeout(timer);
+        if (w.isDestroyed() || !w.isVisible() || w.isMinimized() || w.isFullScreen()) return;
+        const b = w.getNormalBounds();
+        try {
+            mkdirSync(dirname(devToolsFile()), { recursive: true });
+            const tmp = `${devToolsFile()}.${process.pid}.tmp`;
+            writeFileSync(tmp, JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height }));
+            renameSync(tmp, devToolsFile());
+        } catch {
+            // Not kept this time: it opens beside the window.
+        }
+    };
+    const later = () => {
+        clearTimeout(timer);
+        timer = setTimeout(save, 500);
+    };
+    w.on("resize", later);
+    w.on("move", later);
+    w.on("close", save);
 }

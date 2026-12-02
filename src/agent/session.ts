@@ -9,7 +9,8 @@ import { randomBytes } from "crypto";
 import { ensureDir, paths, projectStateDir, APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import { LEGACY } from "../config/legacy";
 import type { Message, Usage } from "../providers/types";
-import { accountNoticeText, stoppedText, type NoticeAccount, type NoticeData, type NoticeLimit, type NoticeStopped, type PlanLink, type StoppedTask } from "../server/protocol";
+import { accountNoticeText, stoppedText, type NoticeAccount, type NoticeData, type NoticeLimit, type NoticeStopped, type PlanLink, type StoppedTask, type SuggestedBy } from "../server/protocol";
+import { rewoundAway, SUGGEST_LIMITS, validRecord, type SuggestionRecord } from "./suggestions";
 import type { GoalRecord } from "./goal";
 import { noteSessionWrite, sessionWriteCount, writtenAfter } from "./session-writes";
 import type { BackgroundTaskInfo } from "../backends/live/info";
@@ -19,6 +20,7 @@ import { eachLine, linesFromEnd } from "../util/lines";
 import { digestOf, digestWith, type MessagesDigest } from "./history-digest";
 import { accountPlace, defaultAccount, historyFolder, validAccountId, type AccountPlace } from "../providers/accounts";
 import { validJob, type ScheduledJob } from "./schedule";
+import { baseCli } from "../backends/defs";
 
 export { redactedJson };
 
@@ -33,6 +35,10 @@ export interface SessionMeta {
     forkOf?: ForkOrigin;
     /** Started by another session's agent (src/agent/peers.ts StartSession): its id. Such a session can't start more. */
     startedBy?: string;
+    /** The folder it was started from, when Cavvy made it a worktree of its own there: the project it's listed under. */
+    from?: string;
+    /** Started by the user from another session's suggested task (tasks.start). */
+    suggestedBy?: SuggestedBy;
 }
 
 export interface ForkOrigin {
@@ -127,6 +133,8 @@ export type Line =
     | { t: "plan"; id: string; text: string; at: number }
     /** A plan taken to a new worktree: where it came from, or where it went. Older versions skip these lines. */
     | { t: "planLink"; link: PlanLink }
+    /** A task the agent suggested, as it is now (the last line for its id wins). Older versions skip these lines. */
+    | { t: "suggestion"; s: SuggestionRecord }
     /** This session was brought in from a Claude Code or Codex session (the first messages). */
     | ({ t: "import" } & ImportRecord)
     /** A backend session or thread one of this session's sub-agents (Task, delegate) ran on. */
@@ -142,7 +150,11 @@ export type Line =
     /** `model` refused a request for the images of the messages at `indexes` (see refuseImages). Older versions skip these lines. */
     | { t: "imagesRefused"; model: string; indexes: number[] }
     /** The other worktree of its repository the agent works in now (it entered one); null when it's back in the session's folder. Older versions skip these lines. */
-    | { t: "workdir"; path: string | null };
+    | { t: "workdir"; path: string | null }
+    /** A worktree its calls made (worktree-owners.ts): its folder, and when git made it (ms). Older versions skip these lines. */
+    | { t: "made"; path: string; at: number }
+    /** Its calls from before worktrees were recorded as they were made have been matched with them (Runtime.backfillMade). */
+    | { t: "madeScanned" };
 
 /**
  * Where an imported session came from. It stays in the file for good, so the
@@ -200,6 +212,21 @@ function findsIn(provider: string, bound: AccountPlace, place: AccountPlace | un
     return Boolean(history && place.history && history === place.history);
 }
 
+function validSuggestedBy(v: unknown): v is SuggestedBy {
+    const x = v as Record<string, unknown> | null;
+    return Boolean(x) && typeof x === "object" && typeof x!.key === "string" && typeof x!.session === "string" && typeof x!.title === "string";
+}
+
+/** A suggestion's latest record, in place (its order stays when it was made); the oldest go past the limit (the file keeps them). */
+function keepSuggestion(map: Map<string, SuggestionRecord>, r: SuggestionRecord) {
+    map.set(r.id, r);
+    if (map.size > SUGGEST_LIMITS.kept) {
+        // Oldest resolved first: a pending one stays where it can.
+        const gone = [...map.values()].find((x) => x.state !== "pending" && x.state !== "starting") ?? map.values().next().value!;
+        map.delete(gone.id);
+    }
+}
+
 function validLink(l: unknown): l is PlanLink {
     const x = l as Record<string, unknown> | null;
     return Boolean(x) && (x!.role === "from" || x!.role === "to") && ["session", "folder", "path", "branch"].every((k) => typeof x![k] === "string") && typeof x!.at === "number" && (x!.plan === undefined || typeof x!.plan === "string");
@@ -242,6 +269,10 @@ export interface SessionSummary {
     title: string;
     messages: number;
     model?: string;
+    /** Its last turn didn't finish: stopped, or cut off (Cavvy quit or stopped while it worked). */
+    stopped?: true;
+    /** SessionMeta.from. */
+    from?: string;
 }
 
 /** A new session's id: when it was made, and a random suffix. */
@@ -323,12 +354,16 @@ export class Session {
     /** Its messages are most of its file: a checkpoint keeps a digest of them in their place (Session.read). */
     private digestible = false;
     /**
-     * Its messages, read whole to build its turns (a first open), let go of now that those are built: a digest in their
-     * place, as a session opened from its checkpoint has, and they're read again from its file when they're asked for.
-     * Only where that checkpoint would have one (they're most of it) and the file has all of them (it writes to it).
+     * Its messages, read to build its turns or from a checkpoint that has them, let go of now that its turns are built:
+     * a digest in their place, as a session opened from a checkpoint with one has, and they're read again from its file
+     * when they're asked for. Only where the file has all of them (it writes to it). Also where they're less than half
+     * of it (no digest in its checkpoint): pasted images are most of what a session holds, and one whose file was more
+     * than half lines no longer in the conversation (rewound) kept 29 MB of them in the server while it was open; read
+     * again, its 33 MB file took 15-20 ms.
      */
     letGoOfMessages(): boolean {
-        if (!this.persist || !this.digestible || this.digest || this.loadedLines || this.pushedUnread.length) return false;
+        // Not while saving fails: the file hasn't all of them.
+        if (!this.persist || this.unsaved || this.digest || this.loadedLines || this.pushedUnread.length) return false;
         this.digest = digestOf(this.loadedMessages);
         this.loadedMessages = [];
         return true;
@@ -358,8 +393,14 @@ export class Session {
     /** Plans presented, oldest first (the last few). */
     plans: PresentedPlan[] = [];
     planLinks: PlanLink[] = [];
+    /** Tasks its agent suggested, by id, oldest first (src/agent/suggestions.ts). */
+    suggestions = new Map<string, SuggestionRecord>();
     /** The other worktree of its repository the agent works in now (setWorkdir), as last written; unset in the session's own folder. */
     workdir?: string;
+    /** The worktrees its calls made (addMade), in the order it made them. */
+    made: { path: string; at: number }[] = [];
+    /** Its earlier calls were matched with the worktrees made then (setMadeScanned). */
+    madeScanned = false;
     /** Where each native thread lives (its home, and that home's history), separate from the public resume map. */
     private backendPlaces = new Map<string, AccountPlace>();
     /** Native threads set aside for their places (ParkedBackend). */
@@ -628,8 +669,9 @@ export class Session {
         this.write({ t: "model", model: ref });
     }
 
+    /** A named instance of a CLI runs on the account the session chose for that CLI. */
     accountId(provider: string): string {
-        return this.accounts[provider] ?? "default";
+        return this.accounts[baseCli(provider)] ?? "default";
     }
 
     /**
@@ -639,6 +681,7 @@ export class Session {
      * the conversation as context. False when it's the account already.
      */
     setAccount(provider: string, id: string): boolean {
+        provider = baseCli(provider);
         if (this.accountId(provider) === id) return false;
         let place: AccountPlace | undefined;
         try { place = accountPlace(provider, id); } catch { /* not resolvable now: a new thread */ }
@@ -655,6 +698,29 @@ export class Session {
         this.write({ t: "goal", goal });
     }
 
+    /**
+     * On disk now, before any message: its first line, and what waited for one (its title). For a session kept with
+     * nothing said in it yet (a suggested task whose first prompt a hook refused, back in its composer). False when it
+     * can't be (not saved, released, or the write failed).
+     */
+    keepFile(): boolean {
+        if (!this.persist || this.released) return false;
+        if (!this.started) {
+            try {
+                ensureDir(projectStateDir(this.meta.cwd));
+                this.claim();
+                if (!existsSync(this.file)) {
+                    appendFileSync(this.file, redactedJson({ t: "meta", ...this.meta }) + "\n", { mode: 0o600 });
+                    chmodSync(this.file, 0o600);
+                }
+                this.started = true;
+            } catch {
+                return false;
+            }
+        }
+        return this.write();
+    }
+
     setTitle(title: string) {
         this.title = title;
         this.write({ t: "title", title });
@@ -665,6 +731,20 @@ export class Session {
         if (this.workdir === path) return;
         this.workdir = path;
         this.write({ t: "workdir", path: path ?? null });
+    }
+
+    /** Its calls made the worktree at `path` (made at `at`, ms). Written once. */
+    addMade(path: string, at: number) {
+        if (this.made.some((m) => m.path === path && m.at === at)) return;
+        this.made.push({ path, at });
+        this.write({ t: "made", path, at });
+    }
+
+    /** Its earlier calls were matched with the worktrees made while they ran: not again. */
+    setMadeScanned() {
+        if (this.madeScanned) return;
+        this.madeScanned = true;
+        this.write({ t: "madeScanned" });
     }
 
     /** Keep a note of how the current turn ended (redacted, like everything written), with what it is (NoticeData). */
@@ -883,6 +963,17 @@ export class Session {
         this.write({ t: "planLink", link });
     }
 
+    /** A suggestion made now: where it is in the history (a rewind past it takes it away). */
+    suggestionAt(): { seg: number; msg: number } {
+        return { seg: this.segments, msg: this.messageCount };
+    }
+
+    /** Keep a suggestion as it is now. */
+    setSuggestion(r: SuggestionRecord) {
+        keepSuggestion(this.suggestions, r);
+        this.write({ t: "suggestion", s: r });
+    }
+
     /** A sub-agent's backend session (passed up to the session that's saved). */
     recordSubagentRun(provider: string, id: string) {
         const k = `${provider}:${id}`;
@@ -922,6 +1013,8 @@ export class Session {
         this.notices = noticesUpTo(this.notices, count);
         this.dropBackendsAfter(count);
         this.write({ t: "rewind", count });
+        // Suggested after what's kept: gone with the call that made it (a line each, read after the rewind's).
+        for (const r of rewoundAway(this.suggestions.values(), this.segments, count)) this.setSuggestion({ ...r, state: "withdrawn" });
     }
 
     /**
@@ -938,6 +1031,7 @@ export class Session {
         if (!Number.isInteger(index) || index < 0 || index >= this.messages.length) return false;
         this.messages.splice(index, 1);
         this.notices = this.notices.map((n) => (n.index > index ? { ...n, index: n.index - 1 } : n));
+        for (const r of this.suggestions.values()) if (r.seg === this.segments && r.msg > index) r.msg--;
         for (const [p, b] of this.backends) if (b.synced > index) this.backends.set(p, { ...b, synced: b.synced - 1 });
         this.parked = this.parked.map((p) => (p.session.synced > index ? { ...p, session: { ...p.session, synced: p.session.synced - 1 } } : p));
         return true;
@@ -1009,9 +1103,12 @@ export class Session {
             fastMode: this.savedFastMode,
             title: this.title,
             workdir: this.workdir,
+            made: this.made,
+            madeScanned: this.madeScanned,
             goal: this.goal,
             plans: this.plans,
             planLinks: this.planLinks,
+            suggestions: [...this.suggestions.values()],
             imported: this.imported,
             cost: this.cost,
             costUnknown: this.costUnknown,
@@ -1039,9 +1136,14 @@ export class Session {
         this.fastMode = this.savedFastMode = st.fastMode;
         this.title = st.title;
         this.workdir = st.workdir;
+        // A checkpoint from before these were kept: none (its lines come after it, if any).
+        this.made = st.made ?? [];
+        this.madeScanned = st.madeScanned ?? false;
         this.goal = st.goal;
         this.plans = st.plans;
         this.planLinks = st.planLinks;
+        // Missing from checkpoints written before suggestions were kept.
+        this.suggestions = new Map((st.suggestions ?? []).map((r) => [r.id, r]));
         this.imported = st.imported;
         this.cost = st.cost;
         this.costUnknown = st.costUnknown;
@@ -1107,7 +1209,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it
@@ -1216,12 +1318,18 @@ export class Session {
             else if (l.t === "fastMode" && typeof l.enabled === "boolean") s.fastMode = s.savedFastMode = l.enabled;
             else if (l.t === "title") s.title = l.title;
             else if (l.t === "workdir") s.workdir = typeof l.path === "string" && l.path ? l.path : undefined;
+            else if (l.t === "made" && typeof l.path === "string" && l.path && typeof l.at === "number" && !s.made.some((m) => m.path === l.path && m.at === l.at)) s.made.push({ path: l.path, at: l.at });
+            else if (l.t === "madeScanned") s.madeScanned = true;
             else if (l.t === "goal") s.goal = validGoal(l.goal);
             else if (l.t === "imagesRefused" && typeof l.model === "string" && Array.isArray(l.indexes)) {
                 for (const i of l.indexes) if (typeof i === "number" && s.messages[i]) markRefused(s.messages[i]!, l.model);
             }
             else if (l.t === "plan" && typeof l.id === "string" && typeof l.text === "string") s.plans = [...s.plans.filter((p) => p.id !== l.id), { id: l.id, text: l.text, at: typeof l.at === "number" ? l.at : 0 }].slice(-PLANS_KEPT);
             else if (l.t === "planLink" && validLink(l.link)) s.planLinks = [...s.planLinks, l.link].slice(-PLANS_KEPT);
+            else if (l.t === "suggestion") {
+                const r = validRecord(l.s);
+                if (r) keepSuggestion(s.suggestions, r);
+            }
             else if (l.t === "import" && typeof l.source === "string" && typeof l.id === "string") s.imported = { source: l.source, id: l.id, startedAt: l.startedAt, importedAt: l.importedAt, messages: l.messages, omitted: l.omitted };
             else if (l.t === "usage") s.accumulate(l.model, l.usage, l.cost, l.unknown === true);
             else if (l.t === "bgtask") {
@@ -1310,9 +1418,12 @@ interface SessionState {
     fastMode?: boolean;
     title?: string;
     workdir?: string;
+    made?: { path: string; at: number }[];
+    madeScanned?: boolean;
     goal?: GoalRecord;
     plans: PresentedPlan[];
     planLinks: PlanLink[];
+    suggestions?: SuggestionRecord[];
     imported?: ImportRecord;
     cost: number;
     costUnknown: boolean;
@@ -1324,7 +1435,7 @@ interface SessionState {
     workedAt?: number;
 }
 
-const CHECKPOINT_VERSION = 4;
+const CHECKPOINT_VERSION = 5;
 /** Lines that change its messages other than by adding one: read from a digest of them (Session.read), these can't be applied to it. */
 const CHANGES_MESSAGES = new Set<string>(["compact", "rewind", "withdraw", "imagesRefused"]);
 /**
@@ -1747,12 +1858,33 @@ const WORKED_EVERY_MS = 60_000;
 export const savingRetry = { ms: 5_000 };
 const CHUNK_BYTES = 256 * 1024;
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
-/** Enough of a line to see its record type. */
+/** Enough of a line to see its record type, and a message's role. */
 const PREFIX_BYTES = 32;
 const MSG_PREFIX = '{"t":"msg"';
+/** A message's role, from its line's start ("u" or "a"). */
+const ROLE_AT = '{"t":"msg","m":{"role":"'.length;
+/** How much of a message line's end is kept: enough for the markers a stop writes (INTERRUPT_ENDS). */
+const LINE_END_BYTES = 128;
+/** How a message a stop writes ends its line: the marker alone, or after the tools' results. */
+const INTERRUPT_ENDS = [/"text":"\[Request interrupted by user\]"\}\],"meta":\{"kind":"interrupt"\}\}\}$/, /"text":"\[Request interrupted by user for tool use\]"\}\],"meta":\{"kind":"tool_results"\}\}\}$/];
+const TOOL_CALL = Buffer.from('"type":"tool_call"');
+
+/** A note Cavvy adds as a turn ends, after the reply (stopped background tasks, messages to send again): its line's end. */
+const ENDED_NOTE_END = /,"ended":true\}\}\}$/;
+
+/** How a message leaves its turn (SessionHead.last); `before`, the one before's. */
+function lastOf(m: Message, before?: SessionHead["last"]): SessionHead["last"] {
+    // Written after the reply, as the turn ends: the turn is as the reply left it. (A reminder that continues the
+    // turn, a hook's "keep going" or a wake, leaves it open.)
+    if (m.role === "user" && m.meta?.kind === "reminder" && m.meta.ended) return before;
+    if (m.role === "assistant") return m.content.some((p) => p.type === "tool_call") ? "open" : "done";
+    if (m.meta?.kind === "interrupt" || m.content.some((p) => p.type === "text" && p.text.startsWith("[Request interrupted by user"))) return "stopped";
+    return "open";
+}
 
 interface SessionHead {
     cwd?: string;
+    from?: string;
     title?: string;
     /** The model it last used ("provider:id"). */
     model?: string;
@@ -1763,6 +1895,13 @@ interface SessionHead {
     count: number;
     /** When it last worked (worked lines). */
     workedAt?: number;
+    /**
+     * How its last message leaves its last turn: "done" (a reply), "stopped" (the marker a stop writes), "open" (a
+     * prompt or tool calls with nothing after: the turn was cut off, unless it's working now). Unknown after a rewind.
+     */
+    last?: "done" | "stopped" | "open";
+    /** `last` was looked for (heads kept before it was, cache/session-heads.json, have it found from the file's end). */
+    lastRead?: true;
 }
 
 /**
@@ -1824,7 +1963,13 @@ function sessionHead(file: string): SessionHead {
     try {
         const st = fstatSync(fd);
         const had = heads.get(file);
-        if (had && had.ino === st.ino && had.size === st.size && had.mtimeMs === st.mtimeMs) return { ...had.head };
+        if (had && had.ino === st.ino && had.size === st.size && had.mtimeMs === st.mtimeMs) {
+            if (!had.head.lastRead) {
+                had.head = { ...had.head, last: lastFromEnd(fd, had.scanned), lastRead: true };
+                headsDirty = true;
+            }
+            return { ...had.head };
+        }
         // Sessions are appended to: one that's only grown since is read from the end of its last whole line. One
         // replaced, cut or rewritten (the bytes before that point aren't the same) is read again from the start.
         let from = 0;
@@ -1837,6 +1982,11 @@ function sessionHead(file: string): SessionHead {
             }
         }
         const scanned = scanHead(fd, from, head);
+        // Taken on from a head kept before `last` was, with no message since: found from the file's end.
+        if (!head.lastRead) {
+            if (from > 0 && head.last === undefined) head.last = lastFromEnd(fd, scanned);
+            head.lastRead = true;
+        }
         const tail = Buffer.alloc(Math.min(TAIL_BYTES, scanned));
         readSync(fd, tail, 0, tail.length, scanned - tail.length);
         if (heads.size >= 4096 && !heads.has(file)) heads.delete(heads.keys().next().value!);
@@ -1854,13 +2004,28 @@ function scanHead(fd: number, from: number, head: SessionHead): number {
     const chunk = Buffer.alloc(CHUNK_BYTES);
     let parts: Buffer[] = [];
     let len = 0;
-    // The line's last two bytes: a whole message record ends with "}}".
+    // The line's last bytes: a whole message record ends with "}}", and a stop's marker is seen there (SessionHead.last).
     let end = "";
     // Whether the current line is parsed; undefined until its record type is visible.
     let wanted: boolean | undefined;
+    // A message line not parsed: its role, and (a reply's) whether it calls tools, looked for as it streams past.
+    let role = "";
+    let calls = false;
+    let carry = Buffer.alloc(0);
+    const look = (b: Buffer) => {
+        if (calls || role !== "a") return;
+        const at = carry.length ? Buffer.concat([carry, b]) : b;
+        calls = at.includes(TOOL_CALL);
+        carry = Buffer.from(at.subarray(Math.max(0, at.length - TOOL_CALL.length + 1)));
+    };
     const decide = () => {
-        const prefix = Buffer.concat(parts).subarray(0, PREFIX_BYTES).toString("latin1");
-        wanted = prefix.startsWith(MSG_PREFIX) ? !head.first : !/^\{"t":"(usage|backend|notice|import|subagent|plan|planLink)"/.test(prefix);
+        const whole = Buffer.concat(parts);
+        const prefix = whole.subarray(0, PREFIX_BYTES).toString("latin1");
+        wanted = prefix.startsWith(MSG_PREFIX) ? !head.first : !/^\{"t":"(usage|backend|notice|import|subagent|plan|planLink|suggestion)"/.test(prefix);
+        if (!wanted && prefix.startsWith(MSG_PREFIX)) {
+            role = prefix[ROLE_AT] ?? "";
+            look(whole);
+        }
         if (!wanted) parts = [Buffer.from(prefix, "latin1")];
     };
     for (let pos = from, n: number; (n = readSync(fd, chunk, 0, chunk.length, pos)) > 0; pos += n) {
@@ -1868,7 +2033,8 @@ function scanHead(fd: number, from: number, head: SessionHead): number {
         for (let start = 0; start < n; ) {
             const nl = c.indexOf(10, start);
             const piece = c.subarray(start, nl < 0 ? n : nl);
-            end = (end + piece.subarray(Math.max(0, piece.length - 2)).toString("latin1")).slice(-2);
+            end = (end + piece.subarray(Math.max(0, piece.length - LINE_END_BYTES)).toString("latin1")).slice(-LINE_END_BYTES);
+            if (wanted === false) look(piece);
             if (wanted !== false) {
                 parts.push(Buffer.from(piece)); // chunk is reused
                 len += piece.length;
@@ -1883,17 +2049,47 @@ function scanHead(fd: number, from: number, head: SessionHead): number {
             if (wanted === undefined) decide();
             if (wanted) readHeadLine(Buffer.concat(parts).toString("utf-8"), head);
             // A torn line, which load() skipped (and ended), isn't counted.
-            else if (end === "}}" && Buffer.concat(parts).toString("latin1").startsWith(MSG_PREFIX)) head.count++;
+            else if (end.endsWith("}}") && Buffer.concat(parts).toString("latin1").startsWith(MSG_PREFIX)) {
+                head.count++;
+                head.last = role === "a" ? (calls ? "open" : "done") : ENDED_NOTE_END.test(end) ? head.last : INTERRUPT_ENDS.some((r) => r.test(end)) ? "stopped" : "open";
+            }
             parts = [];
             len = 0;
             end = "";
             wanted = undefined;
+            role = "";
+            calls = false;
+            carry = Buffer.alloc(0);
             start = nl + 1;
             scanned = pos + start;
         }
     }
     // A torn last line (no newline yet) is ignored, as load() does: read again once it's whole.
     return scanned;
+}
+
+/** How far back from a file's end its last message is looked for when a kept head doesn't say (SessionHead.lastRead). */
+const LAST_FROM_END_BYTES = 256 * 1024;
+
+/** SessionHead.last, from the whole lines in the file's last LAST_FROM_END_BYTES before `end`: undefined if none says. */
+function lastFromEnd(fd: number, end: number): SessionHead["last"] {
+    const from = Math.max(0, end - LAST_FROM_END_BYTES);
+    const buf = Buffer.alloc(end - from);
+    const n = readSync(fd, buf, 0, buf.length, from);
+    const lines = buf.subarray(0, n).toString("utf-8").split("\n");
+    // The first piece may be the end of a line that started before.
+    if (from > 0) lines.shift();
+    let last: SessionHead["last"];
+    for (const raw of lines) {
+        if (raw.startsWith(MSG_PREFIX)) {
+            try {
+                last = lastOf((JSON.parse(raw) as { m: Message }).m, last);
+            } catch {
+                // torn: as load() does, skipped
+            }
+        } else if (/^\{"t":"(rewind|withdraw|compact)"/.test(raw)) last = undefined;
+    }
+    return last;
 }
 
 function readHeadLine(raw: string, head: SessionHead) {
@@ -1904,7 +2100,10 @@ function readHeadLine(raw: string, head: SessionHead) {
     } catch {
         return;
     }
-    if (l.t === "meta") head.cwd = l.cwd;
+    if (l.t === "meta") {
+        head.cwd = l.cwd;
+        if (typeof l.from === "string") head.from = l.from;
+    }
     else if (l.t === "title") head.title = l.title;
     else if (l.t === "model") head.model = l.model;
     else if (l.t === "worked" && typeof l.at === "number" && Number.isFinite(l.at)) head.workedAt = Math.max(head.workedAt ?? -Infinity, l.at);
@@ -1914,15 +2113,20 @@ function readHeadLine(raw: string, head: SessionHead) {
             head.firstAt = head.count;
         }
         head.count++;
+        head.last = lastOf(l.m, head.last);
     } else if (l.t === "rewind") {
+        // Its last message is now an earlier one, not seen here.
+        if (l.count < head.count) head.last = undefined;
         head.count = Math.min(head.count, l.count);
         if (head.firstAt !== undefined && head.firstAt >= l.count) head.first = head.firstAt = undefined;
     } else if (l.t === "withdraw" && l.index < head.count) {
+        if (l.index === head.count - 1) head.last = undefined;
         head.count--;
         if (head.firstAt === l.index) head.first = head.firstAt = undefined;
         else if (head.firstAt !== undefined && head.firstAt > l.index) head.firstAt--;
     } else if (l.t === "compact") {
         head.count = 0;
+        head.last = undefined;
         // The conversation's opening prompt still names it after a compaction.
         if (head.first !== undefined) head.firstAt = -1;
     }
@@ -2017,6 +2221,7 @@ export function listSessions(cwd: string, limit = 50): SessionSummary[] {
             title: (head.title ?? head.first ?? "(untitled)").replace(/\s+/g, " ").trim().slice(0, 120),
             messages: head.count,
             model: head.model,
+            ...(head.last === "stopped" || head.last === "open" ? { stopped: true as const } : {}),
         };
     });
     out.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -2097,6 +2302,8 @@ export function listAllSessions(limit = 200, o: { match?: (s: SessionSummary) =>
             title: (head.title ?? head.first ?? "(untitled)").replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").replace(/\s+/g, " ").trim().slice(0, 120),
             messages: head.count,
             model: head.model,
+            ...(head.last === "stopped" || head.last === "open" ? { stopped: true as const } : {}),
+            ...(head.from ? { from: head.from } : {}),
         };
         return !o.match || o.match(s) ? s : undefined;
     }, o.maxRead, o.capped);

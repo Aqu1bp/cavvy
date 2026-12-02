@@ -28,11 +28,11 @@ type Shown = "cost" | "tokens" | "limits";
 type Metric = "cost" | "tokens";
 
 const RANGES: { value: string; label: string }[] = [1, 7, 30, 90].map((v) => ({ value: String(v), label: v === 1 ? "24h" : `${v}d` }));
-const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", api: "API" };
+const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", plans: "Other plans", api: "API" };
 
 /** The sources' colours, the desktop's (data colours, never the accent). */
 const srcColor = (p: Palette, s: UsageSource) =>
-    (p.scheme === "dark" ? { "claude-code": "#d95926", codex: "#3987e5", api: "#199e70" } : { "claude-code": "#eb6834", codex: "#2a78d6", api: "#1baf7a" })[s];
+    (p.scheme === "dark" ? { "claude-code": "#d95926", codex: "#3987e5", plans: p.fg3, api: "#199e70" } : { "claude-code": "#eb6834", codex: "#2a78d6", plans: p.fg3, api: "#1baf7a" })[s];
 
 const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
 /** "$X+" when part of it had no price, "—" when none did, "~$X" when part is at a guessed price. */

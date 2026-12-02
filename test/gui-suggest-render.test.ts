@@ -1,0 +1,297 @@
+// A suggested task's card (gui/src/components/blocks/SuggestCard.tsx), compiled with Solid's client reactivity as
+// gui-confirm-dialog.test.ts does: only the renderer and what it imports are stand-ins. What it starts with, that
+// nothing in it takes focus or starts on Enter, and that changing what it starts with clears the last Start's news.
+import { expect, test } from "bun:test";
+import { readFileSync } from "fs";
+import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
+import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
+import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
+
+const source = readFileSync(new URL("../gui/src/components/blocks/SuggestCard.tsx", import.meta.url), "utf8")
+    .replace(/^import [^;]*;\n/gm, "")
+    .replace("export default function SuggestCard", "function SuggestCard")
+    .replace("export function SuggestJump", "function SuggestJump");
+
+type Node = { tag: string; props: Record<string, any> };
+
+/**
+ * A keyed store on the same signals the compiled card uses (solid-js/store resolves to another build of Solid here,
+ * whose changes the card's effects wouldn't see): what the card does with one, reading a key and setting a key.
+ */
+function createStore<T extends Record<string, any>>(init: T) {
+    const sigs = new Map<string, [() => any, (v: any) => void]>();
+    const at = (k: string) => {
+        if (!sigs.has(k)) sigs.set(k, solid.createSignal(init[k]));
+        return sigs.get(k)!;
+    };
+    return [new Proxy({}, { get: (_t, k) => at(String(k))[0]() }), (k: string, v: any) => at(k)[1](() => v)] as const;
+}
+
+function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promise<any> } = {}) {
+    const nodes: Node[] = [];
+    const resolve = (value: any): any => (typeof value === "function" ? resolve(value()) : value);
+    const renderer = {
+        ...solid,
+        effect: solid.createRenderEffect,
+        memo: solid.createMemo,
+        createElement: (tag: string) => {
+            const node = { tag, props: {} };
+            nodes.push(node);
+            return node;
+        },
+        createTextNode: () => ({}),
+        insertNode() {},
+        setProp: (node: Node, key: string, value: any) => {
+            node.props[key] = value;
+        },
+        // What's put in an element, as its text when it's text (a button's label).
+        insert: (node: any, value: any) =>
+            solid.createRenderEffect(() => {
+                const v = resolve(value);
+                if (typeof v === "string") node.text = v;
+            }),
+    };
+    const compiled = transformSync(source, {
+        filename: "SuggestCard.tsx",
+        parserOpts: { plugins: ["typescript", "jsx"] },
+        presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]],
+        configFile: false,
+        babelrc: false,
+    })!.code!;
+    const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
+    const picker: { props?: any } = {};
+    const toggle: { props?: any } = {};
+    const starts: any[] = [];
+    const folderAsks: any[] = [];
+    const models = [{ ref: "mock:a", provider: "mock", id: "a", name: "A" }, { ref: "mock:b", provider: "mock", id: "b", name: "B" }];
+    const icon = () => ({});
+    const deps = {
+        renderer,
+        ...solid,
+        createStore,
+        app: { hello: { servers: 1, homeDir: "/home/me" } },
+        connOn: () => "open",
+        handleFor: () => ({ view: { state: { cwd: o.cwd ?? "/home/me/repo", title: "Fix the docs", mode: "default", branch: "main", model: { ref: "mock:a" } } } }),
+        loadEarlier: async () => true,
+        // The pill looks for a card's element in the page: none is drawn here.
+        document: { querySelector: () => null },
+        CSS: { escape: (s: string) => s },
+        loadMachine: async () => undefined,
+        listsOn: () => ({}),
+        machineOf: () => o.machine,
+        modelsKnownOn: () => true,
+        chooseFolder: async (ask: any) => {
+            folderAsks.push(ask);
+            return undefined;
+        },
+        setFolderPickerOpen: (ask: any) => {
+            folderAsks.push(ask);
+            ask.then(undefined);
+        },
+        tildify: (path: string) => path.replace("/home/me", "~"),
+        windowMachine: undefined,
+        awayKey: (on: string | undefined) => (on === undefined ? undefined : on),
+        boxName: (on: string | undefined) => on ?? "This Mac",
+        chooseEffort: () => undefined,
+        chooseModel: (x: any) => x.picked ?? x.suggester,
+        defaultsOf: () => ({}),
+        HERE: "This Mac",
+        START_LIMITS: { title: 80, prompt: 20_000 },
+        linkOn: async () => ({}),
+        listServers: async () => [],
+        modelsOf: () => models,
+        openStarted: () => undefined,
+        setSuggestion: async () => true,
+        startedOn: () => undefined,
+        startSuggestion: async (pick: any) => {
+            starts.push(pick);
+            return o.start ? o.start(pick) : { kind: "failed", message: "A isn't available on box. Pick another.", retry: false };
+        },
+        visible: (s: string) => s,
+        whyLine: (s: any) => s.why,
+        windowCalls: () => ({}),
+        pickerSlot: {
+            ModelPicker: (p: any) => {
+                picker.props = p;
+                return {};
+            },
+        },
+        Menu: (p: any) => p.children,
+        Spinner: () => ({}),
+        Toggle: (p: any) => {
+            toggle.props = p;
+            return {};
+        },
+        Check: icon, ChevronDown: icon, CircleAlert: icon, Folder: icon, Laptop: icon, Server: icon, TriangleAlert: icon, X: icon,
+    };
+    const made = new Function(...Object.keys(deps), `${js}; return { SuggestCard, SuggestJump, problemOf };`)(...Object.values(deps));
+    const suggestion = { id: "call-1", title: "Fix the flaky test", prompt: "It fails", why: "Saw it fail twice", at: 0, state: "pending" };
+    let dispose!: () => void;
+    solid.createRoot((d: () => void) => {
+        dispose = d;
+        made.SuggestCard({ suggestion, sessionId: "s1" });
+    });
+    const find = (pred: (n: Node) => boolean) => nodes.find(pred);
+    const byClass = (c: string) => find((n) => typeof n.props.class === "string" && n.props.class.split(" ").includes(c));
+    return { nodes, picker, toggle, starts, folderAsks, byClass, problem: () => made.problemOf["s1#call-1"], dispose, SuggestJump: made.SuggestJump, root: solid.createRoot };
+}
+
+test("it starts on the suggesting session's machine and folder, and nothing in it takes focus", () => {
+    const c = card({ machine: "box", cwd: "/srv/repo" });
+    try {
+        // The model picker is the target machine's: the suggesting session's server.
+        expect(c.picker.props.pickTarget.machine).toBe("box");
+        expect(c.picker.props.currentRef).toBe("mock:a");
+        expect(c.byClass("sg-folder")!.props["data-tip"]).toBe("/srv/repo");
+        // Nothing focuses itself.
+        expect(c.nodes.some((n) => "autofocus" in n.props || "autoFocus" in n.props)).toBe(false);
+    } finally {
+        c.dispose();
+    }
+});
+
+test("Enter in the title doesn't start it; the Start button does", async () => {
+    const c = card();
+    try {
+        let prevented = false;
+        c.byClass("sg-title")!.props.onKeyDown({ key: "Enter", preventDefault: () => (prevented = true), currentTarget: { blur() {} } });
+        expect(prevented).toBe(true);
+        expect(c.starts).toHaveLength(0);
+        const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
+        expect(start.props.disabled).toBe(false);
+        start.props.onClick();
+        await Bun.sleep(0);
+        expect(c.starts).toHaveLength(1);
+    } finally {
+        c.dispose();
+    }
+});
+
+test("a prompt is sent as it's measured: without the blank space around it", async () => {
+    const c = card();
+    try {
+        // As long as a prompt may be, with a few blank lines after: Start is on, and what's sent is what was counted.
+        const value = `${"x".repeat(20_000)}\n\n\n\n\n`;
+        c.byClass("sg-prompt")!.props.onInput({ currentTarget: { value } });
+        const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
+        expect(start.props.disabled).toBe(false);
+        start.props.onClick();
+        await Bun.sleep(0);
+        expect(c.starts[0].prompt).toHaveLength(20_000);
+    } finally {
+        c.dispose();
+    }
+});
+
+test("picking another model, or turning New worktree off, clears the last Start's news", async () => {
+    const c = card({ cwd: "/home/me/r1" });
+    try {
+        const start = () => c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!.props.onClick();
+        start();
+        await Bun.sleep(0);
+        expect(c.problem()?.message).toBe("A isn't available on box. Pick another.");
+        c.picker.props.pickTarget.model("mock:b");
+        expect(c.problem()).toBeUndefined();
+        start();
+        await Bun.sleep(0);
+        expect(c.problem()).toBeDefined();
+        c.picker.props.pickTarget.effort("high");
+        expect(c.problem()).toBeUndefined();
+        start();
+        await Bun.sleep(0);
+        expect(c.problem()).toBeDefined();
+        c.toggle.props.onChange(false);
+        expect(c.problem()).toBeUndefined();
+        // Editing the prompt or the title too (a hook that refused it: its reason goes once it's edited).
+        start();
+        await Bun.sleep(0);
+        expect(c.problem()).toBeDefined();
+        c.byClass("sg-prompt")!.props.onInput({ currentTarget: { value: "It fails, edited" } });
+        expect(c.problem()).toBeUndefined();
+        start();
+        await Bun.sleep(0);
+        expect(c.problem()).toBeDefined();
+        c.byClass("sg-title")!.props.onInput({ currentTarget: { value: "Fix the flaky test, edited" } });
+        expect(c.problem()).toBeUndefined();
+    } finally {
+        c.dispose();
+    }
+});
+
+test("on a server, the folder picker opens at the card's folder there, or that machine's home when it has none", async () => {
+    for (const [cwd, start] of [["/srv/app", "/srv/app"], ["", "~"]] as const) {
+        const c = card({ machine: "box", cwd });
+        try {
+            c.byClass("sg-folder")!.props.onClick();
+            for (let i = 0; i < 50 && !c.folderAsks.length; i++) await Bun.sleep(1);
+            expect(c.folderAsks[0]?.start).toBe(start);
+        } finally {
+            c.dispose();
+        }
+    }
+});
+
+test("a server session's card moved to this computer opens the folder picker at home, not at the server's path", async () => {
+    const c = card({ machine: "box", cwd: "/srv/app" });
+    try {
+        // The first item of "Runs on": this computer.
+        c.byClass("menu-item")!.props.onClick();
+        c.byClass("sg-folder")!.props.onClick();
+        for (let i = 0; i < 50 && !c.folderAsks.length; i++) await Bun.sleep(1);
+        expect(c.folderAsks[0]?.start).toBe("~");
+        expect(c.folderAsks[0]?.link).toBeUndefined();
+    } finally {
+        c.dispose();
+    }
+});
+
+test("the conversation's pill steps back through the waiting cards, round again from the oldest", () => {
+    const c = card();
+    const went: string[] = [];
+    const waiting = (id: string, state = "pending") => ({ id, title: id, why: "", at: 0, state });
+    const handle = {
+        id: "s9",
+        view: {
+            // The first two in turns the window has (the second found by its step, the first by where it is); the third too.
+            turns: [{ id: "t1", pos: { seg: 0, index: 0 }, blocks: [] }, { id: "t2", pos: { seg: 0, index: 4 }, blocks: [{ id: "b" }] }, { id: "t3", pos: { seg: 0, index: 8 }, blocks: [{ id: "c" }] }],
+            state: { suggestions: [{ ...waiting("a"), pos: { seg: 0, index: 2 } }, waiting("b"), waiting("done", "started"), waiting("c"), waiting("gone")] },
+        },
+    };
+    let dispose!: () => void;
+    try {
+        const before = c.nodes.length;
+        c.root((d: () => void) => {
+            dispose = d;
+            c.SuggestJump({ handle, go: (turn: any) => went.push(turn.id), style: {} });
+        });
+        const pill = c.nodes.slice(before).find((n) => String(n.props.class).includes("jump-sg"))!;
+        // The newest first, then back; the started one and the one with no place and no turn here are passed over.
+        for (let i = 0; i < 4; i++) pill.props.onClick();
+        expect(went).toEqual(["t3", "t2", "t1", "t3"]);
+    } finally {
+        dispose?.();
+        c.dispose();
+    }
+});
+
+test("after a Start that can be tried again, the button says Try again, and Start whenever it can't be pressed", async () => {
+    const c = card({ start: async () => ({ kind: "failed", message: "box didn't answer.", retry: true }) });
+    try {
+        const button = () => c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
+        button().props.onClick();
+        for (let i = 0; i < 50 && (button() as any).text !== "Try again"; i++) await Bun.sleep(1);
+        expect((button() as any).text).toBe("Try again");
+        // Nothing to start with (no title): disabled, and not "Try again".
+        c.byClass("sg-title")!.props.onInput({ currentTarget: { value: "" } });
+        expect(button().props.disabled).toBe(true);
+        expect((button() as any).text).toBe("Start");
+        // A prompt longer than a start takes: said before Start, which is off, not after pressing it.
+        c.byClass("sg-title")!.props.onInput({ currentTarget: { value: "Fix it" } });
+        expect(button().props.disabled).toBe(false);
+        c.byClass("sg-prompt")!.props.onInput({ currentTarget: { value: "x".repeat(20_001) } });
+        expect(button().props.disabled).toBe(true);
+        expect(c.byClass("sg-title")!.props.maxLength).toBe(80);
+    } finally {
+        c.dispose();
+    }
+});

@@ -19,6 +19,8 @@ export interface MeterWindow {
     reached: boolean;
     /** The model family it counts, for a window of some models' ("fable"): reached, it stops those only. */
     scope?: string;
+    /** The ids of the models it counts, when the CLI listed them (Antigravity's groups). */
+    models?: string[];
     /** Reached, but carried on credits: a model limit's own. */
     credits?: boolean;
 }
@@ -64,13 +66,22 @@ export function until(ms: number, now: number): string {
 /**
  * A time beside its verb ("resets", "reset", "as of"): today's as a time, another day less than a week either side
  * by weekday, else by date; `exact` adds the time, and how long until it when it's ahead. A weekday names
- * one day only within that span, so a past time never reads as the next one.
+ * one day only within that span, so a past time never reads as the next one. One under half a day ahead is a
+ * time too, past midnight or not: "1:33 AM" says when a 5-hour window resets, "Tue" doesn't.
  */
 export function resetLabel(ms: number, now: number, exact = false): string {
     const d = new Date(ms);
     const day = sameDay(ms, now) ? "" : Math.abs(ms - now) < 6.5 * 86_400_000 ? d.toLocaleDateString(undefined, { weekday: "short" }) : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    if (!exact) return day || clock(ms);
+    if (!exact) return day && !(ms > now && ms - now < SOON_MS) ? day : clock(ms);
     return `${day ? `${day} ` : ""}${clock(ms)}${ms > now ? `, in ${until(ms, now)}` : ""}`;
+}
+
+/** A clock time this near ahead can only be its next one. */
+const SOON_MS = 12 * 3_600_000;
+
+/** A reset as a row has room for it: "Wed 5:32 PM", without how long until then ("Wed 5:32 PM, in 1d 17h"). */
+export function resetsBrief(resets: string): string {
+    return resets.replace(/, in .*$/, "");
 }
 
 export function meterOf(l: PlanLimits | undefined, now: number): Meter | undefined {
@@ -83,6 +94,7 @@ export function meterOf(l: PlanLimits | undefined, now: number): Meter | undefin
         ...(w.resetsAt === undefined ? {} : w.reset ? { reset: resetLabel(w.resetsAt, now) } : { resets: resetLabel(w.resetsAt, now, w.reached) }),
         ...(w.resetsAt === undefined ? {} : { resetsAt: w.resetsAt }),
         ...(w.scope ? { scope: w.scope } : {}),
+        ...(w.models ? { models: w.models } : {}),
         ...(w.credits === undefined ? {} : { credits: w.credits }),
     }));
     return {
@@ -109,6 +121,11 @@ export function planTone(pct: number | undefined, reached = false): PlanTone {
 /** A window's tint, wherever it's drawn (the rail's card, Usage's bars): a model's limit reached (scope) is amber, as its plan is, since the plan's other models go on. */
 export function windowTone(w: Pick<MeterWindow, "pct" | "reached" | "scope">): PlanTone {
     return w.reached && w.scope ? "warn" : planTone(w.pct === undefined ? undefined : Math.min(100, w.pct), w.reached);
+}
+
+/** A window's label inside a sentence ("62% of the weekly limit"): a leading period word in lower case, a name ("Gemini weekly") as it is. */
+export function windowWords(label: string): string {
+    return label.replace(/^(Weekly|Primary|Secondary)\b/, (x) => x.toLowerCase());
 }
 
 /** "5-hour 62% · resets 4:40 PM", "5-hour · reset 9:52 AM" */
@@ -143,7 +160,7 @@ export interface NearLimit {
  */
 export function nearLimit(m: Meter | undefined, model?: { id: string; resolved?: string }): NearLimit | undefined {
     if (!m) return undefined;
-    const named = (w: MeterWindow) => w.label.replace(/^(Weekly|Primary|Secondary)\b/, (x) => x.toLowerCase());
+    const named = (w: MeterWindow) => windowWords(w.label);
     // At a limit (limitFor: no model is the account's own, its plan's windows only): the one that lifts last, full,
     // whatever share the CLI last gave (a window rejected at 97%); the plan's stop with none to show, as such.
     const st = limitFor(m, model);
@@ -173,7 +190,7 @@ export function limitName(w: Pick<MeterWindow, "label" | "scope">): string {
  * (or may: an alias not served yet). A plan's stop with no window reached (a bare rejection) applies to every model.
  */
 function applies(m: Meter, model: { id: string; resolved?: string } | undefined): MeterWindow[] {
-    return m.windows.filter((w) => !w.reset && (!w.scope || (model !== undefined && covers(w.scope, model) !== false)));
+    return m.windows.filter((w) => !w.reset && (!w.scope || (model !== undefined && covers(w.scope, model, w.models) !== false)));
 }
 
 /**

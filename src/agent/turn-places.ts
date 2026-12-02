@@ -13,15 +13,42 @@
 
 import { createHash } from "crypto";
 import { lstatSync, realpathSync } from "fs";
-import { lstat } from "fs/promises";
-import { dirname, join, relative, resolve } from "path";
+import { lstat, realpath } from "fs/promises";
+import { dirname, join, posix, relative, resolve } from "path";
 import { git, gitChanges, readRegular, readRegularSync } from "../server/git-changes";
 import type { GitChangesInfo, TurnPlace } from "../server/protocol";
 import { sameFolder } from "../server/session-worktrees";
 import { normalPath, worktreeOf } from "../server/worktree-agents";
 
-/** Worktrees marked and summed up per turn, at most: past this many, the rest go unseen. */
+/**
+ * Worktrees marked as a turn begins (where each one's reflog ends, kept with the turn), at most. The rest listed then are
+ * still looked at as it ends, when it reached them: from where their HEAD was by their reflog's times (headAt).
+ */
 export const MAX_PLACES = 16;
+/**
+ * The diff reader's answer for a worktree, as a turn's place there (summarize): only the turn's files, when it kept
+ * their names, and answered as that turn's.
+ */
+export function turnInPlace(info: GitChangesInfo, place: TurnPlace, turnId: number): GitChangesInfo {
+    const out: GitChangesInfo = { ...info, scope: "turn", turnId };
+    if (!place.paths) return out;
+    const ours = new Set(place.paths);
+    out.files = info.files.filter((f) => ours.has(f.path));
+    out.added = out.files.reduce((n, f) => n + f.added, 0);
+    out.removed = out.files.reduce((n, f) => n + f.removed, 0);
+    // Asked for just its files (only): what's past the list's cap is still its.
+    out.more = info.more;
+    return out;
+}
+
+/** The diff reader's answer for a worktree as the session's work there (TurnSnapshots.sessionIn): only its turns' files. */
+export function sessionInPlace(info: GitChangesInfo, paths: readonly string[]): GitChangesInfo {
+    const ours = new Set(paths);
+    const files = info.files.filter((f) => ours.has(f.path));
+    // Not a base of its own: it's counted from where the session began there, not against a branch.
+    return { ...info, scope: "session", sessionShown: true, base: undefined, files, added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0), more: info.more };
+}
+
 /** The files a place lists, the most lines changed first. */
 const TOP = 6;
 /** A token that couldn't be taken: neither it nor what it's compared with says anything. */
@@ -149,7 +176,7 @@ export function nearby(all: readonly Worktree[], own: string): Worktree[] {
     if (!main) return [];
     const others = all.filter((w) => w.path !== own);
     const inside = (w: Worktree) => w.main || within(w.path, main.path);
-    return [...others.filter(inside), ...others.filter((w) => !inside(w))].slice(0, MAX_PLACES);
+    return [...others.filter(inside), ...others.filter((w) => !inside(w))];
 }
 
 /** The repository-relative folders of `places` inside `root`, as the snapshot's file list names them (with and without the slash). */
@@ -172,24 +199,34 @@ export function insideRoot(places: readonly Worktree[], root: string): Set<strin
  */
 export function reachedPlaces<T extends { path: string }>(changed: readonly T[], folders: readonly string[], reached: Iterable<string>): T[] {
     if (!changed.length) return [];
-    // Each folder by both its forms (as listed, links resolved), /private/tmp and /tmp alike (normalPath).
+    const holder = holderOf(folders);
+    const hit = new Set<string>();
+    for (const p of reached) {
+        const f = holder(p)?.folder;
+        if (f) hit.add(f);
+    }
+    return changed.filter((w) => hit.has(w.path));
+}
+
+/**
+ * Which of `folders` holds a path, the deepest that does, and the path relative to it (as git names its files).
+ * A path is matched as given, then with its links resolved; each folder by both its forms, /private/tmp and /tmp
+ * alike (normalPath).
+ */
+export function holderOf(folders: readonly string[]): (path: string) => { folder: string; rel: string } | undefined {
     const byForm = new Map<string, string>();
     for (const f of folders) for (const form of [f, canonical(f)]) {
         const n = normalPath(form);
         if (n && !byForm.has(n)) byForm.set(n, f);
     }
     const forms = [...byForm.keys()];
-    const folderOf = (p: string) => {
+    const find = (p: string) => {
         const n = normalPath(p);
         const w = n ? worktreeOf(n, forms) : undefined;
-        return w ? byForm.get(w) : undefined;
+        const folder = w ? byForm.get(w) : undefined;
+        return folder && n ? { folder, rel: posix.relative(w!, n) } : undefined;
     };
-    const hit = new Set<string>();
-    for (const p of reached) {
-        const f = folderOf(p) ?? folderOf(canonical(p));
-        if (f) hit.add(f);
-    }
-    return changed.filter((w) => hit.has(w.path));
+    return (p) => find(p) ?? find(canonical(p));
 }
 
 /**
@@ -415,23 +452,194 @@ async function inTime<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
 
 const changeOf = (c: GitChangesInfo["files"][number]["change"]): NonNullable<TurnPlace["top"]>[number]["change"] => (c === "added" || c === "untracked" ? "added" : c === "deleted" ? "deleted" : "modified");
 
+/** What a turn did in a worktree it worked in, as far as it's known (summarize). */
+export interface TurnInPlace {
+    /** When the turn began (Date.now()), for the worktree's record of where its HEAD was. */
+    startedAt: number;
+    /** When it ended (its end was asked for): a commit there after it isn't its. */
+    endedAt?: number;
+    /** When it began on the file system's clock (TurnCapture.since): a file written after it changed during the turn. */
+    since?: bigint;
+    /** Where its reflog ended as the turn began (reflogMark). */
+    mark?: ReflogMark;
+    /**
+     * The files the turn wrote there, relative to it, when its every write there named its file (an edit, not a
+     * command): only these are its. Otherwise, any file written there during the turn is counted.
+     */
+    files?: ReadonlySet<string>;
+    /** Files (relative to it) other sessions' edits wrote there while it ran: theirs, unless it edited them too. */
+    theirs?: ReadonlySet<string>;
+}
+
 /**
- * A worktree as the diff reader shows another one: its branch against the main branch, committed or not, read the
- * way the diff reader reads it (pinned, filter-safe). Out of time, or without a main branch, only where it is and its branch.
+ * A worktree as a turn left it: what changed since the turn began, or since it was made (from the commit its HEAD was at
+ * then, by its reflog), only the files the turn wrote, or wrote to during it. Read the way the diff reader reads it
+ * (pinned, filter-safe). Out of time, or with nothing to compare with, only where it is and its branch.
  */
-export async function summarize(w: Checked, deadline: number): Promise<TurnPlace> {
-    const place: TurnPlace = { path: w.path, ...(w.branch ? { branch: w.branch } : {}) };
-    const info = await inTime(gitChanges(w.real, { scope: "branch" }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
-    if (!info?.repo || !info.base) return place;
-    place.base = info.base.ref;
-    place.files = info.files.length + info.more;
-    place.added = info.added;
-    place.removed = info.removed;
-    place.top = [...info.files].sort((a, b) => b.added + b.removed - (a.added + a.removed)).slice(0, TOP).map((f) => ({ path: f.path, change: changeOf(f.change), added: f.added, removed: f.removed }));
-    const commits = await run(w.real, ["rev-list", "--count", `${info.base.sha}..HEAD`, "--"], { deadline, pin: w }).catch(() => undefined);
-    const count = Number(commits?.out.toString().trim());
-    if (commits && !commits.code && Number.isSafeInteger(count)) place.commits = count;
+export async function summarize(w: Checked, deadline: number, turn: TurnInPlace): Promise<TurnPlace> {
+    const place: TurnPlace = { path: w.path, ...(w.main ? { main: true as const } : {}), ...(w.branch ? { branch: w.branch } : {}) };
+    const from = await headAt(w, turn.startedAt, turn.since, turn.mark);
+    if (!from) return place;
+    // Its own commits there during it (its reflog: not merges, fast-forwards, pulls or rebases, which bring others' work);
+    // an edit makes none, so commits there during a turn that only edited (another session's) aren't its.
+    const own = turn.files ? { files: new Set<string>(), commits: 0 } : await committedWhile(w, [[turn.startedAt, turn.endedAt ?? Date.now()]], deadline, turn.mark);
+    // What's not committed now, read as the diff reader reads it (no repository program runs): written during the turn, its.
+    // Every one of them (not a list cut at its first 300), names only; a file moved, both its names.
+    const open = turn.files ? undefined : await inTime(gitChanges(w.real, { scope: "uncommitted", names: true }, undefined, { gitDir: w.gitDir }), deadline - Date.now());
+    if (!turn.files && !open?.repo) return place;
+    const candidates = turn.files ? [...turn.files] : [...new Set([...own.files, ...(open!.allNames ?? [])])];
+    const during = await writtenSince(w, candidates, turn.since, deadline);
+    const written = (p: string) => during === undefined || during.has(p);
+    const mine = candidates.filter((p) => (turn.files ? written(p) : !turn.theirs?.has(p) && (own.files.has(p) || written(p))));
+    // Just those, from where it stood as the turn began: before the list's cap, however much else changed there.
+    const info = mine.length ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
+    if (mine.length && (!info?.repo || !info.base)) return place;
+    const ours = info?.files ?? [];
+    // Past the list's cap (more than 300 of its own): every one of those it picked that differs, names only (none read).
+    const listed = new Set(ours.map((f) => f.path));
+    const all = info?.more ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine, names: true }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
+    const past = (all?.allNames ?? []).filter((p) => !listed.has(p) && mine.includes(p));
+    place.from = from;
+    place.files = ours.length + (info?.more ?? 0);
+    place.added = ours.reduce((n, f) => n + f.added, 0);
+    place.removed = ours.reduce((n, f) => n + f.removed, 0);
+    place.top = [...ours].sort((a, b) => b.added + b.removed - (a.added + a.removed)).slice(0, TOP).map((f) => ({ path: f.path, change: changeOf(f.change), added: f.added, removed: f.removed }));
+    place.paths = [...listed, ...past];
+    const renamed = ours.filter((f) => f.from !== undefined);
+    if (renamed.length) place.renamed = Object.fromEntries(renamed.map((f) => [f.path, f.from!]));
+    if (own.commits) place.commits = own.commits;
     return place;
+}
+
+/**
+ * Of `paths` (relative to the worktree), those written since `since`, by their ctime; one that's gone, when the
+ * nearest folder above it that's still there changed since. Undefined when it can't be told (no time to go by).
+ */
+async function writtenSince(w: Checked, paths: readonly string[], since: bigint | undefined, deadline: number): Promise<Set<string> | undefined> {
+    if (since === undefined) return undefined;
+    const out = new Set<string>();
+    let next = 0, late = false;
+    await Promise.all(Array.from({ length: Math.min(STAT_WIDTH, paths.length) }, async () => {
+        while (next < paths.length && !late) {
+            if (Date.now() >= deadline) { late = true; return; }
+            const p = paths[next++]!;
+            const st = await lstat(join(w.real, p), { bigint: true }).catch(() => undefined);
+            if (st) { if (st.ctimeNs >= since) out.add(p); continue; }
+            for (let d = dirname(p); ; d = dirname(d)) {
+                const at = await lstat(join(w.real, d), { bigint: true }).catch(() => undefined);
+                if (at?.isDirectory()) { if (at.ctimeNs >= since) out.add(p); break; }
+                if (d === "." || d === "") break;
+            }
+        }
+    }));
+    return late ? undefined : out;
+}
+
+/** Where a worktree's HEAD reflog ended, and the Git dir it's in, as a turn began. */
+export interface ReflogMark {
+    gitDir: string;
+    size: number;
+}
+
+/**
+ * Where a worktree's reflog ends now (headAt), read as a turn begins without starting git or checking the worktree: its
+ * Git dir as its .git names it, and the size of the reflog there. It's taken as the worktree's only once that Git dir
+ * is the one its check finds. Undefined when there's no telling.
+ */
+export async function reflogMark(w: Worktree): Promise<ReflogMark | undefined> {
+    try {
+        let gitDir = join(w.path, ".git");
+        // A linked worktree's .git names its git dir; a main checkout's may too (its git dir kept elsewhere).
+        const named = /^gitdir: (.+?)\r?\n?$/.exec((await gitFile(gitDir)) ?? "")?.[1];
+        if (named) gitDir = resolve(w.path, named);
+        else if (!w.main) return undefined;
+        const st = await lstat(join(gitDir, "logs", "HEAD")).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : undefined));
+        if (st === undefined || (st && !st.isFile())) return undefined;
+        return { gitDir, size: st ? st.size : 0 };
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * The files a worktree's own commits changed while any of `spans` ran (Date.now() times, [from, to]), by its reflog's
+ * times (to the second), or after `mark` (where its reflog ended as a turn began) when it's this worktree's, to the end
+ * of the spans: commits,
+ * cherry-picks and reverts; not merges, fast-forwards, pulls or rebases (what they bring in is others' work), nor
+ * checkouts or resets (a branch switched isn't work). And how many commits. A turn's (summarize). `brought`: the other
+ * way round, what those others brought in (TurnSnapshots.turnWork).
+ */
+export async function committedWhile(w: Checked, spans: readonly (readonly [number, number])[], deadline: number, mark?: ReflogMark, brought = false): Promise<{ files: Set<string>; commits: number; last: Map<string, string> }> {
+    const files = new Set<string>();
+    /** Each file, with the commit the last of those moves to change it went to. */
+    const last = new Map<string, string>();
+    const moves = await movesWhile(w.gitDir, spans, mark, brought);
+    for (const [a, b] of moves.slice(0, MAX_MOVES)) {
+        const r = await run(w.real, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", a, b, "--"], { deadline, maxBytes: 16 * 1024 * 1024, pin: w }).catch(() => undefined);
+        if (r && !r.code && !r.cut) for (const f of r.out.toString("utf-8").split("\0")) if (f) (files.add(f), last.set(f, b));
+    }
+    return { files, commits: moves.length, last };
+}
+/**
+ * A git dir's HEAD moves while any of `spans` ran, or after `mark` (committedWhile), as [before, after]: its own commits,
+ * or (`brought`) the rest. Read from the reflog's file: no git is run.
+ */
+export async function movesWhile(gitDir: string, spans: readonly (readonly [number, number])[], mark?: ReflogMark, brought = false): Promise<[string, string][]> {
+    const log = await readRegular(join(gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
+    if (!log?.buf) return [];
+    const marked = mark && mark.gitDir === gitDir && Number.isSafeInteger(mark.size) && mark.size >= 0 && mark.size <= log.buf.length ? mark.size : undefined;
+    // To the second it began and the one it ended in (not the next: another's commit then isn't its).
+    const last = Math.max(...spans.map(([, b]) => Math.floor(b / 1000)));
+    const during = (at: number) => (marked !== undefined ? at <= last : spans.some(([a, b]) => at >= Math.floor(a / 1000) && at <= Math.floor(b / 1000)));
+    const moves: [string, string][] = [];
+    for (const line of log.buf.subarray(marked ?? 0).toString("utf-8").split("\n")) {
+        const m = REFLOG_LINE.exec(line);
+        if (!m || /^0+$/.test(m[1]!) || m[1] === m[2] || !during(Number(m[3])) || COMMITTING.test(line.slice(m[0].length)) === brought) continue;
+        moves.push([m[1]!, m[2]!]);
+    }
+    return moves;
+}
+
+/** A reflog entry that makes a commit of its own (its message's start): not a merge, pull or rebase (others' work brought in), nor a move. */
+const COMMITTING = /^(?:commit(?: \((?:amend|initial|cherry-pick)\))?|cherry-pick|revert):/;
+/** Commits read for one turn, at most. */
+const MAX_MOVES = 64;
+
+/** A reflog line: the commit before, the commit after, who, when (seconds) and the zone. */
+const REFLOG_LINE = /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [^\t]*> (\d+) [+-]\d{4}\t/;
+const REFLOG_MAX = 16 * 1024 * 1024;
+
+/**
+ * The commit a worktree's HEAD was at when a turn began (`startedAt`, Date.now()): before the first move its reflog
+ * records after then, or where it is now when none is. Git stamps its reflog to the second, so a move in the second
+ * the turn began is taken as before it: an agent's first commit comes after its model has answered. Undefined when that can't be told: no commit then (a branch with none yet), a
+ * HEAD that moved with no reflog to say from where, or files that don't simply say.
+ */
+export async function headAt(w: Checked, startedAt: number, since?: bigint, mark?: ReflogMark): Promise<string | undefined> {
+    const now = await headOf(w.gitDir);
+    if (!now) return undefined;
+    const log = await readRegular(join(w.gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
+    // Where its reflog ended as the turn began, if that was this worktree's: the first move after it is the turn's first.
+    if (log?.buf && mark && Number.isSafeInteger(mark.size) && mark.size >= 0 && log.buf.length >= mark.size && (await realpath(mark.gitDir).catch(() => undefined)) === w.gitDir) {
+        for (const line of log.buf.subarray(mark.size).toString("utf-8").split("\n")) {
+            const m = REFLOG_LINE.exec(line);
+            // Its first entry (all zeros before): where it was made.
+            if (m) return /^0+$/.test(m[1]!) ? m[2] : m[1];
+        }
+        return now.oid || undefined;
+    }
+    const from = Math.floor(startedAt / 1000);
+    if (log?.buf) {
+        for (const line of log.buf.toString("utf-8").split("\n")) {
+            const m = REFLOG_LINE.exec(line);
+            if (!m || Number(m[3]) <= from) continue;
+            return /^0+$/.test(m[1]!) ? m[2] : m[1];
+        }
+        return now.oid || undefined;
+    }
+    // No reflog: only a HEAD that hasn't moved since says where it was.
+    const moved = await movedSince(w, since ?? BigInt(startedAt) * 1_000_000n).catch(() => undefined);
+    return moved === false && now.oid ? now.oid : undefined;
 }
 
 /** Runs `work` on each of `items`, `width` at a time. */

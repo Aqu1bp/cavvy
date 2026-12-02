@@ -1,14 +1,14 @@
 // A provider's mark (lib/provider-marks.ts), or its initial where there's none.
 
 import { createUniqueId, Show } from "solid-js";
-import { MARKS } from "../../lib/provider-marks";
+import { MARKS, markId } from "../../lib/provider-marks";
 
 export { hasProviderIcon } from "../../lib/provider-marks";
 
 /** `label`: what a screen reader says it is (the provider's name); without one it's decoration. */
 export function ProviderIcon(p: { id: string; name?: string; size?: number; class?: string; label?: string }) {
     const size = () => p.size ?? 16;
-    const mark = () => MARKS[p.id];
+    const mark = () => MARKS[markId(p.id)];
     const uid = createUniqueId();
     return (
         <Show
