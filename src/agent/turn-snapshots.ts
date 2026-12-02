@@ -18,7 +18,7 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, placeBaselines, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, NOTE_UNFINISHED_MERGE, NOTE_UNREAD, placeBaselines, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
 import { classifyReflogMoves, diffTreeEntries, entriesAt, isAncestor, madeIn, nonByteComparable, normalizeLf, readReflogEntries, reflogStamp, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type BroughtMove, type ReflogEntry, type ResetDecision, type TreeChange } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
@@ -882,13 +882,16 @@ export class TurnSnapshots {
         return Object.fromEntries(changes.map((c) => [c.path, { ...(c.old ? { o: [c.old.mode, c.old.oid] as [string, string] } : {}), ...(c.now ? { n: [c.now.mode, c.now.oid] as [string, string] } : {}), ...(c.from ? { f: c.from } : {}) }]));
     }
 
-    /** TurnPlace.moved from what summing the place up found (transportedPlaceDiff), each file's bytes kept in this session's store. */
-    private async keepMoved(found: ReadonlyMap<string, Entry | undefined>, bufs: ReadonlyMap<string, Buffer>): Promise<TurnPlace["moved"]> {
+    /**
+     * TurnPlace.moved from what summing the place up found (summarize), each file's bytes kept in this session's store:
+     * read as the turn ended, or (`left`) there already, kept with the earlier turn that left the file so.
+     */
+    private async keepMoved(found: ReadonlyMap<string, Entry | undefined>, bufs: ReadonlyMap<string, Buffer>, left?: ReadonlySet<string>): Promise<TurnPlace["moved"]> {
         const moved: NonNullable<TurnPlace["moved"]> = {};
         for (const [path, now] of found) {
-            const buf = now && bufs.get(now.oid);
-            if (now && !buf) return undefined;
-            if (now) await this.store(buf!, "blob", now.oid);
+            const buf = now && !left?.has(path) ? bufs.get(now.oid) : undefined;
+            if (now && !buf && !left?.has(path)) return undefined;
+            if (buf) await this.store(buf, "blob", now!.oid);
             moved[path] = now ? { n: [now.mode, now.oid] } : {};
         }
         await this.writeOut();
@@ -1082,7 +1085,9 @@ export class TurnSnapshots {
             deadline,
         });
         if (!result) return { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, incomplete: true };
-        return sessionInPlace(result.info, paths);
+        // With what its turns said couldn't be told apart there, as the kept way has it.
+        const notes = [...new Set([...(result.info.notes ?? []), ...included.flatMap((a) => a.place.notes ?? [])])];
+        return sessionInPlace({ ...result.info, ...(notes.length ? { notes } : {}) }, paths);
     }
 
     /**
@@ -1877,8 +1882,8 @@ export class TurnSnapshots {
             if (kept.length && validMoved(kept)) turn.moved = kept;
         }
         // A merge left unfinished as it ends (stopped on a conflict, `--no-commit`) hasn't moved HEAD: what it put in
-        // the folder can't be told from the turn's work, and the turn says so.
-        if (to && (await lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined))) captured.notes.push("May include changes from an unfinished merge.");
+        // the folder can't be told from the turn's work, and a turn that lists files says so.
+        if (changes?.length && to && (await lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined))) captured.notes.push(NOTE_UNFINISHED_MERGE);
         // The other worktrees it worked in, summed up when its end was captured (marks).
         if (captured.worked?.length) turn.places = captured.worked;
         // Who else worked in its folder, unless all it lists there is what its own edits named.
@@ -2134,16 +2139,17 @@ export class TurnSnapshots {
                     const read = placeBaselines.get(place);
                     const frozen = await this.freeze(worked[i]!, place, root, until).catch(() => undefined);
                     if (frozen) place.frozen = frozen;
-                    // And earlier turns' files there as a move of its left them (a switch took them out of the folder).
+                    // And, where it moved HEAD there, earlier turns' files as that left them (a switch took them out of the folder).
                     if (frozen && read?.moved) {
-                        const moved = await this.keepMoved(read.moved, read.bufs).catch(() => undefined);
+                        const moved = await this.keepMoved(read.moved, read.bufs, read.left).catch(() => undefined);
                         if (moved) place.moved = moved;
                     }
                     // What was read to sum it up has served, kept or not: not held for as long as the turn is.
                     placeBaselines.delete(place);
                 }
-                // Retain places with own changes, commits, disclosures, or warnings (for cards & session boundaries).
-                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside || p.notes?.length);            }
+                // Retain places with own changes, commits, disclosures, or warnings (for cards & session boundaries), and
+                // those that hand on what earlier turns left there (moves that cancel out leave nothing else to say).
+                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside || p.notes?.length || p.moved);            }
         }
         return captured;
     }
@@ -3853,7 +3859,7 @@ export class TurnSnapshots {
             if (span.conflicts.length === 1) out.notes!.push(`May include merged-in lines in ${span.conflicts[0]}.`);
             else if (span.conflicts.length > 1) out.notes!.push(`May include merged-in lines in ${span.conflicts.length} files.`);
             if (span.ambiguousReset) out.notes!.push("May include changes from a reset.");
-            if (span.unread) out.notes!.push("May include merged-in lines: Git couldn't be read.");
+            if (span.unread) out.notes!.push(NOTE_UNREAD);
             await this.renderSpan(out, span, turn.start.root ?? this.cwd, req, deadline, { sessionBlobs: false });
         } catch (e) {
             out.incomplete = true;
@@ -3972,7 +3978,7 @@ export class TurnSnapshots {
             if (span.conflicts.length === 1) out.notes!.push(`May include merged-in lines in ${span.conflicts[0]}.`);
             else if (span.conflicts.length > 1) out.notes!.push(`May include merged-in lines in ${span.conflicts.length} files.`);
             if (span.ambiguousReset) out.notes!.push("May include changes from a reset.");
-            if (span.unread) out.notes!.push("May include merged-in lines: Git couldn't be read.");
+            if (span.unread) out.notes!.push(NOTE_UNREAD);
             await this.renderSpan(out, span, start.root ?? this.cwd, req, deadline, { sessionBlobs: true, onMissing: () => { whole = false; } });
         } catch (e) {
             whole = false;

@@ -1925,9 +1925,10 @@ export interface TurnPlace {
      */
     frozen?: Record<string, { o?: [string, string]; n?: [string, string]; f?: string }>;
     /**
-     * With `from`: files the session's earlier turns left there that the turn didn't change itself, but a move in it did
-     * (a switch away from the branch they were committed on took them out of the folder): each as the move left it (`n`,
-     * none when it's gone), for the session's view there. Not the turn's work: its own counts and review leave them out.
+     * With `from`, where HEAD was moved there during the turn: the files the session's earlier turns left there that
+     * the turn didn't change itself, each as it was when the turn ended (`n`, none when it's gone): as a move left it (a
+     * switch away from the branch it was committed on took it out of the folder), or as it was. For the session's view
+     * there, and for the turn after to start from. Not the turn's work: its own counts and review leave them out.
      * Kept on the server: never sent.
      */
     moved?: Record<string, { n?: [string, string] }>;

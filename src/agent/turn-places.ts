@@ -28,6 +28,10 @@ import { classifyReflogMoves, diffTreeEntries, nonByteComparable, normalizeLf, r
  * still looked at as it ends, when it reached them: from where their HEAD was by their reflog's times (headAt).
  */
 export const MAX_PLACES = 16;
+/** Said of a turn's or a session's changes where some of what moved HEAD couldn't be read: what it brought in isn't told apart. */
+export const NOTE_UNREAD = "May include merged-in lines: Git couldn't be read.";
+/** Said of a turn that ends with a merge unfinished (stopped on a conflict, `--no-commit`): what it put in the folder isn't told from the turn's work. */
+export const NOTE_UNFINISHED_MERGE = "May include changes from an unfinished merge.";
 /**
  * The diff reader's answer for a worktree, as a turn's place there (summarize): only the turn's files, when it kept
  * their names, and answered as that turn's.
@@ -490,9 +494,10 @@ export function applyVisiblePlaces(info: GitChangesInfo, keep?: (place: TurnPlac
 
 /**
  * Transported entries, in-memory buffers, and unreadable paths produced by `summarize`, keyed by the TurnPlace object
- * (never serialized), for `freeze`, which lets them go. `moved`: transportedPlaceDiff's.
+ * (never serialized), for `freeze`, which lets them go. `moved`: what TurnPlace.moved is to hold; `left`: those of
+ * them the turn didn't write to, as an earlier turn left them (their bytes are in the session's store already).
  */
-export const placeBaselines = new WeakMap<TurnPlace, { entries: Map<string, { old?: Entry; now?: Entry }>; bufs: Map<string, Buffer>; unreadable: Set<string>; moved?: Map<string, Entry | undefined> }>();
+export const placeBaselines = new WeakMap<TurnPlace, { entries: Map<string, { old?: Entry; now?: Entry }>; bufs: Map<string, Buffer>; unreadable: Set<string>; moved?: Map<string, Entry | undefined>; left?: Set<string> }>();
 
 /** What a turn did in a worktree it worked in, as far as it's known (summarize). */
 export interface TurnInPlace {
@@ -632,8 +637,9 @@ export async function transportedPlaceDiff(
     unreadable?: Set<string>;
     resets?: Record<string, ResetDecision>;
     /**
-     * Files the session's earlier turns left there (`prior`) that this span didn't change itself, but a move in it did
-     * (a switch away from the branch they were committed on took them out of the folder): each as it is now.
+     * Where HEAD was moved in the span: the files among `paths` that the session's earlier turns left there (`prior`)
+     * and the span didn't change itself, each as it is now: as a move left it (a switch away from the branch it was
+     * committed on took it out of the folder), or as it was.
      */
     moved?: Map<string, Entry | undefined>;
 } | undefined> {
@@ -843,7 +849,7 @@ export async function transportedPlaceDiff(
     if (transported.conflicts.length === 1) notes.push(`May include merged-in lines in ${transported.conflicts[0]}.`);
     else if (transported.conflicts.length > 1) notes.push(`May include merged-in lines in ${transported.conflicts.length} files.`);
     if (transported.ambiguousReset) notes.push("May include changes from a reset.");
-    if (transported.unread) notes.push("May include merged-in lines: Git couldn't be read.");
+    if (transported.unread) notes.push(NOTE_UNREAD);
     const info: GitChangesInfo = {
         repo: true,
         scope: "branch",
@@ -859,7 +865,7 @@ export async function transportedPlaceDiff(
     };
     const own = new Set(candidates.map((c) => c.path));
     const moved = new Map<string, Entry | undefined>();
-    if (prior && moves.length) for (const p of wanted) if (prior.entries.has(p) && !own.has(p) && !sameEntry(prior.entries.get(p), diskCache.get(p))) moved.set(p, diskCache.get(p));
+    if (prior && moves.length) for (const p of wanted) if (prior.entries.has(p) && !own.has(p)) moved.set(p, diskCache.get(p));
     return { info, entries: new Map(changes.filter((c) => !c.note).map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs, unreadable: diskUnreadable, ...(transported.resets ? { resets: transported.resets } : {}), ...(moved.size ? { moved } : {}) };
 }
 
@@ -872,10 +878,14 @@ export async function transportedPlaceDiff(
 export async function summarize(w: Checked, deadline: number, turn: TurnInPlace): Promise<TurnPlace> {
     const place: TurnPlace = { path: w.path, ...(w.main ? { main: true as const } : {}), ...(w.branch ? { branch: w.branch } : {}) };
     const from = await headAt(w, turn.startedAt, turn.since, turn.mark);
-    if (!from) return place;
     const endMark = turn.endMark ?? (await folderReflogMark(w.real));
-    const entries = await readReflogEntries(w.gitDir, { start: turn.mark, end: endMark, spans: [[turn.startedAt, turn.endedAt ?? Date.now()]] });
+    /** What can't be told apart there, said with the place whatever else is known of it. */
+    const said: string[] = [];
+    const entries = await readReflogEntries(w.gitDir, { start: turn.mark, end: endMark, spans: [[turn.startedAt, turn.endedAt ?? Date.now()]], onUnread: () => said.push(NOTE_UNREAD) });
+    if (!from) return said.length ? { ...place, notes: said } : place;
     const classified = await classifyReflogMoves(w.real, entries, deadline, w);
+    // More moves than are read, or a merge base Git couldn't give.
+    if (classified.unread) said.push(NOTE_UNREAD);
     // Its own commits there during it (not merges, fast-forwards, pulls or rebases); an edit makes none.
     const ownFiles = new Set<string>();
     let ownCommits = 0;
@@ -919,11 +929,26 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     if (renamed.length) place.renamed = Object.fromEntries(renamed.map((f) => [f.path, f.from!]));
     if (ownCommits) place.commits = ownCommits;
     if (info?.setAside) place.setAside = info.setAside;
-    if (info?.notes?.length) place.notes = info.notes;
+    // A merge left unfinished as it ends hasn't moved HEAD: what it put in the folder can't be told from the turn's
+    // work, where it lists any.
+    if (place.files && (await lstat(join(w.gitDir, "MERGE_HEAD")).catch(() => undefined))) said.push(NOTE_UNFINISHED_MERGE);
+    const notes = [...new Set([...(info?.notes ?? []), ...said])];
+    if (notes.length) place.notes = notes;
     if (turn.mark) place.startMark = turn.mark;
     if (endMark) place.endMark = endMark;
     if (result?.resets && Object.keys(result.resets).length) place.resets = result.resets;
-    if (result?.entries && result.bufs) placeBaselines.set(place, { entries: result.entries, bufs: result.bufs, unreadable: result.unreadable ?? new Set(), ...(result.moved ? { moved: result.moved } : {}) });
+    // Where HEAD was moved, every file the session's earlier turns left there that isn't this turn's own work is kept
+    // with the place (TurnPlace.moved), the ones no move touched too (not written during the turn: as they were left).
+    // The turn after reads what was left there no further back than a move (leftThere), so it finds them here.
+    const moved = new Map(result?.moved), left = new Set<string>();
+    if (turn.prior && classified.moves.length && during && !turn.files && result?.entries) {
+        for (const [p, e] of turn.prior.entries) {
+            if (during.has(p) || moved.has(p) || result.entries.has(p) || result.unreadable?.has(p)) continue;
+            moved.set(p, e);
+            left.add(p);
+        }
+    }
+    if (result?.entries && result.bufs) placeBaselines.set(place, { entries: result.entries, bufs: result.bufs, unreadable: result.unreadable ?? new Set(), ...(moved.size ? { moved, left } : {}) });
     return place;
 }
 

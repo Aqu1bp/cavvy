@@ -642,20 +642,15 @@ export class Engine {
         return this.runtimes.get(id)?.side?.of === of;
     }
 
-    /** Sessions found saved in this Cavvy home (sessionHere), while the server runs: none is looked for twice. */
-    private sessionsHere = new Set<string>();
-
     /**
      * Session `id` is one of this Cavvy home's: open now, or saved in the folder named `keptIn` (as a worktree's note
      * of who made it says, worktree-owners.ts claim). Not one deleted since, or another Cavvy home's. One file is
-     * looked for, once; no folder is listed.
+     * looked for (as it is now: a session deleted since isn't remembered); no folder is listed.
      */
     async sessionHere(id: string, keptIn: string): Promise<boolean> {
-        if (this.runtimes.has(id) || this.sessionsHere.has(id)) return true;
+        if (this.runtimes.has(id)) return true;
         if (!/^[A-Za-z0-9_-]+$/.test(id) || !/^[A-Za-z0-9-]{1,120}$/.test(keptIn)) return false;
-        const found = await lstat(join(paths.projectsDir(), keptIn, `${id}.jsonl`)).then((st) => st.isFile(), () => false);
-        if (found) this.sessionsHere.add(id);
-        return found;
+        return lstat(join(paths.projectsDir(), keptIn, `${id}.jsonl`)).then((st) => st.isFile(), () => false);
     }
 
     /** Worktrees being removed (real paths): no session opens in them meanwhile. */
@@ -2343,7 +2338,6 @@ export class Engine {
                 keepCliLinks([file]);
                 trashSession(id, flags);
                 trashed = true;
-                this.sessionsHere.delete(id);
                 // What it suggested doesn't count as suggested for the other sessions in its repository while it's in
                 // the trash: kept, for when it's put back (session.restore).
                 if (readStore().suggested?.some((k) => k.session === id)) updateStore((s) => {

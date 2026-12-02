@@ -207,21 +207,41 @@ test("in a worktree, between turns: a commit by hand isn't the next turn's, nor 
 });
 
 test("in a worktree, a later turn's switch takes a commit of the session's out of the folder: the session lists what the folder has, as in its own folder", async () => {
+    const { applyVisiblePlaces } = await import("../src/agent/turn-places");
     const rows = (info: { files: { path: string; added: number; removed: number }[] }) => info.files.map((f) => [f.path, f.added, f.removed]);
     const away = (at: string) => git(at, ["switch", "-q", "orig"]);
-    // Turn 1 commits a new file on the branch. Then each turn after it (`then`), the session's view at the end
-    // (`session`), and each of those turns' rows for the worktree: files, lines, and what it says was left out.
-    const cases: { name: string; then: ((at: string, branch: string) => void)[]; session: unknown[]; cards: unknown[] }[] = [
-        { name: "switched away", then: [away], session: [], cards: [[[0, 0, 0, "Excludes changes from a branch switch."]]] },
-        { name: "switched away, and another file edited", then: [(at) => { away(at); write(at, "a.txt", "one\ntwo\nthree\n"); }], session: [["a.txt", 1, 0]], cards: [[[1, 1, 0, "Excludes changes from a branch switch."]]] },
-        { name: "detached at the commit it began on", then: [(at) => git(at, ["checkout", "-q", "--detach", "orig"])], session: [], cards: [[[0, 0, 0, "Excludes changes from a branch switch."]]] },
-        { name: "switched away and back", then: [(at, branch) => { away(at); git(at, ["switch", "-q", branch]); }], session: [["new.txt", 3, 0]], cards: [undefined] },
-        { name: "switched away, and back in the turn after", then: [away, (at, branch) => git(at, ["switch", "-q", branch])], session: [["new.txt", 3, 0]], cards: [[[0, 0, 0, "Excludes changes from a branch switch."]], [[0, 0, 0, "Excludes changes from a branch switch."]]] },
+    const add = (name: string) => (at: string) => { write(at, name, `${name}\nn2\nn3\n`); git(at, ["add", "-A"]); git(at, ["commit", "-q", "-m", `Add ${name}`]); };
+    const back = (at: string) => git(at, ["checkout", "-q", "--detach", "HEAD~1"]);
+    const awayAndBack = (at: string, branch: string) => { away(at); git(at, ["switch", "-q", branch]); };
+    // A turn's card as it's drawn: a row for each worktree it lists files in, and one line for what was left out.
+    const switched = [[], "Excludes changes from a branch switch."], nothing = [[], undefined];
+    // Turn 1 commits a new file on the branch (or does `first`). Then each turn after it (`then`), the session's view at
+    // the end (`session`), and each of those turns' cards.
+    const cases: { name: string; first?: (at: string) => void; then: ((at: string, branch: string) => void)[]; session: unknown[]; cards: unknown[] }[] = [
+        { name: "switched away", then: [away], session: [], cards: [switched] },
+        { name: "switched away, and another file edited", then: [(at) => { away(at); write(at, "a.txt", "one\ntwo\nthree\n"); }], session: [["a.txt", 1, 0]], cards: [[[[1, 1, 0]], "Excludes changes from a branch switch."]] },
+        { name: "detached at the commit it began on", then: [(at) => git(at, ["checkout", "-q", "--detach", "orig"])], session: [], cards: [switched] },
+        { name: "switched away and back", then: [awayAndBack], session: [["new.txt", 3, 0]], cards: [nothing] },
+        { name: "switched away, and back in the turn after", then: [away, (at, branch) => git(at, ["switch", "-q", branch])], session: [["new.txt", 3, 0]], cards: [switched, switched] },
+        // Moves that cancel out leave nothing to say, and still hand on what the session left there.
+        { name: "switched away and back, then away in the turn after", then: [awayAndBack, away], session: [], cards: [nothing, switched] },
+        // A file a move leaves in the folder is still the session's for the next move to take: the turn after reads
+        // what the session left there no further back than the turn before's move.
+        { name: "two commits, then a commit back in each of two turns", first: (at) => { add("x.txt")(at); add("y.txt")(at); }, then: [back, back], session: [], cards: [switched, switched] },
+        { name: "two commits, a commit back in each of two turns, then back to the branch", first: (at) => { add("x.txt")(at); add("y.txt")(at); }, then: [back, back, (at, branch) => git(at, ["switch", "-q", branch])], session: [["x.txt", 3, 0], ["y.txt", 3, 0]], cards: [switched, switched, switched] },
+        { name: "merged there, then switched away in the turn after", then: [(at) => git(at, ["merge", "-q", "-m", "Merge side", "side"]), away], session: [], cards: [[[], "Excludes changes from a merge."], switched] },
     ];
+    /** A branch where the folder began, and one with a commit more. */
+    const branches = (cwd: string) => {
+        git(cwd, ["branch", "orig"]);
+        git(cwd, ["switch", "-q", "-c", "side"]);
+        add("side.txt")(cwd);
+        git(cwd, ["switch", "-q", "main"]);
+    };
     for (const c of cases) {
         const play = async (snapshots: InstanceType<typeof TurnSnapshots>, at: string, reach: boolean) => {
             const branch = git(at, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
-            const turns = [(dir: string) => { write(dir, "new.txt", "n1\nn2\nn3\n"); git(dir, ["add", "-A"]); git(dir, ["commit", "-q", "-m", "Add new.txt"]); }, ...c.then];
+            const turns = [c.first ?? add("new.txt"), ...c.then];
             for (const [i, turn] of turns.entries()) {
                 await snapshots.begin(i + 1, c.name);
                 if (reach) snapshots.reach([at]);
@@ -231,25 +251,46 @@ test("in a worktree, a later turn's switch takes a commit of the session's out o
         };
         // The session's own folder says what's right: the folder decides.
         const own = setup();
-        git(own.cwd, ["branch", "orig"]);
+        branches(own.cwd);
         git(own.cwd, ["switch", "-q", "-c", "agent/own"]);
         await play(own.snapshots, own.cwd, false);
         expect([c.name, rows(await own.snapshots.changes({ scope: "session" }))]).toEqual([c.name, c.session]);
         // The same in a worktree.
         const { cwd, dir, wt, snapshots } = setup(["home"]);
-        git(cwd, ["branch", "orig"]);
+        branches(cwd);
         await play(snapshots, wt("home"), true);
         const gitDir = git(wt("home"), ["rev-parse", "--absolute-git-dir"]).trim();
         expect([c.name, rows(await snapshots.sessionInDiff({ real: wt("home"), gitDir }, (p) => p === wt("home"), {}))]).toEqual([c.name, c.session]);
         // Reopened, from what was kept with its turns: the same.
         expect([c.name, rows(await new TurnSnapshots(dir, cwd).sessionInDiff({ real: wt("home"), gitDir }, (p) => p === wt("home"), {}))]).toEqual([c.name, c.session]);
-        // Each later turn's own row and review there: only what it wrote itself.
-        for (const [i, card] of c.cards.entries()) {
-            const places = (await snapshots.changes({ scope: "turn", turnId: i + 2 })).places;
-            expect([c.name, places?.map((p) => [p.files, p.added, p.removed, p.setAside])]).toEqual([c.name, card]);
+        // Each later turn's card and review there: only what it wrote itself.
+        for (const [i, drawn] of c.cards.entries()) {
+            const card = applyVisiblePlaces(await snapshots.changes({ scope: "turn", turnId: i + 2 }));
+            expect([c.name, [(card.places ?? []).filter((p) => p.files !== 0).map((p) => [p.files, p.added, p.removed]), card.setAside]]).toEqual([c.name, drawn]);
             const kept = snapshots.list().find((t) => t.id === i + 2)!.places?.[0];
             if (kept) expect((await snapshots.placeDiff(kept, i + 2, wt("home"), {})).files.length).toBe(kept.files!);
         }
+    }
+    {
+        // A place kept only for what a turn's moves did to earlier turns' files is no work of the turn's there: it isn't
+        // where the session's latest work is, the worktree's menu of turns doesn't list it, and the card is sent nothing
+        // of it to draw.
+        const { cwd, wt, snapshots } = setup(["home"]);
+        branches(cwd);
+        const turns: [string, () => void][] = [[wt("home"), () => add("new.txt")(wt("home"))], [cwd, () => write(cwd, "here.txt", "here\n")], [wt("home"), () => awayAndBack(wt("home"), "agent/home")]];
+        for (const [i, [at, turn]] of turns.entries()) {
+            await snapshots.begin(i + 1, "work");
+            snapshots.reach([at]);
+            turn();
+            await snapshots.end();
+        }
+        const kept = snapshots.list()[2]!.places ?? [];
+        expect(kept.map((p) => [p.files, p.paths, p.setAside, p.notes, Object.keys(p.moved ?? {})])).toEqual([[0, [], undefined, undefined, ["new.txt"]]]);
+        expect(await snapshots.workedIn()).toBeUndefined();
+        expect((await snapshots.turnsIn((p) => p === wt("home"))).map((t) => t.id)).toEqual([1]);
+        const { GitHandles } = await import("../src/server/git-handles");
+        const sent = new GitHandles().shown(applyVisiblePlaces(await snapshots.changes({ scope: "turn", turnId: 3 })), cwd);
+        expect([sent.places?.map((p) => [p.files, Object.keys(p).filter((k) => ["moved", "frozen", "paths"].includes(k))]), sent.setAside, sent.notes ?? []]).toEqual([[[0, []]], undefined, []]);
     }
 });
 
@@ -302,6 +343,88 @@ test("a worktree's files read to sum a turn up aren't held in memory once the tu
     await snapshots.end();
     expect((await snapshots.changes({ scope: "turn", turnId: 3 })).places?.map((p) => [p.files, p.added, p.removed])).toEqual([[1, 1, 0]]);
     expect(held()).toBe(0);
+});
+
+/**
+ * What turn 1's row for a worktree, its review there (from what it kept, or the files as they are) and the session's
+ * say, as they are and reopened from what was kept.
+ */
+async function saidThere(snapshots: InstanceType<typeof TurnSnapshots>, dir: string, cwd: string, at: string) {
+    const gitDir = git(at, ["rev-parse", "--absolute-git-dir"]).trim();
+    const out: unknown[] = [];
+    for (const s of [snapshots, new TurnSnapshots(dir, cwd)]) {
+        const row = (await s.changes({ scope: "turn", turnId: 1 })).places?.map((p) => [p.files, p.setAside, p.notes]);
+        const kept = s.list()[0]!.places?.[0];
+        const review = kept && (kept.frozen ? await s.placeDiff(kept, 1, at, {}) : await s.placeFallbackDiff(kept, 1, { real: at, gitDir }, {}));
+        out.push([row, review?.notes, (await s.sessionInDiff({ real: at, gitDir }, (p) => p === at, {})).notes]);
+    }
+    return out;
+}
+
+test("a turn that ends with a merge unfinished in a worktree says so there: on its row, in its review and in the session's", async () => {
+    // What the merge put in the folder can't be told from the turn's work: counted, and said.
+    const notes = ["May include changes from an unfinished merge."];
+    {
+        const { cwd, dir, wt, snapshots } = setup(["home"]);
+        write(cwd, "main.txt", "from main\n");
+        git(cwd, ["add", "main.txt"]);
+        git(cwd, ["commit", "-q", "-m", "Main moves on"]);
+        await snapshots.begin(1, "merge, and stop before the commit");
+        snapshots.reach([wt("home")]);
+        git(wt("home"), ["merge", "-q", "--no-commit", "--no-ff", "main"]);
+        await snapshots.end();
+        const said = [[[1, undefined, notes]], notes, notes];
+        expect(await saidThere(snapshots, dir, cwd, wt("home"))).toEqual([said, said]);
+    }
+    {
+        // Where its files there couldn't be kept (the merge brings the worktree's own folder, committed with the rest):
+        // its review and the session's are of the files as they are, and say it too.
+        const { cwd, dir, wt, snapshots } = setup(["home"]);
+        write(cwd, "main.txt", "from main\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Main moves on"]);
+        await snapshots.begin(1, "merge, and stop before the commit");
+        snapshots.reach([wt("home")]);
+        git(wt("home"), ["merge", "-q", "--no-commit", "--no-ff", "main"]);
+        await snapshots.end();
+        expect(snapshots.list()[0]!.places![0]!.frozen).toBeUndefined();
+        const live = ["Turn snapshot was not kept; showing current files."];
+        const said = [[[2, undefined, notes]], [...notes, ...live], notes];
+        expect(await saidThere(snapshots, dir, cwd, wt("home"))).toEqual([said, said]);
+    }
+    {
+        // A merge the person left unfinished, in the session's folder and in a worktree, and a turn that changes no file
+        // in either (it writes one in the worktree again as it was): nothing to say it of.
+        const { cwd, wt, snapshots } = setup(["home"]);
+        git(cwd, ["switch", "-q", "-c", "side"]);
+        write(cwd, "side.txt", "from side\n");
+        git(cwd, ["add", "side.txt"]);
+        git(cwd, ["commit", "-q", "-m", "Side"]);
+        git(cwd, ["switch", "-q", "main"]);
+        for (const at of [cwd, wt("home")]) git(at, ["merge", "-q", "--no-commit", "--no-ff", "side"]);
+        await snapshots.begin(1, "look around");
+        snapshots.reach([wt("home")]);
+        write(wt("home"), "a.txt", "one\ntwo\n");
+        await snapshots.end();
+        const turn = await snapshots.changes({ scope: "turn", turnId: 1 });
+        expect([turn.files, turn.notes ?? [], turn.places?.map((p) => [p.files, p.notes])]).toEqual([[], [], undefined]);
+    }
+});
+
+test("more moves of HEAD in a worktree than a turn's are read: its row there says so, with no file of its own, and so do its review and the session's", async () => {
+    const { cwd, dir, wt, snapshots } = setup(["home"]);
+    git(cwd, ["branch", "orig"]);
+    git(wt("home"), ["commit", "-q", "--allow-empty", "-m", "One more than where it began"]);
+    await snapshots.begin(1, "back and forth");
+    snapshots.reach([wt("home")]);
+    for (let i = 0; i < 33; i++) {
+        git(wt("home"), ["checkout", "-q", "--detach", "orig"]);
+        git(wt("home"), ["switch", "-q", "agent/home"]);
+    }
+    await snapshots.end();
+    const notes = ["May include merged-in lines: Git couldn't be read."];
+    const said = [[[0, undefined, notes]], notes, notes];
+    expect(await saidThere(snapshots, dir, cwd, wt("home"))).toEqual([said, said]);
 });
 
 test("a worktree inside the folder is found though Git has its path in other letters than the folder's", async () => {
