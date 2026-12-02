@@ -43,22 +43,74 @@ function splitLines(s: string): string[] {
     return lines;
 }
 
+/**
+ * How far apart two stretches of lines may be for the shortest edit script to be worked out (its trace grows with the
+ * square of this). Past it they're split at lines both have once (`anchored`), and each part is compared on its own;
+ * with no such line, all of one is removed and all of the other added. A comparison with more changes than this isn't
+ * the shortest.
+ */
+export const DIFF_DISTANCE_CAP = 3000;
+
+/**
+ * `a` and `b` split at the lines each has exactly once that come in the same order in both (as `git diff --patience`
+ * does): those are kept, and what lies between two of them is compared on its own. Undefined with no such line.
+ */
+function anchored(a: string[], b: string[]): ("=" | "-" | "+")[] | undefined {
+    const seen = new Map<string, { inA: number; inB: number; ia: number; ib: number }>();
+    for (let i = 0; i < a.length; i++) {
+        const s = seen.get(a[i]!);
+        if (s) s.inA++;
+        else seen.set(a[i]!, { inA: 1, inB: 0, ia: i, ib: -1 });
+    }
+    for (let j = 0; j < b.length; j++) {
+        const s = seen.get(b[j]!);
+        if (!s) continue;
+        s.inB++;
+        s.ib = j;
+    }
+    // In a's order; of those, the longest run that is in b's order too.
+    const once = [...seen.values()].filter((s) => s.inA === 1 && s.inB === 1);
+    if (!once.length) return undefined;
+    const tails: number[] = [];
+    const before = new Int32Array(once.length).fill(-1);
+    for (let i = 0; i < once.length; i++) {
+        let lo = 0, hi = tails.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (once[tails[mid]!]!.ib < once[i]!.ib) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo > 0) before[i] = tails[lo - 1]!;
+        tails[lo] = i;
+    }
+    const kept: { ia: number; ib: number }[] = [];
+    for (let i = tails[tails.length - 1]!; i >= 0; i = before[i]!) kept.push(once[i]!);
+    kept.reverse();
+    const ops: ("=" | "-" | "+")[] = [];
+    let pa = 0, pb = 0;
+    for (const at of [...kept, { ia: a.length, ib: b.length }]) {
+        if (at.ia > pa || at.ib > pb) for (const op of myers(a.slice(pa, at.ia), b.slice(pb, at.ib))) ops.push(op);
+        if (at.ia < a.length) ops.push("=");
+        pa = at.ia + 1;
+        pb = at.ib + 1;
+    }
+    return ops;
+}
+
 function myers(a: string[], b: string[]): ("=" | "-" | "+")[] {
     const n = a.length;
     const m = b.length;
     if (n === 0) return Array(m).fill("+");
     if (m === 0) return Array(n).fill("-");
     const max = n + m;
-    // Edit distance cap: beyond this a line diff isn't useful to read anyway,
-    // and the trace would get large. Fall back to delete-all/add-all.
-    const D_CAP = 3000;
+    const D_CAP = DIFF_DISTANCE_CAP;
     const offset = max;
     const v = new Int32Array(2 * max + 2);
     // trace[d] holds v[-d..d] as it was before step d (only that window is read back).
     const trace: Int32Array[] = [];
     let found = false;
     for (let d = 0; d <= max && !found; d++) {
-        if (d > D_CAP) return [...Array(n).fill("-"), ...Array(m).fill("+")];
+        if (d > D_CAP) return anchored(a, b) ?? [...Array(n).fill("-"), ...Array(m).fill("+")];
         trace.push(v.slice(offset - d, offset + d + 1));
         for (let k = -d; k <= d; k += 2) {
             let x: number;

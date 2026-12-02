@@ -1997,4 +1997,110 @@ describe("table of cases — all four surfaces agree", () => {
         }
         expect(readFileSync(asked, "utf-8").trim().split("\n")).toEqual(["asked"]);
     });
+
+    const TEN = "h1\nh2\nh3\nh4\nh5\nh6\nh7\nh8\nh9\nh10\n";
+
+    test("72. the session's uncommitted line in a file that a pull by hand renames (stash, pull, stash pop): the session's under the new name", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "lib/h.py": TEN });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        git(cwd, ["mv", "lib", "src"]);
+        git(cwd, ["commit", "-q", "-m", "Rename the folder"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "change a line");
+        write(cwd, "lib/h.py", TEN.replace("h5\n", "t1\n"));
+        await snapshots.end();
+
+        git(cwd, ["stash", "-q"]);
+        git(cwd, ["merge", "-q", "--ff-only", "up"]);
+        git(cwd, ["stash", "pop", "-q"]);
+
+        await snapshots.begin(2, "a line elsewhere");
+        write(cwd, "a.txt", "a1\nt2\n");
+        await snapshots.end();
+
+        // Git carried the line over to the file's new name.
+        expect(readFileSync(join(cwd, "src/h.py"), "utf-8")).toBe(TEN.replace("h5\n", "t1\n"));
+        const session = await snapshots.changes({ scope: "session" });
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0], ["src/h.py", 1, 1]]);
+        const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+    });
+
+    test("73. a line of the person's, uncommitted, in a file the turn's pull renames, taken over a switch away and back: never the turn's", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "lib/h.py": TEN });
+        git(cwd, ["branch", "old"]);
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        git(cwd, ["mv", "lib", "src"]);
+        // Not the very same file under the new name: the two are told to be one by how alike they are.
+        write(cwd, "src/h.py", TEN.replace("h9\n", "up9\n"));
+        git(cwd, ["commit", "-q", "-am", "Rename the folder"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "lib/h.py", TEN.replace("h2\n", "h2\nmine\n"));
+
+        await snapshots.begin(1, "pull, a line, away and back");
+        git(cwd, ["stash", "-q"]);
+        git(cwd, ["merge", "-q", "--ff-only", "up"]);
+        git(cwd, ["stash", "pop", "-q"]);
+        write(cwd, "a.txt", "a1\nt1\n");
+        git(cwd, ["stash", "-q"]);
+        git(cwd, ["switch", "-q", "old"]);
+        git(cwd, ["stash", "pop", "-q"]);
+        git(cwd, ["stash", "-q"]);
+        git(cwd, ["switch", "-q", "main"]);
+        git(cwd, ["stash", "pop", "-q"]);
+        await snapshots.end();
+
+        expect(readFileSync(join(cwd, "src/h.py"), "utf-8")).toBe(TEN.replace("h2\n", "h2\nmine\n").replace("h9\n", "up9\n"));
+        for (const view of [await snapshots.changes({ scope: "turn", turnId: 1 }), await snapshots.changes({ scope: "session" })]) {
+            expect(view.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+        }
+    });
+
+    test("74. the session's commit, and a merge by hand that renames the file it changed: the session's line under the new name", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "lib/h.py": TEN });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        git(cwd, ["mv", "lib", "src"]);
+        write(cwd, "src/h.py", TEN.replace("h9\n", "up9\n"));
+        git(cwd, ["commit", "-q", "-am", "Rename the folder"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "a line, committed on a branch");
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        write(cwd, "lib/h.py", TEN.replace("h5\n", "t1\n"));
+        git(cwd, ["commit", "-q", "-am", "t1"]);
+        await snapshots.end();
+
+        git(cwd, ["merge", "-q", "--no-edit", "up"]);
+
+        await snapshots.begin(2, "a line elsewhere");
+        write(cwd, "a.txt", "a1\nt2\n");
+        await snapshots.end();
+
+        expect(readFileSync(join(cwd, "src/h.py"), "utf-8")).toBe(TEN.replace("h5\n", "t1\n").replace("h9\n", "up9\n"));
+        const session = await snapshots.changes({ scope: "session" });
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0], ["src/h.py", 1, 1]]);
+        const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+    });
+
+    test("75. the line merge: a line taken out on one side stays out where the other side moved a block past it, or changed thousands of lines", () => {
+        // A block moved from above a stretch to below it: the two files can be compared two ways that count the same,
+        // one of which takes the stretch's lines out and puts them back.
+        const block = Array.from({ length: 5 }, (_, i) => `  block ${i}`);
+        const stretch = Array.from({ length: 4 }, (_, i) => `  stretch ${i}`);
+        const base = ["top", ...block, "", "head", ...stretch, "end"];
+        const theirs = ["top", "head changed", ...stretch, "", "block changed", ...block.slice(1), "end"];
+        const less = (lines: string[], line: string) => lines.filter((l) => l !== line);
+        const text = (lines: string[]) => `${lines.join("\n")}\n`;
+        expect(mergeText3(text(base), text(less(base, "  stretch 1")), text(theirs))).toBe(text(less(theirs, "  stretch 1")));
+        expect(mergeText3(text(base), text(theirs), text(less(base, "  stretch 1")))).toBe(text(less(theirs, "  stretch 1")));
+
+        // More changed lines than a shortest comparison is worked out for (a regenerated file): compared between the
+        // lines both have once.
+        const big = Array.from({ length: 6000 }, (_, i) => `line ${i}`);
+        const regenerated = big.map((l, i) => (i < 4000 && i % 2 ? `made ${i}` : l));
+        expect(mergeText3(text(big), text(less(big, "line 5000")), text(regenerated))).toBe(text(less(regenerated, "line 5000")));
+        expect(mergeText3(text(big), text(less(big, "line 1000")), text(regenerated))).toBe(text(less(regenerated, "line 1000")));
+    });
 });

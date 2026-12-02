@@ -14,7 +14,7 @@ import { realpathSync } from "fs";
 import { join, resolve } from "path";
 import { blobId, blobs, git, readRegular, type Entry } from "../server/git-changes";
 import { MAX_DIFF_INPUT, textOf } from "../server/diffs";
-import { diffLines } from "../util/diff";
+import { DIFF_DISTANCE_CAP, diffLines } from "../util/diff";
 import type { ReflogMark } from "./turn-places";
 
 /** A reflog line: old oid, new oid, who, timestamp (unix seconds), zone, tab, message. */
@@ -283,6 +283,8 @@ function runGit(cwd: string, args: string[], deadline: number, pin?: { gitDir: s
  * while. Not kept where Git gave none.
  */
 const KEPT_MS = 60_000;
+/** How many files named alike are compared with one taken away, to find it under its new name. */
+const RENAME_CANDIDATES = 8;
 const KEPT_MAX = 512;
 const kept = new Map<string, { at: number; answer: Promise<unknown> }>();
 function keptOr<T>(key: string, ask: () => Promise<T>, none: (v: T) => boolean): Promise<T> {
@@ -616,9 +618,22 @@ export function mergeText3(
     const changed = (ops: ReturnType<typeof diffLines>) => ops.reduce((n, op) => n + (op.type === "equal" ? 0 : 1), 0);
     const a = changed(opsA), b = changed(opsB);
     if (a && b && a !== b) {
-        const apart = changed(diffLines(ours, theirs));
-        if (b === a + apart) return theirs;
-        if (a === b + apart) return ours;
+        // (Only of comparisons that are the shortest: one past the cap counts lines both sides have as changed.)
+        const apart = Math.max(a, b) > DIFF_DISTANCE_CAP ? Infinity : changed(diffLines(ours, theirs));
+        // And the lines the first added or took out are in the other, or out of it, as often: a block moved in the
+        // other can be compared two ways that count the same, one of which takes a line out and puts it back.
+        const within = (inner: ReturnType<typeof diffLines>, outer: ReturnType<typeof diffLines>) => {
+            const net = (ops: ReturnType<typeof diffLines>) => {
+                const by = new Map<string, number>();
+                for (const op of ops) if (op.type !== "equal") by.set(op.line, (by.get(op.line) ?? 0) + (op.type === "add" ? 1 : -1));
+                return by;
+            };
+            const far = net(outer);
+            for (const [line, n] of net(inner)) if (n > 0 ? (far.get(line) ?? 0) < n : n < 0 && (far.get(line) ?? 0) > n) return false;
+            return true;
+        };
+        if (apart <= DIFF_DISTANCE_CAP && b === a + apart && within(opsA, opsB)) return theirs;
+        if (apart <= DIFF_DISTANCE_CAP && a === b + apart && within(opsB, opsA)) return ours;
     }
     const editsA = settleEdits(extractEdits(opsA), baseLines);
     const editsB = settleEdits(extractEdits(opsB), baseLines);
@@ -1011,6 +1026,57 @@ export async function transportBaseline(o: {
         return { entry: { mode, oid, size: buf.length }, buf, fromCommit: true };
     };
 
+    /**
+     * Which of `come` (files that come in) each of `gone` (files taken away) is under its new name: the same file; or
+     * the one most like it among those named alike (Git's own measure is of bytes kept, at least half: here of lines).
+     */
+    const renamedTo = async (gone: readonly string[], come: readonly string[], oldOf: (p: string) => Entry | undefined, nowOf: (q: string) => Entry, envs: Record<string, string>[]): Promise<Map<string, string>> => {
+        const pairs = new Map<string, string>();
+        if (!gone.length || !come.length) return pairs;
+        const taken = new Set<string>();
+        const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+        const stem = (p: string) => (name(p).includes(".") ? p.slice(0, p.lastIndexOf(".")) : p);
+        const lines = (e: Entry) => {
+            const buf = getBuf(e);
+            const text = buf && buf.length <= MAX_DIFF_INPUT ? textOf(normalizeLf(buf)) : undefined;
+            return text === undefined ? undefined : splitLines(text);
+        };
+        for (const from of gone) {
+            const old = oldOf(from)!;
+            const free = come.filter((q) => !taken.has(q));
+            let to = free.find((q) => nowOf(q).oid === old.oid && name(q) === name(from)) ?? free.find((q) => nowOf(q).oid === old.oid);
+            if (!to) {
+                const alike = free.filter((q) => name(q) === name(from) || stem(q) === stem(from)).slice(0, RENAME_CANDIDATES);
+                const oids = [old.oid, ...alike.map((q) => nowOf(q).oid)];
+                if (alike.length) for (const env of envs) await loadBlobs(oids, env);
+                const was = alike.length ? lines(old) : undefined;
+                let best = 0;
+                for (const q of was ? alike : []) {
+                    const now = lines(nowOf(q));
+                    if (!now) continue;
+                    const left = new Map<string, number>();
+                    for (const l of was!) left.set(l, (left.get(l) ?? 0) + 1);
+                    let same = 0;
+                    for (const l of now) {
+                        const n = left.get(l) ?? 0;
+                        if (!n) continue;
+                        same++;
+                        left.set(l, n - 1);
+                    }
+                    const share = same / Math.max(was!.length, now.length, 1);
+                    if (share >= 0.5 && share > best) {
+                        best = share;
+                        to = q;
+                    }
+                }
+            }
+            if (!to) continue;
+            taken.add(to);
+            pairs.set(from, to);
+        }
+        return pairs;
+    };
+
     /** By hand between turns, where the lines the turns added are in the way of a merge: see carryOnto. */
     const tryCarry = (base: Entry | undefined, cur: BaselineEntry, theirs: Entry | undefined, made: boolean): BaselineEntry | undefined => {
         if (!base || !theirs || (!cur.entry && !made)) return undefined;
@@ -1158,6 +1224,44 @@ export async function transportBaseline(o: {
         } else {
             paths = [...incoming.keys()];
         }
+
+        // A file with lines of its own in the start state (the person's, uncommitted, or an earlier turn's) that is
+        // taken away, and comes in under another name: Git carries such lines over to the new name (a merge follows a
+        // rename, and so does `git stash pop` after a pull or a switch). The start state goes with them: the file
+        // under its new name, without the lines that aren't the start state's. `oldOf`: the file as the side left has
+        // it. Answers the paths it settled.
+        const carryRenamed = async (oldOf: (p: string) => Entry | undefined): Promise<Set<string>> => {
+            const settledHere = new Set<string>();
+            const gone = paths.filter((p) => {
+                const inc = incoming.get(p)!, cur = baseline.get(p)!, old = oldOf(p);
+                return !!old && !inc.now && isFileMode(old.mode) && !!cur.entry && isFileMode(cur.entry.mode) && !cur.conflict && !sameEntry(cur.entry, old);
+            });
+            const come = gone.length ? paths.filter((p) => !oldOf(p) && !!incoming.get(p)!.now && isFileMode(incoming.get(p)!.now!.mode) && !baseline.get(p)!.entry) : [];
+            const pairs = await renamedTo(gone, come, oldOf, (q) => incoming.get(q)!.now!, [theirEnv, move.between ? repoEnv : o.readEnv]);
+            for (const from of gone) {
+                const old = oldOf(from)!, cur = baseline.get(from)!;
+                const to = pairs.get(from);
+                if (!to) continue;
+                const now = incoming.get(to)!.now!;
+                let next: BaselineEntry | undefined;
+                if (now.oid === old.oid) next = { entry: { ...cur.entry!, mode: now.mode }, buf: cur.buf, fromCommit: cur.fromCommit };
+                else {
+                    const oids = [old.oid, now.oid, cur.entry!.oid];
+                    await loadBlobs(oids, theirEnv);
+                    await loadBlobs(oids, o.readEnv);
+                    await loadBlobs(oids, repoEnv);
+                    next = tryMerge(old, cur, now, false) ?? tryCarry(old, cur, now, false);
+                    if (next && move.between) next = { ...next, fromCommit: cur.fromCommit };
+                }
+                if (!next) continue;
+                baseline.set(to, next);
+                baseline.set(from, { entry: undefined, fromCommit: !move.between });
+                conflicts.delete(from);
+                settledHere.add(to);
+                settledHere.add(from);
+            }
+            return settledHere;
+        };
 
         // For `reset`, distinguish `--soft` / `--mixed` (working tree untouched) from `--hard` (working tree reset).
         if (move.isReset) {
@@ -1365,6 +1469,24 @@ export async function transportBaseline(o: {
                 const merged = tryMerge(was.now, { entry: has }, inc.now, false);
                 return merged ? merged.entry : null;
             };
+            // A file the turn's commits there changed, which comes in under another name: Git carried their lines over
+            // to it (carryRenamed). The commit made holds it under the new name: without those lines, as this.
+            {
+                const goneHere = paths.filter((p) => under.has(p) && !made.files.has(p) && !!incoming.get(p)!.old && isFileMode(incoming.get(p)!.old!.mode) && !incoming.get(p)!.now);
+                const comeHere = goneHere.length ? paths.filter((p) => !under.has(p) && !made.files.has(p) && !incoming.get(p)!.old && !!incoming.get(p)!.now && isFileMode(incoming.get(p)!.now!.mode)) : [];
+                for (const [from, to] of await renamedTo(goneHere, comeHere, (p) => incoming.get(p)!.old, (q) => incoming.get(q)!.now!, [repoEnv, o.readEnv])) {
+                    const there = under.get(from)!.now, was = heldBy(onto, from, baseline.get(from)!.entry);
+                    const has = restrictDiff ? restrictDiff.get(to)?.now : replayed?.has(to) ? replayed.get(to)!.now : incoming.get(to)!.now;
+                    if (!there || !was || !has || sameEntry(there, was)) continue;
+                    const oids = [there, was, has].flatMap((x) => (isFileMode(x.mode) ? [x.oid] : []));
+                    await loadBlobs(oids, o.readEnv);
+                    await loadBlobs(oids, repoEnv);
+                    const merged = tryMerge(there, { entry: was }, has, false) ?? tryCarry(there, { entry: was }, has, false);
+                    if (!merged) continue;
+                    made.files.set(to, merged.entry);
+                    made.files.set(from, undefined);
+                }
+            }
             for (const [p, d] of replayed ?? []) {
                 if (under.has(p) || made.files.has(p)) continue;
                 const has = await without(p, d.now);
@@ -1433,8 +1555,11 @@ export async function transportBaseline(o: {
             // one is as the commit come back to has it.
             const back = leftAt.get(move.theirs);
             if (back) {
-                const gone = paths.filter((p) => sameEntry(baseline.get(p)!.entry, held.has(p) ? held.get(p) : incoming.get(p)!.old));
-                const kept = gone.map((p) => [p, baseline.get(p)!] as const);
+                // (A file whose uncommitted lines come back with it under the name it has there: carried, not taken
+                // as that commit has it.)
+                const renamed = await carryRenamed((p) => (held.has(p) ? held.get(p) : incoming.get(p)!.old));
+                const gone = paths.filter((p) => !renamed.has(p) && sameEntry(baseline.get(p)!.entry, held.has(p) ? held.get(p) : incoming.get(p)!.old));
+                const kept = [...gone, ...renamed].map((p) => [p, baseline.get(p)!] as const);
                 // So is one the two commits have alike, where what was uncommitted in it as HEAD left went with a
                 // commit made since and stayed on its branch: it has nothing uncommitted in it now.
                 const since = [...baseline.keys()].filter((p) => !incoming.has(p) && !sameEntry(baseline.get(p)!.entry, back.baseline.has(p) ? back.baseline.get(p)!.entry : startOf.get(p)));
@@ -1481,6 +1606,12 @@ export async function transportBaseline(o: {
                     if (move.between) await loadBlobs(oursOids, repoEnv);
                 }
             }
+        }
+
+        const renamed = await carryRenamed((p) => incoming.get(p)!.old);
+        if (renamed.size) {
+            paths = paths.filter((p) => !renamed.has(p));
+            for (const p of renamed) moved.add(p);
         }
 
         // First pass: fast paths (0 blob reads for untouched files) and collect files needing a 3-way merge.
