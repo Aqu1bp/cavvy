@@ -204,15 +204,15 @@ interface Wrote { old: Text; now: Text; turns: number[]; left?: boolean }
 function markOf(lefts: { old: Text; now: Text }[], last: { now: Text } | undefined, has: boolean, there: Text, all: boolean): "changed" | "gone" | undefined {
     const since = (now: Text) => (!has ? (now === undefined ? undefined : "gone") : now !== there ? "changed" : undefined);
     if (!lefts.length) return all && last ? since(last.now) : undefined;
-    let held = false;
+    let held = false, same = false;
     for (const l of lefts) {
         const s = since(l.now);
-        if (!s) continue;
+        if (!s) same = true;
         // Apart while the folder's file hasn't every line of it.
-        if (s === "changed" && holds(l.old, l.now, there)) held = true;
+        else if (s === "changed" && holds(l.old, l.now, there)) held = true;
         else return s;
     }
-    return held && all && last ? since(last.now) : undefined;
+    return held && !same && all && last ? since(last.now) : undefined;
 }
 class Recorded {
     private files = new Map<string, { done: Wrote[]; cur: Wrote; apart?: true }>();

@@ -4162,18 +4162,18 @@ export class TurnSnapshots {
      * commit's and hasn't every line of the work either (holds: counted, as where the work is listed): on several
      * branches, while that's so of any one. Once the folder has it (the branch merged or switched back to, whatever
      * was written in the file since), the file goes by its last piece like any other: in the session's view, that
-     * compared exactly; in a turn's, no mark.
+     * compared exactly, unless the folder's file is one of those commits' as it is; in a turn's, no mark.
      */
     private async markOf(folder: string, f: Listed, marks: "all" | "left", linked: Map<string, boolean>, made: ReadonlyMap<string, Buffer>): Promise<"changed" | "gone" | undefined> {
-        let held = false;
+        let held = false, same = false;
         for (const piece of markedBy(f, marks)) {
             const since = await this.sinceOf(folder, f.path, piece.now, linked, { raw: piece.raw, left: !!piece.at }).catch(() => undefined);
-            if (!since) continue;
-            if (since === "changed" && piece.at && (await this.heldIn(folder, f.path, piece, made).catch(() => false))) held = true;
+            if (!since) same = true;
+            else if (since === "changed" && piece.at && (await this.heldIn(folder, f.path, piece, made).catch(() => false))) held = true;
             else return since;
         }
         const last = f.pieces.at(-1);
-        if (!held || marks !== "all" || !last) return undefined;
+        if (!held || same || marks !== "all" || !last) return undefined;
         return this.sinceOf(folder, f.path, last.now, linked, { raw: last.raw, left: !!last.at }).catch(() => undefined);
     }
 

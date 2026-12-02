@@ -3054,4 +3054,29 @@ describe("table of cases — all four surfaces agree", () => {
         write(cwd, "core.js", core(["", "turn 3", "turn 3 too"]).replace("c3\n\n", "c3\n"));
         expect(await said()).toEqual([[["core.js", 1, 0]], ["On left"], { "core.js": "changed" }, { "core.js": "changed" }, ["core.js", 3, 0], { "core.js": "changed" }]);
     });
+
+    test("107. a line left on its branch and, moved by a rebase, on a second: back on the first, the folder has the file as that commit does and nothing is marked", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\na3\na4\na5\na6\na7\na8\n", "b.txt": "b1\n" });
+        git(cwd, ["branch", "side"]);
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "a.txt", "a1\na2\na3\na4\na5\na6\na7\na8 up\n");
+        git(cwd, ["commit", "-q", "-am", "Up"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "a line on main, moved onto up on a new branch, then away from both");
+        write(cwd, "a.txt", "a1\nturn 1\na2\na3\na4\na5\na6\na7\na8\n");
+        git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        git(cwd, ["rebase", "-q", "up"]);
+        git(cwd, ["switch", "-q", "side"]);
+        await snapshots.end();
+        const one = await snapshots.changes({ scope: "turn", turnId: 1 });
+        expect([counts(one), one.files[0]?.pieces?.map((p) => p.label), marks(one)]).toEqual([[["a.txt", 2, 0]], ["On main", "On feat"], { "a.txt": "changed" }]);
+
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.begin(2, "another file, on main again");
+        write(cwd, "b.txt", "b1\nb2\n");
+        await snapshots.end();
+        for (const view of [await snapshots.changes({ scope: "session" }), await snapshots.changes({ scope: "turn", turnId: 1 })]) expect(marks(view)).toEqual({});
+    });
 });
