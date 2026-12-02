@@ -520,7 +520,8 @@ export function agentLine(a: AgentRun): string {
     return report ?? AGENT_STATUS[a.status];
 }
 
-/** "2 sub-agents · 1 working · 1 done", opening into a row per agent that opens its own view. */
+/** A row like a call's ("Ran 2 sub-agents", then what's worth knowing and how long), opening into a row per agent that
+ * opens its own view. */
 export function SubAgentsRow(p: { runs: AgentRun[] }) {
     const [open, setOpen] = createSignal(p.runs.some(agentLive));
     // Who runs each: its model's provider, else its parent's, else the session's.
@@ -528,30 +529,35 @@ export function SubAgentsRow(p: { runs: AgentRun[] }) {
     const view = () => handleFor(folds.sessionId)?.view;
     const providerOf = (a: AgentRun) => agentProvider(a, view()?.state.model?.provider, view()?.agents);
     createEffect(on(findReveal, (r) => r && p.runs.some((a) => a.id === r.part) && setOpen(true)));
-    const counts = () => {
-        const n = (s: AgentRun["status"][]) => p.runs.filter((a) => s.includes(a.status)).length;
-        return [
-            n(["running"]) && `${n(["running"])} working`,
-            n(["waiting"]) && `${n(["waiting"])} waiting`,
-            n(["done"]) && `${n(["done"])} done`,
-            n(["failed"]) && `${n(["failed"])} failed`,
-            n(["stopped"]) && `${n(["stopped"])} stopped`,
-        ].filter(Boolean) as string[];
-    };
+    const live = () => p.runs.some(agentLive);
     const span = () => {
         const start = Math.min(...p.runs.map((a) => a.startedAt));
-        const end = p.runs.some(agentLive) ? now() : Math.max(...p.runs.map((a) => a.endedAt ?? a.startedAt));
+        const end = live() ? now() : Math.max(...p.runs.map((a) => a.endedAt ?? a.startedAt));
         return duration(Math.max(0, end - start)).replace(/^(\d+)ms$/, "0s");
     };
+    // At its end, only what the verb doesn't say (no "done" once all are, no "working" while they run), and how long.
+    const meta = () =>
+        (["waiting", "done", "failed", "stopped"] as const)
+            .map((s) => {
+                const k = p.runs.filter((a) => a.status === s).length;
+                return k && (s !== "done" || live()) ? `${k} ${s === "waiting" ? "needs you" : s}` : "";
+            })
+            .concat(span())
+            .filter(Boolean)
+            .join(" · ");
     return (
         // One agent: its row alone, which opens it. Several: how many and how they're doing, opening into a row each.
         <Show when={p.runs.length > 1} fallback={<div class="agents subagents single"><div class="agents-list"><Show when={p.runs[0]} keyed>{(a) => <AgentRow a={a} providerOf={providerOf} />}</Show></div></div>}>
             <div class="agents subagents" data-open={open() || undefined}>
-                <button class="tools-head ag-head" aria-expanded={open()} onClick={() => setOpen(!open())}>
-                    <span class="tools-summary">{[plural(p.runs.length, "sub-agent"), ...counts()].join(" · ")}</span>
-                    <span class="tools-count num">{span()}</span>
-                    <ChevronRight size={13} class="chev" data-open={open() || undefined} />
-                </button>
+                {/* A call's row's parts, so its icon, words, end and chevron are where every other row's are. */}
+                <div class="tool-head">
+                    <button class="tool-row tool-line ag-head" aria-expanded={open()} onClick={() => setOpen(!open())}>
+                        <span class="tool-icon"><ToolIcon name="Task" size={14} /></span>
+                        <span class="tool-verb">{`${live() ? "Running" : "Ran"} ${plural(p.runs.length, "sub-agent")}`}</span>{" "}
+                        <span class="tool-meta num">{meta()}</span>
+                        <ChevronRight size={13} class="chev" data-open={open() || undefined} />
+                    </button>
+                </div>
                 <Show when={open()}>
                     <div class="agents-list">
                         <For each={p.runs}>{(a) => <AgentRow a={a} providerOf={providerOf} />}</For>
