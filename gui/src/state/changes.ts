@@ -97,7 +97,7 @@ export const sessionShown = (id: string): boolean | undefined => sessionShownOf[
 export const defaultView = (id: string): GitScope => defaultScope(sessionShown(id));
 
 /** The last turn that's no longer running: This session changes only when it does (a turn ends, a rewind takes turns away). */
-function lastEnded(turns: readonly Turn[]): string | undefined {
+export function lastEnded(turns: readonly Turn[]): string | undefined {
     for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.status !== "running") return turns[i]!.id;
     return undefined;
 }

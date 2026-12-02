@@ -2,13 +2,23 @@
 //
 // Each random history is played twice. For real: turns write lines and run Git commands (commits, merges, pulls,
 // rebases, branch switches, resets, stashes), and between turns a person edits, commits and pulls by hand. And in a
-// shadow copy of the folder, where the very same Git commands run but the turns write nothing. What differs between the
-// two folders afterwards is what the turns wrote: that, file by file and line by line, is what a turn's changes (the
-// card, Turn N) and the session's (This session, the header's count) must say. A shadow copied as a turn begins gives
-// that turn's; one copied as the session begins, the session's.
+// shadow copy of the folder made as a turn begins, where the very same Git commands run but the turn writes nothing.
+// What differs between the two afterwards is what the turn wrote: in the folder, and on any branch it committed to
+// and then left. That, file by file and line by line, is what a turn's changes (the card, Turn N) must say.
+//
+// The session's (This session, the header's count) is what its turns wrote, as recorded: the turns' truths combined
+// in order, here in the test, with `git merge-file` run by the test itself. A file runs from how the first turn that
+// wrote it found it to how the last one left it while each began where the one before left it; where something else
+// changed the file in between, the earlier turns' change is taken out of the version the later one began from, if Git
+// merges that cleanly and putting the change back gives that version again; else the two stay apart, each as
+// recorded. Checked on every history besides: a file is listed only if a turn's own truth lists it; a file's mark
+// (GitFileDiff.since) is what comparing its last recorded version with the folder's file says; a file's counts are
+// the lines its diff draws; and, while nothing but the turns has touched a file they wrote and none has left work on
+// a branch, the answer is what a shadow copied as the session began differs from the folder in (what This session
+// meant before: what of the session's work the folder has).
 //
 // Everyone writes whole lines, each one unlike any other, in a part of the file of their own (a few fixed lines apart,
-// so Git merges them without conflict): then the lines one folder has and the other hasn't are the diff, whatever
+// so Git merges them without conflict): then the lines one version has and the other hasn't are the diff, whatever
 // algorithm draws it. Left out on purpose, because they're the turn's own by rule (docs/git.md): a cherry-pick, a
 // revert, `git am`, a squash merge. A hard reset is played only in a turn that began with nothing uncommitted: over
 // work that wasn't the turn's, throwing it away is the turn's doing, and the shadow would throw it away too. Nor is one
@@ -24,11 +34,13 @@
 // switches, merges or rebases onto such a branch. The histories below it are played as they always were.
 // From seed 100,000 on the person does more between turns: two to six things, most of them moves of the folder (the
 // session's commit merged into another branch by hand, and the folder's branch fast-forwarded to that one).
+// From seed 200,000 on the person also works in the turns' own part of a file between turns: a line put in next to
+// theirs, a line of that part taken out (theirs or not), a file put back as the last commit has it.
 //
 // CAVVY_ORACLE_SEEDS=300 bun test ./test/turn-oracle.test.ts   plays more histories of each kind
-// (CAVVY_ORACLE_FIRST: from which seed, one kind only).
+// (CAVVY_ORACLE_FIRST: from which seed, one kind only; CAVVY_ORACLE_DUMP=<file>: each turn's view, a line each).
 import { afterAll, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate } from "./helpers/isolate";
 
@@ -42,6 +54,7 @@ const FIRST = Number(process.env.CAVVY_ORACLE_FIRST ?? 1);
 /** Histories from this seed on play more: see `wide` in play(). */
 const WIDE_FROM = 10_000;
 const BUSY_FROM = 100_000;
+const NEAR_FROM = 200_000;
 const IDENTITY = ["-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Cavvy Test", "-c", "user.email=test@example.invalid", "-c", "advice.detachedHead=false"];
 
 function git(cwd: string, ...args: string[]): { ok: boolean; out: string } {
@@ -132,6 +145,78 @@ function written(shadow: string, real: string): [string, number, number][] {
     return out.sort((x, y) => (x[0] < y[0] ? -1 : 1));
 }
 
+/** A version of a file, as text: its lines; none where there's no such file. */
+type Text = string | undefined;
+const linesOf = (t: Text) => (t === undefined ? [] : t.split("\n").filter((l, i, all) => i < all.length - 1 || l !== ""));
+/** Lines `now` has that `old` hasn't, and the reverse: every line is unlike any other, so that is the diff. */
+function count(old: Text, now: Text): [number, number] {
+    const was = new Set(linesOf(old)), is = new Set(linesOf(now));
+    return [[...is].filter((l) => !was.has(l)).length, [...was].filter((l) => !is.has(l)).length];
+}
+/** A folder's files as text, by path. */
+function texts(dir: string): Map<string, string> {
+    const out = new Map<string, string>();
+    const walk = (rel: string) => {
+        for (const name of readdirSync(join(dir, rel))) {
+            if (name === ".git") continue;
+            const at = rel ? `${rel}/${name}` : name;
+            if (statSync(join(dir, at)).isDirectory()) walk(at);
+            else out.set(at, readFileSync(join(dir, at), "utf-8"));
+        }
+    };
+    walk("");
+    return out;
+}
+
+let merges = 0;
+/** `git merge-file -p current base other`, run here: its answer, or undefined on a conflict. A file that isn't there is an empty one. */
+function mergeFile(current: Text, base: Text, other: Text): string | undefined {
+    const dir = join(realpathSync(iso.home), `merge-${++merges}`);
+    mkdirSync(dir, { recursive: true });
+    for (const [name, text] of [["current", current], ["base", base], ["other", other]] as const) writeFileSync(join(dir, name), text ?? "");
+    const r = Bun.spawnSync(["git", "merge-file", "-p", "current", "base", "other"], { cwd: dir, env: { PATH: process.env.PATH ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdout: "pipe", stderr: "ignore" });
+    rmSync(dir, { recursive: true, force: true });
+    return r.exitCode === 0 ? r.stdout.toString() : undefined;
+}
+
+/** A change to a file as a turn's truth has it, and the session's truth as its turns' are combined: the pieces of each file. */
+interface Wrote { old: Text; now: Text; turns: number[]; left?: boolean }
+class Recorded {
+    private files = new Map<string, { done: Wrote[]; cur: Wrote; apart?: true }>();
+    /** The next turn's change to a file, joined to what the turns before did to it where that can be done exactly. */
+    /** `left`: committed on a branch the folder then left. */
+    add(turn: number, path: string, old: Text, now: Text, left = false) {
+        const st = this.files.get(path);
+        if (!st) return void this.files.set(path, { done: [], cur: { old, now, turns: [turn], left } });
+        const cur = st.cur;
+        const turns = cur.turns.includes(turn) ? cur.turns : [...cur.turns, turn];
+        if (cur.now === old) return void (st.cur = { old: cur.old, now, turns, left });
+        const without = mergeFile(cur.old, cur.now, old);
+        if (without !== undefined && mergeFile(without, cur.old, cur.now) === (old ?? "")) return void (st.cur = { old: cur.old === undefined && without === "" ? undefined : without, now, turns, left });
+        // Apart from another turn's change, not from the same turn's on a branch it left.
+        if (!cur.turns.includes(turn)) st.apart = true;
+        st.done.push(cur);
+        st.cur = { old, now, turns: [turn], left };
+    }
+    has(path: string) {
+        return this.files.has(path);
+    }
+    /**
+     * As the view lists them: [path, added, removed], how many pieces, and the version the folder is held to (`last`):
+     * that of work left on a branch that's still apart, else the last one recorded.
+     */
+    listed(): { path: string; added: number; removed: number; pieces: number; apart: boolean; last: Text }[] {
+        const out = [];
+        for (const [path, st] of this.files) {
+            const pieces = [...st.done, st.cur].filter((p) => p.old !== p.now);
+            if (!pieces.length) continue;
+            const counts = pieces.map((p) => count(p.old, p.now));
+            out.push({ path, added: counts.reduce((n, c) => n + c[0], 0), removed: counts.reduce((n, c) => n + c[1], 0), pieces: pieces.length, apart: !!st.apart && pieces.length > 1, last: (pieces.findLast((p) => p.left) ?? pieces.at(-1)!).now });
+        }
+        return out.sort((x, y) => (x.path < y.path ? -1 : 1));
+    }
+}
+
 interface Copy {
     dir: string;
     /** A turn's own commits on top of one another at HEAD: what a reset by one undoes. */
@@ -207,26 +292,51 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
     let pending = false, taken = false;
     // From seed 10,000 on, the branches the turns made are merged, rebased onto, reset to and switched to as well, by
     // the turns and by hand between them, and a pull by hand may rebase. Histories below it are played as they were.
-    const wide = seed >= WIDE_FROM, busy = seed >= BUSY_FROM;
+    const wide = seed >= WIDE_FROM, busy = seed >= BUSY_FROM, near = seed >= NEAR_FROM;
     const feats: string[] = [];
     const local = () => r.pick(["main", "other", ...feats, ...feats]);
+    /** The session's truth: its turns' truths, combined as they come. */
+    const recorded = new Recorded();
+    /**
+     * While nothing but the turns has touched a file they wrote, and no turn has left work on a branch: the session's
+     * shadow still tells what the turns wrote, and the session's answer must be that too.
+     */
+    let untouched = true;
+    /** The session's shadow is played along while it can be: not once the person has worked in the turns' part of a file, which it hasn't alike. */
+    let shadowed = true;
+    let endedTexts = new Map<string, string>();
+    const tips = () => new Map(git(real, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").out.trim().split("\n").filter(Boolean).map((l) => l.split(" ") as [string, string]));
     for (let turn = 1; turn <= turns && !stopped; turn++) {
         // Between turns, by hand: in the real folder and the session's shadow alike.
         if (turn > 1) {
             for (let n = busy ? 2 + r.int(5) : r.int(3); n > 0 && !stopped; n--) {
-                const what = r.pick(["edit", "edit", "commit", "pull", "upstream", ...(wide ? (["pull rebase", "switch", "switch", "merge local", "rebase local"] as const) : []), ...(busy ? (["commit", "switch", "switch", "merge local", "merge local", "merge local"] as const) : [])] as const);
+                const what = r.pick(["edit", "edit", "commit", "pull", "upstream", ...(wide ? (["pull rebase", "switch", "switch", "merge local", "rebase local"] as const) : []), ...(busy ? (["commit", "switch", "switch", "merge local", "merge local", "merge local"] as const) : []), ...(near ? (["beside", "beside", "beside", "cut", "cut", "discard", "discard"] as const) : [])] as const);
+                const both = shadowed ? [mine, session] : [mine];
                 if (what === "edit") {
                     const e: Edit = { file: r.pick(FILES), zone: "h", at: r.int(5), ...(r.chance(0.7) ? { line: fresh("hand") } : {}) };
                     log.push(`by hand: ${JSON.stringify(e)}`);
-                    for (const c of [mine, session]) edit(c.dir, e);
+                    for (const c of both) edit(c.dir, e);
                     pending = true;
-                } else if (what === "commit") pending = !each([mine, session], "by hand: commit", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--allow-empty", "-m", "By hand").ok);
-                else if (what === "pull") each([mine, session], "by hand: pull", (c) => moved(c, "pull", "-q", "--no-edit", "--no-rebase", "origin", "up"));
-                else if (what === "pull rebase") each([mine, session], "by hand: pull --rebase", (c) => moved(c, "pull", "-q", "--rebase", "origin", "up"));
+                } else if (what === "beside" || what === "cut") {
+                    // In the turns' own part of a file: a line of the person's among theirs, or one of that part's lines gone.
+                    const e: Edit = { file: r.pick(FILES), zone: "t", at: r.int(8), ...(what === "beside" ? { line: fresh("hand") } : {}) };
+                    log.push(`by hand: ${JSON.stringify(e)}`);
+                    edit(real, e);
+                    shadowed = false;
+                    pending = true;
+                } else if (what === "discard") {
+                    // A file put back as the last commit has it: what was uncommitted in it, the turns' and the person's, is gone.
+                    const f = r.pick(FILES);
+                    log.push(`by hand: git checkout HEAD -- ${f}`);
+                    git(real, "checkout", "-q", "HEAD", "--", f);
+                    shadowed = false;
+                } else if (what === "commit") pending = !each(both, "by hand: commit", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--allow-empty", "-m", "By hand").ok);
+                else if (what === "pull") each(both, "by hand: pull", (c) => moved(c, "pull", "-q", "--no-edit", "--no-rebase", "origin", "up"));
+                else if (what === "pull rebase") each(both, "by hand: pull --rebase", (c) => moved(c, "pull", "-q", "--rebase", "origin", "up"));
                 else if (what === "switch" || what === "merge local" || what === "rebase local") {
                     const to = local();
                     const args = what === "switch" ? ["switch", "-q", to] : what === "merge local" ? ["merge", "-q", "--no-edit", ...(r.chance(0.3) ? ["--no-ff"] : []), to] : ["rebase", "-q", to];
-                    each([mine, session], `by hand: git ${args.join(" ")}`, (c) => moved(c, ...args));
+                    each(both, `by hand: git ${args.join(" ")}`, (c) => moved(c, ...args));
                 } else {
                     log.push("elsewhere: more on up");
                     elsewhere("up", "u");
@@ -239,7 +349,11 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         const shadow: Copy = { dir: join(base, `turn-${turn}`), real: false };
         copy(shadow.dir);
         const began = folder(real);
-        const all = [mine, shadow, session];
+        // Something else changed a file the turns wrote, since the last one ended.
+        const beganTexts = texts(real);
+        for (const path of new Set([...endedTexts.keys(), ...beganTexts.keys()])) if (recorded.has(path) && endedTexts.get(path) !== beganTexts.get(path)) untouched = false;
+        const tipsBefore = tips();
+        const all = shadowed ? [mine, shadow, session] : [mine, shadow];
         await snapshots.begin(turn, `turn ${turn}`);
         log.push(`--- turn ${turn}${cleanStart ? " (nothing uncommitted)" : ""}`);
         let own = 0, branches = 0;
@@ -327,23 +441,109 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         await snapshots.end();
         if (stopped) break;
         checked++;
-        const said = (v: Awaited<ReturnType<typeof snapshots.changes>>) => v.files.map((f): [string, number, number] => [f.path, f.added, f.removed]).sort((x, y) => (x[0] < y[0] ? -1 : 1));
-        const unsure = (v: Awaited<ReturnType<typeof snapshots.changes>>) => !!v.incomplete || (v.notes ?? []).some((n) => /^May include/.test(n));
+        type View = Awaited<ReturnType<typeof snapshots.changes>>;
+        const said = (v: View) => v.files.map((f): [string, number, number] => [f.path, f.added, f.removed]).sort((x, y) => (x[0] < y[0] ? -1 : 1));
+        const unsure = (v: View) => !!v.incomplete || (v.notes ?? []).some((n) => /^May include/.test(n));
+        // The lines it shows, to tell whose they are: each says who wrote it.
+        const drawn = (v: View) => v.files.flatMap((f) => f.hunks.flatMap((h) => h.lines.filter((l) => l.t !== "ctx").map((l) => `${l.t === "add" ? "+" : "-"}${f.path}: ${l.text}`)));
+        const fail = (name: string, what: string, v: View) => failures.push(`seed ${seed}, ${name}: ${what}${v.setAside ? ` (${v.setAside})` : ""} ${JSON.stringify(drawn(v))}`);
+        /** A file's counts are the lines its diff draws; and its pieces' counts add up to them. */
+        const counted = (name: string, v: View) => {
+            for (const f of v.files) {
+                if (f.deferred || f.truncated) continue;
+                const lines = f.hunks.flatMap((h) => h.lines);
+                const add = lines.filter((l) => l.t === "add").length, del = lines.filter((l) => l.t === "del").length;
+                if (add !== f.added || del !== f.removed) fail(name, `${f.path} counts +${f.added} −${f.removed}, draws +${add} −${del}`, v);
+                if (f.pieces && (f.pieces.reduce((n, p) => n + p.added, 0) !== f.added || f.pieces.reduce((n, p) => n + p.removed, 0) !== f.removed || f.pieces.reduce((n, p) => n + p.hunks, 0) !== f.hunks.length)) fail(name, `${f.path}'s pieces don't add up to it`, v);
+            }
+        };
         const ended = folder(real);
-        for (const [name, view, from] of [[`turn ${turn}`, await snapshots.changes({ scope: "turn", turnId: turn }), shadow.dir], [`the session after turn ${turn}`, await snapshots.changes({ scope: "session" }), session.dir]] as const) {
-            // The turn's own view: not a file that ends as it began, where the view doesn't list it.
-            const even = (path: string) => from === shadow.dir && !view.files.some((f) => f.path === path) && JSON.stringify(began.get(path)) === JSON.stringify(ended.get(path));
-            const wrote = written(from, real);
-            evened += wrote.filter(([path]) => even(path)).length;
-            const want = JSON.stringify(wrote.filter(([path]) => !even(path))), got = JSON.stringify(said(view));
-            if (want === got) continue;
+        endedTexts = texts(real);
+        const shadowTexts = texts(shadow.dir);
+        const head = git(real, "rev-parse", "HEAD").out.trim();
+
+        // What the turn wrote. On a branch it committed to and left: each branch whose tip it moved, that the commit
+        // the folder ended on doesn't have and no other such branch has. As the shadow's same branch has the file
+        // (the commit as it would be had the turn written nothing), and as the real one has it.
+        const view = await snapshots.changes({ scope: "turn", turnId: turn });
+        const now = tips();
+        const moved_ = [...now].filter(([b, tip]) => tipsBefore.get(b) !== tip && !git(real, "merge-base", "--is-ancestor", tip, head).ok);
+        const left = moved_.filter(([b, tip]) => !moved_.some(([other, top]) => other !== b && top !== tip && git(real, "merge-base", "--is-ancestor", tip, top).ok) && !moved_.some(([other, top]) => top === tip && other < b));
+        const at = (dir: string, branch: string) => new Map(git(dir, "ls-tree", "-r", "--name-only", branch).out.split("\n").filter(Boolean).map((path) => [path, git(dir, "show", `${branch}:${path}`).out] as const));
+        const pieces = new Map<string, { old: Text; now: Text; left: boolean }[]>();
+        const piece = (path: string, old: Text, text: Text, left = false) => pieces.set(path, [...(pieces.get(path) ?? []), { old, now: text, left }]);
+        const onBranch = new Map<string, Text>();
+        for (const [branch, tip] of left) {
+            const is = at(real, branch), was = at(shadow.dir, branch);
+            // Not what the commit the folder ended on has too: what the turn wrote in the commit both have (where the
+            // two parted) is in the folder. That, as the shadow's same commit and the real one differ, is put onto the
+            // shadow's branch: from there to the real branch is what was left.
+            const parted = git(real, "merge-base", tip, head).out.trim(), partedShadow = git(shadow.dir, "merge-base", branch, "HEAD").out.trim();
+            const both = parted && partedShadow ? { is: at(real, parted), was: at(shadow.dir, partedShadow) } : undefined;
+            for (const path of new Set([...was.keys(), ...is.keys()])) {
+                const put = both && both.was.get(path) !== both.is.get(path) ? mergeFile(was.get(path), both.was.get(path), both.is.get(path)) : undefined;
+                const old = put === undefined || (put === "" && !was.has(path) && !both!.is.has(path)) ? was.get(path) : put;
+                if (old === is.get(path)) continue;
+                piece(path, old, is.get(path), true);
+                onBranch.set(path, is.get(path));
+            }
+        }
+        // In the folder: not a file that ends as it began, where the view doesn't list it in the folder.
+        const inFolder = (path: string) => view.files.some((f) => f.path === path && (!f.pieces || f.pieces.some((p) => p.label === "In the folder")));
+        for (const path of new Set([...shadowTexts.keys(), ...endedTexts.keys()])) {
+            if (shadowTexts.get(path) === endedTexts.get(path)) continue;
+            if (!inFolder(path) && JSON.stringify(began.get(path)) === JSON.stringify(ended.get(path))) {
+                evened++;
+                // Not Git's answer, knowingly: the session's shadow no longer says what the turns' answers add up to.
+                untouched = false;
+                continue;
+            }
+            piece(path, shadowTexts.get(path), endedTexts.get(path));
+        }
+        const wrote = [...pieces].map(([path, ps]): [string, number, number] => [path, ps.reduce((n, x) => n + count(x.old, x.now)[0], 0), ps.reduce((n, x) => n + count(x.old, x.now)[1], 0)]).sort((x, y) => (x[0] < y[0] ? -1 : 1));
+        if (process.env.CAVVY_ORACLE_DUMP) appendFileSync(process.env.CAVVY_ORACLE_DUMP, JSON.stringify({ seed, turn, files: said(view), lines: drawn(view), setAside: view.setAside, notes: view.notes, incomplete: !!view.incomplete, ...(left.length ? { left: left.map(([b]) => b) } : {}) }) + "\n");
+        counted(`turn ${turn}`, view);
+        if (JSON.stringify(wrote) !== JSON.stringify(said(view))) {
             // Where it can't tell and says so, the files are shown whole: not a wrong number without a word.
             if (unsure(view)) hedged++;
-            else {
-                // The lines it shows, to tell whose they are: each says who wrote it.
-                const lines = view.files.flatMap((f) => f.hunks.flatMap((h) => h.lines.filter((l) => l.t !== "ctx").map((l) => `${l.t === "add" ? "+" : "-"}${f.path}: ${l.text}`)));
-                failures.push(`seed ${seed}, ${name}: wrote ${want}, shown ${got}${view.setAside ? ` (${view.setAside})` : ""} ${JSON.stringify(lines)}`);
+            else fail(`turn ${turn}`, `wrote ${JSON.stringify(wrote)}, shown ${JSON.stringify(said(view))}`, view);
+        } else {
+            // Work left on a branch is marked while the folder hasn't the file as it was committed; nothing else on a turn's view is.
+            for (const f of view.files) {
+                const want = !onBranch.has(f.path) ? undefined : !endedTexts.has(f.path) ? "gone" : endedTexts.get(f.path) !== onBranch.get(f.path) ? "changed" : undefined;
+                if (f.since !== want) fail(`turn ${turn}`, `${f.path} marked ${f.since}, should be ${want}`, view);
             }
+        }
+        if (left.length) untouched = false;
+        // A command of the turn's (a switch, a merge) changed a file the turns before wrote: the folder no longer says what they did.
+        for (const path of new Set([...beganTexts.keys(), ...shadowTexts.keys()])) if (recorded.has(path) && beganTexts.get(path) !== shadowTexts.get(path)) untouched = false;
+
+        // What the session wrote: its turns' truths, combined. (A turn told wrong, or hedged, would put it out too.)
+        for (const [path, ps] of pieces) for (const x of ps) recorded.add(turn, path, x.old, x.now, x.left);
+        const whole = await snapshots.changes({ scope: "session" });
+        const name = `the session after turn ${turn}`;
+        counted(name, whole);
+        const want = recorded.listed();
+        const wanted = JSON.stringify(want.map((f) => [f.path, f.added, f.removed]));
+        if (unsure(whole)) hedged++;
+        else if (wanted !== JSON.stringify(said(whole))) fail(name, `recorded ${wanted}, shown ${JSON.stringify(said(whole))}`, whole);
+        else {
+            for (const f of whole.files) {
+                const w = want.find((x) => x.path === f.path)!;
+                // Apart where they couldn't be joined, and said to be.
+                if ((f.pieces?.length ?? 1) !== w.pieces && !(w.pieces === 1 && f.pieces?.length === 1)) fail(name, `${f.path} in ${f.pieces?.length ?? 1} pieces, recorded in ${w.pieces}`, whole);
+                if (!!f.between !== w.apart) fail(name, `${f.path} ${f.between ? "said" : "not said"} to be changed between turns`, whole);
+                // The mark: the last version recorded against the folder's file, compared here.
+                const mark = !endedTexts.has(f.path) ? (w.last === undefined ? undefined : "gone") : w.last !== endedTexts.get(f.path) ? "changed" : undefined;
+                if (f.since !== mark) fail(name, `${f.path} marked ${f.since}, should be ${mark}`, whole);
+            }
+        }
+        // Only what a turn's own truth lists.
+        for (const f of whole.files) if (!recorded.has(f.path)) fail(name, `${f.path} listed, which no turn wrote`, whole);
+        // And what it meant before, while that's the same thing.
+        if (untouched && shadowed && !unsure(whole)) {
+            const before = JSON.stringify(written(session.dir, real));
+            if (before !== wanted) failures.push(`seed ${seed}, ${name}: nothing else touched the turns' files, yet the folder has ${before} of them and they recorded ${wanted}`);
         }
         rmSync(shadow.dir, { recursive: true, force: true });
         // CAVVY_ORACLE_LOG=1: with a history told wrong, where HEAD went in it.
@@ -387,6 +587,7 @@ const WIDE = Number(process.env.CAVVY_ORACLE_SEEDS ?? 10);
 test.skipIf(process.env.CAVVY_ORACLE_FIRST !== undefined).each([
     [WIDE_FROM, "with the branches the turns made merged, rebased onto and switched to"],
     [BUSY_FROM, "with more done by hand between turns"],
+    [NEAR_FROM, "with the person working in the turns' own lines between turns"],
 ] as const)(`the same from seed %d, %s: ${WIDE} random histories`, async (from) => {
     const failures: string[] = [];
     let turns = 0, hedged = 0, evened = 0, stopped = 0, failed = 0;

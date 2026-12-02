@@ -843,7 +843,7 @@ export function gitChanges(cwd: string, req: GitChangesRequest, snapshots?: Turn
     });
 }
 
-/** The session's view: what its recorded turns changed, from the first one's start to the last finished one's end (TurnSnapshots). */
+/** The session's view: what its finished turns wrote, as recorded (TurnSnapshots.collectSession). */
 async function sessionChanges(cwd: string, req: GitChangesRequest, how: DiffOptions, snapshots: TurnSnapshots | undefined): Promise<GitChangesInfo> {
     if (snapshots) return { ...(await snapshots.changes({ scope: "session", path: req.path, ...how })), sessionShown: snapshots.sessionShown() };
     const top = await git(cwd, ["rev-parse", "--show-toplevel"]);

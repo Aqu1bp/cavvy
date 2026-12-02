@@ -29,7 +29,7 @@ import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
-import { anchorShift, cardAt, foldsSmoothly, oneSided, shownFor, stackRows } from "../lib/review-stack";
+import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows } from "../lib/review-stack";
 import { viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-menu";
 import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
@@ -46,7 +46,7 @@ export { openFinder } from "./FileFinder";
 /** The file viewer (Go to file, Search in project): in the diff reader's place, its own chunk. */
 const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
 
-type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at">>;
+type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at" | "since" | "pieces" | "between">>;
 /** A file here: by its handle when its name was shown redacted (two can show the same name), else by name. */
 const key = (f: Row) => f.pathToken ?? f.path;
 
@@ -54,6 +54,8 @@ const changeOf = (f: Row): GitFileDiff["change"] => f.change ?? f.status;
 
 /** What the file is, beside its name, when there is more to say: "Symbolic link", "Renamed from …". */
 function fileTag(f: Row): string | undefined {
+    // Its turns' changes drawn apart, each under its turn: why.
+    if (f.between) return "Changed between turns";
     if (f.kind === "link") return "Symbolic link";
     // Its diff, when there is one, is of what git stores (an LFS pointer, say), not the file on disk.
     if (f.filter) return `Filter: ${f.filter}`;
@@ -613,6 +615,8 @@ function FileCard(p: {
         );
     };
     const one = createMemo(() => oneSided(shown()));
+    // Drawn apart (its turns' changes, or what was committed on a branch): each piece a diff of its own, under its label.
+    const pieces = createMemo(() => pieceDiffs(shown()));
     const rows = () => stackRows(drawnDiff());
     const tag = () => fileTag(p.file);
     const kind = () => kindOf(p.file);
@@ -645,6 +649,7 @@ function FileCard(p: {
                     <Show when={tag()}>
                         <span class="rv-file-note">{tag()}</span>
                     </Show>
+                    <Show when={p.file.since}>{(since) => <span class="rv-file-note rv-file-since">{SINCE[since()]}</span>}</Show>
                 </button>
                 <Show when={p.count}>
                     {(n) => (
@@ -692,7 +697,22 @@ function FileCard(p: {
                                 </div>
                             }
                         >
-                            <DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />
+                            <Show
+                                when={pieces()}
+                                fallback={<DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />}
+                            >
+                                <For each={pieces()}>
+                                    {(piece) => (
+                                        <>
+                                            <div class="rv-piece">
+                                                <span class="rv-piece-label">{piece.label}</span>
+                                                <Stat added={piece.diff.added} removed={piece.diff.removed} />
+                                            </div>
+                                            <DiffView diff={piece.diff} split={p.split && !oneSided(piece.diff)} oneSide={oneSided(piece.diff)} windowed />
+                                        </>
+                                    )}
+                                </For>
+                            </Show>
                         </Show>
                     </Show>
                 </div>
