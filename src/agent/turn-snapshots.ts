@@ -4074,7 +4074,7 @@ export class TurnSnapshots {
      * it, and no more of a line it took out than `now` has. Lines are counted, not followed: a line moved is there
      * still. Not text, or not read: only where `there` is `now` itself.
      */
-    private async holds(old: Entry | undefined, now: Entry | undefined, there: Entry | undefined, deadline: number, made: Map<string, Buffer>): Promise<boolean> {
+    private async holds(old: Entry | undefined, now: Entry | undefined, there: Entry | undefined, deadline: number, made: Map<string, Buffer>, unread?: () => void): Promise<boolean> {
         if (sameEntry(there, now)) return true;
         const plain = (e?: Entry) => !e || e.mode === "100644" || e.mode === "100755";
         if (!plain(old) || !plain(now) || !plain(there)) return false;
@@ -4082,6 +4082,8 @@ export class TurnSnapshots {
         const read = need.length ? await blobs(this.root ?? this.cwd, [...new Set(need)], deadline, this.readEnv()) : new Map<string, Buffer>();
         const counted = (e?: Entry) => {
             const buf = e ? (made.get(e.oid) ?? read.get(e.oid)) : Buffer.alloc(0);
+            // (A version that couldn't be read says nothing: `unread`.)
+            if (!buf) unread?.();
             const text = buf && buf.length <= MAX_DIFF_INPUT ? textOf(buf) : undefined;
             if (text === undefined) return undefined;
             const by = new Map<string, number>();
@@ -4185,12 +4187,24 @@ export class TurnSnapshots {
         const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES).catch(() => undefined))?.buf;
         const side = piece.now ?? piece.old;
         if (!buf || !side) return false;
-        for (const bytes of new Set([buf, normalizeLf(buf)])) {
+        const flat = normalizeLf(buf);
+        for (const bytes of flat.equals(buf) ? [buf] : [buf, flat]) {
             const there: Entry = { mode: side.mode, oid: blobId(bytes, side.oid.length === 64 ? "sha256" : "sha1") };
-            if (await this.holds(piece.old, piece.now, there, Date.now() + 5000, new Map([...made, [there.oid, bytes]]))) return true;
+            // Asked once for the same three versions: a view read again reads the folder's file, and no more.
+            const key = `${piece.old?.oid ?? "-"} ${piece.now?.oid ?? "-"} ${there.oid}`;
+            let is = this.heldBefore.get(key);
+            if (is === undefined) {
+                let read = true;
+                is = await this.holds(piece.old, piece.now, there, Date.now() + 5000, new Map([...made, [there.oid, bytes]]), () => (read = false));
+                if (this.heldBefore.size >= 1024) this.heldBefore.delete(this.heldBefore.keys().next().value!);
+                if (read) this.heldBefore.set(key, is);
+            }
+            if (is) return true;
         }
         return false;
     }
+    /** What `holds` said of a piece's two versions and a version of the folder's file (heldIn), by their ids. */
+    private heldBefore = new Map<string, boolean>();
 
     /**
      * `listed` drawn into `out`: one engine for the counts and the lines (render), each piece of a file compared by
