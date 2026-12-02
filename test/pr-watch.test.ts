@@ -350,9 +350,13 @@ describe("reading GitHub's answer", () => {
 
     test("a new run of a workflow that had a required job keeps 'finished' waiting before that job appears", () => {
         const old = run("gate", "FAILURE", 1, "2026-12-01T10:00:00Z", 1, { required: true });
-        const s = rollup([old, run("lint", "SUCCESS", 5, "2026-12-01T10:00:00Z", 2, { required: true }), run("test", "SUCCESS", 2, "2026-12-01T10:10:00Z", 1, { suiteStatus: "IN_PROGRESS" })]);
-        expect(statuses(s)).toEqual({ lint: "success", test: "success" });
+        const s = rollup([old, run("test", "SUCCESS", 2, "2026-12-01T10:10:00Z", 1, { suiteStatus: "IN_PROGRESS" })]);
+        expect(statuses(s)).toEqual({ test: "success" });
         expect(s.requiredOpen).toBe(true);
+        // Only optional checks have reported in the new run: two polls seeing the same still aren't "finished".
+        const first = evaluate(initialState({ ...s, checks: [] }), s);
+        expect(first.changes).toEqual([]);
+        expect(evaluate(first.next, s).changes).toEqual([]);
     });
 
     test("another app's checks: the newest of each name counts, across its check suites", () => {

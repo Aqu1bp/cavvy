@@ -97,7 +97,7 @@ function gate(checks: PrCheck[]): { gate: PrCheck[]; required: boolean } {
 /** Each of the gate's checks finished and none failed (passed, skipped or neutral), and no more required ones can appear. */
 const allDone = (snap: PrSnapshot) => {
     const g = gate(snap.checks);
-    return g.gate.length > 0 && g.gate.every((c) => c.status !== "pending" && !isFailed(c)) && !(g.required && snap.requiredOpen);
+    return g.gate.length > 0 && g.gate.every((c) => c.status !== "pending" && !isFailed(c)) && !snap.requiredOpen;
 };
 
 /** The gate's checks and their results, to tell one finished set from another. */
