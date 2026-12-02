@@ -4074,7 +4074,7 @@ export class TurnSnapshots {
      * it, and no more of a line it took out than `now` has. Lines are counted, not followed: a line moved is there
      * still. Not text, or not read: only where `there` is `now` itself.
      */
-    private async holds(old: Entry | undefined, now: Entry | undefined, there: Entry | undefined, deadline: number, made: Map<string, Buffer>, unread?: () => void): Promise<boolean> {
+    private async holds(old: Entry | undefined, now: Entry | undefined, there: Entry | undefined, deadline: number, made: Map<string, Buffer>, unread?: () => void, flat = false): Promise<boolean> {
         if (sameEntry(there, now)) return true;
         const plain = (e?: Entry) => !e || e.mode === "100644" || e.mode === "100755";
         if (!plain(old) || !plain(now) || !plain(there)) return false;
@@ -4084,7 +4084,8 @@ export class TurnSnapshots {
             const buf = e ? (made.get(e.oid) ?? read.get(e.oid)) : Buffer.alloc(0);
             // (A version that couldn't be read says nothing: `unread`.)
             if (!buf) unread?.();
-            const text = buf && buf.length <= MAX_DIFF_INPUT ? textOf(buf) : undefined;
+            // `flat`: each of the three without the line endings a checkout adds, so a line is the same line in all.
+            const text = buf && buf.length <= MAX_DIFF_INPUT ? textOf(flat ? normalizeLf(buf) : buf) : undefined;
             if (text === undefined) return undefined;
             const by = new Map<string, number>();
             for (const line of (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n")) if (text.length) by.set(line, (by.get(line) ?? 0) + 1);
@@ -4179,7 +4180,7 @@ export class TurnSnapshots {
         return this.sinceOf(folder, f.path, last.now, linked, { raw: last.raw, left: !!last.at }).catch(() => undefined);
     }
 
-    /** Whether the file in `folder` has every line of a piece's change (holds), with the line endings a checkout gives it or without. */
+    /** Whether the file in `folder` has every line of a piece's change (holds), whatever line endings each has. */
     private async heldIn(folder: string, path: string, piece: Piece, made: ReadonlyMap<string, Buffer>): Promise<boolean> {
         const abs = join(folder, path);
         const st = await lstat(abs).catch(() => undefined);
@@ -4187,21 +4188,18 @@ export class TurnSnapshots {
         const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES).catch(() => undefined))?.buf;
         const side = piece.now ?? piece.old;
         if (!buf || !side) return false;
-        const flat = normalizeLf(buf);
-        for (const bytes of flat.equals(buf) ? [buf] : [buf, flat]) {
-            const there: Entry = { mode: side.mode, oid: blobId(bytes, side.oid.length === 64 ? "sha256" : "sha1") };
-            // Asked once for the same three versions: a view read again reads the folder's file, and no more.
-            const key = `${piece.old?.oid ?? "-"} ${piece.now?.oid ?? "-"} ${there.oid}`;
-            let is = this.heldBefore.get(key);
-            if (is === undefined) {
-                let read = true;
-                is = await this.holds(piece.old, piece.now, there, Date.now() + 5000, new Map([...made, [there.oid, bytes]]), () => (read = false));
-                if (this.heldBefore.size >= 1024) this.heldBefore.delete(this.heldBefore.keys().next().value!);
-                if (read) this.heldBefore.set(key, is);
-            }
-            if (is) return true;
+        const there: Entry = { mode: side.mode, oid: blobId(buf, side.oid.length === 64 ? "sha256" : "sha1") };
+        // Asked once for the same three versions: a view read again reads the folder's file, and no more.
+        const key = `${piece.old?.oid ?? "-"} ${piece.now?.oid ?? "-"} ${there.oid}`;
+        let is = this.heldBefore.get(key);
+        if (is === undefined) {
+            let read = true;
+            // Line for line, whatever each version's line endings (a checkout may have added the folder's).
+            is = await this.holds(piece.old, piece.now, there, Date.now() + 5000, new Map([...made, [there.oid, buf]]), () => (read = false), true);
+            if (this.heldBefore.size >= 1024) this.heldBefore.delete(this.heldBefore.keys().next().value!);
+            if (read) this.heldBefore.set(key, is);
         }
-        return false;
+        return is;
     }
     /** What `holds` said of a piece's two versions and a version of the folder's file (heldIn), by their ids. */
     private heldBefore = new Map<string, boolean>();

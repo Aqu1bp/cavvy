@@ -3079,4 +3079,29 @@ describe("table of cases — all four surfaces agree", () => {
         await snapshots.end();
         for (const view of [await snapshots.changes({ scope: "session" }), await snapshots.changes({ scope: "turn", turnId: 1 })]) expect(marks(view)).toEqual({});
     });
+
+    test("108. a file committed with CRLF line endings: a line taken out on a branch the turn left is marked while the folder has it, as one put in is while it hasn't", async () => {
+        const crlf = (lines: string[]) => lines.map((l) => `${l}\r\n`).join("");
+        const thirty = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+        const { cwd, snapshots } = setupRepo({ "f.py": crlf(thirty), "g.py": crlf(thirty) });
+        git(cwd, ["config", "core.autocrlf", "false"]);
+        await snapshots.begin(1, "a line out on one branch, a line in on another, back to main");
+        git(cwd, ["switch", "-q", "-c", "x"]);
+        write(cwd, "f.py", crlf(thirty.filter((l) => l !== "line 18")));
+        git(cwd, ["commit", "-q", "-am", "Out"]);
+        git(cwd, ["switch", "-q", "main"]);
+        git(cwd, ["switch", "-q", "-c", "y"]);
+        write(cwd, "g.py", crlf([...thirty.slice(0, 17), "new", ...thirty.slice(17)]));
+        git(cwd, ["commit", "-q", "-am", "In"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.end();
+        const { turnFull } = await expectAllFourAgree(snapshots, 1, { files: [["f.py", 0, 1], ["g.py", 1, 0]], added: 1, removed: 1 });
+        expect([turnFull.files.map((f) => f.pieces?.map((p) => p.label)), marks(turnFull)]).toEqual([[["On x"], ["On y"]], { "f.py": "changed", "g.py": "changed" }]);
+
+        // Both merged, and a line more written in each by hand since: the folder has what was left, nothing to mark on the card.
+        git(cwd, ["merge", "-q", "--no-edit", "x"]);
+        git(cwd, ["merge", "-q", "--no-edit", "y"]);
+        for (const f of ["f.py", "g.py"]) write(cwd, f, readFileSync(join(cwd, f), "utf8") + "by hand\r\n");
+        expect(marks(await snapshots.changes({ scope: "turn", turnId: 1 }))).toEqual({});
+    });
 });
