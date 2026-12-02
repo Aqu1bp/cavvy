@@ -297,6 +297,38 @@ describe("reading GitHub's answer", () => {
         expect(s.remarks[0]).toMatchObject({ kind: "inline", author: "ghost", path: "src/a.ts" });
     });
 
+    const run = (name: string, conclusion: string | null, suite: number, at: string, workflow = 1) => ({
+        __typename: "CheckRun",
+        name,
+        status: conclusion ? "COMPLETED" : "IN_PROGRESS",
+        conclusion,
+        startedAt: at,
+        checkSuite: { databaseId: suite, createdAt: at, app: { slug: "github-actions" }, workflowRun: { workflow: { databaseId: workflow } } },
+    });
+    const rollup = (nodes: unknown[], over: Record<string, unknown> = {}) => parseSnapshot("acme/app", graphql({ ...over, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes } } } }] } }));
+    const statuses = (s: PrSnapshot) => Object.fromEntries(s.checks.map((c) => [c.name, c.status]));
+
+    test("a cancelled run replaced by a passing one counts as passed (GitHub lists both)", () => {
+        const s = rollup([run("ci", "FAILURE", 1, "2026-12-01T17:31:45Z"), run("test", "CANCELLED", 1, "2026-12-01T17:31:45Z"), run("ci", "SUCCESS", 2, "2026-12-01T17:38:17Z"), run("test", "SUCCESS", 2, "2026-12-01T17:38:17Z")]);
+        expect(statuses(s)).toEqual({ ci: "success", test: "success" });
+    });
+
+    test("a draft marked ready: the real run replaces the skipped one, and the skipped matrix placeholder goes", () => {
+        const draft = [run("build", "SKIPPED", 1, "2026-12-01T10:00:00Z"), run("Tests (${{ matrix.shard }}/2)", "SKIPPED", 1, "2026-12-01T10:00:00Z")];
+        const st = initialState(rollup(draft, { isDraft: true }));
+        const ready = rollup([...draft, run("build", "SUCCESS", 2, "2026-12-01T10:05:00Z"), run("Tests (1/2)", "SUCCESS", 2, "2026-12-01T10:05:00Z"), run("Tests (2/2)", "SUCCESS", 2, "2026-12-01T10:05:00Z")]);
+        expect(statuses(ready)).toEqual({ build: "success", "Tests (1/2)": "success", "Tests (2/2)": "success" });
+        const running = rollup([...draft, run("build", null, 2, "2026-12-01T10:05:00Z")]);
+        expect(statuses(running)).toEqual({ build: "pending" });
+        const r = evaluate(evaluate(evaluate(st, running).next, ready).next, ready);
+        expect(describeChanges(ready, r.changes).text).toContain("- All 3 checks passed on abc1234.");
+    });
+
+    test("a failed job re-run in the same workflow run: its newest attempt counts; other workflows are kept", () => {
+        const s = rollup([run("test", "FAILURE", 1, "2026-12-01T10:00:00Z"), run("lint", "SUCCESS", 1, "2026-12-01T10:00:00Z"), { ...run("test", "SUCCESS", 1, "2026-12-01T10:00:00Z"), startedAt: "2026-12-01T10:20:00Z" }, run("deploy", "FAILURE", 9, "2026-12-01T09:00:00Z", 2)]);
+        expect(statuses(s)).toEqual({ test: "success", lint: "success", deploy: "failure" });
+    });
+
     test("a draft's skipped CI reads as skipped, not passed", () => {
         const skippedRun = (name: string) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion: "SKIPPED" });
         const s = parseSnapshot("acme/app", graphql({ isDraft: true, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [skippedRun("test"), skippedRun("lint"), skippedRun("e2e")] } } } }] } }));

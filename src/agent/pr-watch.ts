@@ -271,7 +271,8 @@ export function describeSnapshot(snap: PrSnapshot): string {
 // Reading a pull request
 
 const CHECK_FIELDS = `__typename
-        ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: $number) }
+        ... on CheckRun { name status conclusion detailsUrl startedAt isRequired(pullRequestNumber: $number)
+          checkSuite { databaseId createdAt app { slug } workflowRun { workflow { databaseId } } } }
         ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }`;
 const THREAD_FIELDS = "comments(last: 10) { nodes { id author { login } body createdAt path url } }";
 
@@ -334,6 +335,55 @@ function classify(text: string): PrReadError {
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
+/** A check and which run of its workflow (check suite) it came from. */
+interface Run {
+    check: PrCheck;
+    /** The workflow (or app) whose runs replace each other. */
+    group?: string;
+    suite?: string;
+    suiteAt: number;
+    startedAt: number;
+}
+
+/** No start time yet (queued) sorts after any that started. */
+const time = (v: unknown) => (typeof v === "string" && v ? Date.parse(v) || 0 : Number.POSITIVE_INFINITY);
+
+function runOf(n: any): Run | undefined {
+    const check = checkOf(n);
+    if (!check) return undefined;
+    const suite = n?.checkSuite;
+    const workflow = suite?.workflowRun?.workflow?.databaseId;
+    const group = workflow != null ? `workflow:${workflow}` : str(suite?.app?.slug) ? `app:${str(suite.app.slug)}` : undefined;
+    return { check, group, suite: suite?.databaseId != null ? String(suite.databaseId) : undefined, suiteAt: time(suite?.createdAt), startedAt: time(n?.startedAt) };
+}
+
+/**
+ * GitHub lists every run of a check on the commit: a cancelled run and the one that replaced it, a draft's skipped
+ * run and the real one once it's marked ready, a failed job and its re-run. Only the newest run of each workflow
+ * counts, and within it the newest attempt of each check.
+ */
+function latestRuns(runs: Run[]): PrCheck[] {
+    const newest = new Map<string, Run>();
+    for (const r of runs) {
+        if (!r.group || !r.suite) continue;
+        const had = newest.get(r.group);
+        if (!had || r.suiteAt > had.suiteAt) newest.set(r.group, r);
+    }
+    const kept = new Map<string, Run>();
+    const out: PrCheck[] = [];
+    for (const r of runs) {
+        if (!r.group || !r.suite) {
+            out.push(r.check);
+            continue;
+        }
+        if (newest.get(r.group)!.suite !== r.suite) continue;
+        const key = `${r.group}\0${r.check.name}`;
+        const had = kept.get(key);
+        if (!had || r.startedAt > had.startedAt) kept.set(key, r);
+    }
+    return [...out, ...[...kept.values()].map((r) => r.check)];
+}
+
 function checkOf(n: any): PrCheck | undefined {
     if (n?.__typename === "CheckRun") {
         const conclusion = str(n.conclusion).toUpperCase();
@@ -363,7 +413,7 @@ function checkOf(n: any): PrCheck | undefined {
     return undefined;
 }
 
-/** A check that ran more than once under one name (a re-run, a matrix leg) counts as failed if any run failed, pending if any is pending. */
+/** Different checks under one name (two workflows with a "build" job) count as failed if any failed, pending if any is pending. */
 function mergeChecks(checks: PrCheck[]): PrCheck[] {
     const byName = new Map<string, PrCheck>();
     const rank = (c: PrCheck) => (isFailed(c) ? 2 : c.status === "pending" ? 1 : 0);
@@ -414,7 +464,7 @@ export function parseSnapshot(repo: string, json: string): PrSnapshot {
         head: str(pr.headRefName),
         base: str(pr.baseRefName),
         mergeable: mergeable === "CONFLICTING" ? "conflicting" : mergeable === "MERGEABLE" ? "mergeable" : "unknown",
-        checks: mergeChecks(contexts.map(checkOf).filter((c: PrCheck | undefined): c is PrCheck => Boolean(c))),
+        checks: mergeChecks(latestRuns(contexts.map(runOf).filter((c: Run | undefined): c is Run => Boolean(c)))),
         remarks,
         viewer: str(data?.data?.viewer?.login) || undefined,
         rateLimit: typeof rl?.remaining === "number" ? { remaining: rl.remaining, resetAt: str(rl.resetAt) || undefined } : undefined,
