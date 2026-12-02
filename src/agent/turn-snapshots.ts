@@ -19,7 +19,7 @@ import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT, textOf } from "../server/diffs";
 import type { GitChangesInfo, GitFileDiff, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
 import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE, NOTE_UNREAD, placeBaselines, rebaseUnderWay, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
-import { classifyReflogMoves, diffTreeEntries, entriesAt, isAncestor, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type Merging, type MoveKind, type ReflogEntry, type ResetDecision } from "./turn-baseline";
+import { classifyReflogMoves, diffTreeEntries, entriesAt, isAncestor, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type Merging, type MoveKind, type ReflogEntry, type Stopped, type ResetDecision } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -113,6 +113,8 @@ export interface SnapshotTurn {
     merging?: Merging & { began?: true };
     /** The turn before's unfinished merge, still under way as this one began. */
     mergeAtStart?: Merging;
+    /** A rebase stopped on a conflict as it ended, which went on during it: the commit it was replaying, the files Git couldn't merge. */
+    rebasing?: Stopped;
     /** What it changed on its own, kept once worked out (TurnOwn): its card, its Turn N, and its part of the session's view. */
     own?: TurnOwn;
 }
@@ -883,6 +885,7 @@ export class TurnSnapshots {
                 if (r.moved !== undefined && !validMoved(r.moved)) delete r.moved;
                 if (r.merging !== undefined && !validMerging(r.merging)) delete r.merging;
                 if (r.mergeAtStart !== undefined && !validMerging(r.mergeAtStart)) delete r.mergeAtStart;
+                if (r.rebasing !== undefined && !validMerging({ head: r.rebasing.stopped, with: r.rebasing.stopped, unmerged: r.rebasing.unmerged })) delete r.rebasing;
                 // An answer that can't be read is worked out again (and kept again).
                 if (r.own !== undefined && !(r.end?.tree && validOwn(r.own))) delete r.own;
                 this.turns.set(r.id, { ...r, version: 2 });
@@ -1213,14 +1216,19 @@ export class TurnSnapshots {
     private async mergeUnderWay(root: string, gitDir: string, deadline: number): Promise<Merging | undefined> {
         const mergeHead = await mergeHeadOf(gitDir);
         if (!mergeHead) return undefined;
-        // (The index is read as it is, not refreshed: nothing of the repository is written.)
-        const privateEnv = { GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" };
-        const [head, unmerged] = await Promise.all([git(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], { deadline, privateEnv }), git(root, ["ls-files", "--unmerged", "-z"], { deadline, privateEnv })]);
+        const [head, paths] = await Promise.all([git(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } }), this.unmergedIn(root, deadline)]);
         const at = head.code === 0 ? head.out.toString("utf-8").trim() : "";
-        if (!OID.test(at) || unmerged.code !== 0) return undefined;
+        return OID.test(at) && paths ? { head: at, with: mergeHead, unmerged: paths } : undefined;
+    }
+
+    /** The files Git couldn't merge in a folder, as its index has them (undefined: it couldn't say, or more than are kept). */
+    private async unmergedIn(root: string, deadline: number): Promise<string[] | undefined> {
+        // (The index is read as it is, not refreshed: nothing of the repository is written.)
+        const unmerged = await git(root, ["ls-files", "--unmerged", "-z"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" } });
+        if (unmerged.code !== 0) return undefined;
         // `<mode> <object> <stage>\t<path>`, a line per stage.
         const paths = [...new Set(unmerged.out.toString("utf-8").split("\0").filter(Boolean).map((l) => l.slice(l.indexOf("\t") + 1)))];
-        return paths.length <= MAX_UNMERGED && paths.every(safePath) ? { head: at, with: mergeHead, unmerged: paths } : undefined;
+        return paths.length <= MAX_UNMERGED && paths.every(safePath) ? paths : undefined;
     }
 
     private hasReflogTracking(t: SnapshotTurn): boolean {
@@ -1324,7 +1332,7 @@ export class TurnSnapshots {
             // A merge under way that moved no branch has no entry: one the turn began, or one of the turn before's gone since.
             const began = turn.merging?.began ? turn.merging : undefined;
             const gone = turn.mergeAtStart && turn.merging?.with !== turn.mergeAtStart.with ? turn.mergeAtStart : undefined;
-            const classified = entries.length || began || gone ? await classifyReflogMoves(start.root, entries, deadline, undefined, { began, gone }) : undefined;
+            const classified = entries.length || began || gone ? await classifyReflogMoves(start.root, entries, deadline, undefined, { began, gone, stopped: turn.rebasing }) : undefined;
             if (classified?.unread) unread = true;
             // (A reset that only went back down the turn's own commits brought nothing in: but it left them.)
             if (classified?.moves.length || classified?.undone?.length) {
@@ -1875,7 +1883,13 @@ export class TurnSnapshots {
         if (began && changes?.length && !(turn.merging && !turn.merging.unmerged.length && this.hasReflogTracking(turn))) captured.notes.push(NOTE_UNFINISHED_MERGE);
         // So with a rebase stopped part-way (on a conflict, to edit) that went on during the turn.
         const rebasing = changes?.length && to ? await rebaseUnderWay(to.gitDir) : undefined;
-        if (rebasing !== undefined && rebasing >= turn.startedAt - 2000) captured.notes.push(NOTE_UNFINISHED_REBASE);
+        if (rebasing !== undefined && rebasing >= turn.startedAt - 2000) {
+            captured.notes.push(NOTE_UNFINISHED_REBASE);
+            // The commit it stopped on (REBASE_HEAD, where a conflict stopped it), for what of it is in the folder.
+            const stopped = (await readFile(join(to!.gitDir, "REBASE_HEAD"), "utf-8").catch(() => "")).trim();
+            const unmerged = OID.test(stopped) && turn.start.root ? await this.unmergedIn(turn.start.root, Date.now() + 5000).catch(() => undefined) : undefined;
+            if (unmerged) turn.rebasing = { stopped, unmerged };
+        }
         // The other worktrees it worked in, summed up when its end was captured (marks).
         if (captured.worked?.length) turn.places = captured.worked;
         // Who else worked in its folder, unless all it lists there is what its own edits named.

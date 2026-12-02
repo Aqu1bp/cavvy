@@ -3104,4 +3104,80 @@ describe("table of cases — all four surfaces agree", () => {
         for (const f of ["f.py", "g.py"]) write(cwd, f, readFileSync(join(cwd, f), "utf8") + "by hand\r\n");
         expect(marks(await snapshots.changes({ scope: "turn", turnId: 1 }))).toEqual({});
     });
+
+    test("109. a rebase that stops on a commit made by hand, which also adds a file: what Git merged of that commit by itself isn't the turn's, at the stop or once the rebase is finished", async () => {
+        const thirty = (n: string) => Array.from({ length: 30 }, (_, i) => `${n}${i + 1}`).join("\n") + "\n";
+        const { cwd, snapshots } = setupRepo({ "a.txt": thirty("a"), "f.txt": thirty("f") });
+        git(cwd, ["switch", "-q", "-c", "pick"]);
+        write(cwd, "a.txt", thirty("a").replace("a5\n", "a5 pick\n"));
+        git(cwd, ["commit", "-q", "-am", "Pick"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "a.txt", thirty("a").replace("a5\n", "a5 by hand\n"));
+        write(cwd, "hand-new.txt", "h1\nh2\nh3\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "By hand"]);
+
+        await snapshots.begin(1, "a line, committed on a new branch, then a rebase that stops");
+        git(cwd, ["switch", "-q", "-c", "topic"]);
+        write(cwd, "f.txt", thirty("f") + "turn 1\n");
+        git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+        expect(git(cwd, ["rebase", "pick"], false).code).not.toBe(0);
+        await snapshots.end();
+        expect(git(cwd, ["status", "--short"]).out.trim().split("\n")).toEqual(["UU a.txt", "A  hand-new.txt"]);
+        const one = await snapshots.changes({ scope: "turn", turnId: 1 });
+        expect([counts(one), one.files[1]!.pieces?.map((p) => p.label), marks(one)]).toEqual([[["a.txt", 4, 0], ["f.txt", 1, 0]], ["On topic"], { "f.txt": "changed" }]);
+
+        await snapshots.begin(2, "settle the conflict and go on");
+        write(cwd, "a.txt", thirty("a").replace("a5\n", "a5 both\n"));
+        git(cwd, ["add", "a.txt"]);
+        git(cwd, ["rebase", "--continue"], true, { GIT_EDITOR: "true" });
+        await snapshots.end();
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+            expect(counts(await s.changes({ scope: "turn", turnId: 2 }))).toEqual([["a.txt", 1, 5]]);
+            const session = await s.changes({ scope: "session" });
+            expect([counts(session), marks(session)]).toEqual([[["a.txt", 1, 1], ["f.txt", 1, 0]], {}]);
+        }
+    });
+
+    test("110. a rebase that stops on the turn's own commit: its line is in the folder with the conflict, not left on the branch as well, and counted once when the rebase is finished", async () => {
+        const thirty = (n: string) => Array.from({ length: 30 }, (_, i) => `${n}${i + 1}`).join("\n") + "\n";
+        const { cwd, snapshots } = setupRepo({ "a.txt": thirty("a"), "f.txt": thirty("f"), "g.txt": "g1\n" });
+        git(cwd, ["switch", "-q", "-c", "pick"]);
+        write(cwd, "a.txt", thirty("a").replace("a3\n", "a3 pick\n"));
+        git(cwd, ["commit", "-q", "-am", "Pick"]);
+        git(cwd, ["switch", "-q", "-c", "pick2"]);
+        write(cwd, "f.txt", thirty("f").replace("f21\n", "f21 pick2\n"));
+        git(cwd, ["commit", "-q", "-am", "Pick 2"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "a line, committed on a new branch, moved onto pick");
+        git(cwd, ["switch", "-q", "-c", "topic"]);
+        write(cwd, "f.txt", thirty("f").replace("f10\n", "f10\nturn 1\n"));
+        git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+        git(cwd, ["rebase", "-q", "pick"]);
+        await snapshots.end();
+        expect(counts(await snapshots.changes({ scope: "session" }))).toEqual([["f.txt", 1, 0]]);
+
+        await snapshots.begin(2, "line 21 replaced and a line in another file, two commits; a rebase that stops on the first");
+        write(cwd, "f.txt", thirty("f").replace("f10\n", "f10\nturn 1\n").replace("f21\n", "f21 turn 2\n"));
+        git(cwd, ["commit", "-q", "-am", "Turn 2"]);
+        write(cwd, "g.txt", "g1\nturn 2\n");
+        git(cwd, ["commit", "-q", "-am", "Turn 2, more"]);
+        expect(git(cwd, ["rebase", "pick2"], false).code).not.toBe(0);
+        await snapshots.end();
+        // Its line 21 is in the conflict's block (counted, and said); only the commit after the one it stopped on is left.
+        const two = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect([counts(two), two.files.map((f) => f.pieces?.map((p) => p.label)), marks(two), (two.notes ?? []).includes("May include changes from an unfinished rebase.")]).toEqual([[["f.txt", 5, 1], ["g.txt", 1, 0]], [undefined, ["On topic"]], { "g.txt": "changed" }, true]);
+
+        await snapshots.begin(3, "settle it with the turn's line, and go on");
+        write(cwd, "f.txt", thirty("f").replace("f10\n", "f10\nturn 1\n").replace("f21\n", "f21 turn 2\n"));
+        git(cwd, ["add", "f.txt"]);
+        git(cwd, ["rebase", "--continue"], true, { GIT_EDITOR: "true" });
+        await snapshots.end();
+        expect(git(cwd, ["status", "--short", "--branch"]).out.trim()).toBe("## topic");
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+            const session = await s.changes({ scope: "session" });
+            expect([counts(session), marks(session)]).toEqual([[["f.txt", 2, 1], ["g.txt", 1, 0]], {}]);
+        }
+    });
 });

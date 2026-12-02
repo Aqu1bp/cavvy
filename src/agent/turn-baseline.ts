@@ -112,6 +112,13 @@ export interface BroughtMove {
     settles?: { makes: string; onto: string; root: string };
 }
 
+/**
+ * Commits of the turn's own that HEAD left with nothing coming in: `at`, the one they were made on (`root`), and the
+ * move it came before. `after`: `root` is one of them too, which the folder has (a rebase stopped on it): only what
+ * the commits after it did is left, from that commit's files.
+ */
+export interface Left { at: string; root: string; before: number; after?: true }
+
 /** One of the turn's own commits, and where among the moves it was made: before the move at index `before`. */
 export interface OwnCommit {
     commit: string;
@@ -336,6 +343,8 @@ export async function isAncestor(cwd: string, ancestor: string, descendant: stri
  * `unmerged`, the files Git couldn't merge (they hold its conflict blocks).
  */
 export interface Merging { head: string; with: string; unmerged: string[] }
+/** A rebase stopped on a conflict: the commit it was replaying (REBASE_HEAD), and the files Git couldn't merge. */
+export interface Stopped { stopped: string; unmerged: string[] }
 
 export async function classifyReflogMoves(
     cwd: string,
@@ -348,7 +357,12 @@ export async function classifyReflogMoves(
      * so, still under way as this one began and not as it ended: unless the turn concluded it (a commit, read below),
      * it gave it up, and what the merge had brought went out with it.
      */
-    merges: { began?: Merging; gone?: Merging } = {},
+    /**
+     * `stopped`: a rebase stopped on a conflict as the turn ended. The commit it stopped on is in the folder as far as
+     * Git got with it: what it merged of it by itself came in with it (unless the commit is the turn's own: then
+     * that is the turn's work, in the folder), and of the turn's own commits only those after it are left on the branch.
+     */
+    merges: { began?: Merging; gone?: Merging; stopped?: Stopped } = {},
 ): Promise<{
     moves: BroughtMove[];
     ownCommits: [string, string][];
@@ -357,14 +371,24 @@ export async function classifyReflogMoves(
      * Where HEAD left the turn's own commits and nothing came in (no move): a reset that only undid them, a switch to a
      * new branch on the same commit. The commit left, the one its own were made on, and the move it came before.
      */
-    undone?: { at: string; root: string; before: number }[];
+    undone?: Left[];
     /** Some of what moved HEAD wasn't read (a turn with more moves than are read, or Git couldn't say): it may be counted. */
     unread?: boolean;
 }> {
     const moves: BroughtMove[] = [];
     const ownCommits: [string, string][] = [];
     const owns: OwnCommit[] = [];
-    const undone: { at: string; root: string; before: number }[] = [];
+    const undone: Left[] = [];
+    /** Whether the commit a rebase stopped on (merges.stopped) has been told: in its block, else once all is read. */
+    let stopTold = false;
+    const stoppedOn = async (e: ReflogEntry, kind: MoveKind) => {
+        const at = merges.stopped!;
+        stopTold = true;
+        if (madeOn.has(at.stopped)) return;
+        const [parent] = await parentsOf(cwd, at.stopped, deadline, pin);
+        if (!parent) return void (unread = true);
+        add(e, { kind, base: parent, theirs: at.stopped, ...(at.unmerged.length ? { skip: at.unmerged } : {}) });
+    };
     /** Its own commits since the last move: the next one's (BroughtMove.owns). */
     let since: string[] = [];
     if (!entries.length && !merges.began && !merges.gone) return { moves, ownCommits, owns };
@@ -442,7 +466,11 @@ export async function classifyReflogMoves(
             // Stopped (on a conflict, to edit) and not taken up again in what's read: its branch is still where it
             // was, with the turn's commits on it, and HEAD has left them as with a switch.
             const ends = (s: ReflogEntry) => s.rangeIndex === e.rangeIndex && (REBASE_FINISH.test(s.msg) || REBASE_ABORT.test(s.msg));
-            if (rootOf(rStart) !== rStart && !entries.slice(i0 + 1).some(ends)) undone.push({ at: rStart, root: rootOf(rStart), before: moves.length });
+            const open = !entries.slice(i0 + 1).some(ends);
+            // (The commit it stopped on, where that's one of the turn's own: in the folder, as far as Git got with it.
+            // Those after it are the ones left.)
+            const on = open && merges.stopped && madeOn.has(merges.stopped.stopped) ? merges.stopped.stopped : undefined;
+            if (open && rootOf(rStart) !== rStart && on !== rStart) undone.push({ at: rStart, root: on ?? rootOf(rStart), before: moves.length, ...(on ? { after: true as const } : {}) });
             if (!ends(entries[endIdx]!)) begun.add(turnOf(e));
             if (!aborted) {
                 const mb = await mergeBase(cwd, rStart, rOnto, deadline, pin);
@@ -465,6 +493,7 @@ export async function classifyReflogMoves(
                     for (let n = 0; n < 4096 && own !== undefined && own !== mb; n++) own = madeOn.get(own);
                     (own === mb ? madeOn : mergedOn).set(finalTo, rOnto);
                 }
+                if (open && merges.stopped && !stopTold) await stoppedOn(e, kind);
             }
             visited.add(rOnto);
             visited.add(finalTo);
@@ -557,6 +586,8 @@ export async function classifyReflogMoves(
         visited.add(e.to);
     }
 
+    // A rebase begun before the turn that stopped again in it: what Git merged of that commit by itself came in too.
+    if (merges.stopped && !stopTold && entries.length) await stoppedOn(entries.at(-1)!, "rebase");
     if (merges.began) await unfinished(merges.began, false);
     return { moves, ownCommits, owns, ...(undone.length ? { undone } : {}), ...(unread ? { unread: true } : {}) };
 }
@@ -927,7 +958,7 @@ export async function transportBaseline(o: {
     /** Where HEAD was as the span ended: with it, the work committed and then left is worked out (TransportResult.left). */
     head?: string;
     /** With `head`: where HEAD left the turn's own commits with no move, and its own commits in the order made (classifyReflogMoves). */
-    undone?: readonly { at: string; root: string; before: number }[];
+    undone?: readonly Left[];
     owns?: readonly OwnCommit[];
     resetDecisions?: ReadonlyMap<string, ResetDecision>;
     storedAsIs: (paths: readonly string[], deadline: number) => Promise<Set<string>>;
@@ -1132,10 +1163,14 @@ export async function transportBaseline(o: {
      * What the commit would hold of a file the start state has carried so far is said as HEAD leaves (the start state
      * then, where none of its commits say); of the others, below, once all moves are worked out.
      */
-    const leave = async (at: string, root: string, before: number) => {
+    const leave = async (at: string, root: string, before: number, after = false) => {
         const changed = new Map(await treeDiff(root, at)), held = new Map<string, Entry | undefined>();
-        await between(at, root, changed);
-        for (const p of changed.keys()) if (baseline.has(p)) held.set(p, await heldOn(at, p, root, baseline.get(p)!.entry));
+        // After a commit of its own that the folder has: from that commit's files.
+        if (after) for (const [p, d] of changed) held.set(p, d.old);
+        else {
+            await between(at, root, changed);
+            for (const p of changed.keys()) if (baseline.has(p)) held.set(p, await heldOn(at, p, root, baseline.get(p)!.entry));
+        }
         leaves.push({ at, root, changed, held, before });
     };
     /**
@@ -1168,7 +1203,7 @@ export async function transportBaseline(o: {
             const now = new Map(baseline);
             for (const commit of move.owns) madeAt.set(commit, now);
         }
-        if (o.head) for (const u of o.undone ?? []) if (u.before === done) await leave(u.at, u.root, done);
+        if (o.head) for (const u of o.undone ?? []) if (u.before === done) await leave(u.at, u.root, done, u.after);
         done++;
         if (o.head && move.isReset && move.baseRoot && move.baseRoot !== move.base) await leave(move.base, move.baseRoot, done - 1);
         if (move.rangeIndex !== turnOf) leftAt.clear();
@@ -1771,7 +1806,7 @@ export async function transportBaseline(o: {
         // Its commits made after the last move: the start state was then what it is now.
         const now = leaves.length || o.undone?.some((u) => u.before >= done) ? new Map(baseline) : undefined;
         for (const own of now ? (o.owns ?? []) : []) if (own.before >= o.moves.length && !madeAt.has(own.commit)) madeAt.set(own.commit, now!);
-        for (const u of o.undone ?? []) if (u.before >= done) await leave(u.at, u.root, done);
+        for (const u of o.undone ?? []) if (u.before >= done) await leave(u.at, u.root, done, u.after);
     }
     for (const l of o.head ? leaves : []) {
         if (Date.now() >= o.deadline) { unread = true; break; }
