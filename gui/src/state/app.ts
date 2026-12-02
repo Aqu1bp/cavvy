@@ -1435,26 +1435,16 @@ export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
 export const homeKey = (path: string, on: string | undefined) => `${on ?? ""}\n${path}`;
+/** What Home last inspected, if it's `cwd` on `on`. */
+const inspectedAt = (cwd: string | undefined, on: string | undefined) => {
+    const i = homeInspected();
+    return cwd && i?.key === homeKey(cwd, on) ? i : undefined;
+};
 /** `cwd` on `on` offers its next session a worktree of its own. */
-export function ownOffered(cwd: string | undefined, on: string | undefined): boolean {
-    const i = homeInspected();
-    return Boolean(cwd && i?.own && i.key === homeKey(cwd, on));
-}
+export const ownOffered = (cwd: string | undefined, on: string | undefined): boolean => Boolean(inspectedAt(cwd, on)?.own);
 export const homeOwnOffered = () => ownOffered(app.homeCwd, homeOn());
-/**
- * What in Home's machine's settings decides the mode a session starts in, once they're in (undefined until then):
- * when it changes, what the server said of Home's folder (homeStartMode) is asked for again (Home.tsx).
- */
-export function homeModeSettings(): { on: string | undefined; says: string } | undefined {
-    const on = homeOn();
-    const s = on !== undefined ? machineSettings[on] : settingsLoaded() ? app.settings : undefined;
-    return s && { on, says: `${s.defaultMode ?? ""}/${s.allowBypass ? 1 : 0}` };
-}
 /** The mode a session sent from Home starts in with none picked, as its server said of the folder: the project's own default counts there. */
-export function homeStartMode(): PermissionModeId | undefined {
-    const i = homeInspected();
-    return app.homeCwd && i?.key === homeKey(app.homeCwd, homeOn()) ? i.mode : undefined;
-}
+export const homeStartMode = () => inspectedAt(app.homeCwd, homeOn())?.mode;
 /** A session sent from `cwd` on `on` gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
 export function ownWorktreeFor(cwd: string | undefined, on: string | undefined): boolean {
     return ownOffered(cwd, on) && homeDirect() !== homeKey(cwd!, on);
@@ -1837,8 +1827,6 @@ export const pendingPicked = () => picked;
 /** How long the first screen waits for the models when a pick came with the window: after that it's let go, so the composer doesn't change once it's shown. */
 const PICKED_WAIT_MS = 400;
 let settingsIn = false;
-/** The same, to be watched (homeModeSettings). */
-const [settingsLoaded, setSettingsLoaded] = createSignal(false);
 function usePicked() {
     if (!picked || !settingsIn || !app.modelsLoaded) return;
     const patch = pickedPatch(picked, app.settings, app.models.flatMap((g) => g.models));
@@ -1852,7 +1840,6 @@ function usePicked() {
 export async function refreshSettings() {
     setApp("settings", await rpc.call("settings.get", {}));
     settingsIn = true;
-    setSettingsLoaded(true);
     usePicked();
     // Observe the first settings immediately: other startup refreshes may still be pending when the editor changes.
     if (!watchingEditor) {
