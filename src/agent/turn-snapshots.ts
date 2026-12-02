@@ -1276,9 +1276,9 @@ export class TurnSnapshots {
                 : [];
             const entries = gitDir ? trackedTurns.flatMap((t, i) => (t.moved ? t.moved.map((e) => ({ ...e, rangeIndex: i })) : read.filter((e) => e.rangeIndex === i))) : [];
             if (entries.length || between.length) {
-                // What the person committed or merged between two turns, where a turn then switched or reset: see
+                // Where the person moved HEAD between two turns, where a turn committed or moved it too: see
                 // classifyReflogMoves. `gap`: after which of `turns`.
-                const byPerson = gitDir && turns.length > 1 && entries.some((e) => /^(?:checkout|reset):/.test(e.msg))
+                const byPerson = gitDir && turns.length > 1 && entries.length
                     ? madeIn(await readReflogEntries(gitDir, {
                         ranges: turns.slice(0, -1).map((t, i) => {
                             const from = t.end?.reflog, to = turns[i + 1]!.start.reflog;
@@ -1307,11 +1307,21 @@ export class TurnSnapshots {
                 const at = (i: number | undefined) => turns.indexOf(trackedTurns[i ?? 0]!);
                 // Read in that order too: each turn's entries, then what was made by hand after it.
                 const inOrder = byPerson.length ? [...entries.map((e) => ({ e, k: at(e.rangeIndex) * 2 })), ...byPerson.map((e) => ({ e, k: e.gap! * 2 + 1 }))].sort((x, y) => x.k - y.k).map((x) => x.e) : entries;
-                const classified = entries.length ? await classifyReflogMoves(start.root, inOrder, deadline) : { moves: [], ownCommits: [], owns: [] };
+                const classified = entries.length ? await classifyReflogMoves(start.root, inOrder, deadline) : { moves: [], ownCommits: [], owns: [], gaps: undefined };
+                // Where the person took the folder to another commit in a stretch, or merged one in: each side of what
+                // changed in it is read without the turns' own lines such a commit holds.
+                const without = (gap: number, move: BroughtMove): BroughtMove => {
+                    const g = classified.gaps?.get(gap);
+                    if (!g) return move;
+                    const went = g.at !== g.from;
+                    const old = went && g.fromRoot ? { commit: g.from, root: g.fromRoot } : undefined;
+                    const now = [...(went && g.atRoot ? [{ commit: g.at, root: g.atRoot }] : []), ...g.took];
+                    return old || now.length ? { ...move, gapStrip: { ...(old ? { old } : {}), now } } : move;
+                };
                 const events: { key: [number, number, number]; move?: BroughtMove; own?: string }[] = [
                     ...classified.moves.map((move, i) => ({ key: (move.gap !== undefined ? [move.gap, 1, 1024 + i] : [at(move.rangeIndex), 0, i]) as [number, number, number], move })),
                     ...classified.owns.map((o) => ({ key: [at(o.rangeIndex), 0, o.before - 0.5] as [number, number, number], own: o.commit })),
-                    ...between.map((b) => ({ key: [turns.indexOf(b.after), 1, 0] as [number, number, number], move: held.get(b.move) ?? b.move })),
+                    ...between.map((b) => ({ key: [turns.indexOf(b.after), 1, 0] as [number, number, number], move: without(turns.indexOf(b.after), held.get(b.move) ?? b.move) })),
                     ...byHand.map((e, i) => ({ key: [e.gap!, 1, 1 + i] as [number, number, number], own: e.to })),
                 ].sort((x, y) => x.key[0] - y.key[0] || x.key[1] - y.key[1] || x.key[2] - y.key[2]);
                 const moves: BroughtMove[] = [];
@@ -1363,6 +1373,7 @@ export class TurnSnapshots {
                         ownCommits: classified.ownCommits,
                         getStart,
                         getEnd,
+                        changed: [...rawDiffer.keys()],
                         readEnv: this.readEnv(),
                         isUnreadable: (p, ri) => {
                             const te = (ri !== undefined ? trackedTurns[ri]?.end : undefined) ?? end;
