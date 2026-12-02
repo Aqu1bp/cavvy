@@ -44,7 +44,7 @@ import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
 import { APP_NAME } from "../config/name";
 import { approvalMeaning, McpApprovalError, visible } from "../mcp/approval";
-import { defaultMode, lendingMode, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
+import { defaultMode, lendingMode, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { cachedListings, clientFor, defaultModelFrom, forgetClient, listAllModels, resolveModelInfo, smallModelFor, type ProviderListing } from "../providers/models";
 import { clearModelSettings, type ModelSetting } from "../providers/model-refs";
@@ -1204,9 +1204,10 @@ export class Engine {
         return { ...this.pluginsInfo(cwd), message };
     }
 
-    bypassAllowed(cwd: string): boolean {
+    /** `user`: the user's own settings, when the caller has just read them. */
+    bypassAllowed(cwd: string, user?: Settings): boolean {
         // One of the user's servers runs without asking by default (servers/role.ts).
-        return Boolean(this.o.allowBypass) || onServer() || Boolean(loadScope("user", cwd).permissions?.allowBypass);
+        return Boolean(this.o.allowBypass) || onServer() || Boolean((user ?? loadScope("user", cwd)).permissions?.allowBypass);
     }
 
     // -----------------------------------------------------------------------
@@ -1266,7 +1267,17 @@ export class Engine {
     // -----------------------------------------------------------------------
     // Projects
 
-    inspectProject(path: string): ProjectInfo {
+    /**
+     * The mode a session made in `p` starts in when none is asked for: its settings' default (the project's and the
+     * local file's count in a folder that's trusted, as workspaceFor opens it), as Runtime takes it.
+     */
+    private startModeIn(p: string, found = projectConfigSummary(p)): PermissionMode {
+        const settings = this.workspaces.get(p)?.settings ?? loadSettings(p, { trusted: isTrusted(p) || !found.length });
+        return modeAllowed(defaultMode(settings, p).mode, this.bypassAllowed(p));
+    }
+
+    /** `withMode`: with the mode a session there starts in (Home's folder; not each of the recent ones). */
+    inspectProject(path: string, withMode = false): ProjectInfo {
         const p = resolve(expandHome(path));
         const exists = isDir(p);
         const trusted = exists && isTrusted(p);
@@ -1283,6 +1294,7 @@ export class Engine {
             branch: git ? gitBranch(p) : undefined,
             git,
             ...(git ? { ownWorktree: true as const } : {}),
+            ...(withMode && exists ? { startMode: this.startModeIn(p, found) } : {}),
             openedAt: readStore().recent?.find((r) => r.path === p)?.at,
         };
     }
@@ -1300,7 +1312,7 @@ export class Engine {
             }
             await this.workspaces.get(p)?.trust();
         } else this.declined.add(p);
-        return this.inspectProject(p);
+        return this.inspectProject(p, true);
     }
 
     /** What in the folder can run commands; refused (needs_trust) while the user hasn't trusted it or opened it without. */
@@ -1648,7 +1660,7 @@ export class Engine {
                 const p = resolve(expandHome(cwd));
                 if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
                 // Each as a session made here would come out: Manual for what isn't a mode, and for Bypass where it isn't turned on (Runtime).
-                const real = (m: PermissionMode): PermissionMode => (!PERMISSION_MODES.includes(m) || (m === "bypassPermissions" && !this.bypassAllowed(p)) ? "default" : m);
+                const real = (m: PermissionMode): PermissionMode => (PERMISSION_MODES.includes(m) ? modeAllowed(m, this.bypassAllowed(p)) : "default");
                 const folder = real(this.defaultMode(this.workspaceFor(p)));
                 // On the user's own computer, no freer than their own settings file says: the folder's file can ask
                 // for more of the user (Manual, Plan), but isn't their word on what another machine's session gets.
@@ -4128,6 +4140,9 @@ export class Engine {
     private guiSettings(cwd?: string): GuiSettings {
         const s = loadScope("user", cwd ?? homedir());
         const auto = defaultModelFrom(this.listings);
+        const mode = s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : undefined);
+        // As sessions are held to it (bypassAllowed): the settings' switch, the flag the server was started with, or a server.
+        const bypassOn = this.bypassAllowed(cwd ?? homedir(), s);
         return {
             model: s.model,
             ...(auto ? { autoModel: modelRef(auto) } : {}),
@@ -4136,7 +4151,9 @@ export class Engine {
             effort: s.effort,
             fastMode: s.fastMode,
             // On one of the user's servers: Bypass unless its settings say otherwise, and always there to choose.
-            defaultMode: s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : undefined),
+            // As a new session starts in it: a Bypass that isn't turned on here is Manual (Runtime), so the composer
+            // doesn't name a mode the session won't run in.
+            defaultMode: mode && modeAllowed(mode, bypassOn),
             showThinking: s.showThinking,
             autoCompact: s.autoCompact,
             idleCompaction: s.idleCompaction,
@@ -4144,8 +4161,9 @@ export class Engine {
             webSearch: s.webSearch,
             browser: s.browser?.enabled,
             simulator: s.simulator?.enabled,
-            allowBypass: s.permissions?.allowBypass || onServer() || undefined,
-            bypassAlways: onServer() || undefined,
+            allowBypass: bypassOn || undefined,
+            // Not the switch's doing (a server, or the flag): there it has nothing to do.
+            bypassAlways: onServer() || Boolean(this.o.allowBypass) || undefined,
             followUpBehavior: s.followUpBehavior,
             editor: s.editor,
             autoSettleDays: autoSettleDays(s.autoSettleDays),
@@ -5666,7 +5684,7 @@ export class Engine {
             case "projects.recent":
                 return this.recentProjects();
             case "projects.inspect":
-                return this.inspectProject(str(p.path, "path"));
+                return this.inspectProject(str(p.path, "path"), true);
             case "git.sync": {
                 const cwd = this.gitFolder(p.cwd);
                 const info = await gitSyncInfo(cwd);

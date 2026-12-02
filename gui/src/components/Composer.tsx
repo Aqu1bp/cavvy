@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on,
 import { isMod, machine, mod } from "../lib/platform";
 import { ArrowUp, CornerDownRight, Database, FileText, Folder, KeyRound, ListEnd, Maximize2, Minimize2, Slash, Sparkles, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, McpResourceInfo, PermissionModeId } from "@shared/protocol";
-import { app, awayMachine, connFor, handleFor, homeDraftKey, homeModeOf, homeSettings, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
+import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
 import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
@@ -139,7 +139,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const busy = () => Boolean(st()?.busy);
     // Home's are its machine's (another's, in a folder of its).
     const settings = () => (p.sessionId ? app.settings : homeSettings());
-    const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeModeOf()) ?? settings().defaultMode ?? "default";
+    // Home's: the one picked there, else what its server says a session in that folder starts in (an older one: the default).
+    const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeShownMode()) ?? settings().defaultMode ?? "default";
     const bypassAllowed = () => Boolean(st()?.bypassAllowed || settings().allowBypass);
     // A side chat runs no shell lines: what's written is what's asked.
     const shell = () => !p.aside && !answering() && text().startsWith("!");

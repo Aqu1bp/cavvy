@@ -12,6 +12,13 @@
 | **Auto** | Edits in the workspace and temp directories, shell commands inside a sandbox, and anything else a reviewer model judges routine and asked for. Risky actions are turned back to the model with the reason; after repeated blocks, or when the reviewer can't decide, they're shown to you. See [Auto mode](#auto-mode). |
 | **Bypass permissions** | Everything. Only available when started with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, or with `permissions.allowBypass` in your user settings. |
 
+With no mode picked, a session starts in `permissions.defaultMode`: yours, or the project's own (`.cavvy/settings.json`, `.cavvy/settings.local.json`) in a folder you've trusted. A project can't make that Bypass. In the desktop app:
+
+- The new-session screen shows the mode the session will start in for the folder it's on, and Settings shows your own default.
+- A default of Bypass counts only while Bypass is available (above); otherwise it's Manual, in both places.
+- A session starts in the mode the screen showed when you sent the message. That holds in a worktree of its own too, where the settings file is the committed one and may say another.
+- Started with `--dangerously-skip-permissions`, Bypass can be picked without the **Allow bypass mode** switch, which isn't shown then.
+
 Whatever the mode:
 
 - Deny rules always win. A deny or ask rule for a command also catches it given by path (`/bin/rm`), behind `env` (`env -S '…'` included), `exec`, `nohup`, `nice`, `command`, `timeout`, `xargs` or `sudo` with any of their options, inside `sh -c '…'`, `eval` and `$(…)`, and, on macOS and Windows, in another case (`RM`, `/BIN/RM`), since the shell finds `/bin/rm` for that name there. A program named by a variable (`$X`) isn't known to them. Allow rules match only the command as written, so `Bash(npm test:*)` doesn't allow `NPM test`.
