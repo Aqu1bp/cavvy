@@ -54,7 +54,7 @@ Collect evidence by change type. Show output, don't summarise it.
   - The copy checked against AGENTS.md's UI copy rules.
 - **Always:**
   - `bun run typecheck`, plus `bun run gui:typecheck` for `gui/` and `bun run desktop:typecheck` for `desktop-electron/`.
-  - The test files for what changed: `bun test ./test/<file>.test.ts`. Never the whole suite.
+  - The test files for what changed: `bun run test ./test/<file>.test.ts`. Never the whole suite.
 
 Skip running anything when the review is read-only (step 1). What can't run here, such as the desktop app on a Mac, goes in the report as a manual check. Never claim it was done. If a check fails, stop and report it: reviewing a change that doesn't run wastes the reviewers' time.
 
