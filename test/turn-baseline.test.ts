@@ -1866,4 +1866,58 @@ describe("table of cases — all four surfaces agree", () => {
         expect(turn.files.filter((f) => f.path === "f.txt").map((f) => [f.path, f.added, f.removed])).toEqual([["f.txt", 1, 0]]);
         expect(turn.notes ?? []).toContain("May include merged-in lines: Git couldn't be read.");
     });
+
+    test("68. a submodule never fetched, which a merge moves and a branch switch takes away and brings back: not a file the turn changed", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "f.txt": "f1\n" });
+        git(cwd, ["branch", "bare"]);
+        const first = git(cwd, ["rev-parse", "HEAD"]).out.trim();
+        // The submodule's entry and its folder, empty as Git leaves it without `submodule update`.
+        mkdirSync(join(cwd, "sub"));
+        git(cwd, ["update-index", "--add", "--cacheinfo", `160000,${first},sub`]);
+        git(cwd, ["commit", "-q", "-m", "A submodule"]);
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "f.txt", "f1\nup1\n");
+        git(cwd, ["add", "f.txt"]);
+        git(cwd, ["update-index", "--cacheinfo", `160000,${git(cwd, ["rev-parse", "HEAD"]).out.trim()},sub`]);
+        git(cwd, ["commit", "-q", "-m", "Up"]);
+        git(cwd, ["switch", "-q", "main"]);
+
+        await snapshots.begin(1, "commit, merge, away and back");
+        write(cwd, "a.txt", "a1\nt1\n");
+        git(cwd, ["add", "a.txt"]);
+        git(cwd, ["commit", "-q", "-m", "t1"]);
+        git(cwd, ["merge", "-q", "--no-edit", "up"]);
+        // A branch without the submodule: Git removes its empty folder, and makes it again on the way back.
+        git(cwd, ["switch", "-q", "bare"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.end();
+
+        for (const view of [await snapshots.changes({ scope: "turn", turnId: 1 }), await snapshots.changes({ scope: "session" })]) {
+            expect(view.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+            expect([view.incomplete ?? false, (view.notes ?? []).filter((n) => /Not captured/.test(n))]).toEqual([false, []]);
+        }
+    });
+
+    test("69. a merge that brings a change in at another path (the folder was renamed here): not the turn's there either", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "lib/x.txt": "x1\nx2\nx3\nx4\nx5\nx6\n" });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "lib/x.txt", "x1\nx2\nx3\nup1\nx4\nx5\nx6\n");
+        git(cwd, ["commit", "-q", "-am", "Up"]);
+        git(cwd, ["switch", "-q", "main"]);
+        git(cwd, ["mv", "lib", "src"]);
+        git(cwd, ["commit", "-q", "-m", "Rename the folder"]);
+
+        await snapshots.begin(1, "commit and merge");
+        write(cwd, "a.txt", "a1\nt1\n");
+        git(cwd, ["commit", "-q", "-am", "t1"]);
+        git(cwd, ["merge", "-q", "--no-edit", "up"]);
+        await snapshots.end();
+
+        // Git followed the rename: upstream's line is in the file where it is now.
+        expect(readFileSync(join(cwd, "src/x.txt"), "utf-8")).toBe("x1\nx2\nx3\nup1\nx4\nx5\nx6\n");
+        for (const view of [await snapshots.changes({ scope: "turn", turnId: 1 }), await snapshots.changes({ scope: "session" })]) {
+            expect(view.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+            expect(view.setAside).toBe("Excludes changes from a merge.");
+        }
+    });
 });

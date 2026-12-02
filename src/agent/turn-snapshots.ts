@@ -6,7 +6,7 @@
 // Git's loose object format is zlib(header + bytes); hashing/compressing in
 // process avoids a subprocess per file and preserves the bytes on disk.
 
-import { appendFileSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, type Stats } from "fs";
+import { appendFileSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, type Stats } from "fs";
 import { chmod, lstat, mkdir, open, readdir, readFile, readlink, rename, rm, writeFile } from "fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "path";
 import { deflateSync, inflateSync } from "zlib";
@@ -42,6 +42,19 @@ const PACK_FROM_OBJECTS = 256;
 const PACK_FROM_BYTES = 8 * 1024 * 1024;
 /** A pack is finished at this size, and another begun. */
 const PACK_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * A submodule's folder with nothing in it (never fetched here): there are no contents to leave out, so it isn't said to
+ * be. Git makes and removes such a folder as a merge or a branch switch brings the submodule in or takes it away, and
+ * that would otherwise count as a file the turn changed.
+ */
+function hollow(dir: string): boolean {
+    try {
+        return readdirSync(dir).length === 0;
+    } catch {
+        return false;
+    }
+}
 
 export interface TurnCapture {
     tree?: string;
@@ -1438,6 +1451,9 @@ export class TurnSnapshots {
             const now = rawDiffer.has(path) ? rawDiffer.get(path)!.now : extraEnd.get(path);
             const isSkipped = Object.hasOwn(skipped, path);
             if (!isSkipped && sameEntry(old, now)) continue;
+            // A submodule's entry, which a move of HEAD brought: commits have it and a capture of the folder never
+            // does, so there is nothing of the turn's to tell from it.
+            if (!isSkipped && old?.mode === "160000" && !now) continue;
             candidates.push({ path, old, now, fromCommit: !!b?.fromCommit, note: skipped[path], skipped: isSkipped });
         }
 
@@ -2948,7 +2964,7 @@ export class TurnSnapshots {
             if (d.kind === KIND.missing) { if (d.tracked) remove(path, d.special); continue; }
             if (d.special === "gitlink") {
                 // Not one of the repository's own worktrees, committed as though a submodule: a place of its own.
-                if (d.kind === KIND.dir && !this.nested.has(path)) skip(path, st, "Submodule or nested repository contents are not captured.");
+                if (d.kind === KIND.dir && !this.nested.has(path) && !hollow(join(root, path))) skip(path, st, "Submodule or nested repository contents are not captured.");
                 remove(path);
                 continue;
             }
@@ -3349,6 +3365,7 @@ export class TurnSnapshots {
                     const mode = isTracked ? modeAt(path) : undefined;
                     if (kind === KIND.dir && mode !== undefined && mode !== "160000") continue;
                     if (kind === KIND.dir && this.nested.has(path)) continue;
+                    if (kind === KIND.dir && mode === "160000" && hollow(join(this.root ?? this.cwd, path))) continue;
                     skip(path, st, kind === KIND.dir ? "Submodule or nested repository contents are not captured." : "Not a regular file.", i);
                     continue;
                 }

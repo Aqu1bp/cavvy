@@ -1119,6 +1119,15 @@ export async function transportBaseline(o: {
         if (move.restrict) {
             restrictDiff = await treeDiff(move.restrict[0], move.restrict[1]);
             paths = [...incoming.keys()].filter((p) => restrictDiff!.has(p));
+            // A merge Git made by itself that put a change at another path than it came in at (a folder renamed on one
+            // side, a project merged in as a subfolder): what it did to the folder there came in with it all the same.
+            if (move.whole && !move.settleOnly) {
+                const elsewhere = [...restrictDiff.keys()].filter((p) => !incoming.has(p));
+                if (elsewhere.length) {
+                    incoming = new Map([...incoming, ...elsewhere.map((p): [string, TreeChange] => [p, restrictDiff!.get(p)!])]);
+                    paths.push(...elsewhere);
+                }
+            }
             if (!paths.length) continue;
         } else {
             paths = [...incoming.keys()];
@@ -1228,7 +1237,9 @@ export async function transportBaseline(o: {
                 const oids = [inc.now, d.now, lines].flatMap((x) => (x && isFileMode(x.mode) ? [x.oid] : []));
                 await loadBlobs(oids, o.readEnv);
                 await loadBlobs(oids, repoEnv);
-                const merged = tryMerge(d.now, { entry: inc.now }, lines, false);
+                // (Where the moved commits changed lines beside the turn's: what they did to the commit's file, done
+                // to it without the turn's lines.)
+                const merged = tryMerge(d.now, { entry: inc.now }, lines, false) ?? tryCarry(d.now, { entry: lines }, inc.now, startOf.has(p) && !startOf.get(p));
                 if (merged) (without ??= new Map(raw)).set(p, { ...inc, now: merged.entry });
                 else {
                     // Its lines and the moved commits' side by side can't be told apart in the file: then by what came
