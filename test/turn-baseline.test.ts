@@ -3643,4 +3643,35 @@ describe("table of cases — all four surfaces agree", () => {
         const joined = await snapshots.changes({ scope: "session" });
         expect([apart.files[0]!.pieces?.length, joined.files[0]!.pieces?.length, counts(joined)]).toEqual([2, undefined, [["f.txt", 2, 2]]]);
     });
+
+    test("128. a prompt taken while a turn runs, whose CLI ends the merge or rebase while the turn before is still being recorded: what was under way as it began is read before that", async () => {
+        const thirty = (at: number, text: string) => Array.from({ length: 30 }, (_, i) => (i + 1 === at ? text : `r${i + 1}`)).join("\n") + "\n";
+        for (const kind of ["merge", "rebase"] as const) {
+            const { cwd, snapshots } = setupRepo({ "r.txt": thirty(0, "") });
+            git(cwd, ["switch", "-q", "-c", "side"]);
+            write(cwd, "r.txt", thirty(5, "SIDE 5"));
+            git(cwd, ["commit", "-q", "-am", "Side"]);
+            git(cwd, ["switch", "-q", "main"]);
+            await snapshots.begin(1, "line 5 replaced, committed; it stops");
+            write(cwd, "r.txt", thirty(5, "TURN 5"));
+            git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+            expect(git(cwd, [kind, "side"], false).code).not.toBe(0);
+            // The next prompt goes to the CLI as its start is captured; the CLI settles it as the first turn's record is written.
+            const start = await snapshots.prepare();
+            const record = (snapshots as any).recordEnd.bind(snapshots);
+            (snapshots as any).recordEnd = async (turn: unknown) => {
+                await record(turn);
+                (snapshots as any).recordEnd = record;
+                write(cwd, "r.txt", thirty(5, "TURN 5\nSIDE 5"));
+                git(cwd, ["add", "-A"]);
+                git(cwd, kind === "merge" ? ["commit", "-q", "--no-edit"] : ["rebase", "--continue"], true, { GIT_EDITOR: "true" });
+            };
+            await snapshots.beginWith(2, "settle it with both lines", start);
+            await snapshots.end();
+            for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+                const session = await s.changes({ scope: "session" });
+                expect([kind, counts(session), (session.notes ?? []).filter((n) => /unfinished/.test(n))]).toEqual([kind, [["r.txt", 1, 0]], []]);
+            }
+        }
+    });
 });

@@ -1771,23 +1771,26 @@ export class TurnSnapshots {
 
     private async open(id: number, prompt: string, captured: TurnCapture | undefined) {
         if (!captured || this.stopped) return; // Not a repository, or this session was let go.
-        if (this.active) await this.finish(await this.readStops(this.close(structuredClone(captured))));
-        if (this.stopped) return;
-        // What the turn before worked in is that turn's, not part of this one's start.
-        delete captured.worked;
-        delete captured.alsoHere;
-        delete captured.ownEdits;
-        delete captured.notOurs;
-        // The turn before's unfinished merge or rebase, where it's still under way (read only then). A turn before whose
-        // end isn't recorded yet (this one was asked for as that one ended) says once it is: finish.
+        // A prompt taken while a turn runs: that turn ends where this one begins.
+        const closing = this.active ? await this.readStops(this.close(structuredClone(captured))) : undefined;
+        // The turn before's unfinished merge or rebase, where it's still under way as this one begins: read now, before
+        // a turn that's closing is recorded (that takes a while, and its CLI has the prompt already). A turn before
+        // whose end isn't recorded yet (this one was asked for as that one ended) says once it is: finish.
         const gitDir = captured.reflog?.gitDir;
         const unrecorded = [...this.unrecorded.values()].at(-1);
         let before: SnapshotTurn | undefined;
         if (!unrecorded) for (const t of this.turns.values()) before = t;
         const under = gitDir && (unrecorded || before?.merging) ? await mergeHeadOf(gitDir) : undefined;
         const rebasing = !!gitDir && (!!unrecorded || !!before?.rebasing || !!(before?.rebaseAtStart && !before.concludes)) && (await rebaseUnderWay(gitDir)) !== undefined;
-        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured, ...stopsCarried(before, under, rebasing) };
-        if (unrecorded) this.owed.set(unrecorded.id, { to: id, under, rebasing });
+        if (closing) await this.finish(closing);
+        if (this.stopped) return;
+        // What the turn before worked in is that turn's, not part of this one's start.
+        delete captured.worked;
+        delete captured.alsoHere;
+        delete captured.ownEdits;
+        delete captured.notOurs;
+        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured, ...stopsCarried(closing ?? before, under, rebasing) };
+        if (unrecorded && unrecorded !== closing) this.owed.set(unrecorded.id, { to: id, under, rebasing });
         this.persist(this.active);
         this.listenForWarming();
     }
