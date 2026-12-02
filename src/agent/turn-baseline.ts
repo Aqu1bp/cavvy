@@ -1088,8 +1088,27 @@ export async function transportBaseline(o: {
      */
     const leave = async (at: string, root: string, before: number) => {
         const changed = new Map(await treeDiff(root, at)), held = new Map<string, Entry | undefined>();
+        await between(at, root, changed);
         for (const p of changed.keys()) if (baseline.has(p)) held.set(p, await heldOn(at, p, root, baseline.get(p)!.entry));
         leaves.push({ at, root, changed, held, before });
+    };
+    /**
+     * Files the turn's own commits under `at` changed that it has as `root` does all the same: one of them took what
+     * was uncommitted in the file as the turn began, and a later one took that out again. The commit would hold those
+     * lines had the turn written nothing, so the file is one to look at (as `changed` has the others).
+     */
+    const madeFrom = new Map((o.ownCommits ?? []).map(([from, to]) => [to, from]));
+    const between = async (at: string, root: string, changed: Map<string, TreeChange>) => {
+        const more = new Set<string>();
+        for (let c = at, n = 0; c !== root && n < 256; n++) {
+            const from = madeFrom.get(c) ?? settled.get(c)?.onto;
+            if (from === undefined) break;
+            if (madeFrom.has(c)) for (const p of (await treeDiff(from, c)).keys()) if (!changed.has(p)) more.add(p);
+            c = from;
+        }
+        if (!more.size) return;
+        const has = await entriesAt(o.root, at, [...more], o.deadline, o.pin);
+        for (const p of more) changed.set(p, { path: p, old: has.get(p), now: has.get(p) });
     };
     let done = 0;
     for (const move of o.moves) {
@@ -1525,14 +1544,17 @@ export async function transportBaseline(o: {
             const held = new Map<string, Entry | undefined>();
             for (const p of here ? paths : []) if (here!.has(p)) held.set(p, await heldOn(move.base, p, move.baseRoot, baseline.get(p)?.entry));
             // A switch away from them: what they hold of the turn's stays behind (worked out once all moves are, below).
-            if (move.kind === "checkout" && o.head && (here?.size || carriedAway?.size)) {
+            if (move.kind === "checkout" && o.head && move.baseRoot && move.baseRoot !== move.base) {
                 const changed = new Map(here), would = new Map(held);
                 for (const [p, x] of carriedAway ?? []) {
                     if (changed.has(p)) continue;
                     changed.set(p, { path: p, old: x.has, now: x.has });
                     would.set(p, x.would);
                 }
-                leaves.push({ at: move.base, root: move.baseRoot!, changed, held: would, before: done - 1 });
+                const before = new Set(changed.keys());
+                await between(move.base, move.baseRoot, changed);
+                for (const p of changed.keys()) if (!before.has(p) && baseline.has(p)) would.set(p, await heldOn(move.base, p, move.baseRoot, baseline.get(p)!.entry));
+                if (changed.size) leaves.push({ at: move.base, root: move.baseRoot, changed, held: would, before: done - 1 });
             }
             // Back at a commit HEAD left earlier in the turn: nothing came in since, on balance. But in a file with
             // nothing uncommitted left in it where HEAD was (a commit of the turn's took it, and it stays there): that

@@ -2841,4 +2841,20 @@ describe("table of cases — all four surfaces agree", () => {
             expect([view.files.map((f) => [f.path, f.added, f.removed, f.pieces?.map((x) => x.label.replace(/^Turn 1, on /, "On "))]), view.incomplete ?? false]).toEqual([[["a.txt", 1, 0, ["On feat"]]], false]);
         }
     });
+
+    test("102. a line uncommitted before the turn, which a commit of the turn's took and a later one on another branch took out, that branch then left: the removal is listed as on that branch", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\na3\n" });
+        write(cwd, "a.txt", "a1\nby hand\na2\na3\n");
+        await snapshots.begin(1, "commit what's there, branch off, take the line out, commit, back");
+        git(cwd, ["switch", "-q", "-c", "one"]);
+        git(cwd, ["commit", "-q", "-am", "What was there"]);
+        git(cwd, ["switch", "-q", "-c", "two"]);
+        write(cwd, "a.txt", "a1\na2\na3\n");
+        git(cwd, ["commit", "-q", "-am", "Taken out, aside"]);
+        git(cwd, ["switch", "-q", "one"]);
+        await snapshots.end();
+        // The folder has the line still: taking it out is the turn's work, and it is on `two`.
+        const { turnFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 0, 1]], added: 0, removed: 1 });
+        expect([turnFull.files[0]!.pieces, marks(turnFull)]).toEqual([[{ label: "On two", hunks: 1, added: 0, removed: 1 }], { "a.txt": "changed" }]);
+    });
 });
