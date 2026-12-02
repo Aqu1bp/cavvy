@@ -304,6 +304,7 @@ function validPlaces(value: unknown): value is TurnPlace[] {
         && (p.endMark === undefined || validReflogMark(p.endMark))
         && (p.resets === undefined || (!!p.resets && typeof p.resets === "object" && !Array.isArray(p.resets) && Object.values(p.resets).every((v) => v === "apply" || v === "skip" || v === "ambiguous")))
         && (p.frozen === undefined || (!!p.frozen && typeof p.frozen === "object" && Object.entries(p.frozen).every(([f, v]: [string, any]) => safePath(f) && !!v && (v.f === undefined || (typeof v.f === "string" && safePath(v.f))) && [v.o, v.n].every((e) => e === undefined || (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && OID.test(e[1]))))))
+        && (p.moved === undefined || (!!p.moved && typeof p.moved === "object" && !Array.isArray(p.moved) && Object.entries(p.moved).every(([f, v]: [string, any]) => safePath(f) && !!v && (v.n === undefined || (Array.isArray(v.n) && typeof v.n[0] === "string" && typeof v.n[1] === "string" && OID.test(v.n[1]))))))
         && (p.renamed === undefined || (!!p.renamed && typeof p.renamed === "object" && Object.entries(p.renamed).every(([a, b]) => safePath(a) && typeof b === "string" && safePath(b))))
         && (p.top === undefined || (Array.isArray(p.top) && p.top.every((f: any) => !!f && typeof f.path === "string" && ["added", "modified", "deleted"].includes(f.change) && count(f.added) && count(f.removed)))));
 }
@@ -881,6 +882,19 @@ export class TurnSnapshots {
         return Object.fromEntries(changes.map((c) => [c.path, { ...(c.old ? { o: [c.old.mode, c.old.oid] as [string, string] } : {}), ...(c.now ? { n: [c.now.mode, c.now.oid] as [string, string] } : {}), ...(c.from ? { f: c.from } : {}) }]));
     }
 
+    /** TurnPlace.moved from what summing the place up found (transportedPlaceDiff), each file's bytes kept in this session's store. */
+    private async keepMoved(found: ReadonlyMap<string, Entry | undefined>, bufs: ReadonlyMap<string, Buffer>): Promise<TurnPlace["moved"]> {
+        const moved: NonNullable<TurnPlace["moved"]> = {};
+        for (const [path, now] of found) {
+            const buf = now && bufs.get(now.oid);
+            if (now && !buf) return undefined;
+            if (now) await this.store(buf!, "blob", now.oid);
+            moved[path] = now ? { n: [now.mode, now.oid] } : {};
+        }
+        await this.writeOut();
+        return moved;
+    }
+
     /** A place's review from what its turn kept (TurnPlace.frozen): as the turn left its files, whatever came after. */
     async placeDiff(place: TurnPlace, turnId: number, real: string, req: { path?: string; ignoreWhitespace?: boolean; full?: boolean }): Promise<GitChangesInfo> {
         const out: GitChangesInfo = { repo: true, scope: "turn", turnId, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, notes: [...(place.notes ?? [])], ...(place.setAside ? { setAside: place.setAside } : {}) };
@@ -1029,9 +1043,9 @@ export class TurnSnapshots {
             for (const p of t.places ?? []) {
                 if (!p.from || !same(p.path)) continue;
                 allPlaces.push({ turn: t, place: p });
-                if (!p.paths?.length) continue;
-                const files = await this.placeOwnPaths(t, p, deadline);
-                if (files.length) hits.push({ turn: t, place: p, files });
+                // No file of its own there, but a move of its changed what earlier turns left (TurnPlace.moved): it counts.
+                const files = p.paths?.length ? await this.placeOwnPaths(t, p, deadline) : [];
+                if (files.length || (p.moved && hits.length)) hits.push({ turn: t, place: p, files });
             }
         }
         if (!hits.length) {
@@ -1075,26 +1089,48 @@ export class TurnSnapshots {
      * The session's work in another worktree from what each of its turns there kept (TurnPlace.frozen), oldest first:
      * a file from how the first turn to change it found it, to how the last one left it. What changed in it between two
      * of them (a commit made there by hand, another session's) is no turn's work: it's carried into the start, as what
-     * changes between turns in the session's own folder is (BroughtMove.between).
+     * changes between turns in the session's own folder is (BroughtMove.between). So is what a move of a turn's did to a
+     * file earlier turns left (TurnPlace.moved: a switch away from the branch it was committed on took it out of the
+     * folder); back as the session had left it (switched back, by a later turn), the two cancel out.
      */
     private async sessionInKept(places: readonly TurnPlace[], all: readonly TurnPlace[], real: string, req: { path?: string; ignoreWhitespace?: boolean; full?: boolean }, deadline: number): Promise<GitChangesInfo> {
         const setAside = [...new Set(all.map((p) => p.setAside).filter(Boolean))].join(" ");
         const out: GitChangesInfo = { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, notes: [...new Set(all.flatMap((p) => p.notes ?? []))], ...(setAside ? { setAside } : {}) };
         const entry = (e?: [string, string]): Entry | undefined => (e ? { mode: e[0], oid: e[1] } : undefined);
         const first = new Map<string, Entry | undefined>(), last = new Map<string, Entry | undefined>(), was = new Map<string, string>();
-        const moves: BroughtMove[] = [];
+        const stretches: Map<string, TreeChange>[] = [];
+        /** A file a turn's move took from how the session had left it (`from`), and where that's carried (`at`). */
+        const taken = new Map<string, { from: Entry | undefined; at: Map<string, TreeChange>[] }>();
         for (const place of places) {
             const between = new Map<string, TreeChange>();
+            /** `path`, not as the last turn left it but as `now`, by no turn's work: carried, unless it's back as it was. */
+            const carry = (path: string, now: Entry | undefined, moved: boolean) => {
+                const away = taken.get(path);
+                if (away && sameEntry(away.from, now)) {
+                    for (const m of away.at) m.delete(path);
+                    taken.delete(path);
+                    return;
+                }
+                between.set(path, { path, old: last.get(path), now });
+                if (moved) taken.set(path, { from: away ? away.from : last.get(path), at: [...(away?.at ?? []), between] });
+            };
+            for (const [path, f] of Object.entries(place.moved ?? {})) {
+                if (!first.has(path) || sameEntry(last.get(path), entry(f.n))) continue;
+                carry(path, entry(f.n), true);
+                last.set(path, entry(f.n));
+            }
             for (const [path, f] of Object.entries(place.frozen!)) {
                 const old = entry(f.o);
                 if (!first.has(path)) {
                     first.set(path, old);
                     if (f.f) was.set(path, f.f);
-                } else if (!sameEntry(last.get(path), old)) between.set(path, { path, old: last.get(path), now: old });
+                } else if (!sameEntry(last.get(path), old)) carry(path, old, false);
+                taken.delete(path);
                 last.set(path, entry(f.n));
             }
-            if (between.size) moves.push({ kind: "merge", base: "", theirs: "", between });
+            stretches.push(between);
         }
+        const moves = stretches.filter((between) => between.size).map((between): BroughtMove => ({ kind: "merge", base: "", theirs: "", between }));
         const root = this.root ?? this.cwd;
         try {
             const carried = moves.length
@@ -1287,6 +1323,7 @@ export class TurnSnapshots {
                         end: t.end?.reflog,
                         span: [t.startedAt, t.endedAt ?? t.startedAt] as const,
                     })),
+                    onUnread: () => (unread = true),
                 })
                 : [];
             const entries = gitDir ? trackedTurns.flatMap((t, i) => (t.moved ? t.moved.map((e) => ({ ...e, rangeIndex: i })) : read.filter((e) => e.rangeIndex === i))) : [];
@@ -1299,13 +1336,15 @@ export class TurnSnapshots {
                             const from = t.end?.reflog, to = turns[i + 1]!.start.reflog;
                             return from && to && t.endedAt !== undefined ? { start: from, end: to, span: [t.endedAt, turns[i + 1]!.startedAt] as const } : { skip: true as const };
                         }),
+                        onUnread: () => (unread = true),
                     }), (e) => e.rangeIndex ?? 0)
                     : [];
                 // Each turn's moves and its own commits as they came, then what changed before the next one began.
                 const at = (i: number | undefined) => turns.indexOf(trackedTurns[i ?? 0]!);
                 // Read in that order too: each turn's entries, then what was made by hand after it.
                 const inOrder = byPerson.length ? [...entries.map((e) => ({ e, k: at(e.rangeIndex) * 2 })), ...byPerson.map((e) => ({ e, k: e.gap! * 2 + 1 }))].sort((x, y) => x.k - y.k).map((x) => x.e) : entries;
-                const classified = entries.length ? await classifyReflogMoves(start.root, inOrder, deadline) : { moves: [], ownCommits: [], owns: [], hand: [], held: () => undefined };
+                const classified = entries.length ? await classifyReflogMoves(start.root, inOrder, deadline) : { moves: [], ownCommits: [], owns: [], hand: [], held: () => undefined, unread: false };
+                if (classified.unread) unread = true;
                 // A stretch between two turns, in steps: up to each commit the person made in it, then to the next
                 // turn's start. A commit of theirs has the files it changed as the folder had them then, so what
                 // changed in a file is read from the last such commit on (or from the stretch's start) to the next.
@@ -1442,7 +1481,7 @@ export class TurnSnapshots {
                     setAside = setAsideLine(transported.applied);
                     conflicts = transported.conflicts;
                     ambiguousReset = !!transported.ambiguousReset;
-                    unread = !!transported.unread;
+                    unread ||= !!transported.unread;
                 }
             }
         }
@@ -1837,6 +1876,9 @@ export class TurnSnapshots {
             const kept = moved.map((e) => ({ from: e.from, to: e.to, time: e.time, msg: e.msg.slice(0, 512) }));
             if (kept.length && validMoved(kept)) turn.moved = kept;
         }
+        // A merge left unfinished as it ends (stopped on a conflict, `--no-commit`) hasn't moved HEAD: what it put in
+        // the folder can't be told from the turn's work, and the turn says so.
+        if (to && (await lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined))) captured.notes.push("May include changes from an unfinished merge.");
         // The other worktrees it worked in, summed up when its end was captured (marks).
         if (captured.worked?.length) turn.places = captured.worked;
         // Who else worked in its folder, unless all it lists there is what its own edits named.
@@ -2089,8 +2131,16 @@ export class TurnSnapshots {
                     const them = who?.get(place.path)?.who;
                     if (them?.length) place.others = them.slice(0, 8);
                     // Its files as it left them, kept: its review shows them so, whatever later turns do there.
+                    const read = placeBaselines.get(place);
                     const frozen = await this.freeze(worked[i]!, place, root, until).catch(() => undefined);
                     if (frozen) place.frozen = frozen;
+                    // And earlier turns' files there as a move of its left them (a switch took them out of the folder).
+                    if (frozen && read?.moved) {
+                        const moved = await this.keepMoved(read.moved, read.bufs).catch(() => undefined);
+                        if (moved) place.moved = moved;
+                    }
+                    // What was read to sum it up has served, kept or not: not held for as long as the turn is.
+                    placeBaselines.delete(place);
                 }
                 // Retain places with own changes, commits, disclosures, or warnings (for cards & session boundaries).
                 captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside || p.notes?.length);            }
@@ -2124,7 +2174,7 @@ export class TurnSnapshots {
                 if (between.some((e) => /^reset:/.test(e.msg)) || (await classifyReflogMoves(w.real, between, deadline, w)).moves.length) break;
                 if (between.length) for (const p of (await diffTreeEntries(w.real, between[0]!.from, between.at(-1)!.to, deadline, w)).keys()) committed.add(p);
             }
-            for (const [path, f] of Object.entries(place.frozen ?? {})) if (!entries.has(path) && !committed.has(path)) entries.set(path, f.n ? { mode: f.n[0], oid: f.n[1] } : undefined);
+            for (const [path, f] of Object.entries({ ...place.moved, ...place.frozen })) if (!entries.has(path) && !committed.has(path)) entries.set(path, f.n ? { mode: f.n[0], oid: f.n[1] } : undefined);
         }
         if (!entries.size) return undefined;
         const root = this.root ?? this.cwd;

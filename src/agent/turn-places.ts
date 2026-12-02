@@ -488,8 +488,11 @@ export function applyVisiblePlaces(info: GitChangesInfo, keep?: (place: TurnPlac
     };
 }
 
-/** Transported entries, in-memory buffers, and unreadable paths produced by `summarize`, keyed by the TurnPlace object (never serialized), for `freeze`. */
-export const placeBaselines = new WeakMap<TurnPlace, { entries: Map<string, { old?: Entry; now?: Entry }>; bufs: Map<string, Buffer>; unreadable: Set<string> }>();
+/**
+ * Transported entries, in-memory buffers, and unreadable paths produced by `summarize`, keyed by the TurnPlace object
+ * (never serialized), for `freeze`, which lets them go. `moved`: transportedPlaceDiff's.
+ */
+export const placeBaselines = new WeakMap<TurnPlace, { entries: Map<string, { old?: Entry; now?: Entry }>; bufs: Map<string, Buffer>; unreadable: Set<string>; moved?: Map<string, Entry | undefined> }>();
 
 /** What a turn did in a worktree it worked in, as far as it's known (summarize). */
 export interface TurnInPlace {
@@ -622,7 +625,18 @@ export async function transportedPlaceDiff(
         prior?: PriorFiles;
         deadline: number;
     },
-): Promise<{ info: GitChangesInfo; entries?: Map<string, { old?: Entry; now?: Entry }>; bufs?: Map<string, Buffer>; unreadable?: Set<string>; resets?: Record<string, ResetDecision> } | undefined> {
+): Promise<{
+    info: GitChangesInfo;
+    entries?: Map<string, { old?: Entry; now?: Entry }>;
+    bufs?: Map<string, Buffer>;
+    unreadable?: Set<string>;
+    resets?: Record<string, ResetDecision>;
+    /**
+     * Files the session's earlier turns left there (`prior`) that this span didn't change itself, but a move in it did
+     * (a switch away from the branch they were committed on took them out of the folder): each as it is now.
+     */
+    moved?: Map<string, Entry | undefined>;
+} | undefined> {
     let moves = o.moves;
     let ownCommits = o.ownCommits;
     if (moves === undefined) {
@@ -843,7 +857,10 @@ export async function transportedPlaceDiff(
         ...(setAside ? { setAside } : {}),
         ...(notes.length ? { notes } : {}),
     };
-    return { info, entries: new Map(changes.filter((c) => !c.note).map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs, unreadable: diskUnreadable, ...(transported.resets ? { resets: transported.resets } : {}) };
+    const own = new Set(candidates.map((c) => c.path));
+    const moved = new Map<string, Entry | undefined>();
+    if (prior && moves.length) for (const p of wanted) if (prior.entries.has(p) && !own.has(p) && !sameEntry(prior.entries.get(p), diskCache.get(p))) moved.set(p, diskCache.get(p));
+    return { info, entries: new Map(changes.filter((c) => !c.note).map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs, unreadable: diskUnreadable, ...(transported.resets ? { resets: transported.resets } : {}), ...(moved.size ? { moved } : {}) };
 }
 
 /**
@@ -886,10 +903,12 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     const info = result?.info;
     if ((mine.length || classified.moves.length) && (!info?.repo || !info.base)) return place;
     const ours = info?.files ?? [];
-    // Past the list's cap (more than 300 of its own): every one of those it picked that differs, names only (none read).
+    // Past the list's cap (more than 300 of its own): every one of those it picked that differs. Where its start was
+    // carried (across a move, or from what an earlier turn left), those that comparison found, with the ones it couldn't
+    // read; else by name only (none read).
     const listed = new Set(ours.map((f) => f.path));
-    const all = info?.more && !classified.moves.length ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine, names: true }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
-    const past = (all?.allNames ?? []).filter((p) => !listed.has(p) && mine.includes(p));
+    const all = info?.more && !result?.entries ? await inTime(gitChanges(w.real, { scope: "branch", from, only: mine, names: true }, undefined, { gitDir: w.gitDir }), deadline - Date.now()) : undefined;
+    const past = (!info?.more ? [] : result?.entries ? [...new Set([...result.entries.keys(), ...(result.unreadable ?? [])])] : (all?.allNames ?? [])).filter((p) => !listed.has(p) && mine.includes(p));
     place.from = from;
     place.files = ours.length + (info?.more ?? 0);
     place.added = ours.reduce((n, f) => n + f.added, 0);
@@ -904,7 +923,7 @@ export async function summarize(w: Checked, deadline: number, turn: TurnInPlace)
     if (turn.mark) place.startMark = turn.mark;
     if (endMark) place.endMark = endMark;
     if (result?.resets && Object.keys(result.resets).length) place.resets = result.resets;
-    if (result?.entries && result.bufs) placeBaselines.set(place, { entries: result.entries, bufs: result.bufs, unreadable: result.unreadable ?? new Set() });
+    if (result?.entries && result.bufs) placeBaselines.set(place, { entries: result.entries, bufs: result.bufs, unreadable: result.unreadable ?? new Set(), ...(result.moved ? { moved: result.moved } : {}) });
     return place;
 }
 

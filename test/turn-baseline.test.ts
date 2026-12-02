@@ -2221,4 +2221,152 @@ describe("table of cases — all four surfaces agree", () => {
         const turn = await snapshots.changes({ scope: "turn", turnId: 2 });
         expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
     });
+
+    test("81. a merge of a history with no commit in common brings its files in as any merge does; where Git can't say what two commits have in common, it's said", async () => {
+        for (const format of ["sha1", "sha256"]) {
+            const base = join(realpathSync(iso.home), `baseline-${seq++}`), cwd = join(base, "repo");
+            mkdirSync(cwd, { recursive: true });
+            git(cwd, ["init", "-q", "-b", "main", `--object-format=${format}`]);
+            write(cwd, "a.txt", "a1\na2\n");
+            git(cwd, ["add", "-A"]);
+            git(cwd, ["commit", "-q", "-m", "Initial"]);
+            git(cwd, ["checkout", "-q", "--orphan", "other"]);
+            git(cwd, ["rm", "-rfq", "."]);
+            write(cwd, "o1.txt", "other 1\nother 1b\n");
+            write(cwd, "lib/o2.txt", "other 2\n");
+            git(cwd, ["add", "-A"]);
+            git(cwd, ["commit", "-q", "-m", "A history of its own"]);
+            git(cwd, ["checkout", "-q", "main"]);
+            const snapshots = new TurnSnapshots(join(base, "history"), cwd);
+
+            await snapshots.begin(1, "merge the other history, add a line");
+            git(cwd, ["merge", "-q", "--no-edit", "--allow-unrelated-histories", "other"]);
+            write(cwd, "a.txt", "a1\na2\nmine\n");
+            await snapshots.end();
+            await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 0]], added: 1, removed: 0, setAside: "Excludes changes from a merge." });
+        }
+
+        // A commit of the branch merged is gone from the repository: Git can't say where the two began to differ.
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n" });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "up.txt", "u\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Up"]);
+        const gone = git(cwd, ["rev-parse", "HEAD"]).out.trim();
+        write(cwd, "up.txt", "u\nu2\n");
+        git(cwd, ["commit", "-q", "-am", "Up again"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "m.txt", "m\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Main"]);
+        await snapshots.begin(1, "merge");
+        git(cwd, ["merge", "-q", "--no-edit", "up"]);
+        await snapshots.end();
+        rmSync(join(cwd, ".git", "objects", gone.slice(0, 2), gone.slice(2)));
+        const turn = await snapshots.changes({ scope: "turn", turnId: 1 });
+        expect(turn.files.map((f) => [f.path, f.added, f.removed])).toEqual([["up.txt", 2, 0]]);
+        expect(turn.notes ?? []).toContain("May include merged-in lines: Git couldn't be read.");
+    });
+
+    test("82. a session whose turns moved HEAD more than 64 times between them: each turn's moves are read; a turn with more than that says what came in may be counted", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n" });
+        git(cwd, ["switch", "-q", "-c", "side"]);
+        write(cwd, "side.txt", "s\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Side"]);
+        git(cwd, ["switch", "-q", "-c", "up", "main"]);
+        for (const n of [1, 2]) {
+            write(cwd, `up${n}.txt`, "u\n");
+            git(cwd, ["add", "-A"]);
+            git(cwd, ["commit", "-q", "-m", `Up ${n}`]);
+        }
+        git(cwd, ["switch", "-q", "main"]);
+        const awayAndBack = (times: number) => {
+            for (let n = 0; n < times; n++) {
+                git(cwd, ["switch", "-q", "side"]);
+                git(cwd, ["switch", "-q", "main"]);
+            }
+        };
+        const listed = (v: { files: { path: string; added: number; removed: number }[] }) => v.files.map((f) => [f.path, f.added, f.removed]);
+
+        // 64 moves over four turns, then a fifth turn's fast-forward.
+        for (const id of [1, 2, 3, 4]) {
+            await snapshots.begin(id, "look at the other branch");
+            awayAndBack(8);
+            await snapshots.end();
+        }
+        await snapshots.begin(5, "update");
+        git(cwd, ["merge", "-q", "--ff-only", "up~1"]);
+        await snapshots.end();
+        const session = await snapshots.changes({ scope: "session" });
+        expect(listed(session)).toEqual([]);
+        expect(session.setAside).toBe("Excludes changes from a merge.");
+        expect(session.notes ?? []).toEqual([]);
+
+        // 64 moves in one turn, and then a fast-forward: that one isn't read, and the turn and the session say so.
+        await snapshots.begin(6, "look at the other branch many times, update");
+        awayAndBack(32);
+        git(cwd, ["merge", "-q", "--ff-only", "up"]);
+        await snapshots.end();
+        for (const view of [await snapshots.changes({ scope: "turn", turnId: 6 }), await snapshots.changes({ scope: "session" })]) {
+            expect(listed(view)).toEqual([["up2.txt", 1, 0]]);
+            expect(view.notes ?? []).toContain("May include merged-in lines: Git couldn't be read.");
+        }
+        expect(listed(await snapshots.changes({ scope: "turn", turnId: 5 }))).toEqual([]);
+    });
+
+    test("83. a reflog larger than is read: what a fast-forward brought in is counted, and the turn says it may be", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n" });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "up.txt", "u\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Up"]);
+        git(cwd, ["switch", "-q", "main"]);
+        // A long history of moves before the turn: lines as Git writes them.
+        const log = join(cwd, ".git", "logs", "HEAD"), first = git(cwd, ["rev-parse", "HEAD"]).out.trim();
+        const line = `${first} ${first} Cavvy Test <test@example.invalid> 1600000000 +0000\tcheckout: moving from main to main\n`;
+        writeFileSync(log, Buffer.concat([Buffer.from(line.repeat(Math.ceil((16 * 1024 * 1024) / line.length))), readFileSync(log)]));
+
+        await snapshots.begin(1, "update");
+        git(cwd, ["merge", "-q", "--ff-only", "up"]);
+        await snapshots.end();
+        for (const view of [await snapshots.changes({ scope: "turn", turnId: 1 }), await snapshots.changes({ scope: "session" })]) {
+            expect(view.files.map((f) => [f.path, f.added, f.removed])).toEqual([["up.txt", 1, 0]]);
+            expect(view.notes ?? []).toContain("May include merged-in lines: Git couldn't be read.");
+        }
+    });
+
+    test("84. a turn that ends with a merge unfinished says what the merge put in the folder may be counted", async () => {
+        const { cwd, snapshots } = setupRepo({ "shared.txt": "header\noriginal\nfooter\n" });
+        git(cwd, ["switch", "-q", "-c", "other"]);
+        write(cwd, "shared.txt", "header\ntheirs\nfooter\n");
+        write(cwd, "theirs.txt", "t\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Other"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "shared.txt", "header\nours\nfooter\n");
+        git(cwd, ["commit", "-q", "-am", "Ours"]);
+        const NOTE = "May include changes from an unfinished merge.";
+
+        await snapshots.begin(1, "merge, and stop at the conflict");
+        expect(git(cwd, ["merge", "other"], false).code).not.toBe(0);
+        await snapshots.end();
+        // On its card, in Turn 1 and in This session, and read again from its record, as after a restart.
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+            const turn = await s.changes({ scope: "turn", turnId: 1 });
+            expect(turn.files.map((f) => f.path)).toEqual(["shared.txt", "theirs.txt"]);
+            for (const view of [turn, replyLines(turn, { summary: true }), await s.changes({ scope: "session" })]) expect(view.notes ?? []).toContain(NOTE);
+        }
+
+        // The next turn settles it and commits: nothing is said of that turn, nor of the session.
+        await snapshots.begin(2, "settle the conflict and commit");
+        write(cwd, "shared.txt", "header\nours + theirs\nfooter\n");
+        git(cwd, ["add", "shared.txt"]);
+        git(cwd, ["commit", "-q", "--no-edit"]);
+        await snapshots.end();
+        expect((await snapshots.changes({ scope: "turn", turnId: 2 })).notes ?? []).not.toContain(NOTE);
+        const session = await snapshots.changes({ scope: "session" });
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["shared.txt", 1, 1]]);
+        expect(session.notes ?? []).not.toContain(NOTE);
+    });
 });

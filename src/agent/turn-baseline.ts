@@ -32,7 +32,7 @@ const REBASE_STEP = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixu
 /** Standalone rebase steps (continuing a rebase begun in an earlier turn): the turn's own commit work. */
 const REBASE_CONTINUE = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge)\):/;
 const ZERO_OID = /^0+$/;
-/** At most this many external transitions processed for a single turn/session span. */
+/** At most this many external transitions processed for a single turn, or for one stretch between two turns. */
 const MAX_TRANSITIONS = 64;
 
 export type MoveKind = "merge" | "pull" | "rebase" | "checkout" | "reset";
@@ -212,10 +212,21 @@ export interface ReflogRange {
  */
 export async function readReflogEntries(
     gitDir: string,
-    o: { start?: ReflogMark; end?: ReflogMark; spans?: readonly (readonly [number, number])[]; ranges?: readonly ReflogRange[] },
+    o: {
+        start?: ReflogMark;
+        end?: ReflogMark;
+        spans?: readonly (readonly [number, number])[];
+        ranges?: readonly ReflogRange[];
+        /** Called where the reflog is there and wasn't read (it's larger than is read), and a stretch of it was asked for. */
+        onUnread?: () => void;
+    },
 ): Promise<ReflogEntry[]> {
     const log = await readRegular(join(gitDir, "logs", "HEAD"), REFLOG_MAX).catch(() => undefined);
-    if (!log?.buf) return [];
+    if (!log?.buf) {
+        const asked: readonly { start?: ReflogMark; end?: ReflogMark }[] = o.ranges ? o.ranges.filter((r) => !r.skip) : [o];
+        if (log !== null && asked.some((r) => !(r.start && r.end && r.start.size === r.end.size))) o.onUnread?.();
+        return [];
+    }
     const buf = log.buf;
     const realDir = canonicalPath(gitDir);
     const validMark = (m?: ReflogMark) => m && (m.gitDir === gitDir || canonicalPath(m.gitDir) === realDir) && Number.isSafeInteger(m.size) && m.size >= 0 && m.size <= buf.length;
@@ -301,11 +312,17 @@ function keptOr<T>(key: string, ask: () => Promise<T>, none: (v: T) => boolean):
     return answer;
 }
 
+/** The tree with no files, which every repository has: what two histories with no commit in common both started from. */
+const emptyTree = (like: string) => (like.length === 64 ? "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" : "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+
+/** Two commits' merge base; the empty tree where they have no commit in common; undefined where Git couldn't say. */
 function mergeBase(cwd: string, a: string, b: string, deadline: number, pin?: { gitDir: string; real: string }): Promise<string | undefined> {
     return keptOr(`base\0${pin?.gitDir ?? cwd}\0${a}\0${b}`, async () => {
         const r = await runGit(cwd, ["merge-base", a, b], deadline, pin).catch(() => undefined);
-        if (!r || r.code || r.cut) return undefined;
+        if (!r || r.cut) return undefined;
         const oid = r.out.toString("utf-8").trim();
+        // Git answers "none" with status 1 and no output; anything else it couldn't read.
+        if (r.code) return r.code === 1 && !oid ? emptyTree(a) : undefined;
         return oid || undefined;
     }, (oid) => !oid);
 }
@@ -359,7 +376,7 @@ export async function classifyReflogMoves(
     entries: readonly ReflogEntry[],
     deadline: number,
     pin?: { gitDir: string; real: string },
-): Promise<{ moves: BroughtMove[]; ownCommits: [string, string][]; owns: OwnCommit[]; hand: HandCommit[]; held: (commit: string) => Held | undefined }> {
+): Promise<{ moves: BroughtMove[]; ownCommits: [string, string][]; owns: OwnCommit[]; hand: HandCommit[]; held: (commit: string) => Held | undefined; /** Some of what moved HEAD wasn't read (a turn with more moves than are read, or Git couldn't say): it may be counted. */ unread?: boolean }> {
     const moves: BroughtMove[] = [];
     const ownCommits: [string, string][] = [];
     const owns: OwnCommit[] = [];
@@ -385,15 +402,25 @@ export async function classifyReflogMoves(
     if (!isZero(entries[0]!.from)) visited.add(entries[0]!.from);
     /** A move of the entry `e`: its turn, and (on its first) where HEAD was. */
     let left: ReflogEntry | undefined;
+    /** The moves read so far of each turn, and of each stretch between two: each has its own MAX_TRANSITIONS. */
+    const read = new Map<string, number>();
+    const turnOf = (e: ReflogEntry) => (e.gap !== undefined ? `gap ${e.gap}` : `turn ${e.rangeIndex ?? 0}`);
+    const full = (e: ReflogEntry) => (read.get(turnOf(e)) ?? 0) >= MAX_TRANSITIONS;
+    let unread = false;
     const add = (e: ReflogEntry, move: BroughtMove, from = e.from) => {
+        read.set(turnOf(e), (read.get(turnOf(e)) ?? 0) + 1);
         moves.push({ ...move, ...(left !== e ? { leaves: from } : {}), ...(e.rangeIndex !== undefined ? { rangeIndex: e.rangeIndex } : {}), ...(since.length ? { owns: since } : {}), ...(move.gap !== undefined ? { order: entries.indexOf(e) } : {}) });
         since = [];
         left = e;
     };
     const rootsOf = (base: string, theirs: string) => ({ ...(rootOf(theirs) !== theirs ? { root: rootOf(theirs) } : {}), ...(rootOf(base) !== base ? { baseRoot: rootOf(base) } : {}) });
     const roots = (e: ReflogEntry) => rootsOf(e.from, e.to);
-    for (let i = 0; i < entries.length && moves.length < MAX_TRANSITIONS; i++) {
+    for (let i = 0; i < entries.length; i++) {
         const e = entries[i]!;
+        if (full(e)) {
+            if (e.from !== e.to) unread = true;
+            continue;
+        }
         if (e.gap !== undefined && !REBASE_START.test(e.msg)) {
             if (REBASE_STEP.test(e.msg) || e.from === e.to) continue;
             if (OWN_COMMIT.test(e.msg)) {
@@ -405,8 +432,9 @@ export async function classifyReflogMoves(
                 const parents = await parentsOf(cwd, e.to, deadline, pin);
                 if (parents.length < 2 || parents[0] !== e.from) continue;
                 if (rootOf(e.from) === e.from && !parents.some((pk) => rootOf(pk) !== pk)) continue;
-                for (let p = 1; p < parents.length && moves.length < MAX_TRANSITIONS; p++) {
-                    const mb = await mergeBase(cwd, e.from, parents[p]!, deadline, pin);
+                for (let p = 1; p < parents.length; p++) {
+                    const mb = full(e) ? undefined : await mergeBase(cwd, e.from, parents[p]!, deadline, pin);
+                    if (!mb) unread = true;
                     if (mb && mb !== parents[p]) add(e, { kind: "merge", base: mb, theirs: parents[p]!, restrict: [e.from, e.to], ...rootsOf(mb, parents[p]!), settles: { makes: e.to, onto: e.from, root: rootOf(e.from) }, settleOnly: true, gap: e.gap });
                 }
                 mergedOn.set(e.to, e.from);
@@ -440,6 +468,7 @@ export async function classifyReflogMoves(
             i = endIdx;
             if (!aborted) {
                 const mb = await mergeBase(cwd, rStart, rOnto, deadline, pin);
+                if (!mb) unread = true;
                 // HEAD held commits of the turn's own (or the person's, with its lines): moved, the new ones hold them
                 // too, with what they were moved onto.
                 // Or what it was moved onto holds them, and other commits were moved onto those.
@@ -522,9 +551,10 @@ export async function classifyReflogMoves(
             if (parents.length >= 2 && parents[0] === e.from) {
                 // On its own commits, or bringing some in: the commit made holds them.
                 const holds = parents.some((pk) => rootOf(pk) !== pk);
-                for (let p = 1; p < parents.length && moves.length < MAX_TRANSITIONS; p++) {
+                for (let p = 1; p < parents.length; p++) {
                     const pk = parents[p]!;
-                    const mb = await mergeBase(cwd, e.from, pk, deadline, pin);
+                    const mb = full(e) ? undefined : await mergeBase(cwd, e.from, pk, deadline, pin);
+                    if (!mb) unread = true;
                     if (mb && mb !== pk) add(e, { kind, base: mb, theirs: pk, restrict: [e.from, e.to], ...(parents.length === 2 && /: Merge made by /.test(e.msg) ? { whole: true as const } : {}), ...rootsOf(mb, pk), ...(HAND_MERGE.test(e.msg) ? { byHand: true as const } : {}), ...(holds ? { settles: { makes: e.to, onto: e.from, root: rootOf(e.from) } } : {}) });
                 }
                 if (holds) mergedOn.set(e.to, e.from);
@@ -535,7 +565,7 @@ export async function classifyReflogMoves(
         visited.add(e.to);
     }
 
-    return { moves, ownCommits, owns, hand, held: (c) => (rootOf(c) !== c ? { commit: c, root: rootOf(c) } : undefined) };
+    return { moves, ownCommits, owns, hand, held: (c) => (rootOf(c) !== c ? { commit: c, root: rootOf(c) } : undefined), ...(unread ? { unread: true } : {}) };
 }
 
 /**

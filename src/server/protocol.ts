@@ -1924,6 +1924,13 @@ export interface TurnPlace {
      * kept in the session's store: its review shows them so, whatever later turns do there. Kept on the server: never sent.
      */
     frozen?: Record<string, { o?: [string, string]; n?: [string, string]; f?: string }>;
+    /**
+     * With `from`: files the session's earlier turns left there that the turn didn't change itself, but a move in it did
+     * (a switch away from the branch they were committed on took them out of the folder): each as the move left it (`n`,
+     * none when it's gone), for the session's view there. Not the turn's work: its own counts and review leave them out.
+     * Kept on the server: never sent.
+     */
+    moved?: Record<string, { n?: [string, string] }>;
     /** With `from`: the turn's renamed files there, each to the path it had before. Kept on the server: never sent. */
     renamed?: Record<string, string>;
     /**
