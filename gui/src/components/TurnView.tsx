@@ -374,7 +374,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
         const t = p.turn.snapshotId, h = handleFor(p.sessionId);
         return t === undefined || (h && !sessionReadReady(h)) ? undefined : `${p.sessionId}\0${t}\0${h?.epoch ?? handleVersion()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}\0${again()}`;
     });
-    const [snapshot] = createResource(snapshotKey, (asked) => {
+    const [snapshot] = createResource(snapshotKey, (asked, was: { value?: { asked: string; view: GitView } }) => {
         const key = asked.slice(0, asked.lastIndexOf("\0"));
         const kept = recordedTurns.get(key);
         if (kept) return { asked, view: kept };
@@ -384,10 +384,11 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                 recordedTurns.set(key, view);
                 if (recordedTurns.size > RECORDED_KEPT) recordedTurns.delete(recordedTurns.keys().next().value!);
             }
-            return { asked, view };
+            // A failed answer doesn't take the place of what the same turn's card showed.
+            return { asked, view: view.error && was.value?.asked.startsWith(`${id}\0${t}\0`) ? was.value.view : view };
         });
     });
-    // What it last said stays while it's asked again (its server away, a refresh): the card doesn't come and go.
+    // What it last said stays while it's asked again (its server away, a refresh), and when that fails: the card doesn't come and go.
     const recorded = () => (snapshot()?.asked.startsWith(`${p.sessionId}\0${p.turn.snapshotId}\0`) ? snapshot()!.view : undefined);
     // Once, with the session idle: whether the answer came before or after it went idle.
     createEffect(() => {

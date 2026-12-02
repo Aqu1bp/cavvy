@@ -253,14 +253,20 @@ describe("the reader's choice of worktree", () => {
         expect(followAgent(own, undefined, undefined)).toBe(own);
     });
 
-    test("what's counted where the session works: what it changed there once that's recorded, else the worktree's branch; the reader follows that", async () => {
+    test("what's counted where the session works: what it changed there, nothing until it changes something; its branch only in a worktree it made that no turn recorded; the reader follows that", async () => {
         const { workView } = await import("../gui/src/lib/working-in");
         const a = { path: TMP, branch: "feat/web" };
-        expect(workView({ workingIn: a })).toBe("branch");
+        // The agent moved into a worktree the session changed nothing in (one already there, another session's): not that
+        // branch's earlier work, nor what a pull brought in there.
+        expect(workView({ workingIn: a })).toBe("session");
         expect(workView({ workingIn: a, workedIn: a })).toBe("session");
+        // Back in its own folder, its latest changes still in the worktree.
+        expect(workView({ workedIn: a })).toBe("session");
+        // A worktree it made on a branch of its own, with no turn's record of its work there (WorkingIn.owned): that branch.
+        expect(workView({ workingIn: a, workedIn: { ...a, owned: true } })).toBe("branch");
         const moved = followAgent(own, TMP, undefined, "branch");
         expect(moved.scope).toBe("branch");
-        // Its changes there come in: the reader moves from the branch to them, and back if they go (a rewind).
+        // A turn records its changes there: the reader moves from the branch to them, and back if they go (a rewind).
         expect(followAgent(moved, TMP, TMP, "session").scope).toBe("session");
         expect(followAgent({ ...moved, scope: "session" }, TMP, TMP, "branch").scope).toBe("branch");
         // A view the user picked there stays.

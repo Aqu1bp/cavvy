@@ -376,3 +376,38 @@ test("a complete snapshot with a warning note (e.g. ambiguous reset) still displ
     card.dispose();
     extraNotes = undefined;
 });
+
+test("a failed answer doesn't take a good one's place: the card keeps what it showed until it's read again", async () => {
+    calls.length = 0;
+    // A turn that changed files with a command only (no edit of its own to fall back on), and one with an edit.
+    const edit = { t: "tool", id: "c4", status: "ok", diff: { path: "src/a.ts", status: "modified", added: 9, removed: 9, hunks: [hunk] } };
+    const shell = mount(99), edited = mount(100, "s1", { blocks: [edit] });
+    await settle();
+    const shown = text(shell.root);
+    expect(shown).toContain("1 changed file");
+    expect(shown).toContain("+3");
+    expect(text(edited.root)).toBe(shown);
+    fail = true;
+    // Refresh (or a commit made here), the whitespace toggle, a restarted server: each asks again.
+    const asks = [() => setGitRefreshGen((n) => n + 1), () => setIgnoreWs(false), () => setHandleEpoch("e2")];
+    for (const [i, ask] of asks.entries()) {
+        ask();
+        await settle();
+        expect(calls).toHaveLength(4 + 2 * i);
+        expect(text(shell.root)).toBe(shown);
+        // Nor its edits' sum (+9 −9) in the snapshot's place.
+        expect(text(edited.root)).toBe(shown);
+    }
+    // Read again once it works.
+    fail = false;
+    fileList = [{ path: "src/a.ts", status: "modified", added: 5, removed: 0, at: 1, hunks: [] }];
+    setGitRefreshGen((n) => n + 1);
+    await settle();
+    expect(text(shell.root)).toContain("+5");
+    expect(text(edited.root)).toContain("+5");
+    shell.dispose();
+    edited.dispose();
+    fileList = undefined;
+    setIgnoreWs(true);
+    setHandleEpoch("e1");
+});
