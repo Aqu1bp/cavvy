@@ -91,7 +91,7 @@ import { findMatch } from "../permissions/rules";
 import { getServer, listServers, requireServer, SERVER_NAME } from "../servers/store";
 import type { WakeMemory } from "../agent/wakes";
 import { forkUiLogSoon, readSegments, readUiLogSoon, type UiLog } from "./history";
-import { CLI_SOURCES, findCliSession, listCliSessions, readCliTranscript, validCliId, type CliSource } from "./cli-sessions";
+import { CLI_SOURCES, findCliSession, listCliSessions, readCliTranscript, validCliId, type CliOrigin, type CliSource } from "./cli-sessions";
 import { cavvyLinks, importModel, keepCliLinks, keepSideChatLinks, linkKey, writeImportedSession, type CavvyLinks } from "./cli-import";
 import { CODEX_CLIENT_NAME } from "../backends/codex";
 import { checkId, claimForDelete, listTrash, locateSession, purgeTrash, removeUnsavedSession, restoreSession, trashSession, type SessionFlags } from "./session-delete";
@@ -216,15 +216,20 @@ export interface EngineOptions {
 
 /**
  * A CLI session in the list: one Cavvy holds is listed apart; one Cavvy's
- * sub-agents ran on is left out, as is a Codex thread started by Cavvy's
- * client that no session holds (sub-agent runs from before they were recorded).
+ * sub-agents ran on is left out, as is one a program started that no session
+ * holds (Cavvy's from before its runs were recorded, or from another Cavvy
+ * home), and Codex Desktop's copy of a Claude Code conversation.
  */
-function sortCliSession(links: CavvyLinks, source: CliSource, id: string, originator: string | undefined): "new" | "held" | "hidden" {
+function sortCliSession(links: CavvyLinks, source: CliSource, id: string, origin: CliOrigin): "new" | "held" | "hidden" {
     const k = linkKey(source, id);
     if (links.held.has(k)) return "held";
     if (links.subagent.has(k)) return "hidden";
     // Threads Cavvy started, or Harness did under its own name, are its own sessions already.
-    if (source === "codex" && (originator === CODEX_CLIENT_NAME || originator === LEGACY.codexClient)) return "hidden";
+    if (source === "codex" && (origin.originator === CODEX_CLIENT_NAME || origin.originator === LEGACY.codexClient)) return "hidden";
+    // Claude Code says a program drove it ("sdk-cli": Cavvy, or another app on Claude Code's SDK), not a person.
+    if (source === "claude-code" && origin.entrypoint?.startsWith("sdk-")) return "hidden";
+    // Imported from Claude Code and not continued in Codex: the conversation is Claude Code's.
+    if (source === "codex" && origin.copy) return "hidden";
     return "new";
 }
 
@@ -1883,7 +1888,7 @@ export class Engine {
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const now = Date.now();
         const links = cavvyLinks(this.aliasesOf(p, []));
-        const listings = CLI_SOURCES.map((source) => ({ source, ...listCliSessions(source, p, { sort: (id, originator) => sortCliSession(links, source, id, originator) }) }));
+        const listings = CLI_SOURCES.map((source) => ({ source, ...listCliSessions(source, p, { sort: (id, origin) => sortCliSession(links, source, id, origin) }) }));
         const sessions: CliSessionInfo[] = listings
             .flatMap((l) => [...l.sessions, ...l.held])
             .map((s) => ({
@@ -1953,8 +1958,8 @@ export class Engine {
         const entry = findCliSession(source, p, id);
         if (!entry) throw new RpcError(`No ${name} session ${id} in ${p}`, "not_found");
         const links = cavvyLinks(this.aliasesOf(p, [entry.cwd]));
-        // A run of Cavvy's own sub-agents isn't offered, so it isn't imported either.
-        if (sortCliSession(links, source, entry.id, entry.originator) === "hidden") throw new RpcError(`No ${name} session ${id} in ${p}`, "not_found");
+        // One that isn't offered (a run of Cavvy's own, another program's, a copy) isn't imported either.
+        if (sortCliSession(links, source, entry.id, entry) === "hidden") throw new RpcError(`No ${name} session ${id} in ${p}`, "not_found");
         const existing = links.held.get(linkKey(source, entry.id));
         if (existing) {
             while (this.closing.has(existing)) await this.afterClosing(existing);
