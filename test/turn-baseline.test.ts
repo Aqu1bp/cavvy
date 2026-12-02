@@ -1616,4 +1616,59 @@ describe("table of cases — all four surfaces agree", () => {
         const turn = await snapshots.changes({ scope: "turn", turnId: 1 });
         expect([turn.files.map((f) => [f.path, f.added, f.removed]), turn.setAside]).toEqual([[], "Excludes changes from a merge."]);
     });
+
+    test("60. the session's commit on a branch it left, merged by hand into another branch that the folder's branch is then fast-forwarded to: its lines are the session's again", async () => {
+        // The folder's branch as the other one began, and ahead of it.
+        for (const ahead of [false, true]) {
+            const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\n", "c.txt": "c1\n", "d.txt": "d1\n" });
+            git(cwd, ["switch", "-q", "-c", "feature"]);
+            write(cwd, "f.txt", "f1\n");
+            git(cwd, ["add", "-A"]);
+            git(cwd, ["commit", "-q", "-m", "Feature"]);
+            git(cwd, ["switch", "-q", "main"]);
+            if (ahead) {
+                write(cwd, "d.txt", "d1\nd2\n");
+                git(cwd, ["commit", "-q", "-am", "More on main"]);
+            }
+            await snapshots.begin(1, "commit on a branch, back to main");
+            git(cwd, ["checkout", "-q", "-b", "mine"]);
+            write(cwd, "a.txt", "a1\na2\nt\n");
+            git(cwd, ["commit", "-q", "-am", "t"]);
+            git(cwd, ["checkout", "-q", "main"]);
+            await snapshots.end();
+            git(cwd, ["checkout", "-q", "feature"]);
+            git(cwd, ["merge", "-q", "--no-edit", "mine"]);
+            git(cwd, ["checkout", "-q", "main"]);
+            git(cwd, ["merge", "-q", "--ff-only", "feature"]);
+            await snapshots.begin(2, "another file");
+            write(cwd, "c.txt", "c1\nt2\n");
+            await snapshots.end();
+            const session = await snapshots.changes({ scope: "session" });
+            expect([ahead, session.files.map((f) => [f.path, f.added, f.removed])]).toEqual([ahead, [["a.txt", 1, 0], ["c.txt", 1, 0]]]);
+            // Away from it by hand, and the lines aren't in the folder: not listed.
+            git(cwd, ["checkout", "-q", "--detach", "HEAD~1"]);
+            await snapshots.begin(3, "look");
+            await snapshots.end();
+            const away = await snapshots.changes({ scope: "session" });
+            expect([ahead, away.files.map((f) => [f.path, f.added, f.removed])]).toEqual([ahead, [["c.txt", 1, 0]]]);
+        }
+    });
+
+    test("61. the session's lines merged in by hand, one of them then changed by hand: that one is the person's now, the others the session's still", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\na3\na4\na5\na6\n", "c.txt": "c1\n" });
+        await snapshots.begin(1, "commit on a branch, back to main");
+        git(cwd, ["checkout", "-q", "-b", "mine"]);
+        write(cwd, "a.txt", "a1\na two (turn)\na3\na4\na5\na6\nt\n");
+        git(cwd, ["commit", "-q", "-am", "t"]);
+        git(cwd, ["checkout", "-q", "main"]);
+        await snapshots.end();
+        git(cwd, ["merge", "-q", "mine"]);
+        write(cwd, "a.txt", "a1\na two (turn)\na3\na4\na5\na6\nt changed by hand\n");
+        git(cwd, ["commit", "-q", "-am", "By hand"]);
+        await snapshots.begin(2, "another file");
+        write(cwd, "c.txt", "c1\nt2\n");
+        await snapshots.end();
+        const session = await snapshots.changes({ scope: "session" });
+        expect(session.files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 1], ["c.txt", 1, 0]]);
+    });
 });

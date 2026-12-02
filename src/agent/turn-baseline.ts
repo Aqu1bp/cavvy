@@ -86,9 +86,9 @@ export interface BroughtMove {
     /** The commit the turn's own commits in `base` were made on top of (unset when it holds none). */
     baseRoot?: string;
     /**
-     * With `between`: commits that hold the turns' own (each made on its `root`) and that the person moved the folder
-     * away from (`old`) or brought it to, merged in or rebased onto (`now`) in that stretch. Their lines went or came
-     * with the commit and are the turns' still: each side is read without them.
+     * With `between`: the commit HEAD was on as that stretch began (`old`) and as it ended (`now`), where it holds the
+     * turns' own lines (those of commits made on its `root`). They went or came with the commit and are the turns'
+     * still: each side is read without them.
      */
     gapStrip?: { old?: Held; now: Held[] };
     /**
@@ -116,13 +116,6 @@ export interface BroughtMove {
      */
     between?: ReadonlyMap<string, TreeChange>;
     /**
-     * With `between`: commits the person made in that stretch, and the files among `between`'s that changed only after
-     * them (`paths`), or before and after (`part`: each as the last of the commits has it). Such a commit holds the
-     * first as they were before the stretch, and the second with only what the commit has of the change; not as after
-     * the stretch, which is what it holds of the others (`owns` on the next move).
-     */
-    heldBefore?: { commits: readonly string[]; paths: readonly string[]; part?: readonly (readonly [string, Entry | undefined])[] };
-    /**
      * The move made the commit `makes` out of `onto`, which holds the turn's own commits on `root`: a merge made on
      * them, or their rebase. What `makes` would hold of a file had the turn written nothing is worked out with the
      * move: what `onto` would, with what the move brought in. Not the start state as the move leaves it, which has
@@ -136,6 +129,14 @@ export interface BroughtMove {
      */
     settleOnly?: true;
     gap?: number;
+    /** With `gap`: where it came among everything read, for its place among the person's commits there (HandCommit.order). */
+    order?: number;
+    /**
+     * With `between`: the stretch up to a commit the person made (`makes`, on `onto`). The files it changed are in the
+     * commit as the folder had them then: what it would hold of them had the turns written nothing is the start state
+     * as this leaves it. Its other files it holds as `onto` does.
+     */
+    handMade?: { makes: string; onto: string };
 }
 
 /** One of the turn's own commits, and where among the moves it was made: before the move at index `before`. */
@@ -296,8 +297,6 @@ async function isAncestor(cwd: string, ancestor: string, descendant: string, dea
  * Classifies a chronological sequence of HEAD reflog entries into external `BroughtMove` transitions
  * (and records any commits made by the turn itself).
  */
-/** The commits among `entries`: what was made where HEAD was, not brought in. */
-export const commitsIn = (entries: readonly ReflogEntry[]) => entries.filter((e) => OWN_COMMIT.test(e.msg) && !isZero(e.from) && e.from !== e.to);
 /** A merge that made a commit: not a fast-forward, nor a step of a rebase. */
 const mergeMade = (e: ReflogEntry) => /^(?:merge|pull)\b|^commit \(merge\):/.test(e.msg) && !/: Fast-forward$/.test(e.msg) && !REBASE_START.test(e.msg) && !REBASE_STEP.test(e.msg);
 /** Where the person moved HEAD between two turns, among `entries`: commits, merges, rebases, switches, resets. Each marked as after the turn `gap`. */
@@ -306,13 +305,12 @@ export interface Held {
     commit: string;
     root: string;
 }
-/** Where the person took the folder in a stretch between two turns: from, to (a switch or a fast-forward), and what was merged in, rebased onto or reset to since. */
-export interface GapMoves {
-    from: string;
-    fromRoot?: string;
-    at: string;
-    atRoot?: string;
-    took: Held[];
+/** A commit the person made between two turns: on which commit, after which turn, and where among what's read (BroughtMove.order). */
+export interface HandCommit {
+    commit: string;
+    on: string;
+    gap: number;
+    order: number;
 }
 
 export const madeIn = (entries: readonly ReflogEntry[], gap: (e: ReflogEntry) => number): ReflogEntry[] =>
@@ -322,23 +320,23 @@ export const madeIn = (entries: readonly ReflogEntry[], gap: (e: ReflogEntry) =>
  * Entries with `gap` are where the person moved HEAD between the turns (madeIn), in their place among the turns'. A
  * commit of theirs holds what the folder had then, the turns' own lines with it, and so does a merge or a rebase made on
  * one: where a move takes a side "without the turns' own commits" (`root`, `baseRoot`), it's without these too. Nothing
- * of theirs brings anything in here: what it did to the folder is among what changed between the turns. `gaps` says
- * where they took the folder in each stretch and what they merged in, for the turns' own lines that came or went with
- * it to be read out of what changed (BroughtMove.gapStrip).
+ * of theirs brings anything in here: what it did to the folder is among what changed between the turns. `hand` lists
+ * their commits, and `held` says of a commit whether it holds the turns' own lines and from which commit on: for those
+ * to be read out of what changed in the folder as HEAD was moved to or from it (BroughtMove.gapStrip).
  */
 export async function classifyReflogMoves(
     cwd: string,
     entries: readonly ReflogEntry[],
     deadline: number,
     pin?: { gitDir: string; real: string },
-): Promise<{ moves: BroughtMove[]; ownCommits: [string, string][]; owns: OwnCommit[]; gaps: Map<number, GapMoves> }> {
+): Promise<{ moves: BroughtMove[]; ownCommits: [string, string][]; owns: OwnCommit[]; hand: HandCommit[]; held: (commit: string) => Held | undefined }> {
     const moves: BroughtMove[] = [];
     const ownCommits: [string, string][] = [];
     const owns: OwnCommit[] = [];
-    const gaps = new Map<number, GapMoves>();
+    const hand: HandCommit[] = [];
     /** Its own commits since the last move: the next one's (BroughtMove.owns). */
     let since: string[] = [];
-    if (!entries.length) return { moves, ownCommits, owns, gaps };
+    if (!entries.length) return { moves, ownCommits, owns, hand, held: () => undefined };
 
     const visited = new Set<string>();
     const created = new Set<string>();
@@ -358,64 +356,31 @@ export async function classifyReflogMoves(
     /** A move of the entry `e`: its turn, and (on its first) where HEAD was. */
     let left: ReflogEntry | undefined;
     const add = (e: ReflogEntry, move: BroughtMove, from = e.from) => {
-        moves.push({ ...move, ...(left !== e ? { leaves: from } : {}), ...(e.rangeIndex !== undefined ? { rangeIndex: e.rangeIndex } : {}), ...(since.length ? { owns: since } : {}) });
+        moves.push({ ...move, ...(left !== e ? { leaves: from } : {}), ...(e.rangeIndex !== undefined ? { rangeIndex: e.rangeIndex } : {}), ...(since.length ? { owns: since } : {}), ...(move.gap !== undefined ? { order: entries.indexOf(e) } : {}) });
         since = [];
         left = e;
     };
     const rootsOf = (base: string, theirs: string) => ({ ...(rootOf(theirs) !== theirs ? { root: rootOf(theirs) } : {}), ...(rootOf(base) !== base ? { baseRoot: rootOf(base) } : {}) });
     const roots = (e: ReflogEntry) => rootsOf(e.from, e.to);
-    /** The stretch between turns `e` is of, from where HEAD was as it began. */
-    const gapOf = (e: ReflogEntry) => {
-        let g = gaps.get(e.gap!);
-        if (!g) gaps.set(e.gap!, (g = { from: e.from, ...(rootOf(e.from) !== e.from ? { fromRoot: rootOf(e.from) } : {}), at: e.from, ...(rootOf(e.from) !== e.from ? { atRoot: rootOf(e.from) } : {}), took: [] }));
-        return g;
-    };
-    /** In it, `c` merged in, rebased onto or reset to: with the turns' own commits, where it holds some. */
-    const took = (e: ReflogEntry, c: string) => {
-        if (rootOf(c) !== c) gapOf(e).took.push({ commit: c, root: rootOf(c) });
-    };
-    /** A commit made in a stretch (by a commit, a merge, a rebase) stands where the one it was made from stood. */
-    const stood = new Map<string, string>();
-    const stays = (e: ReflogEntry, from: string, to: string) => stood.set(`${e.gap}:${to}`, stood.get(`${e.gap}:${from}`) ?? from);
-    /** In it, the folder switched or fast-forwarded to `c`. */
-    const wentTo = (e: ReflogEntry, c: string) => {
-        const g = gapOf(e);
-        const at = stood.get(`${e.gap}:${c}`) ?? c;
-        if (at === g.at) return;
-        g.at = at;
-        g.took = [];
-        if (rootOf(at) !== at) g.atRoot = rootOf(at);
-        else delete g.atRoot;
-    };
-
     for (let i = 0; i < entries.length && moves.length < MAX_TRANSITIONS; i++) {
         const e = entries[i]!;
-        if (e.gap !== undefined) gapOf(e);
         if (e.gap !== undefined && !REBASE_START.test(e.msg)) {
             if (REBASE_STEP.test(e.msg) || e.from === e.to) continue;
             if (OWN_COMMIT.test(e.msg)) {
                 handOn.set(e.to, e.from);
-                stays(e, e.from, e.to);
-            } else if (/^reset:/.test(e.msg)) {
-                took(e, e.to);
-                stays(e, e.from, e.to);
+                hand.push({ commit: e.to, on: e.from, gap: e.gap, order: i });
             } else if (mergeMade(e)) {
                 // No commit known to hold the turns' lines: nor does this one.
                 if (!madeOn.size && !handOn.size && !mergedOn.size) continue;
                 const parents = await parentsOf(cwd, e.to, deadline, pin);
-                if (parents.length < 2 || parents[0] !== e.from) {
-                    wentTo(e, e.to);
-                    continue;
-                }
-                stays(e, e.from, e.to);
-                for (let p = 1; p < parents.length; p++) took(e, parents[p]!);
+                if (parents.length < 2 || parents[0] !== e.from) continue;
                 if (rootOf(e.from) === e.from && !parents.some((pk) => rootOf(pk) !== pk)) continue;
                 for (let p = 1; p < parents.length && moves.length < MAX_TRANSITIONS; p++) {
                     const mb = await mergeBase(cwd, e.from, parents[p]!, deadline, pin);
                     if (mb && mb !== parents[p]) add(e, { kind: "merge", base: mb, theirs: parents[p]!, restrict: [e.from, e.to], ...rootsOf(mb, parents[p]!), settles: { makes: e.to, onto: e.from, root: rootOf(e.from) }, settleOnly: true, gap: e.gap });
                 }
                 mergedOn.set(e.to, e.from);
-            } else wentTo(e, e.to);
+            }
             continue;
         }
         if (isZero(e.from)) {
@@ -453,10 +418,6 @@ export async function classifyReflogMoves(
                 // By hand between turns: what it did to the folder is among what changed between them. Only what the
                 // commits it made hold is worked out, and the turns' lines it brought are taken out again.
                 const byHand = e.gap !== undefined ? { settleOnly: true as const, gap: e.gap } : {};
-                if (e.gap !== undefined) {
-                    took(e, rOnto);
-                    stays(e, rStart, finalTo);
-                }
                 const rebased = e.gap === undefined && finalTo !== rStart ? { rebased: { from: rStart, to: finalTo, clean: !entries.slice(i0, endIdx + 1).some((s) => /\((?:continue|skip|edit|squash|fixup|reword)\):/.test(s.msg)), ...(rootOf(rStart) !== rStart ? { root: rootOf(rStart) } : {}) } } : {};
                 if (e.gap !== undefined && !held) {
                     // Nothing of the turns' in what it made.
@@ -544,7 +505,7 @@ export async function classifyReflogMoves(
         visited.add(e.to);
     }
 
-    return { moves, ownCommits, owns, gaps };
+    return { moves, ownCommits, owns, hand, held: (c) => (rootOf(c) !== c ? { commit: c, root: rootOf(c) } : undefined) };
 }
 
 /**
@@ -804,26 +765,28 @@ export async function transportBaseline(o: {
     /** The start state as each of the turn's own commits was made (BroughtMove.owns). */
     const madeAt = new Map<string, Map<string, BaselineEntry>>();
     /** A file as one of its own commits would hold it had the turn written nothing; `otherwise` where that isn't known. */
-    /** BroughtMove.heldBefore, per commit. */
-    const heldEarlier = new Map<string, Map<string, Entry | undefined>>();
     /** BroughtMove.settles, per commit made: the files worked out, the rest as `onto` would hold them. */
     const settled = new Map<string, { onto: string; files: Map<string, Entry | undefined> }>();
     /** Files a move settles as the start state comes out of it: set once it has. */
     let settle: (() => void) | undefined;
-    const heldBy = (commit: string, p: string, otherwise: Entry | undefined): Entry | undefined => {
+    /** What `commit` would hold of `p` had the turn written nothing; or the commit that says, where it's none of the turn's: that one holds it as it is. */
+    const heldAt = (commit: string, p: string): { entry: Entry | undefined } | { at: string } => {
         // Not for ever: a rebase there and back within a second makes the very commit it began from again.
-        for (let c = commit, n = 0; n < 1024; n++) {
-            const earlier = heldEarlier.get(c);
-            if (earlier?.has(p)) return earlier.get(p);
+        let c = commit;
+        for (let n = 0; n < 1024; n++) {
             const made = settled.get(c);
             if (!made) {
                 const then = madeAt.get(c);
-                return then ? (then.has(p) ? then.get(p)!.entry : startOf.get(p)) : otherwise;
+                return then ? { entry: then.has(p) ? then.get(p)!.entry : startOf.get(p) } : { at: c };
             }
-            if (made.files.has(p)) return made.files.get(p);
+            if (made.files.has(p)) return { entry: made.files.get(p) };
             c = made.onto;
         }
-        return otherwise;
+        return { at: c };
+    };
+    const heldBy = (commit: string, p: string, otherwise: Entry | undefined): Entry | undefined => {
+        const held = heldAt(commit, p);
+        return "at" in held ? otherwise : held.entry;
     };
 
     const loadBlobs = async (oids: readonly string[], env: Record<string, string>): Promise<void> => {
@@ -878,6 +841,14 @@ export async function transportBaseline(o: {
         if (move.owns) {
             const now = new Map(baseline);
             for (const commit of move.owns) madeAt.set(commit, now);
+        }
+        if (move.handMade && move.between) {
+            // The files the person's commit changed: it holds them as the start state has them once this is carried.
+            if (!settled.has(move.handMade.makes)) settled.set(move.handMade.makes, { onto: move.handMade.onto, files: new Map() });
+            const files = settled.get(move.handMade.makes)!.files, paths = [...move.between.keys()];
+            settle = () => {
+                for (const p of paths) files.set(p, baseline.get(p)?.entry);
+            };
         }
         if (move.between || move.rangeIndex !== turnOf) leftAt.clear();
         turnOf = move.rangeIndex;
@@ -1095,18 +1066,22 @@ export async function transportBaseline(o: {
         }
         if (move.between && move.gapStrip) {
             // By hand between turns likewise: the folder as it was and as it is, each without the turns' own lines that
-            // the commit it was on, and the ones it was taken to or took in, hold.
+            // the commit HEAD was on then holds.
             const sides = new Map<string, TreeChange>();
             const without = async (side: "old" | "now", held: Held) => {
                 for (const [p, d] of await treeDiff(held.root, held.commit)) {
                     const inc = sides.get(p) ?? raw.get(p);
                     if (!inc) continue;
-                    const lines = heldBy(held.commit, p, d.old);
+                    // Where what it holds comes down to a commit that's none of the turns', and not the one they
+                    // began on: as that commit has the file.
+                    const from = heldAt(held.commit, p);
+                    const lines = "entry" in from ? from.entry : from.at === held.root || from.at === held.commit ? d.old : (await entriesAt(o.root, from.at, [p], o.deadline, o.pin)).get(p);
                     if (sameEntry(lines, d.now)) continue;
                     const oids = [inc[side], d.now, lines].flatMap((x) => (x && isFileMode(x.mode) ? [x.oid] : []));
                     await loadBlobs(oids, o.readEnv);
                     await loadBlobs(oids, repoEnv);
-                    const merged = tryMerge(d.now, { entry: inc[side] }, lines, false);
+                    // Where the person changed some of those lines since, they're the person's: the rest come out.
+                    const merged = tryMerge(d.now, { entry: inc[side] }, lines, false) ?? tryMerge(d.now, { entry: inc[side] }, lines, false, true);
                     if (merged) sides.set(p, { ...inc, [side]: merged.entry });
                 }
             };
@@ -1146,20 +1121,6 @@ export async function transportBaseline(o: {
         if (!move.between && !move.settleOnly && paths.length && (incoming === raw || paths.some((p) => !sameEntry(incoming.get(p)!.old, incoming.get(p)!.now)))) {
             applied.push(move.kind);
             for (const p of paths) moved.add(p);
-        }
-        if (move.heldBefore) {
-            const was = new Map(move.heldBefore.paths.filter((p) => baseline.has(p)).map((p) => [p, baseline.get(p)!.entry]));
-            for (const [p, theirs] of move.heldBefore.part ?? []) {
-                const cur = baseline.get(p), inc = raw.get(p);
-                if (!cur || !inc) continue;
-                const oids = [cur.entry, inc.old, theirs].flatMap((x) => (x && isFileMode(x.mode) ? [x.oid] : []));
-                await loadBlobs(oids, o.readEnv);
-                await loadBlobs(oids, repoEnv);
-                // Not merged: as after the stretch (the next move's `owns`).
-                const merged = tryMerge(inc.old, cur, theirs, false);
-                if (merged) was.set(p, merged.entry);
-            }
-            for (const commit of move.heldBefore.commits) heldEarlier.set(commit, was);
         }
         if (move.settles && settled.has(move.settles.makes)) {
             const { makes, onto, root } = move.settles;
@@ -1233,7 +1194,8 @@ export async function transportBaseline(o: {
                 // commit made since and stayed on its branch: it has nothing uncommitted in it now.
                 const since = [...baseline.keys()].filter((p) => !incoming.has(p) && !sameEntry(baseline.get(p)!.entry, back.baseline.has(p) ? back.baseline.get(p)!.entry : startOf.get(p)));
                 const has = since.length && since.length <= 4096 ? await entriesAt(o.root, move.theirs, since, o.deadline, o.pin) : undefined;
-                for (const p of has ? since : []) if (sameEntry(baseline.get(p)!.entry, has!.get(p))) kept.push([p, baseline.get(p)!]);
+                // (As that commit would hold it had the turn written nothing: it may be one of the session's own.)
+                for (const p of has ? since : []) if (sameEntry(baseline.get(p)!.entry, heldBy(move.theirs, p, has!.get(p)))) kept.push([p, baseline.get(p)!]);
                 baseline.clear();
                 for (const [p, b] of back.baseline) baseline.set(p, b);
                 for (const [p, b] of kept) baseline.set(p, b);

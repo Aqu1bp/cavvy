@@ -19,7 +19,7 @@ import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT } from "../server/diffs";
 import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
 import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, placeBaselines, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
-import { classifyReflogMoves, commitsIn, diffTreeEntries, madeIn, nonByteComparable, normalizeLf, readReflogEntries, reflogStamp, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type BroughtMove, type ReflogEntry, type ResetDecision, type TreeChange } from "./turn-baseline";
+import { classifyReflogMoves, diffTreeEntries, madeIn, nonByteComparable, normalizeLf, readReflogEntries, reflogStamp, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type BroughtMove, type ReflogEntry, type ResetDecision, type TreeChange } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -1286,43 +1286,64 @@ export class TurnSnapshots {
                         }),
                     }), (e) => e.rangeIndex ?? 0)
                     : [];
-                const byHand = commitsIn(byPerson);
-                // Such a commit holds a file as the stretch left it only where it took the stretch's change to it: a file
-                // changed after the commit (not in it, or in it as the turn before left it), it holds as it was before.
-                const held = new Map<BroughtMove, BroughtMove>();
-                for (const b of between) {
-                    const mine = byHand.filter((e) => e.gap === turns.indexOf(b.after));
-                    if (!mine.length) continue;
-                    // From where HEAD was as the stretch began: what a merge made before the commit brought is in it too.
-                    const took = await diffTreeEntries(start.root, byPerson.find((e) => e.gap === mine[0]!.gap)!.from, mine.at(-1)!.to, deadline);
-                    const paths: string[] = [], part: [string, Entry | undefined][] = [];
-                    for (const [p, d] of b.move.between!) {
-                        const has = took.get(p);
-                        if (!has || sameEntry(has.now, d.old)) paths.push(p);
-                        else if (!sameEntry(has.now, d.now)) part.push([p, has.now]);
-                    }
-                    if (paths.length || part.length) held.set(b.move, { ...b.move, heldBefore: { commits: mine.map((e) => e.to), paths, part } });
-                }
                 // Each turn's moves and its own commits as they came, then what changed before the next one began.
                 const at = (i: number | undefined) => turns.indexOf(trackedTurns[i ?? 0]!);
                 // Read in that order too: each turn's entries, then what was made by hand after it.
                 const inOrder = byPerson.length ? [...entries.map((e) => ({ e, k: at(e.rangeIndex) * 2 })), ...byPerson.map((e) => ({ e, k: e.gap! * 2 + 1 }))].sort((x, y) => x.k - y.k).map((x) => x.e) : entries;
-                const classified = entries.length ? await classifyReflogMoves(start.root, inOrder, deadline) : { moves: [], ownCommits: [], owns: [], gaps: undefined };
-                // Where the person took the folder to another commit in a stretch, or merged one in: each side of what
-                // changed in it is read without the turns' own lines such a commit holds.
-                const without = (gap: number, move: BroughtMove): BroughtMove => {
-                    const g = classified.gaps?.get(gap);
-                    if (!g) return move;
-                    const went = g.at !== g.from;
-                    const old = went && g.fromRoot ? { commit: g.from, root: g.fromRoot } : undefined;
-                    const now = [...(went && g.atRoot ? [{ commit: g.at, root: g.atRoot }] : []), ...g.took];
-                    return old || now.length ? { ...move, gapStrip: { ...(old ? { old } : {}), now } } : move;
-                };
+                const classified = entries.length ? await classifyReflogMoves(start.root, inOrder, deadline) : { moves: [], ownCommits: [], owns: [], hand: [], held: () => undefined };
+                // A stretch between two turns, in steps: up to each commit the person made in it, then to the next
+                // turn's start. A commit of theirs has the files it changed as the folder had them then, so what
+                // changed in a file is read from the last such commit on (or from the stretch's start) to the next.
+                // Each side without the turns' own lines that the commit HEAD was on then holds: what the person's
+                // moves of HEAD brought or took away of those isn't a change of the person's.
+                const stretches: { key: [number, number, number]; move: BroughtMove }[] = [];
+                for (let i = 0; i + 1 < turns.length; i++) {
+                    const a = turns[i]!.end, b = turns[i + 1]!.start;
+                    const changed = between.find((x) => x.after === turns[i])?.move.between;
+                    const mine = byPerson.filter((e) => e.gap === i);
+                    const hand = a?.tree && b.tree ? classified.hand.filter((h) => h.gap === i) : [];
+                    if (!changed && !hand.length) continue;
+                    const from = mine[0]?.from, to = mine.at(-1)?.to;
+                    const diffs = await Promise.all(hand.map((h) => diffTreeEntries(start.root!, h.on, h.commit, deadline)));
+                    const skip = (p: string) => Object.hasOwn(a!.skipped, p) || Object.hasOwn(b.skipped, p);
+                    // A file such a commit changed that the two turns' captures have alike: as the first has it.
+                    const more = [...new Set(diffs.flatMap((d) => [...d.keys()]))].filter((p) => !changed?.has(p) && !skip(p));
+                    const alike = more.length ? await this.entriesIn(a!, more) : new Map<string, Entry | undefined>();
+                    /** The file as last seen: in which commit of the person's, and how. */
+                    const seen = new Map<string, { commit: string; entry: Entry | undefined }>();
+                    const was = (p: string) => (seen.has(p) ? seen.get(p)!.entry : changed?.has(p) ? changed.get(p)!.old : alike.get(p));
+                    const step = (files: ReadonlyMap<string, TreeChange>, now: string | undefined, key: number, handMade?: { makes: string; onto: string }) => {
+                        // Files last seen at the same commit together: its lines of the turns' come out of them alike.
+                        const by = new Map<string, Map<string, TreeChange>>();
+                        for (const [p, d] of files) {
+                            const at = seen.get(p)?.commit ?? from ?? "";
+                            if (!by.has(at)) by.set(at, new Map());
+                            by.get(at)!.set(p, d);
+                        }
+                        for (const [at, part] of by) {
+                            const old = at && now && at !== now ? classified.held(at) : undefined, then = at && now && at !== now ? classified.held(now) : undefined;
+                            stretches.push({ key: [i, 1, key], move: { kind: "merge", base: "", theirs: "", between: part, ...(old || then ? { gapStrip: { ...(old ? { old } : {}), now: then ? [then] : [] } } : {}), ...(handMade ? { handMade } : {}) } });
+                        }
+                    };
+                    hand.forEach((h, j) => {
+                        const files = new Map<string, TreeChange>();
+                        for (const [p, d] of diffs[j]!) if (!skip(p)) files.set(p, { path: p, old: was(p), now: d.now });
+                        if (files.size) step(files, h.on, h.order, { makes: h.commit, onto: h.on });
+                        // One that changed no file holds every file as the commit it was made on does.
+                        else stretches.push({ key: [i, 1, h.order], move: { kind: "merge", base: "", theirs: "", between: files, handMade: { makes: h.commit, onto: h.on } } });
+                        for (const [p, d] of files) seen.set(p, { commit: h.commit, entry: d.now });
+                    });
+                    const last = new Map<string, TreeChange>();
+                    for (const p of new Set([...(changed?.keys() ?? []), ...seen.keys()])) {
+                        const old = was(p), now = changed?.has(p) ? changed.get(p)!.now : alike.get(p);
+                        if (!sameEntry(old, now)) last.set(p, { path: p, old, now });
+                    }
+                    if (last.size) step(last, to, Number.MAX_SAFE_INTEGER);
+                }
                 const events: { key: [number, number, number]; move?: BroughtMove; own?: string }[] = [
-                    ...classified.moves.map((move, i) => ({ key: (move.gap !== undefined ? [move.gap, 1, 1024 + i] : [at(move.rangeIndex), 0, i]) as [number, number, number], move })),
+                    ...classified.moves.map((move, i) => ({ key: (move.gap !== undefined ? [move.gap, 1, move.order ?? 0] : [at(move.rangeIndex), 0, i]) as [number, number, number], move })),
                     ...classified.owns.map((o) => ({ key: [at(o.rangeIndex), 0, o.before - 0.5] as [number, number, number], own: o.commit })),
-                    ...between.map((b) => ({ key: [turns.indexOf(b.after), 1, 0] as [number, number, number], move: without(turns.indexOf(b.after), held.get(b.move) ?? b.move) })),
-                    ...byHand.map((e, i) => ({ key: [e.gap!, 1, 1 + i] as [number, number, number], own: e.to })),
+                    ...stretches,
                 ].sort((x, y) => x.key[0] - y.key[0] || x.key[1] - y.key[1] || x.key[2] - y.key[2]);
                 const moves: BroughtMove[] = [];
                 let made: string[] = [];
