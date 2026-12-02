@@ -22,7 +22,7 @@ import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
-import { basename, join } from "path";
+import { basename, dirname, join } from "path";
 import { localFolderOf, sharedLocal } from "../config/shared-local";
 import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
@@ -3814,7 +3814,7 @@ export class Runtime {
             if (this.claimed.has(key) || (forked !== undefined && w.at < forked) || !this.session.made.some((m) => sameMade(m, w))) continue;
             this.claimed.add(key);
             // A session that had taken it for its own (it printed its name) shows where its work is again.
-            if (await claim(w.gitDir, this.id, rank)) this.engine.worktreeClaimed(this);
+            if (await claim(w.gitDir, this.id, rank, this.keptIn)) this.engine.worktreeClaimed(this);
         }
     }
 
@@ -3850,10 +3850,20 @@ export class Runtime {
         return out;
     }
 
-    /** The worktree whose entry is `gitDir` says another session made it; `rank`: how much this one's calls say it did. */
+    /** The folder the session's file is kept in, by name: what its worktrees' notes say (claim), and where a note that names none is looked for. */
+    private get keptIn(): string {
+        return basename(dirname(this.session.path));
+    }
+
+    /**
+     * The worktree whose entry is `gitDir` says another session made it; `rank`: how much this one's calls say it did.
+     * Not a session this Cavvy home doesn't have (deleted, or another home's): its note counts as none, so what a
+     * command does there is listed, as where no session made the worktree.
+     */
     private async madeByAnother(gitDir: string, rank: MadeRank | 0 = 0): Promise<boolean> {
         const by = await madeBySession(gitDir);
         if (by === undefined || by.id === this.id || by.id === this.side?.of || this.engine.sideChatOf(by.id, this.id)) return false;
+        if (!(await this.engine.sessionHere(by.id, by.keptIn ?? this.keptIn))) return false;
         // The first keeps it, unless this one's calls say more (it asked for it, where the other only printed its name).
         return by.rank >= rank;
     }

@@ -568,6 +568,37 @@ describe("in the app", () => {
         for (const rt of [own.rt, shared.rt]) await until(() => rt.session.messages.length > 0 && !rt.busy);
     }, 30_000);
 
+    test("a session started by another is at the starter's commit, whatever worktree.baseRef says", async () => {
+        const repo = realpathSync(createDemoProject(tempDir("peers-fresh-")));
+        const origin = join(dirname(repo), `${basename(repo)}-origin.git`);
+        dirs.push(repo, origin);
+        const git = (...args: string[]) => {
+            const r = Bun.spawnSync(["git", "-c", "user.name=Demo", "-c", "user.email=demo@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+            expect(r.exitCode).toBe(0);
+            return r.stdout.toString().trim();
+        };
+        // The project has new worktrees start at origin/HEAD, and the starter is a commit ahead of it (not pushed).
+        mkdirSync(join(repo, ".cavvy"), { recursive: true });
+        writeFileSync(join(repo, ".cavvy", "settings.json"), JSON.stringify({ worktree: { baseRef: "fresh" } }));
+        for (const args of [["add", "-A"], ["commit", "-q", "-m", "Worktrees from origin"], ["clone", "-q", "--bare", repo, origin], ["remote", "add", "origin", origin], ["fetch", "-q", "origin"], ["remote", "set-head", "origin", "--auto"]]) git(...args);
+        writeFileSync(join(repo, "unpushed.txt"), "not pushed\n");
+        for (const args of [["add", "-A"], ["commit", "-q", "-m", "Not pushed"]]) git(...args);
+        expect(git("rev-parse", "refs/remotes/origin/HEAD")).toBe(git("rev-parse", "HEAD~1"));
+        (await import("../src/config/trust")).trustFolder(repo);
+        const a = await engine.createSession(repo, { mode: "bypassPermissions" });
+        await a.ready;
+        expect((await import("../src/config/settings")).worktreeSettings(a.ws.settings).baseRef).toBe("fresh");
+        const r = await startSession(a.toolState.peers, { prompt: "Write the notes.", title: "Notes" });
+        expect(r.isError).toBeFalsy();
+        const rt = engine.runtimes.get(/Started session (\S+)/.exec(r.text)![1]!)!;
+        (client as any).subs.add(rt.id);
+        // As its answer says: the commit the starter is at, with what it committed and hasn't pushed.
+        expect(r.text).toContain(`in ${rt.ws.cwd}, a worktree of its own at this folder's commit`);
+        expect(Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: rt.ws.cwd, stdout: "pipe" }).stdout.toString().trim()).toBe(git("rev-parse", "HEAD"));
+        expect(readFileSync(join(rt.ws.cwd, "unpushed.txt"), "utf-8")).toBe("not pushed\n");
+        await until(() => rt.session.messages.length > 0 && !rt.busy);
+    }, 30_000);
+
     test("a session started by another can't start more, and one starts at most 5 an hour", async () => {
         const a = await engine.createSession(project, { mode: "bypassPermissions" });
         await a.ready;

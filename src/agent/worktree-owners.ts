@@ -334,18 +334,26 @@ export function callText(input: unknown, output: string | undefined): string {
 /** In a worktree's own entry: the session that made it (claim). It goes with the entry, so a worktree made again there is nobody's yet. */
 const MADE_BY = "cavvy-session";
 const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
+/** The folder a session's file is kept in, by its name alone (config/paths.ts projectStateDir). */
+const KEPT_IN = /^[A-Za-z0-9-]{1,120}$/;
 
 /**
  * Notes that session `id` made the worktree whose entry is `gitDir`, for other sessions to know it isn't theirs
  * (madeBySession), with how much its calls say so (`rank`). The first to make it keeps it, but gives way to one whose
- * calls say more. Whether the note is this session's now, written by this call.
+ * calls say more. Whether the note is this session's now, written by this call. `keptIn`: the folder its file is kept
+ * in, by name, for whoever reads the note to tell whether the session is still there with one look.
  */
-export async function claim(gitDir: string, id: string, rank: MadeRank = 3): Promise<boolean> {
+export async function claim(gitDir: string, id: string, rank: MadeRank = 3, keptIn?: string): Promise<boolean> {
     if (!SESSION_ID.test(id)) return false;
-    const file = join(gitDir, MADE_BY), line = `${id} ${rank}\n`;
-    const had = await madeBySession(gitDir);
-    // Written only where there's none (a link there isn't followed).
-    if (!had) return writeFile(file, line, { flag: "wx", mode: 0o600 }).then(() => true, () => false);
+    const file = join(gitDir, MADE_BY), line = `${id} ${rank}${keptIn !== undefined && KEPT_IN.test(keptIn) ? ` ${keptIn}` : ""}\n`;
+    let had = await madeBySession(gitDir);
+    if (!had) {
+        // Written only where there's none (a link there isn't followed).
+        if (await writeFile(file, line, { flag: "wx", mode: 0o600 }).then(() => true, () => false)) return true;
+        // Another's landed since this one looked: it keeps it, unless this one's calls say more.
+        had = await madeBySession(gitDir);
+        if (!had) return false;
+    }
     if (had.rank >= rank) return false;
     // Put in its place whole: never half written, and not through a link left there.
     const next = `${file}.${process.pid}.${Date.now()}`;
@@ -359,10 +367,14 @@ export async function claim(gitDir: string, id: string, rank: MadeRank = 3): Pro
     }
 }
 
-/** The session noted as having made the worktree (claim), and how much its calls said so; undefined when none is. */
-export async function madeBySession(gitDir: string): Promise<{ id: string; rank: MadeRank } | undefined> {
-    const m = /^(\S+)(?: ([1-3]))?$/.exec((await small(join(gitDir, MADE_BY)).catch(() => "")).trim());
-    return m && SESSION_ID.test(m[1]!) ? { id: m[1]!, rank: m[2] === undefined ? 3 : (Number(m[2]) as MadeRank) } : undefined;
+/**
+ * The session noted as having made the worktree (claim), how much its calls said so, and the folder its file is kept
+ * in where the note names one; undefined when none is.
+ */
+export async function madeBySession(gitDir: string): Promise<{ id: string; rank: MadeRank; keptIn?: string } | undefined> {
+    const m = /^(\S+)(?: ([1-3])(?: (\S+))?)?$/.exec((await small(join(gitDir, MADE_BY)).catch(() => "")).trim());
+    if (!m || !SESSION_ID.test(m[1]!)) return undefined;
+    return { id: m[1]!, rank: m[2] === undefined ? 3 : (Number(m[2]) as MadeRank), ...(m[3] !== undefined && KEPT_IN.test(m[3]) ? { keptIn: m[3] } : {}) };
 }
 
 /** `path` is one of `owned` (worktrees' folders as made): as named, or the same folder (sameFolder's test). */

@@ -204,6 +204,29 @@ describe("madeBy", () => {
         }
     });
 
+    test("two sessions note it at once, neither finding a note: the one whose call says more still has it", async () => {
+        const dir = join(realpathSync(tmpdir()), `cavvy-claim-race-${process.pid}-${Date.now()}`);
+        mkdirSync(dir, { recursive: true });
+        try {
+            // The one that asked git for it has looked (no note: its read is back before this goes on), and hasn't written
+            // yet; the note of the one that only printed its name lands in between.
+            const added = claim(dir, "added", 3);
+            Bun.sleepSync(100);
+            writeFileSync(join(dir, "cavvy-session"), "printed 1\n", { flag: "wx" });
+            expect(await added).toBe(true);
+            expect(await madeBySession(dir)).toEqual({ id: "added", rank: 3 });
+            // The other way round, the weaker one finds it taken and leaves it.
+            rmSync(join(dir, "cavvy-session"));
+            const printed = claim(dir, "printed", 1);
+            Bun.sleepSync(100);
+            writeFileSync(join(dir, "cavvy-session"), "added 3\n", { flag: "wx" });
+            expect(await printed).toBe(false);
+            expect(await madeBySession(dir)).toEqual({ id: "added", rank: 3 });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     test("a path that ends at its folder, or its branch, not a folder of that name inside another path", () => {
         expect(namesWorktree("cd /r/wt-pricing && ls", w)).toBe(true);
         expect(namesWorktree('"../wt-pricing"', w)).toBe(true);
@@ -338,7 +361,7 @@ describe("a session's own worktrees", () => {
             expect(by).toBe(a.id);
             // Kept by the first to make it.
             await claim(entry.gitDir, "another-session");
-            expect(await madeBySession(entry.gitDir)).toEqual({ id: a.id, rank: 3 });
+            expect(await madeBySession(entry.gitDir)).toMatchObject({ id: a.id, rank: 3 });
 
             // Another session (it made no worktree) runs a command there that commits: the worktree's session's work, not its.
             const b = await runIn(engine, main, `cd ${own} && echo more > more.txt && git add . && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m more`);
@@ -355,6 +378,44 @@ describe("a session's own worktrees", () => {
             await engine.stop();
         }
     }, 30_000);
+
+    test("a worktree whose session this Cavvy home doesn't have is nobody's; a closed session's is still its", async () => {
+        const { base, main } = repo("gone");
+        // One made from another Cavvy home (its note names a session there), a while ago.
+        const far = join(base, "far");
+        git(main, "worktree", "add", "-q", "-b", "feat/far", far);
+        writeFileSync(join((await madeWorktrees(main)).find((w) => w.path === far)!.gitDir, "cavvy-session"), "20260101-000000-elsewhere 3 some-other-folder\n");
+        await Bun.sleep(1200);
+        const engine = new Engine();
+        const places = async (rt: any) => ((await rt.gitChanges({ scope: "turn", turnId: rt.turnSnapshots().list().at(-1).id })).places ?? []).map((p: { branch: string }) => p.branch);
+        try {
+            // What a command does there is listed, as where no session made the worktree.
+            const b = await runIn(engine, main, `cd ${far} && echo more > more.txt && git add . && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m more`);
+            expect(await places(b.rt)).toEqual(["feat/far"]);
+
+            // One a session here made, closed since: still that session's (its file is looked for where its note says).
+            const own = join(base, "own");
+            const a = await runIn(engine, main, `git worktree add -q -b feat/own ${own} && echo ours > ${join(own, "ours.txt")}`);
+            const entry = (await madeWorktrees(main)).find((w) => w.path === own)!;
+            let by: Awaited<ReturnType<typeof madeBySession>>;
+            const end = Date.now() + 5000;
+            while (!(by = await madeBySession(entry.gitDir)) && Date.now() < end) await Bun.sleep(20);
+            expect(by).toEqual({ id: a.id, rank: 3, keptIn: expect.stringMatching(/^[A-Za-z0-9-]+$/) });
+            await engine.handle(a.c, "session.close", { id: a.id });
+            await until(() => !engine.runtimes.has(a.id));
+            expect(engine.runtimes.has(a.id)).toBe(false);
+            await send(engine, b.c, b.rt, `justrun: echo more > ${join(own, "more.txt")}`);
+            expect(await places(b.rt)).toEqual([]);
+
+            // Deleted: nobody's from then on, though its note stays.
+            await engine.handle(a.c, "session.delete", { id: a.id });
+            expect((await madeBySession(entry.gitDir))?.id).toBe(a.id);
+            await send(engine, b.c, b.rt, `justrun: echo again > ${join(own, "again.txt")}`);
+            expect(await places(b.rt)).toEqual(["feat/own"]);
+        } finally {
+            await engine.stop();
+        }
+    }, 40_000);
 
     test("a session that only listed the worktrees while another made one doesn't take it", async () => {
         const { base, main } = repo("listed");
@@ -376,7 +437,7 @@ describe("a session's own worktrees", () => {
             let by: Awaited<ReturnType<typeof madeBySession>>;
             const end = Date.now() + 5000;
             while (!((by = await madeBySession(entry.gitDir))?.id === a.rt.id && by.rank === 3) && Date.now() < end) await Bun.sleep(20);
-            expect(by).toEqual({ id: a.rt.id, rank: 3 });
+            expect(by).toMatchObject({ id: a.rt.id, rank: 3 });
             await until(() => a.rt.view.state.workedIn?.path === own && b.rt.view.state.workedIn === undefined);
             expect(a.rt.view.state.workedIn).toEqual({ path: own, branch: "feat/own" });
             expect(b.rt.view.state.workedIn).toBeUndefined();

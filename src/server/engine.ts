@@ -28,6 +28,7 @@ import { RpcError } from "./rpc-error";
 export { RpcError };
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
+import { lstat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
@@ -639,6 +640,22 @@ export class Engine {
     /** Session `id` is a side chat of session `of`, open now. */
     sideChatOf(id: string, of: string): boolean {
         return this.runtimes.get(id)?.side?.of === of;
+    }
+
+    /** Sessions found saved in this Cavvy home (sessionHere), while the server runs: none is looked for twice. */
+    private sessionsHere = new Set<string>();
+
+    /**
+     * Session `id` is one of this Cavvy home's: open now, or saved in the folder named `keptIn` (as a worktree's note
+     * of who made it says, worktree-owners.ts claim). Not one deleted since, or another Cavvy home's. One file is
+     * looked for, once; no folder is listed.
+     */
+    async sessionHere(id: string, keptIn: string): Promise<boolean> {
+        if (this.runtimes.has(id) || this.sessionsHere.has(id)) return true;
+        if (!/^[A-Za-z0-9_-]+$/.test(id) || !/^[A-Za-z0-9-]{1,120}$/.test(keptIn)) return false;
+        const found = await lstat(join(paths.projectsDir(), keptIn, `${id}.jsonl`)).then((st) => st.isFile(), () => false);
+        if (found) this.sessionsHere.add(id);
+        return found;
     }
 
     /** Worktrees being removed (real paths): no session opens in them meanwhile. */
@@ -1597,7 +1614,8 @@ export class Engine {
 
     /**
      * A new session in a worktree of its own: on no branch (its agent makes one, OWN_WORKTREE_NOTE), at the folder's
-     * commit (or origin/HEAD, as the `worktree.baseRef` setting says), named from `about` (its first message), where
+     * commit (or origin/HEAD, as the `worktree.baseRef` setting says; always the folder's for one another session's
+     * agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
      * `cavvy --worktree` puts one.
      * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
      * start leaves no worktree behind.
@@ -1607,7 +1625,8 @@ export class Engine {
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
         const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
-        const { branchPrefix, baseRef } = worktreeSettings(settings);
+        const set = worktreeSettings(settings);
+        const branchPrefix = set.branchPrefix, baseRef = opts.startedBy ? "head" : set.baseRef;
         let wt;
         try {
             // Not in the folder of one removed as unused: opened again, that one's made again there (putBackWorktree).
@@ -2324,6 +2343,7 @@ export class Engine {
                 keepCliLinks([file]);
                 trashSession(id, flags);
                 trashed = true;
+                this.sessionsHere.delete(id);
                 // What it suggested doesn't count as suggested for the other sessions in its repository while it's in
                 // the trash: kept, for when it's put back (session.restore).
                 if (readStore().suggested?.some((k) => k.session === id)) updateStore((s) => {
