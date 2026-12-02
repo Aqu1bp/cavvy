@@ -52,8 +52,11 @@ export interface WatchState {
     headSha?: string;
     /** Names of the checks known to have failed on this head. */
     failed: string[];
-    /** The checks finished without failing on this head (and the agent was told, or it was so when the watch started). */
-    passed: boolean;
+    /**
+     * The results the gate's checks finished with on this head (the agent was told, or it was so when the watch
+     * started). Other results on the same head (a draft's skipped run replaced by a real one) are news again.
+     */
+    done?: string;
     /**
      * Without required checks, a pass is told only once a second poll sees the same checks:
      * right after a push the fast ones can be green before the rest have registered.
@@ -97,12 +100,19 @@ const allDone = (snap: PrSnapshot) => {
     return g.gate.length > 0 && g.gate.every((c) => c.status !== "pending" && !isFailed(c)) && !(g.required && snap.requiredOpen);
 };
 
+/** The gate's checks and their results, to tell one finished set from another. */
+const resultKey = (snap: PrSnapshot) =>
+    gate(snap.checks)
+        .gate.map((c) => `${c.name}\0${c.status}`)
+        .sort()
+        .join("\n");
+
 /** What the watch starts from: everything already there is old news. */
 export function initialState(snap: PrSnapshot): WatchState {
     return {
         headSha: snap.headSha,
         failed: snap.checks.filter(isFailed).map((c) => c.name),
-        passed: allDone(snap),
+        ...(allDone(snap) ? { done: resultKey(snap) } : {}),
         seen: new Set(snap.remarks.map((r) => r.id)),
         conflicting: snap.mergeable === "conflicting",
         chatter: 0,
@@ -115,7 +125,7 @@ export function evaluate(prev: WatchState, snap: PrSnapshot): { changes: PrChang
     const moved = snap.headSha !== prev.headSha;
     // A new push starts the checks over.
     let failed = moved ? [] : prev.failed;
-    let passed = moved ? false : prev.passed;
+    let done = moved ? undefined : prev.done;
     let passing: string | undefined;
     if (snap.checks.length) {
         const nowFailed = snap.checks.filter(isFailed);
@@ -124,14 +134,14 @@ export function evaluate(prev: WatchState, snap: PrSnapshot): { changes: PrChang
         // A check that ran again and passed can fail again later: only failing ones stay remembered.
         failed = nowFailed.map((c) => c.name);
         const g = gate(snap.checks);
-        const key = g.gate.map((c) => c.name).sort().join("\0");
+        const key = resultKey(snap);
         if (allDone(snap)) {
             // The confirmation must come from this commit: the last one's green poll says nothing about it.
-            if (!passed && (g.required || (!moved && prev.passing === key))) {
+            if (done !== key && (g.required || (!moved && prev.passing === key))) {
                 changes.push({ kind: "checks-done", count: g.gate.length, required: g.required, ...tally(g.gate) });
-                passed = true;
-            } else if (!passed) passing = key;
-        } else passed = false;
+                done = key;
+            } else if (done !== key) passing = key;
+        } else done = undefined;
     }
 
     const own = snap.viewer?.toLowerCase();
@@ -163,7 +173,7 @@ export function evaluate(prev: WatchState, snap: PrSnapshot): { changes: PrChang
     const chatter = (progress ? 0 : prev.chatter) + (commentsOnly ? 1 : 0);
     return {
         changes,
-        next: { headSha: snap.headSha, failed, passed, ...(passing ? { passing } : {}), seen, conflicting, chatter },
+        next: { headSha: snap.headSha, failed, ...(done ? { done } : {}), ...(passing ? { passing } : {}), seen, conflicting, chatter },
         exhausted: commentsOnly && chatter >= CHATTER_LIMIT,
     };
 }
@@ -273,8 +283,8 @@ export function describeSnapshot(snap: PrSnapshot): string {
 // Reading a pull request
 
 const CHECK_FIELDS = `__typename
-        ... on CheckRun { name status conclusion detailsUrl startedAt isRequired(pullRequestNumber: $number)
-          checkSuite { databaseId createdAt status app { slug } workflowRun { event workflow { databaseId } } } }
+        ... on CheckRun { databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: $number)
+          checkSuite { databaseId status app { slug } workflowRun { event workflow { databaseId } } } }
         ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }`;
 const THREAD_FIELDS = "comments(last: 10) { nodes { id author { login } body createdAt path url } }";
 
@@ -343,14 +353,14 @@ interface Run {
     /** What a newer run replaces: one workflow for one kind of event, or one app's checks. */
     group?: string;
     suite?: string;
-    suiteAt: number;
-    startedAt: number;
+    /** Creation order, from GitHub's ids: a run cancelled before it started has no start time. */
+    suiteOrder: number;
+    order: number;
     /** Its workflow run hasn't finished: it can still add checks (a job that waits on others). */
     open: boolean;
 }
 
-/** No start time yet (queued) sorts after any that started. */
-const time = (v: unknown) => (typeof v === "string" && v ? Date.parse(v) || 0 : Number.POSITIVE_INFINITY);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 function runOf(n: any): Run | undefined {
     const check = checkOf(n);
@@ -362,7 +372,7 @@ function runOf(n: any): Run | undefined {
     const group = workflow != null ? `workflow:${workflow}:${str(s.workflowRun.event)}` : app ? `app:${app}` : undefined;
     const suite = workflow != null && s?.databaseId != null ? String(s.databaseId) : group;
     const open = workflow != null && Boolean(str(s?.status)) && str(s.status).toUpperCase() !== "COMPLETED";
-    return { check, group, suite, suiteAt: workflow != null ? time(s?.createdAt) : 0, startedAt: time(n?.startedAt), open };
+    return { check, group, suite, suiteOrder: workflow != null ? num(s?.databaseId) : 0, order: num(n?.databaseId), open };
 }
 
 /**
@@ -375,7 +385,7 @@ function latestRuns(runs: Run[]): { checks: PrCheck[]; requiredOpen: boolean } {
     for (const r of runs) {
         if (!r.group) continue;
         const had = newest.get(r.group);
-        if (!had || r.suiteAt > had.suiteAt) newest.set(r.group, r);
+        if (!had || r.suiteOrder > had.suiteOrder) newest.set(r.group, r);
     }
     const kept = new Map<string, Run>();
     const out: PrCheck[] = [];
@@ -387,10 +397,12 @@ function latestRuns(runs: Run[]): { checks: PrCheck[]; requiredOpen: boolean } {
         if (newest.get(r.group)!.suite !== r.suite) continue;
         const key = `${r.group}\0${r.check.name}`;
         const had = kept.get(key);
-        if (!had || r.startedAt > had.startedAt) kept.set(key, r);
+        if (!had || r.order > had.order) kept.set(key, r);
     }
     const current = [...kept.values()];
-    return { checks: [...out, ...current.map((r) => r.check)], requiredOpen: current.some((r) => r.check.required && r.open) };
+    // A new run may not have reached its required job yet: the workflow's earlier runs say it has one.
+    const requiring = new Set(runs.filter((r) => r.check.required && r.group).map((r) => r.group));
+    return { checks: [...out, ...current.map((r) => r.check)], requiredOpen: current.some((r) => r.open && requiring.has(r.group)) };
 }
 
 function checkOf(n: any): PrCheck | undefined {
@@ -422,10 +434,10 @@ function checkOf(n: any): PrCheck | undefined {
     return undefined;
 }
 
-/** Different checks under one name (two workflows with a "build" job) count as failed if any failed, pending if any is pending. */
+/** Different checks under one name (a workflow's push and pull_request runs) count as failed if any failed, pending if any is pending, then passed, neutral, skipped. */
 function mergeChecks(checks: PrCheck[]): PrCheck[] {
     const byName = new Map<string, PrCheck>();
-    const rank = (c: PrCheck) => (isFailed(c) ? 2 : c.status === "pending" ? 1 : 0);
+    const rank = (c: PrCheck) => (isFailed(c) ? 4 : c.status === "pending" ? 3 : c.status === "success" ? 2 : c.status === "neutral" ? 1 : 0);
     for (const c of checks) {
         const had = byName.get(c.name);
         if (!had || rank(c) > rank(had)) byName.set(c.name, { ...c, required: c.required || Boolean(had?.required) });

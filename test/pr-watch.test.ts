@@ -297,11 +297,14 @@ describe("reading GitHub's answer", () => {
         expect(s.remarks[0]).toMatchObject({ kind: "inline", author: "ghost", path: "src/a.ts" });
     });
 
+    // GitHub's ids grow as runs are made: each run here is newer than the ones made before it.
+    let ids = 0;
     const run = (name: string, conclusion: string | null, suite: number, at: string, workflow = 1, extra: { event?: string; suiteStatus?: string; required?: boolean } = {}) => ({
         __typename: "CheckRun",
         name,
         status: conclusion ? "COMPLETED" : "IN_PROGRESS",
         conclusion,
+        databaseId: ++ids,
         startedAt: at,
         isRequired: extra.required === true,
         checkSuite: { databaseId: suite, createdAt: at, status: extra.suiteStatus ?? "COMPLETED", app: { slug: "github-actions" }, workflowRun: { event: extra.event ?? "pull_request", workflow: { databaseId: workflow } } },
@@ -326,17 +329,34 @@ describe("reading GitHub's answer", () => {
     });
 
     test("a failed job re-run in the same workflow run: its newest attempt counts; other workflows are kept", () => {
-        const s = rollup([run("test", "FAILURE", 1, "2026-12-01T10:00:00Z"), run("lint", "SUCCESS", 1, "2026-12-01T10:00:00Z"), { ...run("test", "SUCCESS", 1, "2026-12-01T10:00:00Z"), startedAt: "2026-12-01T10:20:00Z" }, run("deploy", "FAILURE", 9, "2026-12-01T09:00:00Z", 2)]);
+        const s = rollup([run("test", "FAILURE", 1, "2026-12-01T10:00:00Z"), run("lint", "SUCCESS", 1, "2026-12-01T10:00:00Z"), run("test", "SUCCESS", 1, "2026-12-01T10:20:00Z"), run("deploy", "FAILURE", 9, "2026-12-01T09:00:00Z", 2)]);
         expect(statuses(s)).toEqual({ test: "success", lint: "success", deploy: "failure" });
     });
 
-    test("a workflow's push run and pull_request run on one commit both count", () => {
+    test("a workflow's push run and pull_request run on one commit both count; one that ran beats one that skipped", () => {
         const s = rollup([run("test", "FAILURE", 1, "2026-12-01T10:00:00Z", 1, { event: "push" }), run("test", "SUCCESS", 2, "2026-12-01T10:01:00Z", 1, { event: "pull_request" })]);
         expect(s.checks.map((c) => c.status)).toEqual(["failure"]);
+        // A draft in a repo whose CI also runs on push: the push run passed, the pull_request one skipped. Either order.
+        const push = run("build", "SUCCESS", 3, "2026-12-01T10:00:00Z", 1, { event: "push" });
+        const pr = run("build", "SKIPPED", 4, "2026-12-01T10:00:00Z", 1, { event: "pull_request" });
+        expect(rollup([push, pr]).checks.map((c) => c.status)).toEqual(["success"]);
+        expect(rollup([pr, push]).checks.map((c) => c.status)).toEqual(["success"]);
+    });
+
+    test("an attempt cancelled before it started (no start time) doesn't outrank the newer one that passed", () => {
+        const s = rollup([{ ...run("test", "CANCELLED", 1, "2026-12-01T10:00:00Z"), startedAt: null }, run("test", "SUCCESS", 1, "2026-12-01T10:05:00Z")]);
+        expect(statuses(s)).toEqual({ test: "success" });
+    });
+
+    test("a new run of a workflow that had a required job keeps 'finished' waiting before that job appears", () => {
+        const old = run("gate", "FAILURE", 1, "2026-12-01T10:00:00Z", 1, { required: true });
+        const s = rollup([old, run("lint", "SUCCESS", 5, "2026-12-01T10:00:00Z", 2, { required: true }), run("test", "SUCCESS", 2, "2026-12-01T10:10:00Z", 1, { suiteStatus: "IN_PROGRESS" })]);
+        expect(statuses(s)).toEqual({ lint: "success", test: "success" });
+        expect(s.requiredOpen).toBe(true);
     });
 
     test("another app's checks: the newest of each name counts, across its check suites", () => {
-        const app = (name: string, conclusion: string, suite: number, at: string) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion, startedAt: at, checkSuite: { databaseId: suite, createdAt: at, status: "COMPLETED", app: { slug: "other-ci" }, workflowRun: null } });
+        const app = (name: string, conclusion: string, suite: number, at: string) => ({ __typename: "CheckRun", databaseId: ++ids, name, status: "COMPLETED", conclusion, startedAt: at, checkSuite: { databaseId: suite, createdAt: at, status: "COMPLETED", app: { slug: "other-ci" }, workflowRun: null } });
         const s = rollup([app("build", "FAILURE", 1, "2026-12-01T10:00:00Z"), app("lint", "SUCCESS", 1, "2026-12-01T10:00:00Z"), app("build", "SUCCESS", 2, "2026-12-01T10:30:00Z")]);
         expect(statuses(s)).toEqual({ build: "success", lint: "success" });
     });
@@ -349,6 +369,16 @@ describe("reading GitHub's answer", () => {
         const done = rollup([run("lint", "SUCCESS", 1, "2026-12-01T10:00:00Z", 1, { required: true }), run("test", "SUCCESS", 1, "2026-12-01T10:00:00Z"), run("gate", "SUCCESS", 1, "2026-12-01T10:09:00Z", 1, { required: true })]);
         expect(done.requiredOpen).toBeUndefined();
         expect(evaluate(evaluate(st, going).next, done).changes).toEqual([{ kind: "checks-done", count: 2, required: true, passed: 2, skipped: 0, neutral: 0 }]);
+    });
+
+    test("a draft's skipped run replaced by a passing one between two polls is news, with nothing pending seen", () => {
+        const draft = rollup([run("ci", "SKIPPED", 1, "2026-12-01T10:00:00Z", 1, { required: true })], { isDraft: true });
+        const st = initialState(draft);
+        expect(st.done).toBeDefined();
+        const ready = rollup([run("ci", "SKIPPED", 1, "2026-12-01T10:00:00Z", 1, { required: true }), run("ci", "SUCCESS", 2, "2026-12-01T10:05:00Z", 1, { required: true })]);
+        const r = evaluate(st, ready);
+        expect(r.changes).toEqual([{ kind: "checks-done", count: 1, required: true, passed: 1, skipped: 0, neutral: 0 }]);
+        expect(evaluate(r.next, ready).changes).toEqual([]);
     });
 
     test("a draft's skipped CI reads as skipped, not passed", () => {
