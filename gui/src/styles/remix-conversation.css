@@ -898,13 +898,13 @@ pre.cmd-out {
 }
 
 /* Its mark, name and time under a call's row's icon, words and result (.tool-row and .steps .tool-line's insets, gap
-   and 13px chevron, less the card's border). */
+   and chevron, less the card's border). */
 .agent-row {
     display: flex;
     align-items: center;
     gap: calc(8 * var(--sp));
     min-height: calc(46 * var(--sp));
-    padding: calc(6 * var(--sp)) calc(25 * var(--sp) + 12px) calc(6 * var(--sp)) calc(8 * var(--sp) - 1px);
+    padding: calc(6 * var(--sp)) calc(37 * var(--sp) - 1px) calc(6 * var(--sp)) calc(8 * var(--sp) - 1px);
     text-align: left;
     transition: background 0.1s;
 }
