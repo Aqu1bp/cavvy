@@ -22,8 +22,10 @@
 // From seed 10,000 on a history plays more of what Git offers: a turn also commits on a branch of its own and leaves it,
 // then merges it, rebases onto it, switches or resets to it; and by hand between turns the person pulls with a rebase,
 // switches, merges or rebases onto such a branch. The histories below it are played as they always were.
+// From seed 100,000 on the person does more between turns: two to six things, most of them moves of the folder (the
+// session's commit merged into another branch by hand, and the folder's branch fast-forwarded to that one).
 //
-// CAVVY_ORACLE_SEEDS=300 bun test ./test/turn-oracle.test.ts   plays more histories of both kinds
+// CAVVY_ORACLE_SEEDS=300 bun test ./test/turn-oracle.test.ts   plays more histories of each kind
 // (CAVVY_ORACLE_FIRST: from which seed, one kind only).
 import { afterAll, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
@@ -39,6 +41,7 @@ const SEEDS = Number(process.env.CAVVY_ORACLE_SEEDS ?? 10);
 const FIRST = Number(process.env.CAVVY_ORACLE_FIRST ?? 1);
 /** Histories from this seed on play more: see `wide` in play(). */
 const WIDE_FROM = 10_000;
+const BUSY_FROM = 100_000;
 const IDENTITY = ["-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Cavvy Test", "-c", "user.email=test@example.invalid", "-c", "advice.detachedHead=false"];
 
 function git(cwd: string, ...args: string[]): { ok: boolean; out: string } {
@@ -204,14 +207,14 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
     let pending = false, taken = false;
     // From seed 10,000 on, the branches the turns made are merged, rebased onto, reset to and switched to as well, by
     // the turns and by hand between them, and a pull by hand may rebase. Histories below it are played as they were.
-    const wide = seed >= WIDE_FROM;
+    const wide = seed >= WIDE_FROM, busy = seed >= BUSY_FROM;
     const feats: string[] = [];
     const local = () => r.pick(["main", "other", ...feats, ...feats]);
     for (let turn = 1; turn <= turns && !stopped; turn++) {
         // Between turns, by hand: in the real folder and the session's shadow alike.
         if (turn > 1) {
-            for (let n = r.int(3); n > 0 && !stopped; n--) {
-                const what = r.pick(["edit", "edit", "commit", "pull", "upstream", ...(wide ? (["pull rebase", "switch", "switch", "merge local", "rebase local"] as const) : [])] as const);
+            for (let n = busy ? 2 + r.int(5) : r.int(3); n > 0 && !stopped; n--) {
+                const what = r.pick(["edit", "edit", "commit", "pull", "upstream", ...(wide ? (["pull rebase", "switch", "switch", "merge local", "rebase local"] as const) : []), ...(busy ? (["commit", "switch", "switch", "merge local", "merge local", "merge local"] as const) : [])] as const);
                 if (what === "edit") {
                     const e: Edit = { file: r.pick(FILES), zone: "h", at: r.int(5), ...(r.chance(0.7) ? { line: fresh("hand") } : {}) };
                     log.push(`by hand: ${JSON.stringify(e)}`);
@@ -381,10 +384,13 @@ test(`what the turns wrote, by Git's own account: ${SEEDS} random histories`, as
 // by side; a rebase onto the turn's own branch after a reset; the session's branch merged where its commit had taken
 // lines not yet committed.
 const WIDE = Number(process.env.CAVVY_ORACLE_SEEDS ?? 10);
-test.skipIf(process.env.CAVVY_ORACLE_FIRST !== undefined)(`the same, with the branches the turns made merged, rebased onto and switched to: ${WIDE} random histories`, async () => {
+test.skipIf(process.env.CAVVY_ORACLE_FIRST !== undefined).each([
+    [WIDE_FROM, "with the branches the turns made merged, rebased onto and switched to"],
+    [BUSY_FROM, "with more done by hand between turns"],
+] as const)(`the same from seed %d, %s: ${WIDE} random histories`, async (from) => {
     const failures: string[] = [];
     let turns = 0, hedged = 0, evened = 0, stopped = 0, failed = 0;
-    for (let seed = WIDE_FROM + 1; seed <= WIDE_FROM + WIDE; seed++) {
+    for (let seed = from + 1; seed <= from + WIDE; seed++) {
         const played = await play(seed);
         turns += played.turns;
         hedged += played.hedged;
@@ -392,7 +398,7 @@ test.skipIf(process.env.CAVVY_ORACLE_FIRST !== undefined)(`the same, with the br
         if (played.stopped) stopped++;
         if (played.failures.length) failures.push(...played.failures, ...(failed++ < 3 ? played.log.map((l) => `    ${l}`) : []));
     }
-    console.log(`turn-oracle: ${WIDE} histories from seed ${WIDE_FROM + 1}: ${turns} turns checked, ${hedged} answers hedged with a note, ${evened} files that ended as they began, ${stopped} histories cut short (Git ended differently in a copy)`);
+    console.log(`turn-oracle: ${WIDE} histories from seed ${from + 1}: ${turns} turns checked, ${hedged} answers hedged with a note, ${evened} files that ended as they began, ${stopped} histories cut short (Git ended differently in a copy)`);
     expect(failures).toEqual([]);
     expect(turns).toBeGreaterThan(WIDE);
 }, 60_000 + WIDE * 20_000);
