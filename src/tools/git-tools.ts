@@ -396,7 +396,7 @@ async function startWatch(ctx: ToolContext, ref: string | number | undefined, ur
     watchers.set(id, watch);
     watch.start();
     return {
-        content: `${state}\n\nWatching it now. You'll be woken when a check fails, the checks pass, someone else comments or reviews, the branch starts to conflict with ${snap.base}, or it merges or closes. Only changes from now on wake you, so handle what's above first, then end your turn: don't poll or sleep. Call UnwatchPullRequest when you hand the work back to the user.`,
+        content: `${state}\n\nWatching it now. You'll be woken when a check fails, the checks finish, someone else comments or reviews, the branch starts to conflict with ${snap.base}, or it merges or closes. Only changes from now on wake you, so handle what's above first, then end your turn: don't poll or sleep. Call UnwatchPullRequest when you hand the work back to the user.`,
     };
 }
 
@@ -404,7 +404,7 @@ export const WatchPullRequestTool: Tool<{ pr?: string | number }> = {
     name: "WatchPullRequest",
     category: "meta",
     readOnly: true,
-    description: `Watch a GitHub pull request and be woken with a message when a check fails, the checks pass, someone else comments or reviews, the branch starts to conflict with its base, or it merges or closes.
+    description: `Watch a GitHub pull request and be woken with a message when a check fails, the checks finish, someone else comments or reviews, the branch starts to conflict with its base, or it merges or closes.
 
 - pr: its number or github.com URL; omit for the current branch's pull request.
 
@@ -483,4 +483,4 @@ export function watchServerTools(context: (signal: AbortSignal) => ToolContext):
 
 export const WATCH_INSTRUCTIONS = `# Watching pull requests (cavvy)
 
-To follow a pull request's checks and reviews ("watch the PR", "tell me when CI finishes", "babysit it"), call watch_pull_request and end your turn: Cavvy wakes you with a message when a check fails or passes, someone comments or reviews, the branch conflicts, or it merges or closes. Don't poll, sleep, or set a Monitor or ScheduleWakeup for it: this CLI process ends after each turn. A wake is news from Cavvy, not the user's request.`;
+To follow a pull request's checks and reviews ("watch the PR", "tell me when CI finishes", "babysit it"), call watch_pull_request and end your turn: Cavvy wakes you with a message when a check fails or the checks finish, someone comments or reviews, the branch conflicts, or it merges or closes. Don't poll, sleep, or set a Monitor or ScheduleWakeup for it: this CLI process ends after each turn. A wake is news from Cavvy, not the user's request.`;

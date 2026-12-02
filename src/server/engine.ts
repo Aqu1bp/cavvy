@@ -44,7 +44,7 @@ import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
 import { APP_NAME } from "../config/name";
 import { approvalMeaning, McpApprovalError, visible } from "../mcp/approval";
-import { defaultMode, lendingMode, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
+import { defaultMode, lendingMode, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { cachedListings, clientFor, defaultModelFrom, forgetClient, listAllModels, resolveModelInfo, smallModelFor, type ProviderListing } from "../providers/models";
 import { clearModelSettings, type ModelSetting } from "../providers/model-refs";
@@ -189,6 +189,8 @@ export interface EngineOptions {
     guestIdleMs?: number;
     /** For tests: SIDE_CHAT_UNDO_MS. */
     sideChatUndoMs?: number;
+    /** For tests: SIDE_CHAT_KEEP_MS. */
+    sideChatKeepMs?: number;
     /** How long a window that went away has to come back to its terminals before they're stopped (tests shorten it). */
     terminalGraceMs?: number;
     /** The server's log (stderr), for details the GUI isn't shown. */
@@ -233,6 +235,12 @@ const RECENT_CLI_MS = 2 * 60_000;
 const UNLOAD_AFTER_MS = 30_000;
 /** How long a closed side chat can be brought back (the toast's Undo, which waits while it's pointed at). */
 const SIDE_CHAT_UNDO_MS = 60_000;
+/**
+ * How long a session with a side chat waits for a window that went away (a server's, whose network dropped, or whose
+ * laptop slept) before it's closed, and its side chat with it: longer than a reload's UNLOAD_AFTER_MS. Never while the
+ * side chat works: its answer is there when the window is back.
+ */
+const SIDE_CHAT_KEEP_MS = 10 * 60_000;
 /**
  * When plans are asked where they stand (refreshLimits): a check costs Claude Code a process of its own for a few
  * seconds. `freshMs`: one reported or checked this recently isn't asked again when its usage is opened. While a
@@ -1206,9 +1214,10 @@ export class Engine {
         return { ...this.pluginsInfo(cwd), message };
     }
 
-    bypassAllowed(cwd: string): boolean {
+    /** `user`: the user's own settings, when the caller has just read them. */
+    bypassAllowed(cwd: string, user?: Settings): boolean {
         // One of the user's servers runs without asking by default (servers/role.ts).
-        return Boolean(this.o.allowBypass) || onServer() || Boolean(loadScope("user", cwd).permissions?.allowBypass);
+        return Boolean(this.o.allowBypass) || onServer() || Boolean((user ?? loadScope("user", cwd)).permissions?.allowBypass);
     }
 
     // -----------------------------------------------------------------------
@@ -1268,7 +1277,17 @@ export class Engine {
     // -----------------------------------------------------------------------
     // Projects
 
-    inspectProject(path: string): ProjectInfo {
+    /**
+     * The mode a session made in `p` starts in when none is asked for: its settings' default (the project's and the
+     * local file's count in a folder that's trusted, as workspaceFor opens it), as Runtime takes it.
+     */
+    private startModeIn(p: string, found = projectConfigSummary(p)): PermissionMode {
+        const settings = this.workspaces.get(p)?.settings ?? loadSettings(p, { trusted: isTrusted(p) || !found.length });
+        return modeAllowed(defaultMode(settings, p).mode, this.bypassAllowed(p));
+    }
+
+    /** `withMode`: with the mode a session there starts in (Home's folder; not each of the recent ones). */
+    inspectProject(path: string, withMode = false): ProjectInfo {
         const p = resolve(expandHome(path));
         const exists = isDir(p);
         const trusted = exists && isTrusted(p);
@@ -1285,6 +1304,7 @@ export class Engine {
             branch: git ? gitBranch(p) : undefined,
             git,
             ...(git ? { ownWorktree: true as const } : {}),
+            ...(withMode && exists ? { startMode: this.startModeIn(p, found) } : {}),
             openedAt: readStore().recent?.find((r) => r.path === p)?.at,
         };
     }
@@ -1302,7 +1322,7 @@ export class Engine {
             }
             await this.workspaces.get(p)?.trust();
         } else this.declined.add(p);
-        return this.inspectProject(p);
+        return this.inspectProject(p, true);
     }
 
     /** What in the folder can run commands; refused (needs_trust) while the user hasn't trusted it or opened it without. */
@@ -1651,7 +1671,7 @@ export class Engine {
                 const p = resolve(expandHome(cwd));
                 if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
                 // Each as a session made here would come out: Manual for what isn't a mode, and for Bypass where it isn't turned on (Runtime).
-                const real = (m: PermissionMode): PermissionMode => (!PERMISSION_MODES.includes(m) || (m === "bypassPermissions" && !this.bypassAllowed(p)) ? "default" : m);
+                const real = (m: PermissionMode): PermissionMode => (PERMISSION_MODES.includes(m) ? modeAllowed(m, this.bypassAllowed(p)) : "default");
                 const folder = real(this.defaultMode(this.workspaceFor(p)));
                 // On the user's own computer, no freer than their own settings file says: the folder's file can ask
                 // for more of the user (Manual, Plan), but isn't their word on what another machine's session gets.
@@ -2043,6 +2063,7 @@ export class Engine {
         const timer = this.unloadTimers.get(id);
         if (timer) clearTimeout(timer);
         this.unloadTimers.delete(id);
+        this.keptSince.delete(id);
         this.runtimes.delete(id);
         keepAwake.set(rt, false);
         this.summarySent.delete(id);
@@ -2091,10 +2112,33 @@ export class Engine {
         if (this.stopping || this.unloadTimers.has(id)) return;
         const t = setTimeout(() => {
             this.unloadTimers.delete(id);
+            if (this.keptForSideChat(id)) return this.unloadLater(id);
             this.unloadIfUnused(id);
         }, this.o.unloadAfterMs ?? UNLOAD_AFTER_MS);
         t.unref?.();
         this.unloadTimers.set(id, t);
+    }
+
+    /** Sessions whose window went away (dropClient), and since when none has shown them or their side chat worked. */
+    private keptSince = new Map<string, number>();
+    /**
+     * A session whose window went away, kept open for its side chat (closing it would discard that): while that works,
+     * and for SIDE_CHAT_KEEP_MS after. Not one a window closed (session.close).
+     */
+    private keptForSideChat(id: string): boolean {
+        const rt = this.runtimes.get(id);
+        const side = rt?.sideChat ? this.runtimes.get(rt.sideChat) : undefined;
+        const since = this.keptSince.get(id);
+        if (since === undefined || !side || [...this.clients].some((c) => c.subs.has(id))) {
+            this.keptSince.delete(id);
+            return false;
+        }
+        if (!side.idle) this.keptSince.set(id, Date.now());
+        else if (Date.now() - since >= (this.o.sideChatKeepMs ?? SIDE_CHAT_KEEP_MS)) {
+            this.keptSince.delete(id);
+            return false;
+        }
+        return true;
     }
 
     /** Ports of a server brought here for a window's sign-in card (servers.forward): closed with the card, or with the window. */
@@ -2198,12 +2242,17 @@ export class Engine {
             rt.setDrafting(client, false);
             rt.setDrafting(dialogOf(client), false);
         }
-        for (const id of client.subs) this.unloadLater(id);
+        for (const id of client.subs) {
+            this.keptSince.set(id, Date.now());
+            this.unloadLater(id);
+        }
     }
 
     /** The window shows the session from now on. If it went away while the session was being set up, it's closed later. */
     private watch(client: EngineClient, id: string) {
         client.subs.add(id);
+        // Back on screen: a later wait for it starts afresh.
+        this.keptSince.delete(id);
         if (!this.clients.has(client)) this.unloadLater(id);
     }
 
@@ -2259,6 +2308,7 @@ export class Engine {
                     if (this.turnsRunning.has(id)) this.idleNow(id);
                     clearTimeout(this.unloadTimers.get(id));
                     this.unloadTimers.delete(id);
+                    this.keptSince.delete(id);
                     // One a server's session is lent tools through: the session there gets a new one for its next call.
                     if (rt.guest) this.guestGone(rt);
                     await rt.close().catch(() => undefined);
@@ -4101,6 +4151,9 @@ export class Engine {
     private guiSettings(cwd?: string): GuiSettings {
         const s = loadScope("user", cwd ?? homedir());
         const auto = defaultModelFrom(this.listings);
+        const mode = s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : undefined);
+        // As sessions are held to it (bypassAllowed): the settings' switch, the flag the server was started with, or a server.
+        const bypassOn = this.bypassAllowed(cwd ?? homedir(), s);
         return {
             model: s.model,
             ...(auto ? { autoModel: modelRef(auto) } : {}),
@@ -4109,7 +4162,9 @@ export class Engine {
             effort: s.effort,
             fastMode: s.fastMode,
             // On one of the user's servers: Bypass unless its settings say otherwise, and always there to choose.
-            defaultMode: s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : undefined),
+            // As a new session starts in it: a Bypass that isn't turned on here is Manual (Runtime), so the composer
+            // doesn't name a mode the session won't run in.
+            defaultMode: mode && modeAllowed(mode, bypassOn),
             showThinking: s.showThinking,
             autoCompact: s.autoCompact,
             idleCompaction: s.idleCompaction,
@@ -4117,8 +4172,9 @@ export class Engine {
             webSearch: s.webSearch,
             browser: s.browser?.enabled,
             simulator: s.simulator?.enabled,
-            allowBypass: s.permissions?.allowBypass || onServer() || undefined,
-            bypassAlways: onServer() || undefined,
+            allowBypass: bypassOn || undefined,
+            // Not the switch's doing (a server, or the flag): there it has nothing to do.
+            bypassAlways: onServer() || Boolean(this.o.allowBypass) || undefined,
             followUpBehavior: s.followUpBehavior,
             editor: s.editor,
             autoSettleDays: autoSettleDays(s.autoSettleDays),
@@ -4859,6 +4915,8 @@ export class Engine {
                 client.subs.delete(id);
                 this.runtimes.get(id)?.browser.unwatch(client);
                 this.runtimes.get(id)?.simulator.unwatch(client);
+                // Closed by a window: not kept for its side chat.
+                this.keptSince.delete(id);
                 this.unloadIfUnused(id);
                 return null;
             }
@@ -5640,7 +5698,7 @@ export class Engine {
             case "projects.recent":
                 return this.recentProjects();
             case "projects.inspect":
-                return this.inspectProject(str(p.path, "path"));
+                return this.inspectProject(str(p.path, "path"), true);
             case "git.sync": {
                 const cwd = this.gitFolder(p.cwd);
                 const info = await gitSyncInfo(cwd);

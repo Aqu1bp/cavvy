@@ -4,7 +4,7 @@ Measured while moving the desktop app from Tauri to Electron (the spike, `spike/
 weren't kept in the repo.
 
 Measured on an Apple M5 MacBook Pro (macOS 26), Electron 45, against the demo (mock model, demo site), with a fresh
-profile each run. Reproduce (results go to `bench-results/`):
+profile each run. Reproduce (results go to `bench-results/`; `bench.ts` writes `bench-<label>.json` in this folder):
 
     bun desktop-electron/bench.ts --label <name> [--app <packaged executable>]
     bun desktop-electron/bench-startup.ts --label <name> [--app <packaged executable>]

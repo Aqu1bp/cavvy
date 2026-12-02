@@ -161,7 +161,9 @@ export function homeSettings(): GuiSettings {
 /** The permission mode picked on Home: its machine's own (a server's is Bypass; this computer's is never set by a server's). */
 export function homeModeOf(): PermissionModeId | undefined {
     const on = homeOn();
-    return on !== undefined ? awayModes[on] : app.homeMode;
+    const picked = on !== undefined ? awayModes[on] : app.homeMode;
+    // Bypass picked, then turned off in Settings: a session wouldn't start in it, so it's no longer the pick.
+    return picked === "bypassPermissions" && !homeSettings().allowBypass ? undefined : picked;
 }
 /** Picked on Home on another machine: kept for it while the window's open, as app.homeMode is here. False on the window's own. */
 export function setHomeAwayMode(mode: PermissionModeId): boolean {
@@ -215,10 +217,10 @@ export function homeCwdAfter(id: string): string | undefined {
 export function homeFolderOf(id: string, cwd: string): string {
     return (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.from ?? cwd;
 }
-/** A session made on another machine from one of its sessions opened here (a fork, a plan carried out): on there too. */
+/** A session made on another machine from one of its sessions opened here (a fork, a plan carried out, a side chat): on there too. */
 export function sameMachine(from: string, made: string) {
     const link = away.get(from);
-    if (!link) return;
+    if (!link || away.get(made) === link) return;
     away.set(made, link);
     awayOn.set(made, awayOn.get(from)!);
     setAwayCount((n) => n + 1);
@@ -1429,18 +1431,30 @@ export function homeAt(): HomeAt {
 export const [homeDirect, setHomeDirect] = createSignal<string>();
 /**
  * Home's folder, on its machine (homeKey), as Home last inspected it: whether its server offers a new session there a
- * worktree of its own (an older one doesn't say).
+ * worktree of its own, and the mode one starts in with none picked (an older one says neither).
  */
-export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean }>();
+export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; mode?: PermissionModeId }>();
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
-export const homeKey = (path: string, on: string | undefined) => `${on ?? ""}\n${path}`;
-/** `cwd` on `on` offers its next session a worktree of its own. */
-export function ownOffered(cwd: string | undefined, on: string | undefined): boolean {
+/** The window's own machine (undefined) isn't this computer in a window on a server (""): one's mode isn't shown for the other's folder. */
+export const homeKey = (path: string, on: string | undefined) => `${on === undefined ? "" : `@${on}`}\n${path}`;
+/** What Home last inspected, if it's `cwd` on `on`. */
+const inspectedAt = (cwd: string | undefined, on: string | undefined) => {
     const i = homeInspected();
-    return Boolean(cwd && i?.own && i.key === homeKey(cwd, on));
-}
+    return cwd && i?.key === homeKey(cwd, on) ? i : undefined;
+};
+/** `cwd` on `on` offers its next session a worktree of its own. */
+export const ownOffered = (cwd: string | undefined, on: string | undefined): boolean => Boolean(inspectedAt(cwd, on)?.own);
 export const homeOwnOffered = () => ownOffered(app.homeCwd, homeOn());
+/** The mode a session sent from Home starts in with none picked, as its server said of the folder: the project's own default counts there. */
+export const homeStartMode = () => inspectedAt(app.homeCwd, homeOn())?.mode;
+/**
+ * The mode Home's composer names: the one picked there, else its folder's. A message sent from Home asks for it
+ * (actions.ts send), as a Compare run does, so the session starts in what was shown whatever has changed since.
+ * Neither (the folder not heard of yet, or an older server): the composer names the settings' default and the send
+ * asks for none, as before, so the machine's own default decides.
+ */
+export const homeShownMode = () => homeModeOf() ?? homeStartMode();
 /** A session sent from `cwd` on `on` gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
 export function ownWorktreeFor(cwd: string | undefined, on: string | undefined): boolean {
     return ownOffered(cwd, on) && homeDirect() !== homeKey(cwd!, on);

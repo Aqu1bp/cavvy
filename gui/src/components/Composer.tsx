@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on,
 import { isMod, machine, mod } from "../lib/platform";
 import { ArrowUp, CornerDownRight, Database, FileText, Folder, KeyRound, ListEnd, Maximize2, Minimize2, Slash, Sparkles, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, McpResourceInfo, PermissionModeId } from "@shared/protocol";
-import { app, awayMachine, connFor, handleFor, homeDraftKey, homeModeOf, homeSettings, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
+import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
 import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
@@ -94,6 +94,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** What's typed goes to that card now, `!` included. */
     const answering = cardTarget;
     const baseKey = () => p.sessionId ?? (p.aside ? `aside:${p.aside.of}` : homeDraftKey());
+    /** The session whose machine it's on: a side chat not open yet is on its session's. */
+    const onId = () => p.sessionId ?? p.aside?.of;
     // A card's answer is a draft of its own: an unfinished message waits under it, and what's typed for a card that
     // went (answered or skipped) doesn't come back for the next one or as a message.
     const draftKey = () => (cardTarget() ? `${baseKey()}${CARD}${cardTarget()!.id}` : baseKey());
@@ -137,7 +139,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const busy = () => Boolean(st()?.busy);
     // Home's are its machine's (another's, in a folder of its).
     const settings = () => (p.sessionId ? app.settings : homeSettings());
-    const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeModeOf()) ?? settings().defaultMode ?? "default";
+    // Home's: the one picked there, else what its server says a session in that folder starts in (an older one: the default).
+    const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeShownMode()) ?? settings().defaultMode ?? "default";
     const bypassAllowed = () => Boolean(st()?.bypassAllowed || settings().allowBypass);
     // A side chat runs no shell lines: what's written is what's asked.
     const shell = () => !p.aside && !answering() && text().startsWith("!");
@@ -425,7 +428,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (tok && folder) {
             // Across a network the answer is a round trip away: meanwhile, the rows shown that still match narrow as
             // you type (the answer then puts in what's best). None left: they stay, as before, rather than blink shut.
-            if (files && overLink(p.sessionId)) {
+            if (files && overLink(onId())) {
                 const narrowed = menu().filter((m) => m.kind !== "file" || inOrder(tok.query, m.path));
                 if (narrowed.length < menu().length && narrowed.some((m) => m.kind === "file")) {
                     setMenu(narrowed);
@@ -441,7 +444,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 try {
                     const [found, resources] = await Promise.all([
                         // Of the folder on the session's machine (another machine's, opened here: rpcFor).
-                        rpcFor(sid).call("fs.mentions", { cwd: folder, query: tok.query }),
+                        rpcFor(onId()).call("fs.mentions", { cwd: folder, query: tok.query }),
                         hasResources && tok.query ? rpc.call("session.mcpResources", { id: sid!, query: tok.query }).catch(() => [] as McpResourceInfo[]) : Promise.resolve([] as McpResourceInfo[]),
                     ]);
                     if (version !== mentionVersion) return;
@@ -523,7 +526,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         focus: () => ta?.focus(),
     };
     const submit = async (opposite = false) => {
-        if (connFor(p.sessionId) !== "open") return toast("Not sent: not connected");
+        if (connFor(onId()) !== "open") return toast("Not sent: not connected");
         const t = text();
         if (!canSend() || sending()) return;
         // The card that's up takes what's in the box as its answer, not the agent.
@@ -812,7 +815,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
      * that sends this way and the one that sends the other; with nothing written, the key that stops it.
      */
     const sendHint = (): [string, string][] | undefined => {
-        if (runPicks() || connFor(p.sessionId) !== "open") return undefined;
+        if (runPicks() || connFor(onId()) !== "open") return undefined;
         if (answering() && hasContent()) return [[prefs.enterSends ? "Enter" : `${mod} Enter`, answering()!.send]];
         if (canStop(st()) && !hasContent()) {
             const k = shortcut("app:interrupt");
@@ -1138,10 +1141,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         fallback={
                             <button
                                 class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
-                                disabled={connFor(p.sessionId) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
+                                disabled={connFor(onId()) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
                                 onClick={(e) => void submit(busy() && isMod(e))}
-                                title={connFor(p.sessionId) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
-                                aria-description={connFor(p.sessionId) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
+                                title={connFor(onId()) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
+                                aria-description={connFor(onId()) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
                                 aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : answering() ? answering()!.send : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
                             >
                                 <Show when={(runPicks()?.length ?? 0) >= 2}><span>Send to {runPicks()!.length} models</span></Show>

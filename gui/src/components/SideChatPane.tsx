@@ -14,7 +14,7 @@ import { createEffect, createResource, createSignal, on, onCleanup, onMount, Sho
 import { lastAnswer } from "../lib/side-chat";
 import { columnSteps, PANE_NARROW } from "../lib/layout";
 import { sideChatText, type Attachment } from "../lib/attachments";
-import { awayMachine, dismissToast, openSession, reportError, rpcFor, toast, toasts, type SessionHandle } from "../state/app";
+import { dismissToast, openSession, reportError, rpcFor, sameMachine, toast, toasts, type SessionHandle } from "../state/app";
 import { send } from "../state/actions";
 import { askSideChat, setAskSideChat, setComposerAdd } from "../state/ui";
 import { asideFocused, PaneContext, setAsideFocused, showAside } from "../state/split";
@@ -83,6 +83,8 @@ export default function SideChatPane(p: { handle: SessionHandle; views: ChatView
         setAskSideChat(p.handle.id);
         try {
             const { id } = await rpcFor(p.handle.id).call("session.sideChat", { id: p.handle.id });
+            // On the session's machine: what's sent to it, and what it says, go over that machine's connection.
+            sameMachine(p.handle.id, id);
             return Boolean(await send(text, attachments, { to: { id }, literal: true }));
         } catch (e) {
             reportError(e);
@@ -92,39 +94,26 @@ export default function SideChatPane(p: { handle: SessionHandle; views: ChatView
     return (
         <PaneContext.Provider value={pane}>
             <div ref={root} class="side-chat stage-pane" data-narrow={narrow()}>
-                {/* Another machine's session: its side chat is there, as its browser is. */}
                 <Show
-                    when={awayMachine(p.handle.id) === undefined}
+                    when={p.handle.view.state.sideChat?.id}
+                    keyed
                     fallback={
                         <>
                             <Head />
-                            <div class="blank">
-                                <p class="blank-title">Its side chat is on {awayMachine(p.handle.id) || "this computer"}.</p>
+                            <div class="blank sc-none">
+                                <p class="blank-title">Ask about this session without adding to it.</p>
+                            </div>
+                            <div class="sc-body sc-empty">
+                                <div class="stage">
+                                    <Dock>
+                                        <Composer aside={{ of: p.handle.id, open }} placeholder="Ask a question" />
+                                    </Dock>
+                                </div>
                             </div>
                         </>
                     }
                 >
-                    <Show
-                        when={p.handle.view.state.sideChat?.id}
-                        keyed
-                        fallback={
-                            <>
-                                <Head />
-                                <div class="blank sc-none">
-                                    <p class="blank-title">Ask about this session without adding to it.</p>
-                                </div>
-                                <div class="sc-body sc-empty">
-                                    <div class="stage">
-                                        <Dock>
-                                            <Composer aside={{ of: p.handle.id, open }} placeholder="Ask a question" />
-                                        </Dock>
-                                    </div>
-                                </div>
-                            </>
-                        }
-                    >
-                        {(id) => <Chat parent={p.handle} id={id} views={p.views} />}
-                    </Show>
+                    {(id) => <Chat parent={p.handle} id={id} views={p.views} />}
                 </Show>
             </div>
         </PaneContext.Provider>
@@ -153,7 +142,10 @@ function Dock(p: { ref?: (el: HTMLDivElement) => void; children: JSX.Element }) 
 
 function Chat(p: { parent: SessionHandle; id: string; views: ChatViews }) {
     const { Transcript, Composer } = p.views;
-    const [h] = createResource(() => p.id, (id) => openSession(id).catch((e) => (reportError(e), undefined)));
+    // On the session's machine (another's, opened here): opened over its connection, as after a reload or Undo.
+    sameMachine(p.parent.id, p.id);
+    // Opened once its session's connection is up: again when it's back, if it couldn't be before.
+    const [h] = createResource(() => p.parent.ready() && p.id, (id) => openSession(id).catch((e) => (reportError(e), undefined)));
     showAside(p.id);
     onCleanup(() => showAside(undefined));
     let stage: HTMLDivElement | undefined;

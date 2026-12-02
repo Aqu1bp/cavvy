@@ -1285,6 +1285,8 @@ export interface ProjectInfo {
     git: boolean;
     /** A new session here can have a worktree of its own (session.create's `worktree`). An older server doesn't say. */
     ownWorktree?: true;
+    /** The mode a session made here starts in when none is asked for (projects.inspect and projects.trust say; an older server doesn't). */
+    startMode?: PermissionModeId;
     openedAt?: number;
 }
 

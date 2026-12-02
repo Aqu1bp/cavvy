@@ -153,6 +153,42 @@ describe("a side chat", () => {
         await until(() => !existsSync(sideChatDir(sideId)));
     });
 
+    // A server's window drops with its network, or a laptop's sleep: the side chat isn't closed with it.
+    test("outlasts a window that went away while it works, then goes with its session", async () => {
+        const { engine, c, id } = await parentWithTurn("hello there");
+        Object.assign((engine as unknown as { o: object }).o, { unloadAfterMs: 40, sideChatKeepMs: 150 });
+        const { id: sideId } = (await engine.handle(c, "session.sideChat", { id, text: `finishat ${Date.now() + 700}` })) as { id: string };
+        const side = engine.runtimes.get(sideId)!;
+        await until(() => side.busy);
+        engine.dropClient(c);
+        // Past the while it's kept for, still working: it finishes, not stopped.
+        await until(() => side.idle && side.session.messageCount >= 2);
+        expect(lastText(side.session.messages)).toContain("Done at the time asked");
+        // Done, and that while over: its session is closed, and it goes with it.
+        await until(() => !engine.runtimes.has(id) && !engine.runtimes.has(sideId));
+        await until(() => !existsSync(sideChatDir(sideId)));
+    });
+
+    test("is kept a while for a window that went away; one back starts that while again", async () => {
+        const { engine, c, id } = await parentWithTurn("hello there");
+        Object.assign((engine as unknown as { o: object }).o, { unloadAfterMs: 40, sideChatKeepMs: 400 });
+        const { id: sideId } = (await engine.handle(c, "session.sideChat", { id, text: "what was my first message?" })) as { id: string };
+        const side = engine.runtimes.get(sideId)!;
+        await until(() => side.idle && side.session.messageCount >= 2);
+        engine.dropClient(c);
+        await Bun.sleep(250);
+        expect(engine.runtimes.has(sideId)).toBe(true);
+        // Back, and gone again: kept its whole while from then, past the first one's end.
+        const back = { subs: new Set<string>(), send: () => undefined };
+        engine.clients.add(back as never);
+        await engine.handle(back as never, "session.open", { id });
+        engine.dropClient(back as never);
+        await Bun.sleep(300);
+        expect(engine.runtimes.has(id)).toBe(true);
+        expect(engine.runtimes.get(id)!.snapshot().state.sideChat?.id).toBe(sideId);
+        await until(() => !engine.runtimes.has(id) && !engine.runtimes.has(sideId));
+    });
+
     test("deleted with its session, it's back with it on Undo, as it was; gone once Undo's while has passed", async () => {
         const { engine, c, id } = await parentWithTurn("hello there");
         const { id: sideId } = (await engine.handle(c, "session.sideChat", { id, text: "what was my first message?" })) as { id: string };
