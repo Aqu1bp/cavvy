@@ -1277,7 +1277,8 @@ export class TurnSnapshots {
                 : await readReflogEntries(gitDir, { ranges: [{ start: start.reflog, end: end.reflog, span: [turn.startedAt, turn.endedAt ?? turn.startedAt] as const }], onUnread: () => (unread = true) });
             const classified = entries.length ? await classifyReflogMoves(start.root, entries, deadline) : undefined;
             if (classified?.unread) unread = true;
-            if (classified?.moves.length) {
+            // (A reset that only went back down the turn's own commits brought nothing in: but it left them.)
+            if (classified?.moves.length || classified?.undone?.length) {
                 await this.ensureLocated(deadline);
                 const rawDiffer = await this.differ(start, end, deadline);
                 const startCache = new Map<string, Entry | undefined>();
@@ -1317,6 +1318,8 @@ export class TurnSnapshots {
                     readEnv: this.readEnv(),
                     isUnreadable: (p) => Object.hasOwn(end.skipped, p),
                     head: entries.at(-1)!.to,
+                    undone: classified.undone,
+                    owns: classified.owns,
                     storedAsIs: (ps, dl) => this.storedAsIs([...ps], dl),
                     deadline,
                 });
@@ -1349,10 +1352,13 @@ export class TurnSnapshots {
                         // Nor what it went back to and threw away (a reset, the branch deleted or moved): left is what
                         // a branch still has, as Git says now.
                         const on = await git(start.root, ["for-each-ref", "--count=1", "--format=%(refname)", "--contains", l.at, "refs/heads", "refs/remotes"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } }).catch(() => undefined);
-                        if (!on || on.code || on.cut) unread = true;
-                        else if (!on.out.toString().trim()) continue;
-                        // The branch, as the switch away from it named it (a commit's id: it was on none).
-                        const named = entries.findLast((e) => e.from === l.at && /^checkout: moving from \S+ to /.test(e.msg))?.msg.match(/^checkout: moving from (\S+) to /)?.[1];
+                        const has = !on || on.code || on.cut ? undefined : on.out.toString().trim();
+                        if (has === undefined) unread = true;
+                        else if (!has) continue;
+                        // The branch, as the switch away from it named it (a commit's id: it was on none); after a
+                        // reset away from it, one that has it.
+                        const named = entries.findLast((e) => e.from === l.at && /^checkout: moving from \S+ to /.test(e.msg))?.msg.match(/^checkout: moving from (\S+) to /)?.[1]
+                            ?? (entries.some((e) => e.from === l.at && /^checkout:/.test(e.msg)) ? undefined : has?.replace(/^refs\/(heads|remotes)\//, ""));
                         left.push({ at: l.at, ...(named && !l.at.startsWith(named) ? { on: named.slice(0, 256) } : {}), files: l.files });
                     }
                 }
@@ -1491,6 +1497,15 @@ export class TurnSnapshots {
                         if (o && n && o.buf.equals(n.buf) && f.old!.mode === f.now!.mode) l.files.delete(p);
                         else l.files.set(p, { old: o?.entry ?? f.old, now: n?.entry ?? f.now });
                     }
+                }
+            }
+            // The very change the folder shows for the file (a reset that kept the files, a file copied back from
+            // the branch): said once, there.
+            const inFolder = new Map(changes.map((c) => [c.path, c]));
+            for (const l of left) {
+                for (const [p, f] of l.files) {
+                    const c = inFolder.get(p);
+                    if (c && sameEntry(c.old, f.old) && sameEntry(c.now, f.now)) l.files.delete(p);
                 }
             }
             left = left.filter((l) => l.files.size);

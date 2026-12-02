@@ -153,13 +153,13 @@ export interface TransportResult {
     resets?: Record<string, ResetDecision>;
     /** Paths committed by the turn's own commits (after external moves) — used for filtered files that can't be byte-compared. */
     ownCommitBlobs?: Map<string, Entry>;
-    /** Work the turn committed and then switched away from, in the order it left it (LeftWork). */
+    /** Work the turn committed and then switched or reset away from, in the order it left it (LeftWork). */
     left?: LeftWork[];
 }
 
 /**
- * Work a turn committed and then left: a branch switch took the folder off its own commits. `at`: the commit HEAD was
- * on. Each file those commits changed whose change the commit the folder ended on (`head`) hasn't: as the commit left
+ * Work a turn committed and then left: a branch switch or a reset took HEAD off its own commits. `at`: the commit HEAD
+ * was on. Each file those commits changed whose change the commit the folder ended on (`head`) hasn't: as the commit left
  * would hold it had the turn written nothing but what both commits have (`old`), and as it holds it (`now`). It isn't
  * in the folder, so the folder's own comparison can't show it.
  */
@@ -327,10 +327,19 @@ export async function classifyReflogMoves(
     entries: readonly ReflogEntry[],
     deadline: number,
     pin?: { gitDir: string; real: string },
-): Promise<{ moves: BroughtMove[]; ownCommits: [string, string][]; owns: OwnCommit[]; /** Some of what moved HEAD wasn't read (a turn with more moves than are read, or Git couldn't say): it may be counted. */ unread?: boolean }> {
+): Promise<{
+    moves: BroughtMove[];
+    ownCommits: [string, string][];
+    owns: OwnCommit[];
+    /** Resets that only undid the turn's own commits (no move): the commit left, the one its own were made on, and the move it came before. */
+    undone?: { at: string; root: string; before: number }[];
+    /** Some of what moved HEAD wasn't read (a turn with more moves than are read, or Git couldn't say): it may be counted. */
+    unread?: boolean;
+}> {
     const moves: BroughtMove[] = [];
     const ownCommits: [string, string][] = [];
     const owns: OwnCommit[] = [];
+    const undone: { at: string; root: string; before: number }[] = [];
     /** Its own commits since the last move: the next one's (BroughtMove.owns). */
     let since: string[] = [];
     if (!entries.length) return { moves, ownCommits, owns };
@@ -447,6 +456,8 @@ export async function classifyReflogMoves(
             let under: string | undefined = e.from;
             for (let n = 0; n < 4096 && under !== undefined && under !== e.to; n++) under = madeOn.get(under);
             if (under === e.to) {
+                // Nothing came in: but the commits it went back down are left, where a branch still has them.
+                if (e.from !== e.to) undone.push({ at: e.from, root: rootOf(e.from), before: moves.length });
                 visited.add(e.to);
                 continue;
             }
@@ -487,7 +498,7 @@ export async function classifyReflogMoves(
         visited.add(e.to);
     }
 
-    return { moves, ownCommits, owns, ...(unread ? { unread: true } : {}) };
+    return { moves, ownCommits, owns, ...(undone.length ? { undone } : {}), ...(unread ? { unread: true } : {}) };
 }
 
 /**
@@ -855,6 +866,9 @@ export async function transportBaseline(o: {
     isUnreadable?: (path: string, rangeIndex?: number) => boolean;
     /** Where HEAD was as the span ended: with it, the work committed and then left is worked out (TransportResult.left). */
     head?: string;
+    /** With `head`: the resets that only undid the turn's own commits, and its own commits in the order made (classifyReflogMoves). */
+    undone?: readonly { at: string; root: string; before: number }[];
+    owns?: readonly OwnCommit[];
     resetDecisions?: ReadonlyMap<string, ResetDecision>;
     storedAsIs: (paths: readonly string[], deadline: number) => Promise<Set<string>>;
     pin?: { gitDir: string; real: string };
@@ -868,7 +882,7 @@ export async function transportBaseline(o: {
     let unread = false;
     const resets: Record<string, ResetDecision> = {};
     const left: LeftWork[] = [];
-    /** Each switch away from the turn's own commits: the commit left, the one its own were made on, and what they changed. */
+    /** Each switch or reset away from the turn's own commits: the commit left, the one its own were made on, and what they changed. */
     const leaves: { at: string; root: string; changed: Map<string, TreeChange>; held: Map<string, Entry | undefined> }[] = [];
     const blobCache = new Map<string, Buffer>();
     /** Each transported path as the turn began. */
@@ -1051,10 +1065,16 @@ export async function transportBaseline(o: {
         return { entry: { mode: cur.entry?.mode === base.mode || !cur.entry ? theirs.mode : cur.entry.mode, oid, size: buf.length }, buf, fromCommit: true };
     };
 
+    /** A reset away from the turn's own commits leaves them as a switch does: what each would hold is worked out below, once all moves are. */
+    const leave = async (at: string, root: string) => leaves.push({ at, root, changed: new Map(await treeDiff(root, at)), held: new Map() });
+    let done = 0;
     for (const move of o.moves) {
         if (Date.now() >= o.deadline) break;
         settle?.();
         settle = undefined;
+        if (o.head) for (const u of o.undone ?? []) if (u.before === done) await leave(u.at, u.root);
+        done++;
+        if (o.head && move.isReset && move.baseRoot && move.baseRoot !== move.base) await leave(move.base, move.baseRoot);
         // One of its own commits made again (as above) is known as it was made.
         if (move.settles && !settled.has(move.settles.makes) && !madeAt.has(move.settles.makes)) settled.set(move.settles.makes, { onto: move.settles.onto, files: new Map() });
         if (move.owns) {
@@ -1648,6 +1668,12 @@ export async function transportBaseline(o: {
     // from what the commit would hold had the turn written nothing to what it holds. Not the part of that which the
     // commit the folder ended on has too (its own commits under both: the two commits' merge base): that is in the
     // folder, and is the folder's comparison to show.
+    if (o.head) {
+        for (const u of o.undone ?? []) if (u.before >= done) await leave(u.at, u.root);
+        // Its commits made after the last move: the start state was then what it is now.
+        const now = leaves.length ? new Map(baseline) : undefined;
+        for (const own of now ? (o.owns ?? []) : []) if (own.before >= o.moves.length && !madeAt.has(own.commit)) madeAt.set(own.commit, now!);
+    }
     for (const l of o.head ? leaves : []) {
         if (Date.now() >= o.deadline) { unread = true; break; }
         /** As the turn began, for a file no move carried. */

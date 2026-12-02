@@ -2649,4 +2649,54 @@ describe("table of cases — all four surfaces agree", () => {
             for (const view of [turn, replyLines(turn, { summary: true }), await s.changes({ scope: "session" })]) expect(view.notes ?? []).not.toContain("May include changes from an unfinished merge.");
         }
     });
+
+    test("94. a commit the turn made and reset away from, which a branch still has: listed as on that branch, and marked; one thrown away isn't listed", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\n" });
+        await snapshots.begin(1, "commit, keep it on a branch, go back");
+        write(cwd, "a.txt", "a1\na2\nkept\n");
+        git(cwd, ["commit", "-q", "-am", "Kept"]);
+        git(cwd, ["branch", "keep"]);
+        git(cwd, ["reset", "-q", "--hard", "HEAD~1"]);
+        await snapshots.end();
+        const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 0]], added: 1, removed: 0 });
+        expect([turnFull.files[0]!.pieces, marks(turnFull), marks(sessionFull)]).toEqual([[{ label: "On keep", hunks: 1, added: 1, removed: 0 }], { "a.txt": "changed" }, { "a.txt": "changed" }]);
+        // Kept with the turn: the same once the branch is gone.
+        git(cwd, ["branch", "-q", "-D", "keep"]);
+        expect(counts(await new TurnSnapshots(snapshots.dir, cwd).changes({ scope: "turn", turnId: 1 }))).toEqual([["a.txt", 1, 0]]);
+
+        await snapshots.begin(2, "commit, and throw it away");
+        write(cwd, "a.txt", "a1\na2\ngone\n");
+        git(cwd, ["commit", "-q", "-am", "Gone"]);
+        git(cwd, ["reset", "-q", "--hard", "HEAD~1"]);
+        await snapshots.end();
+        const second = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect([counts(second), counts(replyLines(second, { summary: true })), counts(await snapshots.changes({ scope: "session" }))]).toEqual([[], [], [["a.txt", 1, 0]]]);
+    });
+
+    test("95. two commits of the turn's, the second reset away from and kept on a branch: each line once, where it is", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\n", "b.txt": "b1\n" });
+        await snapshots.begin(1, "two commits, the second kept aside");
+        write(cwd, "a.txt", "a1\na2\nfirst\n");
+        git(cwd, ["commit", "-q", "-am", "First"]);
+        write(cwd, "a.txt", "a1\na2\nfirst\nsecond\n");
+        write(cwd, "b.txt", "b1\nsecond\n");
+        git(cwd, ["commit", "-q", "-am", "Second"]);
+        git(cwd, ["branch", "keep"]);
+        git(cwd, ["reset", "-q", "--hard", "HEAD~1"]);
+        await snapshots.end();
+        const { turnFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 2, 0], ["b.txt", 1, 0]], added: 3, removed: 0 });
+        expect(turnFull.files.map((f) => f.pieces?.map((x) => [x.label, x.added, x.removed]))).toEqual([[["On keep", 1, 0], ["In the folder", 1, 0]], [["On keep", 1, 0]]]);
+    });
+
+    test("96. a reset away from the turn's commit that keeps its files (--soft), a branch still having the commit: the lines are in the folder, and said once", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\n" });
+        await snapshots.begin(1, "commit, keep it on a branch, undo the commit only");
+        write(cwd, "a.txt", "a1\na2\nkept\n");
+        git(cwd, ["commit", "-q", "-am", "Kept"]);
+        git(cwd, ["branch", "keep"]);
+        git(cwd, ["reset", "-q", "--soft", "HEAD~1"]);
+        await snapshots.end();
+        const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 0]], added: 1, removed: 0 });
+        expect([turnFull.files[0]!.pieces, marks(turnFull), marks(sessionFull)]).toEqual([undefined, {}, {}]);
+    });
 });

@@ -484,6 +484,8 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                 const put = both && both.was.get(path) !== both.is.get(path) ? mergeFile(was.get(path), both.was.get(path), both.is.get(path)) : undefined;
                 const old = put === undefined || (put === "" && !was.has(path) && !both!.is.has(path)) ? was.get(path) : put;
                 if (old === is.get(path)) continue;
+                // The very change the folder shows for the file is said once, there.
+                if (old === shadowTexts.get(path) && is.get(path) === endedTexts.get(path) && JSON.stringify(began.get(path)) !== JSON.stringify(ended.get(path))) continue;
                 piece(path, old, is.get(path), true);
                 onBranch.set(path, is.get(path));
             }
