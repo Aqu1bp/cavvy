@@ -161,7 +161,9 @@ export function homeSettings(): GuiSettings {
 /** The permission mode picked on Home: its machine's own (a server's is Bypass; this computer's is never set by a server's). */
 export function homeModeOf(): PermissionModeId | undefined {
     const on = homeOn();
-    return on !== undefined ? awayModes[on] : app.homeMode;
+    const picked = on !== undefined ? awayModes[on] : app.homeMode;
+    // Bypass picked, then turned off in Settings: a session wouldn't start in it, so it's no longer the pick.
+    return picked === "bypassPermissions" && !homeSettings().allowBypass ? undefined : picked;
 }
 /** Picked on Home on another machine: kept for it while the window's open, as app.homeMode is here. False on the window's own. */
 export function setHomeAwayMode(mode: PermissionModeId): boolean {
