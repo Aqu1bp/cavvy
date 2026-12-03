@@ -1625,11 +1625,12 @@ export class Engine {
         const literal = p.literal === true;
         const sending = Boolean(message.trim() || images.length);
         const command = sending && !literal ? slashCommand(message)?.name : undefined;
+        let ref: string | undefined;
         if (effort || command) {
             const cwd = resolve(expandHome(str(p.cwd, "cwd")));
             if (!isDir(cwd)) throw new RpcError(`${cwd} isn't a folder`);
             const model = opts.model ? resolveModelInfo(opts.model) : await this.newSessionModel(cwd);
-            const ref = opts.model ?? (model ? modelRef(model) : undefined);
+            ref = opts.model ?? (model ? modelRef(model) : undefined);
             if (effort && ref) {
                 // The efforts a model takes are its provider's word: listed once at least (as models.list waits for).
                 if (!this.listed) await this.firstListings();
@@ -1641,22 +1642,22 @@ export class Engine {
         // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
         const about = auto ? redactPrefix(message, 20_000) : typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
         const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, auto) : await this.createSession(str(p.cwd, "cwd"), opts);
-        if (effort) rt.setEffort(effort as EffortLevel);
-        if (sending) {
+        try {
+            // A worktree made from a fresh base can name another default model: the effort checked on the one it got.
+            if (effort && rt.model && modelRef(rt.model) !== ref) await this.checkTaskModel(modelRef(rt.model), effort);
+            if (effort) rt.setEffort(effort as EffortLevel);
+            if (sending) await rt.send(message, images.length ? images : undefined, literal);
+        } catch (e) {
+            if (this.runtimes.get(rt.id) === rt) await this.unload(rt, true).catch(() => undefined);
             try {
-                await rt.send(message, images.length ? images : undefined, literal);
-            } catch (e) {
-                if (this.runtimes.get(rt.id) === rt) await this.unload(rt, true).catch(() => undefined);
-                try {
-                    removeUnsavedSession(dirname(rt.session.path), rt.id);
-                } catch (err) {
-                    this.o.log?.(`session ${rt.id}: ${redact((err as Error).message)}`);
-                }
-                throw e;
+                removeUnsavedSession(dirname(rt.session.path), rt.id);
+            } catch (err) {
+                this.o.log?.(`session ${rt.id}: ${redact((err as Error).message)}`);
             }
-            // What it has sent so far is in the snapshot: not sent to this window again after it.
-            rt.flush();
+            throw e;
         }
+        // What it has sent so far is in the snapshot: not sent to this window again after it.
+        if (sending) rt.flush();
         this.watch(client, rt.id);
         return rt.snapshot() satisfies SessionSnapshot;
     }
@@ -3255,7 +3256,7 @@ export class Engine {
     private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }, undo = false): Promise<WorktreeMarker | undefined> {
         // As the setting is now, not as an open workspace last read it; asked, not assumed, while a file that could hold
         // it can't be read.
-        if ((["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
+        if (!undo && (["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
         if (!undo && worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
         const marker = readMarker(found.worktree.path);
         if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;
