@@ -433,9 +433,6 @@ function reportsAgent(name: string, isError: boolean | undefined): boolean {
     return name === "Task" || (name === "Skill" && !isError);
 }
 
-/** The slash commands the server runs itself (the GUI runs the others). */
-const SERVER_COMMANDS = new Set(["compact", "init", "review", "loop", "schedules", "goal", "trust", "btw"]);
-
 /** A session title as it's stored: one line, 120 characters at most ("" if there's nothing left). */
 export function cleanTitle(title: string): string {
     return title.replace(/\s+/g, " ").trim().slice(0, 120);
@@ -4852,18 +4849,10 @@ export class Runtime {
         if (pdf && this.model && !readsPdf(this.model)) throw new RpcError(`${this.model.name ?? this.model.id} can't read PDFs. Remove ${pdf.name}, or switch to a model that can.`, "pdf_unsupported");
     }
 
-    /** The /name a message starts with when it names no command this server or the project has. */
+    /** The /name a message starts with when nobody would run it here: not the server, nor the session's agent CLI (commandRunner). */
     unknownCommand(text: string): string | undefined {
         const c = slashCommand(text);
-        if (!c || SERVER_COMMANDS.has(c.name) || this.ws.commands.some((x) => x.name === c.name) || pluginCommandFor(this.ws.commands, c.name) || this.ws.freshSkills().some((s) => s.userInvocable && s.name === c.name)) return undefined;
-        // An MCP server's prompt.
-        if (c.name.startsWith("mcp__") && this.ws.mcp.promptCommands().some((p) => p.command === c.name)) return undefined;
-        // One the session's agent CLI runs itself (Claude Code's /code-review, a skill).
-        const provider = this.agent?.model.provider;
-        const commands = this.engine.cliCommands(provider, this.ws.cwd);
-        // Until this workspace has reported its skills, let Claude Code resolve them.
-        if ((baseCli(provider) === "claude-code" && commands === undefined) || commands?.has(c.name)) return undefined;
-        return c.name;
+        return c && !this.engine.commandRunner(this.ws, this.agent?.model.provider, c.name) ? c.name : undefined;
     }
 
     /** /trust: the folder trusted by the user (saved), not for this session only; that turns on what needs it (diagnostics after edits). */
