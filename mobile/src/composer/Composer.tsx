@@ -1,16 +1,15 @@
-// What you write to the agent, floating at the bottom under the thumb. Idle,
-// a slim pill: + attaches, then the field, then Send. While you write it opens
-// into a card: what's up next on top, the field, and under it + , the model (a
-// grey pill with a chevron: a menu) and the mode (a pill in its colour: a
-// state). Send is the one round ink button; while the agent works it stops it,
-// or steers or queues what you wrote. A / command, an @ mention or a $ skill
-// being typed opens a list just above it (Suggest.tsx).
+// What you write to the agent, docked at the bottom under the thumb: a card
+// with what's up next on top, the field, and under it + (a photo), the model
+// with its effort (a quiet pill: its picker) and the mode (a pill in its
+// colour: a state). Send is the one round ink button; while the agent works it
+// stops it, or steers or queues what you wrote. A / command, an @ mention or a
+// $ skill being typed opens a list just above it (Suggest.tsx).
 
 import { effortOf, takesEffort, type Effort } from "../../../gui/src/lib/effort";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, codegenNativeCommands, Text, View } from "react-native";
+import { ActivityIndicator, Alert, codegenNativeCommands, Image, Text, View } from "react-native";
 import { TextInput } from "../ui/Input";
-import Animated, { Easing, FadeIn, LinearTransition, ZoomIn } from "react-native-reanimated";
+import Animated, { Easing, LinearTransition, ZoomIn } from "react-native-reanimated";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { MODE_LABELS, type FollowUpMode, type PermissionModeId, type SessionState, type WireFile } from "@shared/protocol";
@@ -23,8 +22,9 @@ import { Store, useStore } from "../state/store";
 import { Glass } from "../ui/Glass";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { usePalette, type Palette } from "../ui/theme";
-import { ArrowUp, ChevronDown, CornerDownRight, ListEnd, Paperclip, Plus, ShieldCheck, X } from "../ui/icons";
+import { ProviderIcon } from "../ui/ProviderIcon";
+import { font, hairline, radius, usePalette, type Palette } from "../ui/theme";
+import { ArrowUp, CornerDownRight, FilePen, Hand, ListChecks, ListEnd, Paperclip, Plus, ShieldAlert, X, Zap } from "../ui/icons";
 import { runOnPhone } from "./commands";
 import { shortModel } from "./models";
 import { SignInLater } from "./SignInLater";
@@ -36,46 +36,51 @@ import { draftOf, keepDraft } from "./drafts";
 export const modeTone = (p: Palette, mode: PermissionModeId) =>
     mode === "auto" ? p.auto : mode === "plan" ? p.plan : mode === "bypassPermissions" ? p.danger : mode === "acceptEdits" ? p.working : p.fg2;
 
+/** A mode's sign: a hand that asks, a pencil that edits, a bolt that goes ahead, a list that plans, a warning that never asks. */
+export const MODE_ICON = { default: Hand, acceptEdits: FilePen, auto: Zap, plan: ListChecks, bypassPermissions: ShieldAlert } as const;
+
 export function ModeChip({ mode, onPress }: { mode: PermissionModeId; onPress?: () => void }) {
     const p = usePalette();
     const c = modeTone(p, mode);
     const plain = mode === "default";
+    const Icon = MODE_ICON[mode];
     return (
         <Tap
             accessibilityRole="button"
             accessibilityLabel={`Mode: ${MODE_LABELS[mode].label}`}
             onPress={onPress}
-            style={{ height: PILL, paddingHorizontal: 13, borderRadius: PILL / 2, flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: plain ? p.sheet2 : `${c}1c` }}
+            style={{ height: PILL, paddingHorizontal: 11, borderRadius: PILL / 2, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: p.sheet2 }}
         >
-            {mode === "auto" ? <ShieldCheck size={14} color={c} strokeWidth={2.2} /> : null}
-            <T v="small" weight="500" style={{ color: plain ? p.fg2 : c }}>
+            <Icon size={15} color={c} strokeWidth={2} />
+            <T weight="500" style={{ fontSize: 13.5, lineHeight: 18, color: plain ? p.fg : c }}>
                 {MODE_LABELS[mode].label}
             </T>
         </Tap>
     );
 }
 
-/** The model in use, and how hard it thinks as five bars filled to its level (the desktop's glyph): its picker opens on both. */
-export function ModelButton({ label, effort, onPress }: { label: string; effort?: Effort; onPress?: () => void }) {
+/** An effort level's name, short enough for the pill. */
+const EFFORT_SHORT: Record<string, string> = { medium: "Med", xhigh: "X-high" };
+
+/** The model in use: its maker's mark, its name, and how hard it thinks, as a word. Its picker opens on all three. */
+export function ModelButton({ label, provider, effort, onPress }: { label: string; provider?: string; effort?: Effort; onPress?: () => void }) {
     const p = usePalette();
     return (
         <Tap
             accessibilityRole="button"
             accessibilityLabel={effort ? `Model: ${label}, ${effort.label} effort` : `Model: ${label}`}
             onPress={onPress}
-            style={{ height: PILL, paddingLeft: 13, paddingRight: 10, borderRadius: PILL / 2, backgroundColor: p.sheet2, flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}
+            style={{ height: PILL, paddingHorizontal: 11, borderRadius: PILL / 2, backgroundColor: p.sheet2, flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}
         >
-            <T v="small" tone="fg2" weight="500" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {provider ? <ProviderIcon id={provider} size={15} /> : null}
+            <T weight="500" numberOfLines={1} style={{ flexShrink: 1, fontSize: 13.5, lineHeight: 18 }}>
                 {label}
             </T>
             {effort ? (
-                <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 1.5, height: 11 }}>
-                    {[1, 2, 3, 4, 5].map((i) => (
-                        <View key={i} style={{ width: 2, height: 3 + i * 1.6, borderRadius: 1, backgroundColor: i <= effort.lv ? p.fg2 : p.fg4, opacity: i <= effort.lv ? 1 : 0.5 }} />
-                    ))}
-                </View>
+                <T tone="fg3" weight="500" numberOfLines={1} style={{ fontSize: 13.5, lineHeight: 18 }}>
+                    {EFFORT_SHORT[effort.id] ?? effort.label}
+                </T>
             ) : null}
-            <ChevronDown size={14} color={p.fg3} strokeWidth={2.2} />
         </Tap>
     );
 }
@@ -86,42 +91,42 @@ export function SendButton({ kind, on, busy, label, onPress }: { kind: "send" | 
     const fg = on ? p.inkFg : p.fg4;
     return (
         <Tap
+            accessibilityRole="button"
             accessibilityLabel={label}
             haptic
             disabled={!on}
             onPress={onPress}
-            style={{ width: PILL, height: PILL, borderRadius: PILL / 2, backgroundColor: on ? p.ink : p.sheet2, alignItems: "center", justifyContent: "center" }}
+            style={{ width: SEND, height: SEND, borderRadius: SEND / 2, backgroundColor: on ? p.ink : p.fill2, alignItems: "center", justifyContent: "center" }}
         >
             <Animated.View key={busy ? "busy" : kind} entering={ZoomIn.duration(160)}>
                 {busy ? (
                     <ActivityIndicator size="small" color={p.inkFg} />
                 ) : kind === "stop" ? (
-                    <View style={{ width: 11, height: 11, borderRadius: 2.5, backgroundColor: p.inkFg }} />
+                    <View style={{ width: 14, height: 14, borderRadius: 3, backgroundColor: p.inkFg }} />
                 ) : kind === "steer" ? (
-                    <CornerDownRight size={17} color={fg} strokeWidth={2.4} />
+                    <CornerDownRight size={19} color={fg} strokeWidth={2.4} />
                 ) : kind === "queue" ? (
-                    <ListEnd size={17} color={fg} strokeWidth={2.4} />
+                    <ListEnd size={19} color={fg} strokeWidth={2.4} />
                 ) : (
-                    <ArrowUp size={19} color={fg} strokeWidth={2.5} />
+                    <ArrowUp size={20} color={fg} strokeWidth={2.5} />
                 )}
             </Animated.View>
         </Tap>
     );
 }
 
-/** How the message box eases between a slim pill and an open card, and as it grows a line. */
+/** How the message box eases as it grows a line. */
 const ease = LinearTransition.duration(200).easing(Easing.out(Easing.cubic));
 
-/** The height of the message box's controls: round buttons and pills. */
-export const PILL = 38;
-/** The message box, slim: one line between + and Send. */
-const SLIM = 56;
-/** What's written, and how it sits in the open box. */
-const TYPE = { fontSize: 17, lineHeight: 24 };
-const OPEN_PAD = { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 12 };
-/** The open box's height: one line, up to about six (then it scrolls). */
-const LOWEST = 44;
-const TALLEST = 160;
+/** The height of the message box's pills (the model, the mode), and of its round buttons (+, Send). */
+export const PILL = 36;
+export const SEND = 40;
+/** What's written, and how it sits in the box. */
+const TYPE = { fontSize: 16, lineHeight: 22 };
+const OPEN_PAD = { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 7 };
+/** The field's height: one line, up to six (then it scrolls). */
+const LOWEST = 43;
+const TALLEST = 153;
 
 /**
  * How tall `text` is in the open box, laid out unseen at its width. The box takes that height: React Native measures
@@ -135,7 +140,7 @@ function Measure({ text, width, onHeight }: { text: Store<string>; width: number
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             pointerEvents="none"
-            style={{ position: "absolute", left: 0, top: 0, width, opacity: 0, ...TYPE, ...OPEN_PAD }}
+            style={{ position: "absolute", left: 0, top: 0, width, opacity: 0, fontFamily: font.ui, ...TYPE, ...OPEN_PAD }}
             onLayout={(e) => onHeight(Math.ceil(e.nativeEvent.layout.height))}
         >
             {/* A last empty line counts too. */}
@@ -355,8 +360,6 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
 
     const showStop = stoppable && !has;
     const modelLabel = shortModel(state.model);
-    // Open (the model and mode under what's written) while you write, or something's in it; a slim pill otherwise.
-    const expanded = focused || has || state.queued.length > 0;
     const action = showStop ? (
         <SendButton kind="stop" on label="Stop" onPress={stop} />
     ) : (
@@ -368,12 +371,8 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
         />
     );
     const plus = (
-        <Tap
-            accessibilityLabel="Attach a photo"
-            onPress={() => void attach()}
-            style={{ width: PILL, height: PILL, borderRadius: PILL / 2, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center" }}
-        >
-            <Plus size={20} color={p.fg2} strokeWidth={2} />
+        <Tap accessibilityRole="button" accessibilityLabel="Attach a photo" feedback="fill" onPress={() => void attach()} style={{ width: SEND, height: SEND, borderRadius: SEND / 2, alignItems: "center", justifyContent: "center" }}>
+            <Plus size={21} color={p.fg2} strokeWidth={2} />
         </Tap>
     );
     return (
@@ -391,21 +390,16 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
                     attached={images.length > 0 || files.length > 0}
                     onPick={pick}
                 />
-                <Glass radius={28} layout={ease} style={{ paddingTop: expanded ? 6 : 0 }}>
-                    {expanded ? <UpNext s={s} state={state} /> : null}
-                    {expanded && (images.length || files.length) ? (
-                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingTop: 8 }}>
+                <Glass radius={radius.float} layout={ease} style={focused ? { borderColor: p.accent } : undefined}>
+                    <UpNext s={s} state={state} />
+                    {images.length || files.length ? (
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", gap: 8, paddingHorizontal: 12, paddingTop: 12 }}>
                             {images.map((img, i) => (
-                                <Tap
-                                    key={img.uri}
-                                    accessibilityLabel={`Remove image ${i + 1}`}
-                                    onPress={() => setImages((now) => now.filter((_, j) => j !== i))}
-                                    style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 10, height: 28, borderRadius: 14, backgroundColor: p.sheet2 }}
-                                >
-                                    <T v="tiny" tone="fg2">
-                                        Image {i + 1}
-                                    </T>
-                                    <X size={12} color={p.fg3} />
+                                <Tap key={img.uri} accessibilityRole="button" accessibilityLabel={`Remove image ${i + 1}`} onPress={() => setImages((now) => now.filter((_, j) => j !== i))} style={{ width: 60, height: 60 }}>
+                                    <Image source={{ uri: img.uri.startsWith("back-") ? `data:${img.mediaType};base64,${img.data}` : img.uri }} style={{ width: 60, height: 60, borderRadius: 13, borderWidth: hairline, borderColor: p.line }} />
+                                    <View style={{ position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 11, backgroundColor: p.fg, borderWidth: 2, borderColor: p.card, alignItems: "center", justifyContent: "center" }}>
+                                        <X size={12} color={p.base} strokeWidth={2.75} />
+                                    </View>
                                 </Tap>
                             ))}
                             {files.map((f, i) => (
@@ -413,10 +407,10 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
                                     key={`${f.name}-${i}`}
                                     accessibilityLabel={`Remove ${f.name}`}
                                     onPress={() => setFiles((now) => now.filter((_, j) => j !== i))}
-                                    style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 10, height: 28, maxWidth: 180, borderRadius: 14, backgroundColor: p.sheet2 }}
+                                    style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, height: 30, maxWidth: 180, borderRadius: 15, backgroundColor: p.sheet2 }}
                                 >
-                                    <Paperclip size={11} color={p.fg3} />
-                                    <T v="tiny" tone="fg2" numberOfLines={1} style={{ flexShrink: 1 }}>
+                                    <Paperclip size={12} color={p.fg3} />
+                                    <T v="meta" tone="fg2" numberOfLines={1} style={{ flexShrink: 1 }}>
                                         {f.pasted ? "Pasted text" : f.name}
                                     </T>
                                     <X size={12} color={p.fg3} />
@@ -425,7 +419,6 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
                         </View>
                     ) : null}
                     <View style={{ flexDirection: "row", alignItems: "center" }}>
-                        {expanded ? null : <View style={{ paddingLeft: 9 }}>{plus}</View>}
                         <TextInput
                             ref={input}
                             defaultValue={initial}
@@ -447,30 +440,24 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
                             multiline
                             placeholder={busy ? (mode === "steer" ? "Steer" : "Queue for after this turn") : "Message"}
                             placeholderTextColor={p.fg3}
-                            style={
-                                expanded
-                                    ? { flex: 1, color: p.fg, ...TYPE, height: Math.min(TALLEST, Math.max(LOWEST, tall ?? 0)), ...OPEN_PAD }
-                                    : { flex: 1, color: p.fg, ...TYPE, height: SLIM, paddingHorizontal: 12, paddingTop: (SLIM - TYPE.lineHeight) / 2, paddingBottom: (SLIM - TYPE.lineHeight) / 2 }
-                            }
-                            onLayout={expanded ? (e) => setWide(e.nativeEvent.layout.width) : undefined}
+                            style={{ flex: 1, color: p.fg, ...TYPE, height: Math.min(TALLEST, Math.max(LOWEST, tall ?? 0)), ...OPEN_PAD }}
+                            onLayout={(e) => setWide(e.nativeEvent.layout.width)}
                             accessibilityLabel="Message"
                         />
-                        {expanded && wide ? <Measure text={written} width={wide} onHeight={setTall} /> : null}
-                        {expanded ? null : <View style={{ paddingRight: 9 }}>{action}</View>}
+                        {wide ? <Measure text={written} width={wide} onHeight={setTall} /> : null}
                     </View>
-                    {expanded ? (
-                        <Animated.View entering={FadeIn.duration(180)} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingBottom: 10 }}>
-                            {plus}
-                            <ModelButton
-                                label={modelLabel}
-                                effort={takesEffort(state.model) ? effortOf(state.effort) : undefined}
-                                onPress={() => router.push({ pathname: "/model", params: { key: s.key } })}
-                            />
-                            <ModeChip mode={state.mode} onPress={() => router.push({ pathname: "/pick", params: { kind: "mode", key: s.key } })} />
-                            <View style={{ flex: 1 }} />
-                            {action}
-                        </Animated.View>
-                    ) : null}
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 6, paddingBottom: 6 }}>
+                        {plus}
+                        <ModelButton
+                            label={modelLabel}
+                            provider={state.model?.provider}
+                            effort={takesEffort(state.model) ? effortOf(state.effort) : undefined}
+                            onPress={() => router.push({ pathname: "/model", params: { key: s.key } })}
+                        />
+                        <ModeChip mode={state.mode} onPress={() => router.push({ pathname: "/pick", params: { kind: "mode", key: s.key } })} />
+                        <View style={{ flex: 1 }} />
+                        {action}
+                    </View>
                 </Glass>
             </View>
         </View>

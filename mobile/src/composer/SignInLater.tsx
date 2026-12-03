@@ -17,7 +17,7 @@ export function SignInLater({ s, state }: { s: OpenSession; state: SessionState 
     const rows = (state.watches ?? []).filter((w) => w.kind === "sign-in" && !state.interactions.some((i) => i.kind === "signin" && signInCardFor(w.id, i)));
     if (!rows.length) return null;
     return (
-        <Glass radius={22} style={{ marginBottom: 10, paddingVertical: 4 }}>
+        <Glass radius={18} style={{ marginBottom: 8, paddingVertical: 2 }}>
             {rows.map((w) => (
                 <Row key={w.id} s={s} w={w} />
             ))}
@@ -33,13 +33,13 @@ function Row({ s, w }: { s: OpenSession; w: WatchInfo }) {
     const call = (method: "session.signIn" | "session.stopWatch") =>
         void s.machine.call(method, { id: s.id, watchId: w.id }).catch((e: Error) => say(e.message || "Couldn't reach the machine", "error"));
     return (
-        <View style={{ minHeight: 52, flexDirection: "row", alignItems: "center", gap: 12, paddingLeft: 16, paddingRight: 6 }}>
-            {mark ? <ProviderIcon id={mark} size={17} /> : <KeyRound size={17} color={p.fg3} strokeWidth={2} />}
+        <View style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 12, paddingLeft: 14, paddingRight: 4 }}>
+            {mark ? <ProviderIcon id={mark} size={18} /> : <KeyRound size={18} color={p.fg3} strokeWidth={2} />}
             <View style={{ flex: 1 }}>
-                <T v="row" numberOfLines={1}>
+                <T v="row" weight="500" numberOfLines={1}>
                     {what.name}
                 </T>
-                <T v="meta" tone="fg3" numberOfLines={1}>
+                <T v="sub" tone="fg3" numberOfLines={1}>
                     {what.on ? `Not signed in on ${what.on}` : "Not signed in"}
                 </T>
             </View>
@@ -48,7 +48,7 @@ function Row({ s, w }: { s: OpenSession; w: WatchInfo }) {
                 accessibilityLabel={`Sign in to ${what.name}`}
                 haptic
                 onPress={() => call("session.signIn")}
-                style={{ height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center" }}
+                style={{ height: 38, paddingHorizontal: 13, borderRadius: 11, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center" }}
             >
                 <T v="small" weight="600">
                     Sign in

@@ -21,8 +21,8 @@ export function Late({ ms = 350 }: { ms?: number }) {
 /** One line in place of a list; `action`: what to do about it. */
 export function Note({ text, action }: { text: string; action?: { label: string; run: () => void } }) {
     return (
-        <View style={{ paddingHorizontal: 22, paddingVertical: 16, gap: 14, alignItems: "flex-start" }}>
-            <T v="sub" tone="fg3">
+        <View style={{ paddingHorizontal: 20, paddingVertical: 16, gap: 14, alignItems: "flex-start" }}>
+            <T v="small" tone="fg3">
                 {text}
             </T>
             {action ? <Button label={action.label} onPress={action.run} /> : null}

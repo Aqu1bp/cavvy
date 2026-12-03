@@ -50,12 +50,12 @@ export function TrustCard({ machine, path, message, onDone }: { machine: Machine
     };
     return (
         <View accessibilityRole="summary" accessibilityLabel="Trust this folder" style={{ gap: 14, paddingHorizontal: 28, alignItems: "center" }}>
-            <ShieldAlert size={30} color={p.warn} strokeWidth={1.8} />
-            <T v="title" style={{ textAlign: "center" }} accessibilityRole="header">
+            <ShieldAlert size={28} color={p.warn} strokeWidth={2} />
+            <T v="h2" style={{ textAlign: "center" }} accessibilityRole="header">
                 Do you trust this folder?
             </T>
-            <T v="sub" tone="fg2" style={{ textAlign: "center" }}>
-                <T v="sub" weight="600">
+            <T v="small" tone="fg2" style={{ textAlign: "center" }}>
+                <T v="small" weight="600">
                     {basename(path) || path}
                 </T>
                 {found.length ? ` has settings (${found.join(", ")}) that can run commands on ${machine.name}.` : ` has settings that can run commands on ${machine.name}.`}
@@ -65,7 +65,7 @@ export function TrustCard({ machine, path, message, onDone }: { machine: Machine
                     {failed}
                 </T>
             ) : null}
-            <View style={{ alignSelf: "stretch", gap: 10, marginTop: 4 }}>
+            <View style={{ alignSelf: "stretch", gap: 4, marginTop: 6 }}>
                 <Button kind="ink" size="lg" label="Trust this folder" busy={busy === "yes"} disabled={!!busy} onPress={() => void decide(true)} />
                 <Button kind="quiet" label="Open without them" busy={busy === "no"} disabled={!!busy} onPress={() => void decide(false)} />
             </View>

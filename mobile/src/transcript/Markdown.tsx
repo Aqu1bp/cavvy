@@ -18,7 +18,7 @@ import { ImageLine, ImageSource, ReplyImage } from "../images/ReplyImage";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { Check, Copy } from "../ui/icons";
-import { font, hairline, radius, usePalette, type Palette } from "../ui/theme";
+import { font, hairline, monoFace, radius, usePalette, type Palette } from "../ui/theme";
 import { say } from "../state/app";
 import { FindQuery, findBg, markText } from "../find/marks";
 import { foldCase } from "@shared/protocol";
@@ -67,7 +67,7 @@ function inline(tokens: Token[] | undefined, c: Ctx, key = "i"): React.ReactNode
                 );
             case "codespan":
                 return (
-                    <T key={k} style={{ fontFamily: font.mono, fontSize: Math.round(((c.base.fontSize ?? 16) - 2.5) * 2) / 2, color: c.p.fg, backgroundColor: c.p.sheet2 }}>
+                    <T key={k} style={{ fontFamily: font.mono, fontSize: Math.round((c.base.fontSize ?? 16) * 0.86 * 2) / 2, color: c.p.fg, backgroundColor: c.p.sheet2 }}>
                         {/* No-break spaces: the padding stays with the code, so a line that breaks before it leaves no shaded space behind. */}
                         {mk(` ${decode((t as Tokens.Codespan).text)} `, c, k)}
                     </T>
@@ -77,7 +77,7 @@ function inline(tokens: Token[] | undefined, c: Ctx, key = "i"): React.ReactNode
                 // A link to a file on the machine (an agent naming what it changed) has nowhere to open here: it reads as text.
                 if (!/^https?:\/\//.test(l.href)) return inline(l.tokens, c, k);
                 return (
-                    <T key={k} style={[c.base, { color: c.p.accent, textDecorationLine: "underline", textDecorationColor: `${c.p.accent}59` }]} accessibilityRole="link" onPress={() => void Linking.openURL(l.href)}>
+                    <T key={k} style={[c.base, { color: c.p.accentText, textDecorationLine: "underline", textDecorationColor: `${c.p.accentText}59` }]} accessibilityRole="link" onPress={() => void Linking.openURL(l.href)}>
                         {inline(l.tokens, c, k)}
                     </T>
                 );
@@ -202,7 +202,7 @@ const hasImage = (tokens: Token[] | undefined) => !!tokens?.some((t) => t.type =
 
 // ---- Code ---------------------------------------------------------------
 
-const CODE = { fontFamily: font.mono, fontSize: 13, lineHeight: 20 } as const;
+const CODE = { fontFamily: font.mono, fontSize: 13, lineHeight: 21 } as const;
 const CODE_PAD = 14;
 
 const tone = (p: Palette, kind: Kind | undefined): string | undefined =>
@@ -214,8 +214,10 @@ const tone = (p: Palette, kind: Kind | undefined): string | undefined =>
             ? p.syn.comment
             : kind === "function"
               ? p.syn.fn
-              : kind === "constant" || kind === "link"
-                ? p.syn.type
+              : kind === "constant"
+                ? p.syn.number
+                : kind === "link"
+                  ? p.syn.type
                 : kind === "parameter" || kind === "punctuation"
                   ? p.fg2
                   : undefined;
@@ -266,7 +268,7 @@ function Code({ text, lang, closed, c }: { text: string; lang?: string; closed: 
                         const color = tone(p, piece.kind);
                         const key = `${i}.${j}`;
                         return color || piece.italic || piece.bold ? (
-                            <Text key={key} style={{ color, fontStyle: piece.italic ? "italic" : undefined, fontWeight: piece.bold ? "600" : undefined }}>
+                            <Text key={key} style={{ color, fontFamily: monoFace(piece.bold ? "600" : "400", piece.italic) }}>
                                 {mk(piece.text, c, key)}
                             </Text>
                         ) : (
@@ -281,15 +283,22 @@ function Code({ text, lang, closed, c }: { text: string; lang?: string; closed: 
 
     return (
         <View style={{ borderRadius: radius.well, backgroundColor: p.well, borderWidth: hairline, borderColor: p.wellStroke, overflow: "hidden" }}>
-            <View style={{ flexDirection: "row", alignItems: "center", height: 34, paddingLeft: CODE_PAD, paddingRight: 2 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", height: 36, paddingLeft: CODE_PAD, paddingRight: 4, borderBottomWidth: hairline, borderBottomColor: p.wellStroke }}>
                 <T style={{ flex: 1, fontSize: 12.5, lineHeight: 16, fontWeight: "500", color: p.fg3 }} numberOfLines={1}>
                     {label}
                 </T>
-                <Tap accessibilityLabel={label ? `Copy ${label} code` : "Copy code"} hitSlop={{ top: 5, bottom: 5 }} onPress={() => void Clipboard.setStringAsync(code).then(() => say("Copied"))} style={{ width: 44, height: 34, alignItems: "center", justifyContent: "center" }}>
-                    <Copy size={15} color={p.fg3} strokeWidth={1.9} />
+                <Tap
+                    accessibilityRole="button"
+                    accessibilityLabel={label ? `Copy ${label} code` : "Copy code"}
+                    hitSlop={{ top: 5, bottom: 5 }}
+                    onPress={() => void Clipboard.setStringAsync(code).then(() => say("Copied"))}
+                    style={{ height: 36, paddingHorizontal: 10, flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 9 }}
+                >
+                    <Copy size={14} color={p.fg2} strokeWidth={2} />
+                    <T style={{ fontSize: 13, lineHeight: 17, fontWeight: "500", color: p.fg2 }}>Copy</T>
                 </Tap>
             </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, paddingBottom: 12 }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, paddingTop: 12, paddingBottom: 12 }}>
                 <View style={{ flexGrow: 1 }}>{body}</View>
             </ScrollView>
         </View>
@@ -299,7 +308,7 @@ function Code({ text, lang, closed, c }: { text: string; lang?: string; closed: 
 // ---- Tables -------------------------------------------------------------
 
 const CELL = { fontSize: 14.5, lineHeight: 20 };
-const HEAD = { fontSize: 13.5, lineHeight: 18 };
+const HEAD = { fontSize: 13, lineHeight: 18 };
 const CELL_PAD = 12;
 /** A column's width before it wraps, and the least it gets. */
 const WIDEST = 260;
@@ -399,7 +408,7 @@ function Table({ tb, c, k }: { tb: Tokens.Table; c: Ctx; k: string }) {
     );
     const total = widths.reduce((a, b) => a + b, 0);
     const cell = (x: Tokens.TableCell | undefined, j: number, head: boolean) => (
-        <View key={j} style={{ width: widths[j], paddingHorizontal: CELL_PAD, paddingVertical: head ? 8 : 10 }}>
+        <View key={j} style={{ width: widths[j], paddingHorizontal: CELL_PAD, paddingVertical: head ? 8 : 9 }}>
             <T style={[c.base, head ? { ...HEAD, fontWeight: "600", color: p.fg2 } : CELL, { textAlign: align[j] as TextStyle["textAlign"] }, align[j] === "right" && !head ? { fontVariant: ["tabular-nums"] } : null]}>
                 {inline(x?.tokens, { ...c, base: { ...c.base, ...(head ? HEAD : CELL) } }, `${k}.${j}`)}
             </T>
@@ -411,11 +420,11 @@ function Table({ tb, c, k }: { tb: Tokens.Table; c: Ctx; k: string }) {
                 const w = Math.floor(e.nativeEvent.layout.width - 2 * hairline);
                 if (Math.abs(w - room) > 1) setRoom(w);
             }}
-            style={{ borderRadius: radius.well, borderWidth: hairline, borderColor: p.lineStrong, backgroundColor: p.card, overflow: "hidden" }}
+            style={{ borderRadius: radius.well, borderWidth: hairline, borderColor: p.line, overflow: "hidden" }}
         >
             <ScrollView horizontal showsHorizontalScrollIndicator={false} scrollEnabled={total > room + 1}>
                 <View>
-                    <View style={{ flexDirection: "row", backgroundColor: p.sheet2 }}>{tb.header.map((x, j) => cell(x, j, true))}</View>
+                    <View style={{ flexDirection: "row", backgroundColor: p.well }}>{tb.header.map((x, j) => cell(x, j, true))}</View>
                     {tb.rows.map((r, ri) => (
                         <View key={ri} style={{ flexDirection: "row", borderTopWidth: hairline, borderTopColor: p.line }}>
                             {Array.from({ length: cols }, (_, j) => cell(r[j], j, false))}
@@ -477,13 +486,13 @@ function blocks(tokens: Token[], c: Ctx, key = "b", depth = 0): React.ReactNode[
             case "heading": {
                 const h = t as Tokens.Heading;
                 // Never smaller than what it heads: the levels step down to the reading size, the last one quieter.
-                const body = c.base.fontSize ?? 17;
-                const size = h.depth <= 1 ? body + 4 : h.depth === 2 ? body + 2 : body + 0.5;
+                const body = c.base.fontSize ?? 16;
+                const size = h.depth <= 2 ? body + 4 : body + 0.5;
                 out.push(
                     <T
                         key={k}
                         selectable
-                        style={[c.base, { fontSize: size, lineHeight: Math.round(size * 1.3), fontWeight: "600", letterSpacing: h.depth <= 2 ? -0.3 : -0.15, color: h.depth >= 4 ? c.p.fg2 : c.base.color, marginTop: i ? 8 : 0, marginBottom: -2 }]}
+                        style={[c.base, { fontSize: size, lineHeight: Math.round(size * (h.depth <= 2 ? 1.28 : 1.35)), fontWeight: "600", letterSpacing: h.depth <= 2 ? -0.36 : -0.13, color: h.depth >= 4 ? c.p.fg2 : c.base.color, marginTop: i ? (h.depth <= 2 ? 12 : 10) : 0, marginBottom: -4 }]}
                     >
                         {inline(h.tokens, c, k)}
                     </T>,
@@ -497,13 +506,13 @@ function blocks(tokens: Token[], c: Ctx, key = "b", depth = 0): React.ReactNode[
             }
             case "blockquote":
                 out.push(
-                    <View key={k} style={{ borderLeftWidth: 2.5, borderLeftColor: c.p.lineStrong, borderRadius: 1, paddingLeft: 12, gap: 8 }}>
+                    <View key={k} style={{ borderLeftWidth: 2.5, borderLeftColor: c.p.lineStrong, paddingLeft: 14, paddingVertical: 2, gap: 8 }}>
                         {blocks((t as Tokens.Blockquote).tokens, { ...c, base: { ...c.base, color: c.p.fg2 } }, k, depth)}
                     </View>,
                 );
                 return;
             case "hr":
-                out.push(<View key={k} style={{ height: hairline, backgroundColor: c.p.lineStrong, marginVertical: 8 }} />);
+                out.push(<View key={k} style={{ height: hairline, backgroundColor: c.p.line, marginVertical: 8 }} />);
                 return;
             case "list": {
                 const l = t as Tokens.List;
@@ -519,7 +528,7 @@ function blocks(tokens: Token[], c: Ctx, key = "b", depth = 0): React.ReactNode[
                                 {item.task ? (
                                     <TaskBox checked={!!item.checked} c={c} />
                                 ) : (
-                                    <T style={[c.base, { minWidth: l.ordered ? 22 : 14, color: l.ordered ? c.p.fg3 : c.p.fg4, textAlign: l.ordered ? "right" : "center", fontVariant: ["tabular-nums"] }]}>{marker(j)}</T>
+                                    <T style={[c.base, { minWidth: l.ordered ? 22 : 14, color: c.p.fg3, textAlign: l.ordered ? "right" : "center", fontVariant: ["tabular-nums"] }]}>{marker(j)}</T>
                                 )}
                                 <View style={{ flex: 1, gap: 6 }}>{blocks(item.tokens, inner, `${k}.${j}`, depth + 1)}</View>
                             </View>
@@ -561,7 +570,7 @@ function blocks(tokens: Token[], c: Ctx, key = "b", depth = 0): React.ReactNode[
     return out;
 }
 
-export const Markdown = memo(function Markdown({ text, size = 17, tone }: { text: string; size?: number; tone?: keyof Palette }) {
+export const Markdown = memo(function Markdown({ text, size = 16, tone }: { text: string; size?: number; tone?: keyof Palette }) {
     const p = usePalette();
     const tokens = useMemo(() => {
         try {
@@ -572,6 +581,6 @@ export const Markdown = memo(function Markdown({ text, size = 17, tone }: { text
     }, [text]);
     const q = useContext(FindQuery);
     const src = useContext(ImageSource);
-    const c: Ctx = { p, q, qBg: findBg(p), src, shots: [], base: { fontSize: size, lineHeight: Math.round(size * 1.45), color: (tone ? p[tone] : p.fg) as string, letterSpacing: -0.1 } };
+    const c: Ctx = { p, q, qBg: findBg(p), src, shots: [], base: { fontSize: size, lineHeight: Math.round(size * 1.56), color: (tone ? p[tone] : p.fg) as string } };
     return <View style={{ gap: 12 }}>{blocks(tokens, c)}</View>;
 });

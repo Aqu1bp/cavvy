@@ -39,7 +39,7 @@ export default function Work() {
             {steps.length ? (
                     <Steps steps={steps} sessionKey={key} turnId={turnId ?? ""} />
                 ) : (
-                    <T v="sub" tone="fg3" style={{ padding: 20 }}>
+                    <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 16 }}>
                         No steps
                     </T>
             )}

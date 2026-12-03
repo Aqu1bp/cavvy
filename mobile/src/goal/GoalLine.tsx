@@ -8,10 +8,9 @@ import { router } from "expo-router";
 import type { GoalState } from "@shared/protocol";
 import { plural, tokens, turnDuration } from "../../../gui/src/lib/format";
 import { Spinner } from "../transcript/Spinner";
-import { lift } from "../ui/Glass";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { hairline, usePalette } from "../ui/theme";
+import { usePalette } from "../ui/theme";
 import { ChevronRight, Goal } from "../ui/icons";
 
 /** Where it stands, in a word or two (the first part of goalStatus). */
@@ -47,21 +46,7 @@ export const GoalLine = memo(function GoalLine({ sessionKey, goal }: { sessionKe
             accessibilityRole="button"
             accessibilityLabel={`Goal: ${goal.condition}. ${word}`}
             onPress={() => router.push({ pathname: "/goal", params: { key: sessionKey } })}
-            style={[
-                {
-                    minHeight: 42,
-                    borderRadius: 21,
-                    backgroundColor: p.ctl,
-                    borderWidth: hairline,
-                    borderColor: p.ctlStroke,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 9,
-                    paddingLeft: 14,
-                    paddingRight: 10,
-                },
-                lift(p, 2),
-            ]}
+            style={{ minHeight: 44, borderRadius: 18, backgroundColor: p.fill1, flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 13, paddingRight: 10 }}
         >
             {goal.state === "checking" ? (
                 <Spinner size={15} color={p.working} />
@@ -71,10 +56,10 @@ export const GoalLine = memo(function GoalLine({ sessionKey, goal }: { sessionKe
             <T v="small" numberOfLines={1} style={{ flex: 1 }}>
                 {goal.condition}
             </T>
-            <T v="meta" tone={goal.state === "waiting" ? "warn" : "fg3"}>
+            <T v="meta" weight="500" tone={goal.state === "waiting" ? "warn" : goal.state === "paused" ? "fg3" : "working"}>
                 {word}
             </T>
-            <ChevronRight size={16} color={p.fg3} />
+            <ChevronRight size={16} color={p.fg4} strokeWidth={2} />
         </Tap>
     );
 });

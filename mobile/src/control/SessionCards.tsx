@@ -16,7 +16,7 @@ import { Button } from "../ui/Button";
 import { Glass } from "../ui/Glass";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { usePalette } from "../ui/theme";
+import { radius, usePalette } from "../ui/theme";
 import { AlertCircle, Hourglass, X } from "../ui/icons";
 import { errText, isBusy, warmAccounts } from "./actions";
 
@@ -68,10 +68,9 @@ export const SessionCards = memo(function SessionCards({ s, state, last }: { s: 
 });
 
 function Float({ children }: { children: React.ReactNode }) {
-    const p = usePalette();
     return (
         <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)} layout={LinearTransition.duration(180)}>
-            <Glass radius={26} style={{ padding: 16, gap: 12, backgroundColor: p.sheet }}>
+            <Glass radius={radius.float} style={{ paddingHorizontal: 12, paddingTop: 13, paddingBottom: 12, gap: 12 }}>
                 {children}
             </Glass>
         </Animated.View>
@@ -81,14 +80,14 @@ function Float({ children }: { children: React.ReactNode }) {
 function Head({ icon, title, sub, onClose }: { icon: React.ReactNode; title: string; sub?: string; onClose?: () => void }) {
     const p = usePalette();
     return (
-        <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
+        <View style={{ flexDirection: "row", gap: 9, alignItems: "flex-start", paddingHorizontal: 4 }}>
             <View style={{ paddingTop: 2 }}>{icon}</View>
             <View style={{ flex: 1, gap: 2 }}>
-                <T v="small" weight="600">
+                <T weight="600" style={{ fontSize: 15, lineHeight: 20 }}>
                     {title}
                 </T>
                 {sub ? (
-                    <T v="meta" tone="fg3">
+                    <T v="sub" tone="fg2">
                         {sub}
                     </T>
                 ) : null}

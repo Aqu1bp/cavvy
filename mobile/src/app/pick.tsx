@@ -4,7 +4,7 @@
 
 import { useEffect, useState } from "react";
 import { View } from "react-native";
-import { TextInput } from "../ui/Input";
+import { field, TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
@@ -13,13 +13,13 @@ import { queueRow } from "../../../gui/src/lib/queue";
 import { machines, openSession, rowByKey, say, settings } from "../state/app";
 import { draft, pickMachine } from "../state/draft";
 import { useStore } from "../state/store";
-import { modeTone } from "../composer/Composer";
+import { MODE_ICON, modeTone } from "../composer/Composer";
 import { editQueued, moveQueued, removeQueued, sendQueuedNow } from "../composer/queued";
 import { queuedLine } from "../composer/UpNext";
 import { phaseColor, usePhase } from "../sessions/MachinesPill";
 import type { Machine } from "../state/machine";
 import { Button } from "../ui/Button";
-import { Choice } from "../ui/Choice";
+import { Choice, Tile } from "../ui/Choice";
 import { markShown } from "../ui/perf";
 import { SheetHeader } from "../ui/Sheet";
 import { T } from "../ui/Text";
@@ -64,7 +64,7 @@ function RenameSheet({ sessionKey }: { sessionKey: string }) {
     return (
         <View>
             <SheetHeader title="Rename" />
-            <View style={{ paddingHorizontal: 20, paddingTop: 8, gap: 14 }}>
+            <View style={{ paddingHorizontal: 16, paddingTop: 2, gap: 12 }}>
                 <TextInput
                     value={name}
                     onChangeText={setName}
@@ -73,7 +73,7 @@ function RenameSheet({ sessionKey }: { sessionKey: string }) {
                     returnKeyType="done"
                     onSubmitEditing={save}
                     accessibilityLabel="Session name"
-                    style={{ color: p.fg, fontSize: 17, paddingHorizontal: 16, height: 50, borderRadius: radius.control, backgroundColor: p.sheet2, borderWidth: hairline, borderColor: p.lineStrong }}
+                    style={field(p)}
                 />
                 <Button kind="ink" size="lg" label="Rename" disabled={!name.trim()} onPress={save} />
             </View>
@@ -82,6 +82,17 @@ function RenameSheet({ sessionKey }: { sessionKey: string }) {
 }
 
 const MODES: PermissionModeId[] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
+
+/** A mode's sign in its colour, in a soft square. */
+export function ModeTile({ mode, on }: { mode: PermissionModeId; on?: boolean }) {
+    const p = usePalette();
+    const Icon = MODE_ICON[mode];
+    return (
+        <Tile on={on}>
+            <Icon size={18} color={modeTone(p, mode)} strokeWidth={2} />
+        </Tile>
+    );
+}
 
 function ModeSheet({ sessionKey }: { sessionKey: string }) {
     const p = usePalette();
@@ -96,7 +107,7 @@ function ModeSheet({ sessionKey }: { sessionKey: string }) {
                     key={m}
                     label={MODE_LABELS[m].label}
                     detail={MODE_LABELS[m].description}
-                    tone={m === "default" ? undefined : modeTone(p, m)}
+                    icon={<ModeTile mode={m} on={view.state.mode === m} />}
                     on={view.state.mode === m}
                     onPress={() => {
                         void Haptics.selectionAsync().catch(() => undefined);
@@ -123,7 +134,7 @@ function DraftModeSheet() {
                     key={m}
                     label={MODE_LABELS[m].label}
                     detail={MODE_LABELS[m].description}
-                    tone={m === "default" ? undefined : modeTone(p, m)}
+                    icon={<ModeTile mode={m} on={chosen === m} />}
                     on={chosen === m}
                     onPress={() => {
                         void Haptics.selectionAsync().catch(() => undefined);
@@ -147,14 +158,22 @@ function MachinePick() {
             <SheetHeader title="Machine" />
             {/* None yet: say so; the way to add one is always last. */}
             {all.length ? null : (
-                <T v="sub" tone="fg3" style={{ paddingHorizontal: 22, paddingTop: 4, paddingBottom: 10 }}>
+                <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 10 }}>
                     No machines yet.
                 </T>
             )}
             {all.map((e) => (
                 <MachineChoice key={e.machine.id} m={e.machine} on={e.machine.id === d.machineId} />
             ))}
-            <Choice label="Add a Mac" icon={<Plus size={20} color={p.fg2} strokeWidth={1.8} />} onPress={() => router.replace("/add")} />
+            <Choice
+                label="Add a Mac"
+                icon={
+                    <Tile>
+                        <Plus size={18} color={p.fg2} strokeWidth={2} />
+                    </Tile>
+                }
+                onPress={() => router.replace("/add")}
+            />
             <View style={{ height: insets.bottom + 8 }} />
         </View>
     );
@@ -169,12 +188,10 @@ function MachineChoice({ m, on }: { m: Machine; on: boolean }) {
             label={m.name}
             detail={phase === "open" ? undefined : phase === "needs-you" ? (m.status.get().problem?.message ?? "Needs you") : "Connecting…"}
             icon={
-                <View>
-                    <Icon size={20} color={p.fg2} strokeWidth={1.8} />
-                    <View
-                        style={{ position: "absolute", right: -3, bottom: -2, width: 9, height: 9, borderRadius: 5, backgroundColor: phaseColor(p, phase), borderWidth: 1.5, borderColor: p.sheet }}
-                    />
-                </View>
+                <Tile on={on}>
+                    <Icon size={18} color={phase === "open" ? p.fg2 : p.fg3} strokeWidth={2} />
+                    <View style={{ position: "absolute", right: -2, bottom: -2, width: 11, height: 11, borderRadius: 5.5, backgroundColor: phaseColor(p, phase), borderWidth: 2, borderColor: on ? p.accentSoft : p.sheet }} />
+                </Tile>
             }
             on={on}
             onPress={() => {
@@ -206,7 +223,7 @@ function QueuedSheet({ sessionKey, queueId }: { sessionKey: string; queueId: num
     return (
         <View>
             <SheetHeader title="Up next" />
-            <T v="body" tone="fg2" numberOfLines={4} style={{ paddingHorizontal: 20, paddingBottom: 12 }}>
+            <T v="body" tone="fg2" numberOfLines={4} style={{ paddingHorizontal: 20, marginTop: -4, paddingBottom: 10, fontSize: 15, lineHeight: 22 }}>
                 {queuedLine(state, i)}
             </T>
             {info.action ? (

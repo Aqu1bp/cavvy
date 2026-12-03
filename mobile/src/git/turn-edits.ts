@@ -3,7 +3,7 @@
 import type { Block } from "@shared/protocol";
 
 /** What the turn's edit tools changed in `cwd`, by file (the desktop's turnChanges). */
-export function edited(blocks: Block[], cwd?: string): { files: number; added: number; removed: number } {
+export function edited(blocks: Block[], cwd?: string): { files: number; added: number; removed: number; names: string[] } {
     const paths = new Set<string>();
     let added = 0;
     let removed = 0;
@@ -14,5 +14,5 @@ export function edited(blocks: Block[], cwd?: string): { files: number; added: n
         added += b.diff.added;
         removed += b.diff.removed;
     }
-    return { files: paths.size, added, removed };
+    return { files: paths.size, added, removed, names: [...paths].map((p) => p.slice(p.lastIndexOf("/") + 1)) };
 }

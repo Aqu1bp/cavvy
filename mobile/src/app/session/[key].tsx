@@ -1,7 +1,7 @@
-// A session: its conversation, newest at the bottom, the message box floating
-// under it, and what the agent waits on you for just above the message box.
-// Back and the session's menu float at the top as round buttons, the title in
-// a capsule between them (its folder and mode under it; it opens the menu too).
+// A session: its conversation, newest at the bottom, the message box docked
+// under it, and what the agent waits on you for just above the message box,
+// where a thumb reaches. A bar at the top has Back, the title with how the
+// session stands and where it runs under it (it opens the menu), and the menu.
 // Scrolled back a way, a round button takes you to the latest.
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -19,14 +19,16 @@ import { Composer, type Sent } from "../../composer/Composer";
 import { usePhase } from "../../sessions/MachinesPill";
 import { TurnView } from "../../transcript/Turn";
 import { OpenedAt } from "../../transcript/motion";
-import { Glass, lift } from "../../ui/Glass";
+import { Glass } from "../../ui/Glass";
+import { NAV, NavBar } from "../../ui/NavBar";
 import { Screen } from "../../ui/Screen";
 import { T } from "../../ui/Text";
-import { GLASS, Pane, Round, ROUND } from "../../ui/Round";
-import { TopFade } from "../../ui/TopFade";
-import { hairline, usePalette } from "../../ui/theme";
-import { ArrowDown, ChevronLeft, Ellipsis } from "../../ui/icons";
-import { Tap } from "../../ui/Tap";
+import { Round } from "../../ui/Round";
+import { BottomFade } from "../../ui/TopFade";
+import { hairline, radius, usePalette } from "../../ui/theme";
+import { ArrowDown, Ellipsis } from "../../ui/icons";
+import { StateWord } from "../../sessions/SessionRow";
+import { useNow } from "../../ui/useNow";
 import { lookAt, markSeen } from "../../state/seen";
 import { markShown } from "../../ui/perf";
 import { useToastFloor } from "../../ui/Toast";
@@ -54,11 +56,14 @@ export default function SessionScreen() {
 
 function Gone() {
     return (
-        <Screen style={{ alignItems: "center", justifyContent: "center", gap: 14 }}>
-            <T v="small" tone="fg3">
-                This session's machine isn't connected
-            </T>
-            <Button label="Back" onPress={() => router.back()} />
+        <Screen>
+            <NavBar title="Session" />
+            <View style={{ alignItems: "center", gap: 6, paddingTop: 72, paddingHorizontal: 44 }}>
+                <T weight="600" style={{ fontSize: 17, lineHeight: 22, textAlign: "center" }}>
+                    This session's machine isn't connected
+                </T>
+                <Button label="Back" onPress={() => router.back()} style={{ marginTop: 14 }} />
+            </View>
         </Screen>
     );
 }
@@ -71,7 +76,7 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
     const row = rowByKey(sessionKey);
     const machine = machineById(splitKey(sessionKey).machineId)!;
     const phase = usePhase(machine);
-    const header = insets.top + 6 + ROUND + 8;
+    const header = insets.top + NAV + hairline;
     const [bottom, setBottom] = useState(120);
     useToastFloor(bottom);
     const extra = useSharedValue(0);
@@ -153,10 +158,9 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
     }, [askId]);
     const title = view?.state.title || row?.title || "New session";
     const project = view?.state.projectName ?? row?.projectName ?? "";
-    const sub =
-        phase === "open"
-            ? [machine.kind === "server" ? machine.name : undefined, project, view ? MODE_LABELS[view.state.mode].label : undefined].filter(Boolean).join(" · ")
-            : (machine.status.get().problem?.message ?? "Connecting…");
+    const where = [project, machine.kind === "server" ? machine.name : undefined].filter(Boolean).join(" · ");
+    const sub = phase === "open" ? [where, view ? MODE_LABELS[view.state.mode].label : undefined].filter(Boolean).join(" · ") : (machine.status.get().problem?.message ?? "Connecting…");
+    const now = useNow(30_000);
     const menu = () => router.push({ pathname: "/menu", params: { key: sessionKey } });
     // Its folder needs trusting again (the machine's Cavvy restarted after "Open without them"): asked before the
     // conversation shows, even one already loaded, since nothing can be sent until it's answered.
@@ -190,7 +194,7 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                         maintainVisibleContentPosition={reading ? HOLD : undefined}
                         scrollEventThrottle={100}
                         renderScrollComponent={(props) => <KeyboardChatScrollView {...props} inverted extraContentPadding={extra} />}
-                        contentContainerStyle={{ paddingTop: bottom + 8, paddingBottom: header + 8 }}
+                        contentContainerStyle={{ paddingTop: bottom + 14, paddingBottom: header + 4 }}
                         keyboardDismissMode="interactive"
                         keyboardShouldPersistTaps="handled"
                         onEndReached={() => void s.more().catch(() => undefined)}
@@ -203,12 +207,12 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                         ListFooterComponent={shown.earlier ? <ActivityIndicator color={p.fg3} style={{ paddingVertical: 16 }} /> : undefined}
                     />
                 ) : (
-                    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12 }}>
+                    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 14 }}>
                         {trustPath ? (
                             <TrustCard machine={s.machine} path={trustPath} message={live.error} onDone={() => void s.load(true)} />
                         ) : live.error ? (
                             <>
-                                <T v="small" tone="fg3" style={{ textAlign: "center", paddingHorizontal: 32 }}>
+                                <T v="small" tone="fg3" style={{ textAlign: "center", paddingHorizontal: 44 }}>
                                     {live.error}
                                 </T>
                                 <Button label="Try again" onPress={() => void s.load(true)} />
@@ -218,44 +222,32 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                         )}
                     </View>
                 )}
-                <TopFade height={insets.top + 6 + ROUND + 36} solid={insets.top + 6 + ROUND - 4} />
-                {/* Find, from the menu or a message found on Home, takes the header's place. */}
-                {find && shown ? <FindBar key={find.n} s={s} list={list} data={data} top={insets.top + 6} header={header} request={find} /> : (
-                <View style={{ position: "absolute", top: insets.top + 6, left: 16, right: 16, height: ROUND, flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <Round accessibilityLabel="Back" onPress={() => router.back()}>
-                        <ChevronLeft size={24} color={p.fg2} strokeWidth={1.9} style={{ marginLeft: -2 }} />
-                    </Round>
-                    <View style={{ flex: 1, alignItems: "center" }}>
-                        <Tap
-                            accessibilityRole="button"
-                            accessibilityLabel={`${title}, ${sub}`}
-                            accessibilityHint="Session menu"
-                            onPress={menu}
-                            style={[
-                                {
-                                    maxWidth: "100%",
-                                    height: ROUND,
-                                    borderRadius: ROUND / 2,
-                                    paddingHorizontal: 20,
-                                    justifyContent: "center",
-                                    alignItems: "center",
-                                },
-                                GLASS ? null : lift(p, 2),
-                            ]}
-                        >
-                            <Pane radius={ROUND / 2} />
-                            <T v="small" weight="600" numberOfLines={1}>
-                                {title}
-                            </T>
-                            <T v="tiny" tone={phase === "open" ? "fg3" : "warn"} numberOfLines={1} style={{ fontSize: 12.5 }}>
-                                {sub}
-                            </T>
-                        </Tap>
+                {/* Find, from the menu or a message found on Home, takes the bar's place. */}
+                {find && shown ? (
+                    <FindBar key={find.n} s={s} list={list} data={data} top={insets.top} header={header} request={find} />
+                ) : (
+                    <View style={{ position: "absolute", top: 0, left: 0, right: 0 }}>
+                        <NavBar
+                            line
+                            title={title}
+                            onTitle={menu}
+                            titleLabel={`${title}, ${sub}, session menu`}
+                            sub={
+                                <>
+                                    {phase === "open" && row ? <StateWord row={row} now={now} /> : null}
+                                    <T v="meta" tone={phase === "open" ? "fg3" : "warn"} numberOfLines={1} style={{ flexShrink: 1 }}>
+                                        {phase === "open" && row && (row.status !== "idle" || row.messages > 0) ? "·  " : ""}
+                                        {sub}
+                                    </T>
+                                </>
+                            }
+                            right={
+                                <Round accessibilityLabel="Session menu" onPress={menu}>
+                                    <Ellipsis size={24} color={p.fg} strokeWidth={2} />
+                                </Round>
+                            }
+                        />
                     </View>
-                    <Round accessibilityLabel="Session menu" onPress={menu}>
-                        <Ellipsis size={21} color={p.fg2} strokeWidth={1.8} />
-                    </Round>
-                </View>
                 )}
                 {shown ? <LiveWork s={s} top={header} /> : null}
                 {shown ? <Pip s={s} sessionKey={sessionKey} busy={shown.state.busy} last={shown.turns[shown.turns.length - 1]} top={header} bottom={bottom} /> : null}
@@ -267,15 +259,19 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                                 entering={FadeIn.duration(140)}
                                 exiting={FadeOut.duration(120)}
                                 pointerEvents="box-none"
-                                style={{ position: "absolute", left: 0, right: 0, bottom: "100%", paddingBottom: 10, alignItems: "center" }}
+                                style={{ position: "absolute", left: 0, right: 14, bottom: "100%", paddingBottom: 10, alignItems: "flex-end" }}
                             >
-                                <Round size={42} accessibilityLabel="Latest" onPress={toLatest}>
-                                    <ArrowDown size={20} color={p.fg} strokeWidth={2} />
+                                <Round float size={40} accessibilityLabel="Latest" onPress={toLatest}>
+                                    <ArrowDown size={18} color={p.fg2} strokeWidth={2} />
                                 </Round>
                             </Animated.View>
                         ) : null}
+                        {/* The page's tone runs out over the dock's top edge, so the conversation fades under it. */}
+                        <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: "100%", height: 18 }}>
+                            <BottomFade height={18} />
+                        </View>
                         <View
-                            style={{ paddingHorizontal: 10, paddingBottom: insets.bottom + 6, gap: 10 }}
+                            style={{ paddingHorizontal: 10, paddingBottom: insets.bottom + 2, gap: 8, backgroundColor: p.base }}
                             onLayout={(e) => {
                                 const h = e.nativeEvent.layout.height;
                                 setBottom(h);
@@ -285,7 +281,7 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                             <SessionCards s={s} state={shown.state} last={shown.turns[shown.turns.length - 1]} />
                             {ask ? (
                                 <Animated.View key={ask.id} entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)} layout={LinearTransition.duration(180)}>
-                                    <Glass radius={26} style={{ padding: 18, backgroundColor: p.sheet }}>
+                                    <Glass radius={radius.float} style={{ paddingHorizontal: 12, paddingTop: 13, paddingBottom: 12, borderColor: p.scheme === "dark" ? "#7a6241" : "#c4a875" }}>
                                         <AskCard ask={ask} machine={s.machine} sessionId={s.id} />
                                     </Glass>
                                 </Animated.View>

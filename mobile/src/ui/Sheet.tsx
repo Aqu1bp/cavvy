@@ -21,7 +21,7 @@ export function SheetHeader({ title, sub, onClose, right }: { title: string; sub
                     {title}
                 </T>
                 {sub ? (
-                    <T v="small" tone="fg3" numberOfLines={2} style={{ marginTop: 2, fontSize: 14 }}>
+                    <T v="small" tone="fg3" numberOfLines={2} ellipsizeMode="middle" style={{ marginTop: 2, fontSize: 14 }}>
                         {sub}
                     </T>
                 ) : null}

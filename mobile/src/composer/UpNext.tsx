@@ -16,7 +16,7 @@ import { usePalette } from "../ui/theme";
 import { CirclePause, CornerDownRight, ListEnd, X } from "../ui/icons";
 import { removeQueued } from "./queued";
 
-const ROW = 40;
+const ROW = 44;
 
 /** A queued message in a line: as typed, its review comments counted rather than spelled out. */
 export function queuedLine(state: SessionState, i: number): string {
@@ -41,18 +41,18 @@ export function UpNext({ s, state }: { s: OpenSession; state: SessionState }) {
                     accessibilityRole="button"
                     accessibilityLabel={`${info.hint}: ${line}`}
                     onPress={() => router.push({ pathname: "/pick", params: { kind: "queued", key: s.key, qid: String(id) } })}
-                    style={{ flex: 1, height: ROW, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 10, paddingRight: 4, borderRadius: 12 }}
+                    style={{ flex: 1, height: ROW, flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 11, paddingRight: 4, borderRadius: 14 }}
                 >
-                    <Icon size={15} color={p.fg3} strokeWidth={2.1} />
+                    <Icon size={16} color={p.fg3} strokeWidth={2} />
                     <T v="small" numberOfLines={1} style={{ flex: 1 }}>
                         {line}
                     </T>
                     {attached ? (
-                        <T v="tiny" tone="fg3" numberOfLines={1} style={{ maxWidth: 90 }}>
+                        <T v="tiny" tone="fg3" numberOfLines={1} style={{ maxWidth: 90, fontSize: 12.5 }}>
                             {attached}
                         </T>
                     ) : null}
-                    <T v="tiny" tone={info.joining ? "fg2" : "fg3"} weight={info.joining ? "600" : undefined}>
+                    <T v="tiny" tone={info.joining ? "fg2" : "fg3"} weight="500" style={{ fontSize: 12.5 }}>
                         {info.hint}
                     </T>
                 </Tap>
@@ -63,9 +63,6 @@ export function UpNext({ s, state }: { s: OpenSession; state: SessionState }) {
         );
     });
     return (
-        <View style={{ paddingHorizontal: 4, paddingTop: 4 }}>
-            {rows.length > 3 ? <ScrollView style={{ maxHeight: ROW * 3.5 }}>{rows}</ScrollView> : rows}
-            <View style={{ height: 0.5, backgroundColor: p.line, marginHorizontal: 10, marginTop: 4 }} />
-        </View>
+        <View style={{ margin: 6, marginBottom: 0, borderRadius: 18, backgroundColor: p.sheet2 }}>{rows.length > 3 ? <ScrollView style={{ maxHeight: ROW * 3.5 }}>{rows}</ScrollView> : rows}</View>
     );
 }

@@ -136,9 +136,9 @@ export function Suggest({ s, token, shown, cwd, provider, prompts, resources, at
     const maxHeight = Math.min(ROW * 5.5, height * 0.32);
     return (
         <Animated.View entering={FadeIn.duration(120)} exiting={FadeOut.duration(100)} pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, bottom: "100%", marginBottom: 8 }}>
-            <Glass radius={22}>
+            <Glass radius={20} lifted>
                 {rows.length ? (
-                    <ScrollView style={{ maxHeight, borderRadius: 22 }} keyboardShouldPersistTaps="always" contentContainerStyle={{ paddingVertical: 6 }} accessibilityRole="list">
+                    <ScrollView style={{ maxHeight, borderRadius: 20 }} keyboardShouldPersistTaps="always" contentContainerStyle={{ paddingVertical: 6 }} accessibilityRole="list">
                         {rows.map((item) => (
                             <Row key={rowKey(item)} item={item} attached={attached} onPick={onPick} />
                         ))}
@@ -146,7 +146,7 @@ export function Suggest({ s, token, shown, cwd, provider, prompts, resources, at
                 ) : (
                     <View style={{ minHeight: 48, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 18 }} accessibilityRole="text" accessibilityLiveRegion="polite">
                         {status === "Searching…" ? <ActivityIndicator size="small" color={p.fg3} /> : null}
-                        <T v="sub" tone={status?.startsWith("Could") ? "danger" : "fg3"}>
+                        <T v="small" tone={status?.startsWith("Could") ? "danger" : "fg3"}>
                             {status}
                         </T>
                     </View>
@@ -208,7 +208,7 @@ function Row({ item, attached, onPick }: { item: Suggestion; attached: boolean; 
                     {name}
                 </T>
                 {detail ? (
-                    <T v="meta" tone={warn ? "warn" : "fg3"} numberOfLines={1} ellipsizeMode={item.kind === "file" ? "head" : "tail"}>
+                    <T v="sub" tone={warn ? "warn" : "fg3"} numberOfLines={1} ellipsizeMode={item.kind === "file" ? "head" : "tail"}>
                         {detail}
                     </T>
                 ) : null}

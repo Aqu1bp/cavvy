@@ -20,7 +20,7 @@ export interface ButtonProps extends TapProps {
 const SIZES = {
     sm: { height: 38, radius: 11, pad: 13, font: 14.5, gap: 6 },
     md: { height: 48, radius: 14, pad: 18, font: 16, gap: 8 },
-    lg: { height: 56, radius: 18, pad: 20, font: 17, gap: 8 },
+    lg: { height: 50, radius: 16, pad: 20, font: 16.5, gap: 8 },
 } as const;
 
 export function Button({ label, kind = "plain", icon, busy, size = "md", style, disabled, ...rest }: ButtonProps) {

@@ -18,7 +18,7 @@ import { Card } from "../ui/Glass";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { hairline, usePalette } from "../ui/theme";
-import { ChevronRight, ClipboardList, FolderGit2, GitBranchPlus, Save } from "../ui/icons";
+import { ChevronRight, FolderGit2, GitBranchPlus, ListChecks, Save } from "../ui/icons";
 
 /** The plan, to read, with Save and New worktree. Without `toolId`, the session's latest. */
 export function openPlan(sessionKey: string, toolId?: string) {
@@ -72,25 +72,25 @@ export const PlanCard = memo(function PlanCard({ t, state, sessionKey }: { t: To
                 accessibilityLabel={`Plan: ${title}${st ? `, ${st.label}` : ""}`}
                 accessibilityHint="Opens the plan"
                 onPress={() => openPlan(sessionKey, t.id)}
-                style={{ paddingHorizontal: 16, paddingVertical: 14, gap: 6 }}
+                style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 16, gap: 6 }}
             >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                    <ClipboardList size={15} color={p.plan} strokeWidth={2} />
-                    <T v="meta" tone="plan" weight="600" style={{ flex: 1 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <ListChecks size={16} color={p.plan} strokeWidth={2} />
+                    <T v="label" tone="plan" style={{ flex: 1 }}>
                         Plan
                     </T>
                     {st ? (
-                        <T v="meta" tone={st.tone === "ok" ? "ok" : st.tone === "wait" ? "warn" : "fg3"} numberOfLines={1} style={{ flexShrink: 1 }}>
+                        <T v="meta" weight="500" tone={st.tone === "ok" ? "ok" : st.tone === "wait" ? "warn" : "fg3"} numberOfLines={1} style={{ flexShrink: 1 }}>
                             {st.label}
                         </T>
                     ) : null}
-                    <ChevronRight size={16} color={p.fg3} />
+                    <ChevronRight size={16} color={p.fg4} strokeWidth={2} />
                 </View>
-                <T v="heading" numberOfLines={2}>
+                <T weight="600" numberOfLines={2} style={{ fontSize: 18, lineHeight: 23.5, letterSpacing: -0.27 }}>
                     <Marked text={title} />
                 </T>
                 {lines ? (
-                    <T v="sub" tone="fg3" numberOfLines={3}>
+                    <T tone="fg2" numberOfLines={4} style={{ fontSize: 15, lineHeight: 22 }}>
                         {lines}
                     </T>
                 ) : null}
@@ -103,16 +103,16 @@ export const PlanCard = memo(function PlanCard({ t, state, sessionKey }: { t: To
                     accessibilityLabel={`Implementing on ${l.branch}`}
                     accessibilityHint="Opens that session"
                     onPress={() => goToSession(keyOf(machineId, l.session))}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 16, minHeight: 46, borderTopWidth: hairline, borderTopColor: p.line }}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 16, minHeight: 48, borderTopWidth: hairline, borderTopColor: p.line }}
                 >
-                    <GitBranchPlus size={16} color={p.fg2} strokeWidth={1.9} />
-                    <T v="sub" numberOfLines={1} style={{ flex: 1 }}>
+                    <GitBranchPlus size={16} color={p.fg2} strokeWidth={2} />
+                    <T v="small" numberOfLines={1} style={{ flex: 1 }}>
                         Implementing on{" "}
-                        <T v="sub" mono>
+                        <T v="small" mono>
                             {l.branch}
                         </T>
                     </T>
-                    <ChevronRight size={16} color={p.fg3} />
+                    <ChevronRight size={16} color={p.fg4} strokeWidth={2} />
                 </Tap>
             ))}
         </Card>
@@ -124,15 +124,16 @@ export function PlanAskActions({ machine, sessionId, toolId }: { machine: Machin
     const p = usePalette();
     const key = keyOf(machine.id, sessionId);
     return (
-        <View style={{ flexDirection: "row", gap: 8, marginTop: -4 }}>
+        <View style={{ flexDirection: "row", gap: 8, marginTop: -6, marginBottom: -6 }}>
             <Button
                 kind="quiet"
+                size="sm"
                 label="New worktree"
-                icon={<FolderGit2 size={17} color={p.fg2} strokeWidth={1.9} />}
+                icon={<FolderGit2 size={16} color={p.accentText} strokeWidth={2} />}
                 onPress={() => openPlanForm(key, toolId, "worktree")}
                 style={{ flex: 1.3, paddingHorizontal: 10 }}
             />
-            <Button kind="quiet" label="Save" icon={<Save size={17} color={p.fg2} strokeWidth={1.9} />} onPress={() => openPlanForm(key, toolId, "save")} style={{ flex: 1, paddingHorizontal: 10 }} />
+            <Button kind="quiet" size="sm" label="Save" icon={<Save size={16} color={p.accentText} strokeWidth={2} />} onPress={() => openPlanForm(key, toolId, "save")} style={{ flex: 1, paddingHorizontal: 10 }} />
         </View>
     );
 }

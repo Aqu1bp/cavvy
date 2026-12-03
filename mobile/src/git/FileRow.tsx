@@ -9,18 +9,19 @@ import { Tap } from "../ui/Tap";
 import { changeOf, countsText, type Row } from "./changes";
 
 /** "+12 −3", each side in its colour, only the sides that changed. */
-export function Counts({ added, removed, v = "sub" }: { added?: number; removed?: number; v?: TProps["v"] }) {
+export function Counts({ added, removed, v = "meta", mono = true }: { added?: number; removed?: number; v?: TProps["v"]; mono?: boolean }) {
     if (!added && !removed) return null;
+    const size = v === "code" ? { fontSize: 13.5, lineHeight: 18 } : { fontSize: 13, lineHeight: 17 };
     return (
-        <T v={v} accessibilityLabel={countsText(added, removed)}>
+        <T v={v} mono={mono} style={size} accessibilityLabel={countsText(added, removed)}>
             {added ? (
-                <T v={v} tone="ok">
+                <T v={v} mono={mono} weight="500" tone="ok" style={size}>
                     +{added.toLocaleString()}
                 </T>
             ) : null}
             {added && removed ? " " : null}
             {removed ? (
-                <T v={v} tone="danger">
+                <T v={v} mono={mono} weight="500" tone="danger" style={size}>
                     −{removed.toLocaleString()}
                 </T>
             ) : null}

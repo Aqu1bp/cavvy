@@ -39,7 +39,7 @@ export function Welcome() {
                 </View>
             </View>
             <View style={{ paddingHorizontal: 20, paddingBottom: insets.bottom + 6 }}>
-                <Button kind="ink" size="lg" label="Scan code" icon={<QrCode size={20} color={p.inkFg} strokeWidth={2} />} onPress={() => router.push("/pair")} />
+                <Button kind="ink" size="lg" label="Scan code" icon={<QrCode size={20} color={p.inkFg} strokeWidth={2} />} onPress={() => router.push("/pair")} style={{ height: 56, borderRadius: 18 }} />
             </View>
         </Screen>
     );

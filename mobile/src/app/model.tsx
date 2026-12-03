@@ -1,7 +1,7 @@
-// The model sheet, as the desktop's picker (gui/src/components/ModelPicker.tsx): search across every provider at the
-// top, then the Favorites or one provider's models (the one in use first), and at the bottom, under the thumb, how hard
-// the model in use thinks, as a slider (with fast mode's bolt, where the model has it). Picking a model leaves the
-// sheet open, its effort next to set; × closes it.
+// The model sheet: search across every provider at the top, then the Favorites and each provider's models under its
+// name (the provider of the one in use first), the one in use filled and ticked, a star on each. At the bottom, under
+// the thumb, how hard the model in use thinks, a stop per level (with fast mode's bolt, where the model has it).
+// Picking a model leaves the sheet open, its effort next to set; × closes it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, View } from "react-native";
@@ -22,7 +22,7 @@ import { EffortSlider } from "../composer/EffortSlider";
 import { ProviderIcon } from "../ui/ProviderIcon";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { hairline, usePalette } from "../ui/theme";
+import { hairline, radius, usePalette } from "../ui/theme";
 import { markShown } from "../ui/perf";
 import { Check, Search, Star, X, Zap } from "../ui/icons";
 
@@ -150,9 +150,9 @@ function Picker(props: {
         [list],
     );
     const all = useMemo(() => groups.flatMap((g) => g.models), [groups]);
+    // The provider of the model in use leads; the rest follow as the machine lists them.
     const home = groups.find((g) => g.models.some((m) => m.ref === currentRef))?.provider ?? groups[0]?.provider;
-    const [tab, setTab] = useState<string | undefined>();
-    const shown = tab === FAVORITES || groups.some((g) => g.provider === tab) ? tab : home;
+    const ordered = useMemo(() => [...groups].sort((a, b) => Number(b.provider === home) - Number(a.provider === home)), [groups, home]);
     const [query, setQuery] = useState("");
     const input = useRef<React.ComponentRef<typeof TextInput>>(null);
     const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -163,52 +163,44 @@ function Picker(props: {
         void Haptics.selectionAsync().catch(() => undefined);
         props.onPick(m);
     };
-    const row = (m: ModelSummary, mixed: boolean) => {
+    /** `where`: the group it's listed in (a model can be under Favorites and under its provider). `mixed`: among other providers' models, so it shows whose it is. */
+    const row = (m: ModelSummary, where: string, mixed: boolean) => {
         const on = currentRef === m.ref;
         const starred = favs.includes(m.ref);
         return (
-            <View key={m.ref} style={{ flexDirection: "row", alignItems: "center", paddingRight: 8 }}>
+            <View key={`${where}:${m.ref}`} style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 8, marginBottom: 2, borderRadius: radius.row, backgroundColor: on ? p.accentSoft : undefined }}>
                 <Tap
-                    feedback="fill"
+                    feedback={on ? "dim" : "fill"}
                     accessibilityRole="button"
                     accessibilityLabel={mixed ? `${shortModel(m)}, ${providerName(m.provider)}` : shortModel(m)}
                     accessibilityState={{ selected: on }}
                     onPress={() => pick(m)}
-                    style={{
-                        flex: 1,
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 10,
-                        minHeight: 50,
-                        paddingLeft: 14,
-                    }}
+                    style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 7, minHeight: 52, paddingLeft: 12, paddingRight: 4, borderRadius: radius.row }}
                 >
-                    <View style={{ width: 20, alignItems: "center" }}>{on ? <Check size={17} color={p.fg} strokeWidth={2.5} /> : null}</View>
-                    {mixed ? <ProviderIcon id={m.provider} name={providerName(m.provider)} size={17} /> : null}
-                    <T v="row" numberOfLines={1} style={{ flexShrink: 1 }}>
+                    {mixed ? <ProviderIcon id={m.provider} name={providerName(m.provider)} size={15} /> : null}
+                    <T v="row" weight="500" numberOfLines={1} style={{ flex: 1, fontSize: 16.5 }}>
                         {shortModel(m)}
                     </T>
+                    {on ? <Check size={18} color={p.accentText} strokeWidth={2.5} /> : null}
                 </Tap>
-                <Tap
-                    accessibilityRole="button"
-                    accessibilityLabel={starred ? "Remove from Favorites" : "Add to Favorites"}
-                    onPress={() => toggleFavorite(m.ref)}
-                    style={{
-                        width: 44,
-                        height: 44,
-                        alignItems: "center",
-                        justifyContent: "center",
-                    }}
-                >
-                    <Star size={17} color={starred ? p.warn : p.fg4} fill={starred ? p.warn : "transparent"} strokeWidth={2} />
+                <Tap accessibilityRole="button" accessibilityLabel={starred ? `Remove ${shortModel(m)} from Favorites` : `Add ${shortModel(m)} to Favorites`} accessibilityState={{ selected: starred }} onPress={() => toggleFavorite(m.ref)} style={{ width: 48, height: 52, alignItems: "center", justifyContent: "center", borderRadius: radius.row }}>
+                    <Star size={19} color={starred ? p.fg2 : p.fg4} fill={starred ? p.fg2 : "transparent"} strokeWidth={2} />
                 </Tap>
             </View>
         );
     };
+    const heading = (key: string, icon: React.ReactNode, label: string, first: boolean) => (
+        <View key={key} accessibilityRole="header" style={{ flexDirection: "row", alignItems: "center", gap: 7, marginHorizontal: 20, marginTop: first ? 4 : 14, marginBottom: 4 }}>
+            {icon}
+            <T v="label" tone="fg3">
+                {label}
+            </T>
+        </View>
+    );
 
     let body: React.ReactNode;
     const note = (text: string) => (
-        <T v="sub" tone="fg3" style={{ paddingHorizontal: 22, paddingVertical: 18 }}>
+        <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 16 }}>
             {text}
         </T>
     );
@@ -218,88 +210,37 @@ function Picker(props: {
     else if (q) {
         const words = q.split(/\s+/);
         const found = all.filter((m) => words.every((w) => `${shortModel(m)} ${m.name} ${m.id} ${providerName(m.provider)}`.toLowerCase().includes(w)));
-        body = found.length ? found.map((m) => row(m, true)) : note("No models match.");
-    } else if (shown === FAVORITES) {
+        body = found.length ? found.map((m) => row(m, "found", true)) : note("No models match.");
+    } else {
         const starred = all.filter((m) => favs.includes(m.ref));
-        body = starred.length ? starred.map((m) => row(m, true)) : note("Star a model to keep it here.");
-    } else body = (groups.find((g) => g.provider === shown)?.models ?? []).map((m) => row(m, false));
-
-    const tabs = (
-        <View collapsable={false} style={{ height: 36 }}>
-            <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                contentContainerStyle={{
-                    paddingHorizontal: 12,
-                    gap: 2,
-                    alignItems: "center",
-                }}
-            >
-                {[{ id: FAVORITES, label: "Favorites" }, ...groups.map((g) => ({ id: g.provider, label: g.providerName }))].map((t) => {
-                    const on = !q && t.id === shown;
-                    return (
-                        <Tap
-                            key={t.id}
-                            accessibilityRole="tab"
-                            accessibilityLabel={t.label}
-                            accessibilityState={{ selected: on }}
-                            onPress={() => {
-                                setTab(t.id);
-                                if (q) {
-                                    input.current?.clear();
-                                    setQuery("");
-                                }
-                                scroller.current?.scrollTo({ y: 0, animated: false });
-                            }}
-                            style={{
-                                height: 36,
-                                paddingHorizontal: 12,
-                                borderRadius: 18,
-                                flexDirection: "row",
-                                alignItems: "center",
-                                gap: 7,
-                                backgroundColor: on ? p.sheet2 : "transparent",
-                            }}
-                        >
-                            {t.id === FAVORITES ? <Star size={15} color={on ? p.fg : p.fg3} strokeWidth={2} /> : <ProviderIcon id={t.id} name={t.label} size={15} />}
-                            <T v="meta" weight={on ? "600" : "500"} tone={on ? "fg" : "fg3"} numberOfLines={1}>
-                                {t.label}
-                            </T>
-                        </Tap>
-                    );
-                })}
-            </ScrollView>
-        </View>
-    );
+        body = (
+            <>
+                {starred.length ? heading("h:fav", <Star size={14} color={p.fg3} fill={p.fg3} strokeWidth={2} />, "Favorites", true) : null}
+                {starred.map((m) => row(m, FAVORITES, true))}
+                {ordered.map((g, i) => [heading(`h:${g.provider}`, <ProviderIcon id={g.provider} name={g.providerName} size={15} />, g.providerName, !starred.length && i === 0), ...g.models.map((m) => row(m, g.provider, false))])}
+            </>
+        );
+    }
 
     const levels = takesEffort(current) ? effortLevels(current) : [];
     const footer =
         levels.length || props.fast ? (
-            <View
-                style={{
-                    position: "absolute",
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    borderTopWidth: hairline,
-                    borderTopColor: p.line,
-                    paddingHorizontal: 18,
-                    paddingTop: 12,
-                    paddingBottom: insets.bottom + 10,
-                    gap: 10,
-                    backgroundColor: p.sheet,
-                }}
-            >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    {current ? <ProviderIcon id={current.provider} name={providerName(current.provider)} size={16} /> : null}
-                    <T v="sub" weight="600" numberOfLines={1} style={{ flexShrink: 1 }}>
-                        {shortModel(current)}
+            <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, borderTopWidth: hairline, borderTopColor: p.line, paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 6, gap: 9, backgroundColor: p.sheet }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 20, paddingHorizontal: 4 }}>
+                    <T weight="600" style={{ fontSize: 14, lineHeight: 19 }}>
+                        {levels.length ? "Effort" : "Fast mode"}
                     </T>
+                    <View style={{ flex: 1 }} />
+                    {current ? <ProviderIcon id={current.provider} name={providerName(current.provider)} size={13} /> : null}
+                    <T v="meta" tone="fg3" numberOfLines={1} style={{ flexShrink: 1 }}>
+                        {[shortModel(current), levels.length ? (effortOf(props.effort)?.label ?? "Default effort") : undefined].filter(Boolean).join(" · ")}
+                    </T>
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                     {levels.length ? (
-                        <T v="sub" tone="fg3" style={{ flex: 1 }} numberOfLines={1}>
-                            {effortOf(props.effort)?.label ?? "Default effort"}
-                        </T>
+                        <View style={{ flex: 1 }}>
+                            <EffortSlider levels={levels} value={props.effort} onChange={props.onEffort} />
+                        </View>
                     ) : (
                         <View style={{ flex: 1 }} />
                     )}
@@ -307,27 +248,15 @@ function Picker(props: {
                         <Tap
                             accessibilityRole="switch"
                             accessibilityLabel="Fast mode"
-                            accessibilityState={{
-                                checked: props.fast.on,
-                                disabled: props.fast.busy,
-                            }}
+                            accessibilityState={{ checked: props.fast.on, disabled: props.fast.busy }}
                             disabled={props.fast.busy}
                             onPress={props.fast.toggle}
-                            style={{
-                                width: 36,
-                                height: 36,
-                                borderRadius: 18,
-                                alignItems: "center",
-                                justifyContent: "center",
-                                backgroundColor: props.fast.on ? p.ink : p.sheet2,
-                                opacity: props.fast.busy ? 0.5 : 1,
-                            }}
+                            style={{ width: 44, height: 44, borderRadius: 13, alignItems: "center", justifyContent: "center", backgroundColor: props.fast.on ? p.accentSoft : p.sheet2, opacity: props.fast.busy ? 0.5 : 1 }}
                         >
-                            <Zap size={16} color={props.fast.on ? p.inkFg : p.fg2} fill={props.fast.on ? p.inkFg : "transparent"} strokeWidth={2} />
+                            <Zap size={18} color={props.fast.on ? p.accentText : p.fg2} fill={props.fast.on ? p.accentText : "transparent"} strokeWidth={2} />
                         </Tap>
                     ) : null}
                 </View>
-                {levels.length ? <EffortSlider levels={levels} value={props.effort} onChange={props.onEffort} /> : null}
             </View>
         ) : null;
 
@@ -343,28 +272,13 @@ function Picker(props: {
                 keyboardDismissMode="on-drag"
                 contentContainerStyle={{
                     // Under the effort bar, laid over the list's end: room to scroll the last model above it.
-                    paddingBottom: footer ? insets.bottom + (levels.length ? 120 : 70) : insets.bottom + 12,
+                    paddingBottom: footer ? insets.bottom + 110 : insets.bottom + 14,
                 }}
             >
-                <View collapsable={false} style={{ backgroundColor: p.sheet, paddingBottom: 6 }}>
+                <View collapsable={false} style={{ backgroundColor: p.sheet, paddingBottom: 8 }}>
                     <SheetHeader title="Model" />
-                    <View
-                        style={{
-                            marginHorizontal: 16,
-                            marginBottom: 10,
-                            height: 42,
-                            borderRadius: 21,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 8,
-                            paddingLeft: 14,
-                            paddingRight: 6,
-                            backgroundColor: p.sheet2,
-                            borderWidth: hairline,
-                            borderColor: p.ctlStroke,
-                        }}
-                    >
-                        <Search size={17} color={p.fg3} strokeWidth={2} />
+                    <View style={{ marginHorizontal: 16, height: 44, borderRadius: 14, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 13, paddingRight: 4, backgroundColor: p.sheet2 }}>
+                        <Search size={18} color={p.fg3} strokeWidth={2} />
                         <TextInput
                             ref={input}
                             onChangeText={(t) => {
@@ -372,11 +286,12 @@ function Picker(props: {
                                 scroller.current?.scrollTo({ y: 0, animated: false });
                             }}
                             placeholder="Search models"
-                            placeholderTextColor={p.fg4}
+                            placeholderTextColor={p.fg3}
                             autoCorrect={false}
                             autoCapitalize="none"
                             returnKeyType="search"
-                            style={{ flex: 1, color: p.fg, fontSize: 16, height: 42 }}
+                            accessibilityLabel="Search models"
+                            style={{ flex: 1, color: p.fg, fontSize: 16, height: 44 }}
                         />
                         {query ? (
                             <Tap
@@ -386,18 +301,14 @@ function Picker(props: {
                                     input.current?.clear();
                                     setQuery("");
                                 }}
-                                style={{
-                                    width: 32,
-                                    height: 32,
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                }}
+                                style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}
                             >
-                                <X size={16} color={p.fg3} strokeWidth={2.2} />
+                                <View style={{ width: 21, height: 21, borderRadius: 10.5, backgroundColor: p.fill3, alignItems: "center", justifyContent: "center" }}>
+                                    <X size={13} color={p.fg2} strokeWidth={2.5} />
+                                </View>
                             </Tap>
                         ) : null}
                     </View>
-                    {tabs}
                 </View>
                 {body}
             </ScrollView>

@@ -23,7 +23,7 @@ export function LiveWork({ s, top }: { s: OpenSession; top: number }) {
     if (!agents && !commands) return null;
     const text = agents && commands ? `${plural(agents, "agent")}, ${plural(commands, "task")} running` : agents ? `${plural(agents, "agent")} running` : `${plural(commands, "task")} running`;
     return (
-        <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(140)} pointerEvents="box-none" style={{ position: "absolute", top, left: 0, right: 0, alignItems: "center" }}>
+        <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(140)} pointerEvents="box-none" style={{ position: "absolute", top: top + 8, left: 0, right: 0, alignItems: "center" }}>
             <Tap
                 accessibilityRole="button"
                 accessibilityLabel={text}
@@ -34,14 +34,14 @@ export function LiveWork({ s, top }: { s: OpenSession; top: number }) {
                         flexDirection: "row",
                         alignItems: "center",
                         gap: 7,
-                        height: 30,
+                        height: 32,
                         paddingHorizontal: 13,
-                        borderRadius: 15,
+                        borderRadius: 16,
                         backgroundColor: p.ctl,
                         borderWidth: hairline,
-                        borderColor: p.ctlStroke,
+                        borderColor: p.cardStroke,
                     },
-                    lift(p, 1),
+                    lift(p, 4),
                 ]}
             >
                 <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: asks ? p.warn : p.working }} />

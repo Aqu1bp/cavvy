@@ -59,7 +59,7 @@ function ToolIcon({ t, color, size = 15 }: { t: ToolBlock; color: string; size?:
                                       : n.startsWith("mcp__")
                                         ? Plug
                                         : Wrench;
-    return <I size={size} color={color} strokeWidth={1.9} />;
+    return <I size={size} color={color} strokeWidth={2} />;
 }
 
 /**
@@ -80,6 +80,8 @@ export function WorkLine({ label, failed, onPress, sessionKey, tools, pictured }
     const p = usePalette();
     const shot = pictured && sessionKey ? pictured : undefined;
     const looked = sessionKey && tools?.some((t) => t.imageKeys?.length);
+    // How many steps it folds, where the label doesn't already count them ("Worked for 2m 5s").
+    const steps = /^Worked/.test(label) ? (tools?.length ?? 0) : 0;
     const line = (
         <Tap
             accessibilityRole="button"
@@ -87,14 +89,14 @@ export function WorkLine({ label, failed, onPress, sessionKey, tools, pictured }
             accessibilityHint={shot ? `Shows the image${(shot.imageKeys?.length ?? 0) > 1 ? "s" : ""}` : "Shows each step"}
             // Its image gone (or the machine not there to give it), the line opens its one step after all.
             onPress={shot ? () => viewCallPics(sessionKey!, shot, 0, onPress) : onPress}
-            style={[{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 36, paddingRight: 10 }, looked ? { flexShrink: 1 } : { alignSelf: "flex-start" }]}
+            style={[{ flexDirection: "row", alignItems: "center", gap: 7, minHeight: 40, marginVertical: -4, paddingRight: 10 }, looked ? { flexShrink: 1 } : { alignSelf: "flex-start" }]}
         >
-            <ListTree size={19} color={p.fg3} strokeWidth={1.8} />
-            <T v="sub" tone="fg3" numberOfLines={1} style={{ flexShrink: 1 }}>
+            <T v="small" tone="fg3" numberOfLines={1} style={{ flexShrink: 1 }}>
                 {label}
+                {steps > 1 ? `  ·  ${steps} steps` : ""}
             </T>
-            {failed ? <CircleX size={15} color={p.danger} /> : null}
-            {shot ? null : <ChevronRight size={17} color={p.fg3} strokeWidth={2} />}
+            {failed ? <CircleX size={15} color={p.danger} strokeWidth={2} /> : null}
+            {shot ? null : <ChevronRight size={16} color={p.fg4} strokeWidth={2} style={{ marginLeft: -3 }} />}
         </Tap>
     );
     if (!looked) return line;
@@ -126,7 +128,7 @@ export function Steps({ steps, sessionKey, turnId }: { steps: Step[]; sessionKey
         <View>
             {steps.map((s, i) => (
                 <View key={s.kind === "tool" ? s.t.id : s.kind === "thinking" ? s.b.id : s.id}>
-                    {i ? <View style={{ marginLeft: 31.5, width: 1.5, height: 14, borderRadius: 1, backgroundColor: p.lineStrong }} /> : null}
+                    {i ? <View style={{ marginLeft: 28.25, width: 1.5, height: 8, borderRadius: 1, backgroundColor: p.line }} /> : null}
                     {s.kind === "tool" ? <ToolRow t={s.t} sessionKey={sessionKey} turnId={turnId} big /> : s.kind === "thinking" ? <Thought b={s.b} sessionKey={sessionKey} turnId={turnId} big /> : <Said text={s.text} />}
                 </View>
             ))}
@@ -137,35 +139,34 @@ export function Steps({ steps, sessionKey, turnId }: { steps: Step[]; sessionKey
 function Said({ text }: { text: string }) {
     const p = usePalette();
     return (
-        <View style={{ flexDirection: "row", gap: 14, paddingHorizontal: 20, paddingVertical: 6 }}>
-            <View style={{ width: 24, alignItems: "center", paddingTop: 8 }}>
+        <View style={{ flexDirection: "row", gap: 10, paddingHorizontal: 20, paddingVertical: 6 }}>
+            <View style={{ width: 18, alignItems: "center", paddingTop: 8 }}>
                 <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: p.fg4 }} />
             </View>
-            <T v="sub" tone="fg2" numberOfLines={4} style={{ flex: 1 }}>
+            <T v="small" tone="fg2" numberOfLines={4} style={{ flex: 1 }}>
                 {text.replace(/`([^`\n]+)`/g, "$1").replace(/\*\*([^*\n]+)\*\*/g, "$1")}
             </T>
         </View>
     );
 }
 
-const rowStyle = { flexDirection: "row" as const, alignItems: "center" as const, gap: 9, minHeight: 34, paddingVertical: 6, paddingHorizontal: 2, borderRadius: 8 };
+const rowStyle = { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, minHeight: 40, marginVertical: -4, borderRadius: 10 };
 /** In the steps sheet: a row as tall as a finger, the icon in a column the joining line runs down. */
-const bigRow = { flexDirection: "row" as const, alignItems: "center" as const, gap: 14, minHeight: 48, paddingHorizontal: 20 };
-const bigIcon = { width: 24, alignItems: "center" as const };
+const bigRow = { flexDirection: "row" as const, alignItems: "center" as const, gap: 10, minHeight: 44, marginHorizontal: 8, paddingHorizontal: 12, borderRadius: 12 };
+const bigIcon = { width: 18, alignItems: "center" as const };
 
 function argFont(t: ToolBlock) {
     return t.name === "Bash" || t.name === "Read" || t.name === "Edit" || t.name === "Write" || t.name === "MultiEdit" || t.name === "Grep" || t.name === "Glob" || t.name === "LS";
 }
 
 function statusMark(t: ToolBlock, p: Palette) {
-    if (isLive(t)) return <Spinner size={13} color={t.status === "awaiting" ? p.warn : p.working} />;
-    if (t.status === "error" || t.status === "denied") return <CircleX size={14} color={p.danger} />;
+    if (t.status === "error" || t.status === "denied") return <CircleX size={14} color={p.danger} strokeWidth={2} />;
     if (t.name === "Bash") {
         const code = exitCode(t);
         if (code !== undefined && code !== 0)
             return (
-                <T v="tiny" tone="danger" mono>
-                    {code}
+                <T tone="danger" mono style={{ fontSize: 12.5, lineHeight: 16 }}>
+                    exit {code}
                 </T>
             );
     }
@@ -188,33 +189,34 @@ export const ToolRow = memo(function ToolRow({ t, sessionKey, turnId, big }: { t
             style={big ? bigRow : rowStyle}
             feedback={big ? "fill" : "dim"}
         >
-            <View style={big ? bigIcon : undefined}>
-                <ToolIcon t={t} color={live ? p.fg2 : big ? p.fg2 : p.fg3} size={big ? 20 : 15} />
-            </View>
-            <T v={big ? "row" : "small"} tone={live || big ? "fg" : "fg2"} numberOfLines={1} style={{ flex: 1 }}>
-                <T v={big ? "row" : "small"} tone={live || big ? "fg" : "fg2"} weight={big ? "400" : "500"}>
-                    {shown}
-                </T>
+            <View style={bigIcon}>{live ? <Spinner size={14} color={t.status === "awaiting" ? p.warn : p.working} /> : <ToolIcon t={t} color={p.fg3} size={15} />}</View>
+            <T v="small" numberOfLines={1} style={{ flex: 1, color: live ? p.working : p.fg2 }}>
+                {shown}
                 {short ? (
-                    <T v="small" tone="fg3" style={argFont(t) ? { fontFamily: font.mono, fontSize: 12.5 } : undefined}>
+                    <T v="small" style={argFont(t) ? { fontFamily: font.mono, fontSize: 13, color: p.fg } : { color: p.fg }}>
                         {"  "}
                         {short}
                     </T>
                 ) : null}
             </T>
             {diff && (diff.added || diff.removed) ? (
-                <T v="tiny" mono>
-                    <T v="tiny" mono tone="ok">
-                        +{diff.added}
-                    </T>{" "}
-                    <T v="tiny" mono tone="danger">
-                        −{diff.removed}
-                    </T>
+                <T mono style={{ fontSize: 13, lineHeight: 17 }}>
+                    {diff.added ? (
+                        <T mono weight="500" tone="ok" style={{ fontSize: 13, lineHeight: 17 }}>
+                            +{diff.added}
+                        </T>
+                    ) : null}
+                    {diff.added && diff.removed ? " " : ""}
+                    {diff.removed ? (
+                        <T mono weight="500" tone="danger" style={{ fontSize: 13, lineHeight: 17 }}>
+                            −{diff.removed}
+                        </T>
+                    ) : null}
                 </T>
             ) : null}
             {t.imageKeys?.length && !t.diff && !live ? <RunPics sessionKey={sessionKey} tools={[t]} /> : null}
-            {t.status === "awaiting" ? <Hand size={14} color={p.warn} /> : statusMark(t, p)}
-            {big ? <ChevronRight size={18} color={p.fg3} /> : null}
+            {t.status === "awaiting" ? <Hand size={14} color={p.warn} strokeWidth={2} /> : live ? null : statusMark(t, p)}
+            <ChevronRight size={15} color={p.fg4} strokeWidth={2} />
         </Tap>
     );
 });
@@ -224,14 +226,11 @@ function Thought({ b, sessionKey, turnId, big }: { b: ThinkingBlock; sessionKey:
     const live = b.durationMs === undefined;
     return (
         <Tap accessibilityRole="button" feedback={big ? "fill" : "dim"} onPress={() => router.push({ pathname: "/tool", params: { key: sessionKey, turn: turnId, block: b.id } })} style={big ? bigRow : rowStyle}>
-            <View style={big ? bigIcon : undefined}>
-                <Sparkles size={big ? 20 : 15} color={big ? p.fg2 : p.fg3} strokeWidth={1.9} />
-            </View>
-            <T v={big ? "row" : "small"} tone={big ? "fg" : "fg3"} style={{ flex: 1 }} numberOfLines={1}>
+            <View style={bigIcon}>{live ? <Spinner size={14} color={p.working} /> : <Sparkles size={15} color={p.fg3} strokeWidth={2} />}</View>
+            <T v="small" style={{ flex: 1, color: live ? p.working : p.fg2 }} numberOfLines={1}>
                 {live ? "Thinking" : b.durationMs! >= 1000 ? `Thought for ${duration(b.durationMs!)}` : "Thought briefly"}
             </T>
-            {live ? <Spinner size={13} color={p.fg3} /> : null}
-            {big ? <ChevronRight size={18} color={p.fg3} /> : null}
+            <ChevronRight size={15} color={p.fg4} strokeWidth={2} />
         </Tap>
     );
 }

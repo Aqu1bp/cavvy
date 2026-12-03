@@ -40,7 +40,7 @@ export default function PromptActions() {
     return (
         <View style={{ paddingBottom: insets.bottom + 12 }}>
             <SheetHeader title="Message" />
-            <T v="body" tone="fg2" numberOfLines={4} style={{ paddingHorizontal: 20, paddingBottom: 12 }}>
+            <T v="body" tone="fg2" numberOfLines={4} style={{ paddingHorizontal: 20, marginTop: -4, paddingBottom: 10, fontSize: 15, lineHeight: 22 }}>
                 {text}
             </T>
             <Choice

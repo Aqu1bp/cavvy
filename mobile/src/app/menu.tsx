@@ -13,7 +13,6 @@ import { shortModel } from "../composer/models";
 import { Choice } from "../ui/Choice";
 import { markShown } from "../ui/perf";
 import { SheetScroll } from "../ui/Sheet";
-import { T } from "../ui/Text";
 import { hairline, usePalette } from "../ui/theme";
 import { Archive, CircleCheck, PenLine, Pin, Trash2 } from "../ui/icons";
 import { archiveSession, settleSession } from "../control/actions";
@@ -29,7 +28,7 @@ import { PaneRows } from "../panes/MenuRows";
 /** A quiet line between the menu's groups. */
 function Gap() {
     const p = usePalette();
-    return <View style={{ height: hairline, backgroundColor: p.line, marginHorizontal: 20, marginVertical: 6 }} />;
+    return <View style={{ height: hairline, backgroundColor: p.line, marginHorizontal: 20, marginTop: 4, marginBottom: 6 }} />;
 }
 
 export default function Menu() {
@@ -53,15 +52,7 @@ function MenuFor({ sessionKey, s }: { sessionKey: string; s: NonNullable<ReturnT
     const open = (pathname: string, params?: Record<string, string>) => openFromMenu(pathname, sessionKey, params);
     void open;
     return (
-        <SheetScroll title={state?.title || row?.title || "Session"}>
-            <View style={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 3 }}>
-                <T v="sub" tone="fg3" numberOfLines={2}>
-                    {where}
-                </T>
-                <T v="sub" tone="fg3" numberOfLines={1}>
-                    {[machine?.name, state?.model ? shortModel(state.model) : undefined].filter(Boolean).join(" · ")}
-                </T>
-            </View>
+        <SheetScroll title={state?.title || row?.title || "Session"} sub={[machine?.name, state?.model ? shortModel(state.model) : undefined, where].filter(Boolean).join(" · ")}>
 
             {/* Its work. Changes (git) */}
             <ChangesChoice s={s} onPress={() => open("/changes")} />

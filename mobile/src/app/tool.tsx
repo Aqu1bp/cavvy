@@ -16,7 +16,7 @@ import { ToolPics } from "../images/Thumbs";
 import { Tap } from "../ui/Tap";
 import { Well } from "../ui/Glass";
 import { T } from "../ui/Text";
-import { font, usePalette } from "../ui/theme";
+import { font, mono, usePalette } from "../ui/theme";
 import { Markdown } from "../transcript/Markdown";
 import { Diff } from "../ui/Diff";
 import { markShown } from "../ui/perf";
@@ -49,7 +49,7 @@ export default function Tool() {
             {!b ? (
                 <ActivityIndicator color={p.fg3} style={{ padding: 40 }} />
             ) : (
-                <View style={{ paddingHorizontal: 20, paddingTop: 6, gap: 14 }}>{b.t === "tool" ? <ToolDetail t={b} s={s!} sessionKey={key} ofAgent={ofAgent} /> : b.t === "thinking" ? <Markdown text={b.text || "…"} size={15} tone="fg2" /> : null}</View>
+                <View style={{ paddingHorizontal: 12, paddingTop: 2, gap: 12 }}>{b.t === "tool" ? <ToolDetail t={b} s={s!} sessionKey={key} ofAgent={ofAgent} /> : b.t === "thinking" ? <Markdown text={b.text || "…"} size={15} tone="fg2" /> : null}</View>
             )}
         </SheetScroll>
     );
@@ -82,8 +82,8 @@ function ToolDetail({ t, s, sessionKey, ofAgent }: { t: ToolBlock; s: OpenSessio
     const input = !command && !t.diff && content === undefined && Object.keys(rest).length ? JSON.stringify(rest, null, 2) : undefined;
     return (
         <>
-            {arg && !command ? (
-                <T v="small" tone="fg3" mono selectable>
+            {arg && !command && !t.diff ? (
+                <T mono tone="fg3" selectable style={{ fontSize: 13, lineHeight: 18, paddingHorizontal: 8 }}>
                     {arg}
                 </T>
             ) : null}
@@ -93,14 +93,14 @@ function ToolDetail({ t, s, sessionKey, ofAgent }: { t: ToolBlock; s: OpenSessio
             {input ? <Code text={input} /> : null}
             {t.imageKeys?.length ? <ToolPics sessionKey={sessionKey} t={t} /> : null}
             {output ? (
-                <View style={{ gap: 6 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", minHeight: 24 }}>
-                        <T v="sub" tone="fg3" style={{ flex: 1 }}>
+                <View style={{ gap: 4 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", minHeight: 32, paddingHorizontal: 8 }}>
+                        <T v="label" tone={t.status === "error" ? "danger" : "fg3"} style={{ flex: 1 }}>
                             {t.status === "error" ? "Error" : "Output"}
                         </T>
                         {more ? (
                             <Tap accessibilityRole="button" disabled={loading} onPress={() => void loadFull()} hitSlop={12} style={{ minHeight: 32, justifyContent: "center" }}>
-                                <T v="sub" weight="500" style={{ color: p.accent }}>
+                                <T weight="600" style={{ fontSize: 13.5, lineHeight: 18, color: p.accentText }}>
                                     {loading ? "Loading…" : "Show full output"}
                                 </T>
                             </Tap>
@@ -116,7 +116,7 @@ function ToolDetail({ t, s, sessionKey, ofAgent }: { t: ToolBlock; s: OpenSessio
 /** Code keeps its lines and scrolls sideways; `wrap`: a message, read in full where it is. */
 function Code({ text, prompt, tone, wrap }: { text: string; prompt?: boolean; tone?: "danger"; wrap?: boolean }) {
     const p = usePalette();
-    const style = { fontFamily: font.mono, fontSize: 12.5, lineHeight: 18, color: tone === "danger" ? p.danger : p.fg };
+    const style = { fontFamily: font.mono, fontSize: 12, lineHeight: 19, color: tone === "danger" ? p.danger : prompt ? p.fg : p.fg2 };
     // A whole output can run to thousands of lines: drawn in pieces, as one text that tall doesn't draw.
     const pieces = text.length > 20000 ? chunks(text, 300) : undefined;
     const body = pieces ? (
@@ -129,16 +129,16 @@ function Code({ text, prompt, tone, wrap }: { text: string; prompt?: boolean; to
         </View>
     ) : (
         <T selectable style={style}>
-            {prompt ? <T style={{ fontFamily: font.mono, color: p.fg3 }}>$ </T> : null}
-            {text}
+            {prompt ? <T style={{ fontFamily: font.mono, fontSize: 12, lineHeight: 19, color: p.fg3 }}>$ </T> : null}
+            {prompt ? <T style={{ fontFamily: mono("600").fontFamily, fontSize: 12, lineHeight: 19, color: p.fg }}>{text}</T> : text}
         </T>
     );
     return (
         <Well>
             {wrap ? (
-                <View style={{ padding: 12 }}>{body}</View>
+                <View style={{ paddingHorizontal: 13, paddingVertical: 12 }}>{body}</View>
             ) : (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ padding: 12 }}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 13, paddingVertical: 12 }}>
                     {body}
                 </ScrollView>
             )}

@@ -22,7 +22,7 @@ import { say } from "../state/app";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { hairline, usePalette } from "../ui/theme";
-import { AlertCircle, AlertTriangle, Copy } from "../ui/icons";
+import { AlertCircle, AlertTriangle, CircleSlash, Copy } from "../ui/icons";
 import { PromptHold } from "../control/PromptHold";
 import { PromptPics } from "../images/Thumbs";
 import { ImageSource } from "../images/ReplyImage";
@@ -81,7 +81,7 @@ export const TurnView = memo(function TurnView({ turn, state, last, held, sessio
     const when = divider(turn.startedAt, prevAt);
     const steps = (seg: string) => router.push({ pathname: "/work", params: { key: sessionKey, turn: turn.id, seg } });
     return (
-        <View style={{ paddingHorizontal: 20, paddingTop: when ? 6 : 18, paddingBottom: 4, gap: 14, opacity: turn.archived ? 0.6 : 1 }}>
+        <View style={{ paddingHorizontal: 16, paddingTop: when ? 6 : 16, paddingBottom: 4, gap: 14, opacity: turn.archived ? 0.6 : 1 }}>
             {when ? <Rule label={when} /> : null}
             {turn.prompt && !quiet ? (
                 <Arrive how={rise}>
@@ -131,16 +131,20 @@ export const TurnView = memo(function TurnView({ turn, state, last, held, sessio
 function Actions({ text }: { text: string }) {
     const p = usePalette();
     return (
-        <View style={{ flexDirection: "row", marginTop: -4, marginLeft: -10 }}>
+        <View style={{ flexDirection: "row", marginTop: -6, marginLeft: -10 }}>
             <Tap
                 accessibilityRole="button"
                 accessibilityLabel="Copy reply"
+                feedback="fill"
                 onPress={() => {
                     void Clipboard.setStringAsync(text).then(() => say("Copied"));
                 }}
-                style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}
+                style={{ height: 36, paddingHorizontal: 10, borderRadius: 9, flexDirection: "row", alignItems: "center", gap: 5 }}
             >
-                <Copy size={18} color={p.fg3} strokeWidth={1.9} />
+                <Copy size={14} color={p.fg3} strokeWidth={2} />
+                <T weight="500" tone="fg3" style={{ fontSize: 13, lineHeight: 17 }}>
+                    Copy
+                </T>
             </Tap>
         </View>
     );
@@ -186,7 +190,7 @@ function segment({ seg, index, folded, onSteps, sessionKey, turn, live, state, o
         case "peer":
             return (
                 <View style={{ gap: 4 }}>
-                    <T v="meta" tone="fg3" weight="500">
+                    <T v="label" tone="fg3">
                         From {b.from.title || "another session"}
                     </T>
                     <Markdown text={b.text} size={15} tone="fg2" />
@@ -243,7 +247,7 @@ function Prompt({ turn, sessionKey }: { turn: Turn; sessionKey: string }) {
     if (pr.scheduled || pr.wake)
         return (
             <View style={{ gap: 4 }}>
-                <T v="meta" tone="fg3" weight="500">
+                <T v="label" tone="fg3">
                     {pr.scheduled ?? (from ? `From ${from.title}` : "Woken")}
                 </T>
                 <T v="small" tone="fg2" numberOfLines={4}>
@@ -254,13 +258,13 @@ function Prompt({ turn, sessionKey }: { turn: Turn; sessionKey: string }) {
     // Held, it offers Copy, Fork from here and Rewind to here (control/PromptHold.tsx): its text isn't selectable, as
     // selecting would take the long press.
     const bubble = (
-        <PromptHold sessionKey={sessionKey} turnId={turn.id} style={{ alignSelf: "flex-end", maxWidth: "85%", backgroundColor: p.bubble, borderRadius: 20, paddingHorizontal: 15, paddingVertical: 10 }}>
+        <PromptHold sessionKey={sessionKey} turnId={turn.id} style={{ alignSelf: "flex-end", maxWidth: "88%", marginTop: 6, backgroundColor: p.bubble, borderRadius: 21, borderBottomRightRadius: 7, paddingHorizontal: 15, paddingVertical: 10 }}>
             {pr.steered ? (
-                <T v="tiny" tone="plan" weight="600" style={{ marginBottom: 2 }}>
+                <T tone="fg3" weight="500" style={{ fontSize: 12.5, lineHeight: 16, marginBottom: 2 }}>
                     Steered
                 </T>
             ) : null}
-            <T v="body">
+            <T v="body" style={{ lineHeight: 23 }}>
                 {/* A line break it ends with would be an empty line in the bubble (the desktop shows none). */}
                 <Marked text={pr.text.trimEnd()} />
             </T>
@@ -289,10 +293,10 @@ function Notice({ b }: { b: NoticeBlock }) {
     if (kind === "error") {
         const e = errorParts(b, now);
         return (
-            <View style={{ backgroundColor: p.dangerBg, borderRadius: 12, padding: 12, gap: 4 }}>
-                <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
-                    <AlertCircle size={16} color={p.danger} style={{ marginTop: 2 }} />
-                    <T v="small" tone="danger" weight="600" style={{ flex: 1 }}>
+            <View style={{ backgroundColor: p.dangerBg, borderRadius: 13, paddingHorizontal: 13, paddingVertical: 11, gap: 4 }}>
+                <View style={{ flexDirection: "row", gap: 7, alignItems: "flex-start" }}>
+                    <AlertCircle size={15} color={p.danger} strokeWidth={2} style={{ marginTop: 3 }} />
+                    <T v="small" tone="danger" weight="500" style={{ flex: 1 }}>
                         {plainOf(e.title)}
                     </T>
                 </View>
@@ -307,8 +311,8 @@ function Notice({ b }: { b: NoticeBlock }) {
     if (kind === "warn") {
         const w = warnParts(b, now);
         return (
-            <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-start", backgroundColor: p.warnBg, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9 }}>
-                <AlertTriangle size={15} color={p.warn} style={{ marginTop: 2 }} />
+            <View style={{ flexDirection: "row", gap: 7, alignItems: "flex-start", backgroundColor: p.warnBg, borderRadius: 13, paddingHorizontal: 13, paddingVertical: 11 }}>
+                <AlertTriangle size={15} color={p.warn} strokeWidth={2} style={{ marginTop: 3 }} />
                 <T v="small" tone="warn" style={{ flex: 1 }}>
                     {plainOf(w.title)}
                     {w.body ? `\n${plainOf(w.body)}` : ""}
@@ -328,7 +332,7 @@ function Rule({ label }: { label: string }) {
     return (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 4 }}>
             <View style={{ flex: 1, height: hairline, backgroundColor: p.line }} />
-            <T v="sub" tone="fg3">
+            <T v="meta" tone="fg3">
                 {label}
             </T>
             <View style={{ flex: 1, height: hairline, backgroundColor: p.line }} />
@@ -338,10 +342,20 @@ function Rule({ label }: { label: string }) {
 
 function EndNote({ status, text }: { status: Turn["status"]; text: string }) {
     const p = usePalette();
+    // An error is said in its colour, in a box; a stop is a quiet line in the middle.
+    if (status === "error")
+        return (
+            <View style={{ flexDirection: "row", gap: 7, alignItems: "flex-start", backgroundColor: p.dangerBg, borderRadius: 13, paddingHorizontal: 13, paddingVertical: 11 }}>
+                <AlertCircle size={15} color={p.danger} strokeWidth={2} style={{ marginTop: 3 }} />
+                <T v="small" tone="danger" weight="500" style={{ flex: 1 }}>
+                    {text}
+                </T>
+            </View>
+        );
     return (
-        <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
-            {status === "aborted" ? <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: p.fg3 }} /> : <AlertTriangle size={14} color={status === "error" ? p.danger : p.warn} />}
-            <T v="small" tone="fg3">
+        <View style={{ flexDirection: "row", gap: 7, alignItems: "center", justifyContent: "center", paddingVertical: 2 }}>
+            {status === "aborted" ? <CircleSlash size={14} color={p.fg3} strokeWidth={2} /> : <AlertTriangle size={14} color={p.warn} strokeWidth={2} />}
+            <T v="sub" tone="fg3">
                 {text}
             </T>
         </View>
@@ -351,10 +365,10 @@ function EndNote({ status, text }: { status: Turn["status"]; text: string }) {
 function LiveLine({ label, detail, mono, kind }: { label: string; detail?: string; mono?: boolean; kind: string }) {
     const p = usePalette();
     return (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingVertical: 4 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32 }}>
             <Spinner size={14} color={kind === "wait" ? p.warn : p.working} />
             <T v="small" tone="fg2" numberOfLines={1} style={{ flex: 1 }}>
-                <T v="small" tone={kind === "wait" ? "warn" : "fg"} weight="500">
+                <T v="small" tone={kind === "wait" ? "warn" : "working"} weight="500">
                     {label}
                 </T>
                 {detail ? (
