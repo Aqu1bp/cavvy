@@ -1610,6 +1610,8 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
         expect(ghMergesOrReviews("gh api -iXPUT repos/me/app/pulls/12/merge")).toBeTruthy();
         expect(ghMergesOrReviews("gh api -iH x -X PUT repos/me/app/pulls/12/merge")).toBeTruthy();
         expect(ghMergesOrReviews("gh api -i repos/me/app/pulls/12/merge")).toBeUndefined();
+        // `-X=` is an empty value of its own: the next word is still an option.
+        expect(ghMergesOrReviews("gh api -X= -X PUT repos/me/app/pulls/12/merge")).toBeTruthy();
     });
 
     test("settings whose rules' origin is unknown allow no merge; copies of loaded settings keep it", async () => {

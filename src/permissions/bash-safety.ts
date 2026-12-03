@@ -2635,8 +2635,9 @@ function apiMethod(words: string[]): string {
         for (let j = 0; j < letters.length; j++) {
             const c = letters[j]!;
             if (!API_SHORT_VALUES.has(c)) continue;
-            const rest = letters.slice(j + 1).replace(/^=/, "");
-            take(c, rest || (words[++i] ?? ""));
+            // As pflag: anything after the letter is its value (`-X=` an empty one); only a bare letter takes the next word.
+            const rest = letters.slice(j + 1);
+            take(c, rest ? rest.replace(/^=/, "") : (words[++i] ?? ""));
             break;
         }
     }
