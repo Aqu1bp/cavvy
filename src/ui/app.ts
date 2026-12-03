@@ -1867,7 +1867,8 @@ export class App {
             const github = Boolean(GITHUB_TOOL_HEADINGS[tool.name]);
             // What goes to GitHub is shown whole, wrapped: it's what the user approves.
             const body = (req.preview?.body ?? "").split("\n").flatMap((l) => (github ? wrapLine(l, cols - 8) : [l]));
-            const room = github ? Math.max(16, termRows() - 16) : 16;
+            // The rest of the screen holds the heading, the reason and the choices.
+            const room = github ? Math.max(0, termRows() - 16) : 16;
             if (req.preview?.body) header.push("", ...body.slice(0, room).map((l) => "  " + l));
             if (body.length > room) header.push(theme.subtle(`  … +${body.length - room} lines`));
             // Text too long to show here can't be approved here: only what was seen can be.

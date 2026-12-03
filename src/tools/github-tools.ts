@@ -795,12 +795,10 @@ function oneReviewAtATime<T>(ctx: ToolContext, w: GithubWhere, f: () => Promise<
 
 function submitReview(ctx: ToolContext, w: GithubWhere, head: string, event: "comment" | "approve" | "request_changes", body: string | undefined, comments: { path: string; line: number; startLine?: number; side?: "old" | "new"; body: string }[]): Promise<string | undefined> {
     return oneReviewAtATime(ctx, w, async () => {
-        // What changed while this waited its turn: the repository, or a pending review this would take along.
-        const changed = await stillAsChecked(ctx, w);
-        if (changed) return changed;
+        // What changed while this waited its turn: a pending review this would take along, or the repository.
         const pr = await readPr(ctx, w);
         if (failed(pr)) return pr.failed;
-        return pendingProblem(pr, label(w)) ?? draftAndSubmit(ctx, w, head, event, body, comments);
+        return pendingProblem(pr, label(w)) ?? (await stillAsChecked(ctx, w)) ?? draftAndSubmit(ctx, w, head, event, body, comments);
     });
 }
 
