@@ -33,6 +33,11 @@ scrubAlso(viewer, "octo");
 const ids = new Map<string, string>();
 /** Node ids (PR_kwDO…, MDQ6…) as <kind>_<n>: they name the account's repository and objects. */
 function scrubIds(text: string): string {
+    // Comments' and reviews' numbers, in their links (#issuecomment-…, #pullrequestreview-…, #discussion_r…): 1, 2, …
+    text = text.replace(/#(issuecomment-|pullrequestreview-|discussion_r)(\d+)/g, (_, kind: string, n: string) => {
+        if (!ids.has(n)) ids.set(n, String(ids.size + 1));
+        return `#${kind}${ids.get(n)}`;
+    });
     return text.replace(/\b([A-Z]{1,6})_kw[A-Za-z0-9_-]{6,}\b/g, (id, kind: string) => {
         if (!ids.has(id)) ids.set(id, `${kind}_${ids.size + 1}`);
         return ids.get(id)!;

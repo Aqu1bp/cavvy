@@ -64,7 +64,7 @@ const obj = (v: unknown, name: string): any => {
     return v;
 };
 const repoOf = (v: unknown): string => {
-    if (typeof v !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v)) throw bad("That isn't a repository.");
+    if (typeof v !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v) || v.split("/").some((p) => p === "." || p === "..")) throw bad("That isn't a repository.");
     return v;
 };
 function rangeOf(v: unknown): GhDiffRange | undefined {

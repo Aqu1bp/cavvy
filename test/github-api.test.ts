@@ -175,6 +175,14 @@ test("merging: refused for a moved head; Delete branch moves the stacked ones on
     }
 });
 
+test("a merge whose branch couldn't be deleted says so in its reply", async () => {
+    const f = fake({ mutations: { deleteRef: () => ({ code: 1, err: "", out: JSON.stringify({ errors: [{ type: "FORBIDDEN", message: "Cannot delete protected branch" }] }) }) } });
+    const d = await f.api.prAction(T, 1, { kind: "merge", method: "squash", head: HEAD, deleteBranch: true });
+    expect(d.branchKept).toBe(true);
+    const ok2 = await fake().api.prAction(T, 1, { kind: "merge", method: "squash", head: HEAD, deleteBranch: true });
+    expect(ok2.branchKept).toBeUndefined();
+});
+
 test("auto-merge, the queue, updating the branch", async () => {
     const f = fake({ mutations: { updatePullRequestBranch: () => ({ code: 1, err: "", out: JSON.stringify({ errors: [{ type: "UNPROCESSABLE", message: "merge conflict between base and head" }] }) }) } });
     await f.api.prAction(T, 1, { kind: "autoMerge", on: true, method: "squash", head: HEAD, includeStack: true });
@@ -262,6 +270,7 @@ test("the API's own refusals are GitHub failures the watch and the diff act on",
     const f = fake();
     const bad = await f.api.pr({ cwd: "/x", repo: "not a repo" }, 1).catch((x) => x);
     expect(isGhError(bad) && bad.code).toBe("invalid");
+    for (const repo of ["../sandbox", "octo/..", "./x"]) expect((await f.api.pr({ cwd: "/x", repo }, 1).catch((x) => x)).code).toBe("invalid");
     const gone = await githubApi({ gh: async () => ok({ repository: { pullRequest: null } }) }).probe(T, 9).catch((x) => x);
     expect(isGhError(gone) && gone.code).toBe("not_found");
 });
@@ -306,13 +315,13 @@ test("the folder's repositories: upstream first, one that can't be seen left out
     git("remote", "add", "elsewhere", "https://gitlab.com/x/y.git");
     const run = async (_c: string, _a: string[], _s?: AbortSignal, stdin?: string) => {
         const v = JSON.parse(stdin!).variables;
-        const repo = (i: number) => ({ nameWithOwner: `${v[`o${i}`]}/${v[`n${i}`]}`, isFork: v[`n${i}`] === "fork", parent: v[`n${i}`] === "fork" ? { nameWithOwner: "octo/sandbox" } : null, isPrivate: false, isArchived: false, hasIssuesEnabled: true, viewerPermission: v[`n${i}`] === "fork" ? "ADMIN" : "READ" });
+        const repo = (i: number) => ({ nameWithOwner: `${v[`o${i}`]}/${v[`n${i}`]}`, isFork: v[`n${i}`] === "fork", parent: v[`n${i}`] === "fork" ? { nameWithOwner: "octo/sandbox" } : null, isPrivate: false, isArchived: false, hasIssuesEnabled: true, viewerPermission: v[`n${i}`] === "fork" ? "ADMIN" : "READ", defaultBranchRef: { name: "main" } });
         return { code: 1, err: "", out: JSON.stringify({ data: { viewer: { login: "me" }, rateLimit: { remaining: 10 }, r0: repo(0), r1: repo(1), r2: null }, errors: [{ type: "NOT_FOUND", path: ["r2"], message: "Could not resolve to a Repository" }] }) };
     };
     const ctx = await githubApi({ gh: run }).context(dir);
-    expect(ctx.repos.map((r) => [r.repo, r.remote, r.fork ?? false])).toEqual([
-        ["octo/sandbox", "upstream", false],
-        ["me/fork", "origin", true],
+    expect(ctx.repos.map((r) => [r.repo, r.remote, r.fork ?? false, r.permission, r.defaultBranch])).toEqual([
+        ["octo/sandbox", "upstream", false, "read", "main"],
+        ["me/fork", "origin", true, "admin", "main"],
     ]);
     expect(ctx).toMatchObject({ repo: "octo/sandbox", viewer: "me", permission: "read", rate: { remaining: 10 } });
 });

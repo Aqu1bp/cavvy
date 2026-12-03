@@ -107,7 +107,8 @@ export class OpenBranches {
 export async function readPr(gh: GhClient, t: GhTarget, number: number, branches?: OpenBranches): Promise<GhPrDetail> {
     const vars = { ...split(t.repo), number };
     const opts = { signal: t.signal, notFound: notFound(t, number) };
-    const d = await gh.graphql(PR_DETAIL, vars, opts);
+    // The base's rules are a help (Expected checks, approvals still needed): one this sign-in can't read is left out.
+    const d = await gh.graphql(PR_DETAIL, vars, { ...opts, tolerate: (path) => path.includes(".baseRef") });
     const pr = d?.repository?.pullRequest;
     if (!pr) throw ghError("not_found", notFound(t, number));
     const timeline: any[] = [...(pr.timelineItems?.nodes ?? [])];
@@ -334,8 +335,9 @@ export async function react(gh: GhClient, t: GhTarget, subject: string, content:
  * on the branch rather than moving them (it moves them only when the merge itself deleted it: docs/pull-requests.md,
  * "Open questions"), so they're moved onto the merged one's base first.
  */
-async function deleteHead(gh: GhClient, t: GhTarget, ids: PrIds, branches?: OpenBranches, log?: (m: string) => void) {
-    if (ids.fork || !ids.headRefId) return;
+/** Whether the branch is gone; false: it's still there (said in the merge's reply). */
+async function deleteHead(gh: GhClient, t: GhTarget, ids: PrIds, branches?: OpenBranches, log?: (m: string) => void): Promise<boolean> {
+    if (ids.fork || !ids.headRefId) return true;
     try {
         const based = async () => ((await gh.graphql(BASED_ON, { ...split(t.repo), branch: ids.headRef }, { signal: t.signal }))?.repository?.pullRequests?.nodes ?? []).filter((p: any) => p?.id);
         for (const p of await based()) await mutate(gh, t, "updatePullRequest", { pullRequestId: p.id, baseRefName: ids.base });
@@ -343,13 +345,15 @@ async function deleteHead(gh: GhClient, t: GhTarget, ids: PrIds, branches?: Open
         if ((await based()).length) throw new Error("pull requests are still based on it");
         await mutate(gh, t, "deleteRef", { refId: ids.headRefId });
         branches?.forget(t.repo);
+        return true;
     } catch (e) {
         log?.(`Couldn't delete ${ids.headRef} after merging: ${e instanceof Error ? e.message : e}`);
+        return false;
     }
 }
 
-/** Does `a` to pull request `number`. The caller reads it again after. */
-export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAction, o: { branches?: OpenBranches; log?: (m: string) => void } = {}): Promise<void> {
+/** Does `a` to pull request `number`. The caller reads it again after; `branchKept`: a merge's branch couldn't be deleted. */
+export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAction, o: { branches?: OpenBranches; log?: (m: string) => void } = {}): Promise<{ branchKept?: true } | void> {
     if (!a || typeof a !== "object" || typeof (a as { kind?: unknown }).kind !== "string") throw ghError("invalid", "That isn't an action.");
     switch (a.kind) {
         case "comment": {
@@ -466,10 +470,9 @@ export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAc
                 expectedHeadOid: head,
                 ...(a.subject !== undefined && a.method !== "rebase" ? { commitHeadline: redact(a.subject) } : {}),
                 ...(a.body !== undefined && a.method !== "rebase" ? { commitBody: outText(a.body, "The commit message") } : {}),
-                ...(a.authorEmail ? { authorEmail: a.authorEmail } : {}),
             });
             o.branches?.forget(t.repo);
-            if (a.deleteBranch && !ids.autoDelete) await deleteHead(gh, t, ids, o.branches, o.log);
+            if (a.deleteBranch && !ids.autoDelete && !(await deleteHead(gh, t, ids, o.branches, o.log))) return { branchKept: true };
             return;
         }
         case "autoMerge": {
