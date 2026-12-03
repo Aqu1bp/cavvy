@@ -2,7 +2,7 @@
 // the desktop app keeps it itself, whatever machine the window shows and with no server needed; in a browser, the
 // server the page came from does. Only ever when something fails.
 
-import { NOT_A_PROBLEM, whole } from "../../../src/util/scrub";
+import { NOT_A_PROBLEM } from "../../../src/util/scrub";
 import { electron } from "./platform";
 import { renderDetails } from "./render-error";
 
@@ -37,7 +37,9 @@ export function reportProblem(error: unknown, what: string, session?: string): v
             told = 0;
         }
         if (++told > PER_MINUTE) return;
-        const p = { message: whole(`${what}: ${renderDetails(error)}`, 16_000), session };
+        // Whole, or not at all: what it's told to knows secrets this window doesn't, and takes them out before it cuts.
+        const text = renderDetails(error);
+        const p = { message: `${what}: ${text.length > 200_000 ? "too long to keep" : text}`, session };
         if (electron?.problem) return electron.problem(p);
         // Never the Error itself: browsers expand its unredacted stack.
         console.error(p.message);

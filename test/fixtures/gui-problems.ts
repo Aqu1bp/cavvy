@@ -35,5 +35,7 @@ await new Promise((r) => setTimeout(r, 10));
 // It opens again: what's waiting goes.
 problemsToServer(send);
 reportProblem(new RangeError("drawn wrong"), "Render");
+// Too long to tell whole: nothing of it is told, rather than a part cut where a secret may be.
+reportProblem("y".repeat(200_001), "Render");
 await new Promise((r) => setTimeout(r, 10));
 process.stdout.write(JSON.stringify({ told, printed }));

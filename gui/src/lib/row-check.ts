@@ -58,12 +58,13 @@ function differing(): { id: string; row: string; session: string } | undefined {
     return row && row !== session ? { id: id!, row, session: session! } : undefined;
 }
 
-/** Counts each time what differs changes (it's the same again, another session, other words): what was found out about the one before isn't about this one. */
+/** Counts each time the session on screen and its row start or stop saying different things: what was found out about one time isn't about the next. */
 let turn = 0;
 
-/** A row and its session have said these different things for ROW_DISAGREES_MS: ask each hop what it holds, and keep it. */
-async function rowDisagrees(was: { id: string; row: string; session: string }): Promise<void> {
-    const { id } = was;
+/** The row of session `id` and the session have said different things for ROW_DISAGREES_MS: ask each hop what it holds, and keep it. */
+async function rowDisagrees(id: string): Promise<void> {
+    const was = differing();
+    if (was?.id !== id) return;
     const mine = turn;
     const on = awayMachine(id) || undefined;
     // In a window on this computer, a row and a session say which machine they're on the same way.
@@ -73,7 +74,7 @@ async function rowDisagrees(was: { id: string; row: string; session: string }): 
         asked(Promise.all([rpcFor(id).call("sessions.list", { limit: 300 }), rpcFor(id).call("sessions.list", { limit: 300, archived: true })])),
         here && on ? asked(rpc.call("servers.overview", {})) : undefined,
     ]);
-    // Asking took a moment: what was asked about is only still so if nothing moved meanwhile.
+    // Asking took a moment: if they agreed meanwhile, what came back isn't about a row left behind.
     if (mine !== turn) return;
     const server = overview?.machines.find((m) => m.name === on);
     reportProblem(
@@ -92,13 +93,13 @@ async function rowDisagrees(was: { id: string; row: string; session: string }): 
 }
 
 createRoot(() => {
-    /** The session on screen and what it and its row say, while they say different things. */
-    const differs = createMemo(differing, undefined, { equals: (a, b) => a?.id === b?.id && a?.row === b?.row && a?.session === b?.session });
+    /** The session on screen, while its row says something else than it does: whatever the two say, as long as it isn't the same. */
+    const differs = createMemo(() => differing()?.id);
     createEffect(() => {
-        const now = differs();
+        const id = differs();
         turn++;
-        if (!now) return;
-        const timer = setTimeout(() => void rowDisagrees(now), ROW_DISAGREES_MS);
+        if (!id) return;
+        const timer = setTimeout(() => void rowDisagrees(id), ROW_DISAGREES_MS);
         onCleanup(() => clearTimeout(timer));
     });
 });

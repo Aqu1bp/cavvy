@@ -63,17 +63,16 @@ describe("what's kept of a problem", () => {
         expect(scrub("dev@buildbox: Permission denied, then fe80::1c2:3ff:fe4:5 and 2001:db8:0:0:0:0:2:1 at 10:00:00")).toBe("<email>: Permission denied, then <address> and <address> at 10:00:00");
         expect(scrub("render@http://127.0.0.1:4100/assets/index.js:1:2")).toBe("render@http://127.0.0.1:4100/assets/index.js:1:2");
         // Shortened from the start; this machine's own stays.
-        expect(scrub("connect ECONNREFUSED ::ffff:c000:201, not [::1]:4100")).toBe("connect ECONNREFUSED <address>, not [::1]:4100");
+        expect(scrub("connect ECONNREFUSED ::ffff:c000:201, not [::1]:4100 nor ::abcd, in std::fd")).toBe("connect ECONNREFUSED <address>, not [::1]:4100 nor <address>, in std::fd");
     });
 
     test("a long run of hex digits is an id or what a window signs in with: taken out; a commit's short name isn't", () => {
         expect(scrub(`ws://box.test/ws?token=${"a1".repeat(32)} for machine ${"0f".repeat(16)} at 252a954c`)).toBe("ws://box.test/ws?token=<id> for machine <id> at 252a954c");
     });
 
-    test("text is cut between two words, so a key isn't left half there and unrecognized", () => {
-        const text = `${"word ".repeat(10)}${KEY}`;
-        const cut = whole(text, text.length - 5);
-        expect(cut).toBe("word ".repeat(10));
+    test("text is cut between two words, so an address isn't left half there and unrecognized", () => {
+        const text = `${"word ".repeat(10)}203.0.113.7`;
+        expect(whole(text, text.length - 2)).toBe("word ".repeat(10));
         expect(whole(text, text.length)).toBe(text);
     });
 
@@ -238,12 +237,13 @@ describe("what it costs when something keeps failing", () => {
         expect(readProblems(dir).map((e) => e.n)).toEqual([undefined, undefined]);
     });
 
-    test("a full file that can't be moved aside doesn't cost the new line", () => {
+    test("a full file that can't be moved aside isn't grown past its size, and fails nothing", () => {
         const l = log({ maxBytes: 200 });
-        // Another process moved it in the same instant, or something's in the way: here, a folder that isn't empty.
+        // Something's in the way of the older file: here, a folder that isn't empty.
         mkdirSync(join(l.dir, "problems.1.jsonl", "in-the-way"), { recursive: true });
-        for (let i = 0; i < 4; i++) l.problems.record({ message: `failure number ${i}` });
-        expect(parseProblems(readFileSync(l.file, "utf8")).map((e) => e.message)).toEqual([0, 1, 2, 3].map((i) => `failure number ${i}`));
+        for (let i = 0; i < 40; i++) l.problems.record({ message: `failure number ${i}` });
+        expect(statSync(l.file).size).toBeLessThanOrEqual(200);
+        expect(parseProblems(readFileSync(l.file, "utf8"))[0]!.message).toBe("failure number 0");
     });
 });
 
@@ -370,6 +370,16 @@ describe("where problems come from", () => {
             // About a session: given beside what's said, whatever its id looks like.
             await call("problem.report", { message: "Sidebar: the row says idle while its session says running", session: "imported_session-7" });
             expect(told[1]).toEqual({ source: "window", message: "Sidebar: the row says idle while its session says running", session: "imported_session-7" });
+            // Longer than is kept: what's secret is taken out before it's cut, so one of several words isn't left half there.
+            const phrase = "correct horse battery staple";
+            registerSecret(phrase, "test-secret");
+            try {
+                await call("problem.report", { message: `${"x".repeat(15_985)} ${phrase}`, stack: `${"y".repeat(15_985)} ${phrase}` });
+                expect(told[2]!.message).toBe(`${"x".repeat(15_985)} [REDACTED `);
+                expect(told[2]!.stack).toBe(`${"y".repeat(15_985)} [REDACTED `);
+            } finally {
+                unregisterSecret(phrase);
+            }
             expect((await call("problem.report", { stack: "no message" })).error.message).toBe("message must be a string");
 
             told.length = 0;
@@ -409,7 +419,7 @@ describe("where problems come from", () => {
         expect(told[0]).toBe("watched");
         // What, then where it was thrown on the lines after.
         const problems = told.slice(1).map((t) => String(t.app.message).split("\n"));
-        expect(problems.map((p) => p[0])).toEqual(["Uncaught: TypeError: no such thing in ~/work/app.ts", "Unhandled rejection: Error: refused with [REDACTED anthropic-key]", "Unhandled rejection: just words", "Render: RangeError: drawn wrong"]);
+        expect(problems.map((p) => p[0])).toEqual(["Uncaught: TypeError: no such thing in ~/work/app.ts", "Unhandled rejection: Error: refused with [REDACTED anthropic-key]", "Unhandled rejection: just words", "Render: RangeError: drawn wrong", "Render: too long to keep"]);
         expect(problems[0]!.slice(1).join("\n")).toMatch(/^TypeError: no such thing in ~\/work\/app\.ts\n\s+at /);
         expect(JSON.stringify(told)).not.toContain("alice");
         // The app keeps it: the console isn't told a second time.
@@ -420,8 +430,8 @@ describe("where problems come from", () => {
         const { told, printed } = await page("browser");
         // The first try found the connection down: it waited, and went with the rest once it was up again.
         expect(told[0]).toBe("refused");
-        expect(told.slice(1).map((t) => String(t.server.message).split("\n")[0]).sort()).toEqual(["Render: RangeError: drawn wrong", "Uncaught: TypeError: no such thing in ~/work/app.ts", "Unhandled rejection: Error: refused with [REDACTED anthropic-key]", "Unhandled rejection: just words"]);
-        expect(printed).toHaveLength(4);
+        expect(told.slice(1).map((t) => String(t.server.message).split("\n")[0]).sort()).toEqual(["Render: RangeError: drawn wrong", "Render: too long to keep", "Uncaught: TypeError: no such thing in ~/work/app.ts", "Unhandled rejection: Error: refused with [REDACTED anthropic-key]", "Unhandled rejection: just words"]);
+        expect(printed).toHaveLength(5);
         expect(printed[0]).toStartWith("Uncaught: TypeError: no such thing in ~/work/app.ts\n");
         expect(printed.join("\n")).not.toContain("alice");
     }, 30_000);

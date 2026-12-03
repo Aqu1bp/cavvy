@@ -131,6 +131,18 @@ try {
     boxTakes = 0;
     assert.deepEqual(told, [left]);
 
+    // Never the same, though not the same difference throughout (the row says done, then that it's asking): one
+    // row left behind, for as long as the two haven't agreed.
+    told.length = 0;
+    boxRow("running");
+    await settle();
+    for (let i = 0; i < 8; i++) {
+        boxRow(i % 2 ? "waiting" : "idle");
+        await wait(WAIT / 2);
+    }
+    assert.equal(told.length, 1);
+    assert.match(told[0]!, /^Sidebar: the row says (idle|waiting) while its session says running\n/);
+
     // Archived, its row is in the other list: still its row.
     told.length = 0;
     boxRow("running");

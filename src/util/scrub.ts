@@ -24,6 +24,8 @@ const ADDRESS6 = /\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b|\b[0-9a-f]{3,4}(?::[0
  * Accounts, organizations, installations and the CLIs' own sessions are named by these; and by a long run of hex
  * digits, a machine's id (32) and what a window signs in to a Cavvy with, this computer's or a server's (64).
  */
+/** IPv6 shortened before a single group (::abcd), where it isn't the end of a name in code (std::fd) or this machine (::1). */
+const ADDRESS6_LAST = /(^|[^\w:>\])])::(?!1\b)[0-9a-f]{1,4}\b(?!:)/gi;
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{32,}\b/gi;
 
 /** Text about a failure with no secret, home folder, email address, machine's address or account id in it. */
@@ -32,10 +34,14 @@ export function scrub(text: string): string {
         .replace(AT, (all, host: string) => (VERSION.test(host) ? all : "<email>"))
         .replace(ADDRESS, (ip) => (ip.startsWith("127.") || ip === "0.0.0.0" ? ip : "<address>"))
         .replace(ADDRESS6, "<address>")
+        .replace(ADDRESS6_LAST, "$1<address>")
         .replace(UUID, "<id>");
 }
 
-/** The first `max` characters of it, ending between two words: a secret cut in two isn't recognized as one afterwards. */
+/**
+ * The first `max` characters of it, ending between two words, so that what's taken out of it afterwards (an
+ * address, a path) isn't cut in two and missed. Secrets are taken out before: one can hold spaces.
+ */
 export const whole = (text: string, max: number) => (text.length > max ? text.slice(0, max).replace(/\S+$/, "") : text);
 
 /**

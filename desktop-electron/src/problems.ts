@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { errorProblem, ProblemLog, problemsFile, type Problem } from "../../src/util/problems";
-import { registerSecret } from "../../src/util/redact";
+import { redact, registerSecret } from "../../src/util/redact";
 import { NOT_A_PROBLEM, whole } from "../../src/util/scrub";
 
 let version = "?";
@@ -67,7 +67,7 @@ export function windowProblem(p: unknown) {
     const v = p as { message?: unknown; session?: unknown } | null;
     if (!v || typeof v.message !== "string") return;
     console.error(`[gui problem] ${v.message.split("\n", 1)[0]}`);
-    log.record({ source: "window", message: whole(v.message, 16_000), ...(typeof v.session === "string" ? { session: v.session.slice(0, 200) } : {}) });
+    log.record({ source: "window", message: whole(redact(v.message), 16_000), ...(typeof v.session === "string" ? { session: v.session.slice(0, 200) } : {}) });
 }
 
 /**

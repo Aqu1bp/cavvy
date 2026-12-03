@@ -5999,7 +5999,7 @@ export class Engine {
             case "app.update.start":
                 return await this.updates.update();
             case "problem.report":
-                this.o.problem?.({ source: "window", message: whole(str(p.message, "message"), 16_000), stack: typeof p.stack === "string" ? whole(p.stack, 16_000) : undefined, session: typeof p.session === "string" ? p.session.slice(0, 200) : undefined });
+                this.o.problem?.({ source: "window", message: whole(redact(str(p.message, "message")), 16_000), stack: typeof p.stack === "string" ? whole(redact(p.stack), 16_000) : undefined, session: typeof p.session === "string" ? p.session.slice(0, 200) : undefined });
                 return null;
             default:
                 throw new RpcError(`Unknown method ${String(method)}`, "unknown_method");

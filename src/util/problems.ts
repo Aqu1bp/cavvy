@@ -71,6 +71,7 @@ export function problemsFile(logsDir: string): string {
 }
 
 const olderFile = (file: string) => file.replace(/\.jsonl$/, "") + ".1.jsonl";
+const sizeOf = (file: string) => statSync(file, { throwIfNoEntry: false })?.size ?? 0;
 
 /** An error as a problem: what it says, and where it was thrown. `what`: what was being done, in a few words. */
 export function errorProblem(e: unknown, what?: string): Problem {
@@ -235,19 +236,18 @@ export class ProblemLog {
     private put(file: string, line: string) {
         const text = this.waiting.join("") + line;
         mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-        let size = 0;
-        try {
-            size = statSync(file).size;
-        } catch {
-            // the first line
-        }
+        const bytes = Buffer.byteLength(text);
+        const max = this.o.maxBytes ?? MAX_BYTES;
+        const size = sizeOf(file);
         // Two processes at the limit together could each move the file, and the second lose what the first moved: it
         // takes both failing in the same instant, and loses old lines, not new ones.
-        if (size && size + Buffer.byteLength(text) > (this.o.maxBytes ?? MAX_BYTES)) {
+        if (size && size + bytes > max) {
             try {
                 renameSync(file, olderFile(file));
             } catch {
-                // another process moved it just now: this line starts the new one with its
+                // Another process moved it just now: this line starts the new one with its. Still there and full, it
+                // can't be moved aside at all: this isn't kept.
+                if (sizeOf(file) + bytes > max) return;
             }
         }
         appendFileSync(file, text, { mode: 0o600 });
