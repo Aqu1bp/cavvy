@@ -480,12 +480,12 @@ export function Files(p: {
     createEffect(() => {
         const at = drawnHead();
         if (!diff() || got.loading) return;
+        // Only the whole diff's lines take comments: another range (one commit) places nothing.
+        if (range().kind !== "all") return;
         // Drawn for the first time (the tab opened), or another version: with no place asked for, it opens where
         // a comment is still to be sent, not at the top.
         const drawn = shownHead !== at && !(shownHead === undefined && p.jump);
         shownHead = at;
-        // Only the whole diff's lines take comments: another range (one commit) places nothing.
-        if (range().kind !== "all") return;
         let moved: LocalDraft | undefined;
         for (const d of untrack(mine)) {
             if (d.subject !== "line" || d.status !== "failed" || d.head === at) continue;
@@ -779,6 +779,7 @@ export function Files(p: {
                 )}
             </Show>
             {/* Not sent, and its file isn't in these changes any more (a push took it out): kept in sight. */}
+            <div class="gh-strays gh-scroll" hidden={!strays().length}>
             <For each={strays()}>
                 {(s) => (
                     <Unplaced
@@ -793,6 +794,7 @@ export function Files(p: {
                     />
                 )}
             </For>
+            </div>
             <div class="gh-files-cols" data-list={listShown() ? "on" : "off"}>
                 <Show when={listShown()}>
                     <nav class="gh-filelist" aria-label="Changed files">
@@ -877,7 +879,7 @@ export function Files(p: {
                     <div ref={listEl} class="rv-list">
                         {/* Another version's files are new cards: none keeps the last one's lines on screen while its
                             own are read, where a comment would be numbered from the wrong one. */}
-                        <Show when={drawnHead()} keyed>
+                        <Show when={`${drawnHead()} ${range().kind === "commit" ? (range() as { sha: string }).sha : range().kind}`} keyed>
                             {(_head) => <For each={madeKeys()}>{(k) => card(k)}</For>}
                         </Show>
                     </div>

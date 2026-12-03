@@ -115,12 +115,13 @@ export function placedComments(path: string, threads: readonly GhThread[], local
  * changed, waits for the version it's numbered on.
  */
 export function readsThere(t: GhThread, lines: readonly DiffLine[]): boolean {
-    const at = t.line === undefined ? -1 : indexOf(lines, t.side, t.line);
     const own = threadText(t);
-    if (at < 0 || !own.length) return false;
-    // Its whole span, up from its last line, on its side of the diff.
-    const side = lines.slice(0, at + 1).filter((l) => (t.side === "old" ? l.t !== "add" : l.t !== "del"));
-    return own.every((text, i) => side[side.length - own.length + i]?.text === text);
+    if (t.line === undefined || !own.length) return false;
+    // Its whole span, each line by its own number on its side: all here, and reading the same.
+    return own.every((text, i) => {
+        const at = indexOf(lines, t.side, t.line! - (own.length - 1 - i));
+        return at >= 0 && lines[at]!.text === text;
+    });
 }
 
 /** The same comments in the same places: the viewer keeps its cards (and what's typed in them) as they are. */
