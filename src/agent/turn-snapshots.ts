@@ -1805,6 +1805,14 @@ export class TurnSnapshots {
     }
 
     /**
+     * settled(), waited for up to STOP_WAIT_MS: what's said of past turns (a rewind's list of what each changed) has the
+     * turn just answered, which ends a moment after its reply, without hanging on a capture that's out of time.
+     */
+    async settledSoon(): Promise<void> {
+        await settlesBy(this.settled(), Date.now() + (this.options.stopWaitMs ?? STOP_WAIT_MS));
+    }
+
+    /**
      * The turn's end, captured; then compared with its start and kept. A next turn's start asked for meanwhile goes
      * before the comparing: that reads nothing of the worktree, and the next turn waits for what it's queued behind.
      */
@@ -1843,7 +1851,7 @@ export class TurnSnapshots {
      * asked for already (the last turn's end) is waited for first, up to STOP_WAIT_MS; past that, it's dropped.
      */
     async stop(): Promise<void> {
-        if (!this.stopped) await settlesBy(this.settled(), Date.now() + (this.options.stopWaitMs ?? STOP_WAIT_MS));
+        if (!this.stopped) await this.settledSoon();
         this.stopped = true;
         this.active = undefined;
         // Its agent's host (the session's runtime) is reached through this: let go of, so whatever still reaches these

@@ -99,6 +99,7 @@ export async function rewindCommand(app: App, args = "") {
     }
     const history = FileHistory.for(app.session);
     const snapshots = snapshotsOf(app);
+    await snapshots?.settledSoon();
     const undoable = !!lastUndo(snapshots);
     const header: string[] = [];
     if (compacted) header.push(theme.muted("Prompts from before the last /compact can't be rewound to."));

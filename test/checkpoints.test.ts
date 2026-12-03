@@ -899,6 +899,34 @@ describe("/rewind command", () => {
         expect(f.printed.join("\n")).toContain("summarized by /compact");
     });
 
+    test("/rewind right after a turn counts what its shell command changed, once the turn's closing snapshot is in", async () => {
+        const proj = project();
+        const { gitArgv, gitEnv } = await import("../src/util/git");
+        const env = gitEnv();
+        for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
+        expect(Bun.spawnSync(gitArgv(["init", "-q"]), { cwd: proj, env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).exitCode).toBe(0);
+        const s = setup(proj, { one: [{ name: "Bash", input: { command: "echo shell > shell.txt", description: "make a file" } }] }, { trusted: true });
+        // The closing snapshot's comparing held back, as on a busy computer.
+        const snapshots = s.agent.turnSnapshots! as any;
+        const compare = snapshots.compare.bind(snapshots);
+        let release = () => {};
+        const held = new Promise<void>((r) => (release = r));
+        snapshots.compare = async (...args: unknown[]) => { await held; return compare(...args); };
+        try {
+            await s.run("one");
+            const f = fakeApp(s, proj, [() => undefined]);
+            const shown = rewindCommand(f.app);
+            await Bun.sleep(150);
+            expect(f.shown).toEqual([]);
+            release();
+            await shown;
+            expect(stripAnsi(f.shown[0].list.items.find((i: any) => stripAnsi(i.label) === "one").description)).toBe("1 file changed");
+        } finally {
+            release();
+            await s.agent.turnSnapshots!.stop();
+        }
+    });
+
     test("in a trusted Git project, what a shell command changed is restored too, and /rewind undo puts it back", async () => {
         const proj = project();
         const { gitArgv, gitEnv } = await import("../src/util/git");

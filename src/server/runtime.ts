@@ -5596,6 +5596,11 @@ export class Runtime {
         return !!lastUndo(this.rewindSnapshots());
     }
 
+    /** Once the turn just answered is recorded (its closing snapshot ends a moment after the reply): what rewindTargets counts has it. */
+    async rewindSettled(): Promise<void> {
+        await this.rewindSnapshots()?.settledSoon();
+    }
+
     rewindTargets(): RewindTargetInfo[] {
         const history = FileHistory.for(this.session);
         const snapshots = this.rewindSnapshots();
