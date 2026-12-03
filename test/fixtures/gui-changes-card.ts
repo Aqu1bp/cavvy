@@ -6,6 +6,7 @@ import { boundary } from "../helpers/render-boundary";
 import { basename, firstChangedLine, plural, tildify } from "../../gui/src/lib/format";
 import * as turnPlaces from "../../gui/src/lib/turn-places";
 import { agentProvider } from "../../gui/src/lib/agent-marks";
+import { editInFolder } from "../../gui/src/lib/edit-folder";
 
 // The real ChangesCard (compiled from TurnView.tsx); only the server call and leaf widgets are stubbed.
 const source = readFileSync(new URL("../../gui/src/components/TurnView.tsx", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
@@ -37,7 +38,7 @@ const ChangesCard = component(source, "ChangesCard", {
     RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview() {}, openInEditor() {},
     openWorktreeReview: (...args: unknown[]) => void worktreeReviews.push(args),
     handleFor: () => { handleVersion(); return { epoch: handleEpoch() }; }, sessionReadReady: () => true, handleVersion, gitRefreshGen, prefs,
-    ...turnPlaces, agentProvider, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
+    ...turnPlaces, agentProvider, editInFolder, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
     // The card's "+a −d" (blocks/DiffView.tsx Counts): only the sides that changed.
     Counts: (p: { added?: number; removed?: number }) => { const n = node("counts"); n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); return n; },
     // The design's "+a −d" (blocks/Activity.tsx Stat), as Counts above.
@@ -200,6 +201,22 @@ test("a snapshot that found none of the turn's edits (Git ignores the file) show
     expect(t).toContain("build/app.js");
     // Nothing to review there: the reader's views don't have it.
     expect(button(card.root, "Review changes")).toBeUndefined();
+    card.dispose();
+    ownFiles = true;
+});
+
+// A Claude Code turn in Plan mode writes its plan under its own home and nothing in the project: the card listed the
+// plan file as new while Turn N, This session and the header said nothing changed (#73).
+test("an edit outside the session's folder (a CLI's plan file) isn't on the card", async () => {
+    calls.length = 0;
+    ownFiles = false;
+    const plan = { t: "tool", id: "c3", status: "ok", diff: { path: "/home/u/.claude/plans/make-a-short-plan.md", status: "added", added: 9, removed: 0, hunks: [hunk] } };
+    const tilde = { t: "tool", id: "c4", status: "ok", diff: { path: "~/.claude/plans/other-plan.md", status: "added", added: 2, removed: 0, hunks: [hunk] } };
+    const card = mount(54, "s1", { blocks: [plan, tilde] });
+    await settle();
+    const t = text(card.root);
+    expect(t).not.toContain("changed file");
+    expect(t).not.toContain("plan");
     card.dispose();
     ownFiles = true;
 });

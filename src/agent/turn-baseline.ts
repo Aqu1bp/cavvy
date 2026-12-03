@@ -28,7 +28,12 @@ const HAND_MERGE = /^commit \(merge\):/;
 const REBASE_START = /^(?:rebase|pull\b[^:]*)\s+\(start\):/;
 const REBASE_FINISH = /^(?:rebase|pull\b[^:]*)\s+\(finish\):/;
 const REBASE_ABORT = /^(?:rebase|pull\b[^:]*)\s+\(abort\):/;
-const REBASE_STEP = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge|skip|finish|abort)\):/;
+/**
+ * A step inside such a block. Git writes `rebase: fast-forward` (so, whatever began the rebase) where a commit to
+ * replay is on where the rebase has got to already: after one it made again just as it was (the same second), or one
+ * `rebase -i` keeps.
+ */
+const REBASE_STEP = /^(?:(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge|skip|finish|abort)\):|rebase: fast-forward$)/;
 /** Standalone rebase steps (continuing a rebase begun in an earlier turn): the turn's own commit work. */
 const REBASE_REPLAY = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|merge)\):/;
 const REBASE_CONTINUE = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge)\):/;
@@ -119,7 +124,7 @@ export interface BroughtMove {
  * move it came before. `after`: `root` is one of them too, which the folder has (a rebase stopped on it): only what
  * the commits after it did is left, from that commit's files.
  */
-export interface Left { at: string; root: string; before: number; after?: true }
+export interface Left { at: string; root: string; before: number; after?: true; also?: { root: string; paths: string[] } }
 
 /** One of the turn's own commits, and where among the moves it was made: before the move at index `before`. */
 export interface OwnCommit {
@@ -344,9 +349,20 @@ export async function isAncestor(cwd: string, ancestor: string, descendant: stri
  * A merge under way that moved no branch: `head`, where HEAD was; `with`, the commit being merged (MERGE_HEAD);
  * `unmerged`, the files Git couldn't merge (they hold its conflict blocks).
  */
+/** The last rebase begun in these moves: where HEAD was (its branch's commit then), and the commit it was moved onto. */
+export function rebaseBegun<E extends { msg: string }>(entries: readonly E[]): E | undefined {
+    return entries.findLast((e) => REBASE_START.test(e.msg));
+}
+
+/** Whether the moves of HEAD have a rebase that began and neither finished nor was given up in them. */
+export function rebaseLeftOpen(entries: readonly { msg: string }[]): boolean {
+    const at = entries.findLastIndex((e) => REBASE_START.test(e.msg));
+    return at >= 0 && !entries.slice(at + 1).some((e) => REBASE_FINISH.test(e.msg) || REBASE_ABORT.test(e.msg));
+}
+
 export interface Merging { head: string; with: string; unmerged: string[] }
 /** A rebase stopped on a conflict: the commit it was replaying (REBASE_HEAD), and the files Git couldn't merge. */
-export interface Stopped { stopped: string; unmerged: string[] }
+export interface Stopped { stopped: string; unmerged: string[]; /** The branch being rebased (its ref), where the rebase's own record named one. */ on?: string }
 
 export async function classifyReflogMoves(
     cwd: string,
@@ -472,7 +488,9 @@ export async function classifyReflogMoves(
             // (The commit it stopped on, where that's one of the turn's own: in the folder, as far as Git got with it.
             // Those after it are the ones left.)
             const on = open && merges.stopped && madeOn.has(merges.stopped.stopped) ? merges.stopped.stopped : undefined;
-            if (open && rootOf(rStart) !== rStart && on !== rStart) undone.push({ at: rStart, root: on ?? rootOf(rStart), before: moves.length, ...(on ? { after: true as const } : {}) });
+            // (The files Git couldn't merge of it aren't in the folder either: its change to them is left as well.)
+            const also = on && merges.stopped!.unmerged.length ? { also: { root: madeOn.get(on)!, paths: merges.stopped!.unmerged } } : {};
+            if (open && rootOf(rStart) !== rStart && (on !== rStart || "also" in also)) undone.push({ at: rStart, root: on ?? rootOf(rStart), before: moves.length, ...(on ? { after: true as const } : {}), ...also });
             if (!ends(entries[endIdx]!)) begun.add(turnOf(e));
             if (!aborted) {
                 const mb = await mergeBase(cwd, rStart, rOnto, deadline, pin);
@@ -1165,13 +1183,38 @@ export async function transportBaseline(o: {
      * What the commit would hold of a file the start state has carried so far is said as HEAD leaves (the start state
      * then, where none of its commits say); of the others, below, once all moves are worked out.
      */
-    const leave = async (at: string, root: string, before: number, after = false) => {
-        const changed = new Map(await treeDiff(root, at)), held = new Map<string, Entry | undefined>();
+    const leave = async (at: string, root: string, before: number, after = false, also?: Left["also"]) => {
+        const changed = new Map(root === at ? [] : await treeDiff(root, at)), held = new Map<string, Entry | undefined>();
         // After a commit of its own that the folder has: from that commit's files.
         if (after) for (const [p, d] of changed) held.set(p, d.old);
         else {
             await between(at, root, changed);
             for (const p of changed.keys()) if (baseline.has(p)) held.set(p, await heldOn(at, p, root, baseline.get(p)!.entry));
+        }
+        // And of that commit itself, the files the folder hasn't its change to (Git couldn't merge them as it was made
+        // again): from the files of the commit it was made on.
+        if (also) {
+            const since = await treeDiff(also.root, at);
+            // (The turn's own commits under it, which the folder has made again: what they changed is the folder's to say.)
+            let first = also.root;
+            for (let n = 0; n < 4096 && madeFrom.has(first); n++) first = madeFrom.get(first)!;
+            const under = first === also.root ? undefined : await treeDiff(first, also.root);
+            const same = also.paths.filter((p) => !since.has(p) && !under?.has(p));
+            const tip = same.length ? await entriesAt(o.root, at, same, o.deadline, o.pin) : new Map<string, Entry>();
+            for (const p of also.paths) {
+                const d = since.get(p);
+                held.delete(p);
+                changed.delete(p);
+                if (under?.has(p)) {
+                    if (!d) continue;
+                    changed.set(p, d);
+                    held.set(p, d.old);
+                    continue;
+                }
+                // Else from the file as the turn began: less what was uncommitted in it then, and none where a commit on top took the change out again.
+                changed.set(p, d ?? { path: p, old: tip.get(p), now: tip.get(p) });
+                if (baseline.has(p)) held.set(p, await heldOn(at, p, also.root, baseline.get(p)!.entry));
+            }
         }
         leaves.push({ at, root, changed, held, before });
     };
@@ -1205,7 +1248,7 @@ export async function transportBaseline(o: {
             const now = new Map(baseline);
             for (const commit of move.owns) madeAt.set(commit, now);
         }
-        if (o.head) for (const u of o.undone ?? []) if (u.before === done) await leave(u.at, u.root, done, u.after);
+        if (o.head) for (const u of o.undone ?? []) if (u.before === done) await leave(u.at, u.root, done, u.after, u.also);
         done++;
         if (o.head && move.isReset && move.baseRoot && move.baseRoot !== move.base) await leave(move.base, move.baseRoot, done - 1);
         if (move.rangeIndex !== turnOf) leftAt.clear();
@@ -1221,6 +1264,9 @@ export async function transportBaseline(o: {
          * they'd hold otherwise had the turn written nothing (below): what each would hold, and what it holds.
          */
         let carriedAway: Map<string, { would?: Entry; has: Entry }> | undefined;
+        /** A switch or reset where one side holds the turn's own commits: the other was made on top of it, elsewhere (asked once). */
+        let onTopOf: Promise<boolean> | undefined;
+        const onTopNow = () => (onTopOf ??= move.baseRoot && !move.root ? isAncestor(o.root, move.base, move.theirs, o.deadline, o.pin) : move.root && !move.baseRoot ? isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin) : Promise.resolve(false));
         /** Of a rebase that ran through: the files that go by what came in by the history (below). */
         const byHistory = new Set<string>();
         // A switch away from the turn's own commits. A file that had something uncommitted in it before, which the
@@ -1239,6 +1285,17 @@ export async function transportBaseline(o: {
                 const text = buf && buf.length <= MAX_DIFF_INPUT ? textOf(normalizeLf(buf)) : undefined;
                 return text === undefined ? undefined : new Set(splitLines(text));
             };
+            /** Whether the folder as the turn ends says the commit took those lines (`would` to `entry`): see above. */
+            const took = async (would: Entry | undefined, entry: Entry, end: Entry | undefined): Promise<boolean> => {
+                if (sameEntry(end, entry)) return true;
+                if (!would || !end) return false;
+                const oids = [would.oid, entry.oid, end.oid];
+                await loadBlobs(oids, o.readEnv);
+                await loadBlobs(oids, repoEnv);
+                const was = lines(would), now = lines(entry), last = lines(end);
+                if (!was || !now || !last) return false;
+                return ![...was].some((l) => !now.has(l) && last.has(l)) && ![...now].some((l) => !was.has(l) && !last.has(l));
+            };
             let also: Map<string, TreeChange> | undefined;
             carriedAway = undefined;
             for (const [p, entry] of has) {
@@ -1252,17 +1309,30 @@ export async function transportBaseline(o: {
                 // would hold those lines as well.
                 const would = heldBy(move.base, p, entry), comes = heldBy(move.theirs, p, entry);
                 if (sameEntry(would, comes)) continue;
-                if (!sameEntry(end, entry)) {
-                    if (!would || !end) continue;
-                    const oids = [would.oid, entry.oid, end.oid];
-                    await loadBlobs(oids, o.readEnv);
-                    await loadBlobs(oids, repoEnv);
-                    const was = lines(would), now = lines(entry), last = lines(end);
-                    if (!was || !now || !last) continue;
-                    if ([...was].some((l) => !now.has(l) && last.has(l)) || [...now].some((l) => !was.has(l) && !last.has(l))) continue;
-                }
+                if (!(await took(would, entry, end))) continue;
                 (also ??= new Map(incoming)).set(p, { path: p, old: would, now: comes });
                 if (!sameEntry(would, entry)) (carriedAway ??= new Map()).set(p, { would, has: entry });
+            }
+            // So is one that the commit come to has otherwise: those lines stay behind with the commit left all the same,
+            // and don't come along. (Not one the turn's commits there changed: that one goes by what they did, below.)
+            const under = incoming.size && move.baseRoot !== move.base ? await treeDiff(move.baseRoot, move.base) : undefined;
+            const owned = [...incoming].filter(([p, d]) => !!d.old && !under?.has(p) && "entry" in heldAt(move.base, p));
+            // (Nor where the commit come to was made on top of the one left, elsewhere: it holds what that one does.)
+            if (owned.length && !(await onTopNow())) {
+                const fresh = owned.map(([p]) => p).filter((p) => !baseline.has(p));
+                const started = fresh.length ? await o.getStart(fresh) : new Map<string, Entry | undefined>();
+                for (const p of fresh) {
+                    baseline.set(p, { entry: started.get(p) });
+                    startOf.set(p, started.get(p));
+                }
+                const differs = owned.filter(([p, d]) => !sameEntry(heldBy(move.base, p, d.old), d.old));
+                const ended = differs.length ? await o.getEnd(differs.map(([p]) => p), move.rangeIndex) : new Map<string, Entry | undefined>();
+                for (const [p, d] of differs) {
+                    const would = heldBy(move.base, p, d.old);
+                    if (!(await took(would, d.old!, ended.get(p)))) continue;
+                    (also ??= new Map(incoming)).set(p, { path: p, old: would, now: d.now });
+                    (carriedAway ??= new Map()).set(p, { would, has: d.old! });
+                }
             }
             if (also) incoming = also;
         }
@@ -1626,7 +1696,7 @@ export async function transportBaseline(o: {
             // the turn's when it was committed, which stays behind there too, and without what changed in it since.
             // One side holds the turn's own commits and the other isn't known to: it does too where it was made on top
             // of that one (elsewhere, after a push), and then both are left as they are, with those lines in each.
-            const onTop = move.baseRoot && !move.root ? await isAncestor(o.root, move.base, move.theirs, o.deadline, o.pin) : move.root && !move.baseRoot ? await isAncestor(o.root, move.theirs, move.base, o.deadline, o.pin) : false;
+            const onTop = await onTopNow();
             const here = !onTop && move.baseRoot && move.baseRoot !== move.base ? await treeDiff(move.baseRoot, move.base) : undefined;
             const held = new Map<string, Entry | undefined>();
             for (const p of here ? paths : []) if (here!.has(p)) held.set(p, await heldOn(move.base, p, move.baseRoot, baseline.get(p)?.entry));
@@ -1672,9 +1742,20 @@ export async function transportBaseline(o: {
                 for (const p of paths) moved.add(p);
             }
             const there = !onTop && move.root && move.root !== move.theirs ? await treeDiff(move.root, move.theirs) : undefined;
-            if (there?.size || held.size) {
+            // A file the turn's commits there hold as the commit under them does, which one of them would hold otherwise
+            // had the turn written nothing: what was uncommitted in it as the turn began, which the turn took out before
+            // committing. The commit's files can't say so; it comes back with those lines.
+            const would = new Map<string, Entry | undefined>();
+            if (!onTop && move.root && move.root !== move.theirs) {
+                for (const p of paths) {
+                    if (there?.has(p) || !startOf.has(p)) continue;
+                    const held = heldAt(move.theirs, p);
+                    if ("entry" in held && !sameEntry(held.entry, incoming.get(p)!.now)) would.set(p, held.entry);
+                }
+            }
+            if (there?.size || held.size || would.size) {
                 const raw = incoming;
-                incoming = new Map(await Promise.all(paths.map(async (p): Promise<[string, TreeChange]> => [p, { path: p, old: held.has(p) ? held.get(p) : raw.get(p)!.old, now: there?.has(p) ? await heldOn(move.theirs, p, move.root, there.get(p)!.old) : raw.get(p)!.now }])));
+                incoming = new Map(await Promise.all(paths.map(async (p): Promise<[string, TreeChange]> => [p, { path: p, old: held.has(p) ? held.get(p) : raw.get(p)!.old, now: there?.has(p) ? await heldOn(move.theirs, p, move.root, there.get(p)!.old) : would.has(p) ? would.get(p) : raw.get(p)!.now }])));
             }
         }
 
@@ -1808,7 +1889,7 @@ export async function transportBaseline(o: {
         // Its commits made after the last move: the start state was then what it is now.
         const now = leaves.length || o.undone?.some((u) => u.before >= done) ? new Map(baseline) : undefined;
         for (const own of now ? (o.owns ?? []) : []) if (own.before >= o.moves.length && !madeAt.has(own.commit)) madeAt.set(own.commit, now!);
-        for (const u of o.undone ?? []) if (u.before >= done) await leave(u.at, u.root, done, u.after);
+        for (const u of o.undone ?? []) if (u.before >= done) await leave(u.at, u.root, done, u.after, u.also);
     }
     for (const l of o.head ? leaves : []) {
         if (Date.now() >= o.deadline) { unread = true; break; }
