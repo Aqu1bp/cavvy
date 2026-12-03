@@ -3,7 +3,7 @@
 
 import type { ProjectInfo } from "@shared/protocol";
 import { machines } from "../state/app";
-import { lastUsed } from "../state/draft";
+import { lastFolder, lastUsed } from "../state/draft";
 import { Store } from "../state/store";
 
 export interface CliPick {
@@ -22,10 +22,10 @@ export function startPick() {
     const ms = machines.get();
     const last = lastUsed.get();
     const id = (ms.find((e) => e.machine.id === last.machineId) ?? ms.find((e) => e.machine.open) ?? ms[0])?.machine.id;
-    cliPick.set({ machineId: id, cwd: id ? last.cwd[id] : undefined });
+    cliPick.set({ machineId: id, cwd: id ? lastFolder(id) : undefined });
 }
 
 export function pickCliMachine(id: string) {
     if (cliPick.get().machineId === id) return;
-    cliPick.set({ machineId: id, cwd: lastUsed.get().cwd[id] });
+    cliPick.set({ machineId: id, cwd: lastFolder(id) });
 }

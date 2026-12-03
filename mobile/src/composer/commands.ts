@@ -8,7 +8,8 @@ import * as Clipboard from "expo-clipboard";
 import type { CommandInfo } from "@shared/protocol";
 import { clientAction, slashName, type ClientAction } from "../../../gui/src/lib/commands";
 import { backgroundOf, stopOutcome, stopTasks } from "../../../gui/src/lib/background";
-import { say, type OpenSession } from "../state/app";
+import { rowByKey, say, type OpenSession } from "../state/app";
+import { serverOf } from "../sessions/last-folder";
 import { remember } from "../state/draft";
 import { fork, latestForkAnchor } from "../control/actions";
 
@@ -75,8 +76,11 @@ export function runOnPhone(s: OpenSession, text: string): boolean {
             return true;
         }
         case "new":
-            // A new session starts on the machine and in the folder last used: this one's.
-            if (view?.state.cwd) remember(s.machine.id, view.state.cwd);
+            // A new session starts on the machine and in the folder last used: this one's project (the folder its own worktree was made from).
+            {
+                const where = rowByKey(s.key)?.from ?? view?.state.cwd;
+                if (where) remember(s.machine.id, where, serverOf(s.machine.hello));
+            }
             router.push("/new");
             return true;
         case "rewind":

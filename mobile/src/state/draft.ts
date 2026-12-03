@@ -6,6 +6,7 @@
 import type { EffortLevel, ModelSummary, PermissionModeId, ProjectInfo } from "@shared/protocol";
 import { readJson, writeJson } from "./persist";
 import { Store } from "./store";
+import { cwdOf, type Remembered } from "../sessions/last-folder";
 
 export interface Draft {
     machineId?: string;
@@ -28,15 +29,18 @@ export interface Draft {
 
 export const draft = new Store<Draft>({});
 
-/** The last machine started on, and the last folder on each. */
-export const lastUsed = new Store<{ machineId?: string; cwd: Record<string, string> }>(readJson("last-used", { cwd: {} }));
+/** The last machine started on, and the last folder on each, with the Cavvy it was on there (sessions/last-folder.ts). */
+export const lastUsed = new Store<{ machineId?: string; cwd: Record<string, Remembered> }>(readJson("last-used", { cwd: {} }));
 lastUsed.subscribe(() => writeJson("last-used", lastUsed.get()));
 
-export function remember(machineId: string, cwd: string) {
-    lastUsed.set((l) => ({ machineId, cwd: { ...l.cwd, [machineId]: cwd } }));
+export function remember(machineId: string, cwd: string, server: string | undefined) {
+    lastUsed.set((l) => ({ machineId, cwd: { ...l.cwd, [machineId]: { cwd, ...(server ? { server } : {}) } } }));
 }
+
+/** The folder last started in on the machine, as kept: checked against what it lists once it's asked (settleFolder). */
+export const lastFolder = (machineId: string) => cwdOf(lastUsed.get().cwd[machineId]);
 
 /** Another machine: its folders, model and mode are its own. */
 export function pickMachine(machineId: string) {
-    draft.set((d) => (d.machineId === machineId ? d : { machineId, cwd: lastUsed.get().cwd[machineId] }));
+    draft.set((d) => (d.machineId === machineId ? d : { machineId, cwd: lastFolder(machineId) }));
 }

@@ -3,6 +3,8 @@
 // the folder; tap one to carry it on here (it's imported into a Cavvy session
 // and opens). One already in Cavvy just opens.
 
+import { onceEach, settleFolder } from "../../sessions/last-folder";
+import { lastFolder, lastUsed } from "../../state/draft";
 import { useEffect, useRef, useState } from "react";
 import { Alert, View } from "react-native";
 import { router } from "expo-router";
@@ -41,8 +43,9 @@ export default function CliSessions() {
             m?.onOpen(() => {
                 m.call("projects.recent", {})
                     .then((r) => {
-                        const shown = r.filter((x) => x.exists);
-                        cliPick.set((x) => (x.machineId !== m.id ? x : { ...x, projects: shown, cwd: x.cwd ?? shown[0]?.path }));
+                        const shown = onceEach(r.filter((x) => x.exists), m.hello?.platform);
+                        const kept = lastUsed.get().cwd[m.id];
+                        cliPick.set((x) => (x.machineId !== m.id ? x : { ...x, projects: shown, cwd: x.cwd === undefined || x.cwd === lastFolder(m.id) ? settleFolder(kept, shown, m.hello) : x.cwd }));
                     })
                     .catch(() => cliPick.set((x) => (x.machineId !== m.id ? x : { ...x, projects: x.projects ?? [] })));
             }),

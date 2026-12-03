@@ -8,6 +8,7 @@ import * as Haptics from "expo-haptics";
 import { tildify } from "../../../gui/src/lib/format";
 import { machineById } from "../state/app";
 import { draft } from "../state/draft";
+import { samePath } from "../sessions/last-folder";
 import { useStore } from "../state/store";
 import { FolderBrowser } from "../sessions/FolderBrowser";
 import { WorktreeChoices } from "../git/Worktrees";
@@ -23,8 +24,10 @@ export default function FolderSheet() {
     const machine = machineById(d.machineId ?? "");
     const recent = d.projects ?? [];
     const [browsing, setBrowsing] = useState(!recent.length);
-    const pick = (path: string) => {
+    const pick = (picked: string) => {
         void Haptics.selectionAsync().catch(() => undefined);
+        // One listed already under another of its names (/var and /private/var on a Mac): that one.
+        const path = recent.find((r) => samePath(r.path, picked, machine?.hello?.platform))?.path ?? picked;
         draft.set((x) => ({
             ...x,
             cwd: path,

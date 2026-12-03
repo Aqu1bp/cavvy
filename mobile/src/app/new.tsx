@@ -14,7 +14,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import type { ModelSummary, ProviderModels } from "@shared/protocol";
 import { machines, models, openSession, readSettings, say, seedSession, settings } from "../state/app";
-import { draft, lastUsed, pickMachine, remember } from "../state/draft";
+import { draft, lastFolder, lastUsed, pickMachine, remember } from "../state/draft";
+import { onceEach, serverOf, settleFolder } from "../sessions/last-folder";
 import type { Machine, MachineStatus } from "../state/machine";
 import { RpcError } from "../state/machine";
 import { Store, useStore } from "../state/store";
@@ -67,7 +68,7 @@ export default function NewSession() {
         const ms = machines.get();
         const last = lastUsed.get();
         const id = (ms.find((m) => m.machine.id === on) ?? ms.find((m) => m.machine.id === last.machineId) ?? ms.find((m) => m.machine.open) ?? ms[0])?.machine.id;
-        draft.set({ machineId: id, cwd: id ? last.cwd[id] : undefined });
+        draft.set({ machineId: id, cwd: id ? lastFolder(id) : undefined });
         markShown("new session");
     }, []);
     // The keyboard comes up once the screen has slid in: during the slide it would stutter it.
@@ -78,8 +79,10 @@ export default function NewSession() {
             machine
                 .call("projects.recent", {})
                 .then((r) => {
-                    const shown = r.filter((x) => x.exists);
-                    draft.set((x) => (x.machineId !== machine.id ? x : { ...x, projects: shown, cwd: x.cwd ?? shown[0]?.path }));
+                    const shown = onceEach(r.filter((x) => x.exists), machine.hello?.platform);
+                    // The folder kept from last time, until another is picked here: as this machine names it, if it's still the same Cavvy.
+                    const kept = lastUsed.get().cwd[machine.id];
+                    draft.set((x) => (x.machineId !== machine.id ? x : { ...x, projects: shown, cwd: x.cwd === undefined || x.cwd === lastFolder(machine.id) ? settleFolder(kept, shown, machine.hello) : x.cwd }));
                 })
                 .catch(() => draft.set((x) => (x.machineId !== machine.id ? x : { ...x, projects: x.projects ?? [] })));
             machine
@@ -137,14 +140,14 @@ export default function NewSession() {
             if (plan.kind === "intent") {
                 // Made, worktree and all, with the message in it: refused as a whole (the message stays here) or not at all.
                 const snap = await machine.call("session.create", plan.create, 120_000);
-                remember(machine.id, cwd);
+                remember(machine.id, cwd, serverOf(machine.hello));
                 router.replace(sessionHref(seedSession(machine, snap)));
                 return;
             }
             // An older machine. A typo'd /command doesn't start a session there either.
             if (plan.check) await machine.call("commands.list", { cwd, command: plan.check });
             const snap = await machine.call("session.create", plan.create, 120_000);
-            remember(machine.id, cwd);
+            remember(machine.id, cwd, serverOf(machine.hello));
             if (plan.effort) await machine.call("session.setEffort", { id: snap.state.id, effort: plan.effort }).catch(() => undefined);
             const key = seedSession(machine, snap);
             // To the session at once, in this screen's place; the message goes while it opens. One that doesn't arrive waits in its box.
