@@ -18,11 +18,12 @@ import { hairline, radius, usePalette } from "../ui/theme";
 import { ChevronRight, FileDiff } from "../ui/icons";
 import { countsText } from "./changes";
 import { Counts } from "./FileRow";
-import { edited } from "./turn-edits";
+import { edited, editedNames } from "./turn-edits";
 
 export const TurnChanges = memo(function TurnChanges({ turn, sessionKey, cwd }: { turn: Turn; sessionKey: string; cwd?: string }) {
     const p = usePalette();
     const c = useMemo(() => edited(turn.blocks, cwd), [turn.blocks, cwd]);
+    const names = useMemo(() => editedNames(turn.blocks, cwd), [turn.blocks, cwd]);
     if (!c.files) return null;
     const label = plural(c.files, "file");
     return (
@@ -45,7 +46,7 @@ export const TurnChanges = memo(function TurnChanges({ turn, sessionKey, cwd }: 
                         <Counts added={c.added} removed={c.removed} v="code" mono />
                     </View>
                     <T mono tone="fg3" numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 17 }}>
-                        {c.names.join(", ")}
+                        {names.join(", ")}
                     </T>
                 </View>
                 <ChevronRight size={18} color={p.fg4} strokeWidth={2} />
