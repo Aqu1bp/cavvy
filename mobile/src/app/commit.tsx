@@ -1,6 +1,6 @@
 // Commit, from the Changes sheet, as the desktop's Commit dialog
 // (gui/src/components/CommitDialog.tsx): the branch it goes on (and a word
-// when that's the main branch or no branch at all), the message, which a small
+// when that's the default branch or none, with the choice of a new one), the message, which a small
 // model can draft when asked, Commit, and the files that go in, each ticked to
 // start with. What git says when it refuses (a hook's output) stays on the
 // sheet to read; a commit made closes it.
@@ -80,6 +80,10 @@ function Commit({ s }: { s: OpenSession }) {
     const revision = useRef(0);
     const [gen, setGen] = useState<{ busy?: boolean; model?: string; error?: string }>({});
     const [committing, setCommitting] = useState(false);
+    /** On the default branch, or none: the commit goes on a new branch instead, by this name. */
+    const [toNew, setToNew] = useState(false);
+    const [newName, setNewName] = useState("");
+    const [naming, setNaming] = useState<{ busy?: boolean; error?: string }>({});
     const [error, setError] = useState<string>();
     const live = useRef(true);
     useEffect(
@@ -111,8 +115,25 @@ function Commit({ s }: { s: OpenSession }) {
         }
     };
 
+    /** A name for the new branch from what it's for: the message's subject, else what the session is about. */
+    const suggestName = async () => {
+        if (naming.busy) return;
+        const v = s.store.get().view;
+        const text = message.current.split("\n")[0]!.trim() || v?.state.title || v?.turns.find((t) => t.prompt)?.prompt?.text || "";
+        if (!text.trim()) return setNaming({ error: "Write a commit message first." });
+        setNaming({ busy: true });
+        try {
+            const r = await s.machine.call("session.gitBranchName", { id: s.id, text });
+            if (!live.current) return;
+            setNewName(r.branch);
+            setNaming({});
+        } catch (e) {
+            if (live.current) setNaming({ error: ((e as Error).message || "Couldn't suggest a name").split("\n")[0]!.slice(0, 200) });
+        }
+    };
+
     const commit = async () => {
-        if (!ready || !message.current.trim() || committing || gen.busy) return;
+        if (!ready || !message.current.trim() || committing || gen.busy || naming.busy || (branching && !newName.trim())) return;
         setCommitting(true);
         setError(undefined);
         try {
@@ -123,9 +144,10 @@ function Commit({ s }: { s: OpenSession }) {
                 message: message.current,
                 expectedHead: head?.branchToken ? { branchToken: head.branchToken, detached: false } : head?.branch ? { branch: head.branch, detached: false } : { sha: head?.sha, detached: true },
                 ...(tokens.length ? { pathTokens: tokens } : {}),
+                ...(branching ? { newBranch: newName.trim() } : {}),
             });
             void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
-            say(`Committed ${r.hash.slice(0, 7)}`);
+            say(`Committed ${r.hash.slice(0, 7)}${branching ? ` to ${r.branch}` : ""}`);
             if (live.current) router.back();
         } catch (e) {
             if (live.current) setError((e as Error).message || "Couldn't commit");
@@ -150,8 +172,9 @@ function Commit({ s }: { s: OpenSession }) {
 
     const branch = a?.head?.branch;
     const mainBranch = a?.defaultBase?.replace(/^origin\//, "") ?? (["main", "master"].includes(branch ?? "") ? branch : undefined);
-    const warning = !a?.repo ? undefined : !branch ? "Detached HEAD: this commit will not belong to a branch." : branch === mainBranch ? "You're committing straight to the main branch." : undefined;
-    const busy = committing || !!gen.busy;
+    const warning = !a?.repo ? undefined : !branch ? "This commit won't be on a branch." : branch === mainBranch ? "This is the default branch." : undefined;
+    const branching = !!warning && toNew;
+    const busy = committing || !!gen.busy || !!naming.busy;
 
     let body: React.ReactNode;
     if (!a && !connected) body = <Note text={`${machine?.name ?? "Its machine"} isn't connected.`} />;
@@ -166,15 +189,61 @@ function Commit({ s }: { s: OpenSession }) {
                     <T tone="fg3" numberOfLines={1} style={{ fontSize: 14, lineHeight: 19 }}>
                         To{" "}
                         <T mono tone="fg2" style={{ fontSize: 13, lineHeight: 19 }}>
-                            {branch ?? `detached HEAD ${a.head?.sha?.slice(0, 7) ?? ""}`}
+                            {branching ? newName.trim() || "a new branch" : (branch ?? `detached HEAD ${a.head?.sha?.slice(0, 7) ?? ""}`)}
                         </T>
                     </T>
-                    {warning ? (
+                    {/* Ticked, the field below says where the commit goes. */}
+                    {warning && !toNew ? (
                         <T v="small" tone="warn">
                             {warning}
                         </T>
                     ) : null}
                 </View>
+                {warning ? (
+                    <View style={{ paddingBottom: 12, gap: 8 }}>
+                        <Tap
+                            feedback="fill"
+                            accessibilityRole="checkbox"
+                            accessibilityLabel="Commit to a new branch"
+                            accessibilityState={{ checked: toNew, disabled: committing }}
+                            disabled={committing}
+                            onPress={() => {
+                                void Haptics.selectionAsync().catch(() => undefined);
+                                setToNew(!toNew);
+                                if (!toNew && !newName) void suggestName();
+                            }}
+                            style={{ flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 8, paddingHorizontal: 12, minHeight: 46, borderRadius: radius.row }}
+                        >
+                            <Box on={toNew} />
+                            <T style={{ flex: 1, fontSize: 15, lineHeight: 20 }}>Commit to a new branch</T>
+                        </Tap>
+                        {toNew ? (
+                            <View style={{ paddingHorizontal: 16, gap: 6 }}>
+                                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                                    <TextInput
+                                        value={newName}
+                                        onChangeText={setNewName}
+                                        editable={!committing && !naming.busy}
+                                        autoCapitalize="none"
+                                        autoCorrect={false}
+                                        smartInsertDelete={false}
+                                        maxLength={200}
+                                        placeholder={naming.busy ? "Suggesting…" : "feature/my-change"}
+                                        placeholderTextColor={p.fg3}
+                                        accessibilityLabel="New branch name"
+                                        style={[area(p), { flex: 1, minHeight: 44, fontFamily: font.mono, fontSize: 14 }]}
+                                    />
+                                    <Button size="sm" label="Suggest" busy={naming.busy} disabled={committing} onPress={() => void suggestName()} />
+                                </View>
+                                {naming.error ? (
+                                    <T v="meta" tone="danger">
+                                        {naming.error}
+                                    </T>
+                                ) : null}
+                            </View>
+                        ) : null}
+                    </View>
+                ) : null}
                 <View style={{ paddingHorizontal: 16, gap: 12 }}>
                     <TextInput
                         key={field.n}
@@ -227,7 +296,7 @@ function Commit({ s }: { s: OpenSession }) {
                             {machine?.name ?? "Its machine"} isn't connected.
                         </T>
                     ) : null}
-                    <Button kind="ink" size="lg" label={committing ? "Committing…" : "Commit"} busy={committing} disabled={!ready || !hasText || busy} onPress={() => void commit()} />
+                    <Button kind="ink" size="lg" label={committing ? "Committing…" : branching ? "Commit to new branch" : "Commit"} busy={committing} disabled={!ready || !hasText || busy || (branching && !newName.trim())} onPress={() => void commit()} />
                 </View>
                 <T v="label" tone="fg3" accessibilityRole="header" style={{ marginHorizontal: 20, marginTop: 22, marginBottom: 4 }}>
                     Files
@@ -271,6 +340,16 @@ const Files = memo(function Files({ files, unpicked, disabled, onToggle }: { fil
     );
 });
 
+/** A tick box, as the files' are. */
+function Box({ on }: { on: boolean }) {
+    const p = usePalette();
+    return (
+        <View style={{ width: 22, height: 22, borderRadius: 7, borderWidth: 1.5, borderColor: on ? p.accent : p.lineStrong, backgroundColor: on ? p.accent : undefined, alignItems: "center", justifyContent: "center" }}>
+            {on ? <Check size={14} color={p.scheme === "dark" ? p.base : "#ffffff"} strokeWidth={3} /> : null}
+        </View>
+    );
+}
+
 const FileChoice = memo(function FileChoice({ f, on, disabled, onToggle }: { f: Row; on: boolean; disabled: boolean; onToggle: (f: Row) => void }) {
     const p = usePalette();
     const detail = fileDetail(f);
@@ -284,9 +363,7 @@ const FileChoice = memo(function FileChoice({ f, on, disabled, onToggle }: { f: 
             onPress={() => onToggle(f)}
             style={{ flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 8, paddingHorizontal: 12, minHeight: 50, paddingVertical: 6, borderRadius: radius.row }}
         >
-            <View style={{ width: 22, height: 22, borderRadius: 7, borderWidth: 1.5, borderColor: on ? p.accent : p.lineStrong, backgroundColor: on ? p.accent : undefined, alignItems: "center", justifyContent: "center" }}>
-                {on ? <Check size={14} color={p.scheme === "dark" ? p.base : "#ffffff"} strokeWidth={3} /> : null}
-            </View>
+            <Box on={on} />
             <View style={{ flex: 1, minWidth: 0 }}>
                 <T mono weight="600" numberOfLines={1} style={{ fontSize: 14, lineHeight: 19, color: on ? p.fg : p.fg3 }}>
                     {nameOf(f.path)}
