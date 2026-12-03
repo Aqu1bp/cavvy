@@ -731,6 +731,7 @@ export class Engine {
             watches: new PrWatches({
                 probe: (t, n) => api.probe(t, n),
                 read: (t, n) => api.pr(t, n),
+                seen: (t, n) => api.seen(t, n),
                 emit: (client, e) => (this.clients.has(client as EngineClient) ? (client as EngineClient).send({ type: "github.pr", ...e }) : undefined),
                 log,
             }),

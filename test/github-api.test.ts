@@ -177,8 +177,8 @@ test("reviewers, labels, assignees, milestone: GraphQL by login, REST by name", 
     const rest: { path: string; method: string; body: any }[] = [];
     const record = (body: any, args: string[]) => (rest.push({ method: args[2]!, path: args[3]!, body }), { code: 0, out: "" });
     const f = fake({ rest: { "repos/octo/sandbox/": record } });
-    await f.api.prAction(T, 1, { kind: "reviewers", add: ["kim"], rerequest: ["lee"], remove: ["acme/core", "max"] });
-    expect(f.mutations()).toEqual([["requestReviewsByLogin", { pullRequestId: "PR_1", union: true, userLogins: ["kim", "lee"] }]]);
+    await f.api.prAction(T, 1, { kind: "reviewers", add: ["kim", "renovate[bot]"], rerequest: ["lee"], remove: ["acme/core", "max"] });
+    expect(f.mutations()).toEqual([["requestReviewsByLogin", { pullRequestId: "PR_1", union: true, userLogins: ["kim", "lee"], botLogins: ["renovate[bot]"] }]]);
     await f.api.prAction(T, 1, { kind: "labels", add: ["bug"], remove: ["good first issue"] });
     await f.api.prAction(T, 1, { kind: "assignees", add: ["kim"], remove: ["lee"] });
     await f.api.prAction(T, 1, { kind: "milestone", number: null });

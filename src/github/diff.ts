@@ -10,7 +10,6 @@ import { gitRangeChanges, replyLines } from "../server/git-changes";
 import { gitReason } from "../server/git-sync";
 import type { DiffHunk, DiffLine, GitChangesInfo, GitFileDiff } from "../server/protocol";
 import { redact } from "../util/redact";
-import { RpcError } from "../server/rpc-error";
 import { ghError, isGhError, type GhClient } from "./gh";
 import { PR_FILES, PR_HEAD } from "./queries";
 import type { GhDiffOptions, GhPrDiff, GhPrFile, GhTarget, GhViewedState } from "./types";
@@ -93,23 +92,23 @@ export async function fetchPr(t: GhTarget, way: { remote: string; url: string },
         [want.base, `refs/cavvy/pr/${number}/base`],
         ...(want.extra ? ([[want.extra, `refs/cavvy/pr/${number}/since`]] as [string, string][]) : []),
     ];
-    // A repository can hold anything under refs/cavvy: one that's a symbolic ref is removed, never written through.
-    for (const [, ref] of refs) await runGit(t.cwd, ["update-ref", "--no-deref", "-d", ref], false, t.signal);
-    const missing: [string, string][] = [];
-    for (const [sha, ref] of refs) {
-        if (await hasCommit(t.cwd, sha, t.signal)) {
-            const r = await runGit(t.cwd, ["update-ref", "--no-deref", ref, sha], false, t.signal);
-            if (r.code) throw new Error(gitReason(r.err + r.out) || "Git couldn't keep the pull request's commits.");
-        } else missing.push([sha, ref]);
+    const missing: string[] = [];
+    for (const [sha] of refs) if (!(await hasCommit(t.cwd, sha, t.signal))) missing.push(sha);
+    if (missing.length) {
+        // The commits only, into no ref: the refs are written below, where a symbolic one isn't followed.
+        const r = await runGit(
+            t.cwd,
+            ["-c", "fetch.recurseSubmodules=false", "-c", "submodule.recurse=false", "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", way.url, ...missing],
+            true,
+            t.signal,
+        );
+        if (r.code) throw new Error(gitReason(r.err + r.out) || "Git couldn't fetch the pull request.");
     }
-    if (!missing.length) return;
-    const r = await runGit(
-        t.cwd,
-        ["-c", "fetch.recurseSubmodules=false", "-c", "submodule.recurse=false", "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", way.url, ...missing.map(([sha, ref]) => `+${sha}:${ref}`)],
-        true,
-        t.signal,
-    );
-    if (r.code) throw new Error(gitReason(r.err + r.out) || "Git couldn't fetch the pull request.");
+    // A repository can hold anything under refs/cavvy: --no-deref replaces a symbolic ref there rather than writing through it.
+    for (const [sha, ref] of refs) {
+        const r = await runGit(t.cwd, ["update-ref", "--no-deref", ref, sha], false, t.signal);
+        if (r.code) throw new Error(gitReason(r.err + r.out) || "Git couldn't keep the pull request's commits.");
+    }
 }
 
 /** Cavvy's refs for these pull requests, deleted: they're merged or closed. */
@@ -143,7 +142,7 @@ export async function prDiff(gh: GhClient, t: GhTarget, number: number, o: GhDif
         try {
             return await localDiff(t, number, o, info, way);
         } catch (e) {
-            if (isGhError(e) && !(e instanceof RpcError)) throw e;
+            if (isGhError(e)) throw e;
             why = "fetch_failed";
             note = cleanGitText(e instanceof Error ? e.message : String(e), 300);
         }
@@ -279,7 +278,7 @@ async function githubDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOp
                 throw e;
             }
             // After a force push GitHub compares from where the two versions meet, not the two directly: it can't show this.
-            if (range.kind === "since" && v?.status === "diverged") throw ghError("not_allowed", "GitHub's copy can't compare versions from before a force push.");
+            if (range.kind === "since" && v?.merge_base_commit?.sha !== range.sha) throw ghError("not_allowed", "GitHub's copy can't compare versions from before a force push.");
             files.push(...(Array.isArray(v?.files) ? v.files : []).map(githubFileOf));
         }
         got = { files, more };

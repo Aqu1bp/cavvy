@@ -18,12 +18,17 @@ export const prWatchTiming = {
 export interface PrProbe {
     /** What changes when anything worth reading again does. */
     signature: string;
+    /** When GitHub last updated it, and its head: the first light read is checked against the window's whole read. */
+    updatedAt?: number;
+    head?: string;
     rate?: GhRate;
 }
 
 export interface PrWatchDeps {
     probe(t: GhTarget, number: number): Promise<PrProbe>;
     read(t: GhTarget, number: number): Promise<GhPrDetail>;
+    /** The last whole read of it (the window's, just before it asked to watch), if any. */
+    seen?(t: GhTarget, number: number): { updatedAt: number; head: string } | undefined;
     /** The pull request as it is now, to the windows showing it (each with the folder it asked from). */
     emit(to: unknown, e: { cwd: string; repo: string; number: number; detail: GhPrDetail }): void;
     log?(message: string): void;
@@ -109,7 +114,10 @@ export class PrWatches {
             const p = await this.d.probe(t, w.number);
             if (this.watches.get(key) !== w) return;
             w.failures = 0;
-            if (!first && p.signature !== w.last) {
+            // At first, a change between the window's whole read and this one is news too.
+            const seen = first ? this.d.seen?.(t, w.number) : undefined;
+            const changed = first ? !seen || (p.updatedAt ?? 0) > seen.updatedAt || (p.head !== undefined && p.head !== seen.head) : p.signature !== w.last;
+            if (changed) {
                 const detail = await this.d.read(t, w.number);
                 if (this.watches.get(key) !== w) return;
                 for (const [window, at] of w.windows) this.d.emit(window, { cwd: at, repo: w.repo, number: w.number, detail });

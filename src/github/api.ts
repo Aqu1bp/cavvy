@@ -22,6 +22,8 @@ export interface GitHubApiDeps {
 export interface GitHubServerApi extends GitHubApi {
     /** The light read the watch makes each minute. */
     probe(t: GhTarget, number: number): Promise<PrProbe>;
+    /** When the last whole read of a pull request had it updated, and its head. */
+    seen(t: GhTarget, number: number): { updatedAt: number; head: string } | undefined;
     /** The last rate limit read for any folder. */
     rate(): GhRate | undefined;
 }
@@ -67,7 +69,14 @@ export function githubApi(deps: GitHubApiDeps = {}): GitHubServerApi {
         if (d.state === "merged" || d.state === "closed") void dropPrRefs(t.cwd, [d.number]).catch(() => undefined);
         return d;
     };
-    const read = async (t: GhTarget, n: number) => settle(t, await readPr(client(t.cwd), t, n, branches));
+    const lastRead = new Map<string, { updatedAt: number; head: string }>();
+    const read = async (t: GhTarget, n: number) => {
+        const d = settle(t, await readPr(client(t.cwd), t, n, branches));
+        lastRead.delete(`${t.repo.toLowerCase()}#${n}`);
+        lastRead.set(`${t.repo.toLowerCase()}#${n}`, { updatedAt: d.updatedAt, head: d.head.sha });
+        if (lastRead.size > 100) lastRead.delete(lastRead.keys().next().value!);
+        return d;
+    };
 
     /** At the page's opening: refs kept for pull requests that are no longer open, deleted. One request, only when there are any. */
     const sweep = async (cwd: string, repo: string) => {
@@ -85,6 +94,7 @@ export function githubApi(deps: GitHubApiDeps = {}): GitHubServerApi {
 
     const api: GitHubServerApi = {
         rate: () => lastRate,
+        seen: (t, n) => lastRead.get(`${t.repo.toLowerCase()}#${n}`),
         async context(cwd, signal) {
             const ctx = await readContext(client(cwd), cwd, signal);
             void sweep(cwd, ctx.repo).catch((e) => deps.log?.(`GitHub: couldn't tidy pull request refs: ${e instanceof Error ? e.message : e}`));
@@ -196,7 +206,7 @@ export function githubApi(deps: GitHubApiDeps = {}): GitHubServerApi {
                 e.code = "not_found";
                 throw e;
             }
-            return { signature: probeSignature(pr), ...(gh.rate() ? { rate: gh.rate() } : {}) };
+            return { signature: probeSignature(pr), updatedAt: Date.parse(pr.updatedAt) || 0, head: String(pr.headRefOid ?? ""), ...(gh.rate() ? { rate: gh.rate() } : {}) };
         },
     };
     return api;

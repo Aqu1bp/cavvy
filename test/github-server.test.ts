@@ -57,7 +57,7 @@ async function fakeApi(api: Record<string, (...a: any[]) => any>) {
     const engine = (server.engine as any);
     const host = await engine.github();
     host.api = { ...host.api, ...api };
-    host.watches = new PrWatches({ probe: (t: any, n: number) => host.api.probe(t, n), read: (t: any, n: number) => host.api.pr(t, n), emit: (c: any, e: any) => (engine.clients.has(c) ? c.send({ type: "github.pr", ...e }) : undefined) });
+    host.watches = new PrWatches({ probe: (t: any, n: number) => host.api.probe(t, n), read: (t: any, n: number) => host.api.pr(t, n), seen: () => ({ updatedAt: 0, head: "" }), emit: (c: any, e: any) => (engine.clients.has(c) ? c.send({ type: "github.pr", ...e }) : undefined) });
     return host;
 }
 
@@ -127,8 +127,9 @@ test("the watch: a light read each minute, the whole pull request only when it c
         let reads = 0;
         const sent: { to: unknown; e: any }[] = [];
         const w = new PrWatches({
-            probe: async () => (probes++, { signature, rate: { remaining: 4000 } }),
+            probe: async () => (probes++, { signature, updatedAt: 5, head: "h", rate: { remaining: 4000 } }),
             read: async (_t, n) => (reads++, { number: n } as any),
+            seen: () => ({ updatedAt: 5, head: "h" }),
             emit: (to, e) => sent.push({ to, e }),
         });
         const a = {};
@@ -150,6 +151,21 @@ test("the watch: a light read each minute, the whole pull request only when it c
         const after = probes;
         await Bun.sleep(100);
         expect(probes).toBe(after);
+    } finally {
+        prWatchTiming.everyMs = was;
+    }
+});
+
+test("the watch's first light read catches a change since the window's whole read", async () => {
+    const was = prWatchTiming.everyMs;
+    prWatchTiming.everyMs = 10_000;
+    try {
+        const sent: any[] = [];
+        const w = new PrWatches({ probe: async () => ({ signature: "x", updatedAt: 9, head: "h" }), read: async (_t, n) => ({ number: n }) as any, seen: () => ({ updatedAt: 5, head: "h" }), emit: (_to, e) => sent.push(e) });
+        w.set({}, { cwd: "/a", repo: "o/r" }, 1, true);
+        for (let i = 0; i < 50 && !sent.length; i++) await Bun.sleep(10);
+        expect(sent).toHaveLength(1);
+        w.stopAll();
     } finally {
         prWatchTiming.everyMs = was;
     }

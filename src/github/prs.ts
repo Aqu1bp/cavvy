@@ -226,11 +226,14 @@ const stale = () => ghError("stale", "New commits arrived. Review them before me
 function splitLogins(list: string[] | undefined) {
     const users: string[] = [];
     const teams: string[] = [];
+    const bots: string[] = [];
+    // GitHub asks bots by login, with "[bot]", apart from people.
+    const bot = (l: string) => l.endsWith("[bot]");
     for (const l of list ?? []) {
         if (typeof l !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.\-/[\]]{0,99}$/.test(l)) throw ghError("invalid", `${l} isn't a GitHub login.`);
-        (l.includes("/") ? teams : users).push(l);
+        (l.includes("/") ? teams : bot(l) ? bots : users).push(l);
     }
-    return { users, teams };
+    return { users, teams, bots };
 }
 
 /**
@@ -269,8 +272,8 @@ async function addThread(gh: GhClient, t: GhTarget, review: string, head: string
     // GitHub places it on the head it has now: pushed to since it was checked, the lines may not be the ones meant.
     const placed = thread.comments?.nodes?.[0];
     if (placed?.commit?.oid && placed.commit.oid !== head) {
-        await mutate(gh, t, "deletePullRequestReviewComment", { id: placed.id }).catch(() => undefined);
-        throw ghError("stale", "New commits arrived. Comment on the latest version.");
+        const gone = await mutate(gh, t, "deletePullRequestReviewComment", { id: placed.id }).then(() => true, () => false);
+        throw ghError("stale", gone ? "New commits arrived. Comment on the latest version." : "New commits arrived, and the comment went on the latest version: check where it landed.");
     }
 }
 
@@ -414,11 +417,11 @@ export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAc
             const add = splitLogins([...(a.add ?? []), ...(a.rerequest ?? [])]);
             const remove = splitLogins(a.remove);
             const ids = await prIds(gh, t, number);
-            if (add.users.length || add.teams.length) {
-                await mutate(gh, t, "requestReviewsByLogin", { pullRequestId: ids.id, union: true, ...(add.users.length ? { userLogins: add.users } : {}), ...(add.teams.length ? { teamSlugs: add.teams } : {}) });
+            if (add.users.length || add.teams.length || add.bots.length) {
+                await mutate(gh, t, "requestReviewsByLogin", { pullRequestId: ids.id, union: true, ...(add.users.length ? { userLogins: add.users } : {}), ...(add.bots.length ? { botLogins: add.bots } : {}), ...(add.teams.length ? { teamSlugs: add.teams } : {}) });
             }
-            if (remove.users.length || remove.teams.length) {
-                await gh.rest("DELETE", `repos/${t.repo}/pulls/${number}/requested_reviewers`, { body: { reviewers: remove.users, team_reviewers: remove.teams.map((x) => x.split("/")[1]) }, signal: t.signal });
+            if (remove.users.length || remove.teams.length || remove.bots.length) {
+                await gh.rest("DELETE", `repos/${t.repo}/pulls/${number}/requested_reviewers`, { body: { reviewers: [...remove.users, ...remove.bots], team_reviewers: remove.teams.map((x) => x.split("/")[1]) }, signal: t.signal });
             }
             return;
         }

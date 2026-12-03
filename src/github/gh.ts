@@ -16,14 +16,18 @@ export type GhRun = (cwd: string, args: string[], signal?: AbortSignal, stdin?: 
 
 export const ghTiming = { commandMs: 60_000, killGraceMs: 1000 };
 
+const MADE = Symbol("ghError");
+
 export function ghError(code: GhErrorCode, message: string, extra: { retryAt?: number; url?: string } = {}): GhError {
     const e = new Error(message) as GhError;
+    (e as unknown as Record<symbol, boolean>)[MADE] = true;
     e.code = code;
     if (extra.retryAt) e.retryAt = extra.retryAt;
     if (extra.url) e.url = extra.url;
     return e;
 }
-export const isGhError = (e: unknown): e is GhError => e instanceof Error && typeof (e as GhError).code === "string";
+/** One of Cavvy's own GitHub failures (made by ghError): not any error that happens to carry a code. */
+export const isGhError = (e: unknown): e is GhError => e instanceof Error && (e as unknown as Record<symbol, boolean>)[MADE] === true;
 
 let away: string | undefined;
 /** The empty folder gh runs in: made once per process. */
