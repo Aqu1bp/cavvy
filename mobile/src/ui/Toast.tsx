@@ -63,10 +63,10 @@ export function Toast() {
     };
     return (
         <KeyboardStickyView pointerEvents="box-none" offset={{ opened: insets.bottom - 6 }} style={{ position: "absolute", left: 16, right: 16, bottom: Math.max(above, insets.bottom) + 12, alignItems: "center" }}>
-            <Animated.View key={shown.at} entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(160)}>
+            <Animated.View key={shown.at} entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(160)} style={{ maxWidth: "100%" }}>
                 <View style={[{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 46, paddingLeft: 16, paddingRight: shown.action ? 6 : 16, paddingVertical: 6, borderRadius: 15, backgroundColor: p.ink }, lift(p)]}>
                     {shown.tone === "error" ? <AlertCircle size={17} color={onInkDanger} strokeWidth={2.2} /> : null}
-                    <T weight="500" numberOfLines={2} style={{ flexShrink: 1, fontSize: 15, lineHeight: 20, color: p.inkFg }}>
+                    <T weight="500" numberOfLines={3} style={{ flexShrink: 1, fontSize: 15, lineHeight: 20, color: p.inkFg }}>
                         {shown.text}
                     </T>
                     {shown.action ? (
