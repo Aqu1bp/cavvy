@@ -16,7 +16,7 @@ import { MODE_LABELS, type FollowUpMode, type PermissionModeId, type SessionStat
 import { slashName } from "../../../gui/src/lib/commands";
 import { followUpFor, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { canStop } from "../../../gui/src/lib/session-status";
-import { say, settings, type OpenSession } from "../state/app";
+import { draftsTaken, say, settings, type OpenSession } from "../state/app";
 import { RpcError } from "../state/machine";
 import { Store, useStore } from "../state/store";
 import { Glass } from "../ui/Glass";
@@ -254,6 +254,8 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
         put(withDraft(text.current, back.text, back.after));
         if (back.images?.length) setImages((now) => [...now, ...back.images!.map((i) => ({ uri: `back-${++backs}`, mediaType: i.mediaType, data: i.data }))].slice(0, 4));
         if (back.files?.length) setFiles((now) => [...now, ...back.files!]);
+        // In the box now: the machine that kept it for the phone needn't any more.
+        if (back.ids?.length) draftsTaken(s, back.ids);
         input.current?.focus();
     }, [back, sending, command]);
 

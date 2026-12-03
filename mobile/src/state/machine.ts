@@ -9,6 +9,7 @@ import { AppState } from "react-native";
 import type { HelloResult, Method, ParamsOf, ResultOf, ServerEvent, ServerMessage } from "@shared/protocol";
 import { Store } from "./store";
 import { windowKey } from "./window-key";
+import { KEPT_DRAFTS } from "../composer/draft-back";
 
 export type Phase = "connecting" | "open" | "retrying" | "needs-you" | "off";
 
@@ -207,7 +208,8 @@ export class Machine {
 
     private async greet(gen: number) {
         try {
-            const hello = await this.call("hello", {} as ParamsOf<"hello">, 15_000);
+            // Asked for: what's handed back for a session's box is kept there until this phone's box has it (composer/draft-back.ts).
+            const hello = await this.call("hello", { features: [KEPT_DRAFTS] }, 15_000);
             if (gen !== this.generation) return;
             this.hello = hello;
             this.status.set({ phase: "open", attempt: 0, ...(this.via ? { via: this.via } : {}) });

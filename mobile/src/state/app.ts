@@ -4,7 +4,7 @@
 
 import { AppState } from "react-native";
 import { produce, setAutoFreeze } from "immer";
-import type { Interaction, ServerEvent, SessionOp, SessionSnapshot, SessionResumed, SessionSummary, GuiSettings, ProviderModels, WireFile } from "@shared/protocol";
+import type { Interaction, ServerEvent, SessionOp, SessionSnapshot, SessionResumed, SessionSummary, GuiSettings, ProviderModels } from "@shared/protocol";
 import { applyOp, fromWireState, type SessionView } from "@shared/timeline";
 import { orderSessions } from "../../../gui/src/lib/session-order";
 import { toastMs, type ToastAction } from "../../../gui/src/lib/toasts";
@@ -13,6 +13,7 @@ import { readJson, writeJson } from "./persist";
 import { Store } from "./store";
 import { lookingAt, noteStopped, seeNew } from "./seen";
 import { keepDraft } from "../composer/drafts";
+import { arriving, keepsDrafts, mergeBack, onlyHere, type DraftBack } from "../composer/draft-back";
 import { router } from "expo-router";
 
 // applyOp writes into what it's given: immer hands it a draft and gives back a new object for each thing changed.
@@ -147,7 +148,13 @@ function onEvent(machine: Machine, ev: ServerEvent) {
         }
         case "draft": {
             const s = warm.get(keyOf(machine.id, ev.sessionId));
-            s?.draftBack.set({ text: ev.text, images: ev.images, files: ev.files, after: ev.after === true, at: Date.now() });
+            if (!s) return;
+            const what = arriving(ev.draftId, s.draftBack.get(), (id) => took.has(id));
+            if (what === "retell") return tellTaken(machine, ev.sessionId, ev.draftId!);
+            if (what === "ignore") return;
+            const back: DraftBack = { text: ev.text, images: ev.images, files: ev.files, after: ev.after === true, at: Date.now(), ...(ev.draftId ? { ids: [ev.draftId] } : {}) };
+            // Two before the box takes either (each kept one sent again as the session opens): both go in.
+            s.draftBack.set((prev) => mergeBack(prev, back));
             return;
         }
         case "toast":
@@ -211,13 +218,25 @@ export interface LiveSession {
 
 const TURNS_FIRST = 12;
 
-/** What comes back for the box: `after` what's typed (a steer the turn never took), or before it. */
-export interface DraftBack {
-    text: string;
-    images?: { mediaType: string; data: string }[];
-    files?: WireFile[];
-    after: boolean;
-    at: number;
+export type { DraftBack };
+
+/** Kept drafts put in a box here (their ids, the latest 200): one sent again isn't put in twice. */
+const tookIds: string[] = readJson<string[]>("drafts-taken", []);
+const took = new Set(tookIds);
+
+function tellTaken(machine: Machine, sessionId: string, draftId: string) {
+    void machine.call("session.draftTaken", { id: sessionId, draftId }).catch(() => undefined);
+}
+
+/** What the machine kept for the session's box is in it now: it isn't sent again. */
+export function draftsTaken(s: OpenSession, ids: string[]) {
+    for (const id of ids) {
+        if (!took.has(id)) (took.add(id), tookIds.push(id));
+        tellTaken(s.machine, s.id, id);
+    }
+    for (const id of tookIds.splice(0, Math.max(0, tookIds.length - 200))) took.delete(id);
+    // At once: the box's text is kept across launches (drafts.ts), so this must be too, or it'd go in twice.
+    writeJson("drafts-taken", tookIds, true);
 }
 
 export class OpenSession {
@@ -353,8 +372,14 @@ export function holdSession(s: OpenSession): () => void {
     };
 }
 
+/**
+ * Sessions off screen are let go past KEEP_WARM, the longest unseen first. Not one holding text for its box that only
+ * the phone has: it'd be lost. On a machine that doesn't keep drafts (an older one), not one at work either: what's
+ * handed back as it stops would reach no box (as the desktop's trim keeps both, gui/src/state/app.ts).
+ */
 function trimWarm() {
-    const idle = [...warm.values()].filter((s) => !open.has(s.key));
+    const held = (s: OpenSession) => onlyHere(s.draftBack.get()) || (!keepsDrafts(s.machine.hello) && !!s.store.get().view?.state.busy);
+    const idle = [...warm.values()].filter((s) => !open.has(s.key) && !held(s));
     for (const s of idle.slice(0, Math.max(0, idle.length - KEEP_WARM))) {
         warm.delete(s.key);
         s.close();
