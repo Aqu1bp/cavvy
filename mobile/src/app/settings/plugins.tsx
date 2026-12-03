@@ -48,7 +48,7 @@ export default function Plugins() {
             {loading ? <Quiet /> : null}
             {error && !data ? (
                 <Group note={error}>
-                    <Row label="Try again" tone="accent" onPress={reload} />
+                    <Row label="Try again" tone="accentText" onPress={reload} />
                 </Group>
             ) : null}
             {data ? (
@@ -83,7 +83,7 @@ function Installed({ m, list, available, go }: { m: Machine; list: PluginInfo[];
     if (!list.length)
         return (
             <Group note="No plugins installed">
-                {available ? <Row label="Browse plugins" tone="accent" onPress={() => go("discover")} /> : <Row label="Add a marketplace" tone="accent" onPress={() => go("marketplaces")} />}
+                {available ? <Row label="Browse plugins" tone="accentText" onPress={() => go("discover")} /> : <Row label="Add a marketplace" tone="accentText" onPress={() => go("marketplaces")} />}
             </Group>
         );
     return (
@@ -162,7 +162,7 @@ function Discover({ m, list, markets, go }: { m: Machine; list: PluginInfo[]; ma
             <Group note="A marketplace is a catalog of plugins.">
                 <Row
                     label="Add Anthropic's marketplace"
-                    tone="accent"
+                    tone="accentText"
                     busy={busy === "market:add"}
                     onPress={() => void pluginAct(m, "market:add", { action: "marketplaceAdd", source: SUGGESTED })}
                     chevron={false}
@@ -195,7 +195,7 @@ function Discover({ m, list, markets, go }: { m: Machine; list: PluginInfo[]; ma
                     ref={input}
                     onChangeText={setQuery}
                     placeholder={`Search ${list.length} ${list.length === 1 ? "plugin" : "plugins"}`}
-                    placeholderTextColor={p.fg4}
+                    placeholderTextColor={p.fg3}
                     autoCorrect={false}
                     autoCapitalize="none"
                     returnKeyType="search"
@@ -317,7 +317,7 @@ function Markets({ m, markets, installed }: { m: Machine; markets: PluginMarketp
                     }}
                     onSubmitEditing={() => add()}
                 />
-                {typed ? <Row label="Add marketplace" tone="accent" busy={busy === "market:add"} disabled={!!busy} onPress={() => add()} chevron={false} /> : null}
+                {typed ? <Row label="Add marketplace" tone="accentText" busy={busy === "market:add"} disabled={!!busy} onPress={() => add()} chevron={false} /> : null}
             </View>
             {markets.length ? (
                 <Group title="Added">
@@ -328,7 +328,7 @@ function Markets({ m, markets, installed }: { m: Machine; markets: PluginMarketp
                         return (
                             <Row
                                 key={mk.name}
-                                icon={<Store size={20} color={p.fg2} strokeWidth={1.8} />}
+                                icon={<Store size={20} color={p.fg2} strokeWidth={2} />}
                                 label={mk.name}
                                 detail={[
                                     `${mk.plugins} ${mk.plugins === 1 ? "plugin" : "plugins"}`,
@@ -368,7 +368,7 @@ function Markets({ m, markets, installed }: { m: Machine; markets: PluginMarketp
                 </Group>
             ) : (
                 <Group note="No marketplaces yet">
-                    <Row label={`Add ${SUGGESTED}`} tone="accent" busy={busy === "market:add"} onPress={() => add(SUGGESTED)} chevron={false} />
+                    <Row label={`Add ${SUGGESTED}`} tone="accentText" busy={busy === "market:add"} onPress={() => add(SUGGESTED)} chevron={false} />
                 </Group>
             )}
         </>

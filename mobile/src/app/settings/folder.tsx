@@ -46,12 +46,12 @@ export default function CliFolder() {
                             key={r.path}
                             label={r.name}
                             detail={[tildify(r.path, hello?.homeDir), r.branch].filter(Boolean).join(" · ")}
-                            icon={<Folder size={20} color={p.fg2} strokeWidth={1.8} />}
+                            icon={<Folder size={20} color={p.fg2} strokeWidth={2} />}
                             on={r.path === pick.cwd}
                             onPress={() => choose(r.path)}
                         />
                     ))}
-                    <Choice label="Other folder…" icon={<FolderOpen size={20} color={p.fg2} strokeWidth={1.8} />} onPress={() => setBrowsing(true)} />
+                    <Choice label="Other folder…" icon={<FolderOpen size={20} color={p.fg2} strokeWidth={2} />} onPress={() => setBrowsing(true)} />
                 </>
             )}
         </SheetScroll>

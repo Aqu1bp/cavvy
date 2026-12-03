@@ -37,11 +37,19 @@ function DiffSummary({ d }: { d: FileDiff }) {
 const CODE = { fontFamily: font.mono, fontSize: 12.5, lineHeight: 19 } as const;
 
 /** One line of a diff: its number, its sign, the code. Shared with the diff reader (app/diff.tsx). */
-export function DiffLineRow({ l, p, gutter = 34 }: { l: DiffLine; p: Palette; gutter?: number }) {
+export function DiffLineRow({ l, p, gutter = 34, both }: { l: DiffLine; p: Palette; gutter?: number; both?: boolean }) {
     const n = (l.t === "del" ? l.a : (l.b ?? l.a)) ?? "";
+    const num = { textAlign: "right", paddingRight: 5, fontFamily: font.mono, fontSize: 10.5, lineHeight: 19, color: p.fg3, fontVariant: ["tabular-nums"] } as const;
     return (
         <View style={{ flexDirection: "row", backgroundColor: l.t === "add" ? p.addBg : l.t === "del" ? p.delBg : undefined }}>
-            <T style={{ width: gutter, textAlign: "right", paddingRight: 6, fontFamily: font.mono, fontSize: 10.5, lineHeight: 19, color: p.fg3, fontVariant: ["tabular-nums"] }}>{n}</T>
+            {both ? (
+                <>
+                    <T style={[num, { width: 29 }]}>{l.t === "add" ? "" : (l.a ?? "")}</T>
+                    <T style={[num, { width: 29 }]}>{l.t === "del" ? "" : (l.b ?? "")}</T>
+                </>
+            ) : (
+                <T style={[num, { width: gutter, paddingRight: 6 }]}>{n}</T>
+            )}
             <T style={{ width: 15, textAlign: "center", fontFamily: mono("600").fontFamily, fontSize: 12.5, lineHeight: 19, color: l.t === "add" ? p.addFg : l.t === "del" ? p.delFg : p.fg3 }}>{l.t === "add" ? "+" : l.t === "del" ? "−" : ""}</T>
             <T selectable style={[CODE, { flex: 1, paddingRight: 12, color: p.fg }]}>
                 {l.text || " "}

@@ -320,7 +320,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                             autoCorrect={false}
                             spellCheck={false}
                             placeholder="Enter an address"
-                            placeholderTextColor={p.fg4}
+                            placeholderTextColor={p.fg3}
                             accessibilityLabel="Address"
                             keyboardAppearance={p.scheme}
                             style={{ flex: 1, color: p.fg, fontSize: 16, height: ROUND }}
@@ -355,7 +355,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                                     value={dialogText}
                                     onChangeText={setDialogText}
                                     placeholder={tab.dialog.defaultPrompt}
-                                    placeholderTextColor={p.fg4}
+                                    placeholderTextColor={p.fg3}
                                     accessibilityLabel="Answer"
                                     keyboardAppearance={p.scheme}
                                     style={{ height: 44, borderRadius: 12, paddingHorizontal: 14, color: p.fg, fontSize: 16, backgroundColor: p.sheet2 }}
@@ -426,7 +426,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                     </Key>
                     <View style={{ flex: 1 }} />
                     <Key accessibilityLabel={typing ? "Hide keyboard" : "Keyboard"} disabled={!tab || !hasPicture} onPress={() => keys.current?.toggle()} style={{ width: 46 }}>
-                        {typing ? <KeyboardOff size={19} color={p.fg} strokeWidth={1.9} /> : <Keyboard size={19} color={p.fg} strokeWidth={1.9} />}
+                        {typing ? <KeyboardOff size={19} color={p.fg} strokeWidth={2} /> : <Keyboard size={19} color={p.fg} strokeWidth={2} />}
                     </Key>
                 </View>
             </KeyboardStickyView>

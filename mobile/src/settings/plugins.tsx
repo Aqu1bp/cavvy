@@ -82,7 +82,7 @@ export function PluginMark({ plugin, size = 32 }: { plugin: Pick<PluginInfo, "ca
     const Icon = ICONS[cat.icon];
     return (
         <View style={{ width: size, height: size, borderRadius: size * 0.28, backgroundColor: `${cat.hue}24`, alignItems: "center", justifyContent: "center" }}>
-            <Icon size={Math.round(size * 0.5)} color={cat.hue} strokeWidth={1.9} />
+            <Icon size={Math.round(size * 0.5)} color={cat.hue} strokeWidth={2} />
         </View>
     );
 }

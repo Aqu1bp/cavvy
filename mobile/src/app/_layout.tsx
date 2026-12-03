@@ -85,7 +85,7 @@ export default function Root() {
                         <Stack.Screen name="goal" options={sheet} />
                         <Stack.Screen name="schedules" options={{ ...sheet, sheetAllowedDetents: [0.5, 1] }} />
                         <Stack.Screen name="loop" options={sheet} />
-                        <Stack.Screen name="changes" options={{ ...sheet, sheetAllowedDetents: [0.86] }} />
+                        <Stack.Screen name="changes" />
                         <Stack.Screen name="diff" options={{ presentation: "fullScreenModal" }} />
                         <Stack.Screen name="commit" options={{ ...sheet, sheetAllowedDetents: [0.86] }} />
                         <Stack.Screen name="publish" options={{ ...sheet, sheetAllowedDetents: [0.86] }} />

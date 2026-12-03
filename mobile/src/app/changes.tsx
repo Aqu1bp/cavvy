@@ -1,14 +1,16 @@
-// A session's changes, as the desktop's diff reader lists them
-// (gui/src/components/ReviewPane.tsx): the views at the top (Uncommitted, the
-// branch against its base, the last turn, Cavvy's own edits; a turn's, opened
-// from it), then the files, each opening its diff full screen. Its branch's
-// pull request, when it has one, opens in Safari. Commit and Push at the foot,
+// A session's changes, to read: the views at the top (Uncommitted, the branch
+// against its base, the last turn, Cavvy's own edits; a turn's, opened from
+// it), then each file's name over its lines, one long page; a name folds its
+// lines away, and stays at the top while they pass. Its branch's pull request,
+// when it has one, opens in Safari. Commit and Push in the bar at the foot,
 // under the thumb. Outside a Git repository, Cavvy's own edits are all there
 // is. While the agent works in another worktree, that one is read, its branch
 // against its base, as the desktop does.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, AppState, Linking, ScrollView, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, Linking, ScrollView, SectionList, View } from "react-native";
+import type { DiffLine } from "@shared/protocol";
+import { CHANGE_WORD, dirOf, nameOf } from "../../../gui/src/lib/inspector";
 import { TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -18,16 +20,20 @@ import { incompleteLine } from "../../../gui/src/lib/turn-places";
 import { machineById, openSession, say, splitKey, type OpenSession } from "../state/app";
 import type { MachineStatus } from "../state/machine";
 import { Store, useStore } from "../state/store";
-import { changedOutside, commitUnavailable, emptyLine, fileKey, listing, load, loadPr, prLine, prs, VIEW_LABEL, type Answer, type Place, type Row, type Scope } from "../git/changes";
-import { Counts, FileRow } from "../git/FileRow";
+import { changedOutside, changeOf, commitUnavailable, countsText, emptyLine, fileKey, listing, load, loadPr, prLine, prs, VIEW_LABEL, type Place, type Row, type Scope } from "../git/changes";
+import { Counts, fileTag } from "../git/FileRow";
+import { Chip } from "../home/Home";
 import { Button } from "../ui/Button";
-import { Choice } from "../ui/Choice";
+import { Tile } from "../ui/Choice";
+import { DiffLineRow } from "../ui/Diff";
+import { NavBar } from "../ui/NavBar";
 import { markShown } from "../ui/perf";
-import { SheetHeader } from "../ui/Sheet";
+import { Round } from "../ui/Round";
+import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { hairline, usePalette } from "../ui/theme";
-import { Check, ChevronDown, GitPullRequestArrow, RefreshCw, Search, X } from "../ui/icons";
+import { hairline, radius, usePalette, type Palette } from "../ui/theme";
+import { Check, ChevronDown, ChevronRight, CloudUpload, GitBranch, GitCommitHorizontal, GitPullRequestArrow, RefreshCw, Search, X } from "../ui/icons";
 
 const IDLE = new Store<MachineStatus>({ phase: "off", attempt: 0 });
 
@@ -38,12 +44,12 @@ export default function ChangesSheet() {
     useEffect(() => markShown("changes"), []);
     if (!s) {
         return (
-            <View>
-                <SheetHeader title="Changes" />
-                <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 18 }}>
+            <Screen>
+                <NavBar title="Changes" line />
+                <T v="small" tone="fg3" style={{ paddingHorizontal: 16, paddingVertical: 16 }}>
                     This session's machine isn't connected
                 </T>
-            </View>
+            </Screen>
         );
     }
     const turnId = turn !== undefined && turn !== "" && Number.isSafeInteger(Number(turn)) ? Number(turn) : undefined;
@@ -198,33 +204,56 @@ function Changes({ s, turnId }: { s: OpenSession; turnId?: number }) {
     const canCommit = place.scope === "uncommitted" && own;
     const committable = files.some((f) => f.kind !== "folder" && f.kind !== "repo");
     const footer = own;
-    const footerHeight = footer ? 50 + 12 + (blocked ? 44 : 0) : 0;
+    const project = useStore(s.store, (x) => x.view?.state.projectName);
 
     const note = (text: string, tone: "fg3" | "warn" | "danger" = "fg3", key?: string) => (
-        <T key={key} v="sub" tone={tone} selectable style={{ paddingHorizontal: 20, paddingBottom: 8 }}>
+        <T key={key} v="small" tone={tone} selectable style={{ paddingHorizontal: 16, paddingBottom: 10 }}>
             {text}
         </T>
     );
 
-    let body: React.ReactNode;
-    if (!a && !connected) body = note(`${machine?.name ?? "Its machine"} isn't connected.`);
-    else if (!a && sl.error) body = <Failed text={sl.error} base={shown.scope === "branch" ? () => setChoosingBase(true) : undefined} onRetry={() => setAgain((n) => n + 1)} />;
-    else if (!a || !loaded) body = <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />;
+    // Each file's lines under its name, as one long list. A short set of changes opens whole; a long one opens file by file.
+    const lines = useMemo(() => files.reduce((n, f) => n + f.hunks.reduce((m, h) => m + h.lines.length, 0), 0), [files]);
+    const openAll = lines <= 600;
+    const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
+    const sections = useMemo(
+        () =>
+            files.map((f) => {
+                const key = fileKey(f);
+                const open = openAll !== toggled.has(key);
+                return { key, f, open, data: open ? rowsOf(f, key) : [] };
+            }),
+        [files, openAll, toggled],
+    );
+    const toggle = useCallback((key: string) => {
+        setToggled((was) => {
+            const next = new Set(was);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next;
+        });
+    }, []);
+    const renderItem = useCallback(({ item }: { item: DRow }) => <DiffRow r={item} p={p} onOpen={openFile} />, [p, openFile]);
+
+    let top: React.ReactNode;
+    if (!a && !connected) top = note(`${machine?.name ?? "Its machine"} isn't connected.`);
+    else if (!a && sl.error) top = <Failed text={sl.error} base={shown.scope === "branch" ? () => setChoosingBase(true) : undefined} onRetry={() => setAgain((n) => n + 1)} />;
+    else if (!a || !loaded) top = <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />;
     else
-        body = (
+        top = (
             <>
                 {!connected ? note(`${machine?.name ?? "Its machine"} isn't connected.`, "warn") : null}
                 {away ? (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingBottom: 8 }}>
-                        <T v="sub" tone="fg3" style={{ flex: 1 }} numberOfLines={2}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingBottom: 8 }}>
+                        <T v="small" tone="fg3" style={{ flex: 1 }} numberOfLines={2}>
                             Viewing{" "}
-                            <T v="sub" weight="600">
+                            <T v="small" weight="600">
                                 {agentBranch ?? place.worktree}
                             </T>
                             , read-only.
                         </T>
                         <Tap accessibilityRole="button" onPress={() => pick({ scope: "uncommitted" })} style={{ minHeight: 36, justifyContent: "center" }}>
-                            <T v="sub" tone="accent">
+                            <T v="small" weight="600" tone="accentText">
                                 Back to this session
                             </T>
                         </Tap>
@@ -234,83 +263,86 @@ function Changes({ s, turnId }: { s: OpenSession; turnId?: number }) {
                 {sl.error ? note(sl.error, "danger") : null}
                 {incomplete ? note(a.incomplete ? incomplete.text : (a.notes?.[0] ?? incomplete.text), "warn") : null}
                 {turnPrompt ? (
-                    <T v="sub" tone="fg2" numberOfLines={2} style={{ paddingHorizontal: 20, paddingBottom: 8 }}>
+                    <T v="small" tone="fg2" numberOfLines={2} style={{ paddingHorizontal: 16, paddingBottom: 10 }}>
                         {turnPrompt}
                     </T>
                 ) : null}
-                <Summary
-                    head={shown.scope === "uncommitted" || shown.scope === "branch" ? head : undefined}
-                    base={shown.scope === "branch" ? (a.base?.ref ?? a.defaultBase ?? "a base") : undefined}
-                    onBase={() => setChoosingBase(true)}
-                    count={count}
-                    atLeast={!!a.moreAtLeast}
-                    a={a}
-                />
+                <Summary head={shown.scope === "uncommitted" || shown.scope === "branch" ? head : undefined} base={shown.scope === "branch" ? (a.base?.ref ?? a.defaultBase ?? "a base") : undefined} onBase={() => setChoosingBase(true)} project={project} />
                 {own && pr?.pr ? (
-                    <Choice
-                        label={`#${pr.pr.number} ${pr.pr.title}`}
-                        detail={prLine(pr.pr)}
-                        icon={<GitPullRequestArrow size={20} color={p.fg2} />}
+                    <Tap
+                        feedback="fill"
+                        hitSlop={0}
+                        accessibilityRole="link"
+                        accessibilityLabel={`Pull request ${pr.pr.number}, ${pr.pr.title}, ${prLine(pr.pr)}`}
                         onPress={() => void Linking.openURL(pr.pr!.url).catch(() => say("Couldn't open it", "error"))}
-                    />
+                        style={{ flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 16, marginBottom: 12, paddingVertical: 10, paddingLeft: 12, paddingRight: 10, borderRadius: radius.card, borderWidth: hairline, borderColor: p.cardStroke, backgroundColor: p.card }}
+                    >
+                        <Tile>
+                            <GitPullRequestArrow size={19} color={p.fg2} strokeWidth={2} />
+                        </Tile>
+                        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                            <T weight="600" numberOfLines={1} style={{ fontSize: 15.5, lineHeight: 21 }}>
+                                #{pr.pr.number} {pr.pr.title}
+                            </T>
+                            <T v="sub" tone="fg3" numberOfLines={1}>
+                                {prLine(pr.pr)}
+                            </T>
+                        </View>
+                        <ChevronRight size={18} color={p.fg4} strokeWidth={2} />
+                    </Tap>
                 ) : own && pr?.error ? (
                     note("PR state unavailable. Open Push to check the repository.")
                 ) : null}
-                {files.length ? <Files files={files} onOpen={openFile} /> : note(emptyLine(shown.scope, a))}
-                {more ? note(`${more.toLocaleString()}${a.moreAtLeast ? "+" : ""} more not shown`) : null}
+                {files.length ? null : note(emptyLine(shown.scope, a))}
             </>
         );
 
     return (
-        <>
-            <ScrollView style={{ backgroundColor: p.sheet }} stickyHeaderIndices={[0]} contentContainerStyle={{ paddingBottom: insets.bottom + 20 + footerHeight }}>
-                <View collapsable={false} style={{ backgroundColor: p.sheet, paddingBottom: tabs.length ? 10 : 2 }}>
-                    <SheetHeader
-                        title="Changes"
-                        right={
-                            <Tap
-                                accessibilityRole="button"
-                                accessibilityLabel="Refresh"
-                                disabled={!connected || sl.loading}
-                                onPress={() => setAgain((n) => n + 1)}
-                                style={{
-                                    width: 42,
-                                    height: 42,
-                                    borderRadius: 21,
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    backgroundColor: p.sheet2,
-                                    borderWidth: hairline,
-                                    borderColor: p.ctlStroke,
-                                }}
-                            >
-                                {sl.loading && a ? <ActivityIndicator size="small" color={p.fg3} /> : <RefreshCw size={18} color={connected ? p.fg : p.fg4} strokeWidth={2} />}
-                            </Tap>
-                        }
-                    />
-                    {tabs.length ? <Tabs tabs={tabs} onPick={pick} /> : null}
-                </View>
-                {body}
-            </ScrollView>
+        <Screen>
+            <NavBar
+                title="Changes"
+                sub={
+                    a && count ? (
+                        <>
+                            <T v="meta" tone="fg3">
+                                {a.moreAtLeast ? `${count.toLocaleString()}+ files` : plural(count, "file")}
+                            </T>
+                            <Counts added={a.added} removed={a.removed} />
+                        </>
+                    ) : undefined
+                }
+                right={
+                    <Round accessibilityLabel="Refresh" disabled={!connected || sl.loading} onPress={() => setAgain((n) => n + 1)}>
+                        {sl.loading && a ? <ActivityIndicator size="small" color={p.fg3} /> : <RefreshCw size={20} color={connected ? p.fg : p.fg4} strokeWidth={2} />}
+                    </Round>
+                }
+            />
+            {tabs.length ? <Tabs tabs={tabs} onPick={pick} /> : <View style={{ height: hairline, backgroundColor: p.line }} />}
+            <SectionList
+                style={{ flex: 1 }}
+                sections={sections}
+                keyExtractor={(r) => r.key}
+                renderItem={renderItem}
+                renderSectionHeader={({ section }) => <FileHead f={section.f} open={section.open} onToggle={() => toggle(section.key)} />}
+                renderSectionFooter={({ section }) => (section.open ? <View style={{ height: 4, backgroundColor: p.well }} /> : null)}
+                stickySectionHeadersEnabled
+                ListHeaderComponent={<View style={{ paddingTop: 12 }}>{top}</View>}
+                ListFooterComponent={
+                    <>
+                        {files.length ? <View style={{ height: hairline, backgroundColor: p.line }} /> : null}
+                        {more && a ? <View style={{ paddingTop: 12 }}>{note(`${more.toLocaleString()}${a.moreAtLeast ? "+" : ""} more not shown`)}</View> : null}
+                    </>
+                }
+                contentContainerStyle={{ paddingBottom: (footer ? 0 : insets.bottom) + 24 }}
+                initialNumToRender={40}
+                maxToRenderPerBatch={40}
+                windowSize={11}
+            />
             {footer ? (
-                <View
-                    style={{
-                        position: "absolute",
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        borderTopWidth: hairline,
-                        borderTopColor: p.line,
-                        paddingHorizontal: 16,
-                        paddingTop: 12,
-                        paddingBottom: insets.bottom + 10,
-                        gap: 10,
-                        backgroundColor: p.sheet,
-                    }}
-                >
+                <View style={{ borderTopWidth: hairline, borderTopColor: p.line, paddingHorizontal: 16, paddingTop: 10, paddingBottom: insets.bottom + 4, gap: 8, backgroundColor: p.base }}>
                     {blocked ? (
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 34 }}>
-                            <T v="meta" tone="fg3" style={{ flex: 1 }} numberOfLines={2}>
+                            <T v="sub" tone="fg3" style={{ flex: 1 }} numberOfLines={2}>
                                 {blocked}
                             </T>
                             {untrusted && cwd && machine ? (
@@ -327,43 +359,141 @@ function Changes({ s, turnId }: { s: OpenSession; turnId?: number }) {
                                     }
                                     style={{ minHeight: 34, justifyContent: "center" }}
                                 >
-                                    <T v="sub" tone="accent">
+                                    <T v="small" weight="600" tone="accentText">
                                         Trust
                                     </T>
                                 </Tap>
                             ) : null}
                         </View>
                     ) : null}
-                    <View style={{ flexDirection: "row", gap: 10 }}>
-                        {canCommit ? (
-                            <Button
-                                size="lg"
-                                label="Commit…"
-                                disabled={!loaded || !!blocked || !connected || !committable || !!sl.error}
-                                onPress={() => router.push({ pathname: "/commit", params: { key: s.key } })}
-                                style={{ flex: 1 }}
-                            />
-                        ) : null}
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                            <T weight="600" numberOfLines={1} style={{ fontSize: 15, lineHeight: 20 }}>
+                                {canCommit && committable ? "Not committed" : canCommit ? "Nothing to commit" : VIEW_LABEL[(shown.scope === "turn" ? "last-turn" : shown.scope) as Exclude<Scope, "turn">]}
+                            </T>
+                            {head ? (
+                                <T v="meta" tone="fg3" numberOfLines={1} ellipsizeMode="middle">
+                                    On {head}
+                                </T>
+                            ) : null}
+                        </View>
+                        {/* The one filled button is the next thing to do: commit what's there, then push. */}
                         <Button
-                            size="lg"
-                            kind="ink"
+                            kind={canCommit && committable ? "plain" : "ink"}
                             label="Push…"
+                            icon={<CloudUpload size={18} color={!loaded || !!blocked || !connected ? p.fg3 : canCommit && committable ? p.fg : p.inkFg} strokeWidth={2} />}
                             disabled={!loaded || !!blocked || !connected}
                             onPress={() => router.push({ pathname: "/publish", params: { key: s.key } })}
-                            style={{ flex: 1 }}
+                            style={{ paddingLeft: 14, paddingRight: 16 }}
                         />
+                        {canCommit && committable ? (
+                            <Button
+                                kind="ink"
+                                label="Commit…"
+                                icon={<GitCommitHorizontal size={18} color={!loaded || !!blocked || !connected || !!sl.error ? p.fg3 : p.inkFg} strokeWidth={2} />}
+                                disabled={!loaded || !!blocked || !connected || !!sl.error}
+                                onPress={() => router.push({ pathname: "/commit", params: { key: s.key } })}
+                                style={{ paddingLeft: 14, paddingRight: 16 }}
+                            />
+                        ) : null}
                     </View>
                 </View>
             ) : null}
-        </>
+        </Screen>
     );
 }
+
+/** A row under a file's name: a line of its diff, the gap between two parts of it, or a word in place of lines. */
+type DRow = { key: string; l: DiffLine } | { key: string; gap: number } | { key: string; note: string; open?: Row };
+
+function rowsOf(f: Row, key: string): DRow[] {
+    // Its lines didn't come with the list (too long to send with it): it opens by itself.
+    if (f.deferred) return [{ key: `${key}:d`, note: "Too long to show here.", open: f }];
+    if (f.note) return [{ key: `${key}:n`, note: f.note }];
+    if (!f.hunks.length) return [{ key: `${key}:e`, note: "No lines changed." }];
+    const out: DRow[] = [];
+    let n = 0;
+    f.hunks.forEach((h, hi) => {
+        if (hi > 0 || h.oldStart > 1) out.push({ key: `${key}:g${hi}`, gap: h.newStart });
+        for (const l of h.lines) out.push({ key: `${key}:${n++}`, l });
+    });
+    if (f.truncated) out.push({ key: `${key}:t`, note: "The rest of this diff is too long to show here.", open: f });
+    return out;
+}
+
+const DiffRow = memo(function DiffRow({ r, p, onOpen }: { r: DRow; p: Palette; onOpen: (f: Row) => void }) {
+    if ("l" in r)
+        return (
+            <View style={{ backgroundColor: p.well }}>
+                <DiffLineRow l={r.l} p={p} both />
+            </View>
+        );
+    if ("gap" in r)
+        return (
+            <View accessibilityLabel={`Line ${r.gap}`} style={{ backgroundColor: p.well, paddingVertical: 4 }}>
+                <View style={{ backgroundColor: p.fill1, paddingVertical: 3, paddingLeft: 73 }}>
+                    <T mono tone="fg3" style={{ fontSize: 11.5, lineHeight: 16 }}>
+                        Line {r.gap}
+                    </T>
+                </View>
+            </View>
+        );
+    return (
+        <View style={{ backgroundColor: p.well, flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 16 }}>
+            <T v="small" tone="fg3" style={{ flex: 1 }}>
+                {r.note}
+            </T>
+            {r.open ? (
+                <Tap accessibilityRole="button" accessibilityLabel="Open this file's diff" onPress={() => onOpen(r.open!)} style={{ minHeight: 36, justifyContent: "center" }}>
+                    <T v="small" weight="600" tone="accentText">
+                        Open
+                    </T>
+                </Tap>
+            ) : null}
+        </View>
+    );
+});
+
+/** A changed file's name over its lines: its folder quiet before it, what's unusual about the change, its counts. It folds its lines away. */
+const FileHead = memo(function FileHead({ f, open, onToggle }: { f: Row; open: boolean; onToggle: () => void }) {
+    const p = usePalette();
+    const ch = changeOf(f);
+    const tag = fileTag(f) ?? (ch === "added" ? "new" : ch === "deleted" ? "deleted" : undefined);
+    const gone = ch === "deleted";
+    return (
+        <Tap
+            feedback="dim"
+            hitSlop={0}
+            accessibilityRole="button"
+            accessibilityLabel={[f.path, CHANGE_WORD[ch], countsText(f.added, f.removed)].filter(Boolean).join(", ")}
+            accessibilityState={{ expanded: open }}
+            onPress={onToggle}
+            style={{ minHeight: 46, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 10, paddingRight: 16, backgroundColor: p.base, borderTopWidth: hairline, borderTopColor: p.line, borderBottomWidth: open ? hairline : 0, borderBottomColor: p.line }}
+        >
+            {open ? <ChevronDown size={16} color={p.fg3} strokeWidth={2} /> : <ChevronRight size={16} color={p.fg3} strokeWidth={2} />}
+            <T mono numberOfLines={1} ellipsizeMode="head" style={{ flex: 1, fontSize: 13, lineHeight: 18, color: p.fg3 }}>
+                {dirOf(f.path)}
+                <T mono weight="600" style={{ fontSize: 13, lineHeight: 18, color: p.fg }}>
+                    {nameOf(f.path)}
+                </T>
+            </T>
+            {tag ? (
+                <View style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: 7, backgroundColor: gone ? p.dangerBg : ch === "added" ? p.okBg : p.sheet2 }}>
+                    <T weight="600" numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, maxWidth: 120, color: gone ? p.danger : ch === "added" ? p.ok : p.fg2 }}>
+                        {tag}
+                    </T>
+                </View>
+            ) : null}
+            <Counts added={f.added} removed={f.removed} />
+        </Tap>
+    );
+});
 
 /** Why the view couldn't be read, and a way on: again, or (Branch) another base. */
 function Failed({ text, base, onRetry }: { text: string; base?: () => void; onRetry: () => void }) {
     return (
-        <View style={{ paddingHorizontal: 20, paddingTop: 4, gap: 14 }}>
-            <T v="sub" tone="fg2" selectable>
+        <View style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 12, gap: 14 }}>
+            <T v="small" tone="fg2" selectable>
                 {text}
             </T>
             <View style={{ flexDirection: "row", gap: 10 }}>
@@ -374,70 +504,44 @@ function Failed({ text, base, onRetry }: { text: string; base?: () => void; onRe
     );
 }
 
-/** "feature/x · 4 files +120 −30"; in Branch view, the base it's compared with, which opens the list of branches. */
-function Summary({ head, base, onBase, count, atLeast, a }: { head?: string; base?: string; onBase: () => void; count: number; atLeast: boolean; a: Answer }) {
+/** Where the changes are: the branch, in the project; in Branch view, the base it's compared with, which opens the list of branches. */
+function Summary({ head, base, onBase, project }: { head?: string; base?: string; onBase: () => void; project?: string }) {
     const p = usePalette();
-    if (!count && !base) return head ? <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingBottom: 8 }}>{`On ${head}`}</T> : null;
+    if (!head && !base) return null;
     return (
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 8, rowGap: 2, paddingHorizontal: 20, paddingBottom: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 6, rowGap: 2, paddingHorizontal: 16, paddingBottom: 12 }}>
+            <GitBranch size={14} color={p.fg3} strokeWidth={2} />
             {head ? (
-                <T v="sub" tone="fg3" numberOfLines={1} style={{ flexShrink: 1 }}>
+                <T mono tone="fg2" numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 1, fontSize: 12.5, lineHeight: 18 }}>
                     {head}
                 </T>
             ) : null}
             {base ? (
-                <Tap
-                    accessibilityRole="button"
-                    accessibilityLabel={`Compared with ${base}. Compare with another branch`}
-                    onPress={onBase}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 3, minHeight: 32, flexShrink: 1 }}
-                >
-                    <T v="sub" tone="fg2" numberOfLines={1} style={{ flexShrink: 1 }}>
+                <Tap accessibilityRole="button" accessibilityLabel={`Compared with ${base}. Compare with another branch`} onPress={onBase} style={{ flexDirection: "row", alignItems: "center", gap: 3, minHeight: 32, flexShrink: 1 }}>
+                    <T v="meta" weight="600" tone="accentText" numberOfLines={1} style={{ flexShrink: 1 }}>
                         vs {base}
                     </T>
-                    <ChevronDown size={15} color={p.fg3} strokeWidth={2} />
+                    <ChevronDown size={15} color={p.accentText} strokeWidth={2} />
                 </Tap>
-            ) : null}
-            {count ? (
-                <T v="sub" tone="fg3">
-                    {atLeast ? `${count.toLocaleString()}+ files` : plural(count, "file")}
+            ) : project ? (
+                <T v="meta" tone="fg3" numberOfLines={1}>
+                    in {project}
                 </T>
             ) : null}
-            <Counts added={a.added} removed={a.removed} />
         </View>
     );
 }
 
-const Files = memo(function Files({ files, onOpen }: { files: Row[]; onOpen: (f: Row) => void }) {
-    return (
-        <View>
-            {files.map((f) => (
-                <FileRow key={fileKey(f)} f={f} onOpen={onOpen} />
-            ))}
-        </View>
-    );
-});
-
 type Tab = { id: string; label: string; to: { scope: Scope; worktree?: string }; on: boolean };
 
+/** The views of the changes, as the list's filters are: the one shown takes the accent. */
 function Tabs({ tabs, onPick }: { tabs: Tab[]; onPick: (to: Tab["to"]) => void }) {
     const p = usePalette();
     return (
-        <View collapsable={false} style={{ height: 36 }}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12, gap: 2, alignItems: "center" }}>
+        <View collapsable={false} style={{ borderBottomWidth: hairline, borderBottomColor: p.line }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingTop: 4, paddingBottom: 10, alignItems: "center" }}>
                 {tabs.map((t) => (
-                    <Tap
-                        key={t.id}
-                        accessibilityRole="tab"
-                        accessibilityLabel={t.label}
-                        accessibilityState={{ selected: t.on }}
-                        onPress={() => !t.on && onPick(t.to)}
-                        style={{ height: 36, paddingHorizontal: 13, borderRadius: 18, justifyContent: "center", backgroundColor: t.on ? p.sheet2 : "transparent" }}
-                    >
-                        <T v="meta" weight={t.on ? "600" : "500"} tone={t.on ? "fg" : "fg3"} numberOfLines={1}>
-                            {t.label}
-                        </T>
-                    </Tap>
+                    <Chip key={t.id} label={t.label} on={t.on} onPress={() => !t.on && onPick(t.to)} />
                 ))}
             </ScrollView>
         </View>
@@ -456,42 +560,27 @@ function BasePicker({ bases, tokens, current, onPick, onClose }: { bases: string
     const needle = q.trim().toLowerCase();
     const rows = bases.map((name, i) => ({ name, key: tokens?.[i] ?? name })).filter((b) => !needle || b.name.toLowerCase().includes(needle));
     return (
+        <Screen>
+        <NavBar close title="Compare with" onBack={onClose} />
         <ScrollView
-            style={{ backgroundColor: p.sheet }}
             stickyHeaderIndices={[0]}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
             contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
         >
-            <View collapsable={false} style={{ backgroundColor: p.sheet, paddingBottom: 6 }}>
-                <SheetHeader title="Compare with" onClose={onClose} />
+            <View collapsable={false} style={{ backgroundColor: p.base, paddingBottom: 8 }}>
                 {bases.length > 8 ? (
-                    <View
-                        style={{
-                            marginHorizontal: 16,
-                            marginBottom: 6,
-                            height: 42,
-                            borderRadius: 21,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 8,
-                            paddingLeft: 14,
-                            paddingRight: 6,
-                            backgroundColor: p.sheet2,
-                            borderWidth: hairline,
-                            borderColor: p.ctlStroke,
-                        }}
-                    >
-                        <Search size={17} color={p.fg3} strokeWidth={2} />
+                    <View style={{ marginHorizontal: 16, height: 44, borderRadius: 14, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 13, paddingRight: 4, backgroundColor: p.fill1 }}>
+                        <Search size={18} color={p.fg3} strokeWidth={2} />
                         <TextInput
                             ref={field}
                             onChangeText={setQ}
                             placeholder="Find a branch"
-                            placeholderTextColor={p.fg4}
+                            placeholderTextColor={p.fg3}
                             autoCorrect={false}
                             autoCapitalize="none"
                             returnKeyType="search"
-                            style={{ flex: 1, color: p.fg, fontSize: 16, height: 42 }}
+                            style={{ flex: 1, color: p.fg, fontSize: 16, height: 44 }}
                         />
                         {q ? (
                             <Tap
@@ -501,20 +590,22 @@ function BasePicker({ bases, tokens, current, onPick, onClose }: { bases: string
                                     field.current?.clear();
                                     setQ("");
                                 }}
-                                style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
+                                style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}
                             >
-                                <X size={16} color={p.fg3} strokeWidth={2.2} />
+                                <View style={{ width: 21, height: 21, borderRadius: 10.5, backgroundColor: p.fill3, alignItems: "center", justifyContent: "center" }}>
+                                    <X size={13} color={p.fg2} strokeWidth={2.5} />
+                                </View>
                             </Tap>
                         ) : null}
                     </View>
                 ) : null}
             </View>
             {!bases.length ? (
-                <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 14 }}>
+                <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 14 }}>
                     No branches to compare with
                 </T>
             ) : !rows.length ? (
-                <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 14 }}>
+                <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 14 }}>
                     No branches match
                 </T>
             ) : (
@@ -525,20 +616,21 @@ function BasePicker({ bases, tokens, current, onPick, onClose }: { bases: string
                         accessibilityRole="button"
                         accessibilityState={{ selected: b.key === current }}
                         onPress={() => onPick(b.key)}
-                        style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 20, minHeight: 50 }}
+                        style={{ flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 8, marginBottom: 2, paddingHorizontal: 12, minHeight: 50, borderRadius: radius.row, backgroundColor: b.key === current ? p.accentSoft : undefined }}
                     >
                         <T v="row" mono numberOfLines={1} style={{ flex: 1 }}>
                             {b.name}
                         </T>
-                        {b.key === current ? <Check size={18} color={p.fg} strokeWidth={2.4} /> : null}
+                        {b.key === current ? <Check size={18} color={p.accentText} strokeWidth={2.5} /> : null}
                     </Tap>
                 ))
             )}
             {rows.length > BASES_SHOWN ? (
-                <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 12 }}>
+                <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 12 }}>
                     {rows.length - BASES_SHOWN} more: type to find them
                 </T>
             ) : null}
         </ScrollView>
+        </Screen>
     );
 }

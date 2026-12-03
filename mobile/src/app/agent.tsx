@@ -187,7 +187,7 @@ function AgentView({ s, agentId }: { s: OpenSession; agentId: string }) {
                                 <CornerDownLeft size={15} color={p.fg3} strokeWidth={2} />
                                 <T v="sub" tone="fg3" numberOfLines={1} style={{ flexShrink: 1 }}>
                                     Report returned to{" "}
-                                    <T v="sub" tone="accent">
+                                    <T v="sub" tone="accentText">
                                         {parentName ?? sessionTitle}
                                     </T>
                                 </T>
@@ -207,7 +207,7 @@ function AgentView({ s, agentId }: { s: OpenSession; agentId: string }) {
                 <TopFade height={insets.top + 6 + ROUND + 36} solid={insets.top + 6 + ROUND - 4} />
                 <View style={{ position: "absolute", top: insets.top + 6, left: 16, right: 16, height: ROUND, flexDirection: "row", alignItems: "center", gap: 10 }}>
                     <Round accessibilityLabel="Back" onPress={() => router.back()}>
-                        <ChevronLeft size={24} color={p.fg} strokeWidth={2.1} style={{ marginLeft: -2 }} />
+                        <ChevronLeft size={24} color={p.fg} strokeWidth={2} style={{ marginLeft: -2 }} />
                     </Round>
                     <View style={{ flex: 1, alignItems: "center" }}>
                         <View
@@ -288,7 +288,7 @@ function Bar({ s, a, online }: { s: OpenSession; a: AgentRun; online: boolean })
     return (
         <Glass radius={26} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 60, paddingLeft: 16, paddingRight: target ? 6 : 16, paddingVertical: 8 }}>
             <View>
-                {provider ? <ProviderIcon id={provider} name={runnerName({ provider }, providers)} size={22} /> : <Bot size={22} color={p.fg2} strokeWidth={1.8} />}
+                {provider ? <ProviderIcon id={provider} name={runnerName({ provider }, providers)} size={22} /> : <Bot size={22} color={p.fg2} strokeWidth={2} />}
                 <View style={{ position: "absolute", right: -4, bottom: -3, width: 10, height: 10, borderRadius: 5, backgroundColor: statusColor(p, a.status), borderWidth: 2, borderColor: p.ctl }} />
             </View>
             <View style={{ flex: 1, gap: 1 }}>

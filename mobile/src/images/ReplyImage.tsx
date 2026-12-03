@@ -30,8 +30,8 @@ export function ImageLine({ label, url }: { label: string; url?: string }) {
     const p = usePalette();
     const line = (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-            <ImageIcon size={15} color={p.fg3} strokeWidth={1.9} />
-            <T v="small" tone={url ? "accent" : "fg3"} numberOfLines={1} style={{ flexShrink: 1 }}>
+            <ImageIcon size={15} color={p.fg3} strokeWidth={2} />
+            <T v="small" tone={url ? "accentText" : "fg3"} numberOfLines={1} style={{ flexShrink: 1 }}>
                 {label}
             </T>
         </View>

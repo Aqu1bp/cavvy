@@ -112,7 +112,7 @@ export default function CliSessions() {
             detailTone={s.recent && !s.cavvyId ? "warn" : "fg3"}
             busy={busy === s.id}
             disabled={!!busy && busy !== s.id}
-            right={busy === s.id ? undefined : <Verb label={s.cavvyId ? "Open" : enabled(s) ? "Import" : "Turn on"} tone={s.cavvyId || enabled(s) ? "accent" : "fg3"} />}
+            right={busy === s.id ? undefined : <Verb label={s.cavvyId ? "Open" : enabled(s) ? "Import" : "Turn on"} tone={s.cavvyId || enabled(s) ? "accentText" : "fg3"} />}
             onPress={() => void go(s)}
         />
     );
@@ -134,7 +134,7 @@ export default function CliSessions() {
                 )
             ) : error ? (
                 <Group note={error}>
-                    <Row label="Try again" tone="accent" onPress={() => setAgain((n) => n + 1)} chevron={false} />
+                    <Row label="Try again" tone="accentText" onPress={() => setAgain((n) => n + 1)} chevron={false} />
                 </Group>
             ) : !list ? (
                 <Quiet />

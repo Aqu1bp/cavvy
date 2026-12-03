@@ -10,7 +10,7 @@ export function ProviderIcon({ id, name, size = 16, color }: { id: string; name?
     const p = usePalette();
     const uid = useId().replace(/[^A-Za-z0-9]/g, "");
     const m = MARKS[markId(id)];
-    if (!m) return <Bot size={size} color={color ?? p.fg3} strokeWidth={1.8} accessibilityLabel={name} />;
+    if (!m) return <Bot size={size} color={color ?? p.fg3} strokeWidth={2} accessibilityLabel={name} />;
     const xml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${m.viewBox}"${m.mono ? ` fill="${color ?? p.fg}"` : ""}${m.evenodd ? ` fill-rule="evenodd"` : ""}>${m.body.replaceAll("$ID", `pi${uid}-`)}</svg>`;
     return <SvgXml xml={xml} width={size} height={size} />;
 }

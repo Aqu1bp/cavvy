@@ -89,8 +89,8 @@ function AppUpdate({ m }: { m: Machine }) {
         <>
             <Group title="Updates" note={v.warn}>
                 <Row label={v.title} detail={v.detail} busy={v.busy || asking} />
-                {!v.busy && v.action ? <Row label="Check now" tone="accent" disabled={asking} onPress={() => void check()} chevron={false} /> : null}
-                {!v.busy && v.action === "update" ? <Row label="Update & restart" tone="accent" busy={starting} onPress={update} chevron={false} /> : null}
+                {!v.busy && v.action ? <Row label="Check now" tone="accentText" disabled={asking} onPress={() => void check()} chevron={false} /> : null}
+                {!v.busy && v.action === "update" ? <Row label="Update & restart" tone="accentText" busy={starting} onPress={update} chevron={false} /> : null}
             </Group>
             {!u.updating && u.failed ? <Note tone="danger">{u.failed}</Note> : null}
             {!u.updating && u.error ? <Note tone="danger">{u.error}</Note> : null}
@@ -127,7 +127,7 @@ function ServerUpdate({ m }: { m: Machine }) {
     return (
         <Group title="Updates">
             <Row label="Runs another version of Cavvy" />
-            <Row label={updating ? `Updating ${name}…` : "Update"} tone="accent" busy={updating} onPress={() => void updateServer(mac, name, false, reload)} chevron={false} />
+            <Row label={updating ? `Updating ${name}…` : "Update"} tone="accentText" busy={updating} onPress={() => void updateServer(mac, name, false, reload)} chevron={false} />
         </Group>
     );
 }

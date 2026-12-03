@@ -70,14 +70,14 @@ export default function Phones() {
                         {list.map((ph) => (
                             <Row
                                 key={ph.id}
-                                round icon={<Smartphone size={19} color={p.fg2} strokeWidth={1.8} />}
+                                round icon={<Smartphone size={19} color={p.fg2} strokeWidth={2} />}
                                 label={ph.name}
                                 detail={ph.id === me ? "This phone" : seen(ph)}
                                 onPress={ph.id === me ? undefined : () => remove(ph)}
                                 right={ph.id === me ? undefined : <Verb label="Remove" tone="danger" />}
                             />
                         ))}
-                        <Row label="Add phone" tone="accent" onPress={() => router.push({ pathname: "/settings/pair", params: { id: m.id } })} chevron={false} />
+                        <Row label="Add phone" tone="accentText" onPress={() => router.push({ pathname: "/settings/pair", params: { id: m.id } })} chevron={false} />
                     </Group>
                 </View>
             ) : null}

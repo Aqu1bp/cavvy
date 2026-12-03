@@ -272,7 +272,7 @@ function SimulatorOf({ s }: { s: OpenSession }) {
                 warn={phase !== "open"}
                 right={
                     <Round accessibilityLabel="Devices" disabled={!state?.devices.length} onPress={() => setMenu((m) => !m)}>
-                        <DeviceIcon size={20} color={p.fg} strokeWidth={1.9} />
+                        <DeviceIcon size={20} color={p.fg} strokeWidth={2} />
                     </Round>
                 }
             />
@@ -310,7 +310,7 @@ function SimulatorOf({ s }: { s: OpenSession }) {
                                             onPress={() => pick(d)}
                                             style={{ minHeight: 54, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 12 }}
                                         >
-                                            <Icon size={18} color={p.fg2} strokeWidth={1.9} />
+                                            <Icon size={18} color={p.fg2} strokeWidth={2} />
                                             <View style={{ flex: 1 }}>
                                                 <T v="row" numberOfLines={1} style={{ fontSize: 16 }}>
                                                     {d.name}
@@ -335,7 +335,7 @@ function SimulatorOf({ s }: { s: OpenSession }) {
                                     }}
                                     style={{ minHeight: 50, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 12, borderTopWidth: hairline, borderTopColor: p.line }}
                                 >
-                                    <Power size={18} color={p.danger} strokeWidth={1.9} />
+                                    <Power size={18} color={p.danger} strokeWidth={2} />
                                     <T v="row" style={{ fontSize: 16, color: p.danger }}>
                                         Shut down
                                     </T>
@@ -351,11 +351,11 @@ function SimulatorOf({ s }: { s: OpenSession }) {
                     style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 8, paddingBottom: insets.bottom + 6, backgroundColor: p.base }}
                 >
                     <Key accessibilityLabel="Home" disabled={!running || !!state?.inputCut?.includes("buttons")} onPress={() => send({ kind: "button", name: "home" })} style={{ width: 46 }}>
-                        <House size={19} color={p.fg} strokeWidth={1.9} />
+                        <House size={19} color={p.fg} strokeWidth={2} />
                     </Key>
                     <View style={{ flex: 1 }} />
                     <Key accessibilityLabel={typing ? "Hide keyboard" : "Keyboard"} disabled={!running} onPress={() => keys.current?.toggle()} style={{ width: 46 }}>
-                        {typing ? <KeyboardOff size={19} color={p.fg} strokeWidth={1.9} /> : <Keyboard size={19} color={p.fg} strokeWidth={1.9} />}
+                        {typing ? <KeyboardOff size={19} color={p.fg} strokeWidth={2} /> : <Keyboard size={19} color={p.fg} strokeWidth={2} />}
                     </Key>
                 </View>
             </KeyboardStickyView>

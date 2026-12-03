@@ -72,7 +72,7 @@ export default function Schedules() {
             {s ? (
                 <Choice
                     label="New loop"
-                    icon={<Plus size={20} color={p.fg2} strokeWidth={1.8} />}
+                    icon={<Plus size={20} color={p.fg2} strokeWidth={2} />}
                     onPress={() => {
                         router.back();
                         router.push({ pathname: "/loop", params: { key: sessionKey } });
@@ -116,7 +116,7 @@ const ScheduleRow = memo(function ScheduleRow({ s, item, now }: { s: OpenSession
     const meta = resume ? "" : [item.when, nextText(item, now)].filter(Boolean).join(" · ");
     return (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 60, paddingVertical: 8, paddingLeft: 20, paddingRight: 6 }}>
-            <Icon size={19} color={item.paused ? p.fg4 : p.fg2} strokeWidth={1.9} />
+            <Icon size={19} color={item.paused ? p.fg4 : p.fg2} strokeWidth={2} />
             <View style={{ flex: 1, gap: 2 }}>
                 <T v="row" tone={item.paused ? "fg3" : "fg"} numberOfLines={2}>
                     {resume ? resumeText(item, now) : item.prompt}
@@ -139,7 +139,7 @@ const ScheduleRow = memo(function ScheduleRow({ s, item, now }: { s: OpenSession
                 </>
             ) : null}
             <IconButton label={resume ? "Don't continue" : "Delete schedule"} disabled={busy} onPress={() => void act("delete")}>
-                <X size={19} color={p.fg} strokeWidth={2.1} />
+                <X size={19} color={p.fg} strokeWidth={2} />
             </IconButton>
         </View>
     );

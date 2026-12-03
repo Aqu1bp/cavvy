@@ -112,10 +112,10 @@ function CliPlan({ m, pr, away }: { m: Machine; pr: ProviderInfo; away?: string 
                         detail={sub}
                         detailTone={single && accountStatus(single) ? "warn" : "fg3"}
                     />
-                    {!installed ? <Row label="Copy install command" tone="accent" detail={cli.install} mono onPress={() => void copy(cli.install)} /> : null}
-                    {installed && !pr.configured ? <Row label={failure ? "Check again" : `Use my ${cli.plan}`} tone="accent" busy={busy === "connect"} onPress={() => void connect()} /> : null}
+                    {!installed ? <Row label="Copy install command" tone="accentText" detail={cli.install} mono onPress={() => void copy(cli.install)} /> : null}
+                    {installed && !pr.configured ? <Row label={failure ? "Check again" : `Use my ${cli.plan}`} tone="accentText" busy={busy === "connect"} onPress={() => void connect()} /> : null}
                     {failure ? <Row label={failure} tone="danger" /> : null}
-                    {command ? <Row label="Copy command" tone="accent" detail={command} mono onPress={() => void copy(command)} /> : null}
+                    {command ? <Row label="Copy command" tone="accentText" detail={command} mono onPress={() => void copy(command)} /> : null}
                 </Group>
                 {installed && cli.multiAccount !== false ? (
                     <Group title="Accounts">
@@ -133,7 +133,7 @@ function CliPlan({ m, pr, away }: { m: Machine; pr: ProviderInfo; away?: string 
                                 />
                             );
                         })}
-                        <Row label="Add account" tone="accent" onPress={() => router.push({ pathname: "/settings/account", params: { id: m.id, provider: pr.id } })} />
+                        <Row label="Add account" tone="accentText" onPress={() => router.push({ pathname: "/settings/account", params: { id: m.id, provider: pr.id } })} />
                     </Group>
                 ) : null}
                 {installed ? (

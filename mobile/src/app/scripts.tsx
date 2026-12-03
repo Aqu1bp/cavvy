@@ -136,7 +136,7 @@ function Scripts({ s, cwd }: { s: OpenSession; cwd: string }) {
             {list && !scripts.length ? <Line text="Run commands like bun run dev in one tap." /> : null}
             {list ? scripts.map((script, i) => <ScriptRow key={script.id} script={script} index={i} editing={editing} online={online} act={act} />) : null}
             {list && online && !full ? (
-                <Choice label="Add script" icon={<Plus size={20} color={p.fg2} strokeWidth={1.8} />} onPress={() => router.push({ pathname: "/script" as never, params: { key: s.key } })} />
+                <Choice label="Add script" icon={<Plus size={20} color={p.fg2} strokeWidth={2} />} onPress={() => router.push({ pathname: "/script" as never, params: { key: s.key } })} />
             ) : null}
         </Sheet>
     );
@@ -168,7 +168,7 @@ const ScriptRow = memo(function ScriptRow({
             style={{ flexDirection: "row", alignItems: "center", gap: 14, minHeight: 60, paddingVertical: 8, paddingLeft: 20, paddingRight: editing ? 8 : 20, opacity: online ? 1 : 0.5 }}
         >
             <View style={{ width: 24, alignItems: "center" }}>
-                <Glyph size={20} color={p.fg2} strokeWidth={1.8} />
+                <Glyph size={20} color={p.fg2} strokeWidth={2} />
             </View>
             <View style={{ flex: 1, gap: 2 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -207,7 +207,7 @@ const ScriptRow = memo(function ScriptRow({
                         onPress={() => act("delete", script, index)}
                         style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
                     >
-                        <Trash2 size={19} color={p.danger} strokeWidth={1.9} />
+                        <Trash2 size={19} color={p.danger} strokeWidth={2} />
                     </Tap>
                 </>
             ) : null}

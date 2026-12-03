@@ -48,7 +48,7 @@ export default function Providers() {
                         // API keys always shows, for the row that adds one.
                         g.list.length || g.title === "API keys" ? (
                             <Group key={g.title} title={g.title} note={g.title === "API keys" ? `Kept on ${m.name}, sent only to their provider.` : undefined}>
-                                {g.title === "API keys" ? <Row round icon={<Plus size={19} color={p.accent} strokeWidth={2} />} label="Add a key" tone="accent" onPress={() => router.push({ pathname: "/settings/key", params: { id: m.id } })} /> : null}
+                                {g.title === "API keys" ? <Row round icon={<Plus size={19} color={p.accent} strokeWidth={2} />} label="Add a key" tone="accentText" onPress={() => router.push({ pathname: "/settings/key", params: { id: m.id } })} /> : null}
                                 {g.list.map((pr) => (pr.agentCli ? <CliRow key={pr.id} m={m} pr={pr} /> : <KeyRow key={pr.id} m={m} pr={pr} />))}
                             </Group>
                         ) : null,

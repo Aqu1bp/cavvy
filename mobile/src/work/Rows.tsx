@@ -69,7 +69,7 @@ export function StopButton({ label, busy, onPress, disabled }: { label: string; 
 
 function KindIcon({ kind, color }: { kind: WorkRow["kind"]; color: string }) {
     const I = kind === "shell" ? SquareTerminal : kind === "monitor" ? Radar : kind === "agent" ? Bot : Workflow;
-    return <I size={20} color={color} strokeWidth={1.8} />;
+    return <I size={20} color={color} strokeWidth={2} />;
 }
 
 interface ItemProps {

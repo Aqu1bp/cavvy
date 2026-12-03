@@ -40,7 +40,7 @@ export default function Secrets() {
             <SheetHeader title="Secrets" />
             {names.map((name) => (
                 <View key={name} style={{ minHeight: 60, flexDirection: "row", alignItems: "center", gap: 14, paddingLeft: 20, paddingRight: 8 }}>
-                    <KeyRound size={19} color={p.fg2} strokeWidth={1.9} />
+                    <KeyRound size={19} color={p.fg2} strokeWidth={2} />
                     <View style={{ flex: 1, gap: 2 }}>
                         <T v="row" mono numberOfLines={1}>
                             {name}

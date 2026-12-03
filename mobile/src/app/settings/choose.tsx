@@ -81,7 +81,7 @@ function CliMachineChoice({ m, on }: { m: Machine; on: boolean }) {
         <Choice
             label={m.name}
             detail={phase === "open" ? undefined : "Not connected"}
-            icon={<Icon size={20} color={p.fg2} strokeWidth={1.8} />}
+            icon={<Icon size={20} color={p.fg2} strokeWidth={2} />}
             on={on}
             onPress={() => {
                 tick();

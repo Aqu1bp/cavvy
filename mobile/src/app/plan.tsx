@@ -50,11 +50,11 @@ export default function PlanSheet() {
                             </T>
                         ) : null}
                         <View style={{ flexDirection: "row", gap: 8 }}>
-                            <Button label="Save" icon={<Save size={17} color={p.fg} strokeWidth={1.9} />} onPress={() => openPlanForm(sessionKey, info.id, "save", true)} style={{ flex: 1 }} />
+                            <Button label="Save" icon={<Save size={17} color={p.fg} strokeWidth={2} />} onPress={() => openPlanForm(sessionKey, info.id, "save", true)} style={{ flex: 1 }} />
                             <Button
                                 kind="ink"
                                 label="New worktree"
-                                icon={<FolderGit2 size={17} color={p.inkFg} strokeWidth={1.9} />}
+                                icon={<FolderGit2 size={17} color={p.inkFg} strokeWidth={2} />}
                                 disabled={!info.git}
                                 onPress={() => openPlanForm(sessionKey, info.id, "worktree", true)}
                                 style={{ flex: 1.4 }}

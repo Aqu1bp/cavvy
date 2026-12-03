@@ -188,7 +188,7 @@ function TerminalOn({ machine, params, sessionKey }: { machine: Machine; params:
                 warn={phase !== "open" || status.phase === "away"}
                 right={
                     <Round accessibilityLabel="Close terminal" onPress={close}>
-                        <SquareX size={20} color={p.fg} strokeWidth={1.9} />
+                        <SquareX size={20} color={p.fg} strokeWidth={2} />
                     </Round>
                 }
             />
@@ -247,10 +247,10 @@ function TerminalOn({ machine, params, sessionKey }: { machine: Machine; params:
                                 .catch(() => undefined)
                         }
                     >
-                        <ClipboardPaste size={17} color={p.fg} strokeWidth={1.9} />
+                        <ClipboardPaste size={17} color={p.fg} strokeWidth={2} />
                     </Key>
                     <Key style={KEY} accessibilityLabel={focused ? "Hide keyboard" : "Keyboard"} onPress={onTap}>
-                        {focused ? <KeyboardOff size={18} color={p.fg} strokeWidth={1.9} /> : <Keyboard size={18} color={p.fg} strokeWidth={1.9} />}
+                        {focused ? <KeyboardOff size={18} color={p.fg} strokeWidth={2} /> : <Keyboard size={18} color={p.fg} strokeWidth={2} />}
                     </Key>
                 </View>
             </KeyboardStickyView>

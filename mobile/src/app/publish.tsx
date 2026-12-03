@@ -159,7 +159,7 @@ function Publish({ s }: { s: OpenSession }) {
             .catch((e: Error) => say(e.message || "Couldn't sign in", "error"));
     };
 
-    const field = { color: p.fg, fontSize: 16, paddingHorizontal: 14, borderRadius: radius.row + 6, backgroundColor: p.sheet2, borderWidth: hairline, borderColor: p.lineStrong } as const;
+    const field = { color: p.fg, fontSize: 16, paddingHorizontal: 14, borderRadius: radius.control, backgroundColor: p.base, borderWidth: hairline, borderColor: p.lineStrong } as const;
     let content: React.ReactNode;
     if (!info && !connected) content = <Note text={`${machine?.name ?? "Its machine"} isn't connected.`} />;
     else if (!info && loadError)
@@ -274,7 +274,7 @@ function Publish({ s }: { s: OpenSession }) {
                                 onPress={() => void Linking.openURL(info.compareUrl!).catch(() => say("Couldn't open it", "error"))}
                                 style={{ minHeight: 36, justifyContent: "center" }}
                             >
-                                <T v="sub" tone="accent">
+                                <T v="sub" tone="accentText">
                                     Compare on GitHub
                                 </T>
                             </Tap>
@@ -370,7 +370,7 @@ function Check({ on, label, disabled, tone, onPress }: { on: boolean; label: str
             }}
             style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 20, minHeight: 50, paddingVertical: 8 }}
         >
-            {on ? <CircleCheck size={22} color={tone === "warn" ? p.warn : p.fg} strokeWidth={1.9} /> : <Circle size={22} color={tone === "warn" ? p.warn : p.fg4} strokeWidth={1.9} />}
+            {on ? <CircleCheck size={22} color={tone === "warn" ? p.warn : p.fg} strokeWidth={2} /> : <Circle size={22} color={tone === "warn" ? p.warn : p.fg4} strokeWidth={2} />}
             <T v="row" tone={tone} style={{ flex: 1 }}>
                 {label}
             </T>

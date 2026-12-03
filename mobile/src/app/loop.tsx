@@ -52,7 +52,7 @@ export default function LoopSheet() {
                         setEmpty(!v.trim());
                     }}
                     placeholder="What to run"
-                    placeholderTextColor={p.fg4}
+                    placeholderTextColor={p.fg3}
                     accessibilityLabel="What to run"
                     style={{
                         color: p.fg,

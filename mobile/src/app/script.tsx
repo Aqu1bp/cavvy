@@ -74,7 +74,7 @@ function Editor({ s, cwd, id }: { s: OpenSession; cwd: string; id?: string }) {
             setBusy(false);
         }
     };
-    const field = { color: p.fg, fontSize: 17, paddingHorizontal: 16, height: 50, borderRadius: radius.control, backgroundColor: p.sheet2, borderWidth: hairline, borderColor: p.lineStrong };
+    const field = { color: p.fg, fontSize: 16, paddingHorizontal: 14, height: 48, borderRadius: radius.control, backgroundColor: p.base, borderWidth: hairline, borderColor: p.lineStrong };
     return (
         <View style={{ paddingHorizontal: 20, paddingTop: 4, gap: 14 }}>
             <Label text="Name" />
@@ -87,7 +87,7 @@ function Editor({ s, cwd, id }: { s: OpenSession; cwd: string; id?: string }) {
                 autoFocus={!id}
                 maxLength={SCRIPT_LIMITS.name}
                 placeholder="dev"
-                placeholderTextColor={p.fg4}
+                placeholderTextColor={p.fg3}
                 autoCapitalize="none"
                 autoCorrect={false}
                 returnKeyType="next"
@@ -103,7 +103,7 @@ function Editor({ s, cwd, id }: { s: OpenSession; cwd: string; id?: string }) {
                 }}
                 maxLength={SCRIPT_LIMITS.command}
                 placeholder="bun run dev"
-                placeholderTextColor={p.fg4}
+                placeholderTextColor={p.fg3}
                 autoCapitalize="none"
                 autoCorrect={false}
                 spellCheck={false}
@@ -126,7 +126,7 @@ function Editor({ s, cwd, id }: { s: OpenSession; cwd: string; id?: string }) {
                             onPress={() => setIcon(on ? undefined : g)}
                             style={{ width: 48, height: 48, borderRadius: 24, alignItems: "center", justifyContent: "center", backgroundColor: on ? p.ink : p.sheet2 }}
                         >
-                            <I size={20} color={on ? p.inkFg : p.fg2} strokeWidth={1.9} />
+                            <I size={20} color={on ? p.inkFg : p.fg2} strokeWidth={2} />
                         </Tap>
                     );
                 })}

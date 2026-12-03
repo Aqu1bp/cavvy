@@ -52,7 +52,7 @@ export default function Servers() {
                             return (
                                 <Row
                                     key={s.name}
-                                    round icon={<Server size={19} color={p.fg2} strokeWidth={1.8} />}
+                                    round icon={<Server size={19} color={p.fg2} strokeWidth={2} />}
                                     label={s.name}
                                     detail={[s.destination, s.cost, phone].filter(Boolean).join(" · ")}
                                     detailTone={r?.kind === "server" && r.state === "failed" ? "warn" : "fg3"}
@@ -63,7 +63,7 @@ export default function Servers() {
                                 />
                             );
                         })}
-                        <Row label="Add server" tone="accent" onPress={() => router.push({ pathname: "/settings/server-add", params: { id: m.id } })} chevron={false} />
+                        <Row label="Add server" tone="accentText" onPress={() => router.push({ pathname: "/settings/server-add", params: { id: m.id } })} chevron={false} />
                     </Group>
                 </View>
             ) : null}

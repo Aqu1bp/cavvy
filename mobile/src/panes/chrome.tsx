@@ -66,7 +66,7 @@ export function PaneTop({
     return (
         <View style={{ paddingTop: insets.top + 6, paddingBottom: 8, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 10 }}>
             <Round accessibilityLabel="Back" onPress={() => router.back()}>
-                <ChevronLeft size={24} color={p.fg} strokeWidth={2.1} style={{ marginLeft: -2 }} />
+                <ChevronLeft size={24} color={p.fg} strokeWidth={2} style={{ marginLeft: -2 }} />
             </Round>
             <View style={{ flex: 1, alignItems: "center" }}>
                 {children ??

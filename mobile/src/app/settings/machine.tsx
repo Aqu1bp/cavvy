@@ -39,7 +39,7 @@ function Body({ m }: { m: Machine }) {
     const hello = useHello(m);
     const mac = useStore(configs, (all) => all.find((c) => c.id === m.id && c.kind === "mac"));
     const go = (pathname: string) => router.push({ pathname: pathname as never, params: { id: m.id } });
-    const icon = (I: typeof Info) => <I size={19} color={p.fg2} strokeWidth={1.8} />;
+    const icon = (I: typeof Info) => <I size={19} color={p.fg2} strokeWidth={2} />;
     // Something to fix (signed out, turned away), or tries that keep failing: say why, and offer the way back.
     const stuck = st.phase === "needs-you" || (st.phase === "retrying" && st.attempt > 1);
     return (
@@ -82,7 +82,7 @@ function Body({ m }: { m: Machine }) {
                         router.dismissAll();
                     }}
                 />
-                {mac?.kind === "mac" ? <Row round icon={<Trash2 size={19} color={p.danger} strokeWidth={1.8} />} label="Forget" tone="danger" chevron={false} onPress={() => askForget(mac)} /> : null}
+                {mac?.kind === "mac" ? <Row round icon={<Trash2 size={19} color={p.danger} strokeWidth={2} />} label="Forget" tone="danger" chevron={false} onPress={() => askForget(mac)} /> : null}
             </Group>
         </Page>
     );

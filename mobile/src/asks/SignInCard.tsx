@@ -301,7 +301,7 @@ function Field(props: {
                 textContentType={props.masked ? "password" : "oneTimeCode"}
                 editable={!props.it.busy}
                 placeholder={props.placeholder}
-                placeholderTextColor={p.fg4}
+                placeholderTextColor={p.fg3}
                 returnKeyType="done"
                 onSubmitEditing={() => void submit()}
                 accessibilityLabel={props.label}
@@ -365,7 +365,7 @@ function Typed({ it, send, out }: { it: SignInInteraction; send: (a: SignInActio
                     autoCorrect={false}
                     autoComplete="off"
                     placeholder="Answer"
-                    placeholderTextColor={p.fg4}
+                    placeholderTextColor={p.fg3}
                     returnKeyType="send"
                     onSubmitEditing={() => void answer()}
                     accessibilityLabel="Answer at the prompt"

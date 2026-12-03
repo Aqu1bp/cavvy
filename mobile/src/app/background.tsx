@@ -74,7 +74,7 @@ function Watch({ s, w, online }: { s: OpenSession; w: WatchInfo; online: boolean
     const body = (
         <>
             <View style={{ width: 24, alignItems: "center" }}>
-                <GitPullRequestArrow size={20} color={p.fg2} strokeWidth={1.8} />
+                <GitPullRequestArrow size={20} color={p.fg2} strokeWidth={2} />
             </View>
             <View style={{ flex: 1, gap: 2 }}>
                 <T v="row" numberOfLines={1}>

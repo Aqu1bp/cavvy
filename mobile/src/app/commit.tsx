@@ -7,7 +7,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, View } from "react-native";
-import { TextInput } from "../ui/Input";
+import { area, TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
@@ -25,7 +25,7 @@ import { SheetHeader } from "../ui/Sheet";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { font, hairline, radius, usePalette } from "../ui/theme";
-import { Circle, CircleCheck } from "../ui/icons";
+import { Check } from "../ui/icons";
 
 const IDLE = new Store<MachineStatus>({ phase: "off", attempt: 0 });
 const UNCOMMITTED = { scope: "uncommitted" } as const;
@@ -162,10 +162,10 @@ function Commit({ s }: { s: OpenSession }) {
     else
         body = (
             <>
-                <View style={{ paddingHorizontal: 20, gap: 6, paddingBottom: 12 }}>
-                    <T v="sub" tone="fg3" numberOfLines={1}>
-                        On{" "}
-                        <T v="sub" mono tone="fg2">
+                <View style={{ paddingHorizontal: 20, gap: 6, marginTop: -6, paddingBottom: 12 }}>
+                    <T tone="fg3" numberOfLines={1} style={{ fontSize: 14, lineHeight: 19 }}>
+                        To{" "}
+                        <T mono tone="fg2" style={{ fontSize: 13, lineHeight: 19 }}>
                             {branch ?? `detached HEAD ${a.head?.sha?.slice(0, 7) ?? ""}`}
                         </T>
                     </T>
@@ -175,7 +175,7 @@ function Commit({ s }: { s: OpenSession }) {
                         </T>
                     ) : null}
                 </View>
-                <View style={{ paddingHorizontal: 16, gap: 10 }}>
+                <View style={{ paddingHorizontal: 16, gap: 12 }}>
                     <TextInput
                         key={field.n}
                         defaultValue={field.text}
@@ -187,26 +187,12 @@ function Commit({ s }: { s: OpenSession }) {
                         editable={!committing}
                         multiline
                         placeholder="Commit message"
-                        placeholderTextColor={p.fg4}
+                        placeholderTextColor={p.fg3}
                         accessibilityLabel="Commit message"
-                        style={{
-                            color: p.fg,
-                            fontSize: 16,
-                            lineHeight: 22,
-                            minHeight: 116,
-                            maxHeight: 240,
-                            paddingHorizontal: 14,
-                            paddingTop: 12,
-                            paddingBottom: 12,
-                            borderRadius: radius.row + 6,
-                            backgroundColor: p.sheet2,
-                            borderWidth: hairline,
-                            borderColor: p.lineStrong,
-                            textAlignVertical: "top",
-                        }}
+                        style={[area(p), { minHeight: 104, maxHeight: 240 }]}
                     />
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                        <Button label={gen.busy ? "Generating…" : "Generate message"} busy={gen.busy} disabled={!ready || committing} onPress={() => void generate()} />
+                        <Button size="sm" label={gen.busy ? "Generating…" : "Generate message"} busy={gen.busy} disabled={!ready || committing} onPress={() => void generate()} />
                         {gen.model && !gen.error ? (
                             <T v="meta" tone="fg3" numberOfLines={2} style={{ flex: 1 }}>
                                 Drafted by {gen.model}.
@@ -220,8 +206,8 @@ function Commit({ s }: { s: OpenSession }) {
                     ) : null}
                     {error ? (
                         <Well>
-                            <ScrollView nestedScrollEnabled style={{ maxHeight: 220 }} contentContainerStyle={{ padding: 12 }}>
-                                <T selectable accessibilityRole="alert" style={{ fontFamily: font.mono, fontSize: 12.5, lineHeight: 18, color: p.danger }}>
+                            <ScrollView nestedScrollEnabled style={{ maxHeight: 220 }} contentContainerStyle={{ paddingHorizontal: 13, paddingVertical: 12 }}>
+                                <T selectable accessibilityRole="alert" style={{ fontFamily: font.mono, fontSize: 12, lineHeight: 19, color: p.danger }}>
                                     {error}
                                 </T>
                             </ScrollView>
@@ -243,7 +229,7 @@ function Commit({ s }: { s: OpenSession }) {
                     ) : null}
                     <Button kind="ink" size="lg" label={committing ? "Committing…" : "Commit"} busy={committing} disabled={!ready || !hasText || busy} onPress={() => void commit()} />
                 </View>
-                <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingTop: 22, paddingBottom: 4 }}>
+                <T v="label" tone="fg3" accessibilityRole="header" style={{ marginHorizontal: 20, marginTop: 22, marginBottom: 4 }}>
                     Files
                 </T>
                 <Files files={files} unpicked={unpicked} disabled={committing} onToggle={toggle} />
@@ -269,7 +255,7 @@ function Commit({ s }: { s: OpenSession }) {
 
 function Note({ text }: { text: string }) {
     return (
-        <T v="sub" tone="fg3" selectable style={{ paddingHorizontal: 20, paddingVertical: 14 }}>
+        <T v="small" tone="fg3" selectable style={{ paddingHorizontal: 20, paddingVertical: 14 }}>
             {text}
         </T>
     );
@@ -296,15 +282,17 @@ const FileChoice = memo(function FileChoice({ f, on, disabled, onToggle }: { f: 
             accessibilityState={{ checked: on, disabled }}
             disabled={disabled}
             onPress={() => onToggle(f)}
-            style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 20, minHeight: 56, paddingVertical: 8 }}
+            style={{ flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 8, paddingHorizontal: 12, minHeight: 50, paddingVertical: 6, borderRadius: radius.row }}
         >
-            {on ? <CircleCheck size={22} color={p.fg} strokeWidth={1.9} /> : <Circle size={22} color={p.fg4} strokeWidth={1.9} />}
-            <View style={{ flex: 1, gap: 1 }}>
-                <T v="row" numberOfLines={1} tone={on ? "fg" : "fg3"}>
+            <View style={{ width: 22, height: 22, borderRadius: 7, borderWidth: 1.5, borderColor: on ? p.accent : p.lineStrong, backgroundColor: on ? p.accent : undefined, alignItems: "center", justifyContent: "center" }}>
+                {on ? <Check size={14} color={p.scheme === "dark" ? p.base : "#ffffff"} strokeWidth={3} /> : null}
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+                <T mono weight="600" numberOfLines={1} style={{ fontSize: 14, lineHeight: 19, color: on ? p.fg : p.fg3 }}>
                     {nameOf(f.path)}
                 </T>
                 {detail ? (
-                    <T v="meta" tone="fg3" numberOfLines={1}>
+                    <T mono tone="fg3" numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 17 }}>
                         {detail}
                     </T>
                 ) : null}

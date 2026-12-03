@@ -135,7 +135,7 @@ export default function NewWorktree() {
                         spellCheck={false}
                         maxLength={200}
                         placeholder="feature/my-change"
-                        placeholderTextColor={p.fg4}
+                        placeholderTextColor={p.fg3}
                         returnKeyType="go"
                         onSubmitEditing={() => void create()}
                         accessibilityLabel="Branch name"
@@ -158,7 +158,7 @@ export default function NewWorktree() {
                         spellCheck={false}
                         maxLength={200}
                         placeholder="HEAD"
-                        placeholderTextColor={p.fg4}
+                        placeholderTextColor={p.fg3}
                         accessibilityLabel="Base"
                         style={input}
                     />

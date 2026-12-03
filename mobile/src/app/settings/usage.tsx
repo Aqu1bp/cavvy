@@ -224,7 +224,7 @@ function Summary({ m, days, metric, refresh, onLonger }: { m: Machine; days: Usa
     if (error && !data)
         return (
             <Group note={error}>
-                <Row label="Try again" tone="accent" onPress={() => setAgain((n) => n + 1)} chevron={false} />
+                <Row label="Try again" tone="accentText" onPress={() => setAgain((n) => n + 1)} chevron={false} />
             </Group>
         );
     if (!data) return open ? <Quiet /> : null;
@@ -237,7 +237,7 @@ function Summary({ m, days, metric, refresh, onLonger }: { m: Machine; days: Usa
             {data.rows.length ? (
                 <Dashboard data={data} metric={metric} providers={providers} />
             ) : (
-                <Group note={emptyText(data)}>{!data.truncated && data.days < 90 ? <Row label="Show the last 90 days" tone="accent" onPress={onLonger} chevron={false} /> : null}</Group>
+                <Group note={emptyText(data)}>{!data.truncated && data.days < 90 ? <Row label="Show the last 90 days" tone="accentText" onPress={onLonger} chevron={false} /> : null}</Group>
             )}
         </View>
     );

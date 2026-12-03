@@ -238,7 +238,7 @@ function Row({ x, on, onPress }: { x: McpServerInfo; on: boolean; onPress: () =>
             onPress={onPress}
             style={{ minHeight: 60, paddingHorizontal: 20, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 14 }}
         >
-            <Plug size={19} color={p.fg2} strokeWidth={1.9} />
+            <Plug size={19} color={p.fg2} strokeWidth={2} />
             <View style={{ flex: 1, gap: 2 }}>
                 <T v="row" numberOfLines={1}>
                     {x.label}
@@ -411,14 +411,14 @@ function Finish({ s, busy, again, done }: { s: OpenSession; busy: boolean; again
                     setReady(!!t.trim());
                 }}
                 placeholder="Page address"
-                placeholderTextColor={p.fg4}
+                placeholderTextColor={p.fg3}
                 autoCapitalize="none"
                 autoCorrect={false}
                 keyboardType="url"
                 returnKeyType="done"
                 onSubmitEditing={() => void finish()}
                 accessibilityLabel="Page address"
-                style={{ color: p.fg, fontSize: 16, paddingHorizontal: 14, height: 46, borderRadius: radius.control, backgroundColor: p.sheet2, borderWidth: hairline, borderColor: p.lineStrong }}
+                style={{ color: p.fg, fontSize: 16, paddingHorizontal: 14, height: 46, borderRadius: radius.control, backgroundColor: p.base, borderWidth: hairline, borderColor: p.lineStrong }}
             />
             {problem ? (
                 <T v="small" tone="danger">

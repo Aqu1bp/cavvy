@@ -212,13 +212,13 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
                 <View style={{ position: "absolute", bottom: insets.bottom + 10, left: 0, right: 0, alignItems: "center" }} pointerEvents="box-none">
                     <Capsule>
                         <CapsuleButton accessibilityLabel="Previous file" disabled={i <= 0} onPress={() => go(files[i - 1])}>
-                            <ChevronLeft size={22} color={i <= 0 ? p.fg4 : p.fg} strokeWidth={2.1} />
+                            <ChevronLeft size={22} color={i <= 0 ? p.fg4 : p.fg} strokeWidth={2} />
                         </CapsuleButton>
                         <T v="sub" tone="fg2" style={{ minWidth: 64, textAlign: "center" }}>
                             {i + 1} of {files.length}
                         </T>
                         <CapsuleButton accessibilityLabel="Next file" disabled={i >= files.length - 1} onPress={() => go(files[i + 1])}>
-                            <ChevronRight size={22} color={i >= files.length - 1 ? p.fg4 : p.fg} strokeWidth={2.1} />
+                            <ChevronRight size={22} color={i >= files.length - 1 ? p.fg4 : p.fg} strokeWidth={2} />
                         </CapsuleButton>
                     </Capsule>
                 </View>
