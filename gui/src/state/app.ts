@@ -1707,6 +1707,8 @@ export async function refreshSessions() {
         setApp("sessionsError", true);
         throw e;
     });
+    // With rows to check against the session on screen, the check that they agree starts (lib/row-check.ts: once, as it loads).
+    void import("../lib/row-check");
     // A list confirms a missed restore, but cannot undo a deletion that happened
     // while either request was in flight (including a second deletion after Undo).
     const [list, archived] = lists.map((rows) => rows.filter((s) => !deleted.has(s.id) || deleted.get(s.id) === markers.get(s.id)).map(own)) as typeof lists;

@@ -330,6 +330,14 @@ describe("where problems come from", () => {
     }, 30_000);
 });
 
+describe("what the window shows that isn't so", () => {
+    test("a sidebar row left behind by its session is kept once it's lasted, with what each hop says; one that catches up isn't", async () => {
+        const proc = Bun.spawn([process.execPath, "--no-env-file", "--conditions=browser", join(import.meta.dir, "fixtures", "gui-row-check.ts")], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+        const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+        expect({ code, out, err: code ? err : "" }).toEqual({ code: 0, out: "ok", err: "" });
+    }, 30_000);
+});
+
 describe("the desktop app's own process", () => {
     test("its failures, the window's, and the console's word only where the page hasn't told it itself", async () => {
         const home = join(tempDir("cavvy-problems-app-"), "home");

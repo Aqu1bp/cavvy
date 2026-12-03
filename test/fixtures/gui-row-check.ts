@@ -1,0 +1,111 @@
+// The sidebar row of the session on screen against the session itself (gui/src/lib/row-check.ts), with the window's
+// real state and stood-in servers: this computer's Cavvy, and box's. A row left behind is kept as a problem once
+// it's lasted, with what each hop says; one that catches up in time isn't. Prints what the app was told.
+import assert from "node:assert/strict";
+import { Socket } from "../helpers/gui-socket";
+
+const told: string[] = [];
+const store = new Map<string, string>();
+// The check waits ten seconds: here, a moment.
+const realTimeout = setTimeout;
+const WAIT = 60;
+Object.assign(globalThis, {
+    setTimeout: (f: (...a: unknown[]) => void, ms?: number, ...a: unknown[]) => realTimeout(f, ms === 10_000 ? WAIT : ms, ...a),
+    requestAnimationFrame: (f: (t: number) => void) => realTimeout(() => f(performance.now()), 0),
+    cancelAnimationFrame: (t: ReturnType<typeof setTimeout>) => clearTimeout(t),
+    sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) },
+    location: { reload() {}, hash: "", href: "http://test/", search: "" },
+    window: Object.assign(new EventTarget(), {
+        cavvyDesktop: new Proxy({ sidecarInfo: async () => ({ port: 1, token: "local-token" }), problem: (p: { message: string }) => void told.push(p.message) } as Record<string, unknown>, { get: (t, k) => (typeof k === "string" && !(k in t) ? () => () => {} : t[k as string]) }),
+    }),
+    document: Object.assign(new EventTarget(), { hidden: false, visibilityState: "visible", documentElement: { dataset: {}, style: { setProperty() {} } }, querySelector: () => null }),
+});
+
+const summary = (id: string, o: object = {}) => ({ id, cwd: "/srv/app", projectName: "app", title: id, createdAt: 1, updatedAt: 1, messages: 1, status: "idle", pinned: false, archived: false, settled: false, live: false, ...o });
+const snapshot = (id: string, status: string) => ({ seq: 0, epoch: "e", state: { id, cwd: "/srv/app", busy: status === "running", status, interactions: [] }, turns: [{ id: `${id}-t`, status: "done", startedAt: 1, prompt: { text: "hi" }, blocks: [] }], agents: [] });
+
+/** How box's Cavvy lists its session, and what this computer's Cavvy holds of it. */
+const boxLists = "running";
+const held = "idle";
+
+class ServerSocket extends Socket {
+    url: string;
+    constructor(url: string) {
+        super();
+        this.url = String(url);
+        queueMicrotask(() => this.open());
+    }
+    send(raw: string) {
+        super.send(raw);
+        const { id, method, params } = JSON.parse(raw);
+        const reply = (result: unknown) => queueMicrotask(() => this.message({ id, result }));
+        const onBox = this.url.includes("box");
+        if (method === "hello") reply({});
+        else if (method === "sessions.list") reply(params?.archived ? [] : onBox ? [summary("b1", { status: boxLists })] : [summary("l1")]);
+        else if (method === "servers.connect") reply({ status: "connected", url: "ws://box.test/ws", token: "box-token" });
+        else if (method === "servers.overview") reply({ machines: [{ name: "box", state: "connected", sessions: [summary("b1", { status: held })] }] });
+        else if (method === "session.open") reply(snapshot(params.id, params.id === "b1" ? "running" : "idle"));
+        else if (method === "models.list") reply([]);
+        else if (method === "settings.get") reply({});
+        else reply(null);
+    }
+}
+globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
+const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
+const wait = (ms: number) => new Promise((r) => realTimeout(r, ms));
+
+const { start, rpc, app, activate, handleFor, upsertSession } = await import("../../gui/src/state/app");
+Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
+const { rowProblem } = await import("../../gui/src/lib/row-check");
+const boxRow = (status: string) => upsertSession(summary("b1", { machine: "box", status }) as never);
+
+try {
+    assert.equal(
+        rowProblem({ row: "idle", session: "running", seconds: 10, on: "a server", rowIsThere: false, there: null, held: { status: null, link: "unreachable" } }),
+        "the row says idle while the open session says running\nfor 10 s or more, in a session on a server\nthe row is that machine's: no\nthat machine's own list says: not listed\nthis computer's Cavvy holds: not listed (server unreachable)",
+    );
+    assert.equal(rowProblem({ row: "running", session: "idle", seconds: 10, on: "this computer" }), "the row says running while the open session says idle\nfor 10 s or more, in a session on this computer\nthat machine's own list says: no answer");
+
+    start();
+    await settle();
+    // Box's session, listed as done, opened in the window: it's working (a turn started, and the row wasn't told).
+    boxRow("idle");
+    await settle();
+    await activate("b1");
+    await settle();
+    assert.equal(app.activeId, "b1");
+    assert.equal(handleFor("b1")?.view.state.status, "running");
+    assert.equal(app.sessions.find((s) => s.id === "b1")?.status, "idle");
+
+    // Told in time, as nearly always: nothing to keep.
+    await wait(WAIT / 3);
+    boxRow("running");
+    await wait(WAIT * 3);
+    assert.deepEqual(told, []);
+
+    // Left behind again, and it lasts: kept once, with what the row's machine and this computer's Cavvy say.
+    boxRow("idle");
+    await wait(WAIT * 4);
+    await settle();
+    assert.deepEqual(told, ["Sidebar: the row says idle while the open session says running\nfor 10 s or more, in a session on a server\nthe row is that machine's: yes\nthat machine's own list says: running\nthis computer's Cavvy holds: idle (server connected)"]);
+    // Still wrong, and still the same thing: not kept again and again.
+    await wait(WAIT * 4);
+    assert.equal(told.length, 1);
+
+    // One of this computer's sessions: its row says working, it says it's done. Nothing watches it but its own Cavvy.
+    told.length = 0;
+    boxRow("running");
+    await activate("l1");
+    await settle();
+    await wait(WAIT * 3);
+    assert.deepEqual(told, []);
+    upsertSession(summary("l1", { status: "running" }) as never);
+    await wait(WAIT * 4);
+    await settle();
+    assert.deepEqual(told, ["Sidebar: the row says running while the open session says idle\nfor 10 s or more, in a session on this computer\nthe row is that machine's: yes\nthat machine's own list says: idle"]);
+    process.stdout.write("ok");
+    process.exit(0);
+} catch (e) {
+    console.error(e);
+    process.exit(1);
+}
