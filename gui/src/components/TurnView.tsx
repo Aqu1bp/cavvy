@@ -333,7 +333,7 @@ function Shell(p: { block: ShellBlock }) {
 }
 
 /** `pathToken`: the name hides a registered value (GitFileDiff.pathToken): reviewed and opened by it. */
-type Changed = { path: string; status: Diff["status"]; added: number; removed: number; line?: number; pathToken?: string; since?: "changed" | "gone" };
+type Changed = { path: string; status: Diff["status"]; added: number; removed: number; line?: number; pathToken?: string; since?: "changed" | "gone"; /** Moved: its old name. */ from?: string; change?: string };
 
 /** What a finished turn changed, file by file (its edits' diffs, added up), with where the first edit landed. */
 function turnChanges(t: Turn): Changed[] {
@@ -488,6 +488,9 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                             </Show>
                                             <Show when={f.status === "deleted"}>
                                                 <span class="tag">deleted</span>
+                                            </Show>
+                                            <Show when={f.change === "renamed" && f.from}>
+                                                <span class="tag" title={`Renamed from ${f.from}`}>renamed</span>
                                             </Show>
                                             {/* Committed on a branch the folder then left: not there as the turn left it. */}
                                             <Show when={f.since}>{(since) => <span class="tag">{since() === "gone" ? "not in folder" : "changed since"}</span>}</Show>
