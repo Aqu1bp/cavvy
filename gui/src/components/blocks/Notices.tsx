@@ -272,21 +272,14 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     const current = () => p.state && (p.state.accounts?.[p.provider] ?? "default") === p.accountId && p.state.model?.provider === p.provider;
     // A memo: it reads the clock, and what follows should run when its answer changes, not at each tick.
     const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));
-    // How often the CLI's accounts, as the app lists them, have changed: one added or signed in while the card is up
-    // (Settings) is offered too. Their first listing isn't a change (the card has asked by then).
-    let known: string | undefined;
-    const news = createMemo((n: number) => {
-        // A named instance (codex@work) has its CLI's accounts.
-        const all = app.providers.find((x) => x.id === p.provider.split("@")[0])?.agentCli?.accounts;
-        const key = all && JSON.stringify(all.map((a) => [a.id, a.name, a.signedIn]));
-        const changed = known !== undefined && key !== undefined && key !== known;
-        known = key ?? known;
-        return changed ? n + 1 : n;
-    }, 0);
+    // The CLI's accounts as the app lists them, once it has (a named instance, codex@work, has its CLI's): one added or
+    // signed in while the card is up (Settings) is offered too.
+    // (JSON.stringify gives undefined for a list not there yet.)
+    const listed = createMemo(() => JSON.stringify(app.providers.find((x) => x.id === p.provider.split("@")[0])?.agentCli?.accounts?.map((a) => [a.id, a.name, a.signedIn])));
     // Asked each time the card has something to offer, and when those accounts change (as the plan meter asks once a
-    // limit is reached): only a signed-in account helps.
+    // limit is reached): only a signed-in account helps. A window that has just loaded asks once it has them.
     createEffect(
-        on(() => live() && news() + 1, (on) => {
+        on(() => live() && listed(), (on) => {
             if (!on) return;
             let active = true;
             void rpc

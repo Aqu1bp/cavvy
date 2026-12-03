@@ -121,20 +121,21 @@ test("an account added or signed in while the card is up is asked about once, an
     } finally { m.dispose(); }
 });
 
-test("the app's first listing of the accounts, after the card is drawn, isn't asked about", async () => {
+test("in a window that has just loaded, the card asks once the app has the accounts, and once only", async () => {
     const slow = Promise.withResolvers<unknown>();
     const m = mount({ resetsAt: NOW + HOUR }, [slow.promise, [...ACCOUNTS, account("home", "Home")]], null);
     try {
-        await settle();
-        expect(m.asks).toHaveLength(1);
-        // The window has just loaded: the card is drawn before the app has its providers.
+        // The card is drawn before the app has its providers.
+        await m.tick(2);
+        expect(m.asks).toHaveLength(0);
+        expect(m.offers()).toEqual(["Continue after the limit resets"]);
         m.setListed(ACCOUNTS);
         await m.tick(2);
         slow.resolve(ACCOUNTS);
         await settle();
         expect(m.asks).toHaveLength(1);
         expect(m.offers()).toEqual(["Use Work account", "Continue after the limit resets"]);
-        // A change after that is one.
+        // A change after that is asked about.
         m.setListed([...ACCOUNTS, account("home", "Home")]);
         await m.tick(2);
         expect(m.asks).toHaveLength(2);
