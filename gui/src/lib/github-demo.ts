@@ -954,6 +954,7 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
                 break;
             }
             case "reply": {
+                if (!a.review && p.pendingReview) refuse("You have a review in progress: add the reply to it.", "conflict");
                 const t = p.threads.find((x) => x.id === a.thread) ?? refuse("That thread is gone.", "not_found");
                 t.comments.push({ ...comment(ME, a.body, Date.now()), ...(a.review ? { pending: true } : {}) });
                 if (a.review && p.pendingReview) p.pendingReview.comments++;
@@ -964,15 +965,17 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
                 if (t) Object.assign(t, { resolved: a.resolved, resolvedBy: a.resolved ? ME : undefined });
                 break;
             }
+            case "lineComment":
             case "draft": {
-                if (a.now && p.pendingReview) refuse("You have a review in progress: add this to it, or submit it first.", "conflict");
+                const now = a.kind === "lineComment";
+                if (now && p.pendingReview) refuse("You have a review in progress: add this to it, or submit it first.", "conflict");
                 const file = p.files.find((f) => f.path === a.path) ?? refuse(`${a.path} isn't in this pull request.`, "invalid");
                 const lines = hunksOf(file.old, file.edits, 3).hunks.flatMap((h) => h.lines);
                 const at = lines.findIndex((l) => (a.side === "old" ? l.t !== "add" && l.a === a.line : l.t !== "del" && l.b === a.line));
                 const tail = a.subject === "file" ? "" : `@@ -1,1 +1,1 @@\n${lines.slice(Math.max(0, at - 3), at + 1).map((l) => (l.t === "add" ? "+" : l.t === "del" ? "-" : " ") + l.text).join("\n")}`;
-                const t: GhThread = { id: id("T"), path: a.path, subject: a.subject, line: a.line, startLine: a.startLine, side: a.side ?? "new", startSide: a.startSide, originalLine: a.line, diffHunk: tail, resolved: false, outdated: false, canResolve: true, canUnresolve: true, canReply: true, comments: [{ ...comment(ME, a.body, Date.now()), ...(a.now ? {} : { pending: true }) }] };
+                const t: GhThread = { id: id("T"), path: a.path, subject: a.subject, line: a.line, startLine: a.startLine, side: a.side ?? "new", startSide: a.startSide, originalLine: a.line, diffHunk: tail, resolved: false, outdated: false, canResolve: true, canUnresolve: true, canReply: true, comments: [{ ...comment(ME, a.body, Date.now()), ...(now ? {} : { pending: true }) }] };
                 p.threads.push(t);
-                if (a.now) say({ kind: "review", id: id("R"), author: ME, state: "commented", body: "", at: Date.now(), threads: [t.id], canEdit: true });
+                if (now) say({ kind: "review", id: id("R"), author: ME, state: "commented", body: "", at: Date.now(), threads: [t.id], canEdit: true });
                 else p.pendingReview = { id: p.pendingReview?.id ?? id("PRR"), comments: (p.pendingReview?.comments ?? 0) + 1, at: p.pendingReview?.at ?? Date.now(), sha: p.pendingReview?.sha ?? a.head };
                 break;
             }

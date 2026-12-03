@@ -45,7 +45,8 @@ function sendLocal(view: PrView, key: string, head: string, d: Omit<LocalDraft, 
     const draft: LocalDraft = { ...d, id, status: "saving" };
     setLocals(key, (list) => [...(list ?? []).filter((x) => x.id !== id), draft]);
     const { path, subject, line, side, startLine, startSide, body, now } = draft;
-    void view.act({ kind: "draft", path, subject, body, head, ...(line !== undefined ? { line, side } : {}), ...(startLine !== undefined ? { startLine, startSide } : {}), ...(now ? { now: true } : {}) }).then(
+    // Posted at once on its own, or added to the review (which is started if there's none).
+    void view.act({ kind: now ? "lineComment" : "draft", path, subject, body, head, ...(line !== undefined ? { line, side } : {}), ...(startLine !== undefined ? { startLine, startSide } : {}) }).then(
         () => setLocals(key, (list) => (list ?? []).filter((x) => x.id !== id)),
         (e) => setLocals(key, (x) => x.id === id, { status: "failed", error: failureOf(e).message }),
     );

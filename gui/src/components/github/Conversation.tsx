@@ -249,9 +249,11 @@ export function ThreadCard(p: { thread: GhThread; inline?: boolean }) {
                             placeholder="Reply"
                             autofocus
                             onCancel={() => setReplying(false)}
+                            // With a review of yours in progress GitHub takes a reply only into it.
                             buttons={[
-                                ...(pending() ? [{ label: "Add to review", run: async (body: string) => (await view.act({ kind: "reply", thread: t().id, body, review: true }), setReplying(false)) }] : []),
-                                { label: "Reply", primary: true, run: async (body: string) => (await view.act({ kind: "reply", thread: t().id, body }), setReplying(false)) },
+                                pending()
+                                    ? { label: "Add to review", primary: true, title: "Waits in your review until you submit it", run: async (body: string) => (await view.act({ kind: "reply", thread: t().id, body, review: true }), setReplying(false)) }
+                                    : { label: "Reply", primary: true, run: async (body: string) => (await view.act({ kind: "reply", thread: t().id, body }), setReplying(false)) },
                             ]}
                         />
                     </Show>

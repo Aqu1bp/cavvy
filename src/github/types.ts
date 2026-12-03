@@ -504,14 +504,19 @@ export type GhPrAction =
     | { kind: "comment"; body: string }
     | { kind: "editComment"; id: string; body: string }
     | { kind: "deleteComment"; id: string }
-    /** `review`: into the viewer's pending review rather than posted at once (GitHub's "Add to review"). */
+    /**
+     * `review`: into the viewer's pending review rather than posted at once (GitHub's "Add to review"). Without it,
+     * refused with `conflict` while the viewer has a pending review (GitHub would put it in the review).
+     */
     | { kind: "reply"; thread: string; body: string; review?: boolean }
     | { kind: "resolve"; thread: string; resolved: boolean }
+    /** A comment in the viewer's pending review, which is started if there's none. */
+    | { kind: "draft"; path: string; subject: "line" | "file"; line?: number; side?: GhDiffSide; startLine?: number; startSide?: GhDiffSide; body: string; head: string }
     /**
-     * A comment in the viewer's pending review, which is started if there's none. `now`: posted at once on its own
-     * instead (GitHub's "Add single comment"); refused with `conflict` while the viewer has a pending review.
+     * A line or file comment posted at once, on its own ("Comment now"). Refused with `conflict` while the viewer has a
+     * pending review: GitHub then takes new line comments and replies only into that review.
      */
-    | { kind: "draft"; path: string; subject: "line" | "file"; line?: number; side?: GhDiffSide; startLine?: number; startSide?: GhDiffSide; body: string; head: string; now?: boolean }
+    | { kind: "lineComment"; path: string; subject: "line" | "file"; line?: number; side?: GhDiffSide; startLine?: number; startSide?: GhDiffSide; body: string; head: string }
     | { kind: "submitReview"; event: GhReviewEvent; body?: string; head: string }
     | { kind: "discardReview" }
     /** Logins; a team as "org/slug". */
