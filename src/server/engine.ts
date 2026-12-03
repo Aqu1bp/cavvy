@@ -39,7 +39,7 @@ import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
 import { isFollowUp } from "../agent/queue-store";
-import { loadCustomCommands, pluginCommandFor, slashCommand, type CustomCommand } from "../commands/custom";
+import { loadCustomCommands, slashCommand, type CustomCommand } from "../commands/custom";
 import { loadSkills, sameSkills, type Skill } from "../agent/skills";
 import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
@@ -77,6 +77,7 @@ import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files
 import { maskKey, redact, redactPrefix } from "../util/redact";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
+import { commandRunner, realFolder, type CommandRunner } from "./command-runner";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -879,12 +880,38 @@ export class Engine {
         for (const c of this.clients) c.send(ev);
     }
 
+    /** By the folder's real path: the same list whichever path it was opened by. */
     cliCommandsReported(provider: string, cwd: string, names: string[]) {
-        this.cliCommandNames.set(`${provider}:${resolve(cwd)}`, new Set(names));
+        this.cliCommandNames.set(`${provider}:${realFolder(cwd)}`, new Set(names));
     }
 
     cliCommands(provider: string | undefined, cwd: string): ReadonlySet<string> | undefined {
-        return provider ? this.cliCommandNames.get(`${provider}:${resolve(cwd)}`) : undefined;
+        return provider ? this.cliCommandNames.get(`${provider}:${realFolder(cwd)}`) : undefined;
+    }
+
+    /** What Claude Code listed predates a plugin change: it runs the plugins' commands now enabled too. */
+    private relistPluginCommands() {
+        const byFolder = new Map([...this.workspaces.values()].map((ws) => [realFolder(ws.cwd), ws]));
+        for (const [key, names] of this.cliCommandNames) {
+            const ws = byFolder.get(key.slice(key.indexOf(":") + 1));
+            if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
+        }
+    }
+
+    /**
+     * Who runs /`name` for a session in `where` (its workspace, or a folder no session has open) on `provider`
+     * (commandRunner): a session's send, session.create and Home's check all go by it.
+     */
+    commandRunner(where: Workspace | string, provider: string | undefined, name: string): CommandRunner | undefined {
+        const cwd = typeof where === "string" ? resolve(where) : where.cwd;
+        const ws = typeof where === "string" ? this.workspaces.get(cwd) : where;
+        return commandRunner(name, {
+            provider,
+            commands: ws?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)),
+            skills: ws?.freshSkills() ?? this.homeSkills(cwd),
+            prompts: name.startsWith("mcp__") ? (ws?.mcp.promptCommands() ?? []).map((p) => p.command) : [],
+            cli: this.cliCommands(provider, cwd),
+        });
     }
 
     /** The session's simulator changed: the windows that have it open hear of it. */
@@ -1137,10 +1164,7 @@ export class Engine {
                                 .catch(() => undefined),
                         ),
                     );
-                    for (const [key, names] of this.cliCommandNames) {
-                        const ws = this.workspaces.get(key.slice(key.indexOf(":") + 1));
-                        if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
-                    }
+                    this.relistPluginCommands();
                 }
                 if (!nothing && (!r || r.providersChanged || r.keysChanged || r.accountsAdded)) {
                     forgetCachedKeys();
@@ -1220,11 +1244,7 @@ export class Engine {
                     .then(() => restart && ws.mcp.restartWhere(restart))
                     .catch(() => undefined);
             }
-            // What Claude Code listed predates the change: it runs the plugins' commands now enabled too.
-            for (const [key, names] of this.cliCommandNames) {
-                const ws = this.workspaces.get(key.slice(key.indexOf(":") + 1));
-                if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
-            }
+            this.relistPluginCommands();
         }
         const message = r.lines.map((l) => l.trim()).filter(Boolean).join("\n");
         if (!r.ok) throw new RpcError(message || "That didn't work.", "plugin");
@@ -4538,16 +4558,13 @@ export class Engine {
         return usable(model && modelRef(model));
     }
 
-    /** The commands there are in `cwd` for `provider`'s sessions; `command` among them, or unknown_command. */
+    /**
+     * The commands the menus list in `cwd` for `provider`'s sessions, the apps' own among them; unknown_command when
+     * `command` is one nobody would run for a session there (commandRunner), as its send would say.
+     */
     private checkCommand(cwd: string, provider: string | undefined, command: string | undefined): CommandInfo[] {
-        const commands = this.commandsFor(cwd, provider);
-        // An uninitialized Claude Code workspace resolves its own skills, just as session.send does.
-        // A bare /name may be a plugin's command (/plugin:name) when only one plugin has it.
-        const plugin = () => pluginCommandFor(this.workspaces.get(cwd)?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)), command!);
-        if (command && !commands.some((c) => c.name === command) && !(baseCli(provider) === "claude-code" && this.cliCommands(provider, cwd) === undefined) && !plugin()) {
-            throw new RpcError(`Unknown command /${command}`, "unknown_command");
-        }
-        return commands;
+        if (command && !this.commandRunner(cwd, provider, command)) throw new RpcError(`Unknown command /${command}`, "unknown_command");
+        return this.commandsFor(cwd, provider);
     }
 
     private homeSkillCache = new Map<string, { at: number; skills: Skill[] }>();
