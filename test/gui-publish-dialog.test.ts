@@ -15,7 +15,7 @@ function dialog(info = defaults, read?: () => Promise<unknown>, prText?: () => P
         createEffect: (effect: () => unknown) => effects.push(effect),
         on: (read: () => unknown, effect: (value: unknown) => unknown) => () => effect(read()),
         rpc: { call: async (method: string, params: unknown) => { calls.push({ method, params }); return method === "session.gitPublishInfo" ? read ? read() : info : method === "session.gitPrText" ? prText!() : method === "session.gitPublish" && publish ? publish() : { pr: { number: 7, url: "https://github.com/example/project/pull/7" }, ...((params as { action?: string }).action === "pr" ? { created: true } : {}) }; } },
-        toast(...args: any[]) { toasts.push(args); }, handleFor: () => ({}), commitUnavailable: () => blocked, refreshGitChanges() {}, openExternal(url: string) { opened.push(url); }, setGithubPage(to: unknown) { reviewed.push(to); }, takeFocus() {},
+        toast(...args: any[]) { toasts.push(args); }, handleFor: () => ({ view: { state: { cwd: "/work/project" } } }), commitUnavailable: () => blocked, refreshGitChanges() {}, openExternal(url: string) { opened.push(url); }, setGithubPage(to: unknown) { reviewed.push(to); }, takeFocus() {},
         // The desktop app's window.open opens nothing (it returns null); a browser's gives the tab.
         window: { open: () => (browserTab.opens = (browserTab.opens ?? 0) + 1, browserTab.next ?? null) },
         Dialog: "Dialog", Spinner: "Spinner", Show: "Show", React: { Fragment: "Fragment" }, node,
@@ -95,7 +95,7 @@ test("PR click uses edited title, body, base and draft without auto-publishing",
     action.run();
     expect(again.opened).toEqual(["https://github.com/example/project/pull/7"]);
     review.run();
-    expect(again.reviewed.at(-1)).toMatchObject({ kind: "pr", number: 7 });
+    expect(again.reviewed.at(-1)).toMatchObject({ kind: "pr", number: 7, cwd: "/work/project" });
 });
 
 test("a branch with an open pull request only pushes: no form for a title that wouldn't be used, no \"Created\"", async () => {
