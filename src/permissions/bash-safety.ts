@@ -2529,6 +2529,121 @@ function claudeConfigIn(text: string): boolean {
 // `git config` keys that make later read-only git commands run programs.
 const GIT_EXEC_CONFIG = /\bgit\b[^|;&\n]*\bconfig\b[^|;&\n]*\b(core\.(fsmonitor|pager|editor|sshcommand|hookspath|askpass)|diff\.[^\s=]*(external|textconv|command)|filter\.|alias\.|credential\.|gpg\.|sequence\.editor|uploadpack\.|merge\.[^\s=]*driver|include\.|includeif\.)/i;
 
+/**
+ * A gh call that merges a pull request (or turns auto-merge on), or approves or requests changes on one: what auto mode
+ * asks the user about every time, as it does for the agent's own MergePullRequest and ReviewPullRequest. gh's API
+ * calls count when their words say so (a GraphQL mutation by name, a merge path, a review verdict); one that reads its
+ * request from a file can't be told.
+ */
+export function ghMergesOrReviews(cmd: string, cwd?: string): string | undefined {
+    for (const { programs } of commandsWithDirs(cmd, cwd)) {
+        for (const argv of programs) {
+            if (!runs(argv[0], "gh")) continue;
+            const words = argv.slice(1);
+            const sub = (after: string) => words.slice(words.indexOf(after) + 1).find((w) => !w.startsWith("-"));
+            if (words.includes("pr")) {
+                const what = sub("pr");
+                if (what === "merge") return "merges a pull request";
+                if (what === "review" && reviewVerdict(words.slice(words.indexOf("review") + 1))) return "approves or requests changes on a pull request";
+            }
+            if (words.includes("api")) {
+                const text = words.join(" ");
+                if (/\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b/.test(text)) return "merges a pull request";
+                // The REST merge is a PUT; a GET of the same path only says whether it's merged.
+                if (/\/pulls\/[^\s/]+\/merge\b/i.test(text) && apiMethod(words) === "PUT") return "merges a pull request";
+                if (/review/i.test(text) && /\b(APPROVE|REQUEST_CHANGES)\b/.test(text)) return "approves or requests changes on a pull request";
+            }
+        }
+    }
+    return undefined;
+}
+
+/** A boolean flag's value as pflag reads it (-a, -a=false, --approve=0): undefined for one it wouldn't take. */
+function flagValue(value: string | undefined): boolean | undefined {
+    if (value === undefined) return true;
+    const v = value.toLowerCase();
+    if (["1", "t", "true"].includes(v)) return true;
+    if (["0", "f", "false"].includes(v)) return false;
+    return undefined;
+}
+
+/**
+ * `gh pr review`'s options (after the subcommand): whether, read as pflag reads them, they approve or request changes.
+ * Values are skipped; short flags may be clustered (-ab x) or given a value (-a=false); the last of each counts.
+ */
+function reviewVerdict(args: string[]): boolean {
+    const takesValue = new Set(["b", "F", "R"]);
+    const verdict: Record<string, boolean> = {};
+    for (let i = 0; i < args.length; i++) {
+        const w = args[i]!;
+        if (w === "--") break;
+        if (w.startsWith("--")) {
+            const eq = w.indexOf("=");
+            const name = eq < 0 ? w.slice(2) : w.slice(2, eq);
+            const value = eq < 0 ? undefined : w.slice(eq + 1);
+            if (name === "approve" || name === "request-changes") verdict[name] = flagValue(value) ?? true;
+            else if (["body", "body-file", "repo"].includes(name) && value === undefined) i++;
+            continue;
+        }
+        if (!w.startsWith("-") || w === "-") continue;
+        const letters = w.slice(1);
+        for (let j = 0; j < letters.length; j++) {
+            const c = letters[j]!;
+            // `-a=false`: the rest of the word is this flag's value.
+            // -a is --approve, -r --request-changes: one flag each, the last value counting.
+            const long = c === "a" ? "approve" : c === "r" ? "request-changes" : undefined;
+            if (long && letters[j + 1] === "=") {
+                verdict[long] = flagValue(letters.slice(j + 2)) ?? true;
+                break;
+            }
+            if (long) verdict[long] = true;
+            // The rest of the word, or the next one, is its value.
+            if (takesValue.has(c)) {
+                if (j === letters.length - 1) i++;
+                break;
+            }
+        }
+    }
+    return Object.values(verdict).some(Boolean);
+}
+
+/** `gh api`'s long options that take a value (as the next word unless attached with =). */
+const API_LONG_VALUES = new Set(["method", "header", "raw-field", "field", "preview", "jq", "template", "input", "hostname", "cache"]);
+/** Its short options that take one: attached (-XPUT, -X=PUT, -iXPUT) or as the next word (-X PUT, -iX PUT). */
+const API_SHORT_VALUES = new Set(["X", "H", "f", "F", "p", "q", "t"]);
+
+/** The HTTP method a `gh api` call uses, its options read as gh reads them: the last -X/--method, else POST when it sends fields, else GET. */
+function apiMethod(words: string[]): string {
+    let method: string | undefined;
+    let fields = false;
+    const take = (name: string, value: string) => {
+        if (name === "X" || name === "method") method = value.toUpperCase();
+        if (["f", "F", "raw-field", "field", "input"].includes(name)) fields = true;
+    };
+    for (let i = 0; i < words.length; i++) {
+        const w = words[i]!;
+        if (w === "--") break;
+        if (w.startsWith("--")) {
+            const eq = w.indexOf("=");
+            const name = eq < 0 ? w.slice(2) : w.slice(2, eq);
+            if (API_LONG_VALUES.has(name)) take(name, eq < 0 ? (words[++i] ?? "") : w.slice(eq + 1));
+            continue;
+        }
+        if (!w.startsWith("-") || w === "-") continue;
+        // A cluster of short flags: boolean ones (-i, -s), up to one that takes a value, which is the rest of the word or the next.
+        const letters = w.slice(1);
+        for (let j = 0; j < letters.length; j++) {
+            const c = letters[j]!;
+            if (!API_SHORT_VALUES.has(c)) continue;
+            // As pflag: anything after the letter is its value (`-X=` an empty one); only a bare letter takes the next word.
+            const rest = letters.slice(j + 1);
+            take(c, rest ? rest.replace(/^=/, "") : (words[++i] ?? ""));
+            break;
+        }
+    }
+    return method ?? (fields ? "POST" : "GET");
+}
+
 const DEFAULT_BRANCH = /^(refs\/heads\/)?(main|master|trunk)$/;
 // `git push` options that take a value as the next word.
 const PUSH_VALUE_OPTS = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);

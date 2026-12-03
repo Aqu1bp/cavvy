@@ -9,7 +9,7 @@ import { sessionHookServices, sessionStartHooks } from "./agent/session-hooks";
 import { sessionHookSettings } from "./plugins/native";
 import { Session } from "./agent/session";
 import { buildSystemPrompt } from "./agent/system-prompt";
-import { asLoaded, loadSettings, type Effort, type Settings } from "./config/settings";
+import { asLoaded, keepOwnAllow, loadSettings, type Effort, type Settings } from "./config/settings";
 import type { PermissionMode } from "./permissions/modes";
 import { PermissionChecker } from "./permissions/checker";
 import { AutoClassifier, REVIEW_REQUEST, reviewText, type ReviewStage } from "./permissions/classifier";
@@ -104,7 +104,8 @@ export function mergeSettings(base: Settings, over: Settings | undefined): Setti
         out.hooks = hooks as Settings["hooks"];
     }
     for (const k of ["mcpServers", "env"] as const) if (base[k] || over[k]) (out as any)[k] = { ...base[k], ...over[k] };
-    return asLoaded(out, base);
+    // The caller's settings are the user's own: their allow rules count as the user's (ownAllowRules).
+    return keepOwnAllow(base, asLoaded(out, base), over.permissions?.allow ?? []);
 }
 
 /** Everything up to the agent. Throws SetupError when the run can't start. */
@@ -112,6 +113,8 @@ export async function setupRun(o: RunSetupOptions): Promise<RunSetup> {
     const settings: Settings = mergeSettings(loadSettings(o.cwd, { trusted: o.trusted }), o.settings);
     const perms = (settings.permissions ??= {});
     perms.allow = [...(perms.allow ?? []), ...o.allowedTools];
+    // --allowedTools is the user's own say.
+    keepOwnAllow(settings, settings, o.allowedTools);
     perms.deny = [...(perms.deny ?? []), ...o.disallowedTools];
     perms.additionalDirectories = [...(perms.additionalDirectories ?? []), ...o.addDirs];
     if (o.effort) settings.effort = o.effort;
