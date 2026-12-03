@@ -27,3 +27,31 @@ export function canStop(s: Pick<SessionState, "busy" | "goal"> | undefined): boo
     if (!s) return false;
     return s.busy || (s.goal !== undefined && s.goal.judge !== "native" && s.goal.state !== "paused");
 }
+
+/**
+ * Working on something the user waits for: busy, unless all that runs is a compaction started while idle, which gives
+ * way to what they do (a message, a switch of model, a rewind, their own compaction).
+ */
+export function busyNotIdle(s: Pick<SessionState, "busy" | "activity"> | undefined): boolean {
+    return Boolean(s?.busy && !s.activity?.idle);
+}
+
+/**
+ * Sessions the list had working that come back stopped (the server was stopped or died while they worked, and was
+ * started again): news, as a turn that ended while you were elsewhere is, even when nothing was written since you
+ * last looked (the row says "Stopped"). Each as the time to mark it seen at, so it reads as unread; not the one open
+ * (`activeId`), nor one already unread. `before`: the list as it was; `seen`: when each was last seen.
+ */
+export function stoppedUnread(next: readonly SessionSummary[], before: () => readonly SessionSummary[], seen: (id: string) => number | undefined, activeId: string | undefined): [id: string, at: number][] {
+    const marks: [string, number][] = [];
+    let was: Map<string, SessionSummary> | undefined;
+    for (const s of next) {
+        if (!s.stopped || s.status !== "idle" || s.id === activeId) continue;
+        was ??= new Map(before().map((x) => [x.id, x]));
+        const prior = was.get(s.id);
+        if (prior?.status !== "running" && prior?.status !== "waiting") continue;
+        const at = seen(s.id);
+        if (at === undefined || s.updatedAt <= at + 1500) marks.push([s.id, s.updatedAt - 1501]);
+    }
+    return marks;
+}

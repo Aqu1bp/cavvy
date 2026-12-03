@@ -17,7 +17,8 @@ import { keepSentImages } from "./images";
 import { prefs, setPrefs } from "./prefs";
 import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setTerminalMax, shellLayout, splitActions } from "./ui";
 import { clientAction, slashName } from "../lib/commands";
-import { forkAnchor } from "../lib/fork";
+import { latestForkAnchor } from "../lib/fork";
+import { busyNotIdle } from "../lib/session-status";
 import { backgroundOf, stopOutcome, stopTasks } from "../lib/background";
 export { forkAnchor } from "../lib/fork";
 
@@ -222,9 +223,7 @@ function clientCommand(id: string | undefined, text: string): boolean {
 /** A new session with the conversation up to a turn (by default the latest finished one); the original stays as it is. */
 export async function fork(id: string, at?: { index: number; text: string; turn: string }) {
     const turns = handleFor(id)?.view.turns ?? [];
-    if (!at) {
-        for (let i = turns.length - 1; i >= 0 && !at; i--) if (turns[i]!.status !== "running" && turns[i]!.prompt) at = forkAnchor(turns, i);
-    }
+    if (!at) at = latestForkAnchor(turns);
     if (!at) return toast("Nothing to fork yet", "warn");
     try {
         const h = await forkSession(id, at);
@@ -452,7 +451,7 @@ export function respond(id: string, interactionId: string, response: Interaction
 export async function setModel(ref: string, id = app.activeId, persist = true) {
     const st = id ? handleFor(id)?.view.state : undefined;
     // An idle compaction stops for a model switch.
-    if (st?.busy && !st.activity?.idle) {
+    if (busyNotIdle(st)) {
         toast("Switch models after this reply", "warn");
         return;
     }

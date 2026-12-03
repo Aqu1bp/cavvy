@@ -8,7 +8,8 @@ import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanu
 import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, ExternalLink, Hourglass, Info } from "lucide-solid";
 import { stoppedTasksTip, switchMeaning, switchWord, type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
 import { codeRuns, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../lib/notices";
-import { limitAlternatives, until } from "../../lib/limits";
+import { canContinueAfterLimit, continueButton, limitAlternatives, limitCardLive, until } from "../../lib/limits";
+import { busyNotIdle } from "../../lib/session-status";
 import { now } from "../../lib/clock";
 import { copyText, openExternal } from "../../lib/platform";
 import { app, handleFor, reportError, rpc, toast } from "../../state/app";
@@ -269,8 +270,7 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     const [accounts, setAccounts] = createSignal<AccountInfo[]>([]);
     const [switching, setSwitching] = createSignal(false);
     const [toggling, setToggling] = createSignal(false);
-    const current = () => p.state && (p.state.accounts?.[p.provider] ?? "default") === p.accountId && p.state.model?.provider === p.provider;
-    const live = () => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now());
+    const live = () => limitCardLive(p, p.state, now);
     // Asked when the card is drawn (as the plan meter asks once a limit is reached): only a signed-in account helps.
     createEffect(
         on(live, (on) => {
@@ -297,7 +297,7 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
         }
     }
     // A reset time to wait for, on the account that's out: the server checks it all again (Runtime.resumeAfterLimit).
-    const canResume = () => !p.resume && live() && p.resetsAt !== undefined;
+    const canResume = () => canContinueAfterLimit(p, live);
     async function toggleResume() {
         if (!p.state) return;
         setToggling(true);
@@ -315,14 +315,14 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
             <div class="errcard-actions" data-find-skip>
                 <For each={others()}>
                     {(a) => (
-                        <button class="btn btn-sm btn-primary" disabled={(p.state?.busy && !p.state.activity?.idle) || switching()} title="Starts a new CLI thread with this conversation; send your message again" onClick={() => void switchTo(a.id)}>
+                        <button class="btn btn-sm btn-primary" disabled={busyNotIdle(p.state) || switching()} title="Starts a new CLI thread with this conversation; send your message again" onClick={() => void switchTo(a.id)}>
                             Use {a.name} account
                         </button>
                     )}
                 </For>
                 <Show when={p.resume || canResume()}>
-                    <button class="btn btn-sm" disabled={toggling()} title={p.resume ? "Wait for your next message instead" : "Pick up where it left off once the limit resets"} onClick={() => void toggleResume()}>
-                        {p.resume ? "Don't continue" : "Continue after the limit resets"}
+                    <button class="btn btn-sm" disabled={toggling()} title={continueButton(Boolean(p.resume)).title} onClick={() => void toggleResume()}>
+                        {continueButton(Boolean(p.resume)).label}
                     </button>
                 </Show>
             </div>
