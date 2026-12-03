@@ -12,7 +12,7 @@ import { coalesce, type Slot } from "@shared/coalesce";
 import { plural } from "../../../gui/src/lib/format";
 import type { OpenSession } from "../state/app";
 import { Store } from "../state/store";
-import { refusesScope, sessionShownBy } from "./review";
+import { refusesScope, sessionShownBy } from "../../../gui/src/lib/review-stack";
 
 /** The views: git's, or only what Cavvy's edit tools did. */
 export type Scope = GitScope | "cavvy";

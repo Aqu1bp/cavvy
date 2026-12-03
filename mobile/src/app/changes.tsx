@@ -21,7 +21,9 @@ import { machineById, openSession, say, splitKey, type OpenSession } from "../st
 import type { MachineStatus } from "../state/machine";
 import { Store, useStore } from "../state/store";
 import { changedOutside, changeOf, commitUnavailable, countsText, emptyLine, fileKey, listing, load, loadPr, prLine, prs, sessionShown, type Place, type Row, type Scope } from "../git/changes";
-import { pieceDiffs, shownFor, SINCE, viewLabel, viewMenu, whereWorks, workView, type TurnItem } from "../git/review";
+import { pieceDiffs, shownFor, SINCE } from "../../../gui/src/lib/review-stack";
+import { viewLabel, viewMenu, type TurnItem } from "../../../gui/src/lib/review-menu";
+import { followAgent, pickScope, pickWorktree, requestWorktree, whereWorks, workingBranch, workView, type ReviewPlace } from "../../../gui/src/lib/worktree-work";
 import { lastEnded } from "../git/turn-answers";
 import { Counts, fileTag, PieceLabel } from "../git/FileRow";
 import { Chip } from "../home/Home";
@@ -58,9 +60,8 @@ export default function ChangesSheet() {
     return <Changes s={s} turnId={turnId} worktree={worktree || undefined} />;
 }
 
-/** The branch of a worktree the agent works in, as the desktop names it (gui/src/lib/worktree-work.ts). */
-const workingBranch = (w: { branch?: string; head?: string }) => w.branch || (w.head ? `Detached · ${w.head.slice(0, 7)}` : "Worktree");
-
+/** Where the sheet looks (the desktop reader's ReviewPlace), and the turn picked. Branch's base is kept apart (`base`). */
+type At = ReviewPlace & { turnId?: number };
 
 /** `turnId`: a turn's, opened from its card; `worktree`: another worktree that turn worked in (its card's row). */
 function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: number; worktree?: string }) {
@@ -91,18 +92,14 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     const bump = useStore(changedOutside(s.key));
     const pr = useStore(prs, (all) => all[s.key]);
 
-    // Opened from a turn's card: that turn (in the worktree its row names). Otherwise, as the desktop's reader opens:
-    // where the session works, on the view counted there; in its own folder, This session (Uncommitted until it has
-    // something to show), or its branch where its folder is a worktree it made on a branch of its own.
-    const [at, setAt] = useState<{ scope: Scope; worktree?: string; turnId?: number }>(() =>
-        turnId !== undefined
-            ? { scope: "turn", worktree: given, turnId }
-            : given !== undefined
-              ? { scope: "branch", worktree: given }
-              : agentIn
-                ? { scope: counted, worktree: agentIn }
-                : { scope: ownBranch ? "branch" : "session" },
-    );
+    // As the desktop's reader opens (ReviewPane): where the session works, on the view counted there; in its own folder,
+    // This session (Uncommitted until it has something to show), or its branch where its folder is a worktree it made on
+    // a branch of its own. Opened from a turn's card: that turn, in the worktree its row names.
+    const [at, setAt] = useState<At>(() => {
+        const start = followAgent({ scope: ownBranch ? "branch" : "session" }, agentIn, undefined, counted);
+        if (given !== undefined) return { ...requestWorktree(start, given, turnId !== undefined ? "turn" : given === agentIn ? counted : undefined), turnId };
+        return turnId !== undefined ? { ...pickScope(pickWorktree(start, undefined), "turn"), turnId } : start;
+    });
     /** The base Branch view compares with, once one is picked (the main branch until then); kept across the views. */
     const [base, setBase] = useState<string>();
     // This session, while it has nothing to show (or with a machine that can't show it), is Uncommitted.
@@ -116,17 +113,14 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     const [again, setAgain] = useState(0);
     const away = place.worktree !== undefined;
     // The session moving to another worktree, or back, while the sheet is open: it follows, as the desktop's reader
-    // does (followAgent); between the two counted views there by itself. Another worktree picked stays.
+    // does (followAgent). Where it works hasn't moved: the sheet moves only if it's looking there.
     const agentWas = useRef(agentIn);
     useEffect(() => {
-        const was = agentWas.current;
+        const from = agentWas.current;
         agentWas.current = agentIn;
-        if (agentIn !== undefined) {
-            if (agentIn !== at.worktree) setAt({ scope: counted, worktree: agentIn });
-            else if ((at.scope === "session" || at.scope === "branch") && at.scope !== counted) setAt({ ...at, scope: counted });
-            else return;
-        } else if (was !== undefined && at.worktree === was) setAt({ scope: ownBranch ? "branch" : "session" });
-        else return;
+        const next = agentIn === from && at.worktree !== agentIn ? at : followAgent(at, agentIn, from, counted);
+        if (next === at) return;
+        setAt(next);
         setBase(undefined);
     }, [agentIn, counted]);
 
@@ -184,7 +178,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
         [s, shown],
     );
 
-    const pick = (next: { scope: Scope; worktree?: string; turnId?: number }) => {
+    const pick = (next: At) => {
         void Haptics.selectionAsync().catch(() => undefined);
         setChoosingBase(false);
         setChoosingTurn(false);
@@ -192,6 +186,9 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
         if (next.worktree !== at.worktree) setBase(undefined);
         setAt(next);
     };
+    const pickView = (v: Scope) => pick(pickScope(at, v));
+    // In another worktree: one of the turns that worked there (the menu lists no other).
+    const pickTurn = (id: number) => pick({ ...(away ? { ...at, scope: "turn" } : pickScope(at, "turn")), turnId: id });
 
     // The views, as the desktop's menu offers them (viewMenu): This session (once the machine says whether it has
     // something to show), Uncommitted, Branch; then the recorded turns, a list away.
@@ -203,8 +200,8 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     const tabs: Tab[] = noRepo
         ? []
         : [
-              ...menu.views.map((v) => ({ id: v.scope, label: v.label, to: { scope: v.scope as Scope, worktree: at.worktree }, on: v.on, disabled: v.disabled })),
-              ...(menu.turns.length || scope === "turn" ? [{ id: "turn", label: scope === "turn" ? viewLabel("turn", at.turnId, turns) : "Turns", to: { scope: "turn" as const, worktree: at.worktree }, on: scope === "turn", more: true }] : []),
+              ...menu.views.map((v) => ({ id: v.scope, label: v.label, to: v.scope, on: v.on, disabled: v.disabled })),
+              ...(menu.turns.length || scope === "turn" ? [{ id: "turn", label: scope === "turn" ? viewLabel("turn", at.turnId, turns) : "Turns", to: "turn" as const, on: scope === "turn", more: true }] : []),
           ];
 
     const files = a?.files ?? [];
@@ -253,7 +250,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
         return (
             <TurnPicker
                 turns={menu.turns}
-                onPick={(id) => pick({ scope: "turn", worktree: at.worktree, turnId: id })}
+                onPick={pickTurn}
                 onClose={() => setChoosingTurn(false)}
             />
         );
@@ -292,7 +289,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
                             </T>
                             , read-only.
                         </T>
-                        <Tap accessibilityRole="button" onPress={() => pick({ scope: "uncommitted" })} style={{ minHeight: 36, justifyContent: "center" }}>
+                        <Tap accessibilityRole="button" onPress={() => pick(pickWorktree(at, undefined))} style={{ minHeight: 36, justifyContent: "center" }}>
                             <T v="small" weight="600" tone="accentText">
                                 Back to this session
                             </T>
@@ -359,7 +356,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
                     </Round>
                 }
             />
-            {tabs.length ? <Tabs tabs={tabs} onPick={pick} onMore={() => setChoosingTurn(true)} /> : <View style={{ height: hairline, backgroundColor: p.line }} />}
+            {tabs.length ? <Tabs tabs={tabs} onPick={pickView} onMore={() => setChoosingTurn(true)} /> : <View style={{ height: hairline, backgroundColor: p.line }} />}
             <SectionList
                 style={{ flex: 1 }}
                 sections={sections}
@@ -601,7 +598,7 @@ function Summary({ head, base, onBase, project }: { head?: string; base?: string
 }
 
 /** `disabled`: why it can't be picked now (said when tapped); `more`: it opens a list (the recorded turns). */
-type Tab = { id: string; label: string; to: { scope: Scope; worktree?: string }; on: boolean; disabled?: string; more?: boolean };
+type Tab = { id: string; label: string; to: Scope; on: boolean; disabled?: string; more?: boolean };
 
 /** The views of the changes, as the list's filters are: the one shown takes the accent. */
 function Tabs({ tabs, onPick, onMore }: { tabs: Tab[]; onPick: (to: Tab["to"]) => void; onMore: () => void }) {

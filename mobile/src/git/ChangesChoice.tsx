@@ -12,7 +12,8 @@ import { Choice } from "../ui/Choice";
 import { usePalette } from "../ui/theme";
 import { FileDiff } from "../ui/icons";
 import { countsText, listing, load, sessionShown, type Place } from "./changes";
-import { shownFor, whereWorks, workView } from "./review";
+import { shownFor } from "../../../gui/src/lib/review-stack";
+import { whereWorks, workView } from "../../../gui/src/lib/working-in";
 
 /** A count this recent is shown as it is; an older one is asked for again as the menu opens. */
 const FRESH_MS = 15_000;

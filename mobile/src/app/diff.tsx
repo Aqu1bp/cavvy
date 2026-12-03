@@ -16,7 +16,7 @@ import { machineById, openSession, splitKey, type OpenSession } from "../state/a
 import type { MachineStatus } from "../state/machine";
 import { Store, useStore } from "../state/store";
 import { fileKey, listing, load, loadFile, type Place, type Row, type Scope } from "../git/changes";
-import { pieceDiffs, SINCE } from "../git/review";
+import { pieceDiffs, SINCE } from "../../../gui/src/lib/review-stack";
 import { Counts, fileDetail, PieceLabel } from "../git/FileRow";
 import { Button } from "../ui/Button";
 import { DiffLineRow } from "../ui/Diff";

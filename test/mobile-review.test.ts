@@ -1,45 +1,8 @@
-// The phone's Changes views (mobile/src/git/review.ts, changes.ts): the same choices as the desktop's reader
-// (gui/src/lib/review-stack.ts, review-menu.ts), which the phone copies only because those import a type it can't
-// typecheck; and This session's fallback to Uncommitted with a machine that refuses the scope.
+// The phone's Changes (mobile/src/git/changes.ts): This session's fallback to Uncommitted with a machine that refuses
+// the scope. Its views and labels are the desktop's own (gui/src/lib/review-menu.ts, review-stack.ts).
 
 import { describe, expect, test } from "bun:test";
-import * as desk from "../gui/src/lib/review-menu";
-import * as stack from "../gui/src/lib/review-stack";
-import * as phone from "../mobile/src/git/review";
 import { listing, load, sessionShown } from "../mobile/src/git/changes";
-
-const turns = [
-    { id: 1, prompt: "one", startedAt: 1, endedAt: 2 },
-    { id: 2, prompt: "two", startedAt: 3 },
-];
-const worktreeTurns = [{ id: 7, prompt: "w", startedAt: 1, endedAt: 2, n: 4 }];
-
-describe("the phone's Changes views match the desktop's", () => {
-    test("viewMenu, for the cases the reader meets", () => {
-        const cases: Parameters<typeof desk.viewMenu>[0][] = [
-            { place: { scope: "session" }, repo: true, turns, busy: true, session: true },
-            { place: { scope: "session" }, repo: true, turns, busy: false, session: false },
-            { place: { scope: "session" }, repo: true, turns, busy: false },
-            { place: { scope: "turn" }, turnId: 1, repo: true, turns, busy: false, session: true, base: "main" },
-            { place: { scope: "branch", worktree: "/w" }, repo: true, turns: [...turns, ...worktreeTurns], busy: false, session: true },
-            { place: { scope: "uncommitted" }, repo: false, busy: false },
-        ];
-        for (const c of cases) expect(phone.viewMenu(c)).toEqual(desk.viewMenu(c));
-    });
-
-    test("labels, the fallback, marks and pieces", () => {
-        expect(phone.viewLabel("turn", 7, worktreeTurns)).toBe(desk.viewLabel("turn", 7, worktreeTurns));
-        expect(phone.viewLabel("session")).toBe(desk.viewLabel("session"));
-        for (const [s, shown] of [["session", undefined], ["session", true], ["branch", false]] as const) expect(phone.shownFor(s, shown)).toBe(stack.shownFor(s, shown));
-        expect(phone.SINCE).toEqual(stack.SINCE);
-        const f = { hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [] }, { oldStart: 9, oldLines: 1, newStart: 9, newLines: 2, lines: [] }], added: 3, removed: 1, pieces: [{ label: "Turn 1", hunks: 1, added: 1, removed: 1 }, { label: "On feature", hunks: 1, added: 2, removed: 0, note: "Not in the folder" }] };
-        expect(phone.pieceDiffs(f)).toEqual(stack.pieceDiffs(f));
-        const refused = Object.assign(new Error("unknown changes scope: session"), { code: "invalid" });
-        expect(phone.refusesScope(refused)).toBe(stack.refusesScope(refused));
-        expect(phone.sessionShownBy({ sessionShown: true })).toBe(true);
-        expect(phone.sessionShownBy({ sessionShown: true, worktree: "/w" })).toBeUndefined();
-    });
-});
 
 describe("This session on the phone", () => {
     const session = (call: (method: string, params: any) => Promise<any>) => ({ key: "m|s1", id: "s1", machine: { call } }) as never;
