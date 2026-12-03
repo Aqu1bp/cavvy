@@ -150,10 +150,16 @@ export const PR_DETAIL = `query($owner: String!, $name: String!, $number: Int!) 
   }
 }`;
 
-/** The open pull requests' branches, for a stack worked out from branches (GitHub doesn't know it as one). */
+/**
+ * The open pull requests' branches, for a stack worked out from branches (GitHub doesn't know it as one), and the
+ * latest merged ones': a stack's bottom merged with its branch kept is still the base of the next.
+ */
 export const OPEN_BRANCHES = `query($owner: String!, $name: String!) {
   ${RATE}
-  repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${STACK_PR} isCrossRepository } } }
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${STACK_PR} isCrossRepository } }
+    merged: pullRequests(states: MERGED, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${STACK_PR} isCrossRepository } }
+  }
 }`;
 
 export const PR_TIMELINE_PAGE = `query($owner: String!, $name: String!, $number: Int!, $before: String!) {

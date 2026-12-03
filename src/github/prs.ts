@@ -61,7 +61,7 @@ export async function listPrs(gh: GhClient, t: GhTarget, query: string, o: GhLis
     const raw: any[] = (d?.search?.nodes ?? []).filter(Boolean);
     const items = raw.map((n) => prSummaryOf(n, wanted)).filter((x): x is NonNullable<typeof x> => Boolean(x));
     // A stack GitHub doesn't know, among this page's open rows.
-    const open: OpenPr[] = raw.filter((n) => n.state === "OPEN").map((n) => ({ number: n.number, title: n.title, state: n.state, isDraft: n.isDraft, headRefName: n.headRefName, baseRefName: n.baseRefName, isCrossRepository: n.isCrossRepository }));
+    const open: OpenPr[] = raw.filter((n) => n.state === "OPEN" || n.state === "MERGED").map((n) => ({ number: n.number, title: n.title, state: n.state, isDraft: n.isDraft, headRefName: n.headRefName, baseRefName: n.baseRefName, isCrossRepository: n.isCrossRepository }));
     for (const item of items) {
         if (item.stack || (item.state !== "open" && item.state !== "draft")) continue;
         const s = branchStack(item.number, open);
@@ -93,7 +93,7 @@ export class OpenBranches {
             const list = await had.list.catch(() => undefined);
             if (list && (has === undefined || list.some((p) => p.number === has))) return list;
         }
-        const list = gh.graphql(OPEN_BRANCHES, split(t.repo), { signal: t.signal }).then((d) => (d?.repository?.pullRequests?.nodes ?? []).filter(Boolean) as OpenPr[]);
+        const list = gh.graphql(OPEN_BRANCHES, split(t.repo), { signal: t.signal }).then((d) => [...(d?.repository?.pullRequests?.nodes ?? []), ...(d?.repository?.merged?.nodes ?? [])].filter(Boolean) as OpenPr[]);
         this.kept.set(key, { at: Date.now(), list });
         list.catch(() => this.kept.delete(key));
         return list;

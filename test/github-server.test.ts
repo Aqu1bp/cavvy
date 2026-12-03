@@ -211,3 +211,12 @@ test("an issue's branch: the prefix, its number, a few words of its title", () =
     expect(issueBranch("cavvy/", 45, "Crash when opening a very large file on Windows!")).toBe("cavvy/45-crash-when-opening-a-very");
     expect(issueBranch("", 7, "!!!")).toBe("7");
 });
+
+test("an issue's worktree in a folder that isn't trusted asks for trust, naming the folder", async () => {
+    await fakeApi({ issue: async (_t: any, n: number) => ({ number: n, title: "Crash", url: "https://github.com/octo/sandbox/issues/4" }) });
+    const w = window();
+    const cwd = folder();
+    const r = await w.call("github.issueWorktree", { cwd, repo: "octo/sandbox", number: 4 });
+    expect(r.error).toMatchObject({ code: "needs_trust", folder: cwd });
+    w.close();
+});

@@ -190,6 +190,12 @@ test("a stack from branches: below and above, a fork's left out, at most 10", ()
     expect(branchStack(6, open)?.entries.map((e) => [e.number, e.position])).toEqual([[5, 1], [6, 2], [7, 3]]);
     expect(branchStack(6, open)?.base).toBe("main");
     expect(branchStack(8, open)).toBeUndefined();
+    // The bottom merged with its branch kept: still in the stack, merged, so the next can be retargeted.
+    const kept = branchStack(7, [pr(5, "a", "main", { state: "MERGED" }), pr(6, "b", "a", { state: "MERGED" }), pr(7, "c", "b")]);
+    expect(kept?.entries.map((e) => [e.number, e.state, e.base])).toEqual([[6, "merged", "a"], [7, "open", "b"]]);
+    expect(kept?.base).toBe("a");
+    // Its branch deleted, GitHub moved the next onto main: alone again.
+    expect(branchStack(7, [pr(6, "b", "main", { state: "MERGED" }), pr(7, "c", "main")])).toBeUndefined();
     const deep = Array.from({ length: 14 }, (_, i) => pr(i + 1, `s${i + 1}`, i ? `s${i}` : "main"));
     expect(branchStack(1, deep)?.entries).toHaveLength(10);
 });

@@ -598,7 +598,8 @@ await step("stack: three deep, merged bottom-up with and without branch deletion
     d = await call("github.pr", { ...W, number: s3 });
     check(d.state === "open" && d.base.ref === `${STAMP}-s2`, "s3 still on s2's branch");
     const below = d.stack?.entries.find((e: any) => e.number === s2);
-    const shown = below ? `s3's stack shows s2 as ${below.state}` : "s3's stack doesn't show the merged s2";
+    check(below?.state === "merged", "s3's stack shows s2 merged, its branch kept");
+    const shown = `s3's stack shows s2 as ${below.state}`;
     d = await call("github.prAction", { ...W, number: s3, action: { kind: "edit", base: "main" } });
     check(d.base.ref === "main", "retargeted");
     d = await until("s3 mergeable", async () => {
