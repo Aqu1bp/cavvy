@@ -5,7 +5,7 @@
 import { readFile, stat } from "fs/promises";
 import { dirname, join } from "path";
 import { agentCli } from "../backends/defs";
-import type { GuideHost, GuideModel, GuideRpc, MakeGuideRpc } from "../github/guide-contract";
+import type { GuideHost, GuideModel, GuideRpc, GuideVersion, MakeGuideRpc } from "../github/guide-contract";
 import { DiffIndex, GUIDE_BUDGET, GUIDE_FILE_CAP, GUIDE_MAX_TOKENS, LINE_CAP, notWritten, GUIDE_SYSTEM, GuideLineReader, guidePrompt, parseGitattributes, selectInput, type GuideLine } from "../github/guide";
 import { GuideStore } from "../github/guide-store";
 import type { GhGuide, GhGuideState, GhGuideStop, GhPrFile, GhTarget } from "../github/types";
@@ -27,9 +27,24 @@ interface Job {
     repo: string;
     number: number;
     head: string;
+    /** The base it's written against: as asked, then as GitHub says once read. */
+    baseRef?: string;
+    mergeBase?: string;
     ctrl: AbortController;
     state: GhGuideState;
     why?: "cancelled" | "timeout" | "superseded";
+}
+
+type Version = { head: string; baseRef?: string; mergeBase?: string };
+
+/**
+ * Whether what was written for `had` (a guide, a job, a try) is for the version `want` asks about: the same head, and
+ * the same merge base when both are known, else the same base branch when both are known.
+ */
+export function sameVersion(had: Version, want: Version): boolean {
+    if (had.head !== want.head) return false;
+    if (had.mergeBase && want.mergeBase) return had.mergeBase === want.mergeBase;
+    return !had.baseRef || !want.baseRef || had.baseRef === want.baseRef;
 }
 
 /** Kept in memory: the latest of each, at most this many. */
@@ -57,7 +72,7 @@ class GuideWriter implements GuideRpc {
     private store: GuideStore;
     private jobs = new Map<string, Job>();
     /** How the last try for a head ended, when it didn't end in a guide (failed, stopped): until the next try. */
-    private ended = new Map<string, { head: string; state: GhGuideState }>();
+    private ended = new Map<string, Version & { state: GhGuideState }>();
     /** Files changed between two heads, by `<key>:<old>..<new>`. */
     private changed = new Map<string, string[]>();
     /** Pull requests seen open by the clean-up, and when. */
@@ -71,17 +86,18 @@ class GuideWriter implements GuideRpc {
         this.store = new GuideStore(host.dir);
     }
 
-    async guide(p: { cwd: string; repo: string; number: number; head: string }): Promise<GhGuideState> {
+    async guide(p: { cwd: string; repo: string } & GuideVersion): Promise<GhGuideState> {
         const key = `${p.repo}#${p.number}`;
         const job = this.jobs.get(key);
-        if (job && job.head === p.head) return job.state;
+        if (job && sameVersion(job, p)) return job.state;
         const [model, guides] = await Promise.all([this.model(p.cwd), this.store.list(p.repo, p.number)]);
         const named = model ? { model: model.ref, modelName: model.name } : {};
-        const current = guides.find((g) => g.head === p.head);
+        const current = guides.find((g) => sameVersion({ head: g.head, baseRef: g.baseRef, mergeBase: g.base }, p));
         if (current) return { status: "ready", guide: current, ...named };
         // How the last try ended, unless it was for another model (one chosen since the last had none, say).
         const ended = this.ended.get(key);
-        const endedHere = ended && ended.head === p.head && ended.state.model === model?.ref;
+        const endedHere = ended && sameVersion(ended, p) && ended.state.model === model?.ref;
+        // The latest guide is for an earlier version: another head, or this head on another base (a retarget).
         const older = guides[0];
         const stale = older ? await this.staleGuide(p, older) : {};
         if (endedHere) return { ...ended.state, ...stale, ...named };
@@ -89,25 +105,27 @@ class GuideWriter implements GuideRpc {
         return { status: "none", ...named, ...(model ? {} : { error: { code: "no_model", message: NO_MODEL_MESSAGE } }) };
     }
 
-    async write(p: { cwd: string; repo: string; number: number; head: string }): Promise<GhGuideState> {
+    async write(p: { cwd: string; repo: string } & GuideVersion): Promise<GhGuideState> {
         const key = `${p.repo}#${p.number}`;
         const model = await this.model(p.cwd);
         // Checked after the wait for the model, so two windows asking at once share one guide.
         const running = this.jobs.get(key);
-        if (running && running.head === p.head) return running.state;
+        if (running && sameVersion(running, p)) return running.state;
         if (running) {
             running.why = "superseded";
             running.ctrl.abort();
             this.jobs.delete(key);
         }
         this.ended.delete(key);
-        if (!model) return this.fail({ key, cwd: p.cwd, repo: p.repo, number: p.number, head: p.head }, { status: "failed", error: { code: "no_model", message: NO_MODEL_MESSAGE } });
+        if (!model) return this.fail({ key, cwd: p.cwd, repo: p.repo, number: p.number, head: p.head, baseRef: p.baseRef, mergeBase: p.mergeBase }, { status: "failed", error: { code: "no_model", message: NO_MODEL_MESSAGE } });
         const job: Job = {
             key,
             cwd: p.cwd,
             repo: p.repo,
             number: p.number,
             head: p.head,
+            baseRef: p.baseRef,
+            mergeBase: p.mergeBase,
             ctrl: new AbortController(),
             state: { status: "writing", startedAt: Date.now(), model: model.ref, modelName: model.name, partial: [] },
         };
@@ -134,6 +152,8 @@ class GuideWriter implements GuideRpc {
 
     /** `older` with what changed since it was written: its stops on those files marked. */
     private async staleGuide(p: { cwd: string; repo: string; number: number; head: string }, older: GhGuide): Promise<Pick<GhGuideState, "guide" | "stale">> {
+        // The same head on another base: what the diff gained or lost isn't known without reading it, so no stop is marked.
+        if (older.head === p.head) return { guide: older, stale: { files: [] } };
         const memo = `${p.repo}#${p.number}:${older.head}..${p.head}`;
         let files = this.changed.get(memo);
         if (!files) {
@@ -156,8 +176,8 @@ class GuideWriter implements GuideRpc {
         this.host.emit({ cwd: job.cwd, repo: job.repo, number: job.number, head: job.head, state });
     }
 
-    private fail(job: Pick<Job, "key" | "cwd" | "repo" | "number" | "head">, state: GhGuideState): GhGuideState {
-        remember(this.ended, job.key, { head: job.head, state });
+    private fail(job: Pick<Job, "key" | "cwd" | "repo" | "number" | "head" | "baseRef" | "mergeBase">, state: GhGuideState): GhGuideState {
+        remember(this.ended, job.key, { head: job.head, baseRef: job.baseRef, mergeBase: job.mergeBase, state });
         this.emit(job, state);
         return state;
     }
@@ -181,6 +201,8 @@ class GuideWriter implements GuideRpc {
                 this.host.api.prCommits(t, job.number).catch(() => []),
                 repoRoot(job.cwd).then((root) => readFile(join(root, ".gitattributes"), "utf8")).catch(() => ""),
             ])]);
+            job.baseRef = pr.base.ref;
+            job.mergeBase = diff.base;
             const rules = parseGitattributes(attrs);
             const files = await Promise.race([aborted, this.fillDeferred(t, job, diff.files, rules)]);
             const input = selectInput(files, rules);
@@ -212,6 +234,7 @@ class GuideWriter implements GuideRpc {
                 prompt,
                 maxTokens: GUIDE_MAX_TOKENS,
                 signal: job.ctrl.signal,
+                timeoutMs: ms,
                 onText: (chunk) => {
                     streamed = true;
                     if (!job.ctrl.signal.aborted) reader.push(chunk).forEach(take);
@@ -237,6 +260,7 @@ class GuideWriter implements GuideRpc {
                 number: job.number,
                 head: diff.head || job.head,
                 base: diff.base,
+                baseRef: pr.base.ref,
                 model: model.ref,
                 modelName: model.name,
                 createdAt: done,

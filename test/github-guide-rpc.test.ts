@@ -31,6 +31,7 @@ interface Fake {
     host: GuideHost;
     events: GhGuideState[];
     prompts: string[];
+    timeouts: (number | undefined)[];
     calls: string[];
     /** What the model answers next: its lines, streamed (default) or whole. */
     reply: { lines: string[]; stream?: boolean; fail?: Error; hang?: boolean; ignoreSignal?: boolean; gate?: Promise<void> };
@@ -41,18 +42,24 @@ interface Fake {
     closed: Map<number, { state: GhPrDetail["state"]; at?: number }>;
     /** GitHub doesn't answer, nor notice the signal. */
     prHangs?: boolean;
+    /** The branch the pull request merges into, and the merge base its diff is from. */
+    baseRef: string;
+    mergeBase: string;
 }
 
 function fake(cwd = tmp()): Fake {
     const f: Fake = {
         events: [],
         prompts: [],
+        timeouts: [],
         calls: [],
         reply: { lines: [] },
         model: { ref: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
         files: [file("src/core.ts", 1, 20), file("src/use.ts", 10, 5), file("test/core.test.ts", 1, 8), file("package-lock.json", 1, 50)],
         dir: join(cwd, "guides"),
         closed: new Map(),
+        baseRef: "main",
+        mergeBase: BASE,
         host: undefined as unknown as GuideHost,
     };
     const api = {
@@ -60,7 +67,7 @@ function fake(cwd = tmp()): Fake {
             f.calls.push(`pr ${n}`);
             if (f.prHangs) await new Promise(() => {});
             const c = f.closed.get(n);
-            return { repo: "o/r", number: n, title: "Add core", body: "It adds core.", author: "kim", state: c?.state ?? "open", closedAt: c?.at, mergedAt: c?.state === "merged" ? c.at : undefined, head: { ref: "feat", sha: H1, fork: false }, base: { ref: "main", sha: BASE } } as unknown as GhPrDetail;
+            return { repo: "o/r", number: n, title: "Add core", body: "It adds core.", author: "kim", state: c?.state ?? "open", closedAt: c?.at, mergedAt: c?.state === "merged" ? c.at : undefined, head: { ref: "feat", sha: H1, fork: false }, base: { ref: f.baseRef, sha: BASE } } as unknown as GhPrDetail;
         },
         async prCommits() {
             return [{ sha: H1, subject: "add core", author: "kim", at: 0 }];
@@ -72,7 +79,7 @@ function fake(cwd = tmp()): Fake {
                 return { repo: "o/r", number: n, head: o.head, base: o.range.sha, range: o.range, source: "local", files: f.since ?? [], added: 0, removed: 0 } satisfies GhPrDiff;
             }
             if (o.path) return { repo: "o/r", number: n, head: o.head, base: BASE, range: { kind: "all" }, source: "local", files: [file(o.path, 1, 30)], added: 0, removed: 0 } satisfies GhPrDiff;
-            return { repo: "o/r", number: n, head: o.head, base: BASE, range: { kind: "all" }, source: "local", files: f.files, added: 0, removed: 0 } satisfies GhPrDiff;
+            return { repo: "o/r", number: n, head: o.head, base: f.mergeBase, range: { kind: "all" }, source: "local", files: f.files, added: 0, removed: 0 } satisfies GhPrDiff;
         },
     } as Partial<GitHubApi> as GitHubApi;
     f.host = {
@@ -83,6 +90,7 @@ function fake(cwd = tmp()): Fake {
         model: async () => f.model,
         async complete(_cwd, req): Promise<GuideCompletion> {
             f.prompts.push(req.prompt);
+            f.timeouts.push(req.timeoutMs);
             const r = f.reply;
             if (r.fail) {
                 const lines = r.lines;
@@ -359,4 +367,68 @@ test("a large lockfile doesn't keep deferred hand-written files from being read,
     await settled(f);
     expect(f.calls).toContain("diff 12 all src/huge.ts");
     expect(f.calls).not.toContain("diff 12 all yarn.lock");
+});
+
+test("a retarget (the same head, a new base) shows the guide as written for an earlier version, and a new one is its own", async () => {
+    const f = fake();
+    f.baseRef = "feat-a";
+    f.reply = { lines: GOOD };
+    const rpc = guideRpc(f.host);
+    await rpc.write({ ...where, head: H1, baseRef: "feat-a" });
+    const first = (await settled(f)).guide!;
+    expect(first).toMatchObject({ head: H1, base: BASE, baseRef: "feat-a" });
+    expect(await rpc.guide({ ...where, head: H1, baseRef: "feat-a" })).toMatchObject({ status: "ready", guide: { baseRef: "feat-a" } });
+    // Asked without a base: the head decides, as before.
+    expect((await rpc.guide({ ...where, head: H1 })).stale).toBeUndefined();
+
+    // The pull request under it merged: retargeted onto main, same head. No comparison is read for it.
+    const calls = f.calls.length;
+    const s = await rpc.guide({ ...where, head: H1, baseRef: "main" });
+    expect(s).toMatchObject({ status: "ready", stale: { files: [] }, guide: { baseRef: "feat-a" } });
+    expect(f.calls.length).toBe(calls);
+
+    // The window has the diff: its merge base decides, whatever the branch is called.
+    expect((await rpc.guide({ ...where, head: H1, baseRef: "main", mergeBase: BASE })).stale).toBeUndefined();
+    expect((await rpc.guide({ ...where, head: H1, baseRef: "feat-a", mergeBase: "c".repeat(40) })).stale).toEqual({ files: [] });
+
+    // Written again for main (a squash merge moved the merge base): kept beside the first, and current.
+    f.baseRef = "main";
+    f.mergeBase = "c".repeat(40);
+    f.events.length = 0;
+    await rpc.write({ ...where, head: H1, baseRef: "main" });
+    await settled(f);
+    expect(await rpc.guide({ ...where, head: H1, baseRef: "main" })).toMatchObject({ status: "ready", guide: { baseRef: "main", base: "c".repeat(40) } });
+    expect((await new GuideStore(f.dir).list("o/r", 12)).map((g) => g.baseRef)).toEqual(["main", "feat-a"]);
+});
+
+test("a guide being written for the old base isn't joined after a retarget", async () => {
+    const f = fake();
+    f.baseRef = "feat-a";
+    let open!: () => void;
+    f.reply = { lines: GOOD.slice(0, 2), gate: new Promise((r) => (open = r)) };
+    const rpc = guideRpc(f.host);
+    await rpc.write({ ...where, head: H1, baseRef: "feat-a" });
+    while (!f.prompts.length) await Bun.sleep(2);
+    expect((await rpc.guide({ ...where, head: H1, baseRef: "main" })).status).toBe("none");
+    f.baseRef = "main";
+    f.reply = { lines: GOOD };
+    await rpc.write({ ...where, head: H1, baseRef: "main" });
+    const end = await settled(f);
+    open();
+    expect(f.prompts.length).toBe(2);
+    expect(end.guide!.baseRef).toBe("main");
+});
+
+test("the model is told the guide's time limit, so a CLI's one-off isn't ended sooner", async () => {
+    const f = fake();
+    f.reply = { lines: GOOD };
+    await guideRpc(f.host).write({ ...where, head: H1 });
+    await settled(f);
+    expect(f.timeouts).toEqual([180_000]);
+    const g = fake();
+    g.model = { ref: "claude-code:default", name: "Claude Code" };
+    g.reply = { lines: GOOD };
+    await guideRpc(g.host).write({ ...where, head: H1 });
+    await settled(g);
+    expect(g.timeouts).toEqual([240_000]);
 });

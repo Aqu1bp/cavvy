@@ -3046,9 +3046,10 @@ export interface Methods {
      * The review guide for `head`, or the latest for an earlier head (stale), and whether one is being written. The
      * engine routes these three to githubGuideRpc() (src/github/guide-contract.ts).
      */
-    "github.guide": { params: GhWhere & { number: number; head: string }; result: GhGuideState };
+    /** `baseRef` (GhPrDetail.base.ref) and `mergeBase` (GhPrDiff.base, when read): which base the guide must be for. */
+    "github.guide": { params: GhWhere & { number: number; head: string; baseRef?: string; mergeBase?: string }; result: GhGuideState };
     /** Starts writing one for `head` (or answers with the one being written); `github.guide` events follow. */
-    "github.writeGuide": { params: GhWhere & { number: number; head: string }; result: GhGuideState };
+    "github.writeGuide": { params: GhWhere & { number: number; head: string; baseRef?: string; mergeBase?: string }; result: GhGuideState };
     "github.cancelGuide": { params: GhWhere & { number: number }; result: null };
     "github.issues": { params: GhWhere & { query: string; after?: string; limit?: number }; result: GhIssueListPage };
     "github.issue": { params: GhWhere & { number: number }; result: GhIssueDetail };

@@ -550,6 +550,8 @@ export interface GhGuide {
     /** The head and merge base it was written for. */
     head: string;
     base: string;
+    /** The branch it was to merge into then (GhPrDetail.base.ref): a retarget changes it, with the same head. */
+    baseRef?: string;
     /** "provider:id". */
     model: string;
     /** The model as the user knows it ("Claude Sonnet 5.5"). */
