@@ -35,19 +35,19 @@ export default function FolderSheet() {
     return (
         <SheetScroll title={browsing ? "Other folder" : "Folder"} keyboard>
                 {!machine ? (
-                    <T v="sub" tone="fg3" style={{ padding: 20 }}>
+                    <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 16 }}>
                         No machine chosen
                     </T>
                 ) : browsing ? (
-                    <View style={{ paddingHorizontal: 16, paddingTop: 4 }}>
+                    <View style={{ paddingHorizontal: 16, paddingTop: 2 }}>
                         <FolderBrowser machine={machine} onPick={pick} />
                     </View>
                 ) : (
                     <>
                         {recent.map((r) => (
-                            <Choice key={r.path} label={r.name} detail={[tildify(r.path, machine.hello?.homeDir), r.branch].filter(Boolean).join(" · ")} icon={<Folder size={20} color={p.fg2} strokeWidth={1.8} />} on={r.path === d.cwd} onPress={() => pick(r.path)} />
+                            <Choice key={r.path} label={r.name} detail={[tildify(r.path, machine.hello?.homeDir), r.branch].filter(Boolean).join(" · ")} icon={<Folder size={20} color={r.path === d.cwd ? p.accentText : p.fg2} strokeWidth={2} />} on={r.path === d.cwd} onPress={() => pick(r.path)} />
                         ))}
-                        <Choice label="Other folder…" icon={<FolderOpen size={20} color={p.fg2} strokeWidth={1.8} />} onPress={() => setBrowsing(true)} />
+                        <Choice label="Other folder…" icon={<FolderOpen size={20} color={p.fg2} strokeWidth={2} />} onPress={() => setBrowsing(true)} />
                         {d.cwd ? <WorktreeChoices machine={machine} cwd={d.cwd} /> : null}
                     </>
                 )}

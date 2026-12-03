@@ -8,8 +8,8 @@ import type { Machine } from "../state/machine";
 import { Button } from "../ui/Button";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { hairline, usePalette } from "../ui/theme";
-import { ChevronLeft, ChevronRight, Search } from "../ui/icons";
+import { hairline, radius, usePalette } from "../ui/theme";
+import { ChevronRight, CornerLeftUp, Folder, FolderOpen, Search } from "../ui/icons";
 
 /** Folders shown at once; a longer list is found by typing. */
 const SHOWN = 60;
@@ -43,21 +43,21 @@ export function FolderBrowser({ machine, onPick }: { machine: Machine; onPick: (
     const typed = find.trim();
     const byName = typed && !at.dirs.includes(typed) ? (/^[/~]/.test(typed) ? typed : `${at.path.replace(/\/$/, "")}/${typed}`) : undefined;
     return (
-        <View style={{ gap: 10 }}>
-            <View style={{ backgroundColor: p.card, borderRadius: 20, borderWidth: hairline, borderColor: p.cardStroke, overflow: "hidden" }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingVertical: 8, borderBottomWidth: hairline, borderBottomColor: p.line }}>
+        <View style={{ gap: 12 }}>
+            <View style={{ backgroundColor: p.base, borderRadius: radius.card, borderWidth: hairline, borderColor: p.cardStroke, overflow: "hidden" }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 46, paddingLeft: at.parent ? 4 : 14, paddingRight: 14, backgroundColor: p.well, borderBottomWidth: hairline, borderBottomColor: p.line }}>
                     {at.parent ? (
-                        <Tap accessibilityLabel="Up a folder" onPress={() => go(at.parent!)} style={{ width: 34, height: 34, alignItems: "center", justifyContent: "center" }}>
-                            <ChevronLeft size={20} color={p.fg} />
+                        <Tap accessibilityRole="button" accessibilityLabel="Up a folder" feedback="fill" onPress={() => go(at.parent!)} style={{ width: 40, height: 40, borderRadius: 12, alignItems: "center", justifyContent: "center" }}>
+                            <CornerLeftUp size={18} color={p.fg2} strokeWidth={2} />
                         </Tap>
                     ) : null}
-                    <T v="small" mono tone="fg2" numberOfLines={1} style={{ flex: 1 }}>
+                    <T mono tone="fg2" numberOfLines={1} ellipsizeMode="head" style={{ flex: 1, fontSize: 13, lineHeight: 18 }}>
                         {tildify(at.path, home)}
                     </T>
                 </View>
                 {at.dirs.length > 12 ? (
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, height: 44, borderBottomWidth: hairline, borderBottomColor: p.line }}>
-                        <Search size={15} color={p.fg3} />
+                        <Search size={17} color={p.fg3} strokeWidth={2} />
                         <TextInput ref={field} onChangeText={setFind} onSubmitEditing={() => byName && go(byName)} returnKeyType="go" placeholder={at.dirs.length >= LISTED ? "Find or type a folder" : `Find in ${at.dirs.length} folders`} placeholderTextColor={p.fg3} autoCapitalize="none" autoCorrect={false} clearButtonMode="while-editing" accessibilityLabel="Find a folder" style={{ flex: 1, color: p.fg, fontSize: 16 }} />
                     </View>
                 ) : null}
@@ -67,19 +67,20 @@ export function FolderBrowser({ machine, onPick }: { machine: Machine; onPick: (
                     </T>
                 ) : null}
                 {byName ? (
-                    <Tap feedback="fill" accessibilityRole="button" onPress={() => go(byName)} style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 14, height: 46, borderBottomWidth: dirs.length ? hairline : 0, borderBottomColor: p.line }}>
+                    <Tap feedback="fill" accessibilityRole="button" onPress={() => go(byName)} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, height: 50, borderBottomWidth: dirs.length ? hairline : 0, borderBottomColor: p.line }}>
                         <T v="row" numberOfLines={1} style={{ flex: 1 }}>
                             Open <T v="row" mono>{typed}</T>
                         </T>
-                        <ChevronRight size={16} color={p.fg4} />
+                        <ChevronRight size={18} color={p.fg4} strokeWidth={2} />
                     </Tap>
                 ) : null}
                 {dirs.slice(0, SHOWN).map((d, i) => (
-                    <Tap key={d} feedback="fill" onPress={() => go(`${at.path.replace(/\/$/, "")}/${d}`)} style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 14, height: 46, borderTopWidth: i ? hairline : 0, borderTopColor: p.line }}>
-                        <T v="row" numberOfLines={1} style={{ flex: 1 }}>
+                    <Tap key={d} feedback="fill" onPress={() => go(`${at.path.replace(/\/$/, "")}/${d}`)} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, height: 50, borderTopWidth: i ? hairline : 0, borderTopColor: p.line }}>
+                        <Folder size={18} color={p.fg3} strokeWidth={2} />
+                        <T v="row" weight="500" numberOfLines={1} style={{ flex: 1 }}>
                             {d}
                         </T>
-                        <ChevronRight size={16} color={p.fg4} />
+                        <ChevronRight size={18} color={p.fg4} strokeWidth={2} />
                     </Tap>
                 ))}
                 {!dirs.length && !byName ? (
@@ -92,7 +93,7 @@ export function FolderBrowser({ machine, onPick }: { machine: Machine; onPick: (
                     </T>
                 ) : null}
             </View>
-            <Button kind="ink" label={`Use ${at.path.split("/").filter(Boolean).pop() ?? at.path}`} onPress={() => onPick(at.path)} />
+            <Button kind="ink" size="lg" label={`Use ${at.path.split("/").filter(Boolean).pop() ?? at.path}`} icon={<FolderOpen size={18} color={p.inkFg} strokeWidth={2} />} onPress={() => onPick(at.path)} />
         </View>
     );
 }

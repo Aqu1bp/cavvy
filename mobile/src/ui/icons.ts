@@ -136,4 +136,6 @@ export {
     Clock,
     Camera,
     BellRing,
+    FolderSearch,
+    CornerLeftUp,
 } from "lucide-react-native";

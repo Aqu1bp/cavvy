@@ -16,7 +16,7 @@ import { RpcError, type Machine } from "../state/machine";
 import { Choice } from "../ui/Choice";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { usePalette } from "../ui/theme";
+import { radius, usePalette } from "../ui/theme";
 import { Check, FolderGit2, GitBranch, Plus, Trash2 } from "../ui/icons";
 
 /** A worktree by its branch, as the desktop names it. */
@@ -99,7 +99,7 @@ export function WorktreeChoices({ machine, cwd }: { machine: Machine; cwd: strin
 
     return (
         <View>
-            <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 4 }}>
+            <T v="label" tone="fg3" accessibilityRole="header" style={{ marginHorizontal: 20, marginTop: 14, marginBottom: 4 }}>
                 Worktrees
             </T>
             {here.map((w) => (
@@ -108,7 +108,7 @@ export function WorktreeChoices({ machine, cwd }: { machine: Machine; cwd: strin
             {main ? (
                 <Choice
                     label="New worktree…"
-                    icon={<Plus size={20} color={p.fg2} strokeWidth={1.8} />}
+                    icon={<Plus size={20} color={p.fg2} strokeWidth={2} />}
                     onPress={() => router.replace({ pathname: "/worktree", params: { cwd, main: main.path, base: current?.branch || current?.head || "" } })}
                 />
             ) : null}
@@ -130,9 +130,9 @@ const WorktreeRow = memo(function WorktreeRow({ w, repo, home, removable, onRemo
     const detail = [`${tildify(w.path, home)}${w.main ? " · main checkout" : ""}`, state].filter(Boolean).join("\n");
     const Icon = w.main ? GitBranch : FolderGit2;
     return (
-        <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <View style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 8, marginBottom: 2, borderRadius: radius.row, backgroundColor: w.current ? p.accentSoft : undefined }}>
             <Tap
-                feedback="fill"
+                feedback={w.current ? "dim" : "fill"}
                 accessibilityRole="button"
                 accessibilityLabel={`${worktreeName(w)}, ${detail}`}
                 accessibilityState={{ selected: w.current, disabled: !usable }}
@@ -147,32 +147,33 @@ const WorktreeRow = memo(function WorktreeRow({ w, repo, home, removable, onRemo
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 12,
-                    paddingLeft: 20,
-                    paddingRight: removable ? 4 : 20,
+                    paddingLeft: 12,
+                    paddingRight: removable ? 4 : 12,
                     minHeight: 56,
                     paddingVertical: 8,
+                    borderRadius: radius.row,
                     opacity: usable ? 1 : 0.5,
                 }}
             >
-                <Icon size={20} color={p.fg2} strokeWidth={1.8} />
-                <View style={{ flex: 1 }}>
-                    <T v="row" numberOfLines={1}>
+                <Icon size={20} color={w.current ? p.accentText : p.fg2} strokeWidth={2} />
+                <View style={{ flex: 1, gap: 1 }}>
+                    <T v="row" weight="500" numberOfLines={1} style={{ fontSize: 16.5 }}>
                         {worktreeName(w)}
                     </T>
-                    <T v="meta" tone="fg3" numberOfLines={2}>
+                    <T v="sub" tone={w.current ? "fg2" : "fg3"} numberOfLines={2}>
                         {detail}
                     </T>
                 </View>
-                {w.current ? <Check size={18} color={p.fg} strokeWidth={2.4} /> : null}
+                {w.current ? <Check size={18} color={p.accentText} strokeWidth={2.5} /> : null}
             </Tap>
             {removable ? (
                 <Tap
                     accessibilityRole="button"
                     accessibilityLabel={`Remove worktree ${worktreeName(w)}`}
                     onPress={() => onRemove(w)}
-                    style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center", marginRight: 8 }}
+                    style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.row }}
                 >
-                    <Trash2 size={18} color={p.fg3} strokeWidth={1.9} />
+                    <Trash2 size={18} color={p.fg3} strokeWidth={2} />
                 </Tap>
             ) : null}
         </View>
