@@ -489,6 +489,16 @@ export function loadScopeChecked(scope: SettingsScope, cwd: string): { settings:
  */
 /** Hook entries a load's settings files had that can't run, kept with the settings they came from (/hooks shows them, rather than every load). */
 const hookWarnings = new WeakMap<Settings, string[]>();
+/** The allow rules a load's own files had (the user's, and the folder's local file where it counts), not a project's checked-in ones. */
+const ownAllow = new WeakMap<Settings, string[]>();
+
+/**
+ * The allow rules the user wrote themselves: what may allow merging, approving and requesting changes, which a
+ * repository's checked-in settings mustn't (docs/pull-requests.md). Undefined for settings not loaded from files.
+ */
+export function ownAllowRules(s: Settings): string[] | undefined {
+    return ownAllow.get(s);
+}
 
 /** Whether the Simulator tools and pane are on (a malformed value is the default, on). */
 export function simulatorEnabled(s: Settings): boolean {
@@ -558,6 +568,7 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     const unreadable = userFile.unreadable || userFile.empty ? settingsPath("user", cwd) : localFile.unreadable || localFile.empty ? settingsPath("local", cwd) : undefined;
     if (unreadable) unreadableWhenLoaded.set(merged, unreadable);
     if (warnings.size) hookWarnings.set(merged, [...warnings]);
+    ownAllow.set(merged, [...(user.permissions?.allow ?? []), ...(fullLocal ? (local.permissions?.allow ?? []) : [])]);
     return merged;
 }
 

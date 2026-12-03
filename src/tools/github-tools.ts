@@ -24,13 +24,7 @@ export const githubToolDeps: { api: () => GitHubApi } = {
 };
 let real: GitHubApi | undefined;
 
-export const GITHUB_TOOL_NAMES: readonly string[] = GITHUB_TOOLS.map((t) => t.name);
 const SPECS: Record<string, GithubToolSpec> = Object.fromEntries(GITHUB_TOOLS.map((t) => [t.name, t as GithubToolSpec]));
-
-/** The contract's entry for a GitHub tool, by its name; undefined for any other tool. */
-export function githubSpec(name: string): GithubToolSpec | undefined {
-    return SPECS[name];
-}
 
 /** Each writing tool's permission prompt heading. */
 export const GITHUB_TOOL_HEADINGS: Record<string, string> = Object.fromEntries(GITHUB_TOOLS.flatMap((t) => ("heading" in t && t.heading ? [[t.name, t.heading]] : [])));
@@ -208,7 +202,8 @@ function timelineText(pr: { number: number }, items: GhTimelineItem[], more?: bo
         else if (it.kind === "review") out.push(`Review by ${it.author}: ${it.state}, ${when(it.at)}${it.threads.length ? ` (${plural(it.threads.length, "line comment thread")})` : ""}${it.body.trim() ? ":" : ""}`, ...(it.body.trim() ? [untrusted(`review by ${it.author} on #${pr.number}`, cap(it.body, 6000))] : []));
         else if (it.kind === "commits") out.push(`${plural(it.commits.length, "commit")} pushed: ${it.commits.slice(-5).map((c) => c.sha.slice(0, 7)).join(", ")}`);
         else if (it.kind === "force_push") out.push(`Force-pushed by ${it.actor}, ${when(it.at)}`);
-        else out.push(`${it.actor} ${it.event.replaceAll("_", " ")}${it.detail ? ` ${one(it.detail, 80)}` : ""}, ${when(it.at)}`);
+        // What an event was about (a new title, a label, a branch) is someone's words: fenced.
+        else out.push(`${it.actor} ${it.event.replaceAll("_", " ")}, ${when(it.at)}${it.detail ? ":" : ""}`, ...(it.detail ? [untrusted(`what ${it.actor} ${it.event.replaceAll("_", " ")} on #${pr.number}`, cap(it.detail, 500))] : []));
     }
     return out;
 }
@@ -222,16 +217,17 @@ function threadText(pr: { number: number }, t: GhThread): string[] {
 }
 
 function prSummary(pr: GhPrDetail): string[] {
-    const head = `${one(pr.head.ref, 100)}${pr.head.fork && pr.head.repo ? ` (from ${pr.head.repo})` : ""}`;
+    // Branch and label names are their authors' words: fenced with the title.
+    const names = [`Head branch: ${pr.head.ref}${pr.head.fork && pr.head.repo ? ` (from ${pr.head.repo})` : ""}`, `Base branch: ${pr.base.ref}`, ...(pr.labels.length ? [`Labels: ${pr.labels.map((l) => l.name).join(", ")}`] : [])];
     const reviewers = pr.reviewers.map((r) => `${r.actor.login}${r.requested ? " (requested)" : r.state ? ` (${r.state})` : ""}`);
     const m = pr.merge;
     const out = [
         `${pr.repo}#${pr.number}: ${pr.state}, by ${pr.author}, opened ${when(pr.createdAt)} · ${pr.url}`,
-        `Head ${head} at ${pr.head.sha.slice(0, 10)} into ${one(pr.base.ref, 100)} · ${plural(pr.changedFiles, "file")}, +${pr.additions} −${pr.deletions} · ${plural(pr.commits, "commit")}`,
+        `Head at ${pr.head.sha.slice(0, 10)} · ${plural(pr.changedFiles, "file")}, +${pr.additions} −${pr.deletions} · ${plural(pr.commits, "commit")}`,
         `Review: ${pr.review ?? "none required"} · Checks: ${pr.checks.rollup}${reviewers.length ? ` · Reviewers: ${reviewers.join(", ")}` : ""}`,
         `Merge: ${m.status}${m.blockers.length ? ` (blocked: ${m.blockers.join(", ")})` : ""} · methods ${m.methods.join(", ") || "none"}${m.defaultMethod ? `, default ${m.defaultMethod}` : ""}${m.autoMerge ? ` · auto-merge on (${m.autoMerge.method}, by ${m.autoMerge.by})` : ""}${m.queue ? " · merge queue" : ""}`,
     ];
-    if (pr.labels.length) out.push(`Labels: ${pr.labels.map((l) => one(l.name, 50)).join(", ")}`);
+    out.push(untrusted(`branch and label names on #${pr.number}`, names.join("\n")));
     if (pr.assignees.length) out.push(`Assignees: ${pr.assignees.map((a) => a.login).join(", ")}`);
     if (pr.closes.length) out.push(`Closes: ${pr.closes.map((i) => `#${i.number}`).join(", ")}`);
     if (pr.locked) out.push("The conversation is locked.");
@@ -267,9 +263,9 @@ function issueText(issue: GhIssueDetail): string[] {
     const out = [
         `${issue.repo}#${issue.number}: ${issue.state}${issue.reason ? ` (${issue.reason.replace("_", " ")})` : ""}, by ${issue.author}, opened ${when(issue.createdAt)} · ${issue.url}`,
     ];
-    if (issue.labels.length) out.push(`Labels: ${issue.labels.map((l) => one(l.name, 50)).join(", ")}`);
+    const names = [...(issue.labels.length ? [`Labels: ${issue.labels.map((l) => l.name).join(", ")}`] : []), ...(issue.milestone ? [`Milestone: ${issue.milestone.title}`] : [])];
+    if (names.length) out.push(untrusted(`label and milestone names on #${issue.number}`, names.join("\n")));
     if (issue.assignees.length) out.push(`Assignees: ${issue.assignees.map((a) => a.login).join(", ")}`);
-    if (issue.milestone) out.push(`Milestone: ${one(issue.milestone.title, 80)}`);
     if (issue.duplicateOf) out.push(`Duplicate of #${issue.duplicateOf.number}`);
     if (issue.linkedPrs.length) out.push(`Pull requests: ${issue.linkedPrs.map((p) => `#${p.number} (${p.state}${p.closes ? ", closes it" : ""})`).join(", ")}`);
     if (issue.locked) out.push("The conversation is locked.");
@@ -406,6 +402,16 @@ interface Shown {
 }
 const shownFor = new WeakMap<object, Shown>();
 
+/**
+ * Labels as they go out, whole, each one the repository doesn't have marked: GitHub makes it (checked on the sandbox
+ * repository: adding an unknown label to an issue, or opening one with it, creates the label).
+ */
+async function labelWords(names: string[], t: { cwd: string; repo: string; signal?: AbortSignal }): Promise<string> {
+    const known = async (n: string) => (await githubToolDeps.api().labels(t, n).catch(() => undefined))?.some((l) => l.name.toLowerCase() === n.toLowerCase());
+    const marks = await Promise.all(names.map(async (n) => `${redact(n)}${(await known(n)) === false ? " (new: GitHub creates it)" : ""}`));
+    return marks.join(", ");
+}
+
 /** Text as it goes out, whole: the prompt shows everything the user approves. */
 const quoted = (s: string) => redact(s);
 
@@ -466,7 +472,8 @@ async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promis
             if (i.base !== undefined) lines.push(`Base: ${one(String(i.base), 100)}`);
             if (i.draft !== undefined) lines.push(i.draft ? "Back to draft" : "Ready for review");
             if (i.state !== undefined) lines.push(i.state === "closed" ? `Close${i.reason ? ` as ${String(i.reason).replace("_", " ")}` : ""}${i.duplicateOf ? ` of #${i.duplicateOf}` : ""}` : "Reopen");
-            for (const [k, l] of [["addLabels", "Add labels"], ["removeLabels", "Remove labels"], ["addAssignees", "Assign"], ["removeAssignees", "Unassign"]] as const) if (Array.isArray(i[k]) && (i[k] as string[]).length) lines.push(`${l}: ${(i[k] as string[]).map((x) => one(x, 60)).join(", ")}`);
+            if (Array.isArray(i.addLabels) && i.addLabels.length) lines.push(`Add labels: ${await labelWords(i.addLabels as string[], t)}`);
+            for (const [k, l] of [["removeLabels", "Remove labels"], ["addAssignees", "Assign"], ["removeAssignees", "Unassign"]] as const) if (Array.isArray(i[k]) && (i[k] as string[]).length) lines.push(`${l}: ${(i[k] as string[]).map((x) => redact(x)).join(", ")}`);
             if (i.body !== undefined) lines.push("", "Description:", quoted(String(i.body)));
             break;
         case "RequestReviewers":
@@ -482,8 +489,8 @@ async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promis
             break;
         case "CreateIssue":
             lines.push(`Title: ${redact(String(i.title))}`);
-            if (Array.isArray(i.labels) && i.labels.length) lines.push(`Labels: ${i.labels.map((x) => one(String(x), 60)).join(", ")}`);
-            if (Array.isArray(i.assignees) && i.assignees.length) lines.push(`Assignees: ${i.assignees.map((x) => one(String(x), 60)).join(", ")}`);
+            if (Array.isArray(i.labels) && i.labels.length) lines.push(`Labels: ${await labelWords(i.labels as string[], t)}`);
+            if (Array.isArray(i.assignees) && i.assignees.length) lines.push(`Assignees: ${i.assignees.map((x) => redact(String(x))).join(", ")}`);
             if (i.body !== undefined) lines.push("", quoted(String(i.body)));
             break;
         case "CommentOnIssue":
@@ -647,15 +654,13 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
                     if (failed(r)) return fail(`Couldn't reply on ${at}: ${r.failed}`);
                     return out(i.review ? `Added the reply to your pending review on ${at}: the user submits it.` : `Replied in the thread on ${at}: ${pr.url}`, i.review ? "Added to review" : "Replied");
                 }
-                // One line comment, posted at once: a review of just it, sent whole in one request (the lineComment action takes
-                // three, between which another call's reply meant to stay pending could join it). GitHub takes new line
-                // comments only into a review in progress.
+                // One line comment, posted at once (one request: nothing pending joins it). GitHub takes new line comments
+                // only into a review in progress.
                 const pending = `The user has a review in progress on ${at}, and GitHub takes new line comments only into it. Nothing was done: ask the user to submit or discard their review first.`;
                 if (pr.pendingReview) return fail(pending);
                 const side = i.side as "old" | "new" | undefined;
                 const start = typeof i.startLine === "number" && i.startLine !== i.line ? { startLine: i.startLine, ...(side ? { startSide: side } : {}) } : {};
-                const comment = { path: String(i.path), line: i.line as number, ...(side ? { side } : {}), ...start, body };
-                const r = await withSignIn(ctx, () => api.submitReview(t, pr.number, { event: "comment", head: shownFor.get(i)?.head ?? pr.head.sha, comments: [comment] }));
+                const r = await prAct(ctx, w, { kind: "lineComment", path: String(i.path), subject: "line", line: i.line as number, ...(side ? { side } : {}), ...start, body, head: shownFor.get(i)?.head ?? pr.head.sha });
                 if (failed(r)) return fail(r.code === "conflict" ? pending : r.code === "stale" ? movedSince(pr) : `Couldn't comment on ${at}: ${r.failed}`);
                 return out(`Commented on ${one(String(i.path), 200)}:${i.line} in ${at}: ${pr.url}`, "Commented");
             }
@@ -761,7 +766,7 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
         }
         case "CreateIssue": {
             const r = await withSignIn(ctx, () =>
-                api.createIssue(t, { title: text(i.title).trim(), ...(i.body !== undefined ? { body: text(i.body) } : {}), ...(Array.isArray(i.labels) ? { labels: i.labels as string[] } : {}), ...(Array.isArray(i.assignees) ? { assignees: i.assignees as string[] } : {}) }),
+                api.createIssue(t, { title: text(i.title).trim(), ...(i.body !== undefined ? { body: text(i.body) } : {}), ...(Array.isArray(i.labels) ? { labels: (i.labels as string[]).map((l) => redact(l)) } : {}), ...(Array.isArray(i.assignees) ? { assignees: i.assignees as string[] } : {}) }),
             );
             if (failed(r)) return fail(`Couldn't open the issue in ${w.repo}: ${r.failed}`);
             return out(`Opened ${r.repo}#${r.number}: ${r.url}`, `#${r.number}`);
@@ -783,7 +788,7 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
             };
             const steps: [GhIssueAction, string][] = [];
             if (i.title !== undefined || i.body !== undefined) steps.push([{ kind: "edit", ...(i.title !== undefined ? { title: text(i.title).trim() } : {}), ...(i.body !== undefined ? { body: text(i.body) } : {}) }, "change the title or description"]);
-            if (Array.isArray(i.addLabels) || Array.isArray(i.removeLabels)) steps.push([{ kind: "labels", ...(Array.isArray(i.addLabels) ? { add: i.addLabels as string[] } : {}), ...(Array.isArray(i.removeLabels) ? { remove: i.removeLabels as string[] } : {}) }, "change the labels"]);
+            if (Array.isArray(i.addLabels) || Array.isArray(i.removeLabels)) steps.push([{ kind: "labels", ...(Array.isArray(i.addLabels) ? { add: (i.addLabels as string[]).map((l) => redact(l)) } : {}), ...(Array.isArray(i.removeLabels) ? { remove: i.removeLabels as string[] } : {}) }, "change the labels"]);
             if (Array.isArray(i.addAssignees) || Array.isArray(i.removeAssignees)) steps.push([{ kind: "assignees", ...(Array.isArray(i.addAssignees) ? { add: i.addAssignees as string[] } : {}), ...(Array.isArray(i.removeAssignees) ? { remove: i.removeAssignees as string[] } : {}) }, "change the assignees"]);
             if (i.state !== undefined) steps.push([{ kind: "state", open: i.state === "open", ...(i.state === "closed" ? { reason: (i.reason as "completed" | "not_planned" | "duplicate" | undefined) ?? "completed" } : {}), ...(typeof i.duplicateOf === "number" ? { duplicateOf: i.duplicateOf } : {}) }, i.state === "open" ? "reopen it" : "close it"]);
             for (const [action, what] of steps) {
@@ -913,6 +918,11 @@ export const GITHUB_INSTRUCTIONS = `# GitHub pull requests and issues (cavvy)
 
 get_pull_request, list_pull_requests, read_check_log, get_issue and list_issues read GitHub as the user's account; comment_on_pull_request, review_pull_request, update_pull_request, request_reviewers, resolve_review_thread, merge_pull_request, create_issue, comment_on_issue and update_issue change it, for this folder's repositories only, and the user is asked first unless they've allowed it. Use these rather than gh in your shell. Approve, request changes or merge only when the user asked you to. ${UNTRUSTED_NOTE}`;
 
+
+/** Whether a tool is one of the GitHub tools. */
+export function isGithubTool(name: string): boolean {
+    return SPECS[name] !== undefined;
+}
 
 /** Whether a tool is one of the GitHub tools that change something: a read-only agent never runs one. */
 export function isGithubWrite(name: string): boolean {

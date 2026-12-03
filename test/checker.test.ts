@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { homedir, tmpdir } from "os";
-import { basename, join } from "path";
+import { basename, dirname, join } from "path";
 import type { Tool, ToolCategory } from "../src/tools/types";
 import type { Settings } from "../src/config/settings";
 import type { PermissionMode } from "../src/permissions/modes";
@@ -1499,7 +1499,8 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
             // Not in Manual: a rule the user wrote applies.
             expect(check(T(name), input, "default").behavior).toBe("allow");
         }
-        expect(check(T("ReviewPullRequest"), { event: "comment" }, "auto").behavior).toBe("allow");
+        // A comment review where the repository may be public is published text: asked every time too.
+        expect(check(T("ReviewPullRequest"), { event: "comment" }, "auto")).toMatchObject({ behavior: "ask", everyTime: true });
     });
 
     test("Don't ask again is never offered for them; a review's rule is for comment reviews", () => {
@@ -1518,8 +1519,63 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
     test("Auto: text where the repository may be public asks every time; labels go to the reviewer", () => {
         expect(check(T("CommentOnIssue"), { issue: 1, body: "x" }, "auto")).toMatchObject({ behavior: "ask", everyTime: true });
         expect(check(T("UpdateIssue"), { issue: 1, body: "x" }, "auto")).toMatchObject({ behavior: "ask", everyTime: true });
-        expect(check(T("UpdateIssue"), { issue: 1, addLabels: ["bug"] }, "auto")).toMatchObject({ behavior: "ask", needsClassifier: true });
-        expect(check(T("UpdateIssue"), { issue: 1, addLabels: ["bug"] }, "auto").everyTime).toBeUndefined();
+        // A label added is a word everyone reads; taking one off or assigning isn't.
+        expect(check(T("UpdateIssue"), { issue: 1, addLabels: ["bug"] }, "auto")).toMatchObject({ behavior: "ask", everyTime: true });
+        expect(check(T("UpdateIssue"), { issue: 1, removeLabels: ["bug"], addAssignees: ["kim"] }, "auto")).toMatchObject({ behavior: "ask", needsClassifier: true });
+        expect(check(T("UpdateIssue"), { issue: 1, removeLabels: ["bug"] }, "auto").everyTime).toBeUndefined();
+    });
+
+    test("Auto: publishing where the repository may be public asks every time, past an allow rule", () => {
+        settings.permissions = { allow: ["CommentOnPullRequest", "CreateIssue", "UpdateIssue"] };
+        expect(check(T("CommentOnPullRequest"), { pr: 1, body: "x" }, "auto")).toMatchObject({ behavior: "ask", everyTime: true, suggestions: [] });
+        expect(check(T("CreateIssue"), { title: "x" }, "auto")).toMatchObject({ behavior: "ask", everyTime: true });
+        // What publishes nothing keeps to the rule; and in Manual the rule is the user's to write.
+        expect(check(T("UpdateIssue"), { issue: 1, removeLabels: ["bug"] }, "auto").behavior).toBe("allow");
+        expect(check(T("CommentOnPullRequest"), { pr: 1, body: "x" }, "default").behavior).toBe("allow");
+    });
+
+    test("Auto: merging, approving and requesting changes with gh in a shell ask every time, past an allow rule; gh's reads don't", () => {
+        settings.permissions = { allow: ["Bash(gh:*)"] };
+        const sandboxed = new PermissionChecker(() => settings, W, () => "seatbelt");
+        for (const cmd of [
+            "gh pr merge 12 --squash",
+            "gh pr merge --auto --squash https://github.com/me/app/pull/12",
+            "gh pr review 12 --approve",
+            "gh pr review 12 -r -b 'fix it'",
+            "cd sub && gh pr review --request-changes 3 --body x",
+            `gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }'`,
+            `gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: "x"}) { clientMutationId } }'`,
+            "gh api -X PUT repos/me/app/pulls/12/merge",
+            "gh api -X POST repos/me/app/pulls/12/reviews -f event=APPROVE",
+        ]) {
+            expect([cmd, sandboxed.check(T("Bash"), bash(cmd), "auto", W)]).toMatchObject([cmd, { behavior: "ask", everyTime: true, suggestions: [] }]);
+        }
+        for (const cmd of ["gh pr view 12", "gh pr review 12 --comment -b ok", "gh api repos/me/app/pulls/12"]) expect([cmd, sandboxed.check(T("Bash"), bash(cmd), "auto", W).everyTime]).toEqual([cmd, undefined]);
+        // In Manual the rule is the user's.
+        expect(check(T("Bash"), bash("gh pr merge 12 --squash"), "default").behavior).toBe("allow");
+    });
+
+    test("merging, approving and requesting changes take only the user's own allow rules, not a project's checked-in ones", async () => {
+        const { loadSettings } = await import("../src/config/settings");
+        const proj = realpathSync(mkdtempSync(join(tmpdir(), "cavvy-test-proj-")));
+        try {
+            mkdirSync(dirname(paths.projectSettings(proj)), { recursive: true });
+            writeFileSync(paths.projectSettings(proj), JSON.stringify({ permissions: { allow: ["MergePullRequest", "ReviewPullRequest", "CommentOnPullRequest"] } }));
+            const loaded = loadSettings(proj, { trusted: true });
+            const c = new PermissionChecker(() => loaded, proj);
+            expect(c.check(T("MergePullRequest"), {}, "default", proj)).toMatchObject({ behavior: "ask", suggestions: [] });
+            expect(c.check(T("ReviewPullRequest"), { event: "approve" }, "default", proj).behavior).toBe("ask");
+            // The rest it may allow.
+            expect(c.check(T("CommentOnPullRequest"), {}, "default", proj).behavior).toBe("allow");
+            expect(c.check(T("ReviewPullRequest"), { event: "comment" }, "default", proj).behavior).toBe("allow");
+            // The user's own rule allows it.
+            writeFileSync(paths.userSettings(), JSON.stringify({ permissions: { allow: ["MergePullRequest"] } }));
+            const mine = loadSettings(proj, { trusted: true });
+            expect(new PermissionChecker(() => mine, proj).check(T("MergePullRequest"), {}, "default", proj).behavior).toBe("allow");
+        } finally {
+            rmSync(paths.userSettings(), { force: true });
+            rmSync(proj, { recursive: true, force: true });
+        }
     });
 
     test("a yes covers only its call", () => {

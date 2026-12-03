@@ -238,6 +238,55 @@ export function headBranch(cwd: string): string | undefined {
     }
 }
 
+/** A remote URL on github.com: https, ssh (scp-like or ssh://) or git://. */
+const GITHUB_URL = /^\s*(?:url|pushurl)\s*=\s*"?(?:(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?github\.com[:/]|[^@/\s]+@github\.com:)/im;
+const remoteCache = new Map<string, { at: number; github: boolean }>();
+
+/**
+ * Whether the folder's repository has a remote on github.com, from its config file: no process runs (this is asked
+ * for each request a session makes). Plain repositories and linked worktrees only, as headBranch finds them; anything
+ * else, a remote rewritten by `insteadOf`, or one set in an included file, reads as none. Kept for 30 seconds.
+ */
+export function hasGithubRemote(cwd: string): boolean {
+    const hit = remoteCache.get(cwd);
+    if (hit && Date.now() - hit.at < 30_000) return hit.github;
+    let github = false;
+    try {
+        let dir = realpathSync(cwd);
+        let dot = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
+        while (!dot && dir !== dirname(dir)) {
+            dir = dirname(dir);
+            dot = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
+        }
+        let gitDir = dot ? join(dir, ".git") : undefined;
+        if (gitDir && dot!.isFile()) {
+            const pointer = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(readSmall(gitDir) ?? "")?.[1];
+            gitDir = pointer ? (isAbsolute(pointer) ? pointer : `${dir}/${pointer}`) : undefined;
+        }
+        if (gitDir) {
+            // A linked worktree keeps its remotes in the main repository's config.
+            const common = existsSync(`${gitDir}/commondir`) ? readSmall(`${gitDir}/commondir`)?.trim() : undefined;
+            const configDir = common ? (isAbsolute(common) ? common : `${gitDir}/${common}`) : gitDir;
+            const fd = openSync(`${configDir}/config`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+            try {
+                const st = fstatSync(fd);
+                if (st.isFile() && st.size <= 1 << 20) {
+                    const bytes = Buffer.alloc(st.size);
+                    readSync(fd, bytes, 0, st.size, 0);
+                    github = GITHUB_URL.test(bytes.toString("utf8"));
+                }
+            } finally {
+                closeSync(fd);
+            }
+        }
+    } catch {
+        github = false;
+    }
+    remoteCache.set(cwd, { at: Date.now(), github });
+    if (remoteCache.size > 100) for (const [k, v] of remoteCache) if (Date.now() - v.at >= 30_000) remoteCache.delete(k);
+    return github;
+}
+
 /** Branch discovery never reads working file contents or commit signatures. */
 export function gitBranch(cwd: string): string | undefined {
     return (headBranch(cwd) ?? git(cwd, ["branch", "--show-current"])) || undefined;

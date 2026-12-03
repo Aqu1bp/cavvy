@@ -25,9 +25,9 @@ import { homedir, tmpdir } from "os";
 import { basename, dirname, join, resolve } from "path";
 import type { HiddenReason, Tool } from "../tools/types";
 import type { PermissionMode } from "./modes";
-import { sandboxAllowedHosts, sandboxExcludedCommands, type Settings } from "../config/settings";
+import { ownAllowRules, sandboxAllowedHosts, sandboxExcludedCommands, type Settings } from "../config/settings";
 import { findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, workingBashRules, type RuleTarget } from "./rules";
-import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
+import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, ghMergesOrReviews, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
 import { accessNeeded, looksDestructive, sandboxEnabled, sandboxKind, sandboxPolicy, type SandboxKind, type SandboxPolicy } from "./sandbox";
 import { stableStringify, type ApprovedAction } from "./classifier";
 import { isBrowserTool, isQuietBrowserCall, isReadOnly, isShellTool, isSimulatorTool } from "../tools/types";
@@ -547,10 +547,19 @@ export class PermissionChecker {
         }
 
         const gh = GITHUB[tool.name];
-        // Merging, approving and requesting changes: auto mode asks the user every time, past any allow rule.
-        if (gh && mode === "auto" && githubCallMatches(gh.autoAsks?.always, input) && githubCallMatches(gh.noGrant, input)) return { behavior: "ask", everyTime: true, suggestions: [], reason: githubEveryTime(tool.name, input) };
+        if (gh && mode === "auto") {
+            // Merging, approving and requesting changes, and text a public repository publishes: auto mode asks the
+            // user every time, past any allow rule (docs/pull-requests.md).
+            const where = githubCallTarget(input);
+            if (githubCallMatches(gh.autoAsks?.always, input) || (githubCallMatches(gh.autoAsks?.public, input) && !where?.private)) return { behavior: "ask", everyTime: true, suggestions: [], reason: githubEveryTime(tool.name, input, where?.repo) };
+        }
+        // The same done with gh in a shell.
+        const ghShell = isShellTool(tool.name) && mode === "auto" ? ghMergesOrReviews(judged, cwd) : undefined;
+        if (ghShell) return { behavior: "ask", everyTime: true, suggestions: [], reason: `This command ${ghShell}; auto mode always asks for that.` };
 
-        const allowed = findMatch(allow, t, this.root, "allow");
+        // Merging, approving and requesting changes take a rule the user wrote, never one a repository checked in.
+        const own = gh && githubCallMatches(gh.noGrant, input) ? [...(ownAllowRules(s) ?? s.permissions?.allow ?? []), ...this.sessionAllow, ...this.grants(cwd).rules] : allow;
+        const allowed = findMatch(own, t, this.root, "allow");
         // A prefix rule approves the program, not where its output goes:
         // `Bash(cat:*)` must not approve `cat x > ~/.zshrc`.
         if (allowed && !(isShellTool(tool.name) && this.redirectsEscape(t.command ?? "", cwd))) return { behavior: "allow", rule: allowed };
@@ -637,10 +646,7 @@ export class PermissionChecker {
                     // "Don't ask again" allows the tool in this project (ReviewPullRequest: comment reviews only); never merging, approving or requesting changes.
                     const suggestions = githubCallMatches(gh.noGrant, input) ? [] : [gh.ruleKey ? `${tool.name}(${t.action})` : tool.name];
                     if (mode !== "auto") return { behavior: "ask", suggestions };
-                    // What goes to everyone (a public repository's text) and can't be taken back, the user decides; the reviewer, the rest.
-                    const where = githubCallTarget(input);
-                    // Asked every time: nothing to keep, for good or for the session.
-                    if (githubCallMatches(gh.autoAsks?.always, input) || (githubCallMatches(gh.autoAsks?.public, input) && !where?.private)) return { behavior: "ask", everyTime: true, suggestions: [], reason: githubEveryTime(tool.name, input, where?.repo) };
+                    // What asks every time was asked above, before the allow rules: the reviewer decides the rest.
                     return { behavior: "ask", needsClassifier: true, suggestions };
                 }
                 // GitCommit, GitPush, CreatePullRequest: "don't ask again" allows the tool in this project.

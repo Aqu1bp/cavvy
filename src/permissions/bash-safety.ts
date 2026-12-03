@@ -2529,6 +2529,33 @@ function claudeConfigIn(text: string): boolean {
 // `git config` keys that make later read-only git commands run programs.
 const GIT_EXEC_CONFIG = /\bgit\b[^|;&\n]*\bconfig\b[^|;&\n]*\b(core\.(fsmonitor|pager|editor|sshcommand|hookspath|askpass)|diff\.[^\s=]*(external|textconv|command)|filter\.|alias\.|credential\.|gpg\.|sequence\.editor|uploadpack\.|merge\.[^\s=]*driver|include\.|includeif\.)/i;
 
+/**
+ * A gh call that merges a pull request (or turns auto-merge on), or approves or requests changes on one: what auto mode
+ * asks the user about every time, as it does for the agent's own MergePullRequest and ReviewPullRequest. gh's API
+ * calls count when their words say so (a GraphQL mutation by name, a merge path, a review verdict); one that reads its
+ * request from a file can't be told.
+ */
+export function ghMergesOrReviews(cmd: string, cwd?: string): string | undefined {
+    for (const { programs } of commandsWithDirs(cmd, cwd)) {
+        for (const argv of programs) {
+            if (!runs(argv[0], "gh")) continue;
+            const words = argv.slice(1);
+            const sub = (after: string) => words.slice(words.indexOf(after) + 1).find((w) => !w.startsWith("-"));
+            if (words.includes("pr")) {
+                const what = sub("pr");
+                if (what === "merge") return "merges a pull request";
+                if (what === "review" && words.some((w) => /^(-a|-r|--approve|--request-changes)(=|$)/.test(w))) return "approves or requests changes on a pull request";
+            }
+            if (words.includes("api")) {
+                const text = words.join(" ");
+                if (/\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b|\/pulls\/[^\s/]+\/merge\b/i.test(text)) return "merges a pull request";
+                if (/review/i.test(text) && /\b(APPROVE|REQUEST_CHANGES)\b/.test(text)) return "approves or requests changes on a pull request";
+            }
+        }
+    }
+    return undefined;
+}
+
 const DEFAULT_BRANCH = /^(refs\/heads\/)?(main|master|trunk)$/;
 // `git push` options that take a value as the next word.
 const PUSH_VALUE_OPTS = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);

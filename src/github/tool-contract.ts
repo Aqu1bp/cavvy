@@ -14,7 +14,6 @@
 //   naming another repository is refused for writing, in every mode, Bypass included. Reading stays open.
 
 import type { JsonSchema, ToolCategory } from "../tools/types";
-import type { GhDiffSide, GhIssueReason, GhMergeMethod, GhReviewEvent } from "./types";
 
 /** Calls named by a tool's input: all of them (true), or those whose input `key` is one of `values`. */
 export type GithubCalls = true | { key: string; values: readonly string[] };
@@ -273,7 +272,8 @@ export const GITHUB_TOOLS = [
         readOnly: false,
         mcpName: "update_issue",
         writes: true,
-        autoAsks: { public: { key: "text", values: ["title", "body"] } },
+        // A label is a word everyone reads too (and GitHub makes one it doesn't have).
+        autoAsks: { public: { key: "text", values: ["title", "body", "addLabels"] } },
         heading: "Update an issue",
         parameters: {
             type: "object",
@@ -296,62 +296,13 @@ export const GITHUB_TOOLS = [
 
 export type GithubToolName = (typeof GITHUB_TOOLS)[number]["name"];
 
-// What each tool's run() receives (as the model sends it: validate before use).
-type PrRef = string | number;
-export interface GetPullRequestInput { pr?: PrRef; include?: ("conversation" | "checks" | "files" | "diff")[]; path?: string }
-export interface ListPullRequestsInput { query?: string; limit?: number }
-export interface ReadCheckLogInput { pr?: PrRef; check: string; tail?: number }
-export interface GetIssueInput { issue: PrRef }
-export interface ListIssuesInput { query?: string; limit?: number }
-export interface CommentOnPullRequestInput { pr?: PrRef; body: string; path?: string; line?: number; startLine?: number; side?: GhDiffSide; replyTo?: string; review?: boolean }
-export interface ReviewPullRequestInput { pr?: PrRef; event: GhReviewEvent; body?: string; comments?: { path: string; line: number; startLine?: number; side?: GhDiffSide; body: string }[] }
-export interface UpdatePullRequestInput { pr?: PrRef; title?: string; body?: string; base?: string; draft?: boolean; state?: "open" | "closed" }
-export interface RequestReviewersInput { pr?: PrRef; add?: string[]; remove?: string[] }
-export interface ResolveReviewThreadInput { pr?: PrRef; thread: string; resolved?: boolean }
-export interface MergePullRequestInput { pr?: PrRef; method?: GhMergeMethod; auto?: boolean; deleteBranch?: boolean; subject?: string; body?: string }
-export interface CreateIssueInput { title: string; body?: string; labels?: string[]; assignees?: string[] }
-export interface CommentOnIssueInput { issue: PrRef; body: string }
-export interface UpdateIssueInput {
-    issue: PrRef;
-    title?: string;
-    body?: string;
-    state?: "open" | "closed";
-    reason?: GhIssueReason;
-    duplicateOf?: number;
-    addLabels?: string[];
-    removeLabels?: string[];
-    addAssignees?: string[];
-    removeAssignees?: string[];
-}
-
-export interface GithubToolInputs {
-    GetPullRequest: GetPullRequestInput;
-    ListPullRequests: ListPullRequestsInput;
-    ReadCheckLog: ReadCheckLogInput;
-    GetIssue: GetIssueInput;
-    ListIssues: ListIssuesInput;
-    CommentOnPullRequest: CommentOnPullRequestInput;
-    ReviewPullRequest: ReviewPullRequestInput;
-    UpdatePullRequest: UpdatePullRequestInput;
-    RequestReviewers: RequestReviewersInput;
-    ResolveReviewThread: ResolveReviewThreadInput;
-    MergePullRequest: MergePullRequestInput;
-    CreateIssue: CreateIssueInput;
-    CommentOnIssue: CommentOnIssueInput;
-    UpdateIssue: UpdateIssueInput;
-}
-
-// Every tool has an input type, and every input type a tool.
-type _Covers = [GithubToolName] extends [keyof GithubToolInputs] ? ([keyof GithubToolInputs] extends [GithubToolName] ? true : never) : never;
-export const githubToolsCovered: _Covers = true;
-
 /**
  * Whether `calls` names this call. For `public` on UpdatePullRequest and UpdateIssue, `key: "text"` names the
- * inputs that publish text: a call that sets any of `values` (title, body).
+ * inputs that publish text: a call that sets any of `values` (title, body; labels added, as a non-empty list).
  */
 export function githubCallMatches(calls: GithubCalls | undefined, input: Record<string, unknown>): boolean {
     if (!calls) return false;
     if (calls === true) return true;
-    if (calls.key === "text") return calls.values.some((k) => typeof input[k] === "string");
+    if (calls.key === "text") return calls.values.some((k) => typeof input[k] === "string" || (Array.isArray(input[k]) && (input[k] as unknown[]).length > 0));
     return calls.values.includes(String(input[calls.key] ?? ""));
 }

@@ -76,7 +76,8 @@ import { inputKeysOf } from "../backends/served-tools";
 import { CRON_TOOL_NAMES, SCHEDULE_INSTRUCTIONS, scheduleServerTools } from "./schedule-tools";
 import { THEME_INSTRUCTIONS, THEME_TOOL_NAMES, servedThemeName, themeServerTools } from "../themes/tools";
 import { WATCH_INSTRUCTIONS, watchServerTools } from "../tools/git-tools";
-import { GITHUB_INSTRUCTIONS, githubServerTools, isGithubWrite, nativeGithubCall, servedGithubName } from "../tools/github-tools";
+import { hasGithubRemote } from "../util/git";
+import { GITHUB_INSTRUCTIONS, githubServerTools, isGithubTool, isGithubWrite, nativeGithubCall, servedGithubName } from "../tools/github-tools";
 import { SIGN_IN_INSTRUCTIONS, signInServerTools, signInToolTitle } from "../tools/sign-in-tools";
 import { nativeServerCall, SERVER_INSTRUCTIONS, SERVER_TOOL_NAMES, SERVERS_ELSEWHERE_INSTRUCTIONS, servedServerName, serverServerTools } from "../tools/server-tools";
 import { findRecipe, signedOutIn, signInRecipes, type SignInRecipe } from "./sign-in-recipes";
@@ -735,7 +736,9 @@ export class Agent {
     }
 
     private toolSchemas() {
-        return this.tools.map(toSchema);
+        // The GitHub tools only where the folder has a github.com remote: elsewhere they'd be sent with every request for nothing.
+        const github = hasGithubRemote(this.state.cwd);
+        return this.tools.filter((t) => github || !isGithubTool(t.name)).map(toSchema);
     }
 
     /** Fast mode as chosen for this session (a sub-agent's is the speed its parent runs at). */
@@ -1872,8 +1875,8 @@ export class Agent {
             instructions.push(WATCH_INSTRUCTIONS);
         }
         // GitHub's pull requests and issues, in a session that stays open (as watching: the app's and the terminal's, not a
-        // -p run's): checked by Cavvy (runServed), since the CLIs allow Cavvy's tools unasked.
-        if (watching) {
+        // -p run's) in a folder with a github.com remote: checked by Cavvy (runServed), since the CLIs allow Cavvy's tools unasked.
+        if (watching && hasGithubRemote(this.state.cwd)) {
             tools.push(...selfChecked(githubServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
             instructions.push(GITHUB_INSTRUCTIONS);
         }

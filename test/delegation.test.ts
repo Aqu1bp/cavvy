@@ -1911,6 +1911,9 @@ describe("GitHub tools for Codex and Claude Code", () => {
     beforeEach(() => {
         writes = [];
         github.forgetGithubCache();
+        // A clone of a repository on github.com: where the tools are served.
+        Bun.spawnSync(["git", "init", "-q", cwd]);
+        Bun.spawnSync(["git", "-C", cwd, "remote", "add", "origin", "https://github.com/me/app.git"]);
         const pr = { id: "PR_1", repo: "me/app", number: 12, url: "https://github.com/me/app/pull/12", title: "T", body: "", state: "open", author: "kim", head: { ref: "f", sha: "a".repeat(40), fork: false }, base: { ref: "main", sha: "b".repeat(40) }, reviewers: [], labels: [], assignees: [], closes: [], threads: [], timeline: [], checks: { rollup: "passing", items: [] }, merge: { status: "clean", mergeable: "mergeable", methods: ["squash"], defaultMethod: "squash", message: {}, blockers: [], autoMergeAllowed: true, deleteBranchOnMerge: false, updateBranchAllowed: false } };
         github.githubToolDeps.api = () =>
             ({

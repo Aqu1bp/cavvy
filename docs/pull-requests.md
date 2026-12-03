@@ -350,7 +350,7 @@ Committed with this spec, so the pieces can be built side by side.
 - **`src/github/types.ts`**: every shape (pull requests, checks, threads, merge state, stacks, diffs, views, guides, issues, issue forms, reactions, milestones), the error codes (`GhErrorCode`), the built-in views, and `GitHubApi`, the core's seam: what the server's handlers, the agent's tools and the guide call to reach GitHub.
 - **`src/github/api.ts`**: `githubApi()`, the factory every caller uses for the real `GitHubApi`. A stub until piece 1 builds it; the others code against the interface with a fake.
 - **`src/github/guide-contract.ts`**: `GuideHost`, what the engine gives the guide (the project's model and a one-off request to it, events to windows, where guides are kept), and `MakeGuideRpc`, what the guide gives the engine back (`githubGuideRpc`). Not re-exported to the GUI.
-- **`src/github/tool-contract.ts`**: the agent tools' names, MCP names, category, input schemas and types, and their permission class (`autoAsks`, `noGrant`, `ruleKey`), with `githubCallMatches()` to read it.
+- **`src/github/tool-contract.ts`**: the agent tools' names, MCP names, category, input schemas, and their permission class (`autoAsks`, `noGrant`, `ruleKey`), with `githubCallMatches()` to read it.
 - **`src/util/untrusted.ts`**: `untrusted()`, the fence for other people's text going to a model, and `UNTRUSTED_NOTE`, built and tested here (`test/untrusted.test.ts`) so every piece uses the same one.
 - **`src/server/protocol.ts`**: the `github.*` methods, the `github.pr`, `github.guide` and `github.auth` events, and `GhWhere`, the address of a call (folder, session for routing, repository). The types are re-exported from there, so the GUI imports them from `@shared/protocol`.
 
