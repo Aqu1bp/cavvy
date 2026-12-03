@@ -18,7 +18,7 @@ import { CHORD_TIMEOUT_MS, strokeId, type Keymap } from "../keybindings/core";
 import { TuiKeybindings, tuiStroke } from "../keybindings/tui";
 import { bold, dim, italic, strike, stripAnsi, theme, truncate, width, wrapLine, termCols, termRows, padEnd, sanitizeLine } from "./ansi";
 import { inline, MarkdownStream, renderMarkdown } from "./markdown";
-import { SelectDialog, InputDialog, MessageDialog, type Dialog } from "./dialogs";
+import { SelectDialog, InputDialog, MessageDialog, frameInner, type Dialog } from "./dialogs";
 import type { Ask as WorktreeAsk } from "./worktree";
 import { BULLET, SPINNER_FRAMES, SPINNER_VERBS, formatDuration, renderDiagnostics, renderDiff, renderFilePreview, resultLines, toolLine, type SelectItem } from "./components";
 import { FileIndex, expandMentions } from "./mentions";
@@ -1892,6 +1892,12 @@ export class App {
         // What it does in a line, above the command, marked as the model's.
         if (req.summary) header.unshift(theme.muted("AI summary: ") + bold(req.summary) + (hiddenNote ? theme.warning(hiddenNote) : ""), "");
         header.push("", "Do you want to proceed?");
+        // What goes to GitHub is approved only as seen: a prompt taller than the screen (which cuts its top) can't be.
+        const tall = () => header.flatMap((h) => wrapLine(h, frameInner(cols))).length + items.length + 5 > termRows() - 1;
+        if (GITHUB_TOOL_HEADINGS[tool.name] && items.length && tall()) {
+            items.length = 0;
+            header.push("", theme.warning("Too long to show in full here: approve it in the Cavvy app, or ask for a shorter one."));
+        }
         items.push({ label: `No, and tell ${APP_TITLE} what to do differently ${theme.muted("(esc)")}`, value: "no" });
         // Its sub-agent was stopped while this was put together.
         if (req.signal?.aborted) return { allow: false };

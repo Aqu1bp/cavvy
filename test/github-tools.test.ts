@@ -715,6 +715,19 @@ describe("the terminal's prompt", () => {
         top().cancel();
         await short;
 
+        // One line too wide for the screen wraps: on a short screen it no longer fits whole.
+        const rows = process.stdout.rows;
+        Object.defineProperty(process.stdout, "rows", { value: 14, configurable: true });
+        try {
+            const wide = ask("word ".repeat(200));
+            await Bun.sleep(20);
+            expect(choices()).toEqual(["no"]);
+            top().cancel();
+            await wide;
+        } finally {
+            Object.defineProperty(process.stdout, "rows", { value: rows, configurable: true });
+        }
+
         const long = ask(Array.from({ length: 400 }, (_, n) => `line ${n}`).join("\n"));
         await Bun.sleep(20);
         out = stripAnsi(top().render(100).join("\n"));
