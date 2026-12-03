@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import type { DiffLine, GhIssueDetail, GhIssueFormField, GhPrDetail, GhThread } from "../src/github/types";
 import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, settledIssue, settledPr, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
-import { findLines, inDiff, pickedOf, placeByLine, placedComments, placedId, placeOlder, readsThere, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
+import { findLines, inDiff, pickedOf, placeByLine, placedComments, placedId, placeOlder, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
 
 describe("an answer read right after a change, when GitHub hasn't caught up", () => {
     const comment = (id: string, pending?: boolean) => ({ id, author: "me", body: "x", ...(pending ? { pending } : {}) });
@@ -241,22 +241,6 @@ describe("review threads on a diff's lines", () => {
         expect(findLines([{ t: "add", text: "}" }], braces, 9)).toBeUndefined();
     });
 
-    test("on an older version than the threads are numbered for, a thread is drawn only where its lines still read as its own", () => {
-        const hunk = "@@ -10,3 +10,4 @@\n a\n-b\n+c\n+d";
-        expect(readsThere(thread("1", { line: 12, diffHunk: hunk }), lines)).toBe(true);
-        // GitHub moved it to 13 on the newest version: line 13 here is other code, so it waits for that version.
-        expect(readsThere(thread("1", { line: 13, diffHunk: hunk }), lines)).toBe(false);
-        // Several lines: all of them, not only the last.
-        expect(readsThere(thread("1", { line: 12, startLine: 11, diffHunk: hunk }), lines)).toBe(true);
-        const above: DiffLine[] = [{ t: "add", text: "other", b: 11 }, { t: "add", text: "d", b: 12 }];
-        expect(readsThere(thread("1", { line: 12, startLine: 11, diffHunk: hunk }), above)).toBe(false);
-        // From a removed line to an added one: one side's lines don't tell it, so it waits for its own version.
-        expect(readsThere(thread("1", { line: 12, startLine: 11, startSide: "old", diffHunk: hunk }), lines)).toBe(false);
-        // Not among these lines (its hunks not read), or outdated with no line: not here.
-        expect(readsThere(thread("1", { line: 12, diffHunk: hunk }), [])).toBe(false);
-        expect(readsThere(thread("1", { line: undefined, diffHunk: hunk }), lines)).toBe(false);
-    });
-
     test("on an older version a thread stays on its own lines wherever they are; one whose lines aren't found is nowhere", () => {
         const hunk = "@@ -10,3 +10,4 @@\n a\n-b\n+c\n+d";
         // Where it's numbered, reading the same.
@@ -269,6 +253,12 @@ describe("review threads on a diff's lines", () => {
         const twice: DiffLine[] = [{ t: "add", text: "}", b: 5 }, { t: "add", text: "x", b: 6 }, { t: "add", text: "}", b: 7 }];
         expect(placeOlder(thread("1", { line: 9, diffHunk: "@@ -1 +9 @@\n+}" }), twice)).toBeUndefined();
         expect(placeOlder(thread("1", { line: 7, diffHunk: "@@ -1 +7 @@\n+}" }), twice)).toEqual({ lo: 2, hi: 2 });
+        // …unless it's still at the number it was written on (a draft, written on this version).
+        expect(placeOlder(thread("1", { line: 9, originalLine: 7, diffHunk: "@@ -1 +9 @@\n+}" }), twice)).toEqual({ lo: 2, hi: 2 });
+        expect(placeOlder(thread("1", { outdated: true, line: undefined, originalLine: 5, diffHunk: "@@ -1 +5 @@\n+}" }), twice)).toEqual({ lo: 0, hi: 0 });
+        // Two lines found only across a gap between hunks (6 isn't shown) aren't its span.
+        const gap: DiffLine[] = [{ t: "add", text: "p", b: 5 }, { t: "add", text: "q", b: 7 }];
+        expect(placeOlder(thread("1", { line: 20, startLine: 19, diffHunk: "@@ -1 +19,2 @@\n+p\n+q" }), gap)).toBeUndefined();
         // From a removed line to an added one: not told here.
         expect(placeOlder(thread("1", { line: 12, startLine: 11, startSide: "old", diffHunk: hunk }), lines)).toBeUndefined();
         // Outdated by the commits not shown yet (no line on the newest version): still on the lines it was written on.

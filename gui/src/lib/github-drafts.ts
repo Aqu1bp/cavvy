@@ -119,35 +119,29 @@ export function placedComments(path: string, threads: readonly GhThread[], local
     return out;
 }
 
-/**
- * Whether a thread's lines read here as they do where it's numbered: asked when the lines on screen are an earlier
- * version's than the threads are numbered for (new commits not shown yet). One GitHub moved, or whose lines
- * changed, waits for the version it's numbered on.
- */
-export function readsThere(t: GhThread, lines: readonly DiffLine[]): boolean {
-    const own = threadText(t);
-    // (One that starts on a removed line and ends on an added one isn't told by one side's lines: it waits.)
-    if (t.line === undefined || !own.length || (t.startSide !== undefined && t.startSide !== t.side)) return false;
-    // Its whole span, each line by its own number on its side: all here, and reading the same.
-    return own.every((text, i) => {
-        const at = indexOf(lines, t.side, t.line! - (own.length - 1 - i));
-        return at >= 0 && lines[at]!.text === text;
-    });
+/** Where a thread's span is when it ends at `line` (a number on its side): its lines all there, each reading as its own. */
+function spanAt(t: GhThread, own: readonly string[], lines: readonly DiffLine[], line: number | undefined): { lo: number; hi: number } | undefined {
+    if (line === undefined) return undefined;
+    const at = own.map((_, i) => indexOf(lines, t.side, line - (own.length - 1 - i)));
+    return at.every((x, i) => x >= 0 && lines[x]!.text === own[i]) ? { lo: at[0]!, hi: at.at(-1)! } : undefined;
 }
 
 /**
  * Where a thread sits among the lines of an earlier version than it's numbered for (new commits not shown yet): at
- * its number where its lines still read as its own; else where they're found reading the same, once (GitHub moved
- * it with them: lines went in above); else nowhere here, and it's shown apart until its own version is on screen.
+ * its number where its lines still read as its own; at the number it was written on (a draft, written on this
+ * version); else where its lines are found reading the same, once and in a row (GitHub moved it with them: lines
+ * went in above); else nowhere here, and it's shown apart until its own version is on screen.
  */
 export function placeOlder(t: GhThread, lines: readonly DiffLine[]): { lo: number; hi: number } | undefined {
     const own = threadText(t);
     if (!own.length || (t.startSide !== undefined && t.startSide !== t.side)) return undefined;
-    if (t.line !== undefined && readsThere(t, lines)) return { lo: indexOf(lines, t.side, t.line - (own.length - 1)), hi: indexOf(lines, t.side, t.line) };
-    // By what they say: the lines of its side, in a row.
+    const numbered = spanAt(t, own, lines, t.line) ?? spanAt(t, own, lines, t.originalLine);
+    if (numbered) return numbered;
+    // By what they say: the lines of its side, one after another by their numbers (not across a gap between hunks).
+    const n = (l: DiffLine) => (t.side === "old" ? l.a : l.b);
     const side = lines.map((l, i) => ({ l, i })).filter(({ l }) => (t.side === "old" ? l.t !== "add" : l.t !== "del"));
     const found: number[] = [];
-    for (let k = 0; k + own.length <= side.length; k++) if (own.every((text, j) => side[k + j]!.l.text === text)) found.push(k);
+    for (let k = 0; k + own.length <= side.length; k++) if (own.every((text, j) => side[k + j]!.l.text === text && n(side[k + j]!.l) === n(side[k]!.l)! + j)) found.push(k);
     return found.length === 1 ? { lo: side[found[0]!]!.i, hi: side[found[0]! + own.length - 1]!.i } : undefined;
 }
 

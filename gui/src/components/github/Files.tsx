@@ -288,13 +288,17 @@ export function Files(p: {
     );
     const mark = (f: GhPrFile, viewed: boolean) => {
         const was = viewedOf(f);
+        const k = fileKey(f);
+        const folded = closed().has(k);
         setMarks((m) => ({ ...m, [f.path]: viewed ? "viewed" : "unviewed" }));
         // Viewed folds it away; not viewed after all, it's open again.
-        setFold([fileKey(f)], viewed);
+        setFold([k], viewed);
         void setViewed(view.number, f.path, viewed).then(
             (now) => setMarks((m) => ({ ...m, [f.path]: now })),
             (e) => {
                 setMarks((m) => ({ ...m, [f.path]: was }));
+                // Refused: folded or open as it was, unless it was folded or opened by hand meanwhile.
+                if (closed().has(k) === viewed) setFold([k], folded);
                 toast(failureOf(e).message, "error");
             },
         );
@@ -431,6 +435,14 @@ export function Files(p: {
     const drawnHead = () => diff()?.head ?? head();
     /** The lines on screen are an earlier version's than the newest, which the threads are numbered for. */
     const older = () => drawnHead() !== pr().head.sha;
+    /** Threads the viewer couldn't place among that earlier version's lines (commentsFor's `place` says, as it draws). */
+    const [lost, setLost] = createSignal<ReadonlySet<string>>(new Set());
+    const lose = (id: string, is: boolean) => {
+        if (untrack(lost).has(id) === is) return;
+        // After the viewer's own pass over its comments, which is where this is told from.
+        queueMicrotask(() => setLost((s) => (s.has(id) === is ? s : new Set(is ? [...s, id] : [...s].filter((x) => x !== id)))));
+    };
+    createEffect(on(() => got.latest?.of, () => setLost(new Set<string>()), { defer: true }));
     const send = (d: Omit<LocalDraft, "id" | "status" | "error" | "stale" | "head"> & { id?: string }) => sendLocal(view, key, drawnHead(), d);
     /**
      * A refused comment, sent again. One written on a version new commits replaced goes again only if its number
@@ -553,7 +565,12 @@ export function Files(p: {
             place: (c, lines) => {
                 const id = placedId(c.id).thread;
                 const t = id && older() ? thread(id) : undefined;
-                return t ? placeOlder(t, lines) : placeByLine(c, lines);
+                if (!t) return placeByLine(c, lines);
+                // Told of the lines the viewer has (with the hidden ones it was asked to show): what it can't
+                // place is what the file's top shows.
+                const at = placeOlder(t, lines);
+                lose(t.id, !at);
+                return at;
             },
             allows: () => commentable(),
             // (Only on lines that take comments: not in another range, whose numbers aren't the whole diff's.)
@@ -654,11 +671,7 @@ export function Files(p: {
          * Threads on lines that aren't found in the version on screen (an earlier one than they're numbered for):
          * kept in sight at the file's top until Show changes. Told once the file's lines are listed.
          */
-        const moved = createMemo(() => {
-            if (!older() || f().deferred) return [];
-            const lines = linesOf(path);
-            return lines.length ? threads().filter((t) => t.path === path && inDiff(t, true) && !placeOlder(t, lines)) : [];
-        });
+        const moved = createMemo(() => (older() ? threads().filter((t) => t.path === path && lost().has(t.id) && inDiff(t, true)) : []));
         const fileLocals = () => mine().filter((d) => d.path === path && d.subject === "file");
         /** A large file, until it's asked for: its name and counts, no lines. */
         const shownFile = (): GhPrFile => (large(f()) ? { ...f(), hunks: [], deferred: false, truncated: false, note: "Large diff" } : f());
@@ -702,7 +715,7 @@ export function Files(p: {
                         <Show when={unplaced(path)}>{(text) => <Unplaced text={text()} onDiscard={() => dropUnplaced(path)} />}</Show>
                         <For each={waitingFor(path)}>{(text, i) => <Unplaced text={text} onDiscard={() => setWaitingFor(path, (list) => list.filter((_, j) => j !== i()))} />}</For>
                         <Show when={moved().length}>
-                            <div class="gh-file-talk gh-moved">
+                            <div class="gh-file-talk">
                                 <p class="note" role="status">
                                     <span class="note-body">Moved in the new version</span>
                                     <button class="link-btn" onClick={() => view.showChanges()}>
