@@ -2240,6 +2240,9 @@ export function claudeArgs(defId: string, t: ClaudeSpawnSettings, o: { pluginDir
     // Edits to Cavvy's own configuration ask in every mode but bypass, as for Cavvy's own tools: Claude Code's own
     // modes (accept edits, auto) would otherwise make them without asking.
     permissions.ask.push(...cavvyConfigAsks([t.rules.root, ...t.additionalDirectories]));
+    // gh merging, approving or requesting changes: Claude Code hands these to Cavvy, whose checks ask the user every
+    // time in Auto, as for the agent's own MergePullRequest (its own auto mode would decide them itself).
+    permissions.ask.push(...GH_ASKS);
     // Its own schedules would fire only while its process runs (it's stopped at a turn's end, or when idle): Cavvy's schedule tools keep them instead.
     if (t.orchestrator?.tools.includes("schedule_create")) permissions.deny.push(...CLAUDE_SCHEDULE_TOOLS);
     // Always override external preferences: an unsupported model must not silently switch to Opus.
@@ -2337,6 +2340,9 @@ export function claudePermissions(r: { deny: string[]; ask: string[]; root: stri
     const map = (rules: string[]) => [...new Set(rules.flatMap((x) => claudeRule(x, r.root)))];
     return { deny: [...map(r.deny), ...store, ...folders], ask: map(r.ask) };
 }
+
+/** gh commands that merge or give a verdict, as Claude Code's rules name them (src/permissions/bash-safety.ts ghMergesOrReviews tells which really do). */
+export const GH_ASKS = ["Bash(gh pr merge:*)", "Bash(gh pr review:*)", "Bash(gh api *erge*)", "Bash(gh api *APPROVE*)", "Bash(gh api *REQUEST_CHANGES*)", "Bash(gh api *enqueuePullRequest*)"];
 
 /**
  * Ask rules for edits to Cavvy's own configuration (a project's .cavvy/ and .mcp.json, at any depth, and the settings

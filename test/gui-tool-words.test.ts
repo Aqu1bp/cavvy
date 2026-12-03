@@ -150,6 +150,9 @@ test("GitHub tools say what they do and to which, however they were called", () 
     expect(toolLabel(call({ name: "CreateIssue", title: "x", input: { title: "It breaks\nsteps" } }))).toEqual({ verb: "Open issue", arg: "It breaks" });
     expect(toolLabel(call({ name: "mcp__cavvy__get_issue", title: "x", input: { issue: "#4" } }))).toEqual({ verb: "Read", arg: "#4" });
     expect(toolLabel(call({ name: "ListPullRequests", title: "x", input: { query: "is:open" } }))).toEqual({ verb: "Search pull requests", arg: "is:open" });
+    // With no number: the branch's own pull request, never a verb with nothing after it.
+    expect(toolLabel(call({ name: "mcp__cavvy__comment_on_pull_request", title: "x", input: { body: "hi" } }))).toEqual({ verb: "Comment on", arg: "this branch's pull request" });
+    expect(toolLabel(call({ name: "ListPullRequests", title: "x", input: {} }))).toEqual({ verb: "Search pull requests", arg: undefined });
     const off = call({ name: "MergePullRequest", title: "x", input: { pr: "https://github.com/me/app/pull/12/files", auto: false } });
     expect(toolLabel(off)).toEqual({ verb: "Turn off auto-merge for", arg: "#12" });
     expect(runningVerb({ ...off, status: "running" })).toBe("Turning off auto-merge for");

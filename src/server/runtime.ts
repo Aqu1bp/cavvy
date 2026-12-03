@@ -38,7 +38,7 @@ import { Session, type TurnNotice } from "../agent/session";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt } from "../commands/index";
 import { expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
-import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { addPermissionRule, keepOwnAllow, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
 import { MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
@@ -1385,7 +1385,7 @@ export class Runtime {
 
     settings(): Settings {
         const s = this.ws.settings;
-        return this.effort ? { ...s, effort: this.effort } : s;
+        return this.effort ? keepOwnAllow(s, { ...s, effort: this.effort }) : s;
     }
 
     bypassAllowed(): boolean {

@@ -55,6 +55,12 @@ test("a code that ran out ends the sign-in: the next Sign in starts a new one", 
     expect(fake.started).toHaveLength(2);
 });
 
+test("the code comes before the page's address (as gh prints them): the device page is sent with it", async () => {
+    const fake = host({ signedIn: () => false, print: "! One-time code (AB12-CD34) copied to clipboard\n" });
+    const r = await new GhAuth({ host: () => fake.h }).start();
+    expect(r).toEqual({ signedIn: false, code: "AB12-CD34", url: "https://github.com/login/device" });
+});
+
 test("already signed in: said at once, nothing started, nothing more to hear", async () => {
     const fake = host({ signedIn: () => true });
     const done: unknown[] = [];

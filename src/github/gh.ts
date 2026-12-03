@@ -14,7 +14,12 @@ export type GhResult = { out: string; err: string; code: number };
 /** Runs gh with `args`; `stdin`: what it reads (a request's JSON body). Tests pass a fake. */
 export type GhRun = (cwd: string, args: string[], signal?: AbortSignal, stdin?: string) => Promise<GhResult>;
 
-export const ghTiming = { commandMs: 60_000, killGraceMs: 1000 };
+/**
+ * `commandMs`: any gh call's limit, a write's. `readMs`: a read's, which is tried once more, as a new process, with
+ * twice as long: a connection that stalls (seen: a read hung 30 s, then worked at once when asked again) fails fast
+ * and is replaced. The slowest reads measured took 4.3 s (a list of 50) and 2.8 s (a job's log).
+ */
+export const ghTiming = { commandMs: 60_000, readMs: 15_000, killGraceMs: 1000 };
 
 const MADE = Symbol("ghError");
 
@@ -104,6 +109,8 @@ export function classify(text: string, o: { notFound?: string; types?: string[] 
         const org = /organization[ :]+'?([A-Za-z0-9-]+)'?/i.exec(t)?.[1];
         return ghError("sso", org ? `Authorize this sign-in for ${org}.` : "Authorize this sign-in for the organization.", { url: sso?.[1] });
     }
+    // gh couldn't read its token (asked without one, GitHub limits by address and says to sign in).
+    if (/Authenticated requests get a higher rate limit/i.test(t)) return ghError("sign_in", "GitHub isn't signed in.");
     if (types.includes("RATE_LIMITED") || /rate limit|secondary rate|abuse detection|HTTP 429/i.test(t)) return ghError("rate_limited", "GitHub's limit is used up for now.");
     if (/gh auth login|not logged in|HTTP 401|bad credentials|requires authentication|authentication required/i.test(t)) return ghError("sign_in", "GitHub isn't signed in.");
     if (types.includes("NOT_FOUND") || /Could not resolve to an? (PullRequest|Repository|Issue|Node|User|Label)|HTTP 404|Not Found/i.test(t)) return ghError("not_found", o.notFound ?? "Not found, or this account can't see it.");
@@ -155,11 +162,27 @@ export function ghClient(run: GhRun, cwd: string, onRate?: (r: GhRate) => void):
         last = r;
         onRate?.(r);
     };
+    /** One call, held to its limit; a read that runs out is asked once more. */
+    const timed = async (args: string[], read: boolean, signal: AbortSignal | undefined, stdin?: string): Promise<GhResult> => {
+        const limits = read ? [ghTiming.readMs, 2 * ghTiming.readMs] : [ghTiming.commandMs];
+        for (let i = 0; ; i++) {
+            const limit = new AbortController();
+            const timer = setTimeout(() => limit.abort(), limits[i]);
+            try {
+                return await run(cwd, args, signal ? AbortSignal.any([signal, limit.signal]) : limit.signal, stdin);
+            } catch (e) {
+                if (!limit.signal.aborted || signal?.aborted) throw e;
+                if (i === limits.length - 1) throw ghError("network", "GitHub took too long to answer.");
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+    };
     const withRetry = async (e: GhError, signal?: AbortSignal): Promise<GhError> => {
         if (e.code !== "rate_limited" || e.retryAt) return e;
         // When it refills: REST's rate_limit doesn't count against it.
         try {
-            const r = await run(cwd, ["api", "rate_limit"], signal);
+            const r = await timed(["api", "rate_limit"], true, signal);
             const v = JSON.parse(r.out);
             const reset = [v?.resources?.graphql, v?.resources?.core].filter((x) => x?.remaining === 0).map((x) => Number(x.reset) * 1000)[0];
             if (reset) e.retryAt = reset;
@@ -172,7 +195,7 @@ export function ghClient(run: GhRun, cwd: string, onRate?: (r: GhRate) => void):
     return {
         rate: () => last,
         async graphql(query, variables, o = {}) {
-            const r = await run(cwd, ["api", "graphql", "--input", "-"], o.signal, JSON.stringify({ query, variables }));
+            const r = await timed(["api", "graphql", "--input", "-"], /^\s*(?:query\b|\{)/.test(query), o.signal, JSON.stringify({ query, variables }));
             let body: any;
             try {
                 body = r.out.trim() ? JSON.parse(r.out) : undefined;
@@ -193,7 +216,7 @@ export function ghClient(run: GhRun, cwd: string, onRate?: (r: GhRate) => void):
             const args = ["api", "--method", method, path, "-H", `Accept: ${o.accept ?? "application/vnd.github+json"}`];
             if (o.raw) args.push("--allow-escape-sequences");
             if (o.body !== undefined) args.push("--input", "-");
-            const r = await run(cwd, args, o.signal, o.body !== undefined ? JSON.stringify(o.body) : undefined);
+            const r = await timed(args, method === "GET", o.signal, o.body !== undefined ? JSON.stringify(o.body) : undefined);
             if (r.code) {
                 // gh prints REST's JSON error on stdout: its message is GitHub's reason.
                 let said = `${r.err}\n${r.out}`;
