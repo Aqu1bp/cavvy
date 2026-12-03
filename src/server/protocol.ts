@@ -1879,8 +1879,12 @@ export interface GitChangesInfo extends ChangesInfo {
     notes?: string[];
     /** Short disclosure when external Git history (merges, pulls, rebases, branch switches, resets) was excluded. */
     setAside?: string;
-    /** `branchToken`: the branch's name hides a registered value; send it (GitCommitHead) instead of the name. */
-    head?: { branch?: string; sha?: string; branchToken?: string };
+    /**
+     * `branchToken`: the branch's name hides a registered value; send it (GitCommitHead) instead of the name.
+     * `onDefault`: on the main branch (`defaultBase`, else main or master). `detached`: on no branch. Both are left out
+     * for a commit's own changes (scope `commit`) and by servers before them.
+     */
+    head?: { branch?: string; sha?: string; branchToken?: string; onDefault?: boolean; detached?: boolean };
     /** Branch scope: the base branch and the commit this branch left it at. */
     base?: { ref: string; sha: string; refToken?: string };
     /** Branches to compare with, most recently changed first (local and remote, capped). */
