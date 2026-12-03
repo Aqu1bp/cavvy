@@ -8,8 +8,8 @@ import { prefs } from "./prefs";
 import { defaultScope, refusesScope, sessionShownBy } from "../lib/review-stack";
 import { commitBlocked } from "../lib/commit";
 
-/** The review pane's views: what git says changed, or only what Cavvy's edit tools did. */
-export type ReviewScope = GitScope | "cavvy";
+import type { ReviewScope } from "../lib/review-scope";
+export type { ReviewScope } from "../lib/review-scope";
 
 /** A socket opens before its sessions reopen; keep resources paused until adoption. */
 export function sessionReadReady(handle: SessionHandle): boolean {

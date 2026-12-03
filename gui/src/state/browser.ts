@@ -7,13 +7,13 @@ import { createStore, reconcile } from "solid-js/store";
 import type { BrowserState, ServerEvent } from "@shared/protocol";
 import { agentOpened } from "../lib/browser";
 import { electron, machine } from "../lib/platform";
-import type { Rpc } from "../lib/rpc";
 import { app, awayMachine, rpc, rpcFor, toast } from "./app";
 import { setPrefs } from "./prefs";
 import { setInspectorPane, setReview } from "./ui";
 
 export type BrowserFrame = Extract<ServerEvent, { type: "browser.frame" }>;
-export type BrStream = Pick<Rpc, "state" | "connect" | "close" | "onState" | "onEvent" | "onFrame" | "notify" | "call">;
+export type { BrStream } from "../lib/streams";
+import type { BrStream } from "../lib/streams";
 
 const [states, setStates] = createStore<Record<string, BrowserState | undefined>>({});
 /** Sessions whose agent opened a page while the pane wasn't showing, until it's looked at. */
