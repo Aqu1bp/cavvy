@@ -841,6 +841,7 @@ describe("per-turn snapshots", () => {
         const kept = order === "reset first";
         test(`HEAD moved while git status ran (a soft reset), ${order}: ${kept ? "status and tree agree, so the capture from status is kept" : "the whole capture is taken"}`, async () => {
             const { cwd, dir } = setup({ "a.txt": "a\n", "b.txt": "b\n" });
+            const first = git(cwd, ["rev-parse", "HEAD"]).toString().trim();
             write(cwd, "a.txt", "a two\n");
             git(cwd, ["commit", "-q", "-am", "Two"]);
             write(cwd, "b.txt", "b staged\n");
@@ -870,6 +871,8 @@ describe("per-turn snapshots", () => {
             try {
                 await whole.begin(1, "Look");
                 expect(existsSync(waitedOut) ? `${order}: the read waited for never came` : "in order").toBe("in order");
+                // The reset happened.
+                expect(git(cwd, ["rev-parse", "HEAD"]).toString().trim()).toBe(first);
                 expect(snapshots.statusCount).toBe(kept ? 1 : 0);
                 expect(snapshots.list()[0]!.start.tree).toBe(whole.list()[0]!.start.tree);
             } finally {

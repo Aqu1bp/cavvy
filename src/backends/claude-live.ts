@@ -48,7 +48,7 @@ import { cliNotice } from "./notice-data";
 import { creditsNote, limitAccountLabel, limitNews, limitNotice, limitStopOf, limitStopReport, mergeLimits, nearLimitWords, parseClaudeRateLimit, resetPhrase, resetSentence } from "./limits";
 import { liveDebug } from "./live/debug";
 import { LiveCliPool } from "./live/pool";
-import { EXIT_DRAIN_MS, PromptRefused, spawnFingerprint, type LiveCliSession, type LiveOptions, type LiveTurnResult } from "./live/session";
+import { CliEnded, EXIT_DRAIN_MS, PromptRefused, spawnFingerprint, type LiveCliSession, type LiveOptions, type LiveTurnResult } from "./live/session";
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveSettings, SpawnConfig, SpawnSpec, TurnInput } from "./live/types";
 import type { BackgroundTaskInfo } from "./live/info";
 import { CLAUDE_PREFIX, claudeNames, claudePrompt, forClaudeCode, skillFolder } from "./native-skills";
@@ -447,7 +447,7 @@ export class ClaudeConnection implements CliConnection {
     initialize(): Promise<void> {
         return (this.initialized ??= (async () => {
             const r = await this.control({ subtype: "initialize", ...this.hookRegistration() }, Number.POSITIVE_INFINITY);
-            if (!r) throw new Error(this.failure ?? `${this.def.name} ended before it answered`);
+            if (!r) throw this.failure ? new Error(this.failure) : new CliEnded(`${this.def.name} ended before it answered`);
             if (r.subtype !== "success") throw new Error(`${this.def.name}: ${String(r.error ?? "initialize failed")}`);
             const res = r.response ?? {};
             this.midTurnInput = claudeVersionAtLeast(res.claude_code_version, 301);

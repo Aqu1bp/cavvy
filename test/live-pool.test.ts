@@ -9,7 +9,7 @@ import type { AgentEvent } from "../src/agent/agent";
 import { JsonLinesProcess } from "../src/backends/cli";
 import { agentCli, type AgentCliDef } from "../src/backends/defs";
 import { LiveCliPool, type PoolOptions } from "../src/backends/live/pool";
-import { EXIT_DRAIN_MS, LiveCliSession, spawnFingerprint } from "../src/backends/live/session";
+import { CliEnded, EXIT_DRAIN_MS, LiveCliSession, spawnFingerprint } from "../src/backends/live/session";
 import { BackgroundTasks } from "../src/backends/live/tasks";
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveClock, LiveSettings, SessionHost, SpawnConfig, SpawnSpec, TurnInput } from "../src/backends/live/types";
 import { backendModel } from "../src/backends/types";
@@ -126,7 +126,7 @@ class FakeAdapter implements AgentCliAdapter {
      * The CLI exits as it starts (its stdin closed): connect fails with what it said (a session it can't resume), read
      * after its exit and the end of its stderr are seen; with nothing said, connect never settles.
      */
-    exitsAtStart?: { says?: string };
+    exitsAtStart?: { says?: string; ended?: boolean };
     spawn(cfg: SpawnConfig): SpawnSpec {
         return { bin: this.bin, args: [FIXTURE], cwd: cfg.cwd, fingerprint: spawnFingerprint({ system: cfg.appendSystemPrompt }) };
     }
@@ -137,6 +137,8 @@ class FakeAdapter implements AgentCliAdapter {
             await proc.exited;
             await proc.stderrEnded;
             await Bun.sleep(20);
+            // Or it ended without saying why, as a connection whose output ends unanswered does.
+            if (this.exitsAtStart.ended) throw new CliEnded("Fake CLI ended before it answered");
             if (says === undefined) await new Promise(() => {});
             throw new Error(says);
         }
@@ -758,6 +760,9 @@ test("a CLI that exits as it starts: the turn ends with what it said, read after
     expect(s.state).toBe("dead");
     fake.exitsAtStart = {};
     expect(await turn(s, "two")).toMatchObject({ reason: "error", error: "Fake CLI stopped: exit code 0", refused: true });
+    // Ended without a word on its output: the exit says more (what it wrote to stderr, here only its code).
+    fake.exitsAtStart = { ended: true };
+    expect(await turn(s, "two again")).toMatchObject({ reason: "error", error: "Fake CLI stopped: exit code 0", refused: true });
     fake.exitsAtStart = undefined;
     expect((await turn(s, "three")).reason).toBe("done");
 }, 15_000);
