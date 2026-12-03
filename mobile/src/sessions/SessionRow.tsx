@@ -14,6 +14,7 @@ import type { Interaction } from "@shared/protocol";
 import { approvalQuestion } from "../../../gui/src/lib/approval";
 import { ago } from "../../../gui/src/lib/format";
 import { sessionStatus } from "../../../gui/src/lib/session-status";
+import { said } from "./said";
 import { firstAsk, machineById, openSession, peekSession, type LiveSession, type Row } from "../state/app";
 import { Spinner } from "../transcript/Spinner";
 import { ProviderIcon } from "../ui/ProviderIcon";
@@ -33,12 +34,6 @@ export function goToSession(key: string) {
 
 export function prefetch(key: string) {
     openSession(key);
-}
-
-/** How it stands, in a word or two; at rest, when it last moved. */
-export function said(row: Row, unread: boolean, now: number): string {
-    if (row.status !== "idle") return sessionStatus(row, now)?.text ?? ago(row.updatedAt, now);
-    return unread ? "Done" : ago(row.updatedAt, now);
 }
 
 export function rename(row: Row) {
