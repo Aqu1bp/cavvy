@@ -12,7 +12,7 @@ import { KeyboardChatScrollView, KeyboardStickyView } from "react-native-keyboar
 import Animated, { FadeIn, FadeOut, LinearTransition, useSharedValue } from "react-native-reanimated";
 import { MODE_LABELS, type Turn } from "@shared/protocol";
 import { heldTurns } from "../../../../gui/src/lib/live-line";
-import { firstAsk, holdSession, machineById, openSession, rowByKey, splitKey } from "../../state/app";
+import { firstAsk, holdSession, machineById, openSession, rowByKey, showOnScreen, splitKey } from "../../state/app";
 import { useStore } from "../../state/store";
 import { AskCard } from "../../asks/AskCard";
 import { Composer, type Sent } from "../../composer/Composer";
@@ -102,10 +102,8 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
     // What comes while it's open is seen as it comes: the app may be closed from here, with no leaving to mark it.
     useEffect(() => markSeen(sessionKey), [sessionKey, row?.updatedAt]);
     useEffect(() => markShown(view ? "session" : "session (loading)", !view), [view !== undefined]);
-    useEffect(() => {
-        void s.machine.call("session.shown", { id: s.id }).catch(() => undefined);
-        return () => void s.machine.call("session.shown", {}).catch(() => undefined);
-    }, [s]);
+    // Its machine is told it's on screen (and that it isn't, in the background).
+    useEffect(() => showOnScreen(s.key), [s]);
 
     const turns = view?.turns ?? [];
     const held = useMemo(() => heldTurns(turns), [turns]);

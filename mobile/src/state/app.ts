@@ -93,6 +93,9 @@ export function addMachine(id: string, name: string, kind: MachineKind, transpor
             .then((list) => setList(id, () => list))
             .catch(() => undefined);
         readSettings(machine);
+        // A new connection is taken for one showing every session it has open: it's told which one is.
+        told.delete(machine);
+        tellShown(machine);
         // Sessions open on screen catch up on what they missed while the connection was down.
         for (const s of open.values()) if (s.machine === machine) void s.load();
         for (const s of warm.values()) if (s.machine === machine && !open.has(s.key)) void s.load();
@@ -356,6 +359,53 @@ function trimWarm() {
 
 /** The first thing a session waits on you for, wherever it is. */
 export const firstAsk = (v?: SessionView): Interaction | undefined => v?.state.interactions[0];
+
+// ---------------------------------------------------------------------------
+// On screen
+
+/** Session screens mounted, the one in front last (going back shows the one under it again). */
+const shownStack: string[] = [];
+/** In the background, nothing is on screen. */
+let inFront = AppState.currentState !== "background";
+/** What each machine was last told is on screen (null: none of its sessions). */
+const told = new WeakMap<Machine, string | null>();
+
+/** The session of `machine` on screen, if one is. */
+function shownOn(machine: Machine): string | null {
+    const key = inFront ? shownStack[shownStack.length - 1] : undefined;
+    if (!key) return null;
+    const { machineId, sessionId } = splitKey(key);
+    return machineId === machine.id ? sessionId : null;
+}
+
+/** Tells `machine` which of its sessions is on screen, so it wakes the phone less for the others (session.shown). */
+function tellShown(machine: Machine) {
+    if (!machine.open) return;
+    const id = shownOn(machine);
+    if (told.get(machine) === id) return;
+    told.set(machine, id);
+    void machine.call("session.shown", id ? { id } : {}).catch(() => told.delete(machine));
+}
+
+const tellAllShown = () => machines.get().forEach(({ machine }) => tellShown(machine));
+
+/** A session screen, shown: its machine is told, and told again when it goes. */
+export function showOnScreen(key: string): () => void {
+    shownStack.push(key);
+    tellAllShown();
+    return () => {
+        const i = shownStack.lastIndexOf(key);
+        if (i >= 0) shownStack.splice(i, 1);
+        tellAllShown();
+    };
+}
+
+AppState.addEventListener("change", (s) => {
+    const front = s !== "background";
+    if (front === inFront) return;
+    inFront = front;
+    tellAllShown();
+});
 
 // The phone stops the app's sockets in the background: come back at once when it's in front again.
 AppState.addEventListener("change", (s) => {
