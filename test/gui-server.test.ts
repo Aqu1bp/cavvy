@@ -470,6 +470,36 @@ describe("connecting", () => {
         } finally { await engine.stop(); }
     });
 
+    test("Rewind's list, opened as a turn ends, waits for the turn's closing snapshot to count what it changed", async () => {
+        const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
+        const { engine, c, cwd, id, rt } = await engineWithSession();
+        let release = () => {};
+        try {
+            await snapshotRepo(cwd);
+            await engine.handle(c, "projects.trust", { path: cwd, trust: true });
+            // Written as a shell command would: Cavvy's own copies don't have it, only the turn's snapshots.
+            rt.agent!.setModel(rt.model!, { stream: async () => {
+                writeFileSync(join(cwd, "shell.txt"), "made by a shell\n");
+                return { role: "assistant", provider: "mock", model: "mock-opus", stopReason: "end_turn", content: [{ type: "text", text: "Done" }] };
+            } } as any);
+            // The closing snapshot's comparing held back, as on a busy computer.
+            const snapshots = TurnSnapshots.for(rt.session, cwd)! as any;
+            const compare = snapshots.compare.bind(snapshots);
+            const held = new Promise<void>((r) => (release = r));
+            snapshots.compare = async (...args: unknown[]) => { await held; return compare(...args); };
+            await rt.startTurn("make a file with the shell");
+            let answered = false;
+            const listed = (engine.handle(c, "session.rewindTargets", { id }) as Promise<{ text: string; whole?: boolean; files: number }[]>).finally(() => (answered = true));
+            await Bun.sleep(150);
+            expect(answered).toBe(false);
+            release();
+            expect((await listed).find((t) => t.text === "make a file with the shell")).toMatchObject({ whole: true, files: 1 });
+        } finally {
+            release();
+            await engine.stop();
+        }
+    });
+
     for (const noAgent of [false, true]) test(`closing ${noAgent ? "a review-only" : "a normal"} session reloads snapshots written by another process before reopening`, async () => {
         const { Session } = await import("../src/agent/session");
         const { FileHistory } = await import("../src/agent/checkpoints");
@@ -2533,13 +2563,26 @@ describe("using a plan through an installed CLI", () => {
 
     test("a CLI that isn't installed says how to get it", async () => {
         const c = await client();
+        // A home of its own: the lookup also reads ~/.local/bin, where a developer's Mac may have the real CLI.
+        const HOME = process.env.HOME;
+        const home = tempDir("no-cli-home-");
         process.env.PATH = "/nonexistent";
-        expect((await claudeCode(c)).agentCli.installed).toBe(false);
-        await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
-        await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
-        await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
-        process.env.PATH = PATH;
-        c.close();
+        process.env.HOME = home;
+        try {
+            expect((await claudeCode(c)).agentCli.installed).toBe(false);
+            await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
+            await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
+            await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
+            // Off PATH but in ~/.local/bin, where its installer puts it, it's found.
+            mkdirSync(join(home, ".local", "bin"), { recursive: true });
+            writeFileSync(join(home, ".local", "bin", "claude"), "#!/bin/sh\n");
+            chmodSync(join(home, ".local", "bin", "claude"), 0o755);
+            expect((await claudeCode(c)).agentCli).toMatchObject({ installed: true, path: join(home, ".local", "bin", "claude") });
+        } finally {
+            process.env.PATH = PATH;
+            process.env.HOME = HOME;
+            c.close();
+        }
     });
 });
 

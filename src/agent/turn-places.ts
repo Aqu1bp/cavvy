@@ -12,8 +12,8 @@
 // filter-safe read. A worktree is read only once its folder is checked to be that worktree (as session-worktrees.ts checks).
 
 import { createHash } from "crypto";
-import { lstatSync, realpathSync } from "fs";
-import { lstat, readlink, realpath } from "fs/promises";
+import { constants, lstatSync, realpathSync } from "fs";
+import { lstat, open, readlink, realpath } from "fs/promises";
 import { dirname, join, posix, relative, resolve } from "path";
 import { blobId, blobs, git, gitChanges, readRegular, readRegularSync, render, WorkTree, type Change, type Entry } from "../server/git-changes";
 import { MAX_DIFF_INPUT } from "../server/diffs";
@@ -34,6 +34,12 @@ export const NOTE_UNREAD = "May include merged-in lines: Git couldn't be read.";
 export const NOTE_UNFINISHED_MERGE = "May include changes from an unfinished merge.";
 /** The same of a rebase stopped part-way (on a conflict, to edit): what it had put in the folder by then, and its conflict's block. */
 export const NOTE_UNFINISHED_REBASE = "May include changes from an unfinished rebase.";
+/**
+ * Said of a turn that ends with files Git couldn't merge (a merge or rebase it began that stopped there, or a rebase it
+ * quit): the folder has Git's block in them, which isn't counted. What is, is the side of each that HEAD has.
+ */
+export const noteConflict = (paths: readonly string[]) => (paths.length === 1 ? `${paths[0]} was left in conflict.` : `${paths.length} files were left in conflict.`);
+export const isConflictNote = (note: string) => / (?:was|files were) left in conflict\.$/.test(note);
 /** When the rebase a Git directory has under way last went on (its own record's time), if it has one. */
 export async function rebaseUnderWay(gitDir: string): Promise<number | undefined> {
     const merge = await lstat(join(gitDir, "rebase-merge")).catch(() => undefined);
@@ -1085,6 +1091,26 @@ export async function headAt(w: Checked, startedAt: number, since?: bigint, mark
     // No reflog: only a HEAD that hasn't moved since says where it was.
     const moved = await movedSince(w, since ?? BigInt(startedAt) * 1_000_000n).catch(() => undefined);
     return moved === false && now.oid ? now.oid : undefined;
+}
+
+/**
+ * When a worktree was there by, in seconds: its reflog's first entry (where it was made, unless older ones were
+ * expired). Undefined when it has none.
+ */
+export async function madeAt(w: Checked): Promise<number | undefined> {
+    // Its first line only: not waiting on a pipe there, nor following a link.
+    const fh = await open(join(w.gitDir, "logs", "HEAD"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+    if (!fh) return undefined;
+    try {
+        if (!(await fh.stat()).isFile()) return undefined;
+        const buf = Buffer.alloc(4096);
+        const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+        // (`git worktree add` writes that one with no message: no tab after the zone.)
+        const m = /^(?:[0-9a-f]{40}|[0-9a-f]{64}) (?:[0-9a-f]{40}|[0-9a-f]{64}) [^\t\n]*> (\d+) [+-]\d{4}(?:\t|\n|$)/.exec(buf.subarray(0, bytesRead).toString("utf-8"));
+        return m ? Number(m[1]) : undefined;
+    } finally {
+        await fh.close().catch(() => {});
+    }
 }
 
 /** Runs `work` on each of `items`, `width` at a time. */
