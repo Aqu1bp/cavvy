@@ -1474,3 +1474,57 @@ describe("on one of the user's servers", () => {
         expect(on("rm -rf ~", "plan").behavior).toBe("deny");
     });
 });
+
+describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
+    // With no target worked out (validate didn't run here), a write counts as one to a public repository.
+    const ALL: PermissionMode[] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
+
+    test("reading runs in every mode, Plan included", () => {
+        for (const mode of ALL) for (const name of ["GetPullRequest", "ListPullRequests", "ReadCheckLog", "GetIssue", "ListIssues"]) expect([name, mode, check(T(name), { pr: 1, issue: 1, check: "x" }, mode).behavior]).toEqual([name, mode, "allow"]);
+    });
+
+    test("writing asks in Manual and Accept edits, is refused in Plan, runs in Bypass", () => {
+        for (const name of ["CommentOnPullRequest", "ReviewPullRequest", "UpdatePullRequest", "RequestReviewers", "ResolveReviewThread", "MergePullRequest", "CreateIssue", "CommentOnIssue", "UpdateIssue"]) {
+            expect(check(T(name), {}, "default").behavior).toBe("ask");
+            expect(check(T(name), {}, "acceptEdits").behavior).toBe("ask");
+            expect(check(T(name), {}, "plan")).toMatchObject({ behavior: "deny", reason: expect.stringContaining("GitHub can be read, not changed") });
+            expect(check(T(name), {}, "bypassPermissions").behavior).toBe("allow");
+        }
+    });
+
+    test("Auto: merging, approving and requesting changes ask every time past an allow rule, with nothing to keep", () => {
+        settings.permissions = { allow: ["MergePullRequest", "ReviewPullRequest", "*"] };
+        for (const [name, input] of [["MergePullRequest", {}], ["MergePullRequest", { auto: true }], ["ReviewPullRequest", { event: "approve" }], ["ReviewPullRequest", { event: "request_changes" }]] as const) {
+            expect(check(T(name), input, "auto")).toMatchObject({ behavior: "ask", everyTime: true, suggestions: [] });
+            // Not in Manual: a rule the user wrote applies.
+            expect(check(T(name), input, "default").behavior).toBe("allow");
+        }
+        expect(check(T("ReviewPullRequest"), { event: "comment" }, "auto").behavior).toBe("allow");
+    });
+
+    test("Don't ask again is never offered for them; a review's rule is for comment reviews", () => {
+        expect(check(T("MergePullRequest"), {}, "default")).toMatchObject({ behavior: "ask", suggestions: [] });
+        expect(check(T("ReviewPullRequest"), { event: "approve" }, "default")).toMatchObject({ behavior: "ask", suggestions: [] });
+        expect(check(T("ReviewPullRequest"), { event: "comment" }, "default")).toMatchObject({ behavior: "ask", suggestions: ["ReviewPullRequest(comment)"] });
+        expect(check(T("CreateIssue"), {}, "default")).toMatchObject({ behavior: "ask", suggestions: ["CreateIssue"] });
+        settings.permissions = { allow: ["ReviewPullRequest(comment)"] };
+        expect(check(T("ReviewPullRequest"), { event: "comment" }, "default").behavior).toBe("allow");
+        expect(check(T("ReviewPullRequest"), { event: "approve" }, "default").behavior).toBe("ask");
+        settings.permissions = { deny: ["ReviewPullRequest(approve)"] };
+        expect(check(T("ReviewPullRequest"), { event: "approve" }, "bypassPermissions").behavior).toBe("deny");
+        expect(check(T("ReviewPullRequest"), { event: "comment" }, "bypassPermissions").behavior).toBe("allow");
+    });
+
+    test("Auto: text where the repository may be public asks every time; labels go to the reviewer", () => {
+        expect(check(T("CommentOnIssue"), { issue: 1, body: "x" }, "auto")).toMatchObject({ behavior: "ask", everyTime: true });
+        expect(check(T("UpdateIssue"), { issue: 1, body: "x" }, "auto")).toMatchObject({ behavior: "ask", everyTime: true });
+        expect(check(T("UpdateIssue"), { issue: 1, addLabels: ["bug"] }, "auto")).toMatchObject({ behavior: "ask", needsClassifier: true });
+        expect(check(T("UpdateIssue"), { issue: 1, addLabels: ["bug"] }, "auto").everyTime).toBeUndefined();
+    });
+
+    test("a yes covers only its call", () => {
+        const input = { pr: 1, body: "x" };
+        checker.approve(T("CommentOnPullRequest"), input, W, { grant: { label: "pull request comments", rules: [] } });
+        expect(check(T("CommentOnPullRequest"), input, "default").behavior).toBe("ask");
+    });
+});

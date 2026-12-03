@@ -58,3 +58,8 @@ test("one step alone says what it was", () => {
 test("more than three kinds of step: the first three and how many more", () => {
     expect(summarize([tool("Read", { file_path: "/a" }), tool("Grep"), edit("/b"), bash("ls"), tool("WebSearch")])).toBe("Read 1 file, searched once, edited 1 file and 2 more");
 });
+
+test("GitHub tools: reads counted as one, changes by what they were", () => {
+    expect(summarize([tool("MergePullRequest", { pr: 12 })])).toBe("Merge #12");
+    expect(summarize([tool("GetPullRequest", { pr: 12 }), tool("mcp__cavvy__read_check_log", { check: "build" }), tool("ReviewPullRequest", { pr: 12, event: "approve" })])).toBe("Read GitHub and approved a pull request");
+});

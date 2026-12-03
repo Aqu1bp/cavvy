@@ -2,6 +2,7 @@
 // permission prompts, and wiring between the agent and the screen.
 
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
+import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
 import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, type Wake } from "../agent/wakes";
@@ -1803,7 +1804,8 @@ export class App {
         type Choice = "yes" | "session" | "always" | "session-edits" | "no";
         const items: SelectItem<Choice>[] = [{ label: "Yes", value: "yes" }];
         if (decision.grant) items.push({ label: `Yes, and allow ${bold(decision.grant.label)} for the session`, value: "session" });
-        const suggestions = decision.suggestions ?? [];
+        // What auto mode asks about every time (a push, merging, a public repository's text) offers no rule kept for good, as in the app.
+        const suggestions = decision.everyTime ? [] : (decision.suggestions ?? []);
         // Where a generated summary can't be checked against the command, more of the command shows.
         let hiddenNote = "";
 
@@ -1859,13 +1861,15 @@ export class App {
             if (req.preview?.summary && tool.name !== "BrowserNavigate") header.push(theme.muted(req.preview.summary));
             if (req.preview?.body) header.push("", ...req.preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
             if (suggestions.length) items.push({ label: tool.name === "BrowserNavigate" ? `Yes, and don't ask again for ${bold(suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
-        } else if (GIT_TOOL_HEADINGS[tool.name]) {
-            title = GIT_TOOL_HEADINGS[tool.name]!;
+        } else if (GIT_TOOL_HEADINGS[tool.name] || GITHUB_TOOL_HEADINGS[tool.name]) {
+            title = GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]!;
             if (req.preview?.summary) header.push(theme.muted(req.preview.summary));
             const body = (req.preview?.body ?? "").split("\n");
-            if (req.preview?.body) header.push("", ...body.slice(0, 16).map((l) => "  " + l));
-            if (body.length > 16) header.push(theme.subtle(`  … +${body.length - 16} lines`));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
+            // What goes to GitHub is shown whole, as far as the screen goes: it's what the user approves.
+            const room = GITHUB_TOOL_HEADINGS[tool.name] ? Math.max(16, termRows() - 16) : 16;
+            if (req.preview?.body) header.push("", ...body.slice(0, room).map((l) => "  " + l));
+            if (body.length > room) header.push(theme.subtle(`  … +${body.length - room} lines`));
+            if (suggestions.length) items.push({ label: tool.name === "ReviewPullRequest" ? `Yes, and don't ask again for comment reviews in ${bold(projectName)}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
         } else if (tool.category === "mcp") {
             title = "MCP tool";
             header.push(bold(req.title));

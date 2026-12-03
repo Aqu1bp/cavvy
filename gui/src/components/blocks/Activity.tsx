@@ -32,10 +32,10 @@ import {
     Smartphone,
     SquareTerminal,
     Wrench,
-    X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow } from "lucide-solid";
+    X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, GitMerge, CircleDot, ScrollText } from "lucide-solid";
 import type { AgentRun, Block, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "../../lib/format";
-import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../lib/tool-words";
+import { commandDescription, GITHUB_ISSUE_TOOLS, GITHUB_PR_TOOLS, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../lib/tool-words";
 import { commandCut, commandLabel, commandMeta, exitCode, firstLine, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "../../lib/command-row";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
 import { short, summarize } from "../../lib/run-summary";
@@ -118,6 +118,10 @@ export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
             <Match when={kind().startsWith("Browser")}><Globe size={s()} /></Match>
             <Match when={kind().startsWith("Simulator")}><Smartphone size={s()} /></Match>
             <Match when={kind().startsWith("Theme")}><Layers size={s()} /></Match>
+            <Match when={kind() === "MergePullRequest"}><GitMerge size={s()} /></Match>
+            <Match when={kind() === "ReadCheckLog"}><ScrollText size={s()} /></Match>
+            <Match when={GITHUB_ISSUE_TOOLS.has(kind())}><CircleDot size={s()} /></Match>
+            <Match when={GITHUB_PR_TOOLS.has(kind())}><GitPullRequestArrow size={s()} /></Match>
             <Match when={p.name === "Read"}><FileText size={s()} /></Match>
             <Match when={p.name === "Grep" || p.name === "Glob"}><Search size={s()} /></Match>
             <Match when={p.name === "LS"}><FolderTree size={s()} /></Match>

@@ -15,6 +15,7 @@ import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { ScheduledJob } from "../agent/schedule";
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
+import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
 import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
@@ -4169,11 +4170,11 @@ export class Runtime {
                 if (req.preview?.summary && req.preview.summary !== it.heading) it.description = redact(req.preview.summary);
             }
             if (suggestions.length) it.options.push(tool.name === "BrowserNavigate" ? { id: "always", label: `Always allow ${suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1")}` } : { id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
-        } else if (GIT_TOOL_HEADINGS[tool.name]) {
-            it.heading = GIT_TOOL_HEADINGS[tool.name]!;
+        } else if (GIT_TOOL_HEADINGS[tool.name] || GITHUB_TOOL_HEADINGS[tool.name]) {
+            it.heading = GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]!;
             if (req.preview?.body) it.command = redact(req.preview.body);
             if (req.preview?.summary) it.description = redact(req.preview.summary);
-            if (suggestions.length) it.options.push({ id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
+            if (suggestions.length) it.options.push(tool.name === "ReviewPullRequest" ? { id: "always", label: `Always allow comment reviews in ${projectName}`, short: "Always allow comment reviews" } : { id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
         } else if (tool.name === "SendToSession" || tool.name === "StartSession") {
             // To which session ("Send a message to “Fix login”"), and all it's told, scrolling as a command does.
             it.heading = req.preview?.summary ? redact(req.preview.summary) : tool.name === "StartSession" ? "Start a session" : "Send a message to another session";
