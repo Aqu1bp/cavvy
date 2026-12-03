@@ -1644,7 +1644,8 @@ export class Engine {
         const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, auto) : await this.createSession(str(p.cwd, "cwd"), opts);
         try {
             // A worktree made from a fresh base can name another default model: the effort checked on the one it got.
-            if (effort && rt.model && modelRef(rt.model) !== ref) await this.checkTaskModel(modelRef(rt.model), effort);
+            if (effort && !rt.model) throw new RpcError("That model isn't available here. Pick another.", "model_unavailable");
+            if (effort && modelRef(rt.model!) !== ref) await this.checkTaskModel(modelRef(rt.model!), effort);
             if (effort) rt.setEffort(effort as EffortLevel);
             if (sending) await rt.send(message, images.length ? images : undefined, literal);
         } catch (e) {
