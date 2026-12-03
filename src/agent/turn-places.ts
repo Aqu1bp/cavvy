@@ -34,6 +34,12 @@ export const NOTE_UNREAD = "May include merged-in lines: Git couldn't be read.";
 export const NOTE_UNFINISHED_MERGE = "May include changes from an unfinished merge.";
 /** The same of a rebase stopped part-way (on a conflict, to edit): what it had put in the folder by then, and its conflict's block. */
 export const NOTE_UNFINISHED_REBASE = "May include changes from an unfinished rebase.";
+/**
+ * Said of a turn that ends with files Git couldn't merge (a merge or rebase it began that stopped there, or a rebase it
+ * quit): the folder has Git's block in them, which isn't counted. What is, is the side of each that HEAD has.
+ */
+export const noteConflict = (paths: readonly string[]) => (paths.length === 1 ? `${paths[0]} was left in conflict.` : `${paths.length} files were left in conflict.`);
+export const isConflictNote = (note: string) => / (?:was|files were) left in conflict\.$/.test(note);
 /** When the rebase a Git directory has under way last went on (its own record's time), if it has one. */
 export async function rebaseUnderWay(gitDir: string): Promise<number | undefined> {
     const merge = await lstat(join(gitDir, "rebase-merge")).catch(() => undefined);
