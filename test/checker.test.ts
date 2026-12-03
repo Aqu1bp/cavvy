@@ -1555,6 +1555,14 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
         expect(check(T("Bash"), bash("gh pr merge 12 --squash"), "default").behavior).toBe("allow");
     });
 
+    test("Claude Code hands those gh commands to Cavvy: its ask rules name each (its own auto mode would decide them)", async () => {
+        const { GH_ASKS } = await import("../src/backends/claude-code");
+        const { findMatch } = await import("../src/permissions/rules");
+        for (const cmd of ["gh pr merge 12 --squash", "gh pr review 12 --approve", "gh api -X PUT repos/me/app/pulls/12/merge", `gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'`, "gh api -X POST repos/me/app/pulls/12/reviews -f event=APPROVE", `gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'`]) {
+            expect([cmd, Boolean(findMatch(GH_ASKS, { toolName: "Bash", command: cmd }, W, "deny"))]).toEqual([cmd, true]);
+        }
+    });
+
     test("merging, approving and requesting changes take only the user's own allow rules, not a project's checked-in ones", async () => {
         const { loadSettings } = await import("../src/config/settings");
         const proj = realpathSync(mkdtempSync(join(tmpdir(), "cavvy-test-proj-")));
