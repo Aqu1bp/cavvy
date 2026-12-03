@@ -43,7 +43,7 @@ test("one that ignores SIGTERM is killed, and one that left its pipes open isn't
         const stubborn = script("stubborn", `echo partial\ntrap '' TERM\necho $$ > "${pidFile}"\nwhile :; do sleep 0.05; done`);
         const c = new AbortController();
         const run = runCli(stubborn, [], { signal: c.signal });
-        for (const until = Date.now() + 10_000; !readFileSync(pidFile, { flag: "a+", encoding: "utf8" }).endsWith("\n") && Date.now() < until; ) await Bun.sleep(10);
+        for (const until = Date.now() + 3000; !readFileSync(pidFile, { flag: "a+", encoding: "utf8" }).endsWith("\n") && Date.now() < until; ) await Bun.sleep(10);
         let t = Date.now();
         c.abort();
         const r1 = await run;
