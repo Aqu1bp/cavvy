@@ -4019,4 +4019,57 @@ describe("table of cases — all four surfaces agree", () => {
         await again.end();
         expect([counts(await again.changes({ scope: "turn", turnId: 3 })), counts(await again.changes({ scope: "session" }))]).toEqual([[], [["r.txt", 1, 1]]]);
     });
+
+    // What a sub-agent of the session's own wrote after its turn ended is the session's work: the next turn begins
+    // where that one ended, so its card and This session have it.
+    test("142. a sub-agent still running as its turn ends writes a file and commits another before the next turn: both are on that turn's card and in the session; with none running, they're no turn's", async () => {
+        for (const running of [true, false]) {
+            const { cwd, snapshots } = setupRepo();
+            let asked: number | undefined;
+            snapshots.backgroundSince = (since) => ((asked = since), running);
+            await snapshots.begin(1, "start a sub-agent");
+            write(cwd, "b.txt", "b1\nb2\nturn 1\n");
+            await snapshots.end();
+            const ended = snapshots.list()[0]!.endedAt;
+            write(cwd, "a.txt", "line 1\nline 2\nline 3\nlate\n");
+            write(cwd, "new.txt", "n1\n");
+            git(cwd, ["add", "new.txt"]);
+            git(cwd, ["commit", "-q", "-m", "Late", "--", "new.txt"]);
+            await snapshots.begin(2, "its report");
+            write(cwd, "b.txt", "b1\nb2\nturn 1\nturn 2\n");
+            await snapshots.end();
+            expect(asked).toBe(ended);
+            for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+                const [one, two, session] = [await s.changes({ scope: "turn", turnId: 1 }), await s.changes({ scope: "turn", turnId: 2 }), await s.changes({ scope: "session" })];
+                expect([running, counts(one), counts(two), two.notes ?? []]).toEqual([running, [["b.txt", 1, 0]], running ? [["a.txt", 1, 0], ["b.txt", 1, 0], ["new.txt", 1, 0]] : [["b.txt", 1, 0]], []]);
+                expect([running, counts(session), marks(session)]).toEqual([running, running ? [["a.txt", 1, 0], ["b.txt", 2, 0], ["new.txt", 1, 0]] : [["b.txt", 2, 0]], {}]);
+            }
+        }
+    });
+
+    test("143. a prompt taken while a turn runs, with a sub-agent running: the turn before ends where this one begins, as ever", async () => {
+        const { cwd, snapshots } = setupRepo();
+        snapshots.backgroundSince = () => true;
+        await snapshots.begin(1, "start a sub-agent");
+        write(cwd, "a.txt", "line 1\nline 2\nline 3\nturn 1\n");
+        await snapshots.begin(2, "steered in");
+        write(cwd, "b.txt", "b1\nb2\nturn 2\n");
+        await snapshots.end();
+        expect([counts(await snapshots.changes({ scope: "turn", turnId: 1 })), counts(await snapshots.changes({ scope: "turn", turnId: 2 }))]).toEqual([[["a.txt", 1, 0]], [["b.txt", 1, 0]]]);
+    });
+
+    test("144. a sub-agent running after a turn that was rewound: the next turn begins from the folder as it is", async () => {
+        const { cwd, snapshots } = setupRepo();
+        snapshots.backgroundSince = () => true;
+        await snapshots.begin(1, "start a sub-agent");
+        write(cwd, "a.txt", "line 1\nline 2\nline 3\nturn 1\n");
+        await snapshots.end();
+        snapshots.rewound(1);
+        write(cwd, "a.txt", "line 1\nline 2\nline 3\n");
+        write(cwd, "b.txt", "b1\nb2\nbetween\n");
+        await snapshots.begin(2, "again");
+        write(cwd, "a.txt", "line 1\nline 2\nline 3\nturn 2\n");
+        await snapshots.end();
+        expect(counts(await snapshots.changes({ scope: "turn", turnId: 2 }))).toEqual([["a.txt", 1, 0]]);
+    });
 });

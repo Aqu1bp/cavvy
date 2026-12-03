@@ -871,6 +871,12 @@ export class TurnSnapshots {
      * no call of its names one (a script made it, and only what it printed says where).
      */
     madeSince?: (since: number) => Promise<string[]>;
+    /**
+     * Whether a sub-agent or workflow of the session's own went on running after `since` (ms), having begun before
+     * (AgentHost.backgroundTasks): what it wrote after its turn ended is the session's work, so the next turn begins
+     * where that one ended (open).
+     */
+    backgroundSince?: (since: number) => boolean;
     /** Where the open turn worked (reach, enter): only a worktree it reached can be one it worked in. */
     private reached = noReach();
     /** The tree of what's in the private index, while nothing has gone wrong with it. */
@@ -1876,12 +1882,27 @@ export class TurnSnapshots {
         const unmerged = captured.root && prior && (prior.stuck ?? this.stopsAt.get(prior)?.stuck ?? (prior.end ? undefined : prior.stuckAtStart)) ? await this.unmergedIn(captured.root, Date.now() + 5000).catch(() => undefined) : undefined;
         if (closing) await this.finish(closing);
         if (this.stopped) return;
+        // The session's own sub-agents went on after the turn before ended: what changed in the folder since is their
+        // work, which no turn would have. So this one begins where that one ended: the folder's files and its commits
+        // as they were then (the other worktrees as they are now). Not after a turn that was rewound: the folder was
+        // put back since.
+        let startedAt = Date.now();
+        const was = closing ? undefined : prior;
+        if (was?.end?.tree && was.endedAt !== undefined && !was.rewound && !was.end.incomplete && !captured.incomplete && captured.tree && was.end.root === captured.root && this.backgroundSince?.(was.endedAt)) {
+            const { tree, skipped, skippedStamps, reflog } = structuredClone(was.end);
+            Object.assign(captured, { tree, skipped });
+            if (skippedStamps) captured.skippedStamps = skippedStamps;
+            else delete captured.skippedStamps;
+            if (reflog) captured.reflog = reflog;
+            else delete captured.reflog;
+            startedAt = was.endedAt;
+        }
         // What the turn before worked in is that turn's, not part of this one's start.
         delete captured.worked;
         delete captured.alsoHere;
         delete captured.ownEdits;
         delete captured.notOurs;
-        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured, ...stopsCarried(closing ?? before, under, rebasing, unmerged) };
+        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt, start: captured, ...stopsCarried(closing ?? before, under, rebasing, unmerged) };
         if (unrecorded && unrecorded !== closing) this.owed.set(unrecorded.id, { to: id, under, rebasing, unmerged });
         this.persist(this.active);
         this.listenForWarming();
