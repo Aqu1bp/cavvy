@@ -238,7 +238,9 @@ function ownWords(t: ToolBlock): Words | undefined {
     const gh = !t.agent && GITHUB[kind]?.split("|");
     if (gh) {
         const ref = i.pr ?? i.issue;
-        return { verb: i.event === "approve" ? "Approve" : gh[0]!, running: gh[1]!, arg: ref != null && ref !== "" ? `#${String(ref).replace(/^.*\/|^#/, "")}` : s("query") ?? s("check") ?? s("title")?.split("\n")[0] };
+        // Auto-merge turned on or off isn't a merge.
+        const auto = kind[0] == "M" && i.auto != null && `urn ${i.auto ? "on" : "off"} auto-merge for`;
+        return { verb: auto ? `T${auto}` : i.event == "approve" ? "Approve" : gh[0]!, running: auto ? `Turning${auto.slice(3)}` : gh[1]!, arg: ref != null && ref !== "" ? `#${String(ref).replace(/^.*\/(?:pull|issues)\/(\d+).*|^#/, "$1")}` : s("query") ?? s("check") ?? s("title")?.split("\n")[0] };
     }
     // One with words under its own name (WatchPullRequest), called through Cavvy's server.
     if (kind !== t.name && VERBS[kind]) return { verb: VERBS[kind]!, running: RUNNING[kind] ?? VERBS[kind]!, arg: splitTitle(t.title).arg };

@@ -210,10 +210,9 @@ function timelineText(pr: { number: number }, items: GhTimelineItem[], more?: bo
 function threadText(pr: { number: number }, t: GhThread): string[] {
     const where = `${one(t.path, 200)}${t.line ? `:${t.startLine && t.startLine !== t.line ? `${t.startLine}-` : ""}${t.line}` : t.originalLine ? `:${t.originalLine} (originally)` : ""}${t.side === "old" ? " (old side)" : ""}`;
     const state = [t.resolved ? "resolved" : "unresolved", t.outdated ? "outdated" : ""].filter(Boolean).join(", ");
-    const out = [`Thread ${t.id} on ${where}, ${state}:`];
-    for (const c of t.comments) out.push(untrusted(`${c.pending ? "pending " : ""}comment by ${c.author} on ${where} in #${pr.number}`, cap(c.body, 4000)));
-    if (t.more) out.push(`(${t.more} more comments not read)`);
-    return out;
+    // Its file's name too is the pull request author's: inside the fence, with the comments.
+    const comments = t.comments.map((c) => `${c.pending ? "(pending) " : ""}${c.author}:\n${cap(c.body, 4000)}`);
+    return [`Thread ${t.id}, ${state}:`, untrusted(`review thread on #${pr.number}`, [`On ${where}`, ...comments, ...(t.more ? [`(${t.more} more comments not read)`] : [])].join("\n\n"))];
 }
 
 function prSummary(pr: GhPrDetail): string[] {
@@ -243,7 +242,7 @@ function diffText(pr: { number: number }, files: GhPrFile[], budget: number): { 
         const head = `${f.status} ${one(f.path, 300)}${f.from ? ` (from ${one(f.from, 300)})` : ""}, +${f.added} −${f.removed}${f.note ? ` (${one(f.note, 100)})` : ""}`;
         if (!f.hunks.length || used > budget) {
             if (f.deferred || used > budget) left.push(f.path);
-            text.push(head);
+            else text.push(untrusted(`a file in #${pr.number}`, head));
             continue;
         }
         const lines: string[] = [];
@@ -253,7 +252,7 @@ function diffText(pr: { number: number }, files: GhPrFile[], budget: number): { 
         }
         const body = lines.join("\n");
         used += body.length;
-        text.push(head, untrusted(`diff of ${f.path} on #${pr.number}`, body));
+        text.push(untrusted(`diff on #${pr.number}`, `${head}\n${body}`));
     }
     return { text, left };
 }
@@ -428,7 +427,10 @@ async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promis
                 lines.push(`${i.auto ? "Merge automatically once its requirements are met" : "Merge now"}: ${method ?? "the repository's default"}${i.deleteBranch ? ", then delete the branch" : ""}`);
                 lines.push(`Head ${one(pr.head.ref, 100)} at ${pr.head.sha.slice(0, 10)} into ${one(pr.base.ref, 100)}`);
                 if (pr.merge.blockers.length) lines.push(`GitHub says: ${pr.merge.blockers.join(", ").replaceAll("_", " ")}`);
-            } else if (name === "MergePullRequest") lines.push("Turn auto-merge off");
+            } else if (name === "MergePullRequest") {
+                shown.queue = inQueue(pr);
+                lines.push(shown.queue ? "Take it out of the merge queue" : "Turn auto-merge off");
+            }
             else if (name === "ReviewPullRequest" || (name === "CommentOnPullRequest" && i.path !== undefined)) lines.push(`On head ${pr.head.sha.slice(0, 10)}`);
             if (typeof i.replyTo === "string" || typeof i.thread === "string") {
                 const id = String(i.replyTo ?? i.thread);
@@ -492,6 +494,9 @@ async function readPr(ctx: ToolContext, w: GithubWhere): Promise<GhPrDetail | { 
     return withSignIn(ctx, () => githubToolDeps.api().pr({ cwd: ctx.state.cwd, repo: w.repo, signal: ctx.signal }, w.number!));
 }
 
+/** It's in the merge queue now. */
+const inQueue = (pr: GhPrDetail) => Boolean(pr.merge.queue && (pr.merge.queue.position !== undefined || pr.merge.queue.state));
+
 /** Refuses when the pull request moved on since the user was shown it. */
 function movedOn(i: Input, pr: GhPrDetail): string | undefined {
     const shown = shownFor.get(i);
@@ -515,8 +520,19 @@ const text = (v: unknown) => redact(String(v ?? ""));
 async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<ToolResult> {
     const spec = SPECS[name]!;
     const { kind, ref } = refOf(name, i);
+    // Checked again here: a hook may have rewritten the call after validate saw it.
+    const bad = inputProblem(name, i);
+    if (bad) return fail(bad);
     const w = await whereFor(spec, kind, ref, i, ctx);
     if (failed(w)) return fail(w.failed);
+    if (spec.writes) {
+        // The repository is still the folder's, and as private as when it was checked (a prompt can stay open a long time).
+        const now = await withSignIn(ctx, () => githubToolDeps.api().context(ctx.state.cwd, ctx.signal));
+        if (failed(now)) return fail(now.failed);
+        const own = ownRepo(now, w.repo);
+        if (!own) return fail(OTHER_REPO);
+        if (w.private && !own.private) return fail(`${w.repo} became public since this was checked. Nothing was done; try again.`);
+    }
     if (shownFor.get(i)?.blind) return fail("The user was asked without seeing where this goes (GitHub couldn't be read then). Nothing was done; try again so the prompt shows it.");
     const api = githubToolDeps.api();
     const t = { cwd: ctx.state.cwd, repo: w.repo, signal: ctx.signal };
@@ -540,7 +556,8 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
                 const done = pr.threads.length - open.length;
                 if (pr.threads.length) lines.push("", `Review threads (${open.length} unresolved${done ? `, ${done} resolved: listed without their comments` : ""}):`);
                 for (const th of open) lines.push(...threadText(pr, th));
-                for (const th of pr.threads.filter((x) => x.resolved)) lines.push(`Thread ${th.id} on ${one(th.path, 200)}: resolved${th.resolvedBy ? ` by ${th.resolvedBy}` : ""}`);
+                const resolved = pr.threads.filter((x) => x.resolved);
+                if (resolved.length) lines.push(untrusted(`resolved review threads on #${pr.number}`, resolved.map((th) => `Thread ${th.id} on ${one(th.path, 200)}${th.resolvedBy ? `, resolved by ${th.resolvedBy}` : ""}`).join("\n")));
                 if (pr.threadsMore) lines.push("(more threads not read)");
             }
             if (include.includes("files") || include.includes("diff")) {
@@ -551,7 +568,7 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
                 else if (wantDiff) {
                     const r = diffText(pr, d.files, 120_000);
                     lines.push("", `Diff against ${d.base.slice(0, 10)} (${d.source === "local" ? "from git here" : "GitHub's copy"}):`, ...r.text);
-                    if (r.left.length) lines.push(`Not shown here (ask for one with path): ${r.left.slice(0, 50).map((p) => one(p, 200)).join(", ")}${r.left.length > 50 ? ` and ${r.left.length - 50} more` : ""}`);
+                    if (r.left.length) lines.push("Not shown here (ask for one with path):", untrusted(`file names in #${pr.number}`, `${r.left.slice(0, 50).map((p) => one(p, 200)).join("\n")}${r.left.length > 50 ? `\n… and ${r.left.length - 50} more` : ""}`));
                 } else lines.push("", `Files (${d.files.length}${d.more ? `, ${d.more} more not listed` : ""}):`, untrusted(`file names in #${pr.number}`, d.files.map((f) => `- ${f.status} ${one(f.path, 300)} +${f.added} −${f.removed}`).join("\n")));
                 if (!failed(d) && d.more) lines.push(`(${d.more} more files not listed)`);
             }
@@ -581,7 +598,7 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
                 const named = pr.checks.items.filter((c) => c.name.toLowerCase() === check.toLowerCase() || c.id === check);
                 // Its latest failing run first, as GetPullRequest lists them.
                 const c = named.find((x) => x.status === "failure") ?? named[0];
-                if (!c) return fail(`No check named ${one(check, 100)} on ${at}. Its checks: ${pr.checks.items.map((x) => one(x.name, 80)).join(", ") || "none"}.`);
+                if (!c) return fail(`No check named ${one(check, 100)} on ${at}. Its checks:\n${pr.checks.items.length ? untrusted(`check names on #${pr.number}, from its workflows`, pr.checks.items.map(checkLine).join("\n")) : "none"}`);
                 check = c.id;
             }
             const tail = typeof i.tail === "number" ? i.tail : 400;
@@ -680,11 +697,13 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
             const moved = movedOn(i, pr);
             if (moved) return fail(moved);
             if (i.auto === false) {
-                const inQueue = Boolean(pr.merge.queue && (pr.merge.queue.position !== undefined || pr.merge.queue.state));
-                if (!pr.merge.autoMerge && !inQueue) return out(`Auto-merge isn't on for ${at}: nothing to turn off.`, "Already off");
-                const r = await prAct(ctx, w, inQueue ? { kind: "queue", on: false } : { kind: "autoMerge", on: false });
+                const queued = inQueue(pr);
+                const was = shownFor.get(i)?.queue;
+                if (was !== undefined && was !== queued) return fail(`${at} ${queued ? "joined the merge queue" : "left the merge queue"} since the user was asked. Nothing was done; try again.`);
+                if (!pr.merge.autoMerge && !queued) return out(`Auto-merge isn't on for ${at}: nothing to turn off.`, "Already off");
+                const r = await prAct(ctx, w, queued ? { kind: "queue", on: false } : { kind: "autoMerge", on: false });
                 if (failed(r)) return fail(`Couldn't turn auto-merge off for ${at}: ${r.failed}`);
-                return out(`${inQueue ? "Took it out of the merge queue" : "Turned auto-merge off"} for ${at}.`, "Auto-merge off");
+                return out(`${queued ? "Took it out of the merge queue" : "Turned auto-merge off"} for ${at}.`, "Auto-merge off");
             }
             const head = shownFor.get(i)?.head ?? pr.head.sha;
             // Someone else's fork: its branch isn't the user's to delete.
@@ -752,7 +771,27 @@ function pendingProblem(pr: GhPrDetail, at: string): string | undefined {
  * A review: its line comments drafted into a new pending review, then submitted with its verdict. A failure on the
  * way discards what was drafted, so nothing is left half done. Returns why it failed.
  */
+/** Reviews under way, by pull request: one at a time, since GitHub keeps one pending review per person and pull request. */
+const reviewing = new Map<string, Promise<unknown>>();
+
 async function submitReview(ctx: ToolContext, w: GithubWhere, head: string, event: "comment" | "approve" | "request_changes", body: string | undefined, comments: { path: string; line: number; startLine?: number; side?: "old" | "new"; body: string }[]): Promise<string | undefined> {
+    const key = label(w).toLowerCase();
+    const before = (reviewing.get(key) ?? Promise.resolve()).catch(() => undefined);
+    const mine = before.then(async () => {
+        // Another review may have gone in while this one waited: it must not take a pending review along.
+        const pr = await readPr(ctx, w);
+        if (failed(pr)) return pr.failed;
+        return pendingProblem(pr, label(w)) ?? draftAndSubmit(ctx, w, head, event, body, comments);
+    });
+    reviewing.set(key, mine);
+    try {
+        return await mine;
+    } finally {
+        if (reviewing.get(key) === mine) reviewing.delete(key);
+    }
+}
+
+async function draftAndSubmit(ctx: ToolContext, w: GithubWhere, head: string, event: "comment" | "approve" | "request_changes", body: string | undefined, comments: { path: string; line: number; startLine?: number; side?: "old" | "new"; body: string }[]): Promise<string | undefined> {
     for (const c of comments) {
         const r = await prAct(ctx, w, { kind: "draft", path: c.path, subject: "line", line: c.line, ...(c.side ? { side: c.side } : {}), ...(c.startLine && c.startLine !== c.line ? { startLine: c.startLine, ...(c.side ? { startSide: c.side } : {}) } : {}), body: redact(c.body), head });
         if (failed(r)) {

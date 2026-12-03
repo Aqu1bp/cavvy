@@ -245,7 +245,10 @@ describe("reading", () => {
         const m = makeAgent();
         const r = await m.call("GetPullRequest", { pr: 12, include: ["conversation", "checks", "diff"] });
         const tags = [...r.content.matchAll(/<(untrusted-[0-9a-f]{12}) source="([^"]*)">/g)];
-        expect(tags.map((t) => t[2])).toEqual(["title and description by kim on #12", "check names on #12, from its workflows", "comment by mallory on #12", "comment by bob on src/a.ts:3 in #12", "diff of src/a.ts on #12"]);
+        expect(tags.map((t) => t[2])).toEqual(["title and description by kim on #12", "check names on #12, from its workflows", "comment by mallory on #12", "review thread on #12", "diff on #12"]);
+        // A file's name is the pull request author's too: inside the fences.
+        const outside = r.content.replace(/<(untrusted-[0-9a-f]{12}) [^>]*>[\s\S]*?<\/\1>/g, "");
+        expect(outside).not.toContain("src/a.ts");
         // Each fence's own tag, random, closes it: the description's fake closing tag is just text inside.
         const desc = tags[0]!;
         const inner = r.content.slice(desc.index! + desc[0].length, r.content.indexOf(`</${desc[1]}>`));
@@ -598,6 +601,42 @@ describe("what goes out and what's refused", () => {
         const rebased = makeAgent({ ask: () => ((fake.pr = prDetail({ base: { ref: "release", sha: "b".repeat(40) } })), { allow: true }) });
         expect((await rebased.call("MergePullRequest", MERGE)).content).toContain("base changed since the user was asked");
         expect(fake.writes).toEqual([]);
+    });
+
+    test("turning auto-merge off is held to what was shown: off, or out of the queue", async () => {
+        fake.pr = prDetail({ merge: { ...fake.pr.merge, autoMerge: { method: "squash", by: "me" } } });
+        const m = makeAgent({ ask: () => ((fake.pr = prDetail({ merge: { ...fake.pr.merge, queue: { position: 1 } } })), { allow: true }) });
+        const r = await m.call("MergePullRequest", { pr: 12, auto: false });
+        expect(m.asked[0].preview.body).toContain("Turn auto-merge off");
+        expect(r.content).toContain("joined the merge queue since the user was asked");
+        expect(fake.writes).toEqual([]);
+    });
+
+    test("a repository that became public while the user was asked isn't written to", async () => {
+        const m = makeAgent({ mode: "auto", verdict: "allow" });
+        const real = fake.api.context;
+        let calls = 0;
+        // Private when checked; public by the time it runs.
+        fake.api.context = async (cwd) => (calls++ ? { ...(await real(cwd)), repos: [{ repo: OWN, remote: "origin", private: false, hasIssues: true }] } : real(cwd));
+        const r = await m.call("CommentOnIssue", { issue: 4, body: "x" });
+        expect(r.content).toContain("became public");
+        expect(fake.writes).toEqual([]);
+    });
+
+    test("reviews of one pull request go one at a time, and none takes another's pending review along", async () => {
+        const m = makeAgent({ mode: "bypassPermissions" });
+        const act = fake.api.prAction;
+        fake.api.prAction = async (t, n, a) => {
+            const r = await act(t, n, a);
+            if (a.kind === "draft") fake.pr = prDetail({ pendingReview: { id: "PRR_9", comments: 1 } });
+            if (a.kind === "submitReview" || a.kind === "discardReview") fake.pr = prDetail();
+            await Bun.sleep(5);
+            return r;
+        };
+        const review = (body: string) => m.served("ReviewPullRequest", { pr: 12, event: "comment", comments: [{ path: "src/a.ts", line: 2, body }] });
+        const [a, b] = await Promise.all([review("one"), review("two")]);
+        expect([a.isError, b.isError]).toEqual([undefined, undefined]);
+        expect(fake.writes.map((w) => (w.action.kind === "draft" ? `draft ${w.action.body}` : w.action.kind))).toEqual(["draft one", "submitReview", "draft two", "submitReview"]);
     });
 
     test("auto: true turns on auto-merge with the method shown; auto: false turns it off", async () => {
