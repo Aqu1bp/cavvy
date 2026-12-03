@@ -75,6 +75,7 @@ import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensIns
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
 import { maskKey, redact, redactPrefix } from "../util/redact";
+import { errorProblem, type Problem } from "../util/problems";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
@@ -196,6 +197,8 @@ export interface EngineOptions {
     terminalGraceMs?: number;
     /** The server's log (stderr), for details the GUI isn't shown. */
     log?: (message: string) => void;
+    /** Something of Cavvy's own went wrong: kept in the problems log (src/util/problems.ts). */
+    problem?: (problem: Problem) => void;
     /** Where to look for editors (tests point it at fake launchers). */
     editorEnv?: () => DetectEnv;
     /** Starts an editor (tests record the argv instead). */
@@ -713,6 +716,12 @@ export class Engine {
         this.o.log?.(redact(msg));
     }
 
+    /** Something that failed and that nobody is shown: said in the log, and kept as a problem with where `e` was thrown. */
+    failed(msg: string, e?: unknown) {
+        this.log(msg);
+        this.o.problem?.({ message: msg, stack: e instanceof Error ? errorProblem(e).stack : undefined });
+    }
+
     async start() {
         void this.firstListings();
         this.loadLimits();
@@ -759,7 +768,7 @@ export class Engine {
             } catch (err) {
                 const gone = err instanceof RpcError && err.code === "not_found";
                 if (gone) noteScheduleIndex(id, e.cwd, false);
-                this.log(`Schedules: couldn't reopen session ${id}: ${(err as Error).message}`);
+                this.failed(`Schedules: couldn't reopen session ${id}: ${(err as Error).message}`, err);
             }
         }
     }
@@ -830,7 +839,7 @@ export class Engine {
                 this.unloadLater(id);
             } catch (err) {
                 this.working.ended(id);
-                this.log(`Couldn't carry session ${id} on after the restart: ${(err as Error).message}`);
+                this.failed(`Couldn't carry session ${id} on after the restart: ${(err as Error).message}`, err);
             }
             await new Promise((r) => setTimeout(r, 250));
         }
@@ -2742,7 +2751,7 @@ export class Engine {
      * card's Open finds it after it's closed or Cavvy restarts.
      */
     private keepRefusedPrompt(rt: Runtime, prompt: string) {
-        if (!rt.session.keepFile()) this.o.log?.(`suggested task ${rt.id}: couldn't keep its session on disk`);
+        if (!rt.session.keepFile()) this.failed(`suggested task ${rt.id}: couldn't keep its session on disk`);
         // Kept as a transcript keeps what's said: redacted.
         const text = redact(prompt);
         updateStore((s) => {
@@ -2940,7 +2949,7 @@ export class Engine {
             try {
                 removeUnsavedSession(dirname(next.session.path), next.id);
             } catch (err) {
-                this.o.log?.(`suggested task ${next.id}: ${redact((err as Error).message)}`);
+                this.failed(`suggested task ${next.id}: ${(err as Error).message}`, err);
             }
             this.refusedTasks.delete(next.id);
             this.decidingTasks.delete(next.id);
@@ -3023,7 +3032,7 @@ export class Engine {
                 clearTimeout(timer);
                 if (late) waiting = false;
             }
-            void turn.catch((e) => this.o.log?.(`suggested task ${next.id}: ${redact((e as Error).message)}`));
+            void turn.catch((e) => this.failed(`suggested task ${next.id}: ${(e as Error).message}`, e));
             // That run's end, not what was queued behind it.
             // Ended without ran saying so (the run threw after the refusal): kept, as one used meanwhile is.
             if (blocked !== undefined) discard = await Promise.race([ended, turn.then(() => false, () => false)]);
@@ -3345,7 +3354,7 @@ export class Engine {
         try {
             savePlanLimits([...this.limits.values()], [...this.served.values()]);
         } catch (e) {
-            this.log(`Couldn't save plan limits: ${(e as Error).message}`);
+            this.failed(`Couldn't save plan limits: ${(e as Error).message}`, e);
         }
     }
 
@@ -3485,7 +3494,7 @@ export class Engine {
         this.limitMisses.set(key, (this.limitMisses.get(key) ?? 0) + 1);
         if (this.limitWhy.get(key) === why) return;
         this.limitWhy.set(key, why);
-        this.log(`Plan limits of ${limitAccountLabel(provider, accountId)} weren't read: ${why.slice(0, 200)}`);
+        this.failed(`Plan limits of ${limitAccountLabel(provider, accountId)} weren't read: ${why.slice(0, 200)}`);
     }
 
     private hasAccount(provider: string, accountId: string): boolean {
@@ -4131,7 +4140,7 @@ export class Engine {
             if (reset.length) this.reloadSettings();
             return reset;
         } catch (e) {
-            this.o.log?.(`settings: couldn't reset models of a removed provider: ${(e as Error).message}`);
+            this.failed(`settings: couldn't reset models of a removed provider: ${(e as Error).message}`, e);
             return [];
         }
     }
@@ -4405,7 +4414,7 @@ export class Engine {
                 // It runs whole turns only (an ACP agent, Antigravity).
                 if (e instanceof WholeTurnsOnly) throw new RpcError(`${providerLabel(model.provider)} can't suggest branch names. Choose ${set === model ? "another" : "a"} small model in Settings.`, "no_model");
                 // The provider's own words (a timeout's "aborted") go to the log, as a session's drafts do (runtime.ts).
-                this.log(`Suggest a branch name: ${(e as Error)?.message ?? e}`);
+                this.failed(`Suggest a branch name: ${(e as Error)?.message ?? e}`, e);
                 throw new RpcError(DRAFT_FAILED["suggest branch names"], "draft_failed");
             });
         const branch = branchName(textOf(res), worktreeSettings(settings).branchPrefix);
@@ -5986,6 +5995,9 @@ export class Engine {
                 return await this.updates.check({ maxAgeMs: num(p.maxAgeMs, 0) });
             case "app.update.start":
                 return await this.updates.update();
+            case "problem.report":
+                this.o.problem?.({ source: "window", message: str(p.message, "message").slice(0, 16_000), stack: typeof p.stack === "string" ? p.stack.slice(0, 16_000) : undefined });
+                return null;
             default:
                 throw new RpcError(`Unknown method ${String(method)}`, "unknown_method");
         }

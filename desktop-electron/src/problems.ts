@@ -1,0 +1,80 @@
+// What goes wrong in the app's own process and in its window, kept where `cavvy problems` reads it
+// (src/util/problems.ts, docs/problems.md). The server keeps its own; here is what only the app knows: that the
+// server stopped, that the window's page crashed, what the page's code threw. Started from the Finder, the app's
+// stderr is nowhere, so this is the only record.
+//
+// Nothing of Electron's here: the browser's code uses it too, and is tested without Electron.
+
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { errorProblem, ProblemLog, problemsFile, type Problem } from "../../src/util/problems";
+import { NOT_A_PROBLEM } from "../../src/util/scrub";
+
+let version = "?";
+let build: string | undefined;
+
+/**
+ * In Cavvy's folder, found as the server finds it (src/config/paths.ts). Never made here: the server makes it, and
+ * first moves an older install's there. Until it's there, what's recorded waits.
+ */
+function file(): string | undefined {
+    const named = process.env.CAVVY_HOME || process.env.HARNESS_HOME;
+    const home = named ? resolve(named) : join(homedir(), ".cavvy");
+    return existsSync(home) ? problemsFile(join(home, "logs")) : undefined;
+}
+
+let made: ProblemLog | undefined;
+/** Made when something first goes wrong. */
+const log = {
+    record(p: Problem) {
+        try {
+            (made ??= new ProblemLog({ file, source: "main", version, build: () => build })).record(p);
+        } catch {
+            // not kept
+        }
+    },
+    flush: () => made?.flush(),
+};
+
+/** The server said which build this is (its handshake): the app's own code has no other way to know. */
+export function problemsBuild(id: unknown) {
+    if (typeof id === "string" && /^[0-9a-z][0-9a-z.-]{5,60}$/.test(id)) build = id;
+}
+
+/** Something of the app's own went wrong: printed as before, and kept. */
+export function problem(message: string, e?: unknown) {
+    console.error(`[cavvy] ${message}${e instanceof Error ? `: ${e.stack ?? e.message}` : e === undefined ? "" : `: ${String(e)}`}`);
+    log.record(e === undefined ? { message } : { ...errorProblem(e, message) });
+}
+
+/** Kept without a word: what's already been printed, or is the page's to say. */
+export function record(p: Problem) {
+    log.record(p);
+}
+
+/** What the window told the app went wrong in its code (gui/src/lib/problems.ts). */
+export function windowProblem(p: unknown) {
+    const v = p as { message?: unknown; stack?: unknown } | null;
+    if (!v || typeof v.message !== "string") return;
+    console.error(`[gui problem] ${v.message.split("\n", 1)[0]}`);
+    log.record({ source: "window", message: v.message.slice(0, 16_000), stack: typeof v.stack === "string" ? v.stack.slice(0, 16_000) : undefined });
+}
+
+/**
+ * An error or a warning in the window's console. `told`: the page tells the app itself of what nothing caught
+ * (windowProblem), so the console's own line for those isn't kept a second time.
+ */
+export function consoleProblem(level: "error" | "warning", message: string, told: boolean) {
+    if (NOT_A_PROBLEM.test(message)) return;
+    if (level === "error" && told && message.startsWith("Uncaught ")) return;
+    log.record({ source: "window", message, ...(level === "warning" ? { level } : {}) });
+}
+
+/** The app's own process, of this version: what it throws and nothing catches. It goes on as it would have. */
+export function watchProblems(appVersion: string) {
+    version = appVersion;
+    process.on("uncaughtExceptionMonitor", (e) => log.record(errorProblem(e, "Uncaught exception")));
+    process.on("unhandledRejection", (e) => problem("Unhandled rejection", e));
+    process.on("exit", () => log.flush());
+}

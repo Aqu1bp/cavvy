@@ -10,7 +10,8 @@ import { applyOp, fromWireLimits, fromWireState, type SessionView } from "@share
 import { servedKey } from "../lib/limits";
 import { Rpc, RpcError, type ConnectionState } from "../lib/rpc";
 import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
-import { canReveal, credentials, focused, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
+import { canReveal, credentials, focused, isElectron, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
+import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
 import { backgroundOf, COALESCE_MS, combineEnded, noticeRoute, tabOf, workTabFor } from "../lib/background";
 import { mayCreateFiles } from "../lib/pathcache";
@@ -36,6 +37,8 @@ export const serversUi = () => import("../components/Servers");
 /** Why a window on a server isn't connected, in a few words, for the banner that says it's reconnecting. */
 export const [connNote, setConnNote] = createSignal<string>();
 export const rpc = new Rpc(machine ? async (stream?: boolean) => (await serversUi()).machineCredentials(stream) : credentials, windowKey);
+// In a browser there's no app to keep what goes wrong in the page: the server it came from does.
+if (!isElectron) problemsToServer((p) => void rpc.call("problem.report", p).catch(() => undefined));
 
 /**
  * Sessions of another machine opened in this window (activate), by id: the connection to that machine's Cavvy
