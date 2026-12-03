@@ -66,8 +66,9 @@ export function record(p: Problem) {
 export function windowProblem(p: unknown) {
     const v = p as { message?: unknown; session?: unknown } | null;
     if (!v || typeof v.message !== "string") return;
-    console.error(`[gui problem] ${v.message.split("\n", 1)[0]}`);
-    log.record({ source: "window", message: whole(redact(v.message), 16_000), ...(typeof v.session === "string" ? { session: v.session.slice(0, 200) } : {}) });
+    const message = whole(redact(v.message), 16_000);
+    console.error(`[gui problem] ${message.split("\n", 1)[0]}`);
+    log.record({ source: "window", message, ...(typeof v.session === "string" ? { session: v.session.slice(0, 200) } : {}) });
 }
 
 /**

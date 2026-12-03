@@ -64,6 +64,8 @@ describe("what's kept of a problem", () => {
         expect(scrub("render@http://127.0.0.1:4100/assets/index.js:1:2")).toBe("render@http://127.0.0.1:4100/assets/index.js:1:2");
         // Shortened from the start; this machine's own stays.
         expect(scrub("connect ECONNREFUSED ::ffff:c000:201, not [::1]:4100 nor ::abcd, in std::fd")).toBe("connect ECONNREFUSED <address>, not [::1]:4100 nor <address>, in std::fd");
+        // As Node says where a connection failed: the address, then its port, with nothing around them.
+        expect(scrub("connect ECONNREFUSED ::abcd:18731, ::ffff:c000:201:18731 or ::1:4100")).toBe("connect ECONNREFUSED <address>:18731, <address>:18731 or ::1:4100");
     });
 
     test("a long run of hex digits is an id or what a window signs in with: taken out; a commit's short name isn't", () => {
