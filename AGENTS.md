@@ -42,7 +42,7 @@ Unit tests and reviews aren't enough to call a user-facing change done. Build th
 
 ## Tests
 
-The whole suite takes about 20 minutes on a Mac, and agents running it at once time each other out. CI splits it across four machines and takes about ten.
+The whole suite takes about 20 minutes on a Mac, and agents running it at once time each other out. CI splits it across eight machines and takes about six.
 
 - Locally, run only the test files for what you changed (`bun run test ./test/foo.test.ts`: the `./` makes it a path, not a name filter) and the typechecks: `bun run typecheck`, plus `bun run gui:typecheck` for `gui/` and `bun run desktop:typecheck` for `desktop-electron/`.
 - CI and the app run the Bun named by `BUN_VERSION` in `.github/workflows/ci.yml`. Check `bun --version` first: on an older Bun some tests fail that pass in CI (`test/perf-work.test.ts` does on 1.3), which isn't a regression. A built app's server is that Bun: `BUN_BE_BUN=1 <path to Cavvy.app>/Contents/MacOS/cavvy --no-env-file test ./test/foo.test.ts`.
