@@ -8,7 +8,7 @@ import { Segmented, Spinner } from "../ui/bits";
 import { isMod } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { toast } from "../../state/app";
-import { draftText, failureOf, keyOf } from "../../state/github";
+import { draftText, failureOf, keyOf, prOf } from "../../state/github";
 import { Refused } from "./bits";
 import { usePr } from "./context";
 
@@ -32,8 +32,8 @@ export function ReviewDialog(p: { onClose: () => void }) {
         if (event() === "comment" && !text && !drafts()) return "Write a summary, or comment on a line first.";
         return undefined;
     };
-    /** The head the review is on: the version its comments were written against. */
-    const head = () => pr().pendingReview?.sha ?? pr().head.sha;
+    /** The head you reviewed: the version the window shows. GitHub records the review against it. */
+    const head = () => prOf(pr().number)?.seen?.head ?? pr().head.sha;
     const type = (v: string) => {
         setBody(v);
         draftText.set(id, v);

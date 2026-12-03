@@ -40,7 +40,7 @@ let localId = 0;
 export const localDrafts = (key: string): readonly LocalDraft[] => locals[key] ?? [];
 
 /** Sends a comment (again): it shows where it was written with Saving…, and stays there with the reason if GitHub refuses. */
-function sendLocal(view: PrView, key: string, head: string, d: Omit<LocalDraft, "id" | "status" | "error"> & { id?: string }) {
+function sendLocal(view: PrView, key: string, head: string, d: Omit<LocalDraft, "id" | "status" | "error" | "stale"> & { id?: string }) {
     const id = d.id ?? `${++localId}`;
     const draft: LocalDraft = { ...d, id, status: "saving" };
     setLocals(key, (list) => [...(list ?? []).filter((x) => x.id !== id), draft]);
@@ -48,7 +48,7 @@ function sendLocal(view: PrView, key: string, head: string, d: Omit<LocalDraft, 
     // Posted at once on its own, or added to the review (which is started if there's none).
     void view.act({ kind: now ? "lineComment" : "draft", path, subject, body, head, ...(line !== undefined ? { line, side } : {}), ...(startLine !== undefined ? { startLine, startSide } : {}) }).then(
         () => setLocals(key, (list) => (list ?? []).filter((x) => x.id !== id)),
-        (e) => setLocals(key, (x) => x.id === id, { status: "failed", error: failureOf(e).message }),
+        (e) => setLocals(key, (x) => x.id === id, { status: "failed", error: failureOf(e).message, stale: failureOf(e).code === "stale" }),
     );
 }
 const dropLocal = (key: string, id: string) => setLocals(key, (list) => (list ?? []).filter((x) => x.id !== id));
@@ -70,7 +70,14 @@ function LocalCard(p: { d: LocalDraft; pending: boolean; onRetry: (body: string,
             }
         >
             <div class="gh-local-failed">
-                <Refused message={p.d.error} />
+                <Refused message={p.d.error}>
+                    {/* Written against a version new commits replaced: the latest is shown, and it's sent from there. */}
+                    <Show when={p.d.stale}>
+                        <button class="link-btn" onClick={() => view.showChanges()}>
+                            Show changes
+                        </button>
+                    </Show>
+                </Refused>
                 <Writer
                     id={`local:${p.d.id}`}
                     label="Your comment"
@@ -200,9 +207,8 @@ export function Files(p: {
     const pr = view.pr;
     const key = keyOf(pr().repo, view.number);
     const pending = () => pr().pendingReview;
-    /** Your review was started on an earlier version: Files shows that one until it's submitted or discarded. */
-    const earlier = () => Boolean(pending()?.sha && pending()!.sha !== pr().head.sha);
-    const head = () => (earlier() ? pending()!.sha! : (prOf(view.number)?.seen?.head ?? pr().head.sha));
+    /** The version on screen: the head as the window last showed it. New commits are said, and shown when asked for. */
+    const head = () => prOf(view.number)?.seen?.head ?? pr().head.sha;
     const [range, setRange] = createSignal<GhDiffRange>({ kind: "all" });
     const [sinceGone, setSinceGone] = createSignal(false);
     const [again, setAgain] = createSignal(0);
@@ -391,7 +397,7 @@ export function Files(p: {
      * same lines of it.
      */
     const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all";
-    const send = (d: Omit<LocalDraft, "id" | "status" | "error"> & { id?: string }) => sendLocal(view, key, head(), d);
+    const send = (d: Omit<LocalDraft, "id" | "status" | "error" | "stale"> & { id?: string }) => sendLocal(view, key, head(), d);
     const commentsFor = (path: string): DiffComments => {
         // The same comments in the same places keep their objects, so the viewer keeps their cards (and a reply being typed).
         const list = createMemo<ReviewComment[]>(
@@ -672,15 +678,7 @@ export function Files(p: {
                 </Show>
                 <div ref={scroller} class="insp-body rv-body gh-files-body" aria-busy={got.loading} onScroll={onScroll}>
                     <div class="rv-notes">
-                        <Show when={earlier()}>
-                            <div class="note selectable" data-tone="amber" role="status">
-                                <span class="note-body">Your review is on an earlier version.</span>
-                                <button class="link-btn" onClick={() => view.review()}>
-                                    Submit review…
-                                </button>
-                            </div>
-                        </Show>
-                        <Show when={!earlier() && view.newCommits() !== 0}>
+                        <Show when={view.newCommits() !== 0}>
                             <div class="note selectable" role="status">
                                 <span class="note-body">{view.newCommits() > 0 ? plural(view.newCommits(), "new commit") : "New commits"}</span>
                                 <button class="link-btn" onClick={() => view.showChanges()}>

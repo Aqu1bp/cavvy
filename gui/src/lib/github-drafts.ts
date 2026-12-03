@@ -22,6 +22,8 @@ export interface LocalDraft extends DraftSpot {
     status: "saving" | "failed";
     /** Why GitHub refused it, or couldn't be reached. */
     error?: string;
+    /** Refused because commits arrived since the diff on screen was read: it's written again on the latest version. */
+    stale?: boolean;
 }
 
 const sideOf = (l: DiffLine): GhDiffSide => (l.t === "del" ? "old" : "new");

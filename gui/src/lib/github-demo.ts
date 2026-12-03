@@ -969,6 +969,7 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
             case "draft": {
                 const now = a.kind === "lineComment";
                 if (now && p.pendingReview) refuse("You have a review in progress: add this to it, or submit it first.", "conflict");
+                if (a.head !== p.head.sha) refuse("New commits arrived. Comment on the latest version.", "stale");
                 const file = p.files.find((f) => f.path === a.path) ?? refuse(`${a.path} isn't in this pull request.`, "invalid");
                 const lines = hunksOf(file.old, file.edits, 3).hunks.flatMap((h) => h.lines);
                 const at = lines.findIndex((l) => (a.side === "old" ? l.t !== "add" && l.a === a.line : l.t !== "del" && l.b === a.line));
