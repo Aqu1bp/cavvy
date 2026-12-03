@@ -85,11 +85,18 @@ const settledHeap = async () => {
  *   0.2 to 0.8 s. Read then, what a session kept came to nothing, whatever its size.
  * - What Find kept was still there after openDone dropped it in some readings: 7.7 MB more for a 30,000-item session
  *   of Cavvy's own models, 11.4 MB for a Claude Code one. Three such samples of five failed the check on CI.
- * Waited for at most WAIT_GONE_MS, and whether it went is said with the reading (`gone`): one closed session in
- * twenty was still there after that long (waited for, 14 to 45 s), and a reading with it in says nothing was kept.
+ * - A closed session was still there after 2 s, 5 readings of 10 on CI (#439): a compile the JIT had finished but not
+ *   put in place held what the session's code ran on (DFG::Plan keeps an OSR entry's values, and the collector marks
+ *   every plan in its worklist). Only JS running puts it in place, so waiting didn't help (14 to 45 s). Bun.shrink()
+ *   does, once this job is over: it deletes all compiled code, finishing the plans first. Before both readings, so
+ *   neither has compiled code in it.
+ * Waited for at most WAIT_GONE_MS, and whether it went is said with the reading (`gone`): a reading with it in says
+ * nothing was kept.
  */
 const WAIT_GONE_MS = 2000;
 const heapWithout = async (dropped: WeakRef<object>, what: string) => {
+    Bun.shrink();
+    await Bun.sleep(0);
     const until = performance.now() + WAIT_GONE_MS;
     for (let first = true; ; first = false) {
         Bun.gc(true);
