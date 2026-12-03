@@ -81,7 +81,8 @@ const killGroup = (pgid: number) => {
 /** Kills every async git call still running (the process is ending). */
 export function killGitGroups() {
     for (const pgid of liveGroups) killGroup(pgid);
-    untrack();
+    liveGroups.clear();
+    unlisten();
 }
 const onSigint = () => onSignal("SIGINT");
 const onSigterm = () => onSignal("SIGTERM");
@@ -90,21 +91,28 @@ function onSignal(sig: NodeJS.Signals) {
     // No one else handles it: it ends the process, as it would have without this handler.
     if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
 }
-function track(pgid: number) {
-    if (!liveGroups.size) {
-        process.on("exit", killGitGroups);
-        process.on("SIGINT", onSigint);
-        process.on("SIGTERM", onSigterm);
-    }
-    liveGroups.add(pgid);
+let listening = false;
+/**
+ * Called before git starts, not after: the handlers run on the event loop, so a signal that comes as git
+ * starts is handled once its group is recorded. Not yet listening, the signal would end Cavvy and leave git running.
+ */
+function listen() {
+    if (listening) return;
+    listening = true;
+    process.on("exit", killGitGroups);
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
 }
-function untrack(pgid?: number) {
-    if (pgid === undefined) liveGroups.clear();
-    else liveGroups.delete(pgid);
-    if (liveGroups.size) return;
+function unlisten() {
+    if (liveGroups.size || !listening) return;
+    listening = false;
     process.off("exit", killGitGroups);
     process.off("SIGINT", onSigint);
     process.off("SIGTERM", onSigterm);
+}
+function untrack(pgid: number) {
+    liveGroups.delete(pgid);
+    unlisten();
 }
 
 /**
@@ -115,13 +123,15 @@ function untrack(pgid?: number) {
 export async function gitAsync(cwd: string, args: string[], o: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<string | undefined> {
     if (o.signal?.aborted) return undefined;
     let p: Bun.Subprocess<"ignore", "pipe", "ignore">;
+    listen();
     try {
         const { argv, env } = gitCall(args);
         p = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", env, detached: true });
     } catch {
+        unlisten();
         return undefined;
     }
-    track(p.pid);
+    liveGroups.add(p.pid);
     const reader = p.stdout.getReader();
     const read = async () => {
         const chunks: Uint8Array[] = [];
