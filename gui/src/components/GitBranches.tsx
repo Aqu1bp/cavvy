@@ -15,6 +15,7 @@ import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/ch
 import { withShortcut } from "../state/keybindings";
 import { gitDialog, requestComposerFocus, setGitDialog, setGithubPage } from "../state/ui";
 import { ago, plural, tildify } from "../lib/format";
+import { repoOfUrl } from "../lib/github-format";
 import { openExternal } from "../lib/platform";
 import { Dialog } from "./ui/Dialog";
 import { Spinner } from "./ui/bits";
@@ -241,7 +242,7 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
         const pr = prRef(q());
         const mine = !query ? prOf() : undefined;
         // The pull request of this branch: reviewed on the GitHub page.
-        if (mine) out.push({ key: "openpr", label: `Pull request #${mine.number}`, desc: mine.title, action: "Review", icon: "pr", run: () => void (setGitDialog(undefined), setGithubPage({ kind: "pr", number: mine.number, cwd: p.cwd, sessionId: p.sessionId, home: p.sessionId === undefined })) });
+        if (mine) out.push({ key: "openpr", label: `Pull request #${mine.number}`, desc: mine.title, action: "Review", icon: "pr", run: () => void (setGitDialog(undefined), setGithubPage({ kind: "pr", number: mine.number, repo: repoOfUrl(mine.url), cwd: p.cwd, sessionId: p.sessionId, home: p.sessionId === undefined })) });
         // Nothing typed: a new branch named from the session's title.
         if (!query && l.suggested) out.push({ key: "suggest", verb: "Create branch", label: l.suggested, desc: `From ${l.current ?? "HEAD"}`, icon: "create", run: () => void create(l.suggested!) });
         if (pr) out.push({ key: "pr", label: `Work on pull request #${pr}`, desc: "In a new worktree", icon: "pr", run: () => setGitDialog({ kind: "pr", cwd: p.cwd, sessionId: p.sessionId, query: q().trim(), start: true }) });

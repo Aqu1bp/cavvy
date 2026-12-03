@@ -11,9 +11,9 @@ import { RpcError } from "../../lib/rpc";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { checkCounts, checksLine, PR_STATE, PR_TONE } from "../../lib/github-format";
-import { activate, app, handleFor, requestTrust, toast } from "../../state/app";
+import { activate, app, handleFor, toast } from "../../state/app";
 import { requestComposerFocus, uncover } from "../../state/ui";
-import { demo, failureOf, folderLink, gh, keyOf, loadPr, prAction, prOf, readOnly, seeHead, watch, type Failure } from "../../state/github";
+import { askTrust, demo, failureOf, folderLink, gh, keyOf, loadPr, onFolderMachine, prAction, prOf, readOnly, seeHead, watch, type Failure } from "../../state/github";
 import { folderAt, openPrSession } from "../GitBranches";
 import type { RemoveWorktreeRequest } from "../WorktreeDialogs";
 import { Refused, Writer } from "./bits";
@@ -200,7 +200,7 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
         setWorking(true);
         try {
             const made = await worktree(trust);
-            const there = app.sessions.filter((s) => s.cwd === made.path && !s.archived).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+            const there = app.sessions.filter((s) => s.cwd === made.path && !s.archived && onFolderMachine(s)).sort((a, b) => b.updatedAt - a.updatedAt)[0];
             if (there && !demo) {
                 uncover();
                 await activate(there.id);
@@ -214,7 +214,7 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
             }
         } catch (e) {
             // The folder has project configuration of its own: trusted first, then again.
-            if (e instanceof RpcError && e.code === "needs_trust" && e.folder && !trust) requestTrust(e.folder, () => void workOn(more, e.folder));
+            if (e instanceof RpcError && e.code === "needs_trust" && e.folder && !trust) askTrust(e.folder, () => void workOn(more, e.folder));
             else toast(failureOf(e).message, "error");
         } finally {
             setWorking(false);
@@ -237,20 +237,24 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
         toast(`Merged #${n}`, "success", action);
     };
 
+    // Its repository, for good: something done later than it was offered (an Undo) is still done to this one.
+    const repo = p.pr.repo;
     const view: PrView = {
         number: p.number,
         pr,
-        act: (action: GhPrAction) => prAction(p.number, action),
+        act: (action: GhPrAction) => prAction(p.number, action, repo),
         readOnly,
         workOn: (message) => void workOn(message),
         send: (text) => void workOn(text),
         openTab: (tab) => go({ tab }),
         openFile,
         review: () => setReviewing(true),
-        showChanges: () => {
-            seeHead(p.number);
-            go({ tab: "files" });
-        },
+        // Read first: a refusal can be the first the window hears of the new commits.
+        showChanges: () =>
+            void loadPr(p.number).finally(() => {
+                seeHead(p.number);
+                go({ tab: "files" });
+            }),
         newCommits,
     };
 

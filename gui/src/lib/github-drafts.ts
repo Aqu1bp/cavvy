@@ -24,6 +24,9 @@ export interface LocalDraft extends DraftSpot {
     error?: string;
     /** Refused because commits arrived since the diff on screen was read: it's written again on the latest version. */
     stale?: boolean;
+    /** The head its lines are numbered from (the diff it was written on), and its last line's text there. */
+    head: string;
+    anchor?: string;
 }
 
 const sideOf = (l: DiffLine): GhDiffSide => (l.t === "del" ? "old" : "new");
@@ -66,6 +69,16 @@ function placedAt(id: string, path: string, spot: DraftSpot): ReviewComment | un
     const end = { side: spot.side ?? "new", line: spot.line };
     const start = spot.startLine !== undefined ? { side: spot.startSide ?? end.side, line: spot.startLine } : end;
     return { id, path, start, end, text: "", snippet: "", created: 0 };
+}
+
+/**
+ * Whether a comment written on another version of the diff still names the same line on this one: the line its
+ * number names here reads as its last line did. Only then is it sent again as it is; otherwise its lines are picked anew.
+ */
+export function sameAnchor(d: Pick<LocalDraft, "line" | "side" | "anchor">, lines: readonly DiffLine[]): boolean {
+    if (d.line === undefined || d.anchor === undefined) return false;
+    const at = indexOf(lines, d.side ?? "new", d.line);
+    return at >= 0 && lines[at]!.text === d.anchor;
 }
 
 /**

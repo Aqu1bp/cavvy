@@ -172,8 +172,8 @@ function Page(p: { rail: () => JSX.Element }) {
             }
             if (mod || e.altKey) return;
             if (e.key === "Escape") {
-                // A field's Esc is its own (it cancels what's being written); from anywhere else: back, then out.
-                if (typing) return void (e.target as HTMLElement).blur();
+                // A field's Esc is its own (it cancels what's being written, below); from anywhere else: back, then out.
+                if (typing) return;
                 e.preventDefault();
                 back();
                 return;
@@ -190,6 +190,9 @@ function Page(p: { rail: () => JSX.Element }) {
         // interrupting a turn), stop here. The window listens on itself, after the document.
         const hold = (e: KeyboardEvent) => {
             if (under()) return;
+            // Esc in a field that didn't take it for itself (one that cancels stops it before here) leaves the field:
+            // after its own handlers, so a rename's Esc cancels before the blur would save it.
+            if (e.key === "Escape" && !e.defaultPrevented && (e.target as HTMLElement | null)?.matches?.("input, textarea, select, [contenteditable]")) (e.target as HTMLElement).blur();
             const action = actionOf(e, ["Global"]);
             if (e.key === "Escape" || (action && !PASSES.has(action))) e.stopPropagation();
         };
@@ -298,7 +301,7 @@ function Page(p: { rail: () => JSX.Element }) {
                                         <Match when={at().ask}>
                                             <AskNumber />
                                         </Match>
-                                        <Match when={at().create}>
+                                        <Match when={at().create && !readOnly()}>
                                             <NewIssue />
                                         </Match>
                                         <Match when={kind() === "pr" && at().number} keyed>

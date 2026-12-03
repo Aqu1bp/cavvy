@@ -31,7 +31,7 @@ import type {
 } from "@shared/protocol";
 import { BUILTIN_VIEWS } from "../../../src/github/types";
 import { RpcError, type Rpc } from "../lib/rpc";
-import { rpc, rpcFor } from "./app";
+import { app, homeOn, linkedMachine, requestTrust, rpc, rpcFor } from "./app";
 import { repoQuery } from "../lib/github-format";
 
 /** Why something of GitHub's failed: the code picks what the page offers (GhErrorCode), the message is the user's to read. */
@@ -82,8 +82,8 @@ export interface PrState {
     error?: Failure;
     /** The head and commit count when the window last showed its diff: new commits are counted from here. */
     seen?: { head: string; commits: number };
-    /** The merge base of a head's whole diff, once Files has read it: which base a guide must be for. */
-    mergeBase?: { head: string; base: string };
+    /** The merge base of a head's whole diff into a base branch, once Files has read it: which base a guide must be for. */
+    mergeBase?: { head: string; baseRef: string; base: string };
     guide?: GhGuideState;
 }
 
@@ -198,7 +198,8 @@ let offEvents: (() => void) | undefined;
 export function enter(w: Where, repo?: string) {
     const same = gh.where?.cwd === w.cwd && gh.where.sessionId === w.sessionId && gh.where.home === w.home;
     if (same && (gh.ctx || gh.ctxLoading)) {
-        if (repo && repo !== gh.repo && gh.ctx?.repos.some((r) => r.repo === repo)) pickRepo(repo);
+        const named = gh.ctx && among(gh.ctx, repo);
+        if (named && named !== gh.repo) pickRepo(named);
         return;
     }
     epoch++;
@@ -206,7 +207,13 @@ export function enter(w: Where, repo?: string) {
     setGh(reconcile({ ...fresh(), where: { ...w } }));
     const hear = (e: ServerEvent) => heard(e);
     if (demo) void demoLink().then((d) => { if (gh.where?.cwd === w.cwd) offEvents = d.onEvent(hear); });
-    else offEvents = link(w).onEvent(hear);
+    else {
+        const to = link(w);
+        const offHeard = to.onEvent(hear);
+        // The server lets go of what a window watches when its connection drops: back, it's asked for again.
+        const offState = to.onState((state) => state === "open" && rewatch());
+        offEvents = () => (offHeard(), offState());
+    }
     quiet(loadContext(repo));
     quiet(loadViews());
 }
@@ -219,13 +226,16 @@ export function leave() {
     }
 }
 
+/** One of the folder's repositories, as GitHub spells it, by a name spelled any way (a link's). */
+const among = (ctx: GhContext, repo: string | undefined) => (repo ? ctx.repos.find((r) => r.repo.toLowerCase() === repo.toLowerCase())?.repo : undefined);
+
 export async function loadContext(repo?: string) {
     setGh({ ctxLoading: true, block: undefined });
     try {
         const ctx = await call("github.context", {});
         batch(() => {
             setGh("ctx", reconcile(ctx));
-            setGh("repo", repo && ctx.repos.some((r) => r.repo === repo) ? repo : (gh.repo && ctx.repos.some((r) => r.repo === gh.repo) ? gh.repo : ctx.repo));
+            setGh("repo", among(ctx, repo) ?? among(ctx, gh.repo) ?? ctx.repo);
         });
     } finally {
         setGh("ctxLoading", false);
@@ -406,7 +416,9 @@ export async function loadPr(n: number) {
         putPr(await call("github.pr", { ...repoParam(), number: n }));
     } catch (e) {
         if (e instanceof Gone) return;
-        setGh("prs", key, (s) => ({ ...s, loading: false, error: failureOf(e) }));
+        const error = failureOf(e);
+        // Gone from GitHub, or no longer yours to see: what was read before isn't shown as if it were there.
+        setGh("prs", key, (s) => ({ ...s, ...(error.code === "not_found" ? { detail: undefined } : {}), loading: false, error }));
     }
 }
 
@@ -432,9 +444,23 @@ export async function watch(repo: string, n: number, on: boolean) {
     }
 }
 
-/** Does it, and shows the pull request as GitHub has it after. Fails with a Failure, for the place that asked to say. */
-export async function prAction(n: number, action: GhPrAction): Promise<GhPrDetail> {
-    const detail = await call("github.prAction", { ...repoParam(), number: n, action });
+/** Every pull request watched is asked for again, and the one on screen read: the connection was down meanwhile. */
+function rewatch() {
+    const w = gh.where;
+    if (!w) return;
+    for (const key of watching) {
+        const [repo, n] = split(key);
+        quiet(raw(w, "github.prWatch", { cwd: w.cwd, ...(w.sessionId ? { sessionId: w.sessionId } : {}), repo, number: n, on: true }));
+        if (repo === gh.repo) quiet(loadPr(n));
+    }
+}
+
+/**
+ * Does it, and shows the pull request as GitHub has it after. Fails with a Failure, for the place that asked to say.
+ * `repo`: the repository it's in, for what's done later than it was offered (an Undo): the page may be on another by then.
+ */
+export async function prAction(n: number, action: GhPrAction, repo = gh.repo!): Promise<GhPrDetail> {
+    const detail = await call("github.prAction", { repo, number: n, action });
     putPr(detail);
     if (LISTED.has(action.kind)) touchLists();
     return detail;
@@ -474,12 +500,14 @@ function guideBase(n: number): { baseRef?: string; mergeBase?: string } {
     const s = prOf(n);
     const d = s?.detail;
     if (!d) return {};
-    return { baseRef: d.base.ref, ...(s.mergeBase?.head === d.head.sha ? { mergeBase: s.mergeBase.base } : {}) };
+    // A retarget keeps the head and changes what it merges into: the merge base read before it says nothing now.
+    return { baseRef: d.base.ref, ...(s.mergeBase?.head === d.head.sha && s.mergeBase.baseRef === d.base.ref ? { mergeBase: s.mergeBase.base } : {}) };
 }
 
 /** Files read the whole diff of `head`: its merge base. */
 export function noteMergeBase(n: number, head: string, base: string) {
-    if (gh.repo && gh.prs[keyOf(gh.repo, n)]) setGh("prs", keyOf(gh.repo, n), "mergeBase", { head, base });
+    const d = prOf(n)?.detail;
+    if (d) setGh("prs", keyOf(gh.repo!, n), "mergeBase", { head, baseRef: d.base.ref, base });
 }
 
 export async function loadGuide(n: number) {
@@ -545,12 +573,13 @@ export async function loadIssue(n: number) {
         putIssue(await call("github.issue", { ...repoParam(), number: n }));
     } catch (e) {
         if (e instanceof Gone) return;
-        setGh("issues", key, (s) => ({ ...s, loading: false, error: failureOf(e) }));
+        const error = failureOf(e);
+        setGh("issues", key, (s) => ({ ...s, ...(error.code === "not_found" ? { detail: undefined } : {}), loading: false, error }));
     }
 }
 
-export async function issueAction(n: number, action: GhIssueAction): Promise<GhIssueDetail> {
-    const detail = await call("github.issueAction", { ...repoParam(), number: n, action });
+export async function issueAction(n: number, action: GhIssueAction, repo = gh.repo!): Promise<GhIssueDetail> {
+    const detail = await call("github.issueAction", { repo, number: n, action });
     putIssue(detail);
     if (action.kind !== "react" && action.kind !== "editComment" && action.kind !== "deleteComment") touchLists();
     return detail;
@@ -584,6 +613,23 @@ export async function resolveNumber(n: number): Promise<Kind | undefined> {
     } catch {
         return "pr";
     }
+}
+
+// ---------------------------------------------------------------------------
+// The folder's machine
+
+/** Asks to trust a folder on the page's machine (its own connection, not the window's), then goes on. */
+export function askTrust(path: string, then: () => void) {
+    const w = gh.where;
+    const there = w?.sessionId ? linkedMachine(w.sessionId) : undefined;
+    requestTrust(path, then, undefined, undefined, there?.link ?? (w ? link(w) : rpc), there?.on ?? (w?.home ? homeOn() : undefined));
+}
+
+/** A session on the page's machine: the same path on another machine is another folder. */
+export function onFolderMachine(s: { machine?: string }): boolean {
+    const w = gh.where;
+    const mine = w?.sessionId ? app.sessions.find((x) => x.id === w.sessionId)?.machine : w?.home ? homeOn() : undefined;
+    return (s.machine || "") === (mine || "");
 }
 
 // ---------------------------------------------------------------------------

@@ -209,7 +209,7 @@ function Form(p: { template?: GhIssueTemplate; canPick: boolean; onBack?: () => 
 }
 
 export function NewIssue() {
-    const [forms] = createResource(
+    const [forms, { refetch }] = createResource(
         () => gh.repo,
         async () => {
             try {
@@ -227,7 +227,16 @@ export function NewIssue() {
     const canPick = () => gh.ctx?.permission !== "read" && gh.ctx?.permission !== "none";
     return (
         <Show when={forms()} fallback={<div class="blank gh-detail-blank"><Spinner size={16} class="blank-spinner" /></div>}>
-            <Show when={!chosen() && asks()} fallback={<Form template={chosen()?.template} canPick={canPick()} onBack={asks() ? () => setChosen(undefined) : undefined} />}>
+            {/* The templates couldn't be read: said, not passed over for a blank issue the repository may not take. */}
+            <Show when={forms()!.error}>
+                <div class="blank selectable gh-detail-blank" role="alert">
+                    <p class="blank-title">{forms()!.error}</p>
+                    <button class="btn btn-sm" onClick={() => void refetch()}>
+                        Try again
+                    </button>
+                </div>
+            </Show>
+            <Show when={!forms()!.error && !chosen() && asks()} fallback={<Show when={!forms()!.error}><Form template={chosen()?.template} canPick={canPick()} onBack={asks() ? () => setChosen(undefined) : undefined} /></Show>}>
                 <div class="gh-one gh-new">
                     <header class="gh-head">
                         <div class="gh-head-title">

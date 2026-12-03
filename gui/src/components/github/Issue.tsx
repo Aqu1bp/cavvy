@@ -10,9 +10,9 @@ import { Spinner } from "../ui/bits";
 import { RpcError } from "../../lib/rpc";
 import { copyText, openExternal } from "../../lib/platform";
 import { issueState, issueTone, numberIn } from "../../lib/github-format";
-import { activate, app, createSession, requestTrust, setApp, toast } from "../../state/app";
+import { activate, app, createSession, setApp, toast } from "../../state/app";
 import { requestComposerFocus, uncover } from "../../state/ui";
-import { demo, failureOf, gh, issueAction, issueOf, issueWorktree, keyOf, loadIssue, readOnly } from "../../state/github";
+import { askTrust, demo, failureOf, gh, issueAction, issueOf, issueWorktree, keyOf, loadIssue, onFolderMachine, readOnly } from "../../state/github";
 import { folderAt } from "../GitBranches";
 import { Refused, Writer } from "./bits";
 import { orToast, Timeline } from "./Conversation";
@@ -115,7 +115,10 @@ export function Issue(p: { number: number }) {
 function Loaded(p: { issue: GhIssueDetail }) {
     const issue = () => p.issue;
     const n = () => issue().number;
-    const act = (action: GhIssueAction) => issueAction(n(), action);
+    // Its repository, for good: an Undo is done to this issue, whichever repository the page is on by then.
+    const repo = p.issue.repo;
+    const number = p.issue.number;
+    const act = (action: GhIssueAction) => issueAction(number, action, repo);
     const v = () => issue().viewer;
     const off = readOnly;
     const [editingTitle, setEditingTitle] = createSignal(false);
@@ -154,7 +157,7 @@ function Loaded(p: { issue: GhIssueDetail }) {
             const at = folderAt(w.sessionId);
             if (trust) await at.link.call("projects.trust", { path: trust, trust: true });
             const made = demo ? { path: w.cwd, branch: "", issue: { number: n(), title: issue().title, url: issue().url } } : await issueWorktree(n());
-            const there = made.reused ? app.sessions.filter((s) => s.cwd === made.path && !s.archived).sort((a, b) => b.updatedAt - a.updatedAt)[0] : undefined;
+            const there = made.reused ? app.sessions.filter((s) => s.cwd === made.path && !s.archived && onFolderMachine(s)).sort((a, b) => b.updatedAt - a.updatedAt)[0] : undefined;
             if (there) {
                 uncover();
                 await activate(there.id);
@@ -167,7 +170,7 @@ function Loaded(p: { issue: GhIssueDetail }) {
             }
             requestComposerFocus();
         } catch (e) {
-            if (e instanceof RpcError && e.code === "needs_trust" && e.folder && !trust) requestTrust(e.folder, () => void workOn(e.folder));
+            if (e instanceof RpcError && e.code === "needs_trust" && e.folder && !trust) askTrust(e.folder, () => void workOn(e.folder));
             else toast(failureOf(e).message, "error");
         } finally {
             setWorking(false);

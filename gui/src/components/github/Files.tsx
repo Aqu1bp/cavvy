@@ -15,12 +15,12 @@ import { Spinner } from "../ui/bits";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { dirOf, nameOf } from "../../lib/inspector";
-import { placeByLine, placedComments, placedId, samePlaces, spotOf, threadCounts, type DraftSpot, type LocalDraft } from "../../lib/github-drafts";
+import { placeByLine, placedComments, placedId, sameAnchor, samePlaces, spotOf, threadCounts, type DraftSpot, type LocalDraft } from "../../lib/github-drafts";
 import type { ReviewComment } from "../../lib/review-comments";
 import { prefs } from "../../state/prefs";
 import { reviewSplit } from "../../state/ui";
-import { requestTrust, toast } from "../../state/app";
-import { failureOf, gh, keyOf, noteMergeBase, prCommits, prDiff, prOf, setViewed, type Failure } from "../../state/github";
+import { toast } from "../../state/app";
+import { askTrust, failureOf, gh, keyOf, noteMergeBase, prCommits, prDiff, prOf, setViewed, type Failure } from "../../state/github";
 import { Body, Refused, When, Writer } from "./bits";
 import { usePr, type PrView } from "./context";
 import { ThreadCard } from "./Conversation";
@@ -40,9 +40,9 @@ let localId = 0;
 export const localDrafts = (key: string): readonly LocalDraft[] => locals[key] ?? [];
 
 /** Sends a comment (again): it shows where it was written with Saving…, and stays there with the reason if GitHub refuses. */
-function sendLocal(view: PrView, key: string, head: string, d: Omit<LocalDraft, "id" | "status" | "error" | "stale"> & { id?: string }) {
+function sendLocal(view: PrView, key: string, head: string, d: Omit<LocalDraft, "id" | "status" | "error" | "stale" | "head"> & { id?: string }) {
     const id = d.id ?? `${++localId}`;
-    const draft: LocalDraft = { ...d, id, status: "saving" };
+    const draft: LocalDraft = { ...d, id, head, status: "saving", error: undefined, stale: undefined };
     setLocals(key, (list) => [...(list ?? []).filter((x) => x.id !== id), draft]);
     const { path, subject, line, side, startLine, startSide, body, now } = draft;
     // Posted at once on its own, or added to the review (which is started if there's none).
@@ -344,7 +344,7 @@ export function Files(p: {
                 row.classList.remove("gh-spot");
                 void row.offsetWidth;
                 row.classList.add("gh-spot");
-            } else if (++tries < 40) requestAnimationFrame(go);
+            } else if (++tries < 240) requestAnimationFrame(go);
         };
         requestAnimationFrame(go);
     };
@@ -397,7 +397,18 @@ export function Files(p: {
      * same lines of it.
      */
     const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all";
-    const send = (d: Omit<LocalDraft, "id" | "status" | "error" | "stale"> & { id?: string }) => sendLocal(view, key, head(), d);
+    /** The version the lines on screen are of: the diff as drawn, which trails `head()` while a newer one is read. */
+    const drawnHead = () => diff()?.head ?? head();
+    const send = (d: Omit<LocalDraft, "id" | "status" | "error" | "stale" | "head"> & { id?: string }) => sendLocal(view, key, drawnHead(), d);
+    /**
+     * A refused comment, sent again. One written on a version new commits replaced goes again only if its number
+     * still names the same line here (lib/github-drafts.ts sameAnchor): else it would land on other code.
+     */
+    const retry = (d: LocalDraft, body: string, now: boolean) => {
+        const lines = files().find((f) => f.path === d.path)?.hunks.flatMap((h) => h.lines) ?? [];
+        if (d.subject === "line" && d.head !== drawnHead() && !sameAnchor(d, lines)) return void setLocals(key, (x) => x.id === d.id, { body, stale: false, error: "These lines changed. Pick them again." });
+        send({ ...d, body, now });
+    };
     const commentsFor = (path: string): DiffComments => {
         // The same comments in the same places keep their objects, so the viewer keeps their cards (and a reply being typed).
         const list = createMemo<ReviewComment[]>(
@@ -428,7 +439,7 @@ export function Files(p: {
                     <div class="gh-inline">
                         <Show when={id.thread ? thread(id.thread) : undefined}>{(t) => <ThreadCard thread={t()} inline />}</Show>
                         <Show when={id.local ? local(id.local) : undefined}>
-                            {(d) => <LocalCard d={d()} pending={Boolean(pending())} onRetry={(body, now) => send({ ...d(), body, now })} onDiscard={() => dropLocal(key, d().id)} />}
+                            {(d) => <LocalCard d={d()} pending={Boolean(pending())} onRetry={(body, now) => retry(d(), body, now)} onDiscard={() => dropLocal(key, d().id)} />}
                         </Show>
                     </div>
                 );
@@ -445,7 +456,7 @@ export function Files(p: {
                             onSend={(body, now) => {
                                 // The lines as picked now: a pick can be widened while the box is open.
                                 const spot = spotOf(b.lines as DiffLine[]);
-                                if (spot) send({ path, subject: "line", ...spot, body, now });
+                                if (spot) send({ path, subject: "line", ...spot, anchor: b.lines.at(-1)?.text, body, now });
                                 b.onDone();
                             }}
                         />
@@ -477,7 +488,7 @@ export function Files(p: {
         if (d?.source !== "github") return undefined;
         return d.why === "fetch_failed" ? "From GitHub · Couldn't fetch" : "From GitHub";
     };
-    const trust = () => gh.where && requestTrust(gh.where.cwd, () => setAgain((n) => n + 1));
+    const trust = () => gh.where && askTrust(gh.where.cwd, () => setAgain((n) => n + 1));
 
     const card = (k: string) => {
         let last = byKey().get(k)!;
@@ -527,7 +538,7 @@ export function Files(p: {
                         <Show when={fileThreads().length || fileLocals().length || fileBox() === path}>
                             <div class="gh-file-talk">
                                 <For each={fileThreads()}>{(t) => <ThreadCard thread={t} inline />}</For>
-                                <For each={fileLocals()}>{(d) => <LocalCard d={d} pending={Boolean(pending())} onRetry={(body, now) => send({ ...d, body, now })} onDiscard={() => dropLocal(key, d.id)} />}</For>
+                                <For each={fileLocals()}>{(d) => <LocalCard d={d} pending={Boolean(pending())} onRetry={(body, now) => retry(d, body, now)} onDiscard={() => dropLocal(key, d.id)} />}</For>
                                 <Show when={fileBox() === path}>
                                     <DraftBox
                                         id={`draft:${key}:${path}:file`}

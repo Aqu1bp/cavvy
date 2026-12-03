@@ -2,7 +2,7 @@
 // and the rows, 50 at a time. Read when it opens, when a view or a search is picked, when you come back to the
 // window after half a minute, after something is done on the page, and on R; never on a timer.
 
-import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { Check, CircleDashed, CircleX, GitPullRequest, MessageSquare, MoreHorizontal, Search, X } from "lucide-solid";
 import type { GhIssueSummary, GhPrSummary, GhSavedView } from "@shared/protocol";
 import { Menu } from "../ui/Menu";
@@ -10,7 +10,7 @@ import { Spinner } from "../ui/bits";
 import { ago } from "../../lib/format";
 import { countLine, moveRow, repoQuery, REVIEW } from "../../lib/github-format";
 import { toast } from "../../state/app";
-import { deleteView, failureOf, gh, hiddenViews, listOf, listsStale, loadCount, loadList, newViewId, rateLow, repoRef, saveView, viewsFor, type Kind } from "../../state/github";
+import { deleteView, failureOf, gh, hiddenViews, listOf, listsStale, loadCount, loadList, newViewId, rateLow, repoRef, saveView, viewsFor, type Kind, type ListState } from "../../state/github";
 import { Label } from "./bits";
 import { IssueIcon } from "./Issue";
 import { pageKeys } from "./keys";
@@ -134,7 +134,14 @@ export function Lists(p: { kind: Kind; open?: number }) {
     const [typed, setTyped] = createSignal(untrack(query));
     createEffect(on(query, (q) => setTyped(q), { defer: true }));
     const list = () => listOf(p.kind, query());
-    const rows = () => list()?.items ?? [];
+    /** The rows on screen: this search's once it's been read; until then, and if GitHub refuses it, the last one's. */
+    const shown = createMemo<{ of: string; rows: ListState["items"] } | undefined>((was) => {
+        const of = `${gh.repo} ${p.kind}`;
+        const l = list();
+        if (l?.fetchedAt !== undefined) return { of, rows: l.items };
+        return was?.of === of ? was : undefined;
+    });
+    const rows = () => shown()?.rows ?? [];
     const noun = () => (p.kind === "pr" ? "pull requests" : "issues");
     let input: HTMLInputElement | undefined;
     let rowsEl: HTMLDivElement | undefined;
@@ -373,7 +380,7 @@ export function Lists(p: { kind: Kind; open?: number }) {
                         </Show>
                     </div>
                 </Show>
-                <Show when={!list() || (list()!.loading && !rows().length)}>
+                <Show when={!rows().length && (!list() || list()!.loading)}>
                     <div class="gh-rows-wait" aria-hidden="true">
                         <i />
                         <i />

@@ -62,8 +62,8 @@ export function Guide(p: {
 }) {
     const view = usePr();
     const state = () => prOf(view.number)?.guide;
-    // Read when the tab opens, and again for another head (Show changes).
-    createEffect(on(() => view.pr().head.sha, () => void loadGuide(view.number)));
+    // Read when the tab opens, and again for another head (Show changes) or another base (a retarget).
+    createEffect(on(() => `${view.pr().head.sha} ${view.pr().base.ref}`, () => void loadGuide(view.number)));
     const guide = () => state()?.guide;
     const writing = () => state()?.status === "writing";
     /** The stops on screen: the guide's, or those written so far. */

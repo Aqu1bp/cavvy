@@ -329,6 +329,9 @@ export function numberIn(text: string, repo: string): number | undefined {
     return url && url[1]!.toLowerCase() === repo.toLowerCase() ? Number(url[2]) : undefined;
 }
 
+/** "owner/name" of a pull request's or an issue's link: which of a folder's repositories it's in (a fork's, or its parent's). */
+export const repoOfUrl = (url: string): string | undefined => /^https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/(?:pull|issues)\//i.exec(url)?.[1];
+
 /** "1,000 of 2,345" when GitHub's search stops short of what matches; else the count alone. */
 export function countLine(shown: number, total: number | undefined, done: boolean): string {
     if (total === undefined) return "";

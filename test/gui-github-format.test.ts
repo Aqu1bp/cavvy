@@ -3,8 +3,8 @@
 
 import { describe, expect, test } from "bun:test";
 import type { DiffLine, GhIssueFormField, GhThread } from "../src/github/types";
-import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, ordinal, parseHunk, quoteCheck, quoteThread, repoQuery, showSuggestions, threadText, took } from "../gui/src/lib/github-format";
-import { placeByLine, placedComments, placedId, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
+import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, showSuggestions, threadText, took } from "../gui/src/lib/github-format";
+import { placeByLine, placedComments, placedId, sameAnchor, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
 
 describe("searches", () => {
     test("a search stays in the repository the page shows: what names another, or the kind, is left out", () => {
@@ -20,6 +20,9 @@ describe("searches", () => {
         expect(numberIn("https://github.com/Acme/Platform/issues/45", "acme/platform")).toBe(45);
         expect(numberIn("https://github.com/evil/platform/pull/128", "acme/platform")).toBeUndefined();
         expect(numberIn("twelve", "acme/platform")).toBeUndefined();
+        // A branch's pull request names its repository (a fork's, or its parent's): Review opens that one.
+        expect(repoOfUrl("https://github.com/acme/platform/pull/128")).toBe("acme/platform");
+        expect(repoOfUrl("https://example.com/acme/platform/pull/128")).toBeUndefined();
     });
 
     test("GitHub's search stops at 1,000: the count says so once the list is at its end", () => {
@@ -163,11 +166,22 @@ describe("review threads on a diff's lines", () => {
     });
 
     test("only threads on lines of the diff as it is are placed: not the file's own, not the outdated", () => {
-        const local: LocalDraft = { id: "7", path: "src/a.ts", subject: "line", line: 13, side: "new", body: "x", now: false, status: "saving" };
+        const local: LocalDraft = { id: "7", path: "src/a.ts", subject: "line", line: 13, side: "new", body: "x", now: false, status: "saving", head: "h1" };
         const placed = placedComments("src/a.ts", [thread("1", { line: 12 }), thread("2", { subject: "file" }), thread("3", { outdated: true, line: undefined }), thread("4", { path: "src/b.ts", line: 1 })], [local, { ...local, id: "8", subject: "file", line: undefined }]);
         expect(placed.map((c) => placedId(c.id))).toEqual([{ thread: "1" }, { local: "7" }]);
         expect(samePlaces(placed, placedComments("src/a.ts", [thread("1", { line: 12, resolved: true })], [local]))).toBe(true);
         expect(samePlaces(placed, placedComments("src/a.ts", [thread("1", { line: 13 })], [local]))).toBe(false);
+    });
+
+    test("a refused comment goes again on a newer version only if its number still names the same line", () => {
+        // Line 12 of the new side read "d" when it was written.
+        expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, lines)).toBe(true);
+        // A commit put a line above it: 12 is other code now, and the comment would land there.
+        const moved: DiffLine[] = [{ t: "add", text: "new", b: 11 }, { t: "add", text: "c", b: 12 }, { t: "add", text: "d", b: 13 }];
+        expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, moved)).toBe(false);
+        // Not in the diff as listed (its hunks not read): it can't be told, so it isn't sent.
+        expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, [])).toBe(false);
+        expect(sameAnchor({ line: 12, side: "new" }, lines)).toBe(false);
     });
 
     test("a file's count is its threads still open", () => {

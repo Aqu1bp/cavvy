@@ -112,7 +112,8 @@ export function mergeBox(pr: GhPrDetail, o: { archived?: boolean } = {}): MergeB
 
     const others = (skip: GhMergeBlocker) => blockers.filter((b) => b !== skip && b !== "no_permission").map((b) => blockerLine(b, pr, required));
     const admin = (): MergeOffer[] => (may && v.canMergeAsAdmin && m.methods.length ? [{ kind: "admin", methods: m.methods }] : []);
-    const autoOffer = (): MergeOffer[] => (auto && m.methods.length ? [{ kind: "auto", methods: m.methods, queue: Boolean(m.queue), stack: stackAuto }] : []);
+    // A base with a merge queue: Merge when ready joins it, whatever auto-merge allows (the queue takes no method).
+    const autoOffer = (): MergeOffer[] => (may && m.queue ? [{ kind: "auto", methods: m.methods, queue: true, stack: false }] : auto && m.methods.length ? [{ kind: "auto", methods: m.methods, queue: false, stack: stackAuto }] : []);
 
     if (!first) {
         if (optionalFailed) lines.push(`${plural(optionalFailed, "check")} failed`);

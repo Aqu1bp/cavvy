@@ -5,6 +5,7 @@ import { rpc } from "../state/app";
 import { sessionReadReady } from "../state/changes";
 import { openExternal } from "../lib/platform";
 import { setGithubPage } from "../state/ui";
+import { repoOfUrl } from "../lib/github-format";
 import { GitPullRequest } from "lucide-solid";
 import { PublishDialog } from "./PublishDialog";
 
@@ -46,7 +47,7 @@ export function PublishStatus(p: { handle: SessionHandle; shown?: boolean; reque
                         <span class="dim"> · {r().state} · {r().checks} checks</span>
                     </span>
                     {/* Review: on the GitHub page (components/github); Open: on github.com. */}
-                    <button class="link-btn" onClick={() => void setGithubPage({ kind: "pr", number: r().number, cwd: p.handle.view.state.cwd, sessionId: p.handle.id })}>Review</button>
+                    <button class="link-btn" onClick={() => void setGithubPage({ kind: "pr", number: r().number, repo: repoOfUrl(r().url), cwd: p.handle.view.state.cwd, sessionId: p.handle.id })}>Review</button>
                     <button class="link-btn" onClick={() => void openExternal(r().url)}>Open</button>
                 </div>
             )}

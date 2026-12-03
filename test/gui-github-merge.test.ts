@@ -103,6 +103,10 @@ describe("the merge box says whether it can merge, then how", () => {
         expect(kinds(queued)).toEqual(["dequeue"]);
         queued.merge.queue = {};
         expect(mergeBox(queued).offers).toEqual([{ kind: "merge", methods: ["squash", "merge", "rebase"], admin: false, queue: true }]);
+        // Waiting on checks, where the repository has a queue and no auto-merge: Merge when ready still joins the queue.
+        const waiting = await pr(122);
+        Object.assign(waiting.merge, { queue: {}, autoMergeAllowed: false });
+        expect(mergeBox(waiting).offers).toEqual([{ kind: "auto", methods: ["squash", "merge", "rebase"], queue: true, stack: false }]);
     });
 
     test("merged and closed: said, nothing offered; an archived repository offers nothing to change", async () => {
