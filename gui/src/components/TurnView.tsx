@@ -10,7 +10,7 @@ import { liveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
 import { linesLabel, linesPhrase, splitComments } from "../lib/review-comments";
 import { prefs } from "../state/prefs";
-import { fetchGitChanges, gitRefreshGen, sessionReadReady, type GitView } from "../state/changes";
+import { changedOutside, fetchGitChanges, gitRefreshGen, lastEnded, sessionReadReady, type GitView } from "../state/changes";
 import { openInEditor, openReview, openWorktreeReview } from "../state/actions";
 import { findReveal, setViewedImage } from "../state/ui";
 import { imagesReady, promptImages, wholePromptImages, type PromptImage } from "../state/images";
@@ -333,7 +333,7 @@ function Shell(p: { block: ShellBlock }) {
 }
 
 /** `pathToken`: the name hides a registered value (GitFileDiff.pathToken): reviewed and opened by it. */
-type Changed = { path: string; status: Diff["status"]; added: number; removed: number; line?: number; pathToken?: string };
+type Changed = { path: string; status: Diff["status"]; added: number; removed: number; line?: number; pathToken?: string; since?: "changed" | "gone" };
 
 /** What a finished turn changed, file by file (its edits' diffs, added up), with where the first edit landed. */
 function turnChanges(t: Turn): Changed[] {
@@ -370,9 +370,15 @@ const RECORDED_KEPT = 400;
 /** `branch`: the session's own folder's, for its row when the turn worked in other places too. */
 function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
     const [again, setAgain] = createSignal(0);
+    /**
+     * It lists work committed on a branch the folder then left: whether the folder has it now is read again as each
+     * later turn ends, as This session is, and when the folder may have changed behind the session's back
+     * (changedOutside), as its Turn N is: the card and Turn N say the same.
+     */
+    const [left, setLeft] = createSignal(false);
     const snapshotKey = createMemo(() => {
         const t = p.turn.snapshotId, h = handleFor(p.sessionId);
-        return t === undefined || (h && !sessionReadReady(h)) ? undefined : `${p.sessionId}\0${t}\0${h?.epoch ?? handleVersion()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}\0${again()}`;
+        return t === undefined || (h && !sessionReadReady(h)) ? undefined : `${p.sessionId}\0${t}\0${h?.epoch ?? handleVersion()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}\0${left() && h ? `${lastEnded(h.view.turns) ?? ""}:${changedOutside()}` : ""}\0${again()}`;
     });
     const [snapshot] = createResource(snapshotKey, (asked, was: { value?: { asked: string; view: GitView } }) => {
         const key = asked.slice(0, asked.lastIndexOf("\0"));
@@ -390,6 +396,10 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     });
     // What it last said stays while it's asked again (its server away, a refresh), and when that fails: the card doesn't come and go.
     const recorded = () => (snapshot()?.asked.startsWith(`${p.sessionId}\0${p.turn.snapshotId}\0`) ? snapshot()!.view : undefined);
+    createEffect(() => {
+        const r = recorded();
+        if (r && !r.error) setLeft(r.files.some((f) => f.since !== undefined || f.pieces !== undefined));
+    });
     // Once, with the session idle: whether the answer came before or after it went idle.
     createEffect(() => {
         if (!p.busy && recorded()?.incomplete && untrack(again) === 0) setAgain(1);
@@ -479,6 +489,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                             <Show when={f.status === "deleted"}>
                                                 <span class="tag">deleted</span>
                                             </Show>
+                                            {/* Committed on a branch the folder then left: not there as the turn left it. */}
+                                            <Show when={f.since}>{(since) => <span class="tag">{since() === "gone" ? "not in folder" : "changed since"}</span>}</Show>
                                         </button>
                                         <Stat {...f} />
                                         <Show when={f.status !== "deleted"}>

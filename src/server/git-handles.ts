@@ -83,6 +83,8 @@ export class GitHandles {
                     ...(f.from !== undefined ? { from: redact(f.from) } : {}),
                     ...(f.note !== undefined ? { note: redact(f.note) } : {}),
                     ...(f.filter !== undefined ? { filter: redact(f.filter) } : {}),
+                    // (A piece is labelled with the branch its work was left on.)
+                    ...(f.pieces ? { pieces: f.pieces.map((piece) => ({ ...piece, label: redact(piece.label) })) } : {}),
                 };
             }),
             bases: [],

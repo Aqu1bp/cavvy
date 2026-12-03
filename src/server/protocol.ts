@@ -1809,8 +1809,8 @@ export interface ChangesInfo {
 
 /**
  * Uncommitted: the working tree against HEAD. Branch: against where this branch left its base. Commit: one commit against its (first) parent.
- * Session: what changed in the session's own folder during its recorded turns, each file from the first one's start to the
- * last finished one's end (older servers refuse it).
+ * Session: what the session's finished turns wrote in its own folder, as recorded: their own answers combined in order
+ * (older servers refuse it).
  */
 export type GitScope = "uncommitted" | "branch" | "commit" | "last-turn" | "turn" | "session";
 
@@ -1842,6 +1842,20 @@ export interface GitFileDiff extends FileDiff {
     lines?: number;
     /** Left out of a reply cut short (session.gitChanges' `lines`): where its first change is in the new side. */
     at?: number;
+    /**
+     * A session's or a turn's file: the folder no longer has it as the session left it. "changed": what's there is
+     * something else (changed since, discarded, or on a branch the folder has left); "gone": nothing is there. An
+     * exact comparison of the two versions: it says nothing of whose any line is.
+     */
+    since?: "changed" | "gone";
+    /**
+     * The file's changes kept apart rather than drawn as one: `hunks` is each piece's hunks one after the other, and
+     * the file's counts are the pieces' sums. In the session's view, each as its turns recorded it, where something
+     * else changed the file between them on or beside their lines (`between`); and work a turn committed on a branch
+     * the folder then left, beside what it left in the folder.
+     */
+    pieces?: { label: string; hunks: number; added: number; removed: number; note?: string }[];
+    between?: boolean;
 }
 
 /** What git says changed in a session's folder, whoever changed it. */

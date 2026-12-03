@@ -147,8 +147,9 @@ describe("session.create with a worktree of its own", () => {
             expect((await rt.workedIn()).ownBranch).toBeUndefined();
             await run("git -c advice.detachedHead=false checkout -q --detach other");
             expect((await rt.workedIn()).ownBranch).toBeUndefined();
-            // What the switch brought in isn't the session's: nothing listed.
-            expect((await rt.gitChanges({ scope: "session" })).files).toEqual([]);
+            // What the switch brought in isn't the session's. What its first turn wrote still is, as recorded: marked,
+            // as the folder no longer has it.
+            expect((await rt.gitChanges({ scope: "session" })).files.map((f: { path: string; since?: string }) => [f.path, f.since])).toEqual([["todo.txt", "gone"]]);
         } finally {
             await engine.stop();
         }

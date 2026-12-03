@@ -231,6 +231,29 @@
     font-size: calc(11.5 * var(--sp));
 }
 
+/* The folder no longer has the file as the session left it. */
+.rv-file-since {
+    flex: none;
+    color: var(--amber);
+}
+
+/* A file drawn in pieces (each turn's change, or what was committed on a branch): the label over each piece's diff. */
+.rv-piece {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    padding: calc(5 * var(--sp)) calc(12 * var(--sp));
+    border-top: 1px solid var(--line);
+    background: var(--fill-1);
+    color: var(--text-2);
+    font-size: calc(11.5 * var(--sp));
+    font-weight: 500;
+}
+
+.rv-piece:first-child {
+    border-top: 0;
+}
+
 .rv-file-comments {
     display: inline-flex;
     align-items: center;

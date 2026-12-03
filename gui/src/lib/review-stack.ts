@@ -48,9 +48,28 @@ export const shownFor = (scope: ReviewScope, shown: boolean | undefined): Review
  * when the list didn't count them: files waiting for theirs aren't all drawn (and fetched) at once.
  */
 export const DEFERRED_ROWS = 24;
-export function stackRows(f: { hunks: Pick<DiffHunk, "oldStart" | "lines">[]; added?: number; removed?: number; deferred?: boolean }): number {
+export function stackRows(f: { hunks: Pick<DiffHunk, "oldStart" | "lines">[]; added?: number; removed?: number; deferred?: boolean; pieces?: unknown[] }): number {
     if (!f.hunks.length) return f.added || f.removed ? (f.added ?? 0) + (f.removed ?? 0) + 6 : f.deferred ? DEFERRED_ROWS : 0;
-    return f.hunks.reduce((n, h, i) => n + h.lines.length + (i > 0 || h.oldStart > 1 ? 1 : 0), 0);
+    // A row for each piece's label too.
+    return f.hunks.reduce((n, h, i) => n + h.lines.length + (i > 0 || h.oldStart > 1 ? 1 : 0), f.pieces?.length ?? 0);
+}
+
+/** What a file's mark says (GitFileDiff.since): the folder no longer has it as the session left it. */
+export const SINCE: Record<NonNullable<GitFileDiff["since"]>, string> = { changed: "Changed since", gone: "Not in folder" };
+
+/**
+ * A file's pieces as diffs of their own (GitFileDiff.pieces), each under its label: its hunks out of the file's (one
+ * piece's after the other), its counts and its note. Undefined for a file drawn as one diff.
+ */
+export function pieceDiffs<T extends { hunks: DiffHunk[]; added: number; removed: number; note?: string; pieces?: GitFileDiff["pieces"] }>(f: T): { label: string; diff: T }[] | undefined {
+    if (!f.pieces?.length) return undefined;
+    let at = 0;
+    return f.pieces.map((p) => {
+        const { pieces: _, note: __, ...rest } = f;
+        const diff = { ...rest, hunks: f.hunks.slice(at, at + p.hunks), added: p.added, removed: p.removed, ...(p.note ? { note: p.note } : {}) } as T;
+        at += p.hunks;
+        return { label: p.label, diff };
+    });
 }
 
 /** Folding animates the file's height; past this many rows it's instant (each frame would lay out every row). */
