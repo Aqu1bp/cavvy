@@ -1,5 +1,5 @@
 // The phone's unread dot: a session that was working and comes back stopped (its machine restarted) counts as unread,
-// as on the desktop (noteStopped).
+// by the desktop's rule (gui/src/lib/session-status.ts stoppedUnread).
 
 import { describe, expect, mock, test } from "bun:test";
 import type { SessionSummary } from "../src/server/protocol";
@@ -16,21 +16,21 @@ describe("the phone's unread after a restart", () => {
         markSeen("m|a", at);
         const now = s("a", { stopped: true });
         expect(isUnread("m|a", now)).toBe(false);
-        noteStopped([s("a", { status: "running" })], [now], ["m|a"]);
+        noteStopped([s("a", { status: "running" })], [now], (id) => `m|${id}`);
         expect(isUnread("m|a", now)).toBe(true);
     });
 
     test("stopped while you weren't told it worked, or never working: as it was", () => {
         markSeen("m|b", at);
-        noteStopped([s("b")], [s("b", { stopped: true })], ["m|b"]);
+        noteStopped([s("b")], [s("b", { stopped: true })], (id) => `m|${id}`);
         expect(isUnread("m|b", s("b", { stopped: true }))).toBe(false);
         const before = seen.get()["m|b"];
-        noteStopped([s("b", { status: "running" })], [s("b")], ["m|b"]);
+        noteStopped([s("b", { status: "running" })], [s("b")], (id) => `m|${id}`);
         expect(seen.get()["m|b"]).toBe(before);
     });
 
     test("one the phone hadn't heard of yet doesn't light up", () => {
-        noteStopped([], [s("c", { stopped: true })], ["m|c"]);
+        noteStopped([], [s("c", { stopped: true })], (id) => `m|${id}`);
         expect(seen.get()["m|c"]).toBeUndefined();
     });
 });

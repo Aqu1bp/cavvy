@@ -92,7 +92,7 @@ export function addMachine(id: string, name: string, kind: MachineKind, transpor
         machine
             .call("sessions.list", { limit: 200 })
             .then((list) => {
-                noteStopped(lists.get()[id] ?? [], list, list.map((x) => keyOf(id, x.id)));
+                noteStopped(lists.get()[id] ?? [], list, (sid) => keyOf(id, sid));
                 setList(id, () => list);
             })
             .catch(() => undefined);
@@ -122,7 +122,7 @@ export function removeMachine(id: string) {
 function onEvent(machine: Machine, ev: ServerEvent) {
     switch (ev.type) {
         case "sessions.upsert":
-            noteStopped(lists.get()[machine.id] ?? [], [ev.session], [keyOf(machine.id, ev.session.id)]);
+            noteStopped(lists.get()[machine.id] ?? [], [ev.session], (sid) => keyOf(machine.id, sid));
             setList(machine.id, (list) => {
                 const i = list.findIndex((s) => s.id === ev.session.id);
                 if (i < 0) return [ev.session, ...list];
