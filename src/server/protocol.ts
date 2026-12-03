@@ -2607,7 +2607,10 @@ export type ServerEvent =
     /** A pull request a window watches (github.prWatch) changed: what it is now, to the windows watching it. */
     | { type: "github.pr"; cwd: string; repo: string; number: number; detail: GhPrDetail }
     /** A review guide moved on (a stop written, done, failed), to the windows that asked for it. */
-    /** `baseRef` and `mergeBase`: the base it's written against, when known; a window on another base ignores it. */
+    /**
+     * `baseRef` and `mergeBase`: the base it's written against, when known. A window on another base ignores it, by
+     * github.guide's rule: the merge bases decide when both are known, else the base branches when both are.
+     */
     | { type: "github.guide"; cwd: string; repo: string; number: number; head: string; baseRef?: string; mergeBase?: string; state: GhGuideState }
     /** A sign-in started with github.signIn finished, or gave up (`signedIn` false). */
     | { type: "github.auth"; cwd: string; signedIn: boolean; login?: string };
