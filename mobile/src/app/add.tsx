@@ -16,12 +16,12 @@ export default function Add() {
     return (
         <View style={{ paddingBottom: insets.bottom + 16 }}>
             <SheetHeader title="Add a Mac" />
-            <View style={{ paddingHorizontal: 28, paddingTop: 28, paddingBottom: 32, alignItems: "center" }}>
-                <T v="body" tone="fg2" style={{ textAlign: "center" }}>
+            <View style={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 20 }}>
+                <T v="small" tone="fg2">
                     In Cavvy on your Mac, open Settings → Phone and scan the code.
                 </T>
             </View>
-            <View style={{ paddingHorizontal: 20 }}>
+            <View style={{ paddingHorizontal: 16 }}>
                 <Button
                     kind="ink"
                     size="lg"

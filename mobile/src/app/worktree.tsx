@@ -97,10 +97,10 @@ export default function NewWorktree() {
         color: p.fg,
         fontSize: 16,
         fontFamily: font.mono,
-        paddingHorizontal: 16,
-        height: 50,
+        paddingHorizontal: 14,
+        height: 48,
         borderRadius: radius.control,
-        backgroundColor: p.sheet2,
+        backgroundColor: p.base,
         borderWidth: hairline,
         borderColor: p.lineStrong,
     } as const;
@@ -115,7 +115,7 @@ export default function NewWorktree() {
             <SheetHeader title="New worktree" />
             <View style={{ paddingHorizontal: 20, paddingTop: 4, gap: 14 }}>
                 {!machine ? (
-                    <T v="sub" tone="fg3">
+                    <T v="small" tone="fg3">
                         No machine chosen
                     </T>
                 ) : null}

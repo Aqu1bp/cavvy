@@ -23,15 +23,15 @@ import { sessionHref } from "../sessions/SessionRow";
 import { shortModel } from "../composer/models";
 import { Note, PaneTop } from "../panes/chrome";
 import { Button } from "../ui/Button";
-import { Glass } from "../ui/Glass";
+import { Tick } from "../ui/Choice";
 import { ProviderIcon } from "../ui/ProviderIcon";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { hairline, usePalette } from "../ui/theme";
+import { hairline, radius, usePalette } from "../ui/theme";
 import { markShown } from "../ui/perf";
 import { useToastFloor } from "../ui/Toast";
-import { Check, CircleCheck, CircleX } from "../ui/icons";
+import { CircleCheck, CircleX } from "../ui/icons";
 
 const MIN = 2;
 const MAX = 4;
@@ -164,23 +164,23 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
         return (
             <Screen>
                 <PaneTop title="Compare models" sub={`${folder} · ${machine.name}`} />
-                <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: insets.bottom + 24, gap: 16 }}>
-                    <T accessibilityRole="header" style={{ fontSize: 24, lineHeight: 29, fontWeight: "700", letterSpacing: -0.5, color: p.fg }}>
+                <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 20, paddingBottom: insets.bottom + 24, gap: 14 }}>
+                    <T v="h2" accessibilityRole="header">
                         {title}
                     </T>
-                    <T v="sub" tone="fg3" numberOfLines={3}>
+                    <T v="small" tone="fg3" numberOfLines={3}>
                         “{text.replace(/\s+/g, " ").trim().slice(0, 140)}”
                     </T>
                     {run.kind === "starting" ? (
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8 }}>
                             <ActivityIndicator color={p.fg3} />
-                            <T v="sub" tone="fg3">
+                            <T v="small" tone="fg3">
                                 Creating a worktree for each model…
                             </T>
                         </View>
                     ) : run.kind === "confirm" ? (
                         <>
-                            <T v="sub" tone="fg2">
+                            <T v="small" tone="fg2">
                                 {run.message}
                             </T>
                             <View style={{ gap: 10 }}>
@@ -198,7 +198,7 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                         </>
                     ) : run.kind === "trust" ? (
                         <>
-                            <T v="sub" tone="fg2">
+                            <T v="small" tone="fg2">
                                 {run.message}
                             </T>
                             <T v="meta" tone="fg3">
@@ -212,14 +212,14 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                         </>
                     ) : run.kind === "error" || run.kind === "unknown" ? (
                         <>
-                            <T v="sub" tone="fg2" selectable>
+                            <T v="small" tone="fg2" selectable>
                                 {run.message}
                             </T>
                             <Button size="lg" label="Close" onPress={run.kind === "error" ? back : () => router.dismissAll()} />
                         </>
                     ) : run.kind === "done" ? (
                         <>
-                            <Glass radius={22} edge style={{ backgroundColor: p.card, paddingVertical: 4 }}>
+                            <View style={{ borderRadius: radius.card, backgroundColor: p.card, borderWidth: hairline, borderColor: p.cardStroke, overflow: "hidden" }}>
                                 {run.results.map((r, i) => (
                                     <View
                                         key={r.model}
@@ -227,7 +227,8 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                                             flexDirection: "row",
                                             alignItems: "center",
                                             gap: 12,
-                                            paddingHorizontal: 16,
+                                            paddingLeft: 14,
+                                            paddingRight: 10,
                                             paddingVertical: 12,
                                             borderTopWidth: i ? hairline : 0,
                                             borderTopColor: p.line,
@@ -252,10 +253,10 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                                                 </T>
                                             ) : null}
                                         </View>
-                                        {r.ok ? <Button label="Open" onPress={() => router.push(sessionHref(keyOf(machine.id, r.sessionId)))} /> : null}
+                                        {r.ok ? <Button size="sm" label="Open" onPress={() => router.push(sessionHref(keyOf(machine.id, r.sessionId)))} /> : null}
                                     </View>
                                 ))}
-                            </Glass>
+                            </View>
                             <T v="meta" tone="fg3">
                                 Each worktree starts from {folder}'s last commit, without its uncommitted changes.
                             </T>
@@ -275,8 +276,8 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
             <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={-insets.bottom + 6} style={{ flex: 1 }}>
                 <PaneTop title="Compare models" sub={`${folder} · ${machine.name}`} />
                 <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingBottom: 16 }}>
-                    <View style={{ paddingHorizontal: 12, paddingTop: 4, gap: 10 }}>
-                        <Glass radius={24} style={{ paddingTop: 4 }}>
+                    <View style={{ paddingHorizontal: 16, paddingTop: 14, gap: 8 }}>
+                        <View style={{ borderRadius: radius.float, backgroundColor: p.card, borderWidth: hairline, borderColor: p.lineStrong }}>
                             <TextInput
                                 value={text}
                                 onChangeText={setText}
@@ -285,10 +286,10 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                                 placeholderTextColor={p.fg3}
                                 accessibilityLabel="What should they do?"
                                 keyboardAppearance={p.scheme}
-                                style={{ color: p.fg, fontSize: 17, lineHeight: 23, maxHeight: 150, minHeight: 64, paddingHorizontal: 18, paddingTop: 12, paddingBottom: 12 }}
+                                style={{ color: p.fg, fontSize: 16, lineHeight: 22, maxHeight: 150, minHeight: 72, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 14 }}
                             />
-                        </Glass>
-                        <T v="meta" tone={why ? "warn" : "fg3"} style={{ paddingHorizontal: 8 }}>
+                        </View>
+                        <T v="meta" tone={why ? "warn" : "fg3"} style={{ paddingHorizontal: 4 }}>
                             {why ?? COMPARE_ON}
                         </T>
                     </View>
@@ -297,15 +298,15 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                             <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />
                         ) : null
                     ) : !sections.length ? (
-                        <T v="sub" tone="fg3" style={{ paddingHorizontal: 22, paddingVertical: 18 }}>
+                        <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 18 }}>
                             No models on this machine right now.
                         </T>
                     ) : (
                         sections.map((sec) => (
-                            <View key={sec.key} style={{ paddingTop: 14 }}>
-                                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 22, paddingBottom: 4 }}>
+                            <View key={sec.key} style={{ paddingTop: 18 }}>
+                                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingBottom: 6 }}>
                                     {sec.mixed ? null : <ProviderIcon id={sec.key} name={sec.name} size={14} />}
-                                    <T v="meta" tone="fg3" weight="600">
+                                    <T v="label" tone="fg3">
                                         {sec.name}
                                     </T>
                                 </View>
@@ -319,22 +320,9 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                                             accessibilityState={{ checked: on }}
                                             accessibilityLabel={shortModel(m)}
                                             onPress={() => toggle(m)}
-                                            style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 50, paddingHorizontal: 22 }}
+                                            style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 50, marginHorizontal: 8, paddingHorizontal: 12, borderRadius: radius.row, backgroundColor: on ? p.accentSoft : undefined }}
                                         >
-                                            <View
-                                                style={{
-                                                    width: 22,
-                                                    height: 22,
-                                                    borderRadius: 11,
-                                                    alignItems: "center",
-                                                    justifyContent: "center",
-                                                    backgroundColor: on ? p.ink : "transparent",
-                                                    borderWidth: on ? 0 : 1.5,
-                                                    borderColor: p.fg4,
-                                                }}
-                                            >
-                                                {on ? <Check size={14} color={p.inkFg} strokeWidth={3} /> : null}
-                                            </View>
+                                            <Tick on={on} />
                                             {sec.mixed ? <ProviderIcon id={m.provider} size={16} /> : null}
                                             <T v="row" numberOfLines={1} style={{ flexShrink: 1 }}>
                                                 {shortModel(m)}
@@ -351,7 +339,7 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                     style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: insets.bottom + 6, gap: 8, borderTopWidth: hairline, borderTopColor: p.line, backgroundColor: p.base }}
                 >
                     {picks.length ? (
-                        <T v="meta" tone="fg3" numberOfLines={1} style={{ textAlign: "center" }}>
+                        <T v="meta" tone="fg3" numberOfLines={1}>
                             {picks.map((r) => (nameOf(r) ? shortModel(nameOf(r)) : r.split(":").pop())).join(", ")}
                         </T>
                     ) : null}

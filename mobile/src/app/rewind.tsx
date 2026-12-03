@@ -16,11 +16,11 @@ import { errText, isBusy, LONG_MS } from "../control/actions";
 import { Late, Note } from "../control/bits";
 import { Button } from "../ui/Button";
 import { markShown } from "../ui/perf";
-import { SHEET_TOP, SheetHeader } from "../ui/Sheet";
+import { SheetHeader } from "../ui/Sheet";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { hairline, radius, usePalette } from "../ui/theme";
-import { AlertTriangle, ChevronLeft, ChevronRight, FileMinus2, FilePen } from "../ui/icons";
+import { AlertTriangle, ChevronRight, FileMinus2, FilePen } from "../ui/icons";
 
 /** "Claude Code", "Claude Code and Codex". */
 const names = (backends: string[]) => backends.join(" and ");
@@ -144,7 +144,7 @@ function Rewind({ s, first }: { s: OpenSession; first?: number }) {
         else
             body = (
                 <>
-                    <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingBottom: 6 }}>
+                    <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingBottom: 6 }}>
                         Go back to before one of your prompts
                     </T>
                     {targets.map((t) => (
@@ -155,23 +155,23 @@ function Rewind({ s, first }: { s: OpenSession; first?: number }) {
     } else {
         body = (
             <View style={{ paddingHorizontal: 20, gap: 14 }}>
-                <T v="sub" tone="fg3">
+                <T v="small" tone="fg3">
                     Back to before this prompt
                 </T>
                 {target ? (
-                    <View style={{ alignSelf: "flex-end", maxWidth: "85%", backgroundColor: p.bubble, borderRadius: 20, paddingHorizontal: 15, paddingVertical: 10 }}>
+                    <View style={{ alignSelf: "flex-end", maxWidth: "85%", backgroundColor: p.bubble, borderRadius: 21, borderBottomRightRadius: 7, paddingHorizontal: 15, paddingVertical: 10 }}>
                         <T v="body" numberOfLines={4}>
                             {promptPreview(target.text) || "(empty prompt)"}
                         </T>
                     </View>
                 ) : null}
                 {blocked ? (
-                    <T v="sub" tone="fg3">
+                    <T v="small" tone="fg3">
                         {blocked}
                     </T>
                 ) : planError ? (
                     <View style={{ gap: 14, alignItems: "flex-start" }}>
-                        <T v="sub" tone="fg3">
+                        <T v="small" tone="fg3">
                             {planError}
                         </T>
                         <Button label="Try again" onPress={() => setPlanTries((n) => n + 1)} />
@@ -191,7 +191,7 @@ function Rewind({ s, first }: { s: OpenSession; first?: number }) {
         <>
             <ScrollView style={{ backgroundColor: p.sheet }} stickyHeaderIndices={[0]} contentContainerStyle={{ paddingBottom: ready ? footer + 16 : insets.bottom + 20 }}>
                 <View collapsable={false} style={{ backgroundColor: p.sheet }}>
-                    {chosen === undefined ? <SheetHeader title="Rewind" /> : <BackHeader title="Rewind" onBack={() => setChosen(undefined)} />}
+                    <SheetHeader title="Rewind" onBack={chosen === undefined ? undefined : () => setChosen(undefined)} />
                 </View>
                 {body}
             </ScrollView>
@@ -205,7 +205,7 @@ function Rewind({ s, first }: { s: OpenSession; first?: number }) {
                         bottom: 0,
                         borderTopWidth: hairline,
                         borderTopColor: p.line,
-                        paddingHorizontal: 18,
+                        paddingHorizontal: 16,
                         paddingTop: 12,
                         paddingBottom: insets.bottom + 10,
                         gap: 8,
@@ -229,28 +229,6 @@ function Rewind({ s, first }: { s: OpenSession; first?: number }) {
                 </View>
             ) : null}
         </>
-    );
-}
-
-/** A sheet's top with a way back to the step before (Sheet.tsx's, with back in place of close). */
-function BackHeader({ title, onBack }: { title: string; onBack: () => void }) {
-    const p = usePalette();
-    return (
-        <View style={{ height: 52, marginTop: SHEET_TOP, marginBottom: 6, marginHorizontal: 16, flexDirection: "row", alignItems: "center" }}>
-            <Tap
-                accessibilityRole="button"
-                accessibilityLabel="Back"
-                onPress={onBack}
-                style={{ width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center", backgroundColor: p.sheet2, borderWidth: hairline, borderColor: p.ctlStroke }}
-            >
-                <ChevronLeft size={22} color={p.fg} strokeWidth={2} style={{ marginLeft: -2 }} />
-            </Tap>
-            <View pointerEvents="none" style={{ position: "absolute", left: 56, right: 56, alignItems: "center" }}>
-                <T v="title" numberOfLines={1} accessibilityRole="header">
-                    {title}
-                </T>
-            </View>
-        </View>
     );
 }
 

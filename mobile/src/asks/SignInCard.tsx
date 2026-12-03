@@ -234,7 +234,7 @@ function Small({ label, a11y, disabled, onPress }: { label: string; a11y?: strin
             disabled={disabled}
             haptic
             onPress={onPress}
-            style={{ height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center", opacity: disabled ? 0.45 : 1 }}
+            style={{ height: 38, paddingHorizontal: 14, borderRadius: 11, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center", opacity: disabled ? 0.45 : 1 }}
         >
             <T v="small" weight="600">
                 {label}
@@ -349,7 +349,7 @@ function Typed({ it, send, out }: { it: SignInInteraction; send: (a: SignInActio
             accessibilityRole="button"
             accessibilityLabel={label}
             onPress={() => keys(k)}
-            style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center" }}
+            style={{ width: 44, height: 44, borderRadius: radius.control, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center" }}
         >
             <Icon size={18} color={p.fg2} strokeWidth={2.2} />
         </Tap>

@@ -164,7 +164,7 @@ function Limits({ m, refresh }: { m: Machine; refresh: number }) {
                             const color = tone === "danger" ? p.danger : tone === "warn" ? p.warn : p.accent;
                             const full = w.reached ? 100 : Math.max(0, Math.min(100, w.pct ?? 0));
                             return (
-                                <View key={i} style={{ paddingHorizontal: 20, paddingVertical: 14, gap: 10 }} accessible accessibilityLabel={`${w.label}, ${windowCaption(w)}`}>
+                                <View key={i} style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 10 }} accessible accessibilityLabel={`${w.label}, ${windowCaption(w)}`}>
                                     <View style={{ flexDirection: "row", alignItems: "baseline", gap: 10 }}>
                                         <T v="row" weight="600" style={{ flex: 1 }} numberOfLines={1}>
                                             {w.label}
@@ -278,7 +278,7 @@ function Dashboard({ data, metric: mt, providers }: { data: UsageSummary; metric
         <>
             <View style={{ paddingHorizontal: 20, paddingBottom: 18, gap: 6 }}>
                 <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-                    <T style={{ fontSize: 34, lineHeight: 40, fontWeight: "700", letterSpacing: -0.8, color: p.fg }}>{mt === "tokens" ? tokens(processed(data.totals), 3) : costFigure(data.totals)}</T>
+                    <T style={{ fontSize: 34, lineHeight: 40, fontWeight: "600", letterSpacing: -0.8, color: p.fg }}>{mt === "tokens" ? tokens(processed(data.totals), 3) : costFigure(data.totals)}</T>
                     <T v="sub" tone="fg3">
                         {mt === "tokens" ? "tokens" : "at API prices"}
                     </T>
@@ -374,7 +374,7 @@ function Chart({ data, metric: mt }: { data: UsageSummary; metric: Metric }) {
     const H = 120;
     return (
         <Group title={`${mt === "tokens" ? "Tokens" : "Cost"} per ${unit}, UTC`}>
-            <View style={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 14, gap: 12 }}>
+            <View style={{ paddingHorizontal: 14, paddingTop: 14, paddingBottom: 14, gap: 12 }}>
                 <View style={{ gap: 2 }} accessibilityLiveRegion="polite">
                     <T v="sub" tone="fg3">
                         {periodName(b.at, hourly)}

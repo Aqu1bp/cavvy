@@ -39,8 +39,8 @@ export default function ImageViewer() {
                 windowSize={3}
                 initialNumToRender={1}
             />
-            <View pointerEvents="box-none" style={{ position: "absolute", top: insets.top + 6, left: 16, right: 16, flexDirection: "row", alignItems: "center" }}>
-                <Round accessibilityLabel="Close" onPress={() => router.back()}>
+            <View pointerEvents="box-none" style={{ position: "absolute", top: insets.top + 4, left: 8, right: 8, flexDirection: "row", alignItems: "center" }}>
+                <Round float accessibilityLabel="Close" onPress={() => router.back()}>
                     <X size={22} color={p.fg} strokeWidth={2} />
                 </Round>
                 {/* Which of them, on glass as Close is: it sits over the image's own top. */}
@@ -48,7 +48,7 @@ export default function ImageViewer() {
                     <View pointerEvents="none" style={{ flex: 1, alignItems: "center", marginRight: ROUND }}>
                         <View style={{ height: 34, paddingHorizontal: 14, borderRadius: 17, justifyContent: "center" }}>
                             <Pane radius={17} />
-                            <T v="sub" weight="500" style={{ color: p.fg }}>
+                            <T v="meta" weight="500" style={{ color: p.fg, fontVariant: ["tabular-nums"] }}>
                                 {`${at + 1} of ${shown.pics.length}`}
                             </T>
                         </View>

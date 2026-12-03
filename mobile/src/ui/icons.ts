@@ -138,4 +138,5 @@ export {
     BellRing,
     FolderSearch,
     CornerLeftUp,
+    Maximize2,
 } from "lucide-react-native";

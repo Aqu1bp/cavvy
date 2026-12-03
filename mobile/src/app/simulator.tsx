@@ -19,7 +19,7 @@ import { frameUri, Picture, sessionReady, usePaneLive, usePaneSession, type Fram
 import { usePaneShown } from "../panes/Pip";
 import { Button } from "../ui/Button";
 import { Glass } from "../ui/Glass";
-import { Round, ROUND } from "../ui/Round";
+import { Round } from "../ui/Round";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
@@ -285,19 +285,19 @@ function SimulatorOf({ s }: { s: OpenSession }) {
                 {over ? <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: p.base }}>{over}</View> : null}
                 {taken ? (
                     <View pointerEvents="box-none" style={{ position: "absolute", left: 10, right: 10, bottom: 10 }}>
-                        <Glass radius={22} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingLeft: 18, paddingRight: 6, paddingVertical: 6, backgroundColor: p.sheet }}>
-                            <T v="sub" tone="fg2" style={{ flex: 1 }} numberOfLines={2}>
+                        <Glass radius={18} lifted style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingLeft: 16, paddingRight: 6, paddingVertical: 6 }}>
+                            <T v="small" tone="fg2" style={{ flex: 1 }} numberOfLines={2}>
                                 {taken}
                             </T>
-                            <Button label="Take control" busy={busy} onPress={() => command("take_control")} />
+                            <Button size="sm" label="Take control" busy={busy} onPress={() => command("take_control")} />
                         </Glass>
                     </View>
                 ) : null}
             </View>
             {menu && state ? (
                 <Pressable accessibilityLabel="Close devices" onPress={() => setMenu(false)} style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
-                    <View style={{ position: "absolute", right: 12, top: insets.top + 6 + ROUND + 8, width: 300, maxWidth: "92%" }}>
-                        <Glass radius={22} style={{ paddingVertical: 6, backgroundColor: p.sheet }}>
+                    <View style={{ position: "absolute", right: 8, top: insets.top + 52 + 6, width: 300, maxWidth: "92%" }}>
+                        <Glass radius={18} lifted style={{ paddingVertical: 6 }}>
                             <ScrollView style={{ maxHeight: 420 }}>
                                 {state.devices.map((d) => {
                                     const Icon = d.kind === "ipad" ? Tablet : Smartphone;

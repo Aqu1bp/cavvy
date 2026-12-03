@@ -22,7 +22,7 @@ import { frameUri, Picture, sessionReady, usePaneLive, usePaneSession, type Fram
 import { usePaneShown } from "../panes/Pip";
 import { Button } from "../ui/Button";
 import { Glass } from "../ui/Glass";
-import { Round, ROUND } from "../ui/Round";
+import { Round } from "../ui/Round";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
@@ -293,20 +293,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                 right={tabsButton}
             >
                 {editing ? (
-                    <View
-                        style={{
-                            alignSelf: "stretch",
-                            height: ROUND,
-                            borderRadius: ROUND / 2,
-                            backgroundColor: p.ctl,
-                            borderWidth: hairline,
-                            borderColor: p.ctlStroke,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            paddingLeft: 16,
-                            paddingRight: 4,
-                        }}
-                    >
+                    <View style={{ alignSelf: "stretch", height: 40, marginLeft: 6, borderRadius: 12, backgroundColor: p.fill1, borderWidth: 1.5, borderColor: p.accent, flexDirection: "row", alignItems: "center", paddingLeft: 12, paddingRight: 2 }}>
                         <TextInput
                             autoFocus
                             value={draft}
@@ -323,7 +310,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                             placeholderTextColor={p.fg3}
                             accessibilityLabel="Address"
                             keyboardAppearance={p.scheme}
-                            style={{ flex: 1, color: p.fg, fontSize: 16, height: ROUND }}
+                            style={{ flex: 1, color: p.fg, fontSize: 16, height: 37 }}
                         />
                         {draft ? (
                             <Tap accessibilityLabel="Clear" onPress={() => setDraft("")} style={{ width: 38, height: 38, alignItems: "center", justifyContent: "center" }}>
@@ -346,7 +333,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                 {note ? <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: p.base }}>{note}</View> : null}
                 {tab?.dialog ? (
                     <View style={{ position: "absolute", left: 16, right: 16, top: 24 }}>
-                        <Glass radius={24} style={{ padding: 18, gap: 14, backgroundColor: p.sheet }}>
+                        <Glass radius={22} lifted style={{ padding: 18, gap: 14 }}>
                             <T v="body" selectable>
                                 {tab.dialog.message}
                             </T>
@@ -358,7 +345,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                                     placeholderTextColor={p.fg3}
                                     accessibilityLabel="Answer"
                                     keyboardAppearance={p.scheme}
-                                    style={{ height: 44, borderRadius: 12, paddingHorizontal: 14, color: p.fg, fontSize: 16, backgroundColor: p.sheet2 }}
+                                    style={{ height: 48, borderRadius: 14, paddingHorizontal: 14, color: p.fg, fontSize: 16, backgroundColor: p.base, borderWidth: hairline, borderColor: p.lineStrong }}
                                 />
                             ) : null}
                             <View style={{ flexDirection: "row", gap: 10, justifyContent: "flex-end" }}>
@@ -369,7 +356,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                     </View>
                 ) : tab?.choice ? (
                     <View style={{ position: "absolute", left: 12, right: 12, bottom: 12, maxHeight: "70%" }}>
-                        <Glass radius={24} style={{ paddingVertical: 8, backgroundColor: p.sheet }}>
+                        <Glass radius={20} lifted style={{ paddingVertical: 8 }}>
                             <ScrollView>
                                 {tab.choice.options.map((o, i) => (
                                     <Tap
@@ -381,7 +368,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                                         onPress={() => choose(tab.choice!.id, i)}
                                         style={{ minHeight: 48, paddingHorizontal: 18, flexDirection: "row", alignItems: "center", gap: 10, opacity: o.disabled ? 0.4 : 1 }}
                                     >
-                                        <View style={{ width: 18 }}>{i === tab.choice!.selected ? <Check size={17} color={p.fg} strokeWidth={2.4} /> : null}</View>
+                                        <View style={{ width: 18 }}>{i === tab.choice!.selected ? <Check size={18} color={p.accentText} strokeWidth={2.5} /> : null}</View>
                                         <T v="row" numberOfLines={2} style={{ flex: 1 }}>
                                             {o.label}
                                         </T>
@@ -413,7 +400,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
             <KeyboardStickyView offset={{ opened: insets.bottom }} style={{ position: "absolute", left: 0, right: 0, bottom: 0 }}>
                 <View
                     onLayout={(e) => setBar(e.nativeEvent.layout.height)}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 8, paddingBottom: insets.bottom + 6, backgroundColor: p.base }}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: insets.bottom + 4, backgroundColor: p.base, borderTopWidth: hairline, borderTopColor: p.line }}
                 >
                     <Key accessibilityLabel="Back" disabled={!tab?.canGoBack} onPress={() => tab && command("back", { tab: tab.id })} style={{ width: 46 }}>
                         <ArrowLeft size={19} color={p.fg} strokeWidth={2} />
@@ -450,8 +437,8 @@ function Tabs({ state, onClose, onPick, onShut, onNew }: { state: BrowserState; 
     const insets = useSafeAreaInsets();
     return (
         <Pressable accessibilityLabel="Close tabs" onPress={onClose} style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
-            <View style={{ position: "absolute", right: 12, top: insets.top + 6 + ROUND + 8, width: 300, maxWidth: "92%" }}>
-                <Glass radius={22} style={{ paddingVertical: 6, backgroundColor: p.sheet }}>
+            <View style={{ position: "absolute", right: 8, top: insets.top + 52 + 6, width: 300, maxWidth: "92%" }}>
+                <Glass radius={18} lifted style={{ paddingVertical: 6 }}>
                     <ScrollView style={{ maxHeight: 360 }}>
                         {state.tabs.map((t) => (
                             <View key={t.id} style={{ flexDirection: "row", alignItems: "center" }}>
@@ -462,7 +449,7 @@ function Tabs({ state, onClose, onPick, onShut, onNew }: { state: BrowserState; 
                                     onPress={() => onPick(t)}
                                     style={{ flex: 1, minHeight: 48, paddingLeft: 14, flexDirection: "row", alignItems: "center", gap: 10 }}
                                 >
-                                    <View style={{ width: 18 }}>{t.id === state.active ? <Check size={16} color={p.fg} strokeWidth={2.4} /> : null}</View>
+                                    <View style={{ width: 18 }}>{t.id === state.active ? <Check size={18} color={p.accentText} strokeWidth={2.5} /> : null}</View>
                                     <T v="row" numberOfLines={1} style={{ flex: 1, fontSize: 16 }}>
                                         {tabLabel(t)}
                                     </T>

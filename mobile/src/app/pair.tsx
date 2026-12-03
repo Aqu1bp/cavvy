@@ -17,7 +17,7 @@ import { Button } from "../ui/Button";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { hairline, usePalette } from "../ui/theme";
+import { usePalette } from "../ui/theme";
 import { Mark } from "../ui/Mark";
 import { X } from "../ui/icons";
 
@@ -102,9 +102,9 @@ export default function Pair() {
                     }}
                 />
             ) : null}
-            <View style={{ paddingTop: insets.top + 6, paddingHorizontal: 16, flexDirection: "row" }}>
-                <Tap accessibilityRole="button" accessibilityLabel="Close" onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} style={{ width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center", backgroundColor: camera ? "rgba(0,0,0,0.4)" : p.ctl, borderWidth: hairline, borderColor: camera ? "rgba(255,255,255,0.2)" : p.ctlStroke }}>
-                    <X size={21} color={camera ? "#fff" : p.fg} strokeWidth={2} />
+            <View style={{ paddingTop: insets.top + 4, paddingHorizontal: 6, flexDirection: "row" }}>
+                <Tap accessibilityRole="button" accessibilityLabel="Close" onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} style={{ width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: camera ? "rgba(0,0,0,0.45)" : undefined }}>
+                    <X size={24} color={camera ? "#fff" : p.fg} strokeWidth={2} />
                 </Tap>
             </View>
             <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 28, gap: 20 }}>
@@ -142,8 +142,8 @@ export default function Pair() {
             </View>
             {step.at === "scan" ? (
                 <View style={{ paddingBottom: insets.bottom + 28, alignItems: "center" }}>
-                    <View style={{ backgroundColor: "rgba(0,0,0,0.5)", borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10 }}>
-                        <T v="small" style={{ color: "#fff" }}>
+                    <View style={{ backgroundColor: camera ? "rgba(0,0,0,0.55)" : undefined, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 10 }}>
+                        <T v="small" style={{ color: camera ? "#fff" : p.fg3 }}>
                             In Cavvy on your Mac: Settings → Phone
                         </T>
                     </View>
@@ -154,4 +154,4 @@ export default function Pair() {
 }
 
 /** What the screen asks or says: large, as the new session screen's question. */
-const big = { fontSize: 24, lineHeight: 30, fontWeight: "700" as const, letterSpacing: -0.4, textAlign: "center" as const };
+const big = { fontSize: 20, lineHeight: 26, fontWeight: "600" as const, letterSpacing: -0.2, textAlign: "center" as const };

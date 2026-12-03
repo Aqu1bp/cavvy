@@ -100,8 +100,8 @@ function colour(mode: number, value: number, bold: boolean): string | undefined 
 export interface SpanStyle {
     color: string;
     backgroundColor?: string;
-    fontWeight?: "bold";
-    fontStyle?: "italic";
+    /** Bold and italic are files of their own in the terminal's face. */
+    fontFamily?: string;
     textDecorationLine?: "underline" | "line-through" | "underline line-through";
 }
 
@@ -116,8 +116,8 @@ export function styleOf(key: string, t: TermTheme, focused: boolean): SpanStyle 
     if (fl & INVISIBLE) fg = "transparent";
     const s: SpanStyle = { color: fg };
     if (bg) s.backgroundColor = bg;
-    if (fl & BOLD) s.fontWeight = "bold";
-    if (fl & ITALIC) s.fontStyle = "italic";
+    if (fl & BOLD) s.fontFamily = "GeistMono-SemiBold";
+    else if (fl & ITALIC) s.fontFamily = "GeistMono-Italic";
     if (fl & UNDERLINE && fl & STRIKE) s.textDecorationLine = "underline line-through";
     else if (fl & UNDERLINE) s.textDecorationLine = "underline";
     else if (fl & STRIKE) s.textDecorationLine = "line-through";

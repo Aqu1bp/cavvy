@@ -1,23 +1,23 @@
-// What the full-screen panes (terminal, browser, simulator) share: the round buttons and the title at the top, as a
-// session's screen has them; a short line in place of what can't show (with what to do about it); a bar of keys at
+// What the full-screen panes (terminal, browser, simulator) share: the bar at the top, as a session's screen has
+// it; a short line in place of what can't show (with what to do about it); a bar of keys at
 // the bottom; and whether the app is in front (what streams stops when it isn't).
 
 import { useEffect, useState } from "react";
 import { ActivityIndicator, AppState, View, type StyleProp, type ViewStyle } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { lift } from "../ui/Glass";
 import { Button } from "../ui/Button";
-import { Round, ROUND } from "../ui/Round";
+import { NAV, NavBar } from "../ui/NavBar";
+import { Round } from "../ui/Round";
 import { T } from "../ui/Text";
 import { Tap, type TapProps } from "../ui/Tap";
 import { hairline, usePalette } from "../ui/theme";
 import { ChevronLeft } from "../ui/icons";
 
 /** How tall the top is, safe area included. */
-export const usePaneTop = () => useSafeAreaInsets().top + 6 + ROUND + 8;
+export const usePaneTop = () => useSafeAreaInsets().top + NAV + hairline;
 
-/** Back, the title (and a line under it) in a capsule, and what's at the right. `onTitle`: the capsule is a button. */
+/** The bar at the top: Back, the title (and a line under it), and what's at the right. `onTitle`: the title is a button. `children`: something of the pane's own in the title's place (the browser's address). */
 export function PaneTop({
     title,
     sub,
@@ -37,50 +37,32 @@ export function PaneTop({
 }) {
     const p = usePalette();
     const insets = useSafeAreaInsets();
-    const capsule = [
-        {
-            maxWidth: "100%" as const,
-            height: ROUND,
-            borderRadius: ROUND / 2,
-            paddingHorizontal: 20,
-            justifyContent: "center" as const,
-            alignItems: "center" as const,
-            backgroundColor: p.ctl,
-            borderWidth: hairline,
-            borderColor: p.ctlStroke,
-        },
-        lift(p, 2),
-    ];
-    const words = (
-        <>
-            <T v="small" weight="600" numberOfLines={1}>
-                {title}
-            </T>
-            {sub ? (
-                <T v="tiny" tone={warn ? "warn" : "fg3"} numberOfLines={1} style={{ fontSize: 12.5 }}>
-                    {sub}
-                </T>
-            ) : null}
-        </>
-    );
+    if (!children)
+        return (
+            <NavBar
+                line
+                title={title}
+                sub={
+                    sub ? (
+                        <T v="meta" tone={warn ? "warn" : "fg3"} numberOfLines={1} style={{ flexShrink: 1 }}>
+                            {sub}
+                        </T>
+                    ) : undefined
+                }
+                onTitle={onTitle}
+                titleLabel={titleLabel ?? [title, sub].filter(Boolean).join(", ")}
+                right={right}
+            />
+        );
     return (
-        <View style={{ paddingTop: insets.top + 6, paddingBottom: 8, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <Round accessibilityLabel="Back" onPress={() => router.back()}>
-                <ChevronLeft size={24} color={p.fg} strokeWidth={2} style={{ marginLeft: -2 }} />
-            </Round>
-            <View style={{ flex: 1, alignItems: "center" }}>
-                {children ??
-                    (onTitle ? (
-                        <Tap accessibilityRole="button" accessibilityLabel={titleLabel ?? [title, sub].filter(Boolean).join(", ")} onPress={onTitle} style={capsule}>
-                            {words}
-                        </Tap>
-                    ) : (
-                        <View accessible accessibilityRole="header" accessibilityLabel={[title, sub].filter(Boolean).join(", ")} style={capsule}>
-                            {words}
-                        </View>
-                    ))}
+        <View style={{ paddingTop: insets.top, backgroundColor: p.base, borderBottomWidth: hairline, borderBottomColor: p.line }}>
+            <View style={{ height: NAV, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: 4, paddingRight: 6 }}>
+                <Round accessibilityLabel="Back" onPress={() => router.back()}>
+                    <ChevronLeft size={26} color={p.fg} strokeWidth={2} />
+                </Round>
+                <View style={{ flex: 1, minWidth: 0 }}>{children}</View>
+                {right}
             </View>
-            {right ?? <View style={{ width: ROUND }} />}
         </View>
     );
 }
@@ -101,19 +83,19 @@ export function Note({
 }) {
     const p = usePalette();
     return (
-        <View style={[{ alignItems: "center", justifyContent: "center", gap: 12, paddingHorizontal: 32 }, style]}>
+        <View style={[{ alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 44 }, style]}>
             {busy ? <ActivityIndicator color={p.fg3} /> : null}
             {title ? (
-                <T v="sub" tone="fg2" style={{ textAlign: "center" }}>
+                <T weight="600" style={{ fontSize: 17, lineHeight: 22, textAlign: "center" }}>
                     {title}
                 </T>
             ) : null}
             {detail ? (
-                <T v="meta" tone="fg3" selectable style={{ textAlign: "center" }}>
+                <T v="small" tone="fg3" selectable style={{ textAlign: "center" }}>
                     {detail}
                 </T>
             ) : null}
-            {action ? <Button label={action.label} busy={action.busy} onPress={action.onPress} style={{ marginTop: 4 }} /> : null}
+            {action ? <Button label={action.label} busy={action.busy} onPress={action.onPress} style={{ marginTop: 14 }} /> : null}
         </View>
     );
 }
@@ -134,9 +116,7 @@ export function Key({ children, on, wide, style, ...rest }: TapProps & { childre
                     borderRadius: 11,
                     alignItems: "center",
                     justifyContent: "center",
-                    backgroundColor: on ? p.ink : p.ctl,
-                    borderWidth: hairline,
-                    borderColor: p.ctlStroke,
+                    backgroundColor: on ? p.accentSoft : p.fill1,
                 },
                 rest.disabled && { opacity: 0.4 },
                 style,

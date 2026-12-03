@@ -65,7 +65,7 @@ export default function Schedules() {
             {s && items.length ? (
                 items.map((it) => <ScheduleRow key={it.id} s={s} item={it} now={now} />)
             ) : (
-                <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 10 }}>
+                <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 10 }}>
                     No schedules
                 </T>
             )}

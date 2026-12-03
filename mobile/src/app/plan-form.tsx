@@ -94,10 +94,10 @@ function useInputStyle() {
         color: p.fg,
         fontSize: 15,
         fontFamily: font.mono,
-        paddingHorizontal: 16,
+        paddingHorizontal: 14,
         height: 48,
         borderRadius: radius.control,
-        backgroundColor: p.sheet2,
+        backgroundColor: p.base,
         borderWidth: hairline,
         borderColor: p.lineStrong,
     };
@@ -294,7 +294,7 @@ function ImplementPlan({ s, info }: { s: OpenSession; info: PlanInfo }) {
                     ) : null}
                 </Field>
             </View>
-            <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 2 }}>
+            <T v="label" tone="fg3" style={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 2 }}>
                 The new session
             </T>
             {IMPLEMENT_MODES.map((m) => (

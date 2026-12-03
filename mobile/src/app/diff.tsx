@@ -18,12 +18,12 @@ import { Store, useStore } from "../state/store";
 import { fileKey, listing, load, loadFile, type Place, type Row, type Scope } from "../git/changes";
 import { Counts, fileDetail } from "../git/FileRow";
 import { Button } from "../ui/Button";
-import { lift } from "../ui/Glass";
+import { DiffLineRow } from "../ui/Diff";
+import { NAV, NavBar } from "../ui/NavBar";
 import { markShown } from "../ui/perf";
-import { Capsule, CapsuleButton, Round, ROUND } from "../ui/Round";
+import { CapsuleButton } from "../ui/Round";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
-import { TopFade } from "../ui/TopFade";
 import { font, hairline, usePalette, type Palette } from "../ui/theme";
 import { ChevronLeft, ChevronRight, X } from "../ui/icons";
 
@@ -51,7 +51,7 @@ export default function DiffScreen() {
 /** Nothing to read here, and why: with the way out, since there's no list under it. */
 function Away({ text, onRetry }: { text: string; onRetry?: () => void }) {
     return (
-        <Screen style={{ alignItems: "center", justifyContent: "center", gap: 14, paddingHorizontal: 28 }}>
+        <Screen style={{ alignItems: "center", justifyContent: "center", gap: 14, paddingHorizontal: 44 }}>
             <T v="small" tone="fg3" style={{ textAlign: "center" }} selectable>
                 {text}
             </T>
@@ -126,7 +126,7 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
     const list = useRef<FlatList<DRow>>(null);
     useEffect(() => list.current?.scrollToOffset({ offset: 0, animated: false }), [file]);
 
-    const header = insets.top + 6 + ROUND + 8;
+    const header = insets.top + NAV + hairline;
     const nav = files.length > 1 && i >= 0;
     const note = (text: string) => (
         <T v="small" tone="fg3" selectable style={{ paddingHorizontal: 20, paddingTop: 8 }}>
@@ -161,7 +161,7 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
                 data={rows}
                 renderItem={renderItem}
                 keyExtractor={(_, n) => String(n)}
-                contentContainerStyle={{ paddingTop: header, paddingBottom: insets.bottom + (nav ? ROUND + 28 : 24) }}
+                contentContainerStyle={{ paddingTop: header, paddingBottom: insets.bottom + (nav ? 44 + 28 : 24) }}
                 ListEmptyComponent={empty ? <>{empty}</> : undefined}
                 ListFooterComponent={f?.truncated ? note("The rest of this diff is too long to show here.") : undefined}
                 initialNumToRender={40}
@@ -169,84 +169,58 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
                 windowSize={11}
                 removeClippedSubviews
             />
-            <TopFade height={header + 24} solid={header - 8} />
-            <View style={{ position: "absolute", top: insets.top + 6, left: 16, right: 16, height: ROUND, flexDirection: "row", alignItems: "center", gap: 10 }}>
-                <Round accessibilityLabel="Close" onPress={() => router.back()}>
-                    <X size={21} color={p.fg} strokeWidth={2} />
-                </Round>
-                <View style={{ flex: 1, alignItems: "center" }}>
-                    {shown || file ? (
-                        <View
-                            accessibilityRole="header"
-                            style={[
-                                {
-                                    maxWidth: "100%",
-                                    height: ROUND,
-                                    borderRadius: ROUND / 2,
-                                    paddingHorizontal: 20,
-                                    justifyContent: "center",
-                                    alignItems: "center",
-                                    backgroundColor: p.ctl,
-                                    borderWidth: hairline,
-                                    borderColor: p.ctlStroke,
-                                },
-                                lift(p, 2),
-                            ]}
-                        >
-                            <T v="small" weight="600" numberOfLines={1}>
-                                {nameOf(shown?.path ?? file)}
-                            </T>
-                            {shown ? (
-                                <T v="tiny" tone="fg3" numberOfLines={1} style={{ fontSize: 12.5 }}>
+            <View style={{ position: "absolute", top: 0, left: 0, right: 0 }}>
+                <NavBar
+                    close
+                    line
+                    title={
+                        <T mono weight="600" numberOfLines={1} ellipsizeMode="head" accessibilityRole="header" style={{ fontSize: 15, lineHeight: 22 }}>
+                            {nameOf(shown?.path ?? file)}
+                        </T>
+                    }
+                    sub={
+                        shown ? (
+                            <>
+                                <T v="meta" tone="fg3" numberOfLines={1} style={{ flexShrink: 1 }}>
                                     {fileDetail(shown)}
-                                    {fileDetail(shown) && (shown.added || shown.removed) ? "  " : ""}
-                                    <Counts v="tiny" added={shown.added} removed={shown.removed} />
                                 </T>
-                            ) : null}
-                        </View>
-                    ) : null}
-                </View>
-                <View style={{ width: ROUND }} />
+                                <Counts added={shown.added} removed={shown.removed} />
+                            </>
+                        ) : undefined
+                    }
+                />
             </View>
             {nav ? (
-                <View style={{ position: "absolute", bottom: insets.bottom + 10, left: 0, right: 0, alignItems: "center" }} pointerEvents="box-none">
-                    <Capsule>
-                        <CapsuleButton accessibilityLabel="Previous file" disabled={i <= 0} onPress={() => go(files[i - 1])}>
-                            <ChevronLeft size={22} color={i <= 0 ? p.fg4 : p.fg} strokeWidth={2} />
-                        </CapsuleButton>
-                        <T v="sub" tone="fg2" style={{ minWidth: 64, textAlign: "center" }}>
-                            {i + 1} of {files.length}
-                        </T>
-                        <CapsuleButton accessibilityLabel="Next file" disabled={i >= files.length - 1} onPress={() => go(files[i + 1])}>
-                            <ChevronRight size={22} color={i >= files.length - 1 ? p.fg4 : p.fg} strokeWidth={2} />
-                        </CapsuleButton>
-                    </Capsule>
+                <View style={{ position: "absolute", bottom: 0, left: 0, right: 0, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 8, paddingTop: 6, paddingBottom: insets.bottom + 2, backgroundColor: p.base, borderTopWidth: hairline, borderTopColor: p.line }}>
+                    <CapsuleButton accessibilityLabel="Previous file" disabled={i <= 0} onPress={() => go(files[i - 1])}>
+                        <ChevronLeft size={24} color={i <= 0 ? p.fg4 : p.fg} strokeWidth={2} />
+                    </CapsuleButton>
+                    <T v="small" tone="fg2" style={{ fontVariant: ["tabular-nums"] }}>
+                        {i + 1} of {files.length}
+                    </T>
+                    <CapsuleButton accessibilityLabel="Next file" disabled={i >= files.length - 1} onPress={() => go(files[i + 1])}>
+                        <ChevronRight size={24} color={i >= files.length - 1 ? p.fg4 : p.fg} strokeWidth={2} />
+                    </CapsuleButton>
                 </View>
             ) : null}
         </Screen>
     );
 }
 
-const DiffRow = memo(function DiffRow({ r, gutter, p }: { r: DRow; gutter: number; p: Palette }) {
+const DiffRow = memo(function DiffRow({ r, p }: { r: DRow; gutter: number; p: Palette }) {
     if (r.gap)
         return (
-            <View
-                accessibilityLabel={`Line ${r.at}`}
-                style={{ height: 26, justifyContent: "center", backgroundColor: p.well, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: p.wellStroke, marginVertical: 4 }}
-            >
-                <Text style={{ width: gutter, textAlign: "right", paddingRight: 8, color: p.fg4, fontFamily: font.mono, fontSize: 12 }}>⋯</Text>
+            <View accessibilityLabel={`Line ${r.at}`} style={{ backgroundColor: p.well, paddingVertical: 4 }}>
+                <View style={{ backgroundColor: p.fill1, paddingVertical: 3, paddingLeft: 73 }}>
+                    <T mono tone="fg3" style={{ fontSize: 11.5, lineHeight: 16 }}>
+                        Line {r.at}
+                    </T>
+                </View>
             </View>
         );
-    const l = r.l;
-    const bg = l.t === "add" ? p.addBg : l.t === "del" ? p.delBg : undefined;
-    const fg = l.t === "add" ? p.addFg : l.t === "del" ? p.delFg : p.fg2;
     return (
-        <View style={{ flexDirection: "row", backgroundColor: bg }}>
-            <Text style={{ width: gutter, textAlign: "right", paddingRight: 8, color: p.fg4, fontFamily: font.mono, fontSize: 11, lineHeight: 19 }}>{(l.t === "del" ? l.a : (l.b ?? l.a)) ?? ""}</Text>
-            <Text selectable style={{ flex: 1, paddingRight: 14, color: fg, fontFamily: font.mono, fontSize: 12.5, lineHeight: 19 }}>
-                {l.t === "add" ? "+ " : l.t === "del" ? "− " : "  "}
-                {l.text}
-            </Text>
+        <View style={{ backgroundColor: p.well }}>
+            <DiffLineRow l={r.l} p={p} both />
         </View>
     );
 });

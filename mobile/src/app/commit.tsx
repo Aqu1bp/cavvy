@@ -39,7 +39,7 @@ export default function CommitSheet() {
         return (
             <View>
                 <SheetHeader title="Commit changes" />
-                <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 18 }}>
+                <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 18 }}>
                     This session's machine isn't connected
                 </T>
             </View>
@@ -162,7 +162,7 @@ function Commit({ s }: { s: OpenSession }) {
     else
         body = (
             <>
-                <View style={{ paddingHorizontal: 20, gap: 6, marginTop: -6, paddingBottom: 12 }}>
+                <View style={{ paddingHorizontal: 20, gap: 6, paddingBottom: 12 }}>
                     <T tone="fg3" numberOfLines={1} style={{ fontSize: 14, lineHeight: 19 }}>
                         To{" "}
                         <T mono tone="fg2" style={{ fontSize: 13, lineHeight: 19 }}>
@@ -170,7 +170,7 @@ function Commit({ s }: { s: OpenSession }) {
                         </T>
                     </T>
                     {warning ? (
-                        <T v="sub" tone="warn">
+                        <T v="small" tone="warn">
                             {warning}
                         </T>
                     ) : null}

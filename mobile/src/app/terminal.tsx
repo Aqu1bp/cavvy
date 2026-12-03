@@ -28,7 +28,7 @@ import { Glass } from "../ui/Glass";
 import { Round } from "../ui/Round";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
-import { usePalette } from "../ui/theme";
+import { hairline, usePalette } from "../ui/theme";
 import { markShown } from "../ui/perf";
 import { useToastFloor } from "../ui/Toast";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Keyboard, KeyboardOff, SquareX } from "../ui/icons";
@@ -203,11 +203,11 @@ function TerminalOn({ machine, params, sessionKey }: { machine: Machine; params:
                         {status.phase === "opening" && !conn.hasOutput ? <Note busy title="" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }} /> : null}
                         {banner ? (
                             <View pointerEvents="box-none" style={{ position: "absolute", left: 10, right: 10, bottom: 10 }}>
-                                <Glass radius={22} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingLeft: 18, paddingRight: 6, paddingVertical: 6, backgroundColor: p.sheet }}>
-                                    <T v="sub" tone="fg2" style={{ flex: 1 }} numberOfLines={2}>
+                                <Glass radius={18} lifted style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingLeft: 16, paddingRight: 6, paddingVertical: 6 }}>
+                                    <T v="small" tone="fg2" style={{ flex: 1 }} numberOfLines={2}>
                                         {banner.text}
                                     </T>
-                                    {banner.action ? <Button label={banner.action.label} onPress={banner.action.onPress} /> : null}
+                                    {banner.action ? <Button size="sm" label={banner.action.label} onPress={banner.action.onPress} /> : null}
                                 </Glass>
                             </View>
                         ) : null}
@@ -217,7 +217,7 @@ function TerminalOn({ machine, params, sessionKey }: { machine: Machine; params:
             <KeyboardStickyView offset={{ opened: insets.bottom }} style={{ position: "absolute", left: 0, right: 0, bottom: 0 }}>
                 <View
                     onLayout={(e) => setBar(e.nativeEvent.layout.height)}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingTop: 8, paddingBottom: insets.bottom + 6, backgroundColor: p.base }}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingTop: 10, paddingBottom: insets.bottom + 4, backgroundColor: p.base, borderTopWidth: hairline, borderTopColor: p.line }}
                 >
                     <Key style={KEY} accessibilityLabel="Escape" onPress={() => type("\x1b")}>
                         <T v="meta" weight="500">
@@ -230,7 +230,7 @@ function TerminalOn({ machine, params, sessionKey }: { machine: Machine; params:
                         </T>
                     </Key>
                     <Key style={KEY} on={ctrl} accessibilityLabel="Control" accessibilityState={{ selected: ctrl }} onPress={() => setCtrl((c) => !c)}>
-                        <T v="meta" weight="500" tone={ctrl ? "inkFg" : "fg"}>
+                        <T v="meta" weight="500" tone={ctrl ? "accentText" : "fg"}>
                             ctrl
                         </T>
                     </Key>

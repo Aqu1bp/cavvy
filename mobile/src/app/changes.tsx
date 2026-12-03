@@ -33,7 +33,7 @@ import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { hairline, radius, usePalette, type Palette } from "../ui/theme";
-import { Check, ChevronDown, ChevronRight, CloudUpload, GitBranch, GitCommitHorizontal, GitPullRequestArrow, RefreshCw, Search, X } from "../ui/icons";
+import { Check, ChevronDown, ChevronRight, CloudUpload, GitBranch, GitCommitHorizontal, GitPullRequestArrow, Maximize2, RefreshCw, Search, X } from "../ui/icons";
 
 const IDLE = new Store<MachineStatus>({ phase: "off", attempt: 0 });
 
@@ -323,7 +323,7 @@ function Changes({ s, turnId }: { s: OpenSession; turnId?: number }) {
                 sections={sections}
                 keyExtractor={(r) => r.key}
                 renderItem={renderItem}
-                renderSectionHeader={({ section }) => <FileHead f={section.f} open={section.open} onToggle={() => toggle(section.key)} />}
+                renderSectionHeader={({ section }) => <FileHead f={section.f} open={section.open} onToggle={() => toggle(section.key)} onOpen={openFile} />}
                 renderSectionFooter={({ section }) => (section.open ? <View style={{ height: 4, backgroundColor: p.well }} /> : null)}
                 stickySectionHeadersEnabled
                 ListHeaderComponent={<View style={{ paddingTop: 12 }}>{top}</View>}
@@ -455,37 +455,42 @@ const DiffRow = memo(function DiffRow({ r, p, onOpen }: { r: DRow; p: Palette; o
 });
 
 /** A changed file's name over its lines: its folder quiet before it, what's unusual about the change, its counts. It folds its lines away. */
-const FileHead = memo(function FileHead({ f, open, onToggle }: { f: Row; open: boolean; onToggle: () => void }) {
+const FileHead = memo(function FileHead({ f, open, onToggle, onOpen }: { f: Row; open: boolean; onToggle: () => void; onOpen: (f: Row) => void }) {
     const p = usePalette();
     const ch = changeOf(f);
     const tag = fileTag(f) ?? (ch === "added" ? "new" : ch === "deleted" ? "deleted" : undefined);
     const gone = ch === "deleted";
     return (
-        <Tap
-            feedback="dim"
-            hitSlop={0}
-            accessibilityRole="button"
-            accessibilityLabel={[f.path, CHANGE_WORD[ch], countsText(f.added, f.removed)].filter(Boolean).join(", ")}
-            accessibilityState={{ expanded: open }}
-            onPress={onToggle}
-            style={{ minHeight: 46, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 10, paddingRight: 16, backgroundColor: p.base, borderTopWidth: hairline, borderTopColor: p.line, borderBottomWidth: open ? hairline : 0, borderBottomColor: p.line }}
-        >
-            {open ? <ChevronDown size={16} color={p.fg3} strokeWidth={2} /> : <ChevronRight size={16} color={p.fg3} strokeWidth={2} />}
-            <T mono numberOfLines={1} ellipsizeMode="head" style={{ flex: 1, fontSize: 13, lineHeight: 18, color: p.fg3 }}>
-                {dirOf(f.path)}
-                <T mono weight="600" style={{ fontSize: 13, lineHeight: 18, color: p.fg }}>
-                    {nameOf(f.path)}
-                </T>
-            </T>
-            {tag ? (
-                <View style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: 7, backgroundColor: gone ? p.dangerBg : ch === "added" ? p.okBg : p.sheet2 }}>
-                    <T weight="600" numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, maxWidth: 120, color: gone ? p.danger : ch === "added" ? p.ok : p.fg2 }}>
-                        {tag}
+        <View style={{ minHeight: 46, flexDirection: "row", alignItems: "center", paddingRight: 4, backgroundColor: p.base, borderTopWidth: hairline, borderTopColor: p.line, borderBottomWidth: open ? hairline : 0, borderBottomColor: p.line }}>
+            <Tap
+                feedback="dim"
+                hitSlop={0}
+                accessibilityRole="button"
+                accessibilityLabel={[f.path, CHANGE_WORD[ch], countsText(f.added, f.removed)].filter(Boolean).join(", ")}
+                accessibilityState={{ expanded: open }}
+                onPress={onToggle}
+                style={{ flex: 1, minHeight: 46, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 10, paddingRight: 4 }}
+            >
+                {open ? <ChevronDown size={16} color={p.fg3} strokeWidth={2} /> : <ChevronRight size={16} color={p.fg3} strokeWidth={2} />}
+                <T mono numberOfLines={1} ellipsizeMode="head" style={{ flex: 1, fontSize: 13, lineHeight: 18, color: p.fg3 }}>
+                    {dirOf(f.path)}
+                    <T mono weight="600" style={{ fontSize: 13, lineHeight: 18, color: p.fg }}>
+                        {nameOf(f.path)}
                     </T>
-                </View>
-            ) : null}
-            <Counts added={f.added} removed={f.removed} />
-        </Tap>
+                </T>
+                {tag ? (
+                    <View style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: 7, backgroundColor: gone ? p.dangerBg : ch === "added" ? p.okBg : p.sheet2 }}>
+                        <T weight="600" numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, maxWidth: 120, color: gone ? p.danger : ch === "added" ? p.ok : p.fg2 }}>
+                            {tag}
+                        </T>
+                    </View>
+                ) : null}
+                <Counts added={f.added} removed={f.removed} />
+            </Tap>
+            <Tap accessibilityRole="button" accessibilityLabel={`Open ${nameOf(f.path)} by itself`} hitSlop={4} onPress={() => onOpen(f)} style={{ width: 38, height: 38, borderRadius: 11, alignItems: "center", justifyContent: "center" }}>
+                <Maximize2 size={15} color={p.fg3} strokeWidth={2} />
+            </Tap>
+        </View>
     );
 });
 

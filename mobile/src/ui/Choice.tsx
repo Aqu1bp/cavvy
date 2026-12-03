@@ -13,6 +13,17 @@ export function Tile({ children, size = 38, on, style }: { children: React.React
     return <View style={[{ width: size, height: size, borderRadius: radius.tile, backgroundColor: on ? p.sheet : p.sheet2, alignItems: "center", justifyContent: "center" }, style]}>{children}</View>;
 }
 
+/** A square to tick: one of several that can be on together. */
+export function Tick({ on, tone }: { on: boolean; tone?: "warn" }) {
+    const p = usePalette();
+    const c = tone === "warn" ? p.warn : p.accent;
+    return (
+        <View style={{ width: 22, height: 22, borderRadius: 7, borderWidth: 1.5, borderColor: on ? c : tone === "warn" ? p.warn : p.lineStrong, backgroundColor: on ? c : undefined, alignItems: "center", justifyContent: "center" }}>
+            {on ? <Check size={14} color={p.scheme === "dark" ? p.base : "#ffffff"} strokeWidth={3} /> : null}
+        </View>
+    );
+}
+
 /** `count`: how many there are of it, at the right (a filter). */
 export function Choice({ label, detail, count, on, tone, onPress, icon, right, disabled }: { label: string; detail?: string; count?: number; on?: boolean; tone?: string; onPress: () => void; icon?: React.ReactNode; right?: React.ReactNode; disabled?: boolean }) {
     const p = usePalette();

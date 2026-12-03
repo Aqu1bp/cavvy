@@ -14,7 +14,7 @@ import { useStore } from "../../state/store";
 import { shortModel } from "../../composer/models";
 import { EffortSlider } from "../../composer/EffortSlider";
 import { updateSettings, useAway, useHello, useMachine, usePhaseOf } from "../../settings/data";
-import { Group, Note, Page, Quiet, Row, SwitchRow } from "../../settings/kit";
+import { Group, Note, Page, Quiet, Row, SwitchRow, RowLine } from "../../settings/kit";
 import { T } from "../../ui/Text";
 import { FOLLOW_UP, IDLE, idleOf, MODEL_KEYS, WEB_SEARCH, type ModelKey } from "../../settings/options";
 import { markShown } from "../../ui/perf";
@@ -80,12 +80,13 @@ export default function General() {
                         ))}
                         <Row label="Permission mode" value={MODE_LABELS[s.defaultMode ?? "default"].label} onPress={() => go("/settings/choose", { kind: "mode" })} />
                         {/* The composer's effort slider, with every level: it's where new sessions start, whatever their model. */}
-                        <View style={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 14, gap: 12 }}>
+                        <View style={{ paddingHorizontal: 14, paddingTop: 14, paddingBottom: 14, gap: 12 }}>
+                            <RowLine />
                             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                                <T v="row" style={{ flex: 1 }}>
+                                <T v="row" weight="500" style={{ flex: 1 }}>
                                     Reasoning effort
                                 </T>
-                                <T v="row" tone="fg3">
+                                <T tone="fg2" style={{ fontSize: 15, lineHeight: 20 }}>
                                     {effortOf(s.effort)?.label ?? "Provider's default"}
                                 </T>
                             </View>

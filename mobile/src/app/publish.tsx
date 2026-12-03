@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Linking, ScrollView, View } from "react-native";
-import { TextInput } from "../ui/Input";
+import { field as fieldOf, TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
@@ -19,14 +19,14 @@ import { Store, useStore } from "../state/store";
 import { commitUnavailable, prLine, prs, refreshAll } from "../git/changes";
 import { sessionHref } from "../sessions/SessionRow";
 import { Button } from "../ui/Button";
-import { Choice } from "../ui/Choice";
+import { Choice, Tick } from "../ui/Choice";
 import { Well } from "../ui/Glass";
 import { markShown } from "../ui/perf";
 import { SheetHeader } from "../ui/Sheet";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { font, hairline, radius, usePalette } from "../ui/theme";
-import { Circle, CircleCheck, GitPullRequestArrow } from "../ui/icons";
+import { font, radius, usePalette } from "../ui/theme";
+import { GitPullRequestArrow } from "../ui/icons";
 
 const IDLE = new Store<MachineStatus>({ phase: "off", attempt: 0 });
 
@@ -159,13 +159,13 @@ function Publish({ s }: { s: OpenSession }) {
             .catch((e: Error) => say(e.message || "Couldn't sign in", "error"));
     };
 
-    const field = { color: p.fg, fontSize: 16, paddingHorizontal: 14, borderRadius: radius.control, backgroundColor: p.base, borderWidth: hairline, borderColor: p.lineStrong } as const;
+    const field = fieldOf(p);
     let content: React.ReactNode;
     if (!info && !connected) content = <Note text={`${machine?.name ?? "Its machine"} isn't connected.`} />;
     else if (!info && loadError)
         content = (
             <View style={{ paddingHorizontal: 20, paddingTop: 4, gap: 14, alignItems: "flex-start" }}>
-                <T v="sub" tone="fg2" selectable>
+                <T v="small" tone="fg2" selectable>
                     {loadError}
                 </T>
                 <Button label="Try again" onPress={() => setAgain((n) => n + 1)} />
@@ -213,7 +213,7 @@ function Publish({ s }: { s: OpenSession }) {
                 {info.prError ? <Note text={`PR state unavailable: ${info.prError}`} tone="warn" /> : null}
                 {form ? (
                     <View style={{ paddingHorizontal: 16, gap: 10 }}>
-                        <T v="sub" tone="fg3" style={{ paddingHorizontal: 4, paddingTop: 6 }}>
+                        <T v="label" tone="fg3" style={{ paddingHorizontal: 4, paddingTop: 10 }}>
                             Pull request
                         </T>
                         <Labelled label="Base branch">
@@ -227,7 +227,7 @@ function Publish({ s }: { s: OpenSession }) {
                                 autoCapitalize="none"
                                 autoCorrect={false}
                                 accessibilityLabel="Base branch"
-                                style={[field, { height: 46, fontFamily: font.mono, fontSize: 15 }]}
+                                style={[field, { fontFamily: font.mono, fontSize: 15 }]}
                             />
                         </Labelled>
                         <Labelled label="Title">
@@ -240,7 +240,7 @@ function Publish({ s }: { s: OpenSession }) {
                                 editable={!busy}
                                 maxLength={250}
                                 accessibilityLabel="Pull request title"
-                                style={[field, { height: 46 }]}
+                                style={field}
                             />
                         </Labelled>
                         <Labelled label="Description">
@@ -337,7 +337,7 @@ function Publish({ s }: { s: OpenSession }) {
 
 function Note({ text, tone = "fg3" }: { text: string; tone?: "fg3" | "warn" }) {
     return (
-        <T v="sub" tone={tone} selectable style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
+        <T v="small" tone={tone} selectable style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
             {text}
         </T>
     );
@@ -346,7 +346,7 @@ function Note({ text, tone = "fg3" }: { text: string; tone?: "fg3" | "warn" }) {
 function Labelled({ label, children }: { label: string; children: React.ReactNode }) {
     return (
         <View style={{ gap: 6 }}>
-            <T v="meta" tone="fg3" style={{ paddingHorizontal: 4 }}>
+            <T v="meta" tone="fg2" weight="500" style={{ paddingHorizontal: 4 }}>
                 {label}
             </T>
             {children}
@@ -356,7 +356,6 @@ function Labelled({ label, children }: { label: string; children: React.ReactNod
 
 /** A choice to tick: the protected branch's confirmation, Draft. */
 function Check({ on, label, disabled, tone, onPress }: { on: boolean; label: string; disabled?: boolean; tone?: "warn"; onPress: () => void }) {
-    const p = usePalette();
     return (
         <Tap
             feedback="fill"
@@ -368,9 +367,9 @@ function Check({ on, label, disabled, tone, onPress }: { on: boolean; label: str
                 void Haptics.selectionAsync().catch(() => undefined);
                 onPress();
             }}
-            style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 20, minHeight: 50, paddingVertical: 8 }}
+            style={{ flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 8, paddingHorizontal: 12, borderRadius: radius.row, minHeight: 50, paddingVertical: 8 }}
         >
-            {on ? <CircleCheck size={22} color={tone === "warn" ? p.warn : p.fg} strokeWidth={2} /> : <Circle size={22} color={tone === "warn" ? p.warn : p.fg4} strokeWidth={2} />}
+            <Tick on={on} tone={tone} />
             <T v="row" tone={tone} style={{ flex: 1 }}>
                 {label}
             </T>

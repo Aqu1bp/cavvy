@@ -8,7 +8,7 @@ import { View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import type { ServerSummary } from "@shared/protocol";
 import { configs } from "../../state/registry";
-import { useStore } from "../../state/store";
+import { shallowArray, useStore } from "../../state/store";
 import { useAsk, useAway, useMachine } from "../../settings/data";
 import { Group, Note, Page, Quiet, Row, Verb } from "../../settings/kit";
 import { updatingServers } from "../../settings/servers";
@@ -24,7 +24,7 @@ export default function Servers() {
     const { data, error, loading, reload } = useAsk<ServerSummary[]>(m, "servers", (x) => x.call("servers.list", {}).then((r) => r.servers));
     const updating = useStore(updatingServers);
     // How this phone reaches each one itself (its key put there by the Mac, or why not).
-    const reach = useStore(configs, (all) => all.filter((c) => c.kind === "server" && c.mac === id));
+    const reach = useStore(configs, (all) => all.filter((c) => c.kind === "server" && c.mac === id), shallowArray);
     useEffect(() => markShown("servers"), []);
     // Back from adding or removing one: the list as it is now.
     useEffect(() => (m ? m.on((ev) => (ev.type === "servers.changed" || ev.type === "phone.servers") && reload()) : undefined), [m, reload]);

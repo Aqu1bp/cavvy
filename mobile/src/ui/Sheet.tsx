@@ -8,14 +8,30 @@ import { router } from "expo-router";
 import { T } from "./Text";
 import { Tap } from "./Tap";
 import { usePalette } from "./theme";
-import { X } from "./icons";
+import { ChevronLeft, X } from "./icons";
 
 export const SHEET_TOP = 18;
 
-export function SheetHeader({ title, sub, onClose, right }: { title: string; sub?: string; onClose?: () => void; right?: React.ReactNode }) {
+/** A small round button in a sheet's header: Close, Back, and what the sheet offers beside them. */
+export function SheetIcon({ label, onPress, children }: { label: string; onPress: () => void; children: React.ReactNode }) {
     const p = usePalette();
     return (
-        <View style={{ marginTop: SHEET_TOP, paddingLeft: 20, paddingRight: 16, paddingTop: 6, paddingBottom: 10, flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+        <Tap accessibilityRole="button" accessibilityLabel={label} hitSlop={8} onPress={onPress} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: p.sheet2 }}>
+            {children}
+        </Tap>
+    );
+}
+
+/** `onBack`: the sheet is a step in: Back stands before the title. */
+export function SheetHeader({ title, sub, onClose, onBack, right }: { title: string; sub?: string; onClose?: () => void; onBack?: () => void; right?: React.ReactNode }) {
+    const p = usePalette();
+    return (
+        <View style={{ marginTop: SHEET_TOP, paddingLeft: onBack ? 16 : 20, paddingRight: 16, paddingTop: 6, paddingBottom: 10, flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+            {onBack ? (
+                <SheetIcon label="Back" onPress={onBack}>
+                    <ChevronLeft size={21} color={p.fg2} strokeWidth={2} style={{ marginLeft: -2 }} />
+                </SheetIcon>
+            ) : null}
             <View style={{ flex: 1, minWidth: 0, paddingTop: 3 }}>
                 <T v="h2" numberOfLines={2} accessibilityRole="header">
                     {title}
@@ -26,10 +42,10 @@ export function SheetHeader({ title, sub, onClose, right }: { title: string; sub
                     </T>
                 ) : null}
             </View>
-            {right ? <View style={{ flexDirection: "row", alignItems: "center", minHeight: 32 }}>{right}</View> : null}
-            <Tap accessibilityRole="button" accessibilityLabel="Close" hitSlop={8} onPress={onClose ?? (() => router.back())} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: p.sheet2 }}>
+            {right ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32 }}>{right}</View> : null}
+            <SheetIcon label="Close" onPress={onClose ?? (() => router.back())}>
                 <X size={20} color={p.fg2} strokeWidth={2} />
-            </Tap>
+            </SheetIcon>
         </View>
     );
 }

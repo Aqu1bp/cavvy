@@ -14,9 +14,8 @@ import { openPlanForm } from "../plans/PlanCard";
 import { Markdown } from "../transcript/Markdown";
 import { Button } from "../ui/Button";
 import { markShown } from "../ui/perf";
-import { SheetHeader } from "../ui/Sheet";
+import { SheetHeader, SheetIcon } from "../ui/Sheet";
 import { T } from "../ui/Text";
-import { Tap } from "../ui/Tap";
 import { hairline, usePalette } from "../ui/theme";
 import { Copy, FolderGit2, Save } from "../ui/icons";
 
@@ -28,14 +27,9 @@ export default function PlanSheet() {
     const { info, error, slow } = usePlanInfo(sessionKey, tool);
     useEffect(() => markShown("plan sheet"), []);
     const copy = info ? (
-        <Tap
-            accessibilityRole="button"
-            accessibilityLabel="Copy plan"
-            onPress={() => void Clipboard.setStringAsync(info.plan).then(() => say("Copied the plan"))}
-            style={{ width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center", backgroundColor: p.sheet2, borderWidth: hairline, borderColor: p.ctlStroke }}
-        >
-            <Copy size={18} color={p.fg} strokeWidth={2} />
-        </Tap>
+        <SheetIcon label="Copy plan" onPress={() => void Clipboard.setStringAsync(info.plan).then(() => say("Copied the plan"))}>
+            <Copy size={16} color={p.fg2} strokeWidth={2} />
+        </SheetIcon>
     ) : undefined;
     return (
         // The sheet's own scroller, its top (title and actions) pinned while the plan scrolls under it.
@@ -45,7 +39,7 @@ export default function PlanSheet() {
                 {info ? (
                     <View style={{ paddingHorizontal: 20, gap: 10 }}>
                         {info.pending ? (
-                            <T v="sub" tone="warn">
+                            <T v="small" tone="warn" weight="600">
                                 Waiting for your review
                             </T>
                         ) : null}

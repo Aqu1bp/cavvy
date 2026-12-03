@@ -53,7 +53,7 @@ export function TerminalGrid({ conn, focused, onTap, onSize }: { conn: TermConn;
     const stopFling = useRef<() => void>(() => {});
     const carry = useRef(0);
 
-    const theme: TermTheme = useMemo(() => ({ fg: p.fg, bg: p.base, cursor: p.fg, cursorIdle: p.fg4 }), [p]);
+    const theme: TermTheme = useMemo(() => ({ fg: p.fg, bg: p.well, cursor: p.fg, cursorIdle: p.fg4 }), [p]);
     // Each run's style, made once per look, theme and focus: a row that didn't change keeps its style function.
     const style = useMemo(() => {
         const cache = new Map<string, SpanStyle>();
@@ -150,7 +150,7 @@ export function TerminalGrid({ conn, focused, onTap, onSize }: { conn: TermConn;
     return (
         <GestureDetector gesture={gesture}>
             <View
-                style={{ flex: 1, paddingHorizontal: PAD_X, paddingVertical: PAD_Y, overflow: "hidden" }}
+                style={{ flex: 1, paddingHorizontal: PAD_X, paddingVertical: PAD_Y, overflow: "hidden", backgroundColor: p.well }}
                 onLayout={onLayout}
                 accessible
                 accessibilityLabel="Terminal"

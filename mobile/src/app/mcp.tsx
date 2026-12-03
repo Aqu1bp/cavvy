@@ -8,7 +8,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Linking, ScrollView, View } from "react-native";
-import { TextInput } from "../ui/Input";
+import { field, TextInput } from "../ui/Input";
 import { useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { McpListInfo, McpServerInfo, McpStatus } from "@shared/protocol";
@@ -17,6 +17,7 @@ import { mergeMcpStatus, statusLabel } from "../../../gui/src/lib/mcp";
 import { openSession, say, type OpenSession } from "../state/app";
 import { useStore } from "../state/store";
 import { Button } from "../ui/Button";
+import { Tile } from "../ui/Choice";
 import { Well } from "../ui/Glass";
 import { markShown } from "../ui/perf";
 import { SheetHeader, SheetScroll } from "../ui/Sheet";
@@ -213,13 +214,8 @@ function Servers({ s, focus }: { s: OpenSession; focus?: string }) {
         // The sheet's own scroller, its header pinned (as SheetScroll's), that lifts what's typed in above the keyboard.
         <ScrollView stickyHeaderIndices={[0]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}>
             <View style={{ backgroundColor: p.sheet }}>
-                <SheetHeader title={TITLE} />
+                <SheetHeader title={TITLE} sub={project || undefined} />
             </View>
-            {project ? (
-                <T v="sub" tone="fg3" numberOfLines={1} style={{ paddingHorizontal: 20, paddingBottom: 8, textAlign: "center", marginTop: -6 }}>
-                    {project}
-                </T>
-            ) : null}
             {body}
         </ScrollView>
     );
@@ -236,9 +232,11 @@ function Row({ x, on, onPress }: { x: McpServerInfo; on: boolean; onPress: () =>
             accessibilityState={{ expanded: on }}
             accessibilityLabel={`${x.label}, ${st.text}`}
             onPress={onPress}
-            style={{ minHeight: 60, paddingHorizontal: 20, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 14 }}
+            style={{ minHeight: 60, marginHorizontal: 8, paddingHorizontal: 12, paddingVertical: 9, borderRadius: radius.row, flexDirection: "row", alignItems: "center", gap: 12 }}
         >
-            <Plug size={19} color={p.fg2} strokeWidth={2} />
+            <Tile>
+                <Plug size={18} color={p.fg2} strokeWidth={2} />
+            </Tile>
             <View style={{ flex: 1, gap: 2 }}>
                 <T v="row" numberOfLines={1}>
                     {x.label}
@@ -418,7 +416,7 @@ function Finish({ s, busy, again, done }: { s: OpenSession; busy: boolean; again
                 returnKeyType="done"
                 onSubmitEditing={() => void finish()}
                 accessibilityLabel="Page address"
-                style={{ color: p.fg, fontSize: 16, paddingHorizontal: 14, height: 46, borderRadius: radius.control, backgroundColor: p.base, borderWidth: hairline, borderColor: p.lineStrong }}
+                style={field(p)}
             />
             {problem ? (
                 <T v="small" tone="danger">

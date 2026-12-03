@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Switch, View } from "react-native";
-import { TextInput } from "../ui/Input";
+import { field as fieldOf, TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SCRIPT_ICONS, SCRIPT_LIMITS, type ScriptIcon } from "@shared/protocol";
@@ -38,7 +38,7 @@ export default function ScriptSheet() {
 
 function Label({ text }: { text: string }) {
     return (
-        <T v="sub" tone="fg3" style={{ marginBottom: -6 }}>
+        <T v="meta" tone="fg2" weight="500" style={{ marginBottom: -6, paddingHorizontal: 4 }}>
             {text}
         </T>
     );
@@ -74,7 +74,7 @@ function Editor({ s, cwd, id }: { s: OpenSession; cwd: string; id?: string }) {
             setBusy(false);
         }
     };
-    const field = { color: p.fg, fontSize: 16, paddingHorizontal: 14, height: 48, borderRadius: radius.control, backgroundColor: p.base, borderWidth: hairline, borderColor: p.lineStrong };
+    const field = fieldOf(p);
     return (
         <View style={{ paddingHorizontal: 20, paddingTop: 4, gap: 14 }}>
             <Label text="Name" />
@@ -124,9 +124,9 @@ function Editor({ s, cwd, id }: { s: OpenSession; cwd: string; id?: string }) {
                             accessibilityLabel={GLYPHS[g].label}
                             accessibilityState={{ selected: on }}
                             onPress={() => setIcon(on ? undefined : g)}
-                            style={{ width: 48, height: 48, borderRadius: 24, alignItems: "center", justifyContent: "center", backgroundColor: on ? p.ink : p.sheet2 }}
+                            style={{ width: 46, height: 46, borderRadius: radius.control, alignItems: "center", justifyContent: "center", backgroundColor: on ? p.accentSoft : p.sheet2 }}
                         >
-                            <I size={20} color={on ? p.inkFg : p.fg2} strokeWidth={2} />
+                            <I size={20} color={on ? p.accentText : p.fg2} strokeWidth={2} />
                         </Tap>
                     );
                 })}
@@ -138,16 +138,16 @@ function Editor({ s, cwd, id }: { s: OpenSession; cwd: string; id?: string }) {
                 <Switch style={{ alignSelf: "center" }} value={setup} onValueChange={setSetup} accessibilityLabel="Run when a worktree is created" />
             </View>
             {setup && replaced ? (
-                <T v="sub" tone="fg3" style={{ marginTop: -8 }}>
+                <T v="meta" tone="fg3" style={{ marginTop: -8 }}>
                     {`Replaces “${replaced.name}”`}
                 </T>
             ) : null}
             {error ? (
-                <T v="sub" tone="danger" accessibilityRole="alert">
+                <T v="small" tone="danger" accessibilityRole="alert">
                     {error}
                 </T>
             ) : null}
-            {!online ? <T v="sub" tone="warn">{`${m.name} isn't connected`}</T> : null}
+            {!online ? <T v="small" tone="warn">{`${m.name} isn't connected`}</T> : null}
             <Button kind="ink" size="lg" label={id ? "Save" : "Add script"} busy={busy} disabled={!ready || !online} onPress={() => void save()} />
         </View>
     );

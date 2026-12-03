@@ -19,7 +19,7 @@ import { countsText, PluginMark, pluginAct, pluginBusy, PLUGINS, SUGGESTED, wher
 import { markShown } from "../../ui/perf";
 import { T } from "../../ui/Text";
 import { Tap } from "../../ui/Tap";
-import { hairline, usePalette } from "../../ui/theme";
+import { hairline, radius, usePalette } from "../../ui/theme";
 import { RefreshCw, Search, Store, X } from "../../ui/icons";
 
 type Shown = "installed" | "discover" | "marketplaces";
@@ -176,18 +176,16 @@ function Discover({ m, list, markets, go }: { m: Machine; list: PluginInfo[]; ma
         <>
             <View
                 style={{
-                    marginHorizontal: 20,
+                    marginHorizontal: 16,
                     marginBottom: 12,
-                    height: 42,
-                    borderRadius: 21,
+                    height: 44,
+                    borderRadius: 12,
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 8,
-                    paddingLeft: 14,
+                    paddingLeft: 12,
                     paddingRight: 6,
-                    backgroundColor: p.sheet2,
-                    borderWidth: hairline,
-                    borderColor: p.ctlStroke,
+                    backgroundColor: p.fill1,
                 }}
             >
                 <Search size={17} color={p.fg3} strokeWidth={2} />
@@ -200,7 +198,7 @@ function Discover({ m, list, markets, go }: { m: Machine; list: PluginInfo[]; ma
                     autoCapitalize="none"
                     returnKeyType="search"
                     accessibilityLabel="Search plugins"
-                    style={{ flex: 1, color: p.fg, fontSize: 16, height: 42 }}
+                    style={{ flex: 1, color: p.fg, fontSize: 16, height: 44 }}
                 />
                 {query ? (
                     <Tap
@@ -218,7 +216,7 @@ function Discover({ m, list, markets, go }: { m: Machine; list: PluginInfo[]; ma
             </View>
             {categories.length > 1 ? (
                 <View collapsable={false} style={{ height: 36, marginBottom: 14 }}>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, gap: 4, alignItems: "center" }}>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 16, gap: 8, alignItems: "center" }}>
                         {[undefined, ...categories].map((c) => {
                             const on = c === category;
                             const n = list.filter((x) => (!c || categoryOf(x.category).name === c) && match(x)).length;
@@ -231,10 +229,10 @@ function Discover({ m, list, markets, go }: { m: Machine; list: PluginInfo[]; ma
                                     accessibilityState={{ selected: on }}
                                     accessibilityLabel={`${c ?? "All"}, ${n}`}
                                     onPress={() => setCategory(on ? undefined : c)}
-                                    style={{ height: 36, paddingHorizontal: 12, borderRadius: 18, flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: on ? p.sheet2 : "transparent" }}
+                                    style={{ height: 36, paddingHorizontal: 13, borderRadius: radius.chip, flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: on ? p.accentSoft : "transparent", borderWidth: hairline, borderColor: on ? "transparent" : p.lineStrong }}
                                 >
                                     {hue ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: hue }} /> : null}
-                                    <T v="meta" weight={on ? "600" : "500"} tone={on ? "fg" : "fg3"}>
+                                    <T v="small" weight={on ? "600" : "500"} tone={on ? "accentText" : "fg2"}>
                                         {c ?? "All"}
                                     </T>
                                     <T v="meta" tone="fg4">
@@ -305,7 +303,7 @@ function Markets({ m, markets, installed }: { m: Machine; markets: PluginMarketp
     };
     return (
         <>
-            <View style={{ paddingHorizontal: 20, gap: 10, marginBottom: 26 }}>
+            <View style={{ paddingHorizontal: 16, gap: 10, marginBottom: 22 }}>
                 <Field
                     ref={field}
                     placeholder="owner/repo, git URL, folder or marketplace.json"

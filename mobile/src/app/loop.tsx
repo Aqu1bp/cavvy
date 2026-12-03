@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
-import { TextInput } from "../ui/Input";
+import { area, TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { openSession, say } from "../state/app";
@@ -54,23 +54,10 @@ export default function LoopSheet() {
                     placeholder="What to run"
                     placeholderTextColor={p.fg3}
                     accessibilityLabel="What to run"
-                    style={{
-                        color: p.fg,
-                        fontSize: 17,
-                        minHeight: 88,
-                        maxHeight: 160,
-                        paddingHorizontal: 16,
-                        paddingTop: 13,
-                        paddingBottom: 13,
-                        borderRadius: 20,
-                        backgroundColor: p.sheet2,
-                        borderWidth: hairline,
-                        borderColor: p.lineStrong,
-                        textAlignVertical: "top",
-                    }}
+                    style={[area(p), { minHeight: 88, maxHeight: 160 }]}
                 />
                 <View accessibilityRole="radiogroup" accessibilityLabel="Every" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    <T v="sub" tone="fg3" style={{ marginRight: 6 }}>
+                    <T v="small" tone="fg3" style={{ marginRight: 6 }}>
                         Every
                     </T>
                     {EVERY.map((e) => {
@@ -83,18 +70,18 @@ export default function LoopSheet() {
                                 accessibilityState={{ selected: on }}
                                 onPress={() => setEvery(e)}
                                 style={{
-                                    height: 38,
+                                    height: 36,
                                     minWidth: 52,
-                                    paddingHorizontal: 14,
+                                    paddingHorizontal: 13,
                                     borderRadius: radius.chip,
                                     alignItems: "center",
                                     justifyContent: "center",
-                                    backgroundColor: on ? p.sheet2 : "transparent",
+                                    backgroundColor: on ? p.accentSoft : "transparent",
                                     borderWidth: hairline,
-                                    borderColor: on ? p.lineStrong : p.line,
+                                    borderColor: on ? "transparent" : p.lineStrong,
                                 }}
                             >
-                                <T v="meta" weight={on ? "600" : "500"} tone={on ? "fg" : "fg3"}>
+                                <T v="small" weight={on ? "600" : "500"} tone={on ? "accentText" : "fg2"}>
                                     {e}
                                 </T>
                             </Tap>

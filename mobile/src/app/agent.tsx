@@ -21,16 +21,15 @@ import { AskCard } from "../asks/AskCard";
 import { TurnView } from "../transcript/Turn";
 import { OpenedAt } from "../transcript/motion";
 import { Button } from "../ui/Button";
-import { Glass, lift } from "../ui/Glass";
+import { Glass } from "../ui/Glass";
+import { NAV, NavBar } from "../ui/NavBar";
 import { ProviderIcon } from "../ui/ProviderIcon";
-import { Round, ROUND } from "../ui/Round";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { TopFade } from "../ui/TopFade";
 import { clock } from "../ui/useNow";
 import { markShown } from "../ui/perf";
-import { hairline, usePalette } from "../ui/theme";
+import { hairline, radius, usePalette } from "../ui/theme";
 import { Bot, ChevronLeft, CornerDownLeft } from "../ui/icons";
 import { StopButton, statusColor } from "../work/Rows";
 import { agentAsTurn, lastText, loadAgent, stopRow, useProviders, useWork } from "../work/state";
@@ -136,7 +135,7 @@ function AgentView({ s, agentId }: { s: OpenSession; agentId: string }) {
     const result = a && !live(a) ? a.report?.trim() || lastText(a)?.text.trim() : undefined;
 
     const [bottom, setBottom] = useState(120);
-    const header = insets.top + 6 + ROUND + 8;
+    const header = insets.top + NAV + hairline;
     const sub = online ? (parentName ?? sessionTitle) : (s.machine.status.get().problem?.message ?? "Connecting…");
     const title = a?.description || "Sub-agent";
     const data = useMemo(() => (turn ? [turn] : []), [turn]);
@@ -204,49 +203,25 @@ function AgentView({ s, agentId }: { s: OpenSession; agentId: string }) {
         <OpenedAt.Provider value={openedAt}>
             <Screen>
                 {body}
-                <TopFade height={insets.top + 6 + ROUND + 36} solid={insets.top + 6 + ROUND - 4} />
-                <View style={{ position: "absolute", top: insets.top + 6, left: 16, right: 16, height: ROUND, flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <Round accessibilityLabel="Back" onPress={() => router.back()}>
-                        <ChevronLeft size={24} color={p.fg} strokeWidth={2} style={{ marginLeft: -2 }} />
-                    </Round>
-                    <View style={{ flex: 1, alignItems: "center" }}>
-                        <View
-                            accessible
-                            accessibilityRole="header"
-                            accessibilityLabel={`${title}, ${sub}`}
-                            style={[
-                                {
-                                    maxWidth: "100%",
-                                    height: ROUND,
-                                    borderRadius: ROUND / 2,
-                                    paddingHorizontal: 20,
-                                    justifyContent: "center",
-                                    alignItems: "center",
-                                    backgroundColor: p.ctl,
-                                    borderWidth: hairline,
-                                    borderColor: p.ctlStroke,
-                                },
-                                lift(p, 2),
-                            ]}
-                        >
-                            <T v="small" weight="600" numberOfLines={1}>
-                                {title}
-                            </T>
-                            <T v="tiny" tone={online ? "fg3" : "warn"} numberOfLines={1} style={{ fontSize: 12.5 }}>
+                <View style={{ position: "absolute", top: 0, left: 0, right: 0 }}>
+                    <NavBar
+                        line
+                        title={title}
+                        sub={
+                            <T v="meta" tone={online ? "fg3" : "warn"} numberOfLines={1} style={{ flexShrink: 1 }}>
                                 {sub}
                             </T>
-                        </View>
-                    </View>
-                    <View style={{ width: ROUND }} />
+                        }
+                    />
                 </View>
                 {a ? (
                     <View
-                        style={{ position: "absolute", left: 0, right: 0, bottom: 0, paddingHorizontal: 10, paddingBottom: insets.bottom + 6, gap: 10 }}
+                        style={{ position: "absolute", left: 0, right: 0, bottom: 0, paddingHorizontal: 10, paddingTop: 8, paddingBottom: insets.bottom + 2, gap: 8, backgroundColor: p.base }}
                         onLayout={(e) => setBottom(e.nativeEvent.layout.height)}
                     >
                         {asks[0] ? (
                             <Animated.View key={asks[0].id} entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)} layout={LinearTransition.duration(180)}>
-                                <Glass radius={26} style={{ padding: 18, backgroundColor: p.sheet }}>
+                                <Glass radius={radius.float} style={{ paddingHorizontal: 12, paddingTop: 13, paddingBottom: 12, borderColor: p.scheme === "dark" ? "#7a6241" : "#c4a875" }}>
                                     <AskCard ask={asks[0]} machine={s.machine} sessionId={s.id} />
                                 </Glass>
                             </Animated.View>
@@ -286,7 +261,7 @@ function Bar({ s, a, online }: { s: OpenSession; a: AgentRun; online: boolean })
     const [stopping, setStopping] = useState(false);
     const tone = a.status === "waiting" ? "warn" : a.status === "failed" ? "danger" : a.status === "done" ? "ok" : "fg";
     return (
-        <Glass radius={26} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 60, paddingLeft: 16, paddingRight: target ? 6 : 16, paddingVertical: 8 }}>
+        <Glass radius={radius.float} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 60, paddingLeft: 14, paddingRight: target ? 8 : 14, paddingVertical: 8 }}>
             <View>
                 {provider ? <ProviderIcon id={provider} name={runnerName({ provider }, providers)} size={22} /> : <Bot size={22} color={p.fg2} strokeWidth={2} />}
                 <View style={{ position: "absolute", right: -4, bottom: -3, width: 10, height: 10, borderRadius: 5, backgroundColor: statusColor(p, a.status), borderWidth: 2, borderColor: p.ctl }} />

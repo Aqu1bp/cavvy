@@ -38,7 +38,7 @@ export function useTicks(on: boolean) {
 /** One quiet line in a sheet: what's empty, or why it can't show more. */
 export function Line({ text, tone = "fg3" }: { text: string; tone?: "fg3" | "warn" | "danger" }) {
     return (
-        <T v="sub" tone={tone} style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 10 }}>
+        <T v="small" tone={tone} style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 10 }}>
             {text}
         </T>
     );

@@ -10,8 +10,7 @@ import { TextInput } from "../ui/Input";
 import { foldCase, type SessionFindMatch, type Turn } from "@shared/protocol";
 import { say, type OpenSession } from "../state/app";
 import { useStore } from "../state/store";
-import { lift } from "../ui/Glass";
-import { Round, ROUND } from "../ui/Round";
+import { Round } from "../ui/Round";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { hairline, usePalette } from "../ui/theme";
@@ -171,27 +170,10 @@ export function FindBar({ s, list, data, top, header, request }: { s: OpenSessio
     const close = () => finding.set((f) => (f?.n === request.n ? undefined : f));
 
     return (
-        <View style={{ position: "absolute", top, left: 16, right: 16, height: ROUND, flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <View
-                accessibilityRole="search"
-                style={[
-                    {
-                        flex: 1,
-                        height: ROUND,
-                        borderRadius: ROUND / 2,
-                        backgroundColor: p.ctl,
-                        borderWidth: hairline,
-                        borderColor: p.ctlStroke,
-                        flexDirection: "row",
-                        alignItems: "center",
-                        paddingLeft: 14,
-                        paddingRight: 4,
-                        gap: 6,
-                    },
-                    lift(p, 2),
-                ]}
-            >
-                <Search size={18} color={p.fg3} />
+        <View style={{ position: "absolute", top: 0, left: 0, right: 0, paddingTop: top, backgroundColor: p.base, borderBottomWidth: hairline, borderBottomColor: p.line }}>
+        <View style={{ height: 52, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: 12, paddingRight: 6 }}>
+            <View accessibilityRole="search" style={{ flex: 1, height: 40, borderRadius: 12, backgroundColor: p.fill1, flexDirection: "row", alignItems: "center", paddingLeft: 12, paddingRight: 2, gap: 8 }}>
+                <Search size={18} color={p.fg3} strokeWidth={2} />
                 <TextInput
                     ref={input}
                     defaultValue={request.query}
@@ -214,7 +196,7 @@ export function FindBar({ s, list, data, top, header, request }: { s: OpenSessio
                     autoCorrect={false}
                     autoCapitalize="none"
                     accessibilityLabel="Find in conversation"
-                    style={{ flex: 1, color: p.fg, fontSize: 16, height: ROUND }}
+                    style={{ flex: 1, color: p.fg, fontSize: 16, height: 40 }}
                 />
                 {slow ? (
                     <ActivityIndicator size="small" color={p.fg3} style={{ marginRight: 8 }} />
@@ -235,8 +217,9 @@ export function FindBar({ s, list, data, top, header, request }: { s: OpenSessio
                 ) : null}
             </View>
             <Round accessibilityLabel="Close find" onPress={close}>
-                <X size={21} color={p.fg} strokeWidth={2} />
+                <X size={22} color={p.fg} strokeWidth={2} />
             </Round>
+        </View>
         </View>
     );
 }
