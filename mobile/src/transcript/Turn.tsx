@@ -28,6 +28,7 @@ import { PromptPics } from "../images/Thumbs";
 import { ImageSource } from "../images/ReplyImage";
 import { TurnChanges } from "../git/TurnChanges";
 import { PlanCard } from "../plans/PlanCard";
+import { SuggestCard } from "../suggest/SuggestCard";
 import { Marked } from "../find/marks";
 
 const END_TEXT: Partial<Record<Turn["status"], string>> = {
@@ -178,7 +179,12 @@ function segment({ seg, index, folded, onSteps, sessionKey, turn, live, state, o
     if (seg.kind === "work") return folded ? null : runLine(seg.items, live, () => onSteps(String(index)), sessionKey);
     if (seg.interim && folded) return null;
     const it = seg.item;
-    if (it.kind === "activity") return it.card === "plan" ? <PlanCard t={it.tools[0]!} state={state} sessionKey={sessionKey} /> : !folded ? <ToolRow t={it.tools[0]!} sessionKey={sessionKey} turnId={turn.id} /> : null;
+    if (it.kind === "activity") {
+        if (it.card === "plan") return <PlanCard t={it.tools[0]!} state={state} sessionKey={sessionKey} />;
+        // A suggested task waits on you: its card stays when the turn's work folds away (a server too old to say how it stands: a step).
+        if (it.card === "suggest" && state.suggestions?.some((x) => x.id === it.tools[0]!.id)) return <SuggestCard t={it.tools[0]!} state={state} sessionKey={sessionKey} />;
+        return !folded ? <ToolRow t={it.tools[0]!} sessionKey={sessionKey} turnId={turn.id} /> : null;
+    }
     const b = it.block;
     switch (b.t) {
         case "text":
