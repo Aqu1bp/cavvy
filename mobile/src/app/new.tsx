@@ -24,6 +24,7 @@ import { ModeChip, ModelButton } from "../composer/Composer";
 import { shortModel } from "../composer/models";
 import { Button } from "../ui/Button";
 import { namedSettings } from "../sessions/TrustCard";
+import { planNew, startProblem, takesIntent } from "../sessions/new-session";
 import { Glass } from "../ui/Glass";
 import { NavBar } from "../ui/NavBar";
 import { Round } from "../ui/Round";
@@ -89,6 +90,17 @@ export default function NewSession() {
         };
         return machine.onOpen(load);
     }, [machine]);
+    // The folder chosen, as its machine sees it; asked again when it reconnects.
+    useEffect(() => {
+        const cwd = d.cwd;
+        if (!machine || !cwd) return;
+        return machine.onOpen(() => {
+            machine
+                .call("projects.inspect", { path: cwd })
+                .then((i) => draft.set((x) => (x.machineId !== machine.id || x.cwd !== cwd ? x : { ...x, inspected: { cwd, own: !!i.ownWorktree, ...(i.startMode ? { mode: i.startMode } : {}) } })))
+                .catch(() => undefined);
+        });
+    }, [machine, d.cwd]);
 
     const chosenModel = d.model ?? findModel(list, machineSettings?.model);
     // The chosen model's plan, near or at its limit: said before the session starts, as the desktop's Home does.
@@ -97,41 +109,86 @@ export default function NewSession() {
     const now = useNow(60_000);
     const account = chosenModel ? accountFor(chosenModel.provider, providers) : undefined;
     const pill = chosenModel && account ? homePill(meterFor(limits, chosenModel.provider, account, now), limitModel(chosenModel, account), providers?.find((x) => x.id === chosenModel.provider), account) : undefined;
-    const chosenMode = d.mode ?? machineSettings?.defaultMode ?? "default";
+    // What the machine says of the folder: a worktree of its own offered there, the mode a session there starts in.
+    const inspected = d.inspected?.cwd === d.cwd ? d.inspected : undefined;
+    const own = !!inspected?.own;
+    const ownHere = own && d.direct !== d.cwd;
+    // The mode it starts in: the one picked, else the project's own (the machine says), else the machine's default.
+    const chosenMode = d.mode ?? inspected?.mode ?? machineSettings?.defaultMode ?? "default";
     const project = d.projects?.find((x) => x.path === d.cwd);
     const folderName = d.cwd ? (project?.name ?? d.cwd.split("/").filter(Boolean).pop() ?? d.cwd) : undefined;
     const can = !!text.trim() && !!d.cwd && !starting && !!machine?.open;
 
-    /** `trust`: the answer to "Do you trust this folder?", told to the machine first. */
-    const start = async (trust?: boolean) => {
+    /**
+     * `trust`: the answer to "Do you trust this folder?" (for `folder`, the one the machine named: the main checkout a
+     * worktree is made from, say), told to the machine first. `literal`: "Send as message" after "Unknown command".
+     */
+    const start = async (o: { trust?: boolean; folder?: string; literal?: boolean } = {}) => {
         const cwd = d.cwd;
         if (!machine || !cwd || !text.trim() || starting) return;
         setStarting(true);
+        const prompt = text.trim();
+        const plan = planNew(
+            { cwd, model: chosenModel?.ref, mode: d.mode, effort: d.effort, text: prompt, literal: o.literal, direct: d.direct === cwd, ownOffered: own },
+            takesIntent(machine.hello),
+        );
         try {
-            if (trust !== undefined) await machine.call("projects.trust", { path: cwd, trust });
-            const snap = await machine.call("session.create", { cwd, ...(chosenModel ? { model: chosenModel.ref } : {}), mode: chosenMode });
+            if (o.trust !== undefined) await machine.call("projects.trust", { path: o.folder ?? cwd, trust: o.trust });
+            if (plan.kind === "intent") {
+                // Made, worktree and all, with the message in it: refused as a whole (the message stays here) or not at all.
+                const snap = await machine.call("session.create", plan.create, 120_000);
+                remember(machine.id, cwd);
+                router.replace(sessionHref(seedSession(machine, snap)));
+                return;
+            }
+            // An older machine. A typo'd /command doesn't start a session there either.
+            if (plan.check) await machine.call("commands.list", { cwd, command: plan.check });
+            const snap = await machine.call("session.create", plan.create, 120_000);
             remember(machine.id, cwd);
-            if (d.effort) void machine.call("session.setEffort", { id: snap.state.id, effort: d.effort }).catch(() => undefined);
+            if (plan.effort) await machine.call("session.setEffort", { id: snap.state.id, effort: plan.effort }).catch(() => undefined);
             const key = seedSession(machine, snap);
-            const prompt = text.trim();
             // To the session at once, in this screen's place; the message goes while it opens. One that doesn't arrive waits in its box.
             router.replace(sessionHref(key));
-            machine.call("session.send", { id: snap.state.id, text: prompt }).catch((e: Error) => {
+            machine.call("session.send", { id: snap.state.id, ...plan.send }).catch((e: Error) => {
                 openSession(key)?.draftBack.set({ text: prompt, after: false, at: Date.now() });
                 say(e.message || "Couldn't send", "error");
             });
         } catch (e) {
             setStarting(false);
-            if (e instanceof RpcError && e.code === "needs_trust") {
-                const found = namedSettings(e.message);
-                Alert.alert("Do you trust this folder?", `${folderName ?? cwd} has settings${found.length ? ` (${found.join(", ")})` : ""} that can run commands on ${machine.name}.`, [
-                    { text: "Trust this folder", onPress: () => void start(true) },
-                    { text: "Open without them", onPress: () => void start(false) },
-                    { text: "Cancel", style: "cancel" },
-                ]);
+            const code = e instanceof RpcError ? e.code : undefined;
+            if (code === "needs_trust") {
+                const folder = (e as RpcError).folder;
+                const found = namedSettings((e as Error).message);
+                const where = folder && folder !== cwd ? (folder.split("/").filter(Boolean).pop() ?? folder) : (folderName ?? cwd);
+                // Named by the machine (the repository's Git configuration a new worktree's checkout runs): only trusting it goes on.
+                Alert.alert(
+                    "Do you trust this folder?",
+                    `${where} has settings${found.length ? ` (${found.join(", ")})` : ""} that can run commands on ${machine.name}.`,
+                    folder && folder !== cwd
+                        ? [
+                              { text: "Trust this folder", onPress: () => void start({ ...o, trust: true, folder }) },
+                              { text: "Cancel", style: "cancel" },
+                          ]
+                        : [
+                              { text: "Trust this folder", onPress: () => void start({ ...o, trust: true, folder }) },
+                              { text: "Open without them", onPress: () => void start({ ...o, trust: false, folder }) },
+                              { text: "Cancel", style: "cancel" },
+                          ],
+                );
                 return;
             }
-            say((e as Error).message || "Couldn't start", "error");
+            if (code === "unknown_command") {
+                // The message stays in the box; sent as it is, if that's what was meant.
+                say((e as Error).message || "Unknown command", "info", { label: "Send as message", run: () => void start({ literal: true }) });
+                return;
+            }
+            if (code === "worktree_failed") {
+                // Sent again, it goes to the folder itself.
+                say((e as Error).message || "Couldn't make the worktree", "error", { label: `Work in ${folderName ?? "the folder"} instead`, run: () => draft.set((x) => ({ ...x, direct: cwd })) });
+                return;
+            }
+            const problem = startProblem(code, { model: chosenModel ? shortModel(chosenModel) : undefined, effort: effortOf(d.effort)?.label.toLowerCase(), machine: machine.name });
+            say(problem ?? ((e as Error).message || "Couldn't start"), "error");
         }
     };
 
@@ -199,15 +256,15 @@ export default function NewSession() {
                                         <ActivityIndicator size="small" color={p.fg3} style={{ alignSelf: "flex-start" }} />
                                     </View>
                                 ) : null}
-                                {d.cwd && !shown.some((r) => r.path === d.cwd) ? <FolderRow name={folderName ?? d.cwd} detail={tildify(d.cwd, home)} on onPress={() => undefined} /> : null}
+                                {d.cwd && !shown.some((r) => r.path === d.cwd) ? <FolderRow name={folderName ?? d.cwd} detail={[tildify(d.cwd, home), ownHere ? "own worktree" : undefined].filter(Boolean).join(" · ")} on onPress={() => undefined} /> : null}
                                 {shown.map((r, i) => (
                                     <FolderRow
                                         key={r.path}
                                         line={i > 0}
                                         name={r.name}
-                                        detail={[tildify(r.path, home), r.branch === "main" || r.branch === "master" ? undefined : r.branch].filter(Boolean).join(" · ")}
+                                        detail={[tildify(r.path, home), r.branch === "main" || r.branch === "master" ? undefined : r.branch, r.path === d.cwd && ownHere ? "own worktree" : undefined].filter(Boolean).join(" · ")}
                                         on={r.path === d.cwd}
-                                        onPress={() => draft.set((x) => ({ ...x, cwd: r.path }))}
+                                        onPress={() => draft.set((x) => ({ ...x, cwd: r.path, direct: undefined }))}
                                     />
                                 ))}
                                 <Tap

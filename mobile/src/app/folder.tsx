@@ -28,6 +28,8 @@ export default function FolderSheet() {
         draft.set((x) => ({
             ...x,
             cwd: path,
+            // Another folder: a worktree of its own again, where its machine offers one.
+            direct: undefined,
             projects: x.projects?.some((r) => r.path === path) ? x.projects : [{ path, name: path.split("/").filter(Boolean).pop() ?? path, exists: true, trusted: false, needsTrust: [], git: false }, ...(x.projects ?? [])],
         }));
         router.back();

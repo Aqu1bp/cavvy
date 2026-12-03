@@ -91,7 +91,8 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
 
     const project = d.projects?.find((x) => x.path === cwd);
     const folder = project?.name ?? basename(cwd);
-    const mode = d.mode ?? def?.defaultMode ?? "default";
+    // Asked for only when picked: otherwise each session starts in the project's own default, as a new session does.
+    const mode = d.mode;
     // As the desktop says why it can't (gui/src/components/Home.tsx).
     const why = phase !== "open" ? (machine.status.get().problem?.message ?? `${machine.name} isn't connected.`) : project && !project.git ? "Comparing models needs a Git repository." : undefined;
 
@@ -120,7 +121,7 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
     const attempt = async (paid = confirmPaid) => {
         setRun({ kind: "starting" });
         try {
-            const r = await machine.call("runs.start", { path: cwd, models: picks, text: text.trim(), mode, ...(paid ? { confirmPaid: true } : {}) }, 120_000);
+            const r = await machine.call("runs.start", { path: cwd, models: picks, text: text.trim(), ...(mode ? { mode } : {}), ...(paid ? { confirmPaid: true } : {}) }, 120_000);
             setRun({ kind: "done", results: r.results });
         } catch (e) {
             const message = (e as Error).message;

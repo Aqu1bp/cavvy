@@ -17,6 +17,13 @@ export interface Draft {
     mode?: PermissionModeId;
     /** The machine's recent folders, as last asked. */
     projects?: ProjectInfo[];
+    /**
+     * The folder the user picked to work in as it is (a worktree from the list, one just made): the session gets no
+     * worktree of its own there. Picking another folder clears it, as the desktop's Branch menu does.
+     */
+    direct?: string;
+    /** What the machine said of `cwd` (projects.inspect): it offers a worktree of its own there, and the mode a session there starts in. */
+    inspected?: { cwd: string; own: boolean; mode?: PermissionModeId };
 }
 
 export const draft = new Store<Draft>({});

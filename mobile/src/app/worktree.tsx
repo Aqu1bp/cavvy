@@ -68,6 +68,8 @@ export default function NewWorktree() {
             draft.set((x) => ({
                 ...x,
                 cwd: made.path,
+                // Made to work in: no worktree of its own on top.
+                direct: made.path,
                 projects: [
                     { path: made.path, name: folderName(main || made.path), exists: true, trusted: false, needsTrust: [], git: true, branch: made.branch },
                     ...(x.projects ?? []).filter((r) => r.path !== made.path),

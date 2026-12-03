@@ -12,6 +12,7 @@ import type { WorktreeInfo } from "@shared/protocol";
 import { tildify } from "../../../gui/src/lib/format";
 import { say } from "../state/app";
 import { draft } from "../state/draft";
+import { useStore } from "../state/store";
 import { RpcError, type Machine } from "../state/machine";
 import { Choice } from "../ui/Choice";
 import { T } from "../ui/Text";
@@ -29,6 +30,8 @@ function chooseWorktree(path: string, branch: string | undefined, repo: string) 
     draft.set((x) => ({
         ...x,
         cwd: path,
+        // Picked itself: no worktree of its own for the session.
+        direct: path,
         projects: [{ path, name: repo, exists: true, trusted: false, needsTrust: [], git: true, ...(branch ? { branch } : {}) }, ...(x.projects ?? []).filter((r) => r.path !== path)],
     }));
 }
@@ -75,6 +78,7 @@ function askToRemove(machine: Machine, repo: string, w: WorktreeInfo, main: stri
 
 export function WorktreeChoices({ machine, cwd }: { machine: Machine; cwd: string }) {
     const p = usePalette();
+    const own = useStore(draft, (d) => (d.inspected?.cwd === cwd && d.inspected.own ? d.direct !== cwd : undefined));
     const [list, setList] = useState<{ cwd: string; worktrees: WorktreeInfo[] }>();
     const [again, setAgain] = useState(0);
     // Listed each time the sheet opens: one may have been made or removed elsewhere since.
@@ -99,11 +103,25 @@ export function WorktreeChoices({ machine, cwd }: { machine: Machine; cwd: strin
 
     return (
         <View>
+            {/* Its machine makes the session a worktree of its own here, unless a folder is picked to work in as it is. */}
+            {own !== undefined ? (
+                <Choice
+                    label="Own worktree"
+                    detail={`A new one, from ${current?.branch || "HEAD"}`}
+                    on={own}
+                    icon={<FolderGit2 size={20} color={own ? p.accentText : p.fg2} strokeWidth={2} />}
+                    onPress={() => {
+                        void Haptics.selectionAsync().catch(() => undefined);
+                        draft.set((x) => ({ ...x, direct: undefined }));
+                        router.back();
+                    }}
+                />
+            ) : null}
             <T v="label" tone="fg3" accessibilityRole="header" style={{ marginHorizontal: 20, marginTop: 14, marginBottom: 4 }}>
                 Worktrees
             </T>
             {here.map((w) => (
-                <WorktreeRow key={w.path} w={w} repo={folderName(main?.path ?? w.path)} home={machine.hello?.homeDir} removable={w.managed && !!main} onRemove={remove} />
+                <WorktreeRow key={w.path} w={w} on={w.current && own !== true} repo={folderName(main?.path ?? w.path)} home={machine.hello?.homeDir} removable={w.managed && !!main} onRemove={remove} />
             ))}
             {main ? (
                 <Choice
@@ -117,7 +135,8 @@ export function WorktreeChoices({ machine, cwd }: { machine: Machine; cwd: strin
 }
 
 /** `repo`: the repository's name (its main checkout's folder), which the new session's folder chip shows with the branch. */
-const WorktreeRow = memo(function WorktreeRow({ w, repo, home, removable, onRemove }: { w: WorktreeInfo; repo: string; home?: string; removable: boolean; onRemove: (w: WorktreeInfo) => void }) {
+/** `on`: the one the session works in (the folder picked itself, not a worktree of its own). */
+const WorktreeRow = memo(function WorktreeRow({ w, on, repo, home, removable, onRemove }: { w: WorktreeInfo; on: boolean; repo: string; home?: string; removable: boolean; onRemove: (w: WorktreeInfo) => void }) {
     const p = usePalette();
     const usable = w.exists && w.prunable === undefined;
     const state = !w.exists
@@ -130,12 +149,12 @@ const WorktreeRow = memo(function WorktreeRow({ w, repo, home, removable, onRemo
     const detail = [`${tildify(w.path, home)}${w.main ? " · main checkout" : ""}`, state].filter(Boolean).join("\n");
     const Icon = w.main ? GitBranch : FolderGit2;
     return (
-        <View style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 8, marginBottom: 2, borderRadius: radius.row, backgroundColor: w.current ? p.accentSoft : undefined }}>
+        <View style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 8, marginBottom: 2, borderRadius: radius.row, backgroundColor: on ? p.accentSoft : undefined }}>
             <Tap
-                feedback={w.current ? "dim" : "fill"}
+                feedback={on ? "dim" : "fill"}
                 accessibilityRole="button"
                 accessibilityLabel={`${worktreeName(w)}, ${detail}`}
-                accessibilityState={{ selected: w.current, disabled: !usable }}
+                accessibilityState={{ selected: on, disabled: !usable }}
                 disabled={!usable}
                 onPress={() => {
                     void Haptics.selectionAsync().catch(() => undefined);
@@ -155,16 +174,16 @@ const WorktreeRow = memo(function WorktreeRow({ w, repo, home, removable, onRemo
                     opacity: usable ? 1 : 0.5,
                 }}
             >
-                <Icon size={20} color={w.current ? p.accentText : p.fg2} strokeWidth={2} />
+                <Icon size={20} color={on ? p.accentText : p.fg2} strokeWidth={2} />
                 <View style={{ flex: 1, gap: 1 }}>
                     <T v="row" weight="500" numberOfLines={1} style={{ fontSize: 16.5 }}>
                         {worktreeName(w)}
                     </T>
-                    <T v="sub" tone={w.current ? "fg2" : "fg3"} numberOfLines={2}>
+                    <T v="sub" tone={on ? "fg2" : "fg3"} numberOfLines={2}>
                         {detail}
                     </T>
                 </View>
-                {w.current ? <Check size={18} color={p.accentText} strokeWidth={2.5} /> : null}
+                {on ? <Check size={18} color={p.accentText} strokeWidth={2.5} /> : null}
             </Tap>
             {removable ? (
                 <Tap
