@@ -13,23 +13,28 @@ const account = (id: string, name: string, signedIn = true) => ({ id, name, fold
 const ACCOUNTS = [account("default", "Default"), account("work", "Work")];
 const settle = async () => { for (let i = 0; i < 6; i++) await Bun.sleep(0); };
 
-/** The card of a Codex limit on the default account, an hour from its reset. `replies`: what each accounts.list answers, in turn (the last one from then on); a promise answers when it's settled. */
-function mount(card: { resetsAt?: number } = { resetsAt: NOW + HOUR }, replies: unknown[] = [ACCOUNTS], listedAtFirst: unknown[] | undefined = ACCOUNTS) {
+/**
+ * The card of a Codex limit on the default account, an hour from its reset. `replies`: what each accounts.list answers,
+ * in turn (the last one from then on); a promise answers when it's settled. `listedAtFirst`: Codex's accounts as the
+ * app lists them when the card is drawn; null, it has no providers yet (a window that has just loaded).
+ */
+function mount(card: { resetsAt?: number; provider?: string } = { resetsAt: NOW + HOUR }, replies: unknown[] = [ACCOUNTS], listedAtFirst: unknown[] | null = ACCOUNTS) {
+    const provider = card.provider ?? "codex";
     const asks: unknown[] = [];
     const [now, setNow] = solid.createSignal(NOW);
     const [on, setOn] = solid.createSignal("default");
     const [latest, setLatest] = solid.createSignal(true);
     // The app's own list of the CLI's accounts (state/app.ts app.providers), as Settings changes it.
-    const [listed, setListed] = solid.createSignal<unknown[] | undefined>(listedAtFirst);
+    const [listed, setListed] = solid.createSignal<unknown[] | null>(listedAtFirst);
     const LimitActions = component(source, "LimitActions", {
-        now, limitAlternatives, app: { get providers() { return [{ id: "codex", agentCli: { accounts: listed() } }]; } }, reportError(e: unknown) { throw e; }, toast() {},
+        now, limitAlternatives, app: { get providers() { const accounts = listed(); return accounts ? [{ id: "codex", agentCli: { accounts } }] : []; } }, reportError(e: unknown) { throw e; }, toast() {},
         rpc: { call: async (method: string, params: unknown) => (method === "accounts.list" ? (asks.push(params), replies[Math.min(asks.length, replies.length) - 1]) : null) },
     });
     const root = node("root");
     const props = {
-        provider: "codex", accountId: "default", ...card,
+        provider, accountId: "default", ...card,
         get latest() { return latest(); },
-        get state() { return { id: "s", busy: false, accounts: { codex: on() }, model: { provider: "codex" } }; },
+        get state() { return { id: "s", busy: false, accounts: { [provider]: on() }, model: { provider } }; },
     };
     const dispose = renderer.render(() => LimitActions(props), root);
     const offers = () => all(root).filter((n) => n.tag === "button").map((n) => text(n).trim());
@@ -118,7 +123,7 @@ test("an account added or signed in while the card is up is asked about once, an
 
 test("the app's first listing of the accounts, after the card is drawn, isn't asked about", async () => {
     const slow = Promise.withResolvers<unknown>();
-    const m = mount({ resetsAt: NOW + HOUR }, [slow.promise, [...ACCOUNTS, account("home", "Home")]], undefined);
+    const m = mount({ resetsAt: NOW + HOUR }, [slow.promise, [...ACCOUNTS, account("home", "Home")]], null);
     try {
         await settle();
         // The window has just loaded: the card is drawn before the app has its providers.
@@ -129,6 +134,18 @@ test("the app's first listing of the accounts, after the card is drawn, isn't as
         expect(m.asks).toHaveLength(1);
         expect(m.offers()).toEqual(["Use Work account", "Continue after the limit resets"]);
         // A change after that is one.
+        m.setListed([...ACCOUNTS, account("home", "Home")]);
+        await m.tick(2);
+        expect(m.asks).toHaveLength(2);
+        expect(m.offers()).toEqual(["Use Work account", "Use Home account", "Continue after the limit resets"]);
+    } finally { m.dispose(); }
+});
+
+test("a named instance's card asks again when its CLI's accounts change", async () => {
+    const m = mount({ resetsAt: NOW + HOUR, provider: "codex@work" }, [ACCOUNTS, [...ACCOUNTS, account("home", "Home")]]);
+    try {
+        await m.tick(2);
+        expect(m.asks).toEqual([{ provider: "codex@work", refresh: true }]);
         m.setListed([...ACCOUNTS, account("home", "Home")]);
         await m.tick(2);
         expect(m.asks).toHaveLength(2);

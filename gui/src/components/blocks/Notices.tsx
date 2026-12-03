@@ -276,7 +276,8 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     // (Settings) is offered too. Their first listing isn't a change (the card has asked by then).
     let known: string | undefined;
     const news = createMemo((n: number) => {
-        const all = app.providers.find((x) => x.id === p.provider)?.agentCli?.accounts;
+        // A named instance (codex@work) has its CLI's accounts.
+        const all = app.providers.find((x) => x.id === p.provider.split("@")[0])?.agentCli?.accounts;
         const key = all && JSON.stringify(all.map((a) => [a.id, a.name, a.signedIn]));
         const changed = known !== undefined && key !== undefined && key !== known;
         known = key ?? known;
