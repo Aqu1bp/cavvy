@@ -4,9 +4,8 @@
 
 import { Alert, Share } from "react-native";
 import { router } from "expo-router";
-import type { AccountInfo, SessionState, Turn } from "@shared/protocol";
+import type { AccountInfo, SessionState } from "@shared/protocol";
 import { archivedLine, archivesIfUnused, keptLine } from "./archive-words";
-import { forkAnchor } from "../../../gui/src/lib/fork";
 import { plural, wakeTime } from "../../../gui/src/lib/format";
 import { keyOf, letGo, openSession, say, seedSession, toast, type OpenSession } from "../state/app";
 import type { Machine } from "../state/machine";
@@ -26,20 +25,6 @@ export function swapSheet(pathname: string, sessionKey: string, params: Record<s
     router.back();
     router.push({ pathname: pathname as never, params: { key: sessionKey, ...params } });
 }
-
-/** Where Fork with no turn given forks: the end of the latest finished turn that has a prompt. */
-export function latestForkAnchor(turns: Turn[]): ReturnType<typeof forkAnchor> {
-    for (let i = turns.length - 1; i >= 0; i--) {
-        const t = turns[i]!;
-        if (t.status === "running" || !t.prompt) continue;
-        const at = forkAnchor(turns, i);
-        if (at) return at;
-    }
-    return undefined;
-}
-
-/** Whether the session is doing something of its own (an idle compaction gives way to the user). */
-export const isBusy = (st: SessionState | undefined) => Boolean(st?.busy && !st.activity?.idle);
 
 /**
  * A new session with the conversation up to the end of `at`'s turn, shown at once: as it will look while the machine

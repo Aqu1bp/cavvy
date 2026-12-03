@@ -9,7 +9,9 @@ import type { OpenSession } from "../state/app";
 import { Choice } from "../ui/Choice";
 import { usePalette } from "../ui/theme";
 import { GitFork, History, RotateCw, Share, Shrink, UserRound } from "../ui/icons";
-import { accountOf, compact, fork, isBusy, latestForkAnchor, loadAccounts, restartAgent, shareMarkdown, switchable, useAccounts } from "./actions";
+import { busyNotIdle } from "../../../gui/src/lib/session-status";
+import { latestForkAnchor } from "../../../gui/src/lib/fork";
+import { accountOf, compact, fork, loadAccounts, restartAgent, shareMarkdown, switchable, useAccounts } from "./actions";
 
 export function ControlRows({ s, view, title, open }: { s: OpenSession; view: SessionView | undefined; title: string; open: (pathname: string, params?: Record<string, string>) => void }) {
     const p = usePalette();
@@ -36,7 +38,7 @@ export function ControlRows({ s, view, title, open }: { s: OpenSession; view: Se
         <>
             {anchor ? <Choice label="Fork" detail="From the latest response" icon={icon(GitFork)} onPress={() => close(() => void fork(s, anchor))} /> : null}
             <Choice label="Rewind…" icon={icon(History)} onPress={() => open("/rewind")} />
-            <Choice label="Compact conversation" icon={icon(Shrink)} disabled={isBusy(state)} onPress={() => close(() => compact(s))} />
+            <Choice label="Compact conversation" icon={icon(Shrink)} disabled={busyNotIdle(state)} onPress={() => close(() => compact(s))} />
             {view.turns.length ? <Choice label="Share as Markdown" icon={icon(Share)} onPress={() => close(() => void shareMarkdown(s, title))} /> : null}
             {switchable(list, state, provider) ? (
                 <Choice label="Account" detail={list.find((a) => a.id === current)?.name ?? "Removed account"} icon={icon(UserRound)} onPress={() => open("/account")} />

@@ -11,7 +11,8 @@ import { backgroundOf, stopOutcome, stopTasks } from "../../../gui/src/lib/backg
 import { rowByKey, say, type OpenSession } from "../state/app";
 import { serverOf } from "../sessions/last-folder";
 import { remember } from "../state/draft";
-import { fork, latestForkAnchor } from "../control/actions";
+import { fork } from "../control/actions";
+import { latestForkAnchor } from "../../../gui/src/lib/fork";
 
 /** A list this old is asked for again when the menu opens (a skill added meanwhile); the old one shows until then. */
 const FRESH_MS = 60_000;

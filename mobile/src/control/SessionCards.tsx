@@ -18,7 +18,8 @@ import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { radius, usePalette } from "../ui/theme";
 import { AlertCircle, Hourglass, X } from "../ui/icons";
-import { errText, isBusy, warmAccounts } from "./actions";
+import { errText, warmAccounts } from "./actions";
+import { busyNotIdle } from "../../../gui/src/lib/session-status";
 
 /** Limit cards put away, by their notice's id: they stay away for as long as the app runs. */
 const putAway = new Set<string>();
@@ -150,7 +151,7 @@ function LimitCard({ s, state, card, blocks }: { s: OpenSession; state: SessionS
 
     const title = plainOf(errorParts(card, now, !!resume).title);
     const sub = resume ? `Continues at ${untilLabel(resume.nextAt, now)}${resume.nextAt - now >= 60_000 ? ` · in ${until(resume.nextAt, now)}` : ""}` : undefined;
-    const busy = isBusy(state);
+    const busy = busyNotIdle(state);
 
     const switchTo = async (a: AccountInfo) => {
         setDoing(a.id);

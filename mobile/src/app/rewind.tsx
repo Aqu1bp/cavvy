@@ -12,7 +12,8 @@ import { promptPreview } from "../../../gui/src/lib/review-comments";
 import { openSession, say, type OpenSession } from "../state/app";
 import { useStore } from "../state/store";
 import { usePhase } from "../sessions/MachinesPill";
-import { errText, isBusy, LONG_MS } from "../control/actions";
+import { errText, LONG_MS } from "../control/actions";
+import { busyNotIdle } from "../../../gui/src/lib/session-status";
 import { Late, Note } from "../control/bits";
 import { Button } from "../ui/Button";
 import { markShown } from "../ui/perf";
@@ -44,7 +45,7 @@ function Rewind({ s, first }: { s: OpenSession; first?: number }) {
     const p = usePalette();
     const insets = useSafeAreaInsets();
     const connected = usePhase(s.machine) === "open";
-    const busy = useStore(s.store, (x) => isBusy(x.view?.state));
+    const busy = useStore(s.store, (x) => busyNotIdle(x.view?.state));
     const [targets, setTargets] = useState<RewindTargetInfo[]>();
     const [error, setError] = useState<string>();
     const [tries, setTries] = useState(0);
