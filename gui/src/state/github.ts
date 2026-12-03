@@ -311,7 +311,7 @@ function heard(e: ServerEvent) {
         if (detail && e.head !== detail.head.sha) return;
         const mine = guideBase(gh.prs[key]);
         if (e.mergeBase && mine.mergeBase ? e.mergeBase !== mine.mergeBase : e.baseRef && mine.baseRef ? e.baseRef !== mine.baseRef : false) return;
-        setGh("prs", key, "guide", e.state);
+        putGuide(key, e.state);
     } else if (e.type === "github.auth") {
         if (e.cwd !== gh.where?.cwd) return;
         if (e.signedIn) {
@@ -585,6 +585,12 @@ export async function checkLog(check: string): Promise<GhCheckLog> {
 // The review guide
 
 /** Which base a guide for the pull request on screen must be for: its base branch, and its merge base once the diff was read. */
+/**
+ * A pull request's guide as it now is, whole: nothing stays of the state before it. (A store set to an object keeps
+ * the fields the new one doesn't have: "no model" would outlive the model being chosen, a failure the next try.)
+ */
+const putGuide = (key: string, state: GhGuideState) => setGh("prs", key, "guide", reconcile(state));
+
 function guideBase(s: PrState | undefined): { baseRef?: string; mergeBase?: string } {
     const d = s?.detail;
     if (!d) return {};
@@ -603,11 +609,11 @@ export async function loadGuide(n: number) {
     const key = keyOf(gh.repo!, n);
     try {
         const state = await call("github.guide", { ...repoParam(), number: n, head: s.detail.head.sha, ...guideBase(s) });
-        setGh("prs", key, "guide", state);
+        putGuide(key, state);
     } catch (e) {
         if (e instanceof Gone) return;
         const f = failureOf(e);
-        setGh("prs", key, "guide", { status: "failed", error: { code: f.code === "no_model" ? "no_model" : "failed", message: f.message } });
+        putGuide(key, { status: "failed", error: { code: f.code === "no_model" ? "no_model" : "failed", message: f.message } });
     }
 }
 
@@ -616,16 +622,16 @@ export async function writeGuide(n: number) {
     if (!s?.detail) return;
     const key = keyOf(gh.repo!, n);
     const was = s.guide;
-    setGh("prs", key, "guide", { status: "writing", guide: was?.guide, stale: was?.stale, partial: [], startedAt: Date.now(), model: was?.model, modelName: was?.modelName });
+    putGuide(key, { status: "writing", guide: was?.guide, stale: was?.stale, partial: [], startedAt: Date.now(), model: was?.model, modelName: was?.modelName });
     try {
         const state = await call("github.writeGuide", { ...repoParam(), number: n, head: s.detail.head.sha, ...guideBase(s) });
         // Its events may have moved it on already: only an answer that says more than "writing" replaces them.
-        if (state.status !== "writing" || gh.prs[key]?.guide?.status !== "writing") setGh("prs", key, "guide", state);
+        if (state.status !== "writing" || gh.prs[key]?.guide?.status !== "writing") putGuide(key, state);
         else setGh("prs", key, "guide", (g) => ({ ...g!, startedAt: state.startedAt ?? g!.startedAt, model: state.model ?? g!.model, modelName: state.modelName ?? g!.modelName }));
     } catch (e) {
         if (e instanceof Gone) return;
         const f = failureOf(e);
-        setGh("prs", key, "guide", { status: "failed", guide: was?.guide, stale: was?.stale, model: was?.model, modelName: was?.modelName, error: { code: f.code === "no_model" ? "no_model" : "failed", message: f.message } });
+        putGuide(key, { status: "failed", guide: was?.guide, stale: was?.stale, model: was?.model, modelName: was?.modelName, error: { code: f.code === "no_model" ? "no_model" : "failed", message: f.message } });
     }
 }
 

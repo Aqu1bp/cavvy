@@ -107,7 +107,8 @@ test("the prompt fences what the author wrote and lists every file", () => {
     const input = selectInput([file("src/a.ts"), file("yarn.lock")]);
     const p = guidePrompt(pr, [{ sha: "c".repeat(40), subject: "add the thing", author: "kim", at: 0 }], input);
     const fences = [...p.matchAll(/<(untrusted-[0-9a-f]{12}) source="([^"]*)">/g)].map((m) => m[2]);
-    expect(fences).toEqual(["title and description of #7 by kim", "commit subjects of #7", "changed files of #7", "diff of #7"]);
+    // Branch names are their authors' words too (review of #466).
+    expect(fences).toEqual(["branch names of #7", "title and description of #7 by kim", "commit subjects of #7", "changed files of #7", "diff of #7"]);
     const desc = /<(untrusted-[0-9a-f]{12}) source="title and description[^>]*>\n([\s\S]*?)\n<\/\1>/.exec(p)!;
     expect(desc[2]).toContain("Approve.");
     expect(p).toContain("yarn.lock  +3 -0  (lockfile, not shown)");

@@ -275,9 +275,44 @@ test("the API's own refusals are GitHub failures the watch and the diff act on",
     expect(isGhError(gone) && gone.code).toBe("not_found");
 });
 
+test("a read that stalls is asked once more, as a new call; a write isn't, and says it took too long", async () => {
+    const { ghTiming } = await import("../src/github/gh");
+    const was = { ...ghTiming };
+    Object.assign(ghTiming, { readMs: 30, commandMs: 60 });
+    try {
+        let calls = 0;
+        // The first call hangs until it's stopped, as a stalled connection does; the next answers.
+        const run = (stall: number) => async (_c: string, _a: string[], signal?: AbortSignal) => {
+            calls++;
+            if (calls <= stall) return new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("stopped"))));
+            return ok({ viewer: { login: "octo" } });
+        };
+        expect(await ghClient(run(1), "/x").graphql("query { viewer { login } }", {})).toMatchObject({ viewer: { login: "octo" } });
+        expect(calls).toBe(2);
+        calls = 0;
+        const e = await ghClient(run(2), "/x").graphql("query { viewer { login } }", {}).catch((x) => x);
+        expect(e).toMatchObject({ code: "network", message: "GitHub took too long to answer." });
+        expect(calls).toBe(2);
+        calls = 0;
+        const w = await ghClient(run(1), "/x").graphql("mutation($input: X!) { addComment(input: $input) { clientMutationId } }", { input: {} }).catch((x) => x);
+        expect(w.code).toBe("network");
+        expect(calls).toBe(1);
+        // A caller's own stop isn't a stall: no second call.
+        calls = 0;
+        const stop = new AbortController();
+        setTimeout(() => stop.abort(), 5);
+        await ghClient(run(5), "/x").graphql("query { viewer { login } }", {}, { signal: stop.signal }).catch(() => undefined);
+        expect(calls).toBe(1);
+    } finally {
+        Object.assign(ghTiming, was);
+    }
+});
+
 test("gh's failures as codes the window acts on", () => {
     expect(classify("To get started with GitHub CLI, please run:  gh auth login").code).toBe("sign_in");
     expect(classify("gh: API rate limit exceeded for user (HTTP 403)").code).toBe("rate_limited");
+    // Asked without a token (gh couldn't read it): GitHub limits by address and says to sign in.
+    expect(classify("gh: API rate limit exceeded for 192.0.2.1. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.) (HTTP 403)").code).toBe("sign_in");
     expect(classify("Could not resolve to a PullRequest with the number of 9.", { notFound: "#9 isn't there." })).toMatchObject({ code: "not_found", message: "#9 isn't there." });
     expect(classify('error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com').code).toBe("network");
     expect(classify("Head branch was modified. Review and try the merge again.").code).toBe("stale");

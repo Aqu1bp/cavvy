@@ -22,10 +22,13 @@ test("merging, approving and requesting changes always ask in Auto and are never
     expect(githubCallMatches(review.noGrant, { event: "comment" })).toBe(false);
 });
 
-test("updates ask on a public repository only when they publish text", () => {
+test("updates ask on a public repository only when they publish text, labels included", () => {
     const update = GITHUB_TOOLS.find((t) => t.name === "UpdateIssue") as { autoAsks?: any };
     expect(githubCallMatches(update.autoAsks?.public, { issue: 1, body: "x" })).toBe(true);
-    expect(githubCallMatches(update.autoAsks?.public, { issue: 1, addLabels: ["bug"] })).toBe(false);
+    // A label added is a word everyone reads: it counts. Assignees and labels taken off don't.
+    expect(githubCallMatches(update.autoAsks?.public, { issue: 1, addLabels: ["bug"] })).toBe(true);
+    expect(githubCallMatches(update.autoAsks?.public, { issue: 1, addLabels: [] })).toBe(false);
+    expect(githubCallMatches(update.autoAsks?.public, { issue: 1, removeLabels: ["bug"], addAssignees: ["kim"] })).toBe(false);
 });
 
 test("names are unique, for Cavvy's models and on the MCP server", () => {

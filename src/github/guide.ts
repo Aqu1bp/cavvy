@@ -261,7 +261,9 @@ export function guidePrompt(pr: Pick<GhPrDetail, "repo" | "number" | "title" | "
     const whole = redact(pr.body);
     const body = whole.length > BODY_CAP ? `${whole.slice(0, BODY_CAP)}\n(the rest of the description is left out)` : whole;
     const parts = [
-        redact(`Pull request #${pr.number} in ${pr.repo}, by @${pr.author}: ${pr.head.ref} into ${pr.base.ref}.`),
+        redact(`Pull request #${pr.number} in ${pr.repo}, by @${pr.author}.`),
+        // Branch names are their authors' words too.
+        untrusted(`branch names of #${pr.number}`, redact(`${pr.head.ref} into ${pr.base.ref}`)),
         untrusted(redact(`title and description of #${pr.number} by ${pr.author}`), `${redact(pr.title)}\n\n${body || "(no description)"}`),
     ];
     if (commits.length) {
