@@ -4072,4 +4072,22 @@ describe("table of cases — all four surfaces agree", () => {
         await snapshots.end();
         expect(counts(await snapshots.changes({ scope: "turn", turnId: 2 }))).toEqual([["a.txt", 1, 0]]);
     });
+
+    test("145. a conflict a turn leaves with a sub-agent running, which settles it or gives it up before the next turn: that turn is told the settling from the file as the commit had it, never Git's block", async () => {
+        for (const how of ["settled", "given up"] as const) {
+            const { cwd, snapshots, ten } = await mergeStopped();
+            snapshots.backgroundSince = () => true;
+            if (how === "settled") {
+                write(cwd, "r.txt", ten(["TURN 5", "SIDE 5"]));
+                git(cwd, ["add", "-A"]);
+                git(cwd, ["commit", "-q", "--no-edit"]);
+            } else git(cwd, ["merge", "--abort"]);
+            await snapshots.begin(2, "its report");
+            await snapshots.end();
+            for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+                const [two, session] = [await s.changes({ scope: "turn", turnId: 2 }), await s.changes({ scope: "session" })];
+                expect([how, counts(two), counts(session), conflictNotes(session)]).toEqual([how, how === "settled" ? [["r.txt", 1, 0]] : [], [["r.txt", 1, how === "settled" ? 0 : 1]], []]);
+            }
+        }
+    });
 });

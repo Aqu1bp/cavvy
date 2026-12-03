@@ -130,6 +130,13 @@ export interface SnapshotTurn {
     stuck?: Stuck;
     /** The turn before's (`turn`), as this one began. */
     stuckAtStart?: Stuck & { turn: number };
+    /**
+     * Its start is where the turn before ended, not the folder as its prompt found it (open): this is that folder,
+     * which a rewind to before the prompt puts back (restorePoint).
+     */
+    prompted?: { tree: string; skipped: Record<string, string>; skippedStamps?: Record<string, string> };
+    /** The folder's files were put back after it ended (a rewind's restore, its Undo): the next turn begins from the folder as it is. */
+    putBackAfter?: true;
     /** What it changed on its own, kept once worked out (TurnOwn): its card, its Turn N, and its part of the session's view. */
     own?: TurnOwn;
 }
@@ -230,7 +237,10 @@ function overridden(parts: readonly { id?: number; over?: TurnOwn["over"] }[]): 
  * begins (`under`: the commit being merged then; `rebasing`: a rebase is). The files Git couldn't merge are all those
  * since it stopped: one settled and staged in a turn between is no longer in Git's list, and is the stop's still.
  */
-function stopsCarried(before: SnapshotTurn | undefined, under: string | undefined, rebasing: boolean, unmerged?: readonly string[]): Pick<SnapshotTurn, "mergeAtStart" | "rebaseAtStart" | "stuckAtStart"> {
+function stopsCarried(before: SnapshotTurn | undefined, under: string | undefined, rebasing: boolean, unmerged?: readonly string[], asLeft = false): Pick<SnapshotTurn, "mergeAtStart" | "rebaseAtStart" | "stuckAtStart"> {
+    // A turn that begins where the one before ended (open) begins with whatever that one left stopped, whatever has
+    // become of it since: what ended it is this turn's.
+    if (asLeft) [under, rebasing, unmerged] = [before?.merging?.with, !!before && (!!before.rebasing || !!(before.rebaseAtStart && !before.concludes)), undefined];
     const all = (...lists: (readonly string[] | undefined)[]) => [...new Set(lists.flatMap((l) => l ?? []))].slice(0, MAX_UNMERGED);
     const merging = before?.merging && under === before.merging.with ? before.merging : undefined;
     const same = merging && before!.mergeAtStart?.with === merging.with ? before!.mergeAtStart : undefined;
@@ -980,6 +990,8 @@ export class TurnSnapshots {
                 for (const k of ["rebaseAtStart", "concludes"] as const) if (r[k] !== undefined && !validStops(r[k])) delete r[k];
                 if (r.stuck !== undefined && !validStuck(r.stuck)) delete r.stuck;
                 if (r.stuckAtStart !== undefined && !(validStuck(r.stuckAtStart) && Number.isSafeInteger(r.stuckAtStart.turn))) delete r.stuckAtStart;
+                if (r.putBackAfter !== undefined && r.putBackAfter !== true) delete r.putBackAfter;
+                if (r.prompted !== undefined && !(r.start.tree && this.validCapture({ ...r.start, ...r.prompted }))) delete r.prompted;
                 // An answer that can't be read is worked out again (and kept again).
                 if (r.own !== undefined && !(r.end?.tree && validOwn(r.own))) delete r.own;
                 this.turns.set(r.id, { ...r, version: 2 });
@@ -1858,6 +1870,26 @@ export class TurnSnapshots {
     }
     private warmed = false;
 
+    /**
+     * The folder's files were put back (a rewind's restore, its Undo): the next turn begins from the folder as it is,
+     * whoever ran meanwhile. Kept with the turn before it (the last that has ended), so after a restart too. Not while
+     * a turn is open: that turn's end is taken after it.
+     */
+    restored() {
+        const last = this.active ? undefined : [...this.unrecorded.values()].at(-1) ?? this.list().at(-1);
+        if (!last?.end || last.putBackAfter) return;
+        last.putBackAfter = true;
+        // (One whose end isn't recorded yet is saved, with this, once it is: finish.)
+        if (!this.unrecorded.has(last.id)) this.persist(last);
+    }
+
+    /** The folder as a turn's prompt found it: what a rewind to before the prompt puts back. */
+    restorePoint(turn: SnapshotTurn): TurnCapture {
+        if (!turn.prompted) return turn.start;
+        const { skippedStamps: _, ...start } = turn.start;
+        return { ...start, ...turn.prompted };
+    }
+
     /** As `begin`, from what `prepare` captured. */
     beginWith(id: number, prompt: string, captured: TurnCapture | undefined): Promise<void> {
         this.takeReached();
@@ -1887,8 +1919,11 @@ export class TurnSnapshots {
         // as they were then (the other worktrees as they are now). Not after a turn that was rewound: the folder was
         // put back since.
         let startedAt = Date.now();
-        const was = closing ? undefined : prior;
+        const was = closing || prior?.putBackAfter ? undefined : prior;
+        let prompted: SnapshotTurn["prompted"];
         if (was?.end?.tree && was.endedAt !== undefined && !was.rewound && !was.end.incomplete && !captured.incomplete && captured.tree && was.end.root === captured.root && this.backgroundSince?.(was.endedAt)) {
+            // (The folder as the prompt found it is what a rewind to before it puts back.)
+            prompted = { tree: captured.tree, skipped: captured.skipped, ...(captured.skippedStamps ? { skippedStamps: captured.skippedStamps } : {}) };
             const { tree, skipped, skippedStamps, reflog } = structuredClone(was.end);
             Object.assign(captured, { tree, skipped });
             if (skippedStamps) captured.skippedStamps = skippedStamps;
@@ -1902,8 +1937,8 @@ export class TurnSnapshots {
         delete captured.alsoHere;
         delete captured.ownEdits;
         delete captured.notOurs;
-        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt, start: captured, ...stopsCarried(closing ?? before, under, rebasing, unmerged) };
-        if (unrecorded && unrecorded !== closing) this.owed.set(unrecorded.id, { to: id, under, rebasing, unmerged });
+        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt, start: captured, ...(prompted ? { prompted } : {}), ...stopsCarried(closing ?? before, under, rebasing, unmerged, !!prompted) };
+        if (unrecorded && unrecorded !== closing) this.owed.set(unrecorded.id, { to: id, under, rebasing, unmerged, asLeft: !!prompted });
         this.persist(this.active);
         this.listenForWarming();
     }
@@ -2065,7 +2100,7 @@ export class TurnSnapshots {
     /** Turns that have ended and aren't recorded yet (close, finish), oldest first. */
     private unrecorded = new Map<number, SnapshotTurn>();
     /** By such a turn: the one begun meanwhile (`to`), and what was under way as it began (stopsCarried). */
-    private owed = new Map<number, { to: number; under?: string; rebasing: boolean; unmerged?: string[] }>();
+    private owed = new Map<number, { to: number; under?: string; rebasing: boolean; unmerged?: string[]; asLeft: boolean }>();
 
     private async finish(turn: SnapshotTurn) {
         try {
@@ -2077,7 +2112,7 @@ export class TurnSnapshots {
             this.owed.delete(turn.id);
             const next = owed && (this.active?.id === owed.to ? this.active : this.unrecorded.get(owed.to));
             if (next && !this.stopped) {
-                Object.assign(next, stopsCarried(turn, owed.under, owed.rebasing, owed.unmerged));
+                Object.assign(next, stopsCarried(turn, owed.under, owed.rebasing, owed.unmerged, owed.asLeft));
                 if (next === this.active && (next.mergeAtStart || next.rebaseAtStart || next.stuckAtStart)) this.persist(next);
             }
         }
