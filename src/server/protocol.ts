@@ -9,6 +9,28 @@ import type { DiagnosticReport } from "../lsp/diagnostics";
 import type { BackgroundTaskInfo } from "../backends/live/info";
 
 export type { BackgroundTaskInfo } from "../backends/live/info";
+import type {
+    GhActor,
+    GhCheckLog,
+    GhContext,
+    GhDiffRange,
+    GhGuideState,
+    GhIssueAction,
+    GhIssueDetail,
+    GhIssueListPage,
+    GhIssueTemplate,
+    GhIssueWorktree,
+    GhLabel,
+    GhNewIssue,
+    GhPrAction,
+    GhPrDetail,
+    GhPrDiff,
+    GhPrListPage,
+    GhSavedView,
+    GhSignIn,
+    GhViewedState,
+} from "../github/types";
+export type * from "../github/types";
 
 /**
  * How a request to stop a background task went: stopped by it, not confirmed in time, refused, can't be stopped
@@ -2075,6 +2097,14 @@ export interface WatchInfo {
     detail?: string;
 }
 
+/** Where a `github.*` call goes: the folder (its machine; `sessionId` routes it as for git.*) and the repository. */
+export interface GhWhere {
+    cwd: string;
+    sessionId?: string;
+    /** "owner/name": one of GhContext.repos. */
+    repo: string;
+}
+
 export interface GitPrInfo {
     number: number;
     url: string;
@@ -2571,7 +2601,13 @@ export type ServerEvent =
      */
     | { type: "theme.apply"; id: string | null; entry?: ThemeEntry; request: string; replaced?: ThemeReplaced }
     /** The desktop app's update state changed: a check finished, an update started, moved on or ended. */
-    | { type: "app.update"; info: AppUpdateInfo };
+    | { type: "app.update"; info: AppUpdateInfo }
+    /** A pull request a window watches (github.prWatch) changed: what it is now, to the windows watching it. */
+    | { type: "github.pr"; cwd: string; repo: string; number: number; detail: GhPrDetail }
+    /** A review guide moved on (a stop written, done, failed), to the windows that asked for it. */
+    | { type: "github.guide"; cwd: string; repo: string; number: number; head: string; state: GhGuideState }
+    /** A sign-in started with github.signIn finished, or gave up (`signedIn` false). */
+    | { type: "github.auth"; cwd: string; signedIn: boolean; login?: string };
 
 // ---------------------------------------------------------------------------
 // Requests
@@ -2964,6 +3000,49 @@ export interface Methods {
     "git.pullRequests": { params: { cwd: string; sessionId?: string }; result: GitPrListInfo };
     /** Pull request `pr` (#123, 123 or its URL) checked out in a worktree of its own. */
     "git.prWorktree": { params: { cwd: string; sessionId?: string; pr: string }; result: GitPrWorktree };
+    /**
+     * GitHub pull requests and issues (docs/pull-requests.md; src/github, src/server/github-rpc.ts). All of them go
+     * to the folder's machine and run its `gh`, signed in as its user. Failures carry a GhErrorCode.
+     */
+    /** The folder's GitHub repositories, the signed-in login and its permission: the page asks first. */
+    "github.context": { params: { cwd: string; sessionId?: string }; result: GhContext };
+    /** A sign-in from the page, without a session: the device code to show, then a `github.auth` event. */
+    "github.signIn": { params: { cwd: string; sessionId?: string }; result: GhSignIn };
+    /** The saved views (built-in ones included, hidden ones marked), for every repository. */
+    "github.views": { params: Record<string, never>; result: GhSavedView[] };
+    /** Adds or replaces (by id) a view; a built-in one only changes `hidden`. */
+    "github.saveView": { params: { view: GhSavedView }; result: GhSavedView[] };
+    "github.deleteView": { params: { id: string }; result: GhSavedView[] };
+    /** A page of the repository's pull requests matching `query` (a view's), newest updated first. */
+    "github.prs": { params: GhWhere & { query: string; after?: string }; result: GhPrListPage };
+    "github.pr": { params: GhWhere & { number: number }; result: GhPrDetail };
+    /**
+     * The pull request's diff at `head` (stale if it can't be had). As session.gitChanges: `lines` caps the reply
+     * (later files come `deferred`), `path` is one file, `full` that file with every line as context.
+     */
+    "github.prDiff": { params: GhWhere & { number: number; head: string; range?: GhDiffRange; path?: string; full?: boolean; lines?: number; ignoreWhitespace?: boolean }; result: GhPrDiff };
+    /** While a window shows the pull request (`on`), `github.pr` events bring it up to date; off when it's hidden or left. */
+    "github.prWatch": { params: GhWhere & { number: number; on: boolean }; result: null };
+    /** Does it, and answers with the pull request as it is after. */
+    "github.prAction": { params: GhWhere & { number: number; action: GhPrAction }; result: GhPrDetail };
+    /** Marks a file viewed (or not) in GitHub's own record, the one github.com shows. */
+    "github.prViewed": { params: GhWhere & { number: number; path: string; viewed: boolean }; result: { path: string; viewed: GhViewedState } };
+    /** `check`: GhCheck.id. */
+    "github.checkLog": { params: GhWhere & { check: string; tail?: number }; result: GhCheckLog };
+    "github.candidates": { params: GhWhere & { kind: "reviewers" | "assignees"; query: string; number?: number }; result: GhActor[] };
+    "github.labels": { params: GhWhere & { query?: string }; result: GhLabel[] };
+    /** The review guide for `head`, or the latest for an earlier head (stale), and whether one is being written. */
+    "github.guide": { params: GhWhere & { number: number; head: string }; result: GhGuideState };
+    /** Starts writing one for `head` (or answers with the one being written); `github.guide` events follow. */
+    "github.writeGuide": { params: GhWhere & { number: number; head: string }; result: GhGuideState };
+    "github.cancelGuide": { params: GhWhere & { number: number }; result: null };
+    "github.issues": { params: GhWhere & { query: string; after?: string }; result: GhIssueListPage };
+    "github.issue": { params: GhWhere & { number: number }; result: GhIssueDetail };
+    "github.createIssue": { params: GhWhere & GhNewIssue; result: GhIssueDetail };
+    "github.issueAction": { params: GhWhere & { number: number; action: GhIssueAction }; result: GhIssueDetail };
+    "github.issueTemplates": { params: GhWhere; result: GhIssueTemplate[] };
+    /** A worktree on a new branch for the issue, for a new session there (as git.prWorktree). */
+    "github.issueWorktree": { params: GhWhere & { number: number }; result: GhIssueWorktree };
     "session.gitPublishInfo": { params: { id: string }; result: GitPublishInfo };
     "session.gitPublish": { params: { id: string } & GitPublishRequest; result: { pr?: GitPrInfo; created?: true } };
     "session.gitPrState": { params: { id: string }; result: { pr?: GitPrInfo } };
