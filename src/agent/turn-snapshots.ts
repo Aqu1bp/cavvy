@@ -18,7 +18,7 @@ import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
 import { MAX_DIFF_INPUT, textOf } from "../server/diffs";
 import type { GitChangesInfo, GitFileDiff, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, eachLimited, folderReflogMark, holderOf, MAX_PLACES, isConflictNote, NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE, NOTE_UNREAD, noteConflict, placeBaselines, rebaseUnderWay, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { changedSince, eachLimited, madeAt, folderReflogMark, holderOf, MAX_PLACES, isConflictNote, NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE, NOTE_UNREAD, noteConflict, placeBaselines, rebaseUnderWay, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
 import { classifyReflogMoves, diffTreeEntries, entriesAt, isAncestor, rebaseBegun, rebaseLeftOpen, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type Merging, type MoveKind, type ReflogEntry, type Stopped, type ResetDecision } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
@@ -2400,7 +2400,14 @@ export class TurnSnapshots {
             // files changed since. A new one it only moved into is another's (made by another session meanwhile).
             // Not marked as it began (past MAX_PLACES): there already if it was listed then, else new; no telling, not looked at.
             const listedThen = this.listedAt.get(start);
-            const wasOf = (w: Worktree) => (w.path in before ? before[w.path] : !listedThen ? UNKNOWN : listedThen.has(w.path) ? THERE : undefined);
+            const listedOf = (w: Worktree) => (w.path in before ? before[w.path] : !listedThen ? UNKNOWN : listedThen.has(w.path) ? THERE : undefined);
+            // One not listed then that its own reflog says was there before the turn began (a start that took an older list
+            // again) was there all the same: what was committed there before isn't the turn's. Git stamps it to the second:
+            // made in the second the turn began, it may be the turn's own.
+            const unlisted = candidates.filter((w) => listedOf(w) === undefined && wrote.has(w.path) && !made.has(w.path));
+            const madeAts = await eachLimited(unlisted, 4, (w) => madeAt(w).catch(() => undefined));
+            const older = new Set(unlisted.filter((_, i) => madeAts[i] !== undefined && madeAts[i]! < Math.floor(this.active!.startedAt / 1000)).map((w) => w.path));
+            const wasOf = (w: Worktree) => (older.has(w.path) ? THERE : listedOf(w));
             const changed = await eachLimited(candidates, 4, async (w) => {
                 const was = wasOf(w), now = after[w.path];
                 if (was === UNKNOWN || now === UNKNOWN) return false;
@@ -3559,7 +3566,17 @@ export class TurnSnapshots {
 
     private async captureBy(ending: boolean, quiet: boolean, deadline: number): Promise<TurnCapture | undefined> {
         const same = await this.unchanged(quiet, ending);
-        if (same) return same;
+        if (same) {
+            // The worktrees as they are now all the same: the folder's watch doesn't see one made outside it (only Git's
+            // own files change in it), and a turn takes one not listed as it began for one it made. No git while nothing
+            // that decides them changed. Where git can't say, the list as it was.
+            const listed = this.root && this.worktreesListed ? await worktreeListOf(this.root).get(this.root, deadline).catch(() => undefined) : undefined;
+            if (listed && this.root) {
+                this.worktrees = nearby(listed, this.root);
+                this.nested = insideRoot(this.worktrees, this.root);
+            }
+            return same;
+        }
         this.lookedCount++;
         let genAtStart: number | undefined;
         const started = Date.now();

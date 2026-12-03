@@ -19,7 +19,7 @@ const { gitBranches, gitCreateBranch, gitFetch, gitPull, gitReason, gitSwitch, g
 
 const realGit = Bun.which("git")!;
 function git(cwd: string, ...args: string[]) {
-    const r = Bun.spawnSync([realGit, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const r = Bun.spawnSync([realGit, ...args], { cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
     return r.stdout.toString().trim();
 }
