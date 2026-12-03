@@ -768,15 +768,14 @@ export class Engine {
             dir: join(cavvyHome(), "github", "guides"),
             log: (m) => this.o.log?.(m),
             model: async (cwd) => {
-                // None among the models as last listed: listed again first (a provider connected since isn't in them).
-                const model = pick(cwd) ?? (await this.refreshListings(true).then(() => pick(cwd)));
+                const model = pick(cwd);
                 if (!model) return undefined;
                 // A provider that's gone (signed out, turned off) can't write one.
                 if (!(await clientFor(model.provider).then(() => true, () => false))) return undefined;
                 return { ref: modelRef(model), name: model.name ?? model.id };
             },
             complete: async (cwd, req) => {
-                const model = pick(cwd) ?? (await this.refreshListings(true).then(() => pick(cwd)));
+                const model = pick(cwd);
                 const none = () => ghError("no_model", "Choose a model in Settings to write guides.");
                 if (!model) throw none();
                 const client = await clientFor(model.provider).catch(() => {

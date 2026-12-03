@@ -1272,7 +1272,11 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
             const next = (i: number) => {
                 if (stopped) return;
                 if (i >= STOPS.length) return void (writing.delete(x.number), guideEvent(x, { status: "ready", model: "mock:mock-opus", guide: guideFor(x, [...partial]) }));
-                partial.push({ ...STOPS[i]!, id: `s${i + 1}`, spots: STOPS[i]!.spots.filter((s) => x.files.some((f) => f.path === s.path)) });
+                // Its own places where the pull request has those files; else one of its own, further down each stop
+                // (so a long one's stops reach the files that aren't drawn until they're gone to).
+                const own = STOPS[i]!.spots.filter((s) => x.files.some((f) => f.path === s.path));
+                const far = x.files[Math.min(x.files.length - 1, Math.round(((i + 1) * (x.files.length - 1)) / STOPS.length))];
+                partial.push({ ...STOPS[i]!, id: `s${i + 1}`, spots: own.length || !far ? own : [{ path: far.path, start: 2, end: 3 }] });
                 guideEvent(x, { ...base, partial: [...partial] });
                 setTimeout(() => next(i + 1), 1300);
             };
