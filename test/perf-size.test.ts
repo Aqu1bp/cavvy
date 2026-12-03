@@ -87,9 +87,9 @@ const settledHeap = async () => {
  *   of Cavvy's own models, 11.4 MB for a Claude Code one. Three such samples of five failed the check on CI.
  * - A closed session was still there after 2 s, 5 readings of 10 on CI (#439): a compile the JIT had finished but not
  *   put in place held what the session's code ran on (DFG::Plan keeps an OSR entry's values, and the collector marks
- *   every plan in its worklist). Only JS running puts it in place, so waiting didn't help (14 to 45 s). Bun.shrink()
- *   does, once this job is over: it deletes all compiled code, finishing the plans first. Before both readings, so
- *   neither has compiled code in it.
+ *   every plan in its worklist). JS reaching a tier-up check puts it in place, so waiting didn't help (14 to 45 s).
+ *   Bun.shrink() asks for the same, once this job is over: it deletes all compiled code, finishing the plans first
+ *   (unless a collection is under way then). Asked before both readings alike.
  * Waited for at most WAIT_GONE_MS, and whether it went is said with the reading (`gone`): a reading with it in says
  * nothing was kept.
  */
