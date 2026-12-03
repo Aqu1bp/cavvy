@@ -7,6 +7,9 @@ import { findRecipe, SIGN_IN_RECIPES } from "../agent/sign-in-recipes";
 import { ghError } from "./gh";
 import type { GhSignIn } from "./types";
 
+/** Where a device code is entered for github.com (gh 2.103 prints it after the code). */
+const DEVICE_PAGE = "https://github.com/login/device";
+
 type Done = (r: { signedIn: boolean; login?: string }) => void;
 
 export interface GhAuthDeps {
@@ -57,7 +60,8 @@ export class GhAuth {
                     stop.abort();
                     return;
                 }
-                if (v.step === "code" && v.code) once({ signedIn: false, code: v.code, ...(v.url ? { url: v.url } : {}) });
+                // gh prints the code a line before the page's address: the page is github.com's device page, so it's sent with the code.
+                if (v.step === "code" && v.code) once({ signedIn: false, code: v.code, url: v.url ?? DEVICE_PAGE });
                 else if (v.step === "browser" && v.url && !v.busy) once({ signedIn: false, url: v.url });
                 else if ((v.ended && v.error) || v.step === "command") {
                     once(v.step === "command" ? ghError("gh_missing", "GitHub needs the GitHub CLI.") : ghError("gh", v.error!));
