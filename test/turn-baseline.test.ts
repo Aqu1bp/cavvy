@@ -3700,4 +3700,91 @@ describe("table of cases — all four surfaces agree", () => {
         const turn = await snapshots.changes({ scope: "turn", turnId: 1 });
         expect([counts(turn), turn.files.map((f) => f.pieces?.map((x) => x.label)), marks(turn)]).toEqual([[["a.txt", 2, 0], ["b.txt", 1, 0]], [["On two", "In the folder"], ["On two"]], { "b.txt": "changed" }]);
     });
+
+    test("130. a line uncommitted before the turn, taken out by its commit, then a commit on a branch made elsewhere and back: the removal is in the folder, the line on the branch", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\na3\n", "b.txt": "b1\n" });
+        git(cwd, ["branch", "other"]);
+        write(cwd, "a.txt", "a1\na2\nby hand\na3\n");
+        await snapshots.begin(1, "take the line out, commit, a commit on a branch off other, back");
+        write(cwd, "a.txt", "a1\na2\na3\n");
+        write(cwd, "b.txt", "b1\nt\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "t"]);
+        git(cwd, ["switch", "-q", "other"]);
+        git(cwd, ["switch", "-q", "-c", "second"]);
+        write(cwd, "a.txt", "a1\na2\na3\nsecond\n");
+        git(cwd, ["commit", "-q", "-am", "Second"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.end();
+        // Its commit on main would have held the person's line had it written nothing: the folder is without it.
+        const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 1], ["b.txt", 1, 0]], added: 2, removed: 1 });
+        expect(turnFull.files[0]!.pieces).toEqual([{ label: "On second", hunks: 1, added: 1, removed: 0 }, { label: "In the folder", hunks: 1, added: 0, removed: 1 }]);
+        expect(sessionFull.files[0]!.pieces?.map((x) => [x.label, x.added, x.removed])).toEqual([["Turn 1, on second", 1, 0], ["Turn 1", 0, 1]]);
+        expect([marks(turnFull), marks(sessionFull)]).toEqual([{ "a.txt": "changed" }, { "a.txt": "changed" }]);
+    });
+
+    test("131. the same, with the folder's branch ahead of the one the branch is made from, and the folder left there: the turn tells the removal as on the folder's branch, the line on the new one", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\na3\n", "b.txt": "b1\n" });
+        git(cwd, ["branch", "other"]);
+        write(cwd, "a.txt", "main\na1\na2\na3\n");
+        git(cwd, ["commit", "-q", "-am", "Ahead"]);
+        write(cwd, "a.txt", "main\na1\na2\nby hand\na3\n");
+        await snapshots.begin(1, "take the line out, commit, a commit on a branch off other, stay on other");
+        write(cwd, "a.txt", "main\na1\na2\na3\n");
+        write(cwd, "b.txt", "b1\nt\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "t"]);
+        git(cwd, ["switch", "-q", "other"]);
+        git(cwd, ["switch", "-q", "-c", "second"]);
+        write(cwd, "a.txt", "a1\na2\na3\nsecond\n");
+        git(cwd, ["commit", "-q", "-am", "Second"]);
+        git(cwd, ["switch", "-q", "other"]);
+        await snapshots.end();
+        // Not one piece on `second` with both: the line was never there to be taken out.
+        const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 1], ["b.txt", 1, 0]], added: 2, removed: 1, setAside: "Excludes changes from 2 branch switches." });
+        expect(turnFull.files[0]!.pieces).toEqual([{ label: "On main", hunks: 1, added: 0, removed: 1 }, { label: "On second", hunks: 1, added: 1, removed: 0 }]);
+        // This session joins a turn's two where Git can take the one out of the other's start (as for two turns).
+        expect(sessionFull.files[0]!.pieces?.map((x) => [x.label, x.added, x.removed])).toEqual([["On second", 1, 1]]);
+        expect(turnFull.files[1]!.pieces?.map((x) => x.label)).toEqual(["On main"]);
+    });
+
+    test("132. a line uncommitted before the turn and taken out by it, in shapes around 130's: where the removal is, and how many pieces", async () => {
+        type Shape = { commit?: boolean; away?: "back" | "branch" | "stay"; files: [string, number, number][]; pieces: (string[] | undefined)[]; setAside?: string };
+        const shapes: Record<string, Shape> = {
+            // Not committed before leaving: the commit on `second` would have taken the line had the turn written nothing (as 52).
+            "not committed, a branch off other": { away: "branch", files: [["a.txt", 1, 1], ["b.txt", 1, 0]], pieces: [["On second"], ["On second"]], setAside: "Excludes changes from a branch switch." },
+            "taken out only": { files: [["a.txt", 0, 1]], pieces: [undefined] },
+            "with a commit of another file": { commit: true, files: [["a.txt", 0, 1], ["b.txt", 1, 0]], pieces: [undefined, undefined] },
+            "with a switch away and back": { commit: true, away: "back", files: [["a.txt", 0, 1], ["b.txt", 1, 0]], pieces: [undefined, undefined] },
+            "with a branch made, committed on and stayed on": { commit: true, away: "stay", files: [["a.txt", 1, 1], ["b.txt", 1, 0]], pieces: [undefined, undefined] },
+        };
+        for (const [name, shape] of Object.entries(shapes)) {
+            const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\na3\n", "b.txt": "b1\n" });
+            git(cwd, ["branch", "other"]);
+            write(cwd, "a.txt", "a1\na2\nby hand\na3\n");
+            await snapshots.begin(1, name);
+            write(cwd, "a.txt", "a1\na2\na3\n");
+            if (shape.files.length > 1) write(cwd, "b.txt", "b1\nt\n");
+            if (shape.commit) {
+                git(cwd, ["add", "-A"]);
+                git(cwd, ["commit", "-q", "-m", "t"]);
+            }
+            if (shape.away === "back") {
+                git(cwd, ["switch", "-q", "other"]);
+                git(cwd, ["switch", "-q", "main"]);
+            } else if (shape.away) {
+                if (shape.away === "branch") git(cwd, ["switch", "-q", "other"]);
+                git(cwd, ["switch", "-q", "-c", "second"]);
+                write(cwd, "a.txt", "a1\na2\na3\nsecond\n");
+                git(cwd, ["add", "-A"]);
+                git(cwd, ["commit", "-q", "-m", "Second"]);
+                if (shape.away === "branch") git(cwd, ["switch", "-q", "main"]);
+            }
+            await snapshots.end();
+            const added = shape.files.reduce((n, f) => n + f[1], 0), removed = shape.files.reduce((n, f) => n + f[2], 0);
+            const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: shape.files, added, removed, ...(shape.setAside ? { setAside: shape.setAside } : {}) });
+            expect([name, turnFull.files.map((f) => f.pieces?.map((x) => x.label))]).toEqual([name, shape.pieces]);
+            expect([name, sessionFull.files.map((f) => f.pieces?.length ?? 1)]).toEqual([name, shape.pieces.map((x) => x?.length ?? 1)]);
+        }
+    });
 });
