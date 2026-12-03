@@ -16,7 +16,8 @@ import { machineById, openSession, splitKey, type OpenSession } from "../state/a
 import type { MachineStatus } from "../state/machine";
 import { Store, useStore } from "../state/store";
 import { fileKey, listing, load, loadFile, type Place, type Row, type Scope } from "../git/changes";
-import { Counts, fileDetail } from "../git/FileRow";
+import { pieceDiffs, SINCE } from "../git/review";
+import { Counts, fileDetail, PieceLabel } from "../git/FileRow";
 import { Button } from "../ui/Button";
 import { DiffLineRow } from "../ui/Diff";
 import { NAV, NavBar } from "../ui/NavBar";
@@ -28,7 +29,7 @@ import { font, hairline, usePalette, type Palette } from "../ui/theme";
 import { ChevronLeft, ChevronRight, X } from "../ui/icons";
 
 const IDLE = new Store<MachineStatus>({ phase: "off", attempt: 0 });
-const SCOPES: Scope[] = ["uncommitted", "branch", "last-turn", "turn", "cavvy"];
+const SCOPES: Scope[] = ["session", "uncommitted", "branch", "last-turn", "turn", "cavvy"];
 
 export default function DiffScreen() {
     const q = useLocalSearchParams<{ key: string; scope?: string; file?: string; base?: string; turn?: string; worktree?: string }>();
@@ -63,8 +64,8 @@ function Away({ text, onRetry }: { text: string; onRetry?: () => void }) {
     );
 }
 
-/** A row of the diff: a line, or the gap between two of its parts. */
-type DRow = { gap: true; at: number } | { gap?: undefined; l: DiffLine };
+/** A row of the diff: a line, the gap between two of its parts, or the label over one of its pieces. */
+type DRow = { gap: true; at: number } | { gap?: undefined; piece: string; added: number; removed: number; note?: string } | { gap?: undefined; piece?: undefined; l: DiffLine };
 
 function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string }) {
     const p = usePalette();
@@ -103,16 +104,25 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
     const rows = useMemo<DRow[]>(() => {
         if (!f) return [];
         const out: DRow[] = [];
-        f.hunks.forEach((h, hi) => {
-            if (hi > 0 || h.oldStart > 1) out.push({ gap: true, at: h.newStart });
-            for (const line of h.lines) out.push({ l: line });
-        });
+        const lines = (hunks: Row["hunks"]) =>
+            hunks.forEach((h, hi) => {
+                if (hi > 0 || h.oldStart > 1) out.push({ gap: true, at: h.newStart });
+                for (const line of h.lines) out.push({ l: line });
+            });
+        // Kept apart, each under its label, as the desktop's reader draws them.
+        const pieces = pieceDiffs(f);
+        if (pieces)
+            for (const pc of pieces) {
+                out.push({ piece: pc.label, added: pc.diff.added, removed: pc.diff.removed, ...(pc.diff.note ? { note: pc.diff.note } : {}) });
+                lines(pc.diff.hunks);
+            }
+        else lines(f.hunks);
         return out;
     }, [f]);
     // The numbers' column, as wide as the longest number in the file.
     const gutter = useMemo(() => {
         let most = 0;
-        for (const r of rows) if (!r.gap) most = Math.max(most, r.l.a ?? 0, r.l.b ?? 0);
+        for (const r of rows) if ("l" in r) most = Math.max(most, r.l.a ?? 0, r.l.b ?? 0);
         return String(most).length * 7.3 + 14;
     }, [rows]);
 
@@ -151,7 +161,7 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
             ) : (
                 <ActivityIndicator color={p.fg3} style={{ padding: 40 }} />
             );
-    else if (f?.note) empty = note(f.note);
+    else if (f?.note && !f.pieces?.length) empty = note(f.note);
     else if (f && !f.hunks.length) empty = note("No lines changed.");
 
     return (
@@ -184,6 +194,11 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
                                 <T v="meta" tone="fg3" numberOfLines={1} style={{ flexShrink: 1 }}>
                                     {fileDetail(shown)}
                                 </T>
+                                {shown.since ? (
+                                    <T v="meta" weight="600" tone="warn" numberOfLines={1}>
+                                        {SINCE[shown.since]}
+                                    </T>
+                                ) : null}
                                 <Counts added={shown.added} removed={shown.removed} />
                             </>
                         ) : undefined
@@ -208,7 +223,18 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
 }
 
 const DiffRow = memo(function DiffRow({ r, p }: { r: DRow; gutter: number; p: Palette }) {
-    if (r.gap)
+    if ("piece" in r && r.piece !== undefined)
+        return (
+            <View>
+                <PieceLabel label={r.piece} added={r.added} removed={r.removed} p={p} />
+                {r.note ? (
+                    <T v="small" tone="fg3" style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
+                        {r.note}
+                    </T>
+                ) : null}
+            </View>
+        );
+    if (!("l" in r))
         return (
             <View accessibilityLabel={`Line ${r.at}`} style={{ backgroundColor: p.well, paddingVertical: 4 }}>
                 <View style={{ backgroundColor: p.fill1, paddingVertical: 3, paddingLeft: 73 }}>

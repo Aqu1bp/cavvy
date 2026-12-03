@@ -7,6 +7,7 @@ import { CHANGE_WORD, dirOf, nameOf } from "../../../gui/src/lib/inspector";
 import { T, type TProps } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { changeOf, countsText, type Row } from "./changes";
+import type { Palette } from "../ui/theme";
 
 /** "+12 −3", each side in its colour, only the sides that changed. */
 export function Counts({ added, removed, v = "meta", mono = true }: { added?: number; removed?: number; v?: TProps["v"]; mono?: boolean }) {
@@ -70,3 +71,15 @@ export const FileRow = memo(function FileRow({ f, onOpen }: { f: Row; onOpen: (f
         </Tap>
     );
 });
+
+/** A piece's label over its lines ("Turn 2", "On feature/x"), with its counts. */
+export function PieceLabel({ label, added, removed, p }: { label: string; added: number; removed: number; p: Palette }) {
+    return (
+        <View accessible accessibilityLabel={[label, countsText(added, removed)].filter(Boolean).join(", ")} style={{ flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: p.fill1, paddingVertical: 6, paddingLeft: 16, paddingRight: 16 }}>
+            <T v="meta" weight="600" tone="fg2" numberOfLines={1} style={{ flexShrink: 1 }}>
+                {label}
+            </T>
+            <Counts added={added} removed={removed} />
+        </View>
+    );
+}

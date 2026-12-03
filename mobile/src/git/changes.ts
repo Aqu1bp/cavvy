@@ -12,6 +12,7 @@ import { coalesce, type Slot } from "@shared/coalesce";
 import { plural } from "../../../gui/src/lib/format";
 import type { OpenSession } from "../state/app";
 import { Store } from "../state/store";
+import { refusesScope, sessionShownBy } from "./review";
 
 /** The views: git's, or only what Cavvy's edit tools did. */
 export type Scope = GitScope | "cavvy";
@@ -23,9 +24,11 @@ export interface Place {
     turnId?: number;
     /** Another worktree being read (the one the agent works in); the session's own folder when unset. */
     worktree?: string;
+    /** Only the counts and a few files (the menu's count): kept apart from the full list. */
+    summary?: boolean;
 }
 
-export type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken">>;
+export type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "since" | "pieces" | "between">>;
 
 /** A file here: by its handle when its name was shown redacted (two can show the same name), else by name. */
 export const fileKey = (f: Row) => f.pathToken ?? f.path;
@@ -43,25 +46,28 @@ export interface Listing {
     at: number;
 }
 
-/** The views' names, as the desktop's menu has them (gui/src/lib/review-stack.ts). */
-export const VIEW_LABEL: Record<Exclude<Scope, "turn">, string> = {
-    session: "This session",
-    uncommitted: "Uncommitted",
-    branch: "Branch",
-    commit: "Commit",
-    "last-turn": "Last turn",
-    cavvy: "This session",
-};
 
 /** A view's words for nothing changed, as the desktop's reader says it. */
 export function emptyLine(scope: Scope, a: Answer | undefined): string {
-    if (scope === "cavvy") return a?.tracked === false ? "Not saved yet" : "No changes";
+    if (scope === "cavvy") return a?.tracked === false ? "Not saved yet" : "No changes yet";
     if (scope === "branch") return `No changes vs ${a?.base?.ref ?? "its base"}`;
     if (scope === "turn" || scope === "last-turn") return a?.incomplete ? "Snapshot incomplete" : "No changes in this turn";
+    if (scope === "session") return a?.incomplete ? "Snapshot incomplete" : "No changes in this session";
     return "No changes";
 }
 
-const placeKey = (sessionKey: string, p: Place) => `${sessionKey}\n${JSON.stringify([p.scope, p.base ?? null, p.turnId ?? null, p.worktree ?? null])}`;
+const placeKey = (sessionKey: string, p: Place) => `${sessionKey}\n${JSON.stringify([p.scope, p.base ?? null, p.turnId ?? null, p.worktree ?? null, p.summary ? 1 : 0])}`;
+
+/** The desktop's default (Settings → Review → Ignore whitespace), which the phone has no setting for. */
+export const IGNORE_WHITESPACE = true;
+
+/**
+ * Whether each session's This session view has something to show, as its machine last said (GitChangesInfo.sessionShown),
+ * by session key. One that never says (an older machine, which can't show it) leaves it unset: the phone keeps to
+ * Uncommitted there and doesn't offer the view.
+ */
+export const sessionShown = new Store<Record<string, boolean | undefined>>({});
+const setShown = (key: string, shown: boolean | undefined) => sessionShown.get()[key] !== shown && sessionShown.set((all) => ({ ...all, [key]: shown }));
 
 /** Listings kept: those on screen and a few more. Each holds its files' hunks. */
 const KEPT = 8;
@@ -110,9 +116,15 @@ export function load(s: OpenSession, place: Place): Promise<void> {
                           ...(place.base ? baseParam(place.base) : {}),
                           ...(place.turnId !== undefined ? { turnId: place.turnId } : {}),
                           ...(place.worktree !== undefined ? { worktree: place.worktree } : {}),
+                          ignoreWhitespace: IGNORE_WHITESPACE,
+                          ...(place.summary ? { summary: true } : {}),
                       });
             st.set({ answer, loading: false, at: Date.now() });
+            const shown = place.scope === "cavvy" ? undefined : sessionShownBy({ ...answer, ...(place.worktree !== undefined ? { worktree: place.worktree } : {}) });
+            if (shown !== undefined) setShown(s.key, shown);
         } catch (e) {
+            // An older machine than the one that said This session has something to show: back to Uncommitted, as before.
+            if (place.scope === "session" && refusesScope(e)) setShown(s.key, undefined);
             // What was there stays on screen; why it couldn't be asked again goes over it.
             st.set((l) => ({ ...l, error: (e as Error).message || "Couldn't read the changes", loading: false, at: Date.now() }));
         }
@@ -129,6 +141,7 @@ export async function loadFile(s: OpenSession, place: Place, f: Pick<Row, "path"
         ...(f.pathToken ? { pathToken: f.pathToken } : { path: f.path }),
         ...(place.turnId !== undefined ? { turnId: place.turnId } : {}),
         ...(place.worktree !== undefined ? { worktree: place.worktree } : {}),
+        ignoreWhitespace: IGNORE_WHITESPACE,
     });
     return r.files[0];
 }

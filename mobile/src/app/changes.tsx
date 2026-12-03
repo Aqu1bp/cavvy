@@ -20,8 +20,10 @@ import { incompleteLine } from "../../../gui/src/lib/turn-places";
 import { machineById, openSession, say, splitKey, type OpenSession } from "../state/app";
 import type { MachineStatus } from "../state/machine";
 import { Store, useStore } from "../state/store";
-import { changedOutside, changeOf, commitUnavailable, countsText, emptyLine, fileKey, listing, load, loadPr, prLine, prs, VIEW_LABEL, type Place, type Row, type Scope } from "../git/changes";
-import { Counts, fileTag } from "../git/FileRow";
+import { changedOutside, changeOf, commitUnavailable, countsText, emptyLine, fileKey, listing, load, loadPr, prLine, prs, sessionShown, type Place, type Row, type Scope } from "../git/changes";
+import { pieceDiffs, shownFor, SINCE, viewLabel, viewMenu, whereWorks, workView, type TurnItem } from "../git/review";
+import { lastEnded } from "../git/turn-answers";
+import { Counts, fileTag, PieceLabel } from "../git/FileRow";
 import { Chip } from "../home/Home";
 import { Button } from "../ui/Button";
 import { Tile } from "../ui/Choice";
@@ -59,9 +61,6 @@ export default function ChangesSheet() {
 /** The branch of a worktree the agent works in, as the desktop names it (gui/src/lib/worktree-work.ts). */
 const workingBranch = (w: { branch?: string; head?: string }) => w.branch || (w.head ? `Detached · ${w.head.slice(0, 7)}` : "Worktree");
 
-/** The views another worktree has: Git's own, not the session's turns or edits. */
-const AWAY_SCOPES: Scope[] = ["uncommitted", "branch"];
-const OWN_SCOPES: Scope[] = ["uncommitted", "branch", "last-turn", "cavvy"];
 
 /** `turnId`: a turn's, opened from its card; `worktree`: another worktree that turn worked in (its card's row). */
 function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: number; worktree?: string }) {
@@ -77,34 +76,59 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     const blocked = useStore(s.store, (x) => (x.view ? commitUnavailable(x.view.state, x.view.agents) : undefined));
     const untrusted = useStore(s.store, (x) => x.view?.state.trusted === false);
     const cwd = useStore(s.store, (x) => x.view?.state.cwd);
-    const agentIn = useStore(s.store, (x) => x.view?.state.workingIn?.path);
-    const agentBranch = useStore(s.store, (x) => (x.view?.state.workingIn ? workingBranch(x.view.state.workingIn) : undefined));
+    // Where the session works (its latest changes' worktree, else the agent's), and the view counted there.
+    const agentIn = useStore(s.store, (x) => (x.view ? whereWorks(x.view.state)?.path : undefined));
+    const counted = useStore(s.store, (x) => (x.view ? workView(x.view.state) : "session"));
+    const agentBranch = useStore(s.store, (x) => {
+        const w = x.view ? whereWorks(x.view.state) : undefined;
+        return w ? workingBranch(w) : undefined;
+    });
+    const ownBranch = useStore(s.store, (x) => !!x.view?.state.ownBranch);
+    // Asked again as each edit lands, and as a turn ends (what This session shows changes then).
+    const edits = useStore(s.store, (x) => x.view?.state.edits ?? 0);
+    const ended = useStore(s.store, (x) => lastEnded(x.view?.turns ?? []));
+    const shownBySession = useStore(sessionShown, (all) => all[s.key]);
     const bump = useStore(changedOutside(s.key));
     const pr = useStore(prs, (all) => all[s.key]);
 
-    // Opened from a turn: that turn. Otherwise where the agent works: its worktree on its branch, or the session's own folder.
-    const [at, setAt] = useState<{ scope: Scope; worktree?: string }>(() =>
-        turnId !== undefined ? { scope: "turn", worktree: given } : given !== undefined ? { scope: "branch", worktree: given } : agentIn ? { scope: "branch", worktree: agentIn } : { scope: "uncommitted" },
+    // Opened from a turn's card: that turn (in the worktree its row names). Otherwise, as the desktop's reader opens:
+    // where the session works, on the view counted there; in its own folder, This session (Uncommitted until it has
+    // something to show), or its branch where its folder is a worktree it made on a branch of its own.
+    const [at, setAt] = useState<{ scope: Scope; worktree?: string; turnId?: number }>(() =>
+        turnId !== undefined
+            ? { scope: "turn", worktree: given, turnId }
+            : given !== undefined
+              ? { scope: "branch", worktree: given }
+              : agentIn
+                ? { scope: counted, worktree: agentIn }
+                : { scope: ownBranch ? "branch" : "session" },
     );
     /** The base Branch view compares with, once one is picked (the main branch until then); kept across the views. */
     const [base, setBase] = useState<string>();
+    // This session, while it has nothing to show (or with a machine that can't show it), is Uncommitted.
+    const scope = at.worktree !== undefined ? at.scope : shownFor(at.scope, shownBySession);
     const place: Place = useMemo(
-        () => ({ scope: at.scope, ...(at.worktree !== undefined ? { worktree: at.worktree } : {}), ...(at.scope === "branch" && base ? { base } : {}), ...(at.scope === "turn" ? { turnId } : {}) }),
-        [at, base, turnId],
+        () => ({ scope, ...(at.worktree !== undefined ? { worktree: at.worktree } : {}), ...(scope === "branch" && base ? { base } : {}), ...(scope === "turn" ? { turnId: at.turnId } : {}) }),
+        [scope, at, base],
     );
     const [choosingBase, setChoosingBase] = useState(false);
+    const [choosingTurn, setChoosingTurn] = useState(false);
     const [again, setAgain] = useState(0);
     const away = place.worktree !== undefined;
-    // The agent moving to another worktree, or back, while the sheet is open: it follows, as the desktop's reader does.
+    // The session moving to another worktree, or back, while the sheet is open: it follows, as the desktop's reader
+    // does (followAgent); between the two counted views there by itself. Another worktree picked stays.
     const agentWas = useRef(agentIn);
     useEffect(() => {
         const was = agentWas.current;
         agentWas.current = agentIn;
-        if (agentIn === was) return;
-        if (agentIn !== undefined) setAt({ scope: "branch", worktree: agentIn });
-        else if (at.worktree !== undefined && at.worktree === was) setAt({ scope: "uncommitted" });
+        if (agentIn !== undefined) {
+            if (agentIn !== at.worktree) setAt({ scope: counted, worktree: agentIn });
+            else if ((at.scope === "session" || at.scope === "branch") && at.scope !== counted) setAt({ ...at, scope: counted });
+            else return;
+        } else if (was !== undefined && at.worktree === was) setAt({ scope: ownBranch ? "branch" : "session" });
+        else return;
         setBase(undefined);
-    }, [agentIn]);
+    }, [agentIn, counted]);
 
     const st = useMemo(() => listing(s.key, place), [s, place]);
     const l = useStore(st);
@@ -118,10 +142,10 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     // Asked again as edits land, when a turn starts or ends, after a commit or a push here, on coming back to the app, and on Refresh.
     useEffect(() => {
         if (connected) void load(s, place);
-    }, [s, st, connected, filesChanged, busy, bump, again]);
+    }, [s, st, connected, filesChanged, edits, ended, busy, bump, again]);
     useEffect(() => {
         if (connected && noRepo) void load(s, shown);
-    }, [s, shownSt, connected, noRepo, filesChanged, busy, bump, again]);
+    }, [s, shownSt, connected, noRepo, filesChanged, edits, busy, bump, again]);
     useEffect(() => {
         const sub = AppState.addEventListener("change", (x) => x === "active" && setAgain((n) => n + 1));
         return () => sub.remove();
@@ -129,6 +153,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     // Whether it's a repository, on the Cavvy edits tab too (which git isn't asked for).
     const ownGit = useMemo(() => listing(s.key, { scope: "uncommitted" }), [s]);
     const ownRepo = useStore(ownGit, (x) => x.answer?.repo);
+    const ownGitTurns = useStore(ownGit, (x) => x.answer?.turns);
     const repo = (place.scope === "cavvy" ? ownRepo : l.answer?.repo) === true;
     // The branch's pull request: as the sheet opens, on Refresh and after a push here (the machine keeps it a minute).
     useEffect(() => {
@@ -159,42 +184,27 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
         [s, shown],
     );
 
-    const pick = (next: { scope: Scope; worktree?: string }) => {
+    const pick = (next: { scope: Scope; worktree?: string; turnId?: number }) => {
         void Haptics.selectionAsync().catch(() => undefined);
         setChoosingBase(false);
+        setChoosingTurn(false);
         // Back to the session's own folder: Branch compares with its main branch again.
         if (next.worktree !== at.worktree) setBase(undefined);
         setAt(next);
     };
 
-    if (choosingBase) {
-        const bases = a?.bases?.length ? a : fallback;
-        return (
-            <BasePicker
-                bases={bases?.bases ?? []}
-                tokens={bases?.baseTokens}
-                current={a?.base ? (a.base.refToken ?? a.base.ref) : (place.base ?? a?.defaultBaseToken ?? a?.defaultBase)}
-                onPick={(b) => {
-                    void Haptics.selectionAsync().catch(() => undefined);
-                    setBase(b);
-                    setChoosingBase(false);
-                }}
-                onClose={() => setChoosingBase(false)}
-            />
-        );
-    }
-
-    // The views, as tabs: another worktree has Git's only; a turn opened from the conversation comes first.
-    const turnLabel = (() => {
-        const i = a?.turns?.findIndex((t) => t.id === place.turnId) ?? -1;
-        return i < 0 ? "Turn" : `Turn ${a!.turns![i]!.n ?? i + 1}`;
-    })();
-    const scopes = away ? AWAY_SCOPES : OWN_SCOPES;
+    // The views, as the desktop's menu offers them (viewMenu): This session (once the machine says whether it has
+    // something to show), Uncommitted, Branch; then the recorded turns, a list away.
+    // The recorded turns as last listed (each answer of the folder brings them): kept while another view loads.
+    const lastTurns = useRef<typeof ownGitTurns>(undefined);
+    if (a?.turns && (a.turns !== lastTurns.current) && (!away || a.turns.some((t) => t.n !== undefined))) lastTurns.current = a.turns;
+    const turns = a?.turns ?? lastTurns.current ?? ownGitTurns;
+    const menu = viewMenu({ place: at, turnId: at.turnId, repo: !noRepo, turns, busy, base: a?.base?.ref ?? a?.defaultBase, session: away || shownBySession });
     const tabs: Tab[] = noRepo
         ? []
         : [
-              ...(turnId !== undefined && at.worktree === given ? [{ id: "turn", label: turnLabel, to: { scope: "turn" as const, worktree: given }, on: place.scope === "turn" }] : []),
-              ...scopes.map((sc) => ({ id: sc, label: VIEW_LABEL[sc as Exclude<Scope, "turn">], to: { scope: sc, worktree: at.worktree }, on: place.scope === sc })),
+              ...menu.views.map((v) => ({ id: v.scope, label: v.label, to: { scope: v.scope as Scope, worktree: at.worktree }, on: v.on, disabled: v.disabled })),
+              ...(menu.turns.length || scope === "turn" ? [{ id: "turn", label: scope === "turn" ? viewLabel("turn", at.turnId, turns) : "Turns", to: { scope: "turn" as const, worktree: at.worktree }, on: scope === "turn", more: true }] : []),
           ];
 
     const files = a?.files ?? [];
@@ -238,6 +248,33 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     }, []);
     const renderItem = useCallback(({ item }: { item: DRow }) => <DiffRow r={item} p={p} onOpen={openFile} />, [p, openFile]);
 
+    // In the screen's place, after every hook: the recorded turns, or the branches Branch compares with.
+    if (choosingTurn)
+        return (
+            <TurnPicker
+                turns={menu.turns}
+                onPick={(id) => pick({ scope: "turn", worktree: at.worktree, turnId: id })}
+                onClose={() => setChoosingTurn(false)}
+            />
+        );
+
+    if (choosingBase) {
+        const bases = a?.bases?.length ? a : fallback;
+        return (
+            <BasePicker
+                bases={bases?.bases ?? []}
+                tokens={bases?.baseTokens}
+                current={a?.base ? (a.base.refToken ?? a.base.ref) : (place.base ?? a?.defaultBaseToken ?? a?.defaultBase)}
+                onPick={(b) => {
+                    void Haptics.selectionAsync().catch(() => undefined);
+                    setBase(b);
+                    setChoosingBase(false);
+                }}
+                onClose={() => setChoosingBase(false)}
+            />
+        );
+    }
+
     let top: React.ReactNode;
     if (!a && !connected) top = note(`${machine?.name ?? "Its machine"} isn't connected.`);
     else if (!a && sl.error) top = <Failed text={sl.error} base={shown.scope === "branch" ? () => setChoosingBase(true) : undefined} onRetry={() => setAgain((n) => n + 1)} />;
@@ -265,6 +302,8 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
                 {noRepo && l.answer?.reason ? note(l.answer.reason) : null}
                 {sl.error ? note(sl.error, "danger") : null}
                 {incomplete ? note(a.incomplete ? incomplete.text : (a.notes?.[0] ?? incomplete.text), "warn") : null}
+                {/* What the view leaves out of the session's work (a merge, a pull, a branch switch), in a line. */}
+                {a.setAside ? note(a.setAside) : null}
                 {turnPrompt ? (
                     <T v="small" tone="fg2" numberOfLines={2} style={{ paddingHorizontal: 16, paddingBottom: 10 }}>
                         {turnPrompt}
@@ -320,7 +359,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
                     </Round>
                 }
             />
-            {tabs.length ? <Tabs tabs={tabs} onPick={pick} /> : <View style={{ height: hairline, backgroundColor: p.line }} />}
+            {tabs.length ? <Tabs tabs={tabs} onPick={pick} onMore={() => setChoosingTurn(true)} /> : <View style={{ height: hairline, backgroundColor: p.line }} />}
             <SectionList
                 style={{ flex: 1 }}
                 sections={sections}
@@ -372,7 +411,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                         <View style={{ flex: 1, minWidth: 0 }}>
                             <T weight="600" numberOfLines={1} style={{ fontSize: 15, lineHeight: 20 }}>
-                                {canCommit && committable ? "Not committed" : canCommit ? "Nothing to commit" : VIEW_LABEL[(shown.scope === "turn" ? "last-turn" : shown.scope) as Exclude<Scope, "turn">]}
+                                {canCommit && committable ? "Not committed" : canCommit ? "Nothing to commit" : viewLabel(shown.scope, shown.turnId, turns)}
                             </T>
                             {head ? (
                                 <T v="meta" tone="fg3" numberOfLines={1} ellipsizeMode="middle">
@@ -406,25 +445,38 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     );
 }
 
-/** A row under a file's name: a line of its diff, the gap between two parts of it, or a word in place of lines. */
-type DRow = { key: string; l: DiffLine } | { key: string; gap: number } | { key: string; note: string; open?: Row };
+/**
+ * A row under a file's name: a line of its diff, the gap between two parts of it, a word in place of lines, or the
+ * label over one of its pieces (each turn's own part of it, or work a branch the folder left still has).
+ */
+type DRow = { key: string; l: DiffLine } | { key: string; gap: number } | { key: string; note: string; open?: Row } | { key: string; piece: string; added: number; removed: number };
 
 function rowsOf(f: Row, key: string): DRow[] {
     // Its lines didn't come with the list (too long to send with it): it opens by itself.
     if (f.deferred) return [{ key: `${key}:d`, note: "Too long to show here.", open: f }];
-    if (f.note) return [{ key: `${key}:n`, note: f.note }];
+    if (f.note && !f.pieces?.length) return [{ key: `${key}:n`, note: f.note }];
     if (!f.hunks.length) return [{ key: `${key}:e`, note: "No lines changed." }];
     const out: DRow[] = [];
     let n = 0;
-    f.hunks.forEach((h, hi) => {
-        if (hi > 0 || h.oldStart > 1) out.push({ key: `${key}:g${hi}`, gap: h.newStart });
-        for (const l of h.lines) out.push({ key: `${key}:${n++}`, l });
-    });
+    const lines = (hunks: Row["hunks"], at: string) =>
+        hunks.forEach((h, hi) => {
+            if (hi > 0 || h.oldStart > 1) out.push({ key: `${key}:${at}g${hi}`, gap: h.newStart });
+            for (const l of h.lines) out.push({ key: `${key}:${n++}`, l });
+        });
+    const pieces = pieceDiffs(f);
+    if (pieces)
+        pieces.forEach((pc, i) => {
+            out.push({ key: `${key}:p${i}`, piece: pc.label, added: pc.diff.added, removed: pc.diff.removed });
+            if (pc.diff.note) out.push({ key: `${key}:p${i}n`, note: pc.diff.note });
+            lines(pc.diff.hunks, `p${i}`);
+        });
+    else lines(f.hunks, "");
     if (f.truncated) out.push({ key: `${key}:t`, note: "The rest of this diff is too long to show here.", open: f });
     return out;
 }
 
 const DiffRow = memo(function DiffRow({ r, p, onOpen }: { r: DRow; p: Palette; onOpen: (f: Row) => void }) {
+    if ("piece" in r) return <PieceLabel label={r.piece} added={r.added} removed={r.removed} p={p} />;
     if ("l" in r)
         return (
             <View style={{ backgroundColor: p.well }}>
@@ -469,7 +521,7 @@ const FileHead = memo(function FileHead({ f, open, onToggle, onOpen }: { f: Row;
                 feedback="dim"
                 hitSlop={0}
                 accessibilityRole="button"
-                accessibilityLabel={[f.path, CHANGE_WORD[ch], countsText(f.added, f.removed)].filter(Boolean).join(", ")}
+                accessibilityLabel={[f.path, CHANGE_WORD[ch], f.since ? SINCE[f.since] : undefined, countsText(f.added, f.removed)].filter(Boolean).join(", ")}
                 accessibilityState={{ expanded: open }}
                 onPress={onToggle}
                 style={{ flex: 1, minHeight: 46, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 10, paddingRight: 4 }}
@@ -485,6 +537,14 @@ const FileHead = memo(function FileHead({ f, open, onToggle, onOpen }: { f: Row;
                     <View style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: 7, backgroundColor: gone ? p.dangerBg : ch === "added" ? p.okBg : p.sheet2 }}>
                         <T weight="600" numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, maxWidth: 120, color: gone ? p.danger : ch === "added" ? p.ok : p.fg2 }}>
                             {tag}
+                        </T>
+                    </View>
+                ) : null}
+                {/* The folder no longer has it as the session left it. */}
+                {f.since ? (
+                    <View style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: 7, backgroundColor: p.warnBg }}>
+                        <T weight="600" numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: p.warn }}>
+                            {SINCE[f.since]}
                         </T>
                     </View>
                 ) : null}
@@ -540,19 +600,69 @@ function Summary({ head, base, onBase, project }: { head?: string; base?: string
     );
 }
 
-type Tab = { id: string; label: string; to: { scope: Scope; worktree?: string }; on: boolean };
+/** `disabled`: why it can't be picked now (said when tapped); `more`: it opens a list (the recorded turns). */
+type Tab = { id: string; label: string; to: { scope: Scope; worktree?: string }; on: boolean; disabled?: string; more?: boolean };
 
 /** The views of the changes, as the list's filters are: the one shown takes the accent. */
-function Tabs({ tabs, onPick }: { tabs: Tab[]; onPick: (to: Tab["to"]) => void }) {
+function Tabs({ tabs, onPick, onMore }: { tabs: Tab[]; onPick: (to: Tab["to"]) => void; onMore: () => void }) {
     const p = usePalette();
     return (
         <View collapsable={false} style={{ borderBottomWidth: hairline, borderBottomColor: p.line }}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingTop: 4, paddingBottom: 10, alignItems: "center" }}>
                 {tabs.map((t) => (
-                    <Chip key={t.id} label={t.label} on={t.on} onPress={() => !t.on && onPick(t.to)} />
+                    <View key={t.id} style={{ opacity: t.disabled ? 0.5 : 1 }}>
+                        <Chip
+                            label={t.label}
+                            a11y={t.disabled ? `${t.label}, ${t.disabled}` : undefined}
+                            on={t.on}
+                            after={t.more ? <ChevronDown size={15} color={t.on ? p.accentText : p.fg3} strokeWidth={2} style={{ marginLeft: -2 }} /> : undefined}
+                            onPress={() => (t.disabled ? say(t.disabled) : t.more ? onMore() : !t.on && onPick(t.to))}
+                        />
+                    </View>
                 ))}
             </ScrollView>
         </View>
+    );
+}
+
+/** The session's recorded turns, newest first, as the desktop's menu lists them: the one under way can't be picked yet. */
+function TurnPicker({ turns, onPick, onClose }: { turns: TurnItem[]; onPick: (id: number) => void; onClose: () => void }) {
+    const p = usePalette();
+    const insets = useSafeAreaInsets();
+    return (
+        <Screen>
+            <NavBar close title="Turns" onBack={onClose} />
+            <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}>
+                {!turns.length ? (
+                    <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 14 }}>
+                        No turns recorded yet
+                    </T>
+                ) : (
+                    turns.map((t) => (
+                        <Tap
+                            key={t.id}
+                            feedback="fill"
+                            accessibilityRole="button"
+                            accessibilityLabel={[t.label, t.prompt, t.disabled].filter(Boolean).join(", ")}
+                            accessibilityState={{ selected: t.on, disabled: !!t.disabled }}
+                            disabled={!!t.disabled}
+                            onPress={() => onPick(t.id)}
+                            style={{ flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 8, marginBottom: 2, paddingHorizontal: 12, minHeight: 56, paddingVertical: 8, borderRadius: radius.row, backgroundColor: t.on ? p.accentSoft : undefined, opacity: t.disabled ? 0.5 : 1 }}
+                        >
+                            <View style={{ flex: 1, gap: 1 }}>
+                                <T v="row" weight="500">
+                                    {t.label}
+                                </T>
+                                <T v="sub" tone="fg3" numberOfLines={2}>
+                                    {t.disabled ?? t.prompt}
+                                </T>
+                            </View>
+                            {t.on ? <Check size={18} color={p.accentText} strokeWidth={2.5} /> : null}
+                        </Tap>
+                    ))
+                )}
+            </ScrollView>
+        </Screen>
     );
 }
 
