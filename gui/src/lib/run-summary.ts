@@ -112,33 +112,6 @@ export function summarize(tools: ToolBlock[]): string {
             case "UnwatchPullRequest":
                 misc.push("stopped watching");
                 break;
-            // GitHub: what was read is counted as one; what changed it is said by what it was.
-            case "GetPullRequest":
-            case "ListPullRequests":
-            case "ReadCheckLog":
-            case "GetIssue":
-            case "ListIssues":
-                misc.push(one ? said(t) : "read GitHub");
-                break;
-            case "CommentOnPullRequest":
-            case "CommentOnIssue":
-                misc.push(one ? said(t) : "commented on GitHub");
-                break;
-            case "ReviewPullRequest":
-                misc.push(one ? said(t) : i.event === "approve" ? "approved a pull request" : i.event === "request_changes" ? "requested changes" : "reviewed a pull request");
-                break;
-            case "MergePullRequest":
-                misc.push(one ? said(t) : i.auto === undefined ? "merged a pull request" : "changed auto-merge");
-                break;
-            case "CreateIssue":
-                misc.push(one ? said(t) : "opened an issue");
-                break;
-            case "UpdatePullRequest":
-            case "UpdateIssue":
-            case "RequestReviewers":
-            case "ResolveReviewThread":
-                misc.push(one ? said(t) : "updated GitHub");
-                break;
             // Cavvy's own asks and server steps, by what they are (to what and which server is in their rows).
             case "RequestSignIn":
                 misc.push(one ? said(t) : "asked to sign in");

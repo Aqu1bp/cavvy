@@ -187,57 +187,23 @@ const THEME_WORDS: [verb: string, running: string][] = [
     ["Show theme", "Showing theme"],
 ];
 
-/** The GitHub tools (src/tools/github-tools.ts), on a pull request and on an issue. */
-export const GITHUB_PR_TOOLS = new Set(["GetPullRequest", "ListPullRequests", "CommentOnPullRequest", "ReviewPullRequest", "UpdatePullRequest", "RequestReviewers", "ResolveReviewThread", "MergePullRequest"]);
-export const GITHUB_ISSUE_TOOLS = new Set(["GetIssue", "ListIssues", "CreateIssue", "CommentOnIssue", "UpdateIssue"]);
-
-/** A pull request or issue as a row names it: #12, or owner/name#12 from a URL. */
-function ghRef(v: unknown): string | undefined {
-    if (typeof v === "number") return `#${v}`;
-    if (typeof v !== "string" || !v.trim()) return undefined;
-    const m = /github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)/i.exec(v);
-    return m ? `${m[1]}#${m[2]}` : `#${v.trim().replace(/^#/, "")}`;
-}
-
-/** The GitHub tools in words: what they do (a review by its verdict, a merge or auto-merge, a close), and to which. */
-function githubWords(kind: string, i: Record<string, unknown>): Words | undefined {
-    const pr = ghRef(i.pr) ?? "pull request";
-    const issue = ghRef(i.issue) ?? "issue";
-    const text = (k: string) => (typeof i[k] === "string" && (i[k] as string).trim() ? (i[k] as string).split("\n")[0] : undefined);
-    const w = (verb: string, running: string, arg?: string): Words => ({ verb, running, arg });
-    switch (kind) {
-        case "GetPullRequest":
-            return w("Read", "Reading", pr);
-        case "ListPullRequests":
-            return w("Search pull requests", "Searching pull requests", text("query"));
-        case "ReadCheckLog":
-            return w("Read check log", "Reading check log", text("check"));
-        case "GetIssue":
-            return w("Read", "Reading", issue);
-        case "ListIssues":
-            return w("Search issues", "Searching issues", text("query"));
-        case "CommentOnPullRequest":
-            return i.replyTo !== undefined ? w("Reply on", "Replying on", pr) : w("Comment on", "Commenting on", pr);
-        case "ReviewPullRequest":
-            return i.event === "approve" ? w("Approve", "Approving", pr) : i.event === "request_changes" ? w("Request changes on", "Requesting changes on", pr) : w("Review", "Reviewing", pr);
-        case "UpdatePullRequest":
-        case "UpdateIssue": {
-            const what = kind === "UpdateIssue" ? issue : pr;
-            return i.state === "closed" ? w("Close", "Closing", what) : i.state === "open" ? w("Reopen", "Reopening", what) : w("Update", "Updating", what);
-        }
-        case "RequestReviewers":
-            return w("Request reviewers on", "Requesting reviewers on", pr);
-        case "ResolveReviewThread":
-            return i.resolved === false ? w("Unresolve a thread on", "Unresolving a thread on", pr) : w("Resolve a thread on", "Resolving a thread on", pr);
-        case "MergePullRequest":
-            return i.auto === true ? w("Turn on auto-merge for", "Turning on auto-merge for", pr) : i.auto === false ? w("Turn off auto-merge for", "Turning off auto-merge for", pr) : w("Merge", "Merging", pr);
-        case "CreateIssue":
-            return w("Open issue", "Opening issue", text("title"));
-        case "CommentOnIssue":
-            return w("Comment on", "Commenting on", issue);
-    }
-    return undefined;
-}
+/** The GitHub tools (src/tools/github-tools.ts): "what it did|what it's doing". Kept short: these load with the window. */
+const GITHUB: Record<string, string> = {
+    GetPullRequest: "Read|Reading",
+    GetIssue: "Read|Reading",
+    ListPullRequests: "Search pull requests|Searching pull requests",
+    ListIssues: "Search issues|Searching issues",
+    ReadCheckLog: "Read check log|Reading check log",
+    CommentOnPullRequest: "Comment on|Commenting on",
+    CommentOnIssue: "Comment on|Commenting on",
+    ReviewPullRequest: "Review|Reviewing",
+    UpdatePullRequest: "Update|Updating",
+    UpdateIssue: "Update|Updating",
+    RequestReviewers: "Request reviewers on|Requesting reviewers on",
+    ResolveReviewThread: "Resolve a thread on|Resolving a thread on",
+    MergePullRequest: "Merge|Merging",
+    CreateIssue: "Open issue|Opening issue",
+};
 
 const CAVVY: Record<string, [verb: string, running: string, arg?: string]> = {
     ServerKey: ["Prepare server", "Preparing server", "name"],
@@ -269,8 +235,11 @@ function ownWords(t: ToolBlock): Words | undefined {
     // To what, by its name ("GitHub", not the "gh" the agent passes).
     if (cavvy && kind === "RequestSignIn" && s("target")) return { verb: "Ask to sign in to", running: "Checking the sign-in to", arg: SIGN_IN_NAMES[s("target")!.toLowerCase()] ?? s("target") };
     if (cavvy) return { verb: cavvy[0], running: cavvy[1], arg: cavvy[2] ? s(cavvy[2])?.split("\n")[0] : undefined };
-    const github = t.agent ? undefined : githubWords(kind, i);
-    if (github) return github;
+    const gh = !t.agent && GITHUB[kind]?.split("|");
+    if (gh) {
+        const ref = i.pr ?? i.issue;
+        return { verb: i.event === "approve" ? "Approve" : gh[0]!, running: gh[1]!, arg: ref != null && ref !== "" ? `#${String(ref).replace(/^.*\/|^#/, "")}` : s("query") ?? s("check") ?? s("title")?.split("\n")[0] };
+    }
     // One with words under its own name (WatchPullRequest), called through Cavvy's server.
     if (kind !== t.name && VERBS[kind]) return { verb: VERBS[kind]!, running: RUNNING[kind] ?? VERBS[kind]!, arg: splitTitle(t.title).arg };
     switch (kind) {
