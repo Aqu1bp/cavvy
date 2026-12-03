@@ -64,6 +64,8 @@ export interface GhRepoRef {
     /** Archived: read-only on GitHub, so nothing here offers to change it. */
     archived?: boolean;
     hasIssues: boolean;
+    /** Its default branch ("main"): a list's row names a pull request's base only when it's another. */
+    defaultBranch?: string;
 }
 
 export type GhPermission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
@@ -251,6 +253,10 @@ export interface GhMergeState {
     deleteBranchOnMerge: boolean;
     /** The repository offers "Update branch" (allowUpdateBranch). */
     updateBranchAllowed: boolean;
+    /** The viewer's verified addresses a merge commit can carry, GitHub's default first (the merge action's `authorEmail`). */
+    emails?: string[];
+    /** With `review_required`: how many more approving reviews the base branch asks for, when GitHub says. */
+    reviewsNeeded?: number;
 }
 
 /** One check on the head commit: a check run (GitHub Actions or another app) or a commit status. */
@@ -272,6 +278,8 @@ export interface GhCheck {
     runId?: string;
     /** Finished and failed or cancelled, in Actions, and the viewer can write: it can be re-run. */
     canRerun?: boolean;
+    /** A required check that hasn't reported yet (`status` is "pending"): listed as Expected. */
+    expected?: boolean;
 }
 
 export interface GhChecks {
@@ -499,8 +507,11 @@ export type GhPrAction =
     /** `review`: into the viewer's pending review rather than posted at once (GitHub's "Add to review"). */
     | { kind: "reply"; thread: string; body: string; review?: boolean }
     | { kind: "resolve"; thread: string; resolved: boolean }
-    /** A comment in the viewer's pending review, which is started if there's none. */
-    | { kind: "draft"; path: string; subject: "line" | "file"; line?: number; side?: GhDiffSide; startLine?: number; startSide?: GhDiffSide; body: string; head: string }
+    /**
+     * A comment in the viewer's pending review, which is started if there's none. `now`: posted at once on its own
+     * instead (GitHub's "Add single comment"); refused with `conflict` while the viewer has a pending review.
+     */
+    | { kind: "draft"; path: string; subject: "line" | "file"; line?: number; side?: GhDiffSide; startLine?: number; startSide?: GhDiffSide; body: string; head: string; now?: boolean }
     | { kind: "submitReview"; event: GhReviewEvent; body?: string; head: string }
     | { kind: "discardReview" }
     /** Logins; a team as "org/slug". */

@@ -3,7 +3,7 @@ import { Portal } from "solid-js/web";
 import { menuOf, mountMenu, type MenuBehavior } from "../../lib/menu";
 import { outOfSight, placePopover, type PopoverPlace } from "../../lib/popover";
 import { sp } from "../../state/prefs";
-import { settingsTab } from "../../state/ui";
+import { githubPage, settingsTab } from "../../state/ui";
 import { usePane } from "../../state/split";
 
 export interface PopoverProps {
@@ -97,6 +97,8 @@ export function Popover(p: PopoverProps) {
     // when that went, and one opened while it's covered (a shortcut, say) closes at once. A dialog is over Settings.
     createEffect(() => {
         if (settingsTab() && open() && !p.anchor()?.closest(".settings-sheet, .settings-nav, .dialog")) p.onClose();
+        // The GitHub page covers the session the same way (not the sidebar, which stays beside it).
+        else if (githubPage() && open() && p.anchor()?.closest("[data-covered]")) p.onClose();
     });
     // Its session switched away from by a key, kept out of sight (Panes.tsx): closed as it would be with the session gone,
     // not left over the next one, acting on this one.

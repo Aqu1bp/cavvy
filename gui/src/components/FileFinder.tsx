@@ -11,7 +11,7 @@ import { CaseSensitive, File, Regex, Search, WholeWord } from "lucide-solid";
 import type { ProjectSearchResult, SearchHit } from "@shared/protocol";
 import { app, rpc } from "../state/app";
 import { openInEditor } from "../state/actions";
-import { settingsTab } from "../state/ui";
+import { covered } from "../state/ui";
 import { actionOf } from "../state/keybindings";
 import { dirOf, nameOf } from "../lib/inspector";
 import { addToChat, altKey, viewFile, withLine } from "../lib/file-view";
@@ -30,14 +30,14 @@ let mounted = false;
  * time (this module is loaded then, state/ui.ts openFinder), and kept: closed, it's an empty dialog.
  */
 export function openFinder(mode: "files" | "search") {
-    if (!app.activeId || settingsTab()) return;
+    if (!app.activeId || covered()) return;
     if (!mounted) {
         mounted = true;
         const host = document.body.appendChild(document.createElement("div"));
         host.className = "finder-host";
         render(() => <FileFinder />, host);
         // Another session, or Settings: it's closed (it was about the session on screen).
-        createRoot(() => createEffect(on([() => app.activeId, settingsTab], () => setFinderOpen(undefined), { defer: true })));
+        createRoot(() => createEffect(on([() => app.activeId, covered], () => setFinderOpen(undefined), { defer: true })));
     }
     setFinderOpen(finderOpen() === mode ? undefined : mode);
 }

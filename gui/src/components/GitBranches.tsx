@@ -10,7 +10,7 @@ import { workingBranch } from "../lib/working-in";
 import { RpcError } from "../lib/rpc";
 import type { SessionHandle } from "../state/app";
 import { activate, app, connFor, createSession, handleFor, homeAt, homeKey, homeOn, linkedMachine, machineFor, machineOf, requestTrust, rpc, setApp, setHomeDirect, toast, type HomeAt } from "../state/app";
-import { newSession, openProject } from "../state/actions";
+import { newSession, openGithub, openProject } from "../state/actions";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/changes";
 import { withShortcut } from "../state/keybindings";
 import { gitDialog, requestComposerFocus, setGitDialog } from "../state/ui";
@@ -31,7 +31,7 @@ const afterGit = () => {
  * The machine the dialog's folder is on, as it was when the dialog opened: the session's (another machine's, opened
  * here), else Home's. `link` takes its calls; a pull request's session is made there too.
  */
-function folderAt(sessionId: string | undefined): HomeAt & { link: typeof rpc } {
+export function folderAt(sessionId: string | undefined): HomeAt & { link: typeof rpc } {
     const home = homeAt();
     const at = sessionId === undefined ? home : { ...home, there: linkedMachine(sessionId) };
     return { ...at, link: at.there?.link ?? rpc };
@@ -240,7 +240,8 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
         const out: Row[] = [];
         const pr = prRef(q());
         const mine = !query ? prOf() : undefined;
-        if (mine) out.push({ key: "openpr", label: `Pull request #${mine.number}`, desc: mine.title, action: "Open", icon: "pr", run: () => void (setGitDialog(undefined), openExternal(mine.url)) });
+        // The pull request of this branch: reviewed on the GitHub page.
+        if (mine) out.push({ key: "openpr", label: `Pull request #${mine.number}`, desc: mine.title, action: "Review", icon: "pr", run: () => void (setGitDialog(undefined), openGithub({ kind: "pr", number: mine.number, cwd: p.cwd, sessionId: p.sessionId, home: p.sessionId === undefined })) });
         // Nothing typed: a new branch named from the session's title.
         if (!query && l.suggested) out.push({ key: "suggest", verb: "Create branch", label: l.suggested, desc: `From ${l.current ?? "HEAD"}`, icon: "create", run: () => void create(l.suggested!) });
         if (pr) out.push({ key: "pr", label: `Work on pull request #${pr}`, desc: "In a new worktree", icon: "pr", run: () => setGitDialog({ kind: "pr", cwd: p.cwd, sessionId: p.sessionId, query: q().trim(), start: true }) });
@@ -370,15 +371,16 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
 }
 
 /** A new session in the pull request's worktree, its composer holding the pull request to work on. */
-async function openPrSession(made: GitPrWorktree, at: HomeAt): Promise<void> {
+/** `more`: what else its composer starts with, after the pull request's line (someone's review thread, a failing check's log). */
+export async function openPrSession(made: GitPrWorktree, at: HomeAt, more = ""): Promise<void> {
     try {
         const h = await createSession(made.path, at);
         setApp("activeId", h.id);
-        h.addDraft({ text: `Pull request #${made.pr.number}: ${made.pr.title}\n${made.pr.url}\n\n` });
+        h.addDraft({ text: `Pull request #${made.pr.number}: ${made.pr.title}\n${made.pr.url}\n\n${more}` });
         requestComposerFocus();
     } catch (e) {
         // The worktree has project configuration of its own: trusted first, then the session.
-        if (e instanceof RpcError && e.code === "needs_trust") return requestTrust(made.path, () => void openPrSession(made, at), undefined, undefined, at.there?.link ?? rpc, at.there?.on);
+        if (e instanceof RpcError && e.code === "needs_trust") return requestTrust(made.path, () => void openPrSession(made, at, more), undefined, undefined, at.there?.link ?? rpc, at.there?.on);
         throw e;
     }
 }

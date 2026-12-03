@@ -5,7 +5,7 @@ import type { CommandInfo, FollowUpMode, McpResourceInfo, PermissionModeId } fro
 import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
-import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
+import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, covered, columnHeight, glideDock, shellLayout } from "../state/ui";
 import { keymap, matchKey, shortcut, shortcutHint, withShortcut } from "../state/keybindings";
 import { eventStrokes } from "../lib/keystrokes";
 import type { MatchResult } from "../../../src/keybindings/core";
@@ -295,16 +295,16 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         // Restored without focus while Settings covers it: that would take focus from what's typed there.
         requestAnimationFrame(() => {
             resize();
-            if (!settingsTab() && pane.focused()) ta?.focus();
+            if (!covered() && pane.focused()) ta?.focus();
         });
     });
     // Not while Settings covers it (App.tsx keeps it mounted there).
-    createEffect(on(focusComposer, () => requestAnimationFrame(() => !settingsTab() && pane.focused() && ta?.focus()), { defer: true }));
+    createEffect(on(focusComposer, () => requestAnimationFrame(() => !covered() && pane.focused() && ta?.focus()), { defer: true }));
 
     /** Takes focus on the next frame, as on opening, unless something else is being typed in or a dialog is open. */
     const focusSoon = () => {
         const frame = requestAnimationFrame(() => {
-            if (settingsTab() || !pane.focused() || window.matchMedia("(max-width: 760px)").matches) return;
+            if (covered() || !pane.focused() || window.matchMedia("(max-width: 760px)").matches) return;
             const active = document.activeElement;
             if (active !== ta && active?.matches("input, textarea, select, [contenteditable='true']")) return;
             if (document.querySelector('[role="dialog"]')) return;
@@ -322,7 +322,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     }));
     // Back from Settings, which keeps this mounted under it, or shown again after being kept out of sight (Panes.tsx):
     // focused as when it opened.
-    createEffect(on(settingsTab, (tab, was) => { if (was && !tab) focusSoon(); }, { defer: true }));
+    createEffect(on(covered, (is, was) => { if (was && !is) focusSoon(); }, { defer: true }));
     createEffect(on(pane.parked, (parked, was) => { if (was && !parked) focusSoon(); }, { defer: true }));
     createEffect(() => {
         const selected = menuSel();

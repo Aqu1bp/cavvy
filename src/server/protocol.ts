@@ -3289,4 +3289,5 @@ export type ParamsOf<M extends Method> = Methods[M]["params"];
 export type ResultOf<M extends Method> = Methods[M]["result"];
 
 export type ClientMessage = { id: number; method: Method; params: unknown };
-export type ServerMessage = { id: number; result: unknown } | { id: number; error: { message: string; code?: string; folder?: string } } | { event: ServerEvent };
+/** An error's `url` and `retryAt` are a GhError's (src/github/types.ts): the page that authorizes a sign-in (sso), when to try again (rate_limited). */
+export type ServerMessage = { id: number; result: unknown } | { id: number; error: { message: string; code?: string; folder?: string; url?: string; retryAt?: number } } | { event: ServerEvent };

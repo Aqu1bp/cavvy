@@ -23,10 +23,10 @@ test("nothing in the covered session takes focus on its own while Settings is up
     const composer = await read("Composer.tsx");
     const restore = composer.slice(composer.indexOf("What the server hands back"), composer.indexOf("createEffect(on(focusComposer"));
     // Nor in a split's other pane (state/split.ts): focus going there would move the split's focus.
-    expect(restore).toContain("if (!settingsTab() && pane.focused()) ta?.focus();");
+    expect(restore).toContain("if (!covered() && pane.focused()) ta?.focus();");
     expect(restore).not.toMatch(/^\s*ta\?\.focus\(\);/m);
-    expect(composer).toMatch(/const focusSoon = [\s\S]{0,120}if \(settingsTab\(\) \|\|/);
+    expect(composer).toMatch(/const focusSoon = [\s\S]{0,120}if \(covered\(\) \|\|/);
     const dock = await read("InteractionDock.tsx");
-    expect(dock).toContain("const mayFocus = () => !typing() && !settingsTab();");
+    expect(dock).toContain("const mayFocus = () => !typing() && !covered();");
     expect(dock).not.toMatch(/!typing\(\) && el\.focus\(\)|typing\(\) \|\| input\.focus\(\)/);
 });

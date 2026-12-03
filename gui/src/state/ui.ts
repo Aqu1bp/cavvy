@@ -12,6 +12,56 @@ export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "
 
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
 export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | undefined>();
+/**
+ * The GitHub page (components/github, docs/pull-requests.md): a project's pull requests and issues, over the session
+ * as Settings is. `sessionId`: the session it was opened from (its machine's gh). `number`: the one open; none, the list.
+ */
+export interface GithubPlace {
+    cwd: string;
+    sessionId?: string;
+    /** Opened from Home, with no session: the folder is on Home's machine. */
+    home?: boolean;
+    kind: "pr" | "issue";
+    number?: number;
+    /** A pull request's tab. */
+    tab?: "conversation" | "files" | "checks" | "guide";
+    /** New issue, in the place of the one open. */
+    create?: boolean;
+    /** "owner/name", when it isn't the one the folder opens on. */
+    repo?: string;
+    /** Open pull request…: the box that takes #123 or a URL. */
+    ask?: boolean;
+}
+const GITHUB_KEY = "cavvy.github";
+/** The page as it was before the window loaded again (a reload mid-review comes back to the pull request). */
+function savedGithub(): GithubPlace | undefined {
+    try {
+        const was = JSON.parse(sessionStorage.getItem(GITHUB_KEY) ?? "null") as GithubPlace | null;
+        return was && typeof was.cwd === "string" && (was.kind === "pr" || was.kind === "issue") ? { ...was, ask: undefined } : undefined;
+    } catch {
+        return undefined;
+    }
+}
+const [githubPlace, setGithubPlace] = createSignal<GithubPlace | undefined>(savedGithub());
+export const githubPage = githubPlace;
+/** The list the page was last on, in this window: where the sidebar's button opens it. */
+let githubLast: GithubPlace["kind"] = githubPlace()?.kind ?? "pr";
+export const lastGithubKind = () => githubLast;
+export function setGithubPage(to: GithubPlace | undefined | ((was: GithubPlace | undefined) => GithubPlace | undefined)) {
+    const next = setGithubPlace(to);
+    if (next) githubLast = next.kind;
+    try {
+        if (next) sessionStorage.setItem(GITHUB_KEY, JSON.stringify(next));
+        else sessionStorage.removeItem(GITHUB_KEY);
+    } catch { /* private mode: not kept over a reload */ }
+}
+/** The session area is covered: by Settings, or by the GitHub page. What's under it stays mounted (lib/cover.ts). */
+export const covered = () => Boolean(settingsTab() || githubPlace());
+/** Back to the session (or Home): Settings and the GitHub page both close. */
+export const uncover = () => batch(() => {
+    setSettingsTab(undefined);
+    setGithubPage(undefined);
+});
 /** "Add account…" in the model picker: the CLI provider whose new-account form Settings → Providers opens. */
 export const [addAccountFor, setAddAccountFor] = createSignal<string | undefined>();
 export const [rewindOpen, setRewindOpen] = createSignal(false);
@@ -53,7 +103,7 @@ export const [modePickerOpen, setModePickerOpen] = createSignal(false);
 /** The composer's context card (/context opens it). */
 export const [contextCardOpen, setContextCardOpen] = createSignal(false);
 /** Setup must be visible; an overlay opened during checkout leaves it for a manual run. */
-export const setupObscured = () => Boolean(settingsTab() || paletteOpen() || rewindOpen() || commitRequest() || folderPickerOpen() || mcpOpen() || modelPickerOpen() || modePickerOpen() || contextCardOpen());
+export const setupObscured = () => Boolean(covered() || paletteOpen() || rewindOpen() || commitRequest() || folderPickerOpen() || mcpOpen() || modelPickerOpen() || modePickerOpen() || contextCardOpen());
 /** Where a window that's about to load again on another machine leaves its side panel's tab (lib/machines.ts). */
 export const PANE_KEY = "cavvy.pane";
 /** The tab the window was on before it went to another machine, once. */

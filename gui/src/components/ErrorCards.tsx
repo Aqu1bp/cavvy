@@ -11,7 +11,7 @@ import { Portal } from "solid-js/web";
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { CircleAlert, Copy, X } from "lucide-solid";
 import { dismissToast, runToastChoice, toast, toasts, type Toast } from "../state/app";
-import { settingsTab, shellLayout } from "../state/ui";
+import { githubPage, settingsTab, shellLayout } from "../state/ui";
 import { copyText } from "../lib/platform";
 import { errorPlace, messageParts, splitError, type ErrorPlace } from "../lib/error-text";
 import { coversComposer } from "../lib/layout";
@@ -106,7 +106,7 @@ export function ErrorCards(p: { place: ErrorPlace }) {
         // Under an open dialog they'd be behind its scrim: the window's are over it.
         return dialogOpen() || coversComposer(layout) || (layout.inspector.open && layout.inspector.mode !== "dock");
     };
-    const here = () => errorPlace(mounted(), !!settingsTab(), windowHost()) === place;
+    const here = () => errorPlace(mounted(), !!settingsTab(), windowHost() || !!githubPage()) === place;
     // Newest first, as the mockup stacks them.
     const errors = () => (here() ? toasts.filter((t) => t.level === "error").reverse() : []);
     const notes = () => (here() ? toasts.filter((t) => t.level !== "error") : []);

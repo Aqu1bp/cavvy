@@ -1,0 +1,1861 @@
+/*
+ * The GitHub page (components/github): a project's pull requests and issues, over the session area as Settings is.
+ * Loaded with the page. The diff's rows, the stacked files and the pickers are the diff reader's (review.css,
+ * transcript.css); the kit's buttons, tags, notes and menus are used as they are. What's here is the page's own:
+ * its two columns, the rows, a pull request's header and tabs, the conversation, the side and the merge box.
+ */
+
+.gh-page {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    container: gh-page / inline-size;
+}
+
+/* The page's bar is the title bar every main view has (Header.tsx TitleBar), as tall as the one it covers. */
+.gh-page > .header {
+    flex: none;
+    gap: calc(8 * var(--sp));
+    padding-right: calc(12 * var(--sp));
+}
+
+.gh-page > .header .main-title {
+    gap: calc(8 * var(--sp));
+}
+
+.gh-repo-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(5 * var(--sp));
+}
+
+.gh-repo-btn > svg {
+    color: var(--text-3);
+}
+
+.gh-kinds .segmented-item {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+}
+
+.gh-banners {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+}
+
+.gh-banner {
+    margin: 0;
+    padding: calc(7 * var(--sp)) calc(20 * var(--sp));
+    border-bottom: 1px solid var(--line);
+    background: var(--fill-1);
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.gh-banner[data-tone="amber"] {
+    background: var(--amber-soft);
+    color: var(--amber);
+}
+
+.gh-cols {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}
+
+.gh-blocked {
+    flex: 1;
+}
+
+.gh-blocked .blank-title {
+    font-size: calc(14 * var(--sp));
+    font-weight: 600;
+    color: var(--text);
+}
+
+.gh-signin {
+    display: flex;
+    align-items: center;
+    gap: calc(10 * var(--sp));
+}
+
+.gh-signin-code {
+    padding: calc(6 * var(--sp)) calc(12 * var(--sp));
+    border-radius: var(--radius-m);
+    background: var(--fill-1);
+    font-family: var(--font-mono);
+    font-size: calc(18 * var(--sp));
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    user-select: all;
+    -webkit-user-select: all;
+}
+
+.gh-signin-wait,
+.gh-log-note {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    margin: 0;
+    color: var(--text-3);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.gh-ask {
+    display: flex;
+    align-items: flex-end;
+    gap: calc(8 * var(--sp));
+    width: min(100%, calc(360 * var(--sp)));
+    text-align: left;
+}
+
+.gh-ask .field {
+    flex: 1;
+}
+
+/* ---------- the list ---------- */
+
+.gh-list {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    width: calc(344 * var(--sp));
+    min-height: 0;
+    border-right: 1px solid var(--line);
+}
+
+.gh-detail {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    container: gh-detail / inline-size;
+}
+
+.gh-detail-blank {
+    flex: 1;
+}
+
+.gh-back {
+    display: none;
+    flex: none;
+    margin-left: calc(-6 * var(--sp));
+}
+
+.gh-back-always {
+    display: inline-grid;
+}
+
+/* A narrow page: the list hides while one is open, with ← to go back. Files asks for more room than the rest. */
+@container gh-page (max-width: 900px) {
+    .gh-page[data-one="on"] .gh-list,
+    .gh-page[data-one="off"] .gh-detail {
+        display: none;
+    }
+
+    .gh-list {
+        flex: 1;
+        width: auto;
+        border-right: 0;
+    }
+
+    .gh-back {
+        display: inline-grid;
+    }
+
+    .gh-new-btn {
+        display: none;
+    }
+}
+
+@container gh-page (max-width: 1280px) {
+    .gh-page:has(.gh-one[data-tab="files"]) .gh-list {
+        display: none;
+    }
+
+    .gh-one[data-tab="files"] .gh-back {
+        display: inline-grid;
+    }
+}
+
+.gh-views {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(4 * var(--sp));
+    flex: none;
+    padding: calc(10 * var(--sp)) calc(10 * var(--sp)) calc(6 * var(--sp));
+}
+
+.gh-view {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    height: calc(26 * var(--sp));
+    border-radius: var(--radius-s);
+    color: var(--text-2);
+}
+
+.gh-view:hover,
+.gh-view:focus-within {
+    background: var(--fill-1);
+}
+
+.gh-view.on {
+    background: var(--fill-2);
+    color: var(--text);
+}
+
+.gh-view-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    min-width: 0;
+    height: 100%;
+    padding: 0 calc(2 * var(--sp)) 0 calc(9 * var(--sp));
+    border-radius: var(--radius-s);
+    font-size: calc(12.5 * var(--sp));
+    font-weight: 500;
+}
+
+.gh-view-count {
+    color: var(--text-3);
+    font-size: calc(11.5 * var(--sp));
+    font-weight: 400;
+}
+
+.gh-view-more {
+    display: grid;
+    place-items: center;
+    width: calc(18 * var(--sp));
+    height: 100%;
+    margin-right: calc(2 * var(--sp));
+    border-radius: var(--radius-s);
+    color: var(--text-3);
+    opacity: 0;
+}
+
+.gh-view:hover .gh-view-more,
+.gh-view-more:focus-visible,
+.gh-view-more[aria-expanded="true"] {
+    opacity: 1;
+}
+
+.gh-view-more:hover {
+    color: var(--text);
+}
+
+.gh-view-name {
+    width: calc(150 * var(--sp));
+}
+
+.gh-search {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    flex: none;
+    padding: 0 calc(10 * var(--sp)) calc(8 * var(--sp));
+}
+
+.gh-search .rv-search {
+    flex: 1;
+    min-width: 0;
+    height: calc(30 * var(--sp));
+    padding: 0 calc(8 * var(--sp)) 0 calc(10 * var(--sp));
+    border: 0;
+    border-radius: var(--radius-m);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.gh-search .rv-search:focus-within {
+    box-shadow: inset 0 0 0 1px var(--focus), 0 0 0 3px color-mix(in srgb, var(--focus) 20%, transparent);
+}
+
+.gh-search .rv-search input {
+    font-family: var(--font-mono);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-search-x {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: calc(18 * var(--sp));
+    height: calc(18 * var(--sp));
+    border-radius: 50%;
+    color: var(--text-3);
+}
+
+.gh-search-x:hover {
+    background: var(--fill-2);
+    color: var(--text);
+}
+
+.gh-save-view .input {
+    flex: 1;
+    min-width: 0;
+}
+
+.gh-search-error,
+.gh-refused,
+.gh-writer-error,
+.gh-picker-refused {
+    margin: 0;
+    color: var(--red);
+    font-size: calc(12.5 * var(--sp));
+    line-height: 1.45;
+}
+
+.gh-search-error {
+    padding: 0 calc(12 * var(--sp)) calc(8 * var(--sp));
+}
+
+.gh-picker-refused {
+    padding: calc(8 * var(--sp)) calc(12 * var(--sp)) 0;
+}
+
+.gh-rows {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0 calc(6 * var(--sp)) calc(10 * var(--sp));
+    border-top: 1px solid var(--line);
+}
+
+.gh-row {
+    display: flex;
+    gap: calc(9 * var(--sp));
+    flex: none;
+    width: 100%;
+    padding: calc(9 * var(--sp)) calc(8 * var(--sp));
+    border-radius: var(--r-row);
+    text-align: left;
+}
+
+.gh-row + .gh-row {
+    margin-top: 1px;
+}
+
+.gh-row:hover {
+    background: var(--fill-1);
+}
+
+.gh-row.on {
+    background: var(--fill-2);
+}
+
+.gh-row-icon {
+    flex: none;
+    margin-top: calc(2 * var(--sp));
+    color: var(--text-3);
+}
+
+.gh-row-icon[data-state="open"],
+.gh-check-icon[data-state="open"] {
+    color: var(--green);
+}
+
+.gh-row-icon[data-state="merged"],
+.gh-check-icon[data-state="merged"] {
+    color: var(--accent-text);
+}
+
+.gh-row-icon[data-state="closed"],
+.gh-check-icon[data-state="closed"] {
+    color: var(--red);
+}
+
+.gh-row-main {
+    display: flex;
+    flex-direction: column;
+    gap: calc(4 * var(--sp));
+    flex: 1;
+    min-width: 0;
+}
+
+.gh-row-title {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    min-width: 0;
+    font-weight: 500;
+}
+
+.gh-row-sub {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(3 * var(--sp)) calc(7 * var(--sp));
+    min-width: 0;
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-row-sub .tag,
+.gh-row-sub .gh-label {
+    height: calc(16 * var(--sp));
+    font-size: calc(10.5 * var(--sp));
+}
+
+.gh-row-branch,
+.gh-row-assignees {
+    max-width: calc(150 * var(--sp));
+    font-size: calc(11 * var(--sp));
+}
+
+.gh-row-count,
+.gh-thread-count {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(3 * var(--sp));
+    flex: none;
+    font-variant-numeric: tabular-nums;
+}
+
+.gh-num {
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+}
+
+.gh-when {
+    flex: none;
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.gh-check-icon {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    color: var(--text-3);
+}
+
+.gh-check-icon[data-group="passing"] {
+    color: var(--green);
+}
+
+.gh-check-icon[data-group="failing"] {
+    color: var(--red);
+}
+
+.gh-check-icon[data-group="pending"] {
+    color: var(--amber);
+}
+
+.gh-rows-wait {
+    display: flex;
+    flex-direction: column;
+    gap: calc(10 * var(--sp));
+    padding: calc(14 * var(--sp)) calc(8 * var(--sp));
+}
+
+.gh-rows-wait i {
+    height: calc(34 * var(--sp));
+    border-radius: var(--r-row);
+    background: var(--fill-1);
+}
+
+.gh-rows-more {
+    display: flex;
+    justify-content: center;
+    flex: none;
+    min-height: calc(8 * var(--sp));
+    padding-top: calc(8 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-blank-query {
+    max-width: 100%;
+    padding: calc(2 * var(--sp)) calc(7 * var(--sp));
+    border-radius: calc(4 * var(--sp));
+    background: var(--fill-1);
+    font-size: calc(12 * var(--sp));
+    overflow-wrap: anywhere;
+}
+
+/* ---------- one pull request, or one issue ---------- */
+
+.gh-one {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+.gh-head {
+    display: flex;
+    flex-direction: column;
+    gap: calc(8 * var(--sp));
+    flex: none;
+    padding: calc(14 * var(--sp)) calc(20 * var(--sp)) 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.gh-issue .gh-head,
+.gh-new .gh-head {
+    padding-bottom: calc(12 * var(--sp));
+}
+
+.gh-head-title {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(6 * var(--sp));
+    min-width: 0;
+}
+
+.gh-title {
+    margin: 0;
+    min-width: 0;
+    font-size: calc(17 * var(--sp));
+    font-weight: 600;
+    letter-spacing: -0.012em;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+.gh-title-pencil {
+    flex: none;
+    margin-top: calc(1 * var(--sp));
+    color: var(--text-3);
+    opacity: 0;
+}
+
+.gh-head-title:hover .gh-title-pencil,
+.gh-title-pencil:focus-visible {
+    opacity: 1;
+}
+
+.gh-title-edit {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    flex: 1;
+    min-width: 0;
+}
+
+.gh-title-edit .input {
+    flex: 1;
+}
+
+.gh-head-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(6 * var(--sp)) calc(8 * var(--sp));
+    min-width: 0;
+}
+
+.gh-state {
+    height: calc(22 * var(--sp));
+    padding: 0 calc(8 * var(--sp));
+    border-radius: var(--round);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-head-who {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(4 * var(--sp)) calc(8 * var(--sp));
+    min-width: 0;
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.gh-who {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.gh-branches {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(5 * var(--sp));
+    min-width: 0;
+    color: var(--text-3);
+}
+
+.gh-branches code,
+.gh-stack-base,
+.gh-merge code,
+.gh-sha {
+    padding: 1px calc(5 * var(--sp));
+    border-radius: calc(4 * var(--sp));
+    background: var(--fill-1);
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-size: calc(11.5 * var(--sp));
+    overflow-wrap: anywhere;
+}
+
+.gh-stack {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(5 * var(--sp));
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-stack-arrow {
+    color: var(--text-4);
+}
+
+.gh-stack-pr {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(4 * var(--sp));
+    height: calc(22 * var(--sp));
+    padding: 0 calc(7 * var(--sp));
+    border-radius: var(--radius-s);
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+}
+
+.gh-stack-pr:hover {
+    background: var(--fill-1);
+}
+
+.gh-stack-pr.on {
+    background: var(--fill-2);
+    color: var(--text);
+    cursor: default;
+}
+
+.gh-tabs {
+    display: flex;
+    gap: calc(4 * var(--sp));
+    margin: calc(2 * var(--sp)) calc(-8 * var(--sp)) 0;
+}
+
+.gh-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    height: calc(34 * var(--sp));
+    padding: 0 calc(8 * var(--sp));
+    color: var(--text-2);
+    font-weight: 500;
+}
+
+.gh-tab:hover {
+    color: var(--text);
+}
+
+.gh-tab[aria-selected="true"] {
+    color: var(--text);
+}
+
+.gh-tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto calc(8 * var(--sp)) -1px;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background: var(--ink);
+}
+
+.gh-tab-n {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(2 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(11.5 * var(--sp));
+    font-weight: 500;
+}
+
+.gh-tab-n[data-group="passing"] {
+    color: var(--green);
+}
+
+.gh-tab-n[data-group="failing"] {
+    color: var(--red);
+}
+
+.gh-tab-n[data-group="pending"] {
+    color: var(--amber);
+}
+
+/* ---------- the conversation and its side ---------- */
+
+.gh-talk {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(28 * var(--sp));
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: calc(18 * var(--sp)) calc(20 * var(--sp)) calc(40 * var(--sp));
+    scrollbar-gutter: stable;
+}
+
+.gh-talk-main {
+    display: flex;
+    flex-direction: column;
+    gap: calc(14 * var(--sp));
+    flex: 1;
+    min-width: 0;
+    max-width: calc(820 * var(--sp));
+}
+
+.gh-side {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: calc(16 * var(--sp));
+    flex: none;
+    width: calc(248 * var(--sp));
+}
+
+/* Too narrow for both: the side goes under the conversation. */
+@container gh-detail (max-width: 700px) {
+    .gh-talk {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .gh-side {
+        position: static;
+        width: auto;
+    }
+}
+
+.gh-side-block {
+    display: flex;
+    flex-direction: column;
+    gap: calc(6 * var(--sp));
+    min-width: 0;
+}
+
+.gh-side-head {
+    display: flex;
+    align-items: center;
+    min-height: calc(22 * var(--sp));
+}
+
+.gh-side-head h3 {
+    flex: 1;
+    margin: 0;
+    color: var(--text-3);
+    font-size: calc(11.5 * var(--sp));
+    font-weight: 600;
+}
+
+.gh-side-body {
+    display: flex;
+    flex-direction: column;
+    gap: calc(4 * var(--sp));
+    min-width: 0;
+}
+
+.gh-side-none {
+    margin: 0;
+    color: var(--text-3);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.gh-person {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    min-height: calc(24 * var(--sp));
+    min-width: 0;
+    font-size: calc(12.5 * var(--sp));
+}
+
+.gh-person .gh-who {
+    font-weight: 500;
+}
+
+.gh-person-note {
+    flex: none;
+    color: var(--text-3);
+    font-size: calc(11.5 * var(--sp));
+}
+
+.gh-person .icon-btn {
+    color: var(--text-3);
+}
+
+.gh-labels {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(4 * var(--sp));
+}
+
+.gh-label {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(3 * var(--sp));
+    flex: none;
+    max-width: calc(180 * var(--sp));
+    height: calc(18 * var(--sp));
+    padding: 0 calc(7 * var(--sp));
+    border-radius: var(--round);
+    background: var(--fill-2);
+    color: var(--text-2);
+    font-size: calc(11 * var(--sp));
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.gh-label-x {
+    margin-right: calc(-3 * var(--sp));
+    padding: 0 calc(2 * var(--sp));
+    color: inherit;
+    font-size: calc(13 * var(--sp));
+    line-height: 1;
+    opacity: 0.7;
+}
+
+.gh-label-x:hover {
+    opacity: 1;
+}
+
+.gh-swatch {
+    flex: none;
+    width: calc(10 * var(--sp));
+    height: calc(10 * var(--sp));
+    border-radius: 50%;
+    background: var(--fill-3);
+}
+
+.gh-linked {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    min-height: calc(24 * var(--sp));
+    min-width: 0;
+    margin: 0 calc(-6 * var(--sp));
+    padding: 0 calc(6 * var(--sp));
+    border-radius: var(--radius-s);
+    font-size: calc(12.5 * var(--sp));
+    text-align: left;
+}
+
+.gh-linked:hover {
+    background: var(--fill-1);
+}
+
+.gh-linked-state {
+    flex: none;
+    margin-left: auto;
+    color: var(--text-3);
+    font-size: calc(11.5 * var(--sp));
+}
+
+.gh-locked {
+    margin: 0;
+    padding: calc(10 * var(--sp)) calc(12 * var(--sp));
+    border-radius: var(--radius-m);
+    background: var(--fill-1);
+    color: var(--text-2);
+}
+
+.gh-issue-actions {
+    display: flex;
+    gap: calc(6 * var(--sp));
+}
+
+.gh-issue-actions:empty {
+    display: none;
+}
+
+.gh-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: calc(12 * var(--sp));
+    min-width: 0;
+}
+
+.gh-comment {
+    display: flex;
+    flex-direction: column;
+    gap: calc(6 * var(--sp));
+    min-width: 0;
+    padding: calc(10 * var(--sp)) calc(14 * var(--sp)) calc(12 * var(--sp));
+    border-radius: var(--r-card);
+    background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.gh-comment-head {
+    display: flex;
+    align-items: center;
+    gap: calc(7 * var(--sp));
+    min-height: calc(22 * var(--sp));
+    min-width: 0;
+    font-size: calc(12.5 * var(--sp));
+}
+
+.gh-verb,
+.gh-edited {
+    color: var(--text-3);
+}
+
+.gh-more {
+    color: var(--text-3);
+}
+
+.gh-body {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.gh-body .md {
+    font-size: calc(13.5 * var(--sp));
+}
+
+.gh-body-none {
+    margin: 0;
+    color: var(--text-3);
+    font-style: italic;
+}
+
+.gh-reactions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(4 * var(--sp));
+}
+
+.gh-reaction {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(4 * var(--sp));
+    height: calc(22 * var(--sp));
+    padding: 0 calc(7 * var(--sp));
+    border-radius: var(--round);
+    background: var(--fill-1);
+    color: var(--text-2);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-reaction:hover:not(:disabled) {
+    background: var(--fill-2);
+}
+
+.gh-reaction.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.gh-react-add {
+    color: var(--text-3);
+}
+
+.gh-react-menu.menu {
+    min-width: 0;
+}
+
+.gh-react-row {
+    display: flex;
+    gap: 1px;
+}
+
+.gh-react-pick {
+    display: grid;
+    place-items: center;
+    width: calc(26 * var(--sp));
+    height: calc(26 * var(--sp));
+    border-radius: var(--radius-s);
+    font-size: calc(15 * var(--sp));
+}
+
+.gh-react-pick:hover,
+.gh-react-pick:focus-visible {
+    background: var(--fill-2);
+}
+
+.gh-react-pick.on {
+    background: var(--accent-soft);
+}
+
+.gh-event,
+.gh-commits-head {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    min-width: 0;
+    padding: 0 calc(14 * var(--sp));
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.gh-event-dot {
+    flex: none;
+    width: calc(7 * var(--sp));
+    height: calc(7 * var(--sp));
+    margin: 0 calc(3 * var(--sp));
+    border-radius: 50%;
+    background: var(--text-4);
+}
+
+.gh-event-dot[data-tone="green"] {
+    background: var(--green);
+}
+
+.gh-event-dot[data-tone="red"] {
+    background: var(--red);
+}
+
+.gh-event-dot[data-tone="amber"] {
+    background: var(--amber-strong);
+}
+
+.gh-event-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.gh-commits {
+    display: flex;
+    flex-direction: column;
+    gap: calc(4 * var(--sp));
+}
+
+.gh-commits-head {
+    width: 100%;
+    text-align: left;
+}
+
+.gh-commits-head > svg:first-child {
+    flex: none;
+    width: calc(13 * var(--sp));
+    color: var(--text-3);
+}
+
+.gh-commit-list {
+    display: flex;
+    flex-direction: column;
+    gap: calc(3 * var(--sp));
+    margin: 0;
+    padding: 0 calc(14 * var(--sp)) 0 calc(35 * var(--sp));
+    list-style: none;
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.gh-commit-list li {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    min-width: 0;
+}
+
+.gh-review {
+    display: flex;
+    flex-direction: column;
+    gap: calc(8 * var(--sp));
+    min-width: 0;
+}
+
+.gh-review-body {
+    margin-left: calc(35 * var(--sp));
+    padding: calc(8 * var(--sp)) calc(12 * var(--sp));
+    border-radius: var(--r-card);
+    background: var(--fill-1);
+}
+
+.gh-earlier {
+    align-self: flex-start;
+    margin-left: calc(14 * var(--sp));
+}
+
+/* A review thread: where it is, the hunk it was written on, its comments. */
+.gh-thread {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-radius: var(--r-card);
+    background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--line);
+    overflow: hidden;
+}
+
+.gh-thread-head {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    min-height: calc(34 * var(--sp));
+    min-width: 0;
+    padding: 0 calc(12 * var(--sp));
+    font-size: calc(12.5 * var(--sp));
+}
+
+.gh-thread:not(.folded) > .gh-thread-head {
+    border-bottom: 1px solid var(--line);
+}
+
+.gh-thread.inline > .gh-thread-head:not(:has(.tag, .gh-thread-fold)) {
+    display: none;
+}
+
+.gh-thread-fold {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: calc(20 * var(--sp));
+    height: calc(20 * var(--sp));
+    margin-left: calc(-6 * var(--sp));
+    border-radius: var(--radius-s);
+}
+
+.gh-thread-fold:hover {
+    background: var(--fill-1);
+}
+
+.gh-thread-path {
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-thread-path:hover .path-base {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.gh-thread-lines {
+    flex: none;
+    color: var(--text-3);
+}
+
+.gh-thread-peek {
+    min-width: 0;
+    color: var(--text-3);
+}
+
+.gh-thread-hunk.diff {
+    border-radius: 0;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+}
+
+.gh-thread-comments {
+    display: flex;
+    flex-direction: column;
+}
+
+.gh-thread-comments .gh-comment {
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+}
+
+.gh-thread-comments .gh-comment + .gh-comment {
+    border-top: 1px solid var(--line);
+}
+
+.gh-thread-more {
+    align-self: flex-start;
+    margin: 0 calc(14 * var(--sp)) calc(10 * var(--sp));
+}
+
+.gh-thread-foot {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    padding: calc(8 * var(--sp)) calc(12 * var(--sp));
+    border-top: 1px solid var(--line);
+}
+
+.gh-thread > .gh-writer {
+    margin: calc(8 * var(--sp)) calc(12 * var(--sp)) calc(12 * var(--sp));
+}
+
+/* Where a comment is written. */
+.gh-writer {
+    display: flex;
+    flex-direction: column;
+    gap: calc(8 * var(--sp));
+    min-width: 0;
+    padding: calc(10 * var(--sp));
+    border-radius: var(--r-card);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.gh-writer:focus-within {
+    box-shadow: inset 0 0 0 1px var(--focus), 0 0 0 3px color-mix(in srgb, var(--focus) 20%, transparent);
+}
+
+.gh-writer-text {
+    display: block;
+    width: 100%;
+    min-height: calc(44 * var(--sp));
+    padding: calc(2 * var(--sp)) calc(4 * var(--sp));
+    border: 0;
+    background: none;
+    outline: none;
+    resize: none;
+    font: inherit;
+    line-height: 1.5;
+}
+
+.gh-writer-text::placeholder {
+    color: var(--text-4);
+}
+
+.gh-writer-foot {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(6 * var(--sp));
+    min-width: 0;
+}
+
+.gh-writer-note,
+.gh-draft-lines {
+    min-width: 0;
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}
+
+/* ---------- the merge box ---------- */
+
+.gh-merge {
+    display: flex;
+    flex-direction: column;
+    gap: calc(8 * var(--sp));
+    min-width: 0;
+    padding: calc(12 * var(--sp));
+    border-radius: var(--r-card);
+    background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.gh-merge-head {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(7 * var(--sp));
+    margin: 0;
+    font-size: calc(13 * var(--sp));
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.gh-merge-head > svg,
+.gh-merge-head > .spinner {
+    flex: none;
+    margin-top: calc(1.5 * var(--sp));
+    color: var(--text-3);
+}
+
+.gh-merge[data-tone="ok"] .gh-merge-head > svg {
+    color: var(--green);
+}
+
+.gh-merge[data-tone="bad"] .gh-merge-head > svg {
+    color: var(--red);
+}
+
+.gh-merge[data-tone="wait"] .gh-merge-head > svg {
+    color: var(--amber);
+}
+
+.gh-merge[data-tone="done"] .gh-merge-head > svg {
+    color: var(--accent-text);
+}
+
+.gh-merge-line {
+    margin: 0;
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+    line-height: 1.45;
+}
+
+.gh-merge-checks {
+    display: flex;
+    flex-direction: column;
+    gap: calc(2 * var(--sp));
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.gh-merge-checks .link-btn {
+    max-width: 100%;
+}
+
+.gh-merge-offers {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(6 * var(--sp));
+}
+
+.gh-split {
+    display: inline-flex;
+}
+
+.gh-split > .btn:first-child {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+.gh-split-more.btn {
+    margin-left: 1px;
+    padding: 0 calc(5 * var(--sp));
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}
+
+.gh-merge-form {
+    display: flex;
+    flex-direction: column;
+    gap: calc(12 * var(--sp));
+}
+
+.gh-merge-body,
+.gh-review-text,
+.gh-new-body {
+    resize: vertical;
+    line-height: 1.5;
+}
+
+.gh-merge-delete {
+    margin-right: auto;
+}
+
+/* ---------- Files ---------- */
+
+.gh-files {
+    flex: 1;
+}
+
+.gh-files .rv-bar {
+    padding: 0 calc(12 * var(--sp));
+}
+
+.gh-viewed-count {
+    flex: none;
+    margin-left: calc(4 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.gh-submit {
+    flex: none;
+    margin-left: calc(4 * var(--sp));
+}
+
+.gh-submit-count {
+    display: inline-grid;
+    place-items: center;
+    min-width: calc(16 * var(--sp));
+    height: calc(16 * var(--sp));
+    padding: 0 calc(4 * var(--sp));
+    border-radius: var(--round);
+    background: color-mix(in srgb, currentColor 22%, transparent);
+    font-size: calc(10.5 * var(--sp));
+}
+
+.gh-files-cols {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}
+
+.gh-filelist {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    width: calc(248 * var(--sp));
+    min-height: 0;
+    border-right: 1px solid var(--line);
+}
+
+@container (max-width: 640px) {
+    .gh-filelist {
+        display: none;
+    }
+
+    .gh-viewed-count {
+        display: none;
+    }
+}
+
+.gh-filelist-note {
+    flex: none;
+    margin: 0;
+    padding: calc(8 * var(--sp)) calc(12 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-filelist-rows {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: calc(6 * var(--sp));
+}
+
+.gh-filerow {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    flex: none;
+    min-height: calc(26 * var(--sp));
+    padding: 0 calc(6 * var(--sp));
+    border-radius: var(--radius-s);
+    font-size: calc(12 * var(--sp));
+    text-align: left;
+}
+
+.gh-filerow:hover {
+    background: var(--fill-1);
+}
+
+.gh-filerow.on {
+    background: var(--fill-2);
+}
+
+.gh-filerow .path {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: calc(11.5 * var(--sp));
+}
+
+.gh-filerow.viewed .path {
+    color: var(--text-3);
+}
+
+.gh-filerow .stat {
+    font-size: calc(11 * var(--sp));
+}
+
+.gh-filerow-mark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: calc(12 * var(--sp));
+    color: var(--green);
+}
+
+.gh-files-body.rv-body {
+    padding-left: calc(14 * var(--sp));
+    padding-right: calc(14 * var(--sp));
+}
+
+.gh-viewed {
+    gap: calc(5 * var(--sp));
+    margin: 0 calc(4 * var(--sp));
+    color: var(--text-2);
+    font-size: calc(12 * var(--sp));
+}
+
+@container (max-width: 420px) {
+    .gh-viewed .check-label {
+        display: none;
+    }
+}
+
+/* What sits under a line: a thread, a comment being saved, the box for a new one. In the diff's own column. */
+.gh-inline {
+    display: flex;
+    flex-direction: column;
+    gap: calc(8 * var(--sp));
+    max-width: calc(760 * var(--sp));
+    padding: calc(8 * var(--sp)) calc(12 * var(--sp));
+    font-family: var(--font-ui);
+    white-space: normal;
+}
+
+.gh-file-talk {
+    display: flex;
+    flex-direction: column;
+    gap: calc(8 * var(--sp));
+    max-width: calc(784 * var(--sp));
+    padding: calc(10 * var(--sp)) calc(12 * var(--sp));
+    border-bottom: 1px solid var(--line);
+}
+
+.gh-local-failed {
+    display: flex;
+    flex-direction: column;
+    gap: calc(6 * var(--sp));
+}
+
+.gh-tour .note-body {
+    flex: 1;
+    min-width: 0;
+}
+
+/* The lines a thread or a guide's stop pointed at, as Files arrives on them. */
+.gh-spot {
+    animation: gh-spot 1.8s;
+}
+
+@keyframes gh-spot {
+    0%,
+    70% {
+        box-shadow: inset 3px 0 0 var(--accent);
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+    }
+}
+
+/* ---------- Checks ---------- */
+
+.gh-checks,
+.gh-guide {
+    display: flex;
+    flex-direction: column;
+    gap: calc(18 * var(--sp));
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: calc(18 * var(--sp)) calc(20 * var(--sp)) calc(40 * var(--sp));
+}
+
+.gh-checks > *,
+.gh-guide > * {
+    width: 100%;
+    max-width: calc(880 * var(--sp));
+}
+
+.gh-check-group {
+    display: flex;
+    flex-direction: column;
+    gap: calc(8 * var(--sp));
+}
+
+.gh-check-group-head {
+    margin: 0;
+    color: var(--text-3);
+    font-size: calc(11.5 * var(--sp));
+    font-weight: 600;
+}
+
+.gh-check-flow {
+    border-radius: var(--r-card);
+    background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--line);
+    overflow: hidden;
+}
+
+.gh-check-flow-head {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    min-height: calc(36 * var(--sp));
+    padding: 0 calc(8 * var(--sp)) 0 calc(14 * var(--sp));
+    border-bottom: 1px solid var(--line);
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+    font-weight: 600;
+}
+
+.gh-check-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.gh-check + .gh-check {
+    border-top: 1px solid var(--line);
+}
+
+.gh-check-row {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    min-height: calc(38 * var(--sp));
+    min-width: 0;
+    padding: 0 calc(10 * var(--sp)) 0 calc(6 * var(--sp));
+}
+
+.gh-check-fold {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: calc(20 * var(--sp));
+    height: calc(20 * var(--sp));
+    border-radius: var(--radius-s);
+}
+
+button.gh-check-fold:hover {
+    background: var(--fill-1);
+}
+
+.gh-check-name {
+    min-width: 0;
+    font-weight: 500;
+}
+
+.gh-check-status,
+.gh-check-took {
+    flex: none;
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-log {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--line);
+    background: var(--code-bg);
+}
+
+.gh-log > .gh-log-note {
+    padding: calc(12 * var(--sp)) calc(14 * var(--sp));
+}
+
+.gh-log-bar {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    min-height: calc(36 * var(--sp));
+    padding: 0 calc(12 * var(--sp));
+    border-bottom: 1px solid var(--line);
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-log-find.rv-search {
+    flex: 0 1 calc(320 * var(--sp));
+    height: calc(26 * var(--sp));
+    padding: 0 calc(8 * var(--sp));
+    border: 0;
+    border-radius: var(--radius-s);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.gh-log-count {
+    flex: none;
+    color: var(--text-3);
+}
+
+.gh-log-text {
+    max-height: calc(440 * var(--sp));
+    margin: 0;
+    padding: calc(10 * var(--sp)) calc(14 * var(--sp));
+    overflow: auto;
+    outline: none;
+    font-size: calc(12 * var(--sp));
+    line-height: 1.55;
+    white-space: pre;
+}
+
+.gh-log-text mark {
+    border-radius: 2px;
+    background: var(--find);
+    color: inherit;
+}
+
+.gh-log-line.cur mark {
+    background: var(--find-cur);
+}
+
+/* ---------- the review guide ---------- */
+
+.gh-guide-status {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    min-height: calc(30 * var(--sp));
+    color: var(--text-2);
+}
+
+.gh-guide-time {
+    color: var(--text-3);
+}
+
+.gh-guide-overview {
+    display: flex;
+    flex-direction: column;
+    gap: calc(6 * var(--sp));
+}
+
+.gh-guide-meta {
+    margin: 0;
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-stops {
+    display: flex;
+    flex-direction: column;
+    gap: calc(8 * var(--sp));
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.gh-stop {
+    display: flex;
+    gap: calc(12 * var(--sp));
+    padding: calc(12 * var(--sp)) calc(14 * var(--sp));
+    border-radius: var(--r-card);
+    background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.gh-stop.on {
+    box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.gh-stop-n {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: calc(22 * var(--sp));
+    height: calc(22 * var(--sp));
+    border-radius: 50%;
+    background: var(--fill-2);
+    color: var(--text-2);
+    font-size: calc(11.5 * var(--sp));
+    font-weight: 600;
+}
+
+.gh-stop-main {
+    display: flex;
+    flex-direction: column;
+    gap: calc(6 * var(--sp));
+    flex: 1;
+    min-width: 0;
+}
+
+.gh-stop-title,
+.gh-guide-rest h4 {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(8 * var(--sp));
+    margin: 0;
+    font-size: calc(13.5 * var(--sp));
+    font-weight: 600;
+    line-height: 1.5;
+}
+
+.gh-stop-why .md {
+    color: var(--text-2);
+}
+
+.gh-stop-spots {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(5 * var(--sp));
+}
+
+.gh-spot-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    max-width: 100%;
+    min-height: calc(24 * var(--sp));
+    padding: 0 calc(8 * var(--sp));
+    border-radius: var(--radius-s);
+    background: var(--fill-1);
+    font-family: var(--font-mono);
+    font-size: calc(11.5 * var(--sp));
+    text-align: left;
+}
+
+.gh-spot-btn:hover {
+    background: var(--fill-2);
+}
+
+.gh-spot-btn .path {
+    min-width: 0;
+}
+
+.gh-spot-lines {
+    flex: none;
+    color: var(--text-3);
+}
+
+.gh-guide-rest {
+    display: flex;
+    flex-direction: column;
+    gap: calc(8 * var(--sp));
+}
+
+.gh-guide-unread {
+    margin: 0;
+    color: var(--amber);
+    font-size: calc(12.5 * var(--sp));
+}
+
+/* ---------- New issue ---------- */
+
+.gh-new-form {
+    gap: calc(14 * var(--sp));
+}
+
+.gh-new-foot {
+    display: flex;
+    gap: calc(8 * var(--sp));
+}
+
+.gh-templates {
+    overflow: hidden;
+}
+
+.gh-templates .row {
+    padding: calc(8 * var(--sp)) calc(14 * var(--sp));
+    text-align: left;
+}
+
+.gh-templates .row-icon {
+    flex: none;
+    color: var(--text-3);
+}
+
+.gh-form-set {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.gh-form-set legend {
+    padding: 0;
+    margin-bottom: calc(5 * var(--sp));
+}
+
+.gh-form-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(5 * var(--sp));
+}
+
+.gh-form-option.chip {
+    height: calc(24 * var(--sp));
+    padding: 0 calc(9 * var(--sp));
+    font-size: calc(12 * var(--sp));
+}
+
+.gh-form-option.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+}
+
+.gh-required {
+    color: var(--red);
+}
+
+.gh-picker.menu {
+    z-index: 71;
+}

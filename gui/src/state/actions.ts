@@ -15,7 +15,7 @@ import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
 import { keepSentImages } from "./images";
 import { prefs, setPrefs } from "./prefs";
-import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setTerminalMax, shellLayout, splitActions } from "./ui";
+import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setTerminalMax, shellLayout, splitActions, githubPage, lastGithubKind, setGithubPage, uncover, type GithubPlace } from "./ui";
 import { clientAction, slashName } from "../lib/commands";
 import { forkAnchor } from "../lib/fork";
 import { backgroundOf, stopOutcome, stopTasks } from "../lib/background";
@@ -242,6 +242,34 @@ export function openAgents(agentId?: string) {
 }
 
 /**
+ * The GitHub page (docs/pull-requests.md), on a list or on one pull request or issue. For the folder given; else the
+ * one the page is on already; else the session's in front, or Home's. With no list named, the one it was last on.
+ */
+export function openGithub(to: Partial<GithubPlace> = {}) {
+    const open = githubPage();
+    const h = handleFor(app.activeId);
+    const cwd = to.cwd ?? open?.cwd ?? h?.view.state.cwd ?? app.homeCwd;
+    if (!cwd) return void toast("Choose a project folder first", "warn");
+    // The folder's machine: the session's it was asked from (GhWhere.sessionId), as the branch dialog's.
+    const sessionId = to.cwd !== undefined ? to.sessionId : open ? open.sessionId : h?.id;
+    const home = to.cwd !== undefined ? to.home : open ? open.home : !h;
+    const same = open?.cwd === cwd && open.sessionId === sessionId;
+    batch(() => {
+        setSettingsTab(undefined);
+        setGithubPage({
+            cwd,
+            ...(sessionId ? { sessionId } : home ? { home: true } : {}),
+            kind: to.kind ?? lastGithubKind(),
+            ...(to.number !== undefined ? { number: to.number } : {}),
+            ...(to.tab ? { tab: to.tab } : {}),
+            ...(to.create ? { create: true } : {}),
+            ...(to.ask ? { ask: true } : {}),
+            ...((to.repo ?? (same ? open?.repo : undefined)) ? { repo: to.repo ?? open!.repo } : {}),
+        });
+    });
+}
+
+/**
  * Open a session that needs you, from Needs you (the rail's pinned rows, the title
  * bar, Settings' top line): its conversation, where its request is. Settings closes,
  * and so does a sub-agent's view: opening the session already open (from Settings)
@@ -251,7 +279,7 @@ export function openWaiting(id: string) {
     // Settings can hide a reader whose restored width would cover the request.
     setReview(undefined);
     if (shellLayout().inspector.mode !== "dock") setPrefs("panel", false);
-    setSettingsTab(undefined);
+    uncover();
     setAgentFocus(undefined);
     setTerminalMax(false);
     setRailOpen(false);
