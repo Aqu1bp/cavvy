@@ -14,14 +14,16 @@ export const [paletteOpen, setPaletteOpen] = createSignal(false);
 export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | undefined>();
 /**
  * The GitHub page (components/github, docs/pull-requests.md): a project's pull requests and issues, over the session
- * as Settings is. `sessionId`: the session it was opened from (its machine's gh). `number`: the one open; none, the list.
+ * as Settings is. What's set here is what was asked for (a list, a pull request, New issue; for a folder, or for
+ * whatever is in front): the page, loaded with its first opening, works out the rest (components/github/nav.ts).
+ * `sessionId`: the session it's opened from (its machine's gh). `number`: the one open; none, the list.
  */
 export interface GithubPlace {
-    cwd: string;
+    cwd?: string;
     sessionId?: string;
     /** Opened from Home, with no session: the folder is on Home's machine. */
     home?: boolean;
-    kind: "pr" | "issue";
+    kind?: "pr" | "issue";
     number?: number;
     /** A pull request's tab. */
     tab?: "conversation" | "files" | "checks" | "guide";
@@ -32,31 +34,18 @@ export interface GithubPlace {
     /** Open pull request…: the box that takes #123 or a URL. */
     ask?: boolean;
 }
-const GITHUB_KEY = "cavvy.github";
-/** The page as it was before the window loaded again (a reload mid-review comes back to the pull request). */
+/** Where the page keeps its place for the tab (nav.ts writes it): a window loaded again mid-review comes back to it. */
+export const GITHUB_KEY = "cavvy.github";
 function savedGithub(): GithubPlace | undefined {
     try {
-        const was = JSON.parse(sessionStorage.getItem(GITHUB_KEY) ?? "null") as GithubPlace | null;
-        return was && typeof was.cwd === "string" && (was.kind === "pr" || was.kind === "issue") ? { ...was, ask: undefined } : undefined;
+        return JSON.parse(sessionStorage.getItem(GITHUB_KEY)!) ?? undefined;
     } catch {
         return undefined;
     }
 }
-const [githubPlace, setGithubPlace] = createSignal<GithubPlace | undefined>(savedGithub());
-export const githubPage = githubPlace;
-/** The list the page was last on, in this window: where the sidebar's button opens it. */
-let githubLast: GithubPlace["kind"] = githubPlace()?.kind ?? "pr";
-export const lastGithubKind = () => githubLast;
-export function setGithubPage(to: GithubPlace | undefined | ((was: GithubPlace | undefined) => GithubPlace | undefined)) {
-    const next = setGithubPlace(to);
-    if (next) githubLast = next.kind;
-    try {
-        if (next) sessionStorage.setItem(GITHUB_KEY, JSON.stringify(next));
-        else sessionStorage.removeItem(GITHUB_KEY);
-    } catch { /* private mode: not kept over a reload */ }
-}
+export const [githubPage, setGithubPage] = createSignal<GithubPlace | undefined>(savedGithub());
 /** The session area is covered: by Settings, or by the GitHub page. What's under it stays mounted (lib/cover.ts). */
-export const covered = () => Boolean(settingsTab() || githubPlace());
+export const covered = () => Boolean(settingsTab() || githubPage());
 /** Back to the session (or Home): Settings and the GitHub page both close. */
 export const uncover = () => batch(() => {
     setSettingsTab(undefined);

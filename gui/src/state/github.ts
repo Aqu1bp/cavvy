@@ -32,7 +32,6 @@ import type {
 import { BUILTIN_VIEWS } from "../../../src/github/types";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { rpc, rpcFor } from "./app";
-import type { GithubPlace } from "./ui";
 import { repoQuery } from "../lib/github-format";
 
 /** Why something of GitHub's failed: the code picks what the page offers (GhErrorCode), the message is the user's to read. */
@@ -57,7 +56,12 @@ export function failureOf(e: unknown): Failure {
 const BLOCKING = new Set(["gh_missing", "sign_in", "sso", "not_git", "not_github"]);
 
 export type Kind = "pr" | "issue";
-export type Where = Pick<GithubPlace, "cwd" | "sessionId" | "home">;
+/** The folder the page is on, and whose machine it's on: the session's it was opened from, or Home's. */
+export interface Where {
+    cwd: string;
+    sessionId?: string;
+    home?: boolean;
+}
 
 export interface ListState {
     query: string;

@@ -6,7 +6,7 @@ import { ErrorCards } from "./components/ErrorCards";
 import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
 import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
-import { cycleSession, far, interrupt, newSession, openGithub, openReview, togglePanel, toggleSidebar } from "./state/actions";
+import { cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
 import { prefs, setPrefs } from "./state/prefs";
 import { agentFocus, closeReview, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, reviewDrag, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, terminalDrag, terminalMax, terminalShown, setTerminalShown, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding } from "./state/ui";
 import { electron, isDesktop, isElectron, isTauri, machine, os, windowCommand, type QuitAsk } from "./lib/platform";
@@ -23,14 +23,13 @@ import { warmMarkdown } from "./lib/markdown";
 import { frameDrag } from "./lib/drag";
 import { skipCovered } from "./lib/cover";
 import { Sidebar } from "./components/Sidebar";
-import { Header, RailButtons } from "./components/Header";
+import { deleteOpen, Header, RailButtons } from "./components/Header";
 import { Panes } from "./components/Panes";
 import { AgentView } from "./components/Agents";
 import { ReviewRail, RightPanel } from "./components/RightPanel";
 import { preloadTerminal, TerminalPanel, terminalOpenedEarly } from "./components/TerminalPanel";
 import { covered, githubPage, setGithubPage, uncover, openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalActions, terminalOpen, setTerminalOpen, mcpOpen, planDialog, rewindOpen, viewedImage, commitRequest, archiveRequest, folderPickerOpen, deletedOpen, gitDialog, gitModule, openGit } from "./state/ui";
 import { Home } from "./components/Home";
-import { CommandPalette } from "./components/CommandPalette";
 import { TrustDialog } from "./components/TrustDialog";
 import { RunSheet } from "./components/RunSheet";
 import { Mark, Spinner } from "./components/ui/bits";
@@ -270,7 +269,7 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
     createEffect(() => {
         if (layout().railMode === "dock") setRailOpen(false);
     });
-    createEffect(on([() => app.activeId, settingsTab, githubPage], () => setRailOpen(false), { defer: true }));
+    createEffect(on([() => app.activeId, settingsTab], () => setRailOpen(false), { defer: true }));
     return null;
 }
 
@@ -324,8 +323,10 @@ function Reconnecting() {
 const settingsModule = () => import("./components/Settings");
 const SettingsNav = lazy(() => settingsModule().then((m) => ({ default: m.SettingsNav })));
 const SettingsPage = lazy(() => settingsModule().then((m) => ({ default: m.SettingsPage })));
-/** The GitHub page (pull requests and issues): a chunk of its own, fetched at idle like Settings. */
+/** The GitHub page (pull requests and issues, components/github): a chunk of its own, fetched at idle like Settings. */
 const GitHubPage = lazy(() => import("./components/github/GitHubPage").then((m) => ({ default: m.GitHubPage })));
+/** The command palette: shown on its key, not with the window. */
+const CommandPalette = lazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 /** The diff reader: shown when a diff is opened, not with the window. */
 const reviewModule = () => import("./components/ReviewPane");
 const ReviewPane = lazy(() => reviewModule().then((m) => ({ default: m.ReviewPane })));
@@ -403,7 +404,7 @@ export function App() {
     onMount(() => {
         const fetch = () => {
             // Each lazy component's own preload: fetched by it, it's drawn in the same frame when first shown, not one later.
-            for (const c of [SettingsNav, SettingsPage, GitHubPage, ReviewPane, McpDialog, PlanDialogs, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])]) void c.preload().catch(() => undefined);
+            for (const c of [CommandPalette, SettingsNav, SettingsPage, GitHubPage, ReviewPane, McpDialog, PlanDialogs, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])]) void c.preload().catch(() => undefined);
             void preloadTerminal().catch(() => undefined);
         };
         if (typeof requestIdleCallback === "function") {
@@ -415,6 +416,7 @@ export function App() {
         }
     });
     // Put in the first time each opens, and kept (to close as it closes).
+    const paletteShown = createMemo<boolean>((was) => was || paletteOpen(), false);
     const mcpShown = createMemo<boolean>((was) => was || Boolean(mcpOpen()), false);
     const planShown = createMemo<boolean>((was) => was || Boolean(planDialog()), false);
     const archiveShown = createMemo<boolean>((was) => was || Boolean(archiveRequest()), false);
@@ -480,14 +482,11 @@ export function App() {
 
     // What Settings covers stays mounted (lib/cover.ts): focus in it (the composer, say) leaves as Settings opens,
     // so typing there doesn't edit, or Enter send, a prompt out of sight.
-    // The GitHub page covers the session the same way.
-    createEffect(on([settingsTab, githubPage], ([tab, page]) => {
-        if (!tab && !page) return;
+    createEffect(on(settingsTab, (tab) => {
+        if (!tab) return;
         const focused = document.activeElement as HTMLElement | null;
         if (focused?.closest?.("[data-covered], .keep.covered")) focused.blur();
     }, { defer: true }));
-    // Another session picked (the sidebar, a notification) or Home: the GitHub page leaves, to show it.
-    createEffect(on(() => app.activeId, () => setGithubPage(undefined), { defer: true }));
 
     // The desktop app's question before it quits, in the window rather than the system's box (QuitDialog.tsx).
     const [quitAsk, setQuitAsk] = createSignal<QuitAsk>();
@@ -529,21 +528,21 @@ export function App() {
             "app:togglePanel": () => void togglePanel(),
             // The pane opens where the title bar's Changes would: on the worktree the agent works in, if another. Over the
             // file viewer (in the same place), it shows the diffs.
-            "app:toggleReview": () => (covered() ? false : review() && !review()!.file ? void setReview(undefined) : active() ? void openReview() : false),
+            "app:toggleReview": () => (review() && !review()!.file ? void setReview(undefined) : active() ? void openReview() : false),
             // Not while Settings covers the session (it stays mounted under it): they'd act on it out of sight.
-            "chat:modelPicker": () => void (!covered() && setModelPickerOpen(true)),
-            "chat:focusInput": () => void (!covered() && requestComposerFocus()),
+            "chat:modelPicker": () => void (!settingsTab() && setModelPickerOpen(true)),
+            "chat:focusInput": () => void (!settingsTab() && requestComposerFocus()),
             // Find in the conversation in view (pages not drawn yet included), rather than the page's own find.
             // Nothing under Settings: the page's own find would match the conversation it covers (kept mounted).
-            "app:find": () => (active() && !agent() && !covered() ? void openFind() : false),
+            "app:find": () => (active() && !agent() && !settingsTab() ? void openFind() : false),
             "app:goToFile": () => openFinder("files"),
             "app:searchFiles": () => openFinder("search"),
             "app:previousSession": () => void cycleSession(-1),
             "app:nextSession": () => void cycleSession(1),
-            "app:switchBranch": () => void (!covered() && openGit("openBranches")),
-            // The GitHub page, for the project of what's in front: again on the same list leaves it.
-            "app:pullRequests": () => void (settingsTab() || (githubPage()?.kind === "pr" && githubPage()?.number === undefined ? setGithubPage(undefined) : openGithub({ kind: "pr" }))),
-            "app:issues": () => void (settingsTab() || (githubPage()?.kind === "issue" && githubPage()?.number === undefined && !githubPage()?.create ? setGithubPage(undefined) : openGithub({ kind: "issue" }))),
+            "app:switchBranch": () => void (!settingsTab() && openGit("openBranches")),
+            // The GitHub page, for the project of what's in front (it works out which: components/github/nav.ts).
+            "app:pullRequests": () => void setGithubPage({ kind: "pr" }),
+            "app:issues": () => void setGithubPage({ kind: "issue" }),
         };
         /** Those that work with a dialog open (nothing behind one changes otherwise: it may be about the session in view). */
         const overDialogs = new Set(["app:commandPalette", "app:settings"]);
@@ -553,8 +552,7 @@ export function App() {
             if (!action && e.key !== "Escape") return;
             // ⌘F does nothing under Settings, a dialog open or not: the page's own find would match the
             // conversation it covers (kept mounted under it).
-            // Nor under the GitHub page, unless it took the key for itself (a check's log: its listener runs first).
-            if (action === "app:find" && covered()) return e.preventDefault();
+            if (action === "app:find" && settingsTab()) return e.preventDefault();
             const dialog = () => document.querySelector(".dialog-backdrop");
             if (action === "app:toggleTerminal") {
                 if (!dialog()) e.preventDefault(), setTerminalOpen(!terminalOpen());
@@ -573,8 +571,6 @@ export function App() {
                 if (railOpen()) return e.preventDefault(), setRailOpen(false);
                 // Esc leaves Settings, a sub-agent's view and the review.
                 if (settingsTab()) return typing ? undefined : (e.preventDefault(), setSettingsTab(undefined));
-                // The GitHub page's Esc is its own (back to the list, then out): components/github/GitHubPage.tsx.
-                if (githubPage()) return;
                 // A sub-agent's own goes back to the one it's under.
                 if (agent()) return typing ? undefined : (e.preventDefault(), setAgentFocus(agent()!.parentId));
                 // Full screen first, then the reader.
@@ -585,7 +581,7 @@ export function App() {
             // Not while it asks something, its own or what this computer asks for it (a session on a server: lib/lent.ts):
             // Esc is the card's then.
             // Nor from the side chat: its Esc is its own (Composer).
-            if (action === "app:interrupt" && !githubPage() && !asideFocused() && canStop(active()?.view.state) && !active()?.view.state.interactions.length && !(app.activeId && far.asks?.(app.activeId))) {
+            if (action === "app:interrupt" && !asideFocused() && canStop(active()?.view.state) && !active()?.view.state.interactions.length && !(app.activeId && far.asks?.(app.activeId))) {
                 e.preventDefault();
                 interrupt();
             }
@@ -678,7 +674,6 @@ export function App() {
             data-term={layout().terminal.shown ? "on" : "off"}
             data-tmax={layout().terminal.maximized ? "on" : "off"}
             data-settings={settingsTab() ? "on" : "off"}
-            data-github={githubPage() ? "on" : "off"}
         >
             {/* A theme's scene, behind everything: loaded only once a theme is chosen, and kept so the last one fades out when it's turned off. */}
             {sceneWanted() && <ThemeBackdrop />}
@@ -722,8 +717,9 @@ export function App() {
                                     <ErrorCards place="settings" />
                                 </Show>
                             </div>
-                            {/* The GitHub page, over the session as Settings is (and under Settings, opened over it). */}
-                            <div class="settings-host github-host" data-covered={settingsTab() && githubPage() ? "" : undefined} aria-hidden={settingsTab() && githubPage() ? "true" : undefined} onFocusIn={skipCovered}>
+                            {/* The GitHub page, over the session as Settings is. Its keys, and leaving it for another session,
+                                are its own (components/github/GitHubPage.tsx): nothing of it is here but its place. */}
+                            <div class="settings-host github-host">
                                 <Show when={githubPage()}>
                                     <RenderBoundary>
                                         <GitHubPage rail={() => <RailButtons />} />
@@ -805,7 +801,7 @@ export function App() {
                 </div>
                 <LayoutKeeper panel={panelShown()} review={reviewing() || heldOpen()} />
             </Show>
-            <CommandPalette files={openFinder} />
+            <Show when={paletteShown()}><CommandPalette files={openFinder} remove={deleteOpen} /></Show>
             <Show when={rewindShown()}><RewindDialog /></Show>
             <Show when={mcpShown()}><McpDialog /></Show>
             <Show when={folderShown()}><FolderPicker /></Show>

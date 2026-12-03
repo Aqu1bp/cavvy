@@ -3,21 +3,22 @@
 // What stops the whole page (no GitHub CLI, signed out, not a repository on GitHub) is said in its place, with the
 // way out of it.
 
-import { createEffect, createSignal, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
+import { createEffect, createSignal, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
 import { ChevronDown, CircleDot, Check, GitPullRequest, Plus, RefreshCw, X } from "lucide-solid";
 import { Menu } from "../ui/Menu";
 import { CopyButton, Spinner } from "../ui/bits";
 import { isDesktop, openExternal, os } from "../../lib/platform";
 import { numberIn, timeAt } from "../../lib/github-format";
-import { withShortcut } from "../../state/keybindings";
+import { actionOf, withShortcut } from "../../state/keybindings";
 import { prefs } from "../../state/prefs";
-import { githubPage } from "../../state/ui";
+import { app } from "../../state/app";
+import { githubPage, setRailOpen, setSettingsTab, settingsTab } from "../../state/ui";
 import { demo, enter, gh, leave, loadContext, pickRepo, rateLow, readOnly, repoRef, signIn } from "../../state/github";
 import { Refused } from "./bits";
 import { Issue } from "./Issue";
 import { pageKeys } from "./keys";
 import { Lists } from "./Lists";
-import { back, close, go, openNumber } from "./nav";
+import { arrive, back, close, go, left, openNumber, place } from "./nav";
 import { NewIssue } from "./NewIssue";
 import { PullRequest } from "./PullRequest";
 import "../../styles/github.css";
@@ -117,23 +118,52 @@ function AskNumber() {
  * they share out of it, into more files loaded at startup.
  */
 export function GitHubPage(p: { rail: () => JSX.Element }) {
-    const place = () => githubPage()!;
-    // The folder the page is on: its repositories are read when it changes, and what's watched let go as it leaves.
-    createEffect(on(() => [place().cwd, place().sessionId, place().home, place().repo] as const, ([cwd, sessionId, home, repo]) => enter({ cwd, sessionId, home }, repo)));
-    onCleanup(leave);
-    const kind = () => place().kind;
-    const one = () => place().number !== undefined || Boolean(place().create) || Boolean(place().ask);
+    // What was asked for (state/ui.ts githubPage) becomes where the page is (nav.ts): now, and for each request after.
+    arrive(untrack(githubPage));
+    createEffect(on(githubPage, arrive, { defer: true }));
+    onCleanup(() => {
+        leave();
+        left();
+    });
+    return (
+        <Show when={place()}>
+            <Page rail={p.rail} />
+        </Show>
+    );
+}
+
+/** The window's keys that still act with the page up: the rest would act on the session it covers. */
+const PASSES = new Set(["app:commandPalette", "app:settings", "app:newSession", "app:toggleSidebar", "app:previousSession", "app:nextSession", "app:pullRequests", "app:issues"]);
+
+function Page(p: { rail: () => JSX.Element }) {
+    const at = () => place()!;
+    // The folder the page is on: its repositories are read when it changes.
+    createEffect(on(() => [at().cwd, at().sessionId, at().home, at().repo] as const, ([cwd, sessionId, home, repo]) => enter({ cwd, sessionId, home }, repo)));
+    const kind = () => at().kind;
+    const one = () => at().number !== undefined || Boolean(at().create) || Boolean(at().ask);
     const issuesOff = () => kind() === "issue" && repoRef() !== undefined && !repoRef()!.hasIssues;
 
     const [repoMenu, setRepoMenu] = createSignal(false);
     let repoBtn: HTMLButtonElement | undefined;
 
+    // The page covers the session, which stays mounted under it (App.tsx, lib/cover.ts): what was open or focused
+    // there lets go, as it does under Settings. A request made from Settings closes Settings.
+    createEffect(on(githubPage, () => setSettingsTab(undefined)));
     onMount(() => {
-        // Before the window's own keys (App.tsx), which leave Esc and ⌘F under this page to it.
+        setRailOpen(false);
+        const focused = document.activeElement as HTMLElement | null;
+        if (focused?.closest?.(".main > .keep, .insp")) focused.blur();
+        for (const menu of document.querySelectorAll(".popover")) menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    // Another session picked (the sidebar, a notification), or Home: the page leaves, to show it.
+    createEffect(on(() => app.activeId, close, { defer: true }));
+
+    onMount(() => {
+        /** A dialog or Settings over the page has the keys. */
+        const under = () => Boolean(settingsTab() || document.querySelector(".dialog-backdrop"));
+        // The page's own keys, before the window's (App.tsx).
         const onKey = (e: KeyboardEvent) => {
-            if (!githubPage() || e.defaultPrevented) return;
-            // A dialog, a menu or Settings over the page has the keys.
-            if (document.querySelector(".dialog-backdrop, .popover") || document.querySelector(".settings-sheet")) return;
+            if (e.defaultPrevented || under() || document.querySelector(".popover")) return;
             const typing = (e.target as HTMLElement | null)?.matches?.("input, textarea, select, [contenteditable]");
             const mod = e.metaKey || e.ctrlKey;
             if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
@@ -153,12 +183,22 @@ export function GitHubPage(p: { rail: () => JSX.Element }) {
             const k = e.key.toLowerCase();
             const run = k === "/" ? pageKeys.search : k === "j" ? pageKeys.j : k === "k" ? pageKeys.k : k === "v" ? pageKeys.v : k === "r" ? pageKeys.r : /^[1-4]$/.test(k) && pageKeys.tab ? () => pageKeys.tab!(Number(k)) : undefined;
             if (!run) return;
-            // Not a diff's own keys (its rows take C and Enter; J, K and V aren't among them).
             e.preventDefault();
             run();
         };
+        // And after them: Esc, and the window's keys that act on a session (find, the model picker, the diff reader,
+        // interrupting a turn), stop here. The window listens on itself, after the document.
+        const hold = (e: KeyboardEvent) => {
+            if (under()) return;
+            const action = actionOf(e, ["Global"]);
+            if (e.key === "Escape" || (action && !PASSES.has(action))) e.stopPropagation();
+        };
         window.addEventListener("keydown", onKey, true);
-        onCleanup(() => window.removeEventListener("keydown", onKey, true));
+        document.addEventListener("keydown", hold);
+        onCleanup(() => {
+            window.removeEventListener("keydown", onKey, true);
+            document.removeEventListener("keydown", hold);
+        });
     });
 
     const refresh = () => (gh.block || !gh.ctx ? void loadContext().catch(() => undefined) : pageKeys.r?.());
@@ -189,7 +229,8 @@ export function GitHubPage(p: { rail: () => JSX.Element }) {
     );
 
     return (
-        <section class="gh-page" data-one={one() ? "on" : "off"} data-kind={kind()} aria-label="GitHub">
+        // Settings, opened over the page, covers it as it covers the session.
+        <section class="gh-page" data-one={one() ? "on" : "off"} data-kind={kind()} aria-label="GitHub" style={{ display: settingsTab() ? "none" : undefined }}>
             {/* The title bar every main view has (Header.tsx TitleBar), as tall as the one it covers. */}
             <header class={`main-head header ${isDesktop && os === "macos" ? "traffic" : ""} ${prefs.sidebar ? "" : "rail-off"}`}>
                 <div class="bar-rail">
@@ -251,19 +292,19 @@ export function GitHubPage(p: { rail: () => JSX.Element }) {
                     <div class="gh-cols">
                         <Show when={!issuesOff()} fallback={<div class="blank selectable gh-blocked"><p class="blank-title">Issues are turned off for this repository.</p></div>}>
                             <Show when={gh.repo} keyed>
-                                <Lists kind={kind()} open={place().number} />
+                                <Lists kind={kind()} open={at().number} />
                                 <div class="gh-detail">
                                     <Switch fallback={<div class="blank gh-detail-blank"><p class="blank-title">{kind() === "pr" ? "Pick a pull request" : "Pick an issue"}</p></div>}>
-                                        <Match when={place().ask}>
+                                        <Match when={at().ask}>
                                             <AskNumber />
                                         </Match>
-                                        <Match when={place().create}>
+                                        <Match when={at().create}>
                                             <NewIssue />
                                         </Match>
-                                        <Match when={kind() === "pr" && place().number} keyed>
-                                            {(n) => <PullRequest number={n} tab={place().tab ?? "conversation"} />}
+                                        <Match when={kind() === "pr" && at().number} keyed>
+                                            {(n) => <PullRequest number={n} tab={at().tab ?? "conversation"} />}
                                         </Match>
-                                        <Match when={kind() === "issue" && place().number} keyed>
+                                        <Match when={kind() === "issue" && at().number} keyed>
                                             {(n) => <Issue number={n} />}
                                         </Match>
                                     </Switch>

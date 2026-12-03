@@ -6,12 +6,12 @@
 // them all, under Needs you, with what they ask, until answered.
 
 import { batch, createEffect, createMemo, createSignal, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from "solid-js";
-import { Archive, ArchiveRestore, Check, CheckCheck, ChevronsDownUp, ChevronRight, ChevronsUpDown, CircleDot, Folder, FolderOpen, FolderPlus, GitPullRequest, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, X } from "lucide-solid";
+import { Archive, ArchiveRestore, Check, CheckCheck, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, GitPullRequest, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import { activate, app, handleFor, isUnread, refreshSessions, reportError, warmFor } from "../state/app";
-import { archive, archiveSessions, chooseProject, deleteSessions, newSession, openGithub, openProject, openWaiting, pin, rename, settle, settleSessions, toggleSidebar } from "../state/actions";
+import { archive, archiveSessions, chooseProject, deleteSessions, newSession, openProject, openWaiting, pin, rename, settle, settleSessions, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
-import { agentFocus, covered, railFree, requestComposerFocus, setDeletedOpen, setPaletteOpen, setRailDrag, setSettingsTab, uncover } from "../state/ui";
+import { agentFocus, covered, railFree, requestComposerFocus, setDeletedOpen, setGithubPage, setPaletteOpen, setRailDrag, setSettingsTab, uncover } from "../state/ui";
 import { frameDrag } from "../lib/drag";
 import { ago, monogram, projectColor, since, wakeTime } from "../lib/format";
 import { byRunOrder, dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
@@ -449,30 +449,8 @@ export function SidebarTop(p: { tools?: JSX.Element }) {
     );
 }
 
-/** A project's ⋯ in its heading: its pull requests and issues (the GitHub page). */
-function ProjectMenu(p: { name: string; onOpen: (kind: "pr" | "issue") => void }) {
-    const [open, setOpen] = createSignal(false);
-    let anchor: HTMLButtonElement | undefined;
-    const pick = (kind: "pr" | "issue") => {
-        setOpen(false);
-        p.onOpen(kind);
-    };
-    return (
-        <>
-            <button ref={anchor} class="icon-btn icon-btn-sm sgroup-add sgroup-menu" title={`More for ${p.name}`} aria-label={`More for ${p.name}`} aria-haspopup="menu" aria-expanded={open()} onClick={() => setOpen(!open())}>
-                <MoreHorizontal size={14} />
-            </button>
-            <Menu label={`More for ${p.name}`} open={open()} anchor={() => anchor} onClose={() => setOpen(false)} align="end" offset={4} width={190} class="menu">
-                <button role="menuitem" class="menu-item" onClick={() => pick("pr")}>
-                    <GitPullRequest size={14} /><span class="menu-item-name">Pull requests</span>
-                </button>
-                <button role="menuitem" class="menu-item" onClick={() => pick("issue")}>
-                    <CircleDot size={14} /><span class="menu-item-name">Issues</span>
-                </button>
-            </Menu>
-        </>
-    );
-}
+/** A project's ⋯ in its heading (its pull requests and issues): loaded a moment after the window, as the plans' chips are. */
+const ProjectMenu = lazy(() => import("./github/ProjectMenu"));
 
 /** The entries that head a group of the list (the design's section.sgroup). */
 const HEADS = new Set<SidebarEntry["kind"]>(["needs", "day", "project", "settled", "snoozed", "archived"]);
@@ -893,7 +871,7 @@ export function Sidebar() {
                                     <Show when={!open()}><span class="sgroup-count">{group().collapsed ? counts().get(gkey) : app.sessions.filter((s) => !s.settled && projectOf(s) === group().cwd).length}</span></Show>
                                     <Show when={needsYou()}><span class="dot" data-tone="amber" role="img" aria-label="A session here needs you" title="A session here needs you" /></Show>
                                 </button>
-                                <ProjectMenu name={group().name} onOpen={(kind) => openGithub({ kind, cwd: folderOf(group().cwd), sessionId: group().machine !== undefined ? app.sessions.find((s) => projectOf(s) === group().cwd)?.id : undefined })} />
+                                <Suspense><ProjectMenu name={group().name} cwd={folderOf(group().cwd)} sessionId={group().machine !== undefined ? app.sessions.find((s) => projectOf(s) === group().cwd)?.id : undefined} /></Suspense>
                                 <button class="icon-btn icon-btn-sm sgroup-add" title={`New session in ${group().name}`} aria-label={`New session in ${group().name}`} onClick={() => (uncover(), newSession(folderOf(group().cwd), group()))}><Plus size={14} /></button>
                             </div>
                             {rows()}
@@ -976,7 +954,7 @@ export function Sidebar() {
                         </Suspense>
                     </ErrorBoundary>
                 </Show>
-                <button class="icon-btn" title={withShortcut("Pull requests", "app:pullRequests")} aria-label="Pull requests and issues" onClick={() => openGithub({})}>
+                <button class="icon-btn" title={withShortcut("Pull requests", "app:pullRequests")} aria-label="Pull requests and issues" onClick={() => setGithubPage({})}>
                     <GitPullRequest size={16} />
                 </button>
                 <button class="icon-btn" title={withShortcut("Settings", "app:settings")} aria-label="Settings" onClick={() => setSettingsTab("general")}>

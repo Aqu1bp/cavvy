@@ -47,7 +47,7 @@ const roomy = {
 /** ErrorCards.tsx loaded once: its places share which of them shows. */
 function cardsModule(s: ReturnType<typeof store>, settings: () => string | undefined = () => undefined, shellLayout: () => WindowLayout = () => windowLayout(roomy), dialogOpen: () => boolean = () => false) {
     const ToastItem = component(strip(read("Toasts")), "ToastItem", { ...s.deps, X: icon });
-    const ErrorCards = component(strip(read("ErrorCards")), "ErrorCards", { ...s.deps, ...errorText, settingsTab: settings, shellLayout, coversComposer, dialogOpen, ToastItem, renderer: { ...solid, ...renderer, Portal: inPlace }, CircleAlert: icon, Copy: icon, X: icon });
+    const ErrorCards = component(strip(read("ErrorCards")), "ErrorCards", { ...s.deps, ...errorText, settingsTab: settings, githubPage: () => undefined, shellLayout, coversComposer, dialogOpen, ToastItem, renderer: { ...solid, ...renderer, Portal: inPlace }, CircleAlert: icon, Copy: icon, X: icon });
     return (place: string) => mountWith(ErrorCards, place);
 }
 
