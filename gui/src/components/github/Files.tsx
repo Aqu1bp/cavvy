@@ -234,12 +234,12 @@ export function Files(p: {
     const [sinceGone, setSinceGone] = createSignal(false);
     const [again, setAgain] = createSignal(0);
 
-    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean } };
+    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean; range: GhDiffRange; ws: boolean } };
     const [got] = createResource(
         () => ({ head: head(), base: pr().base.ref, range: range(), ws: prefs.reviewIgnoreWhitespace, n: again() }),
         async (a): Promise<Got> => {
             const of = JSON.stringify([a.head, a.base, a.range, a.ws]);
-            const asked = { head: a.head, base: a.base, all: a.range.kind === "all" };
+            const asked = { head: a.head, base: a.base, all: a.range.kind === "all", range: a.range, ws: a.ws };
             try {
                 return { of, asked, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
             } catch (e) {
@@ -621,8 +621,10 @@ export function Files(p: {
 
     const fetchOne = async (f: GhPrFile, full: boolean) => {
         try {
-            // Of the version its card is of (the diff as drawn), not one still being read.
-            const r = await prDiff(view.number, { head: drawnHead(), range: range(), path: f.path, ...(full ? { full: true } : {}), ...(prefs.reviewIgnoreWhitespace ? { ignoreWhitespace: true } : {}) });
+            // Of the diff its card is of (the one drawn: its version, its range, its whitespace view), not one
+            // chosen since and still being read: its lines are numbered as the rest of the card's.
+            const of = got.latest?.asked;
+            const r = await prDiff(view.number, { head: drawnHead(), range: of?.range ?? range(), path: f.path, ...(full ? { full: true } : {}), ...((of ? of.ws : prefs.reviewIgnoreWhitespace) ? { ignoreWhitespace: true } : {}) });
             const one = r.files[0];
             return { file: one && !one.deferred ? one : undefined, error: one ? "Couldn't load this diff." : "No longer changed. Read the diff again." };
         } catch (e) {
