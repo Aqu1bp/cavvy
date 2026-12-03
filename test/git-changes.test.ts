@@ -4,7 +4,7 @@ import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { convertsEol, findRenames, gitChanges, gitSeesBinary, GitTextStats, indexHasCrlf, removeWhere, render, replyLines, statClean } = await import("../src/server/git-changes");
+const { convertsEol, findRenames, git: gitRun, gitChanges, gitSeesBinary, GitTextStats, indexHasCrlf, removeWhere, render, replyLines, statClean } = await import("../src/server/git-changes");
 const { coalesce } = await import("../src/server/coalesce");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());
@@ -1075,5 +1075,15 @@ describe("repository config never runs a program", () => {
         ]);
         expect(summary(b)).toEqual(summary(u));
         expect(indexState(dir, false)).toEqual(before);
+    });
+});
+
+describe("a git call's deadline", () => {
+    test("ends the call, even while something git started still holds its output open", async () => {
+        const dir = repo({ "a.txt": "a\n" });
+        // An alias's command left running keeps git's output open after git itself has finished (and after it's killed).
+        const t = Date.now();
+        await expect(gitRun(dir, ["-c", "alias.linger=!sleep 3 & true", "linger"], { deadline: Date.now() + 300 })).rejects.toMatchObject({ code: "timeout" });
+        expect(Date.now() - t).toBeLessThan(2000);
     });
 });

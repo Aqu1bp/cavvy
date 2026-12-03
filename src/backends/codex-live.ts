@@ -208,7 +208,7 @@ export class CodexLiveConnection extends CodexTurn {
     private goalLeaves = 0;
     private terminals = new Map<string, Terminal>();
     /** Sub-agent threads still working after their turn ended. */
-    private bgSubs = new Map<string, { stopping?: boolean }>();
+    private bgSubs = new Map<string, { stopping?: boolean; startedAt: number }>();
     /**
      * What a sub-agent asks, by its thread: withdrawn once that thread's turn ends (Esc interrupted it, or it ended
      * otherwise: Codex answered for it) or the app-server goes. Not by the turn of the session's that started it.
@@ -1089,8 +1089,9 @@ export class CodexLiveConnection extends CodexTurn {
                 continue;
             }
             if (!sub.turnId || sub.nested || this.bgSubs.has(thread) || this.subRoots.get(thread) !== turn) continue;
-            this.bgSubs.set(thread, {});
-            this.events({ t: "task", task: { id: thread, provider: this.def.id, kind: "agent", label: sub.label, toolUseId: sub.call, startedAt: Date.now(), status: "running", stoppable: true } });
+            const startedAt = Date.now();
+            this.bgSubs.set(thread, { startedAt });
+            this.events({ t: "task", task: { id: thread, provider: this.def.id, kind: "agent", label: sub.label, toolUseId: sub.call, startedAt, status: "running", stoppable: true } });
             this.subEmit(sub, { type: "notice", level: "info", message: "Still working in the background." });
         }
         if (fresh.length && this.terminalsApi) void this.reconcile(fresh);
@@ -1264,7 +1265,7 @@ export class CodexLiveConnection extends CodexTurn {
         if (!sub) return;
         this.bgSubs.delete(thread);
         const s = this.subs.get(thread);
-        this.events({ t: "task", task: { id: thread, provider: this.def.id, kind: "agent", label: s?.label ?? "Codex sub-agent", toolUseId: s?.call, startedAt: Date.now(), status: status === "completed" ? "done" : status === "interrupted" || sub.stopping ? "stopped" : "failed", stoppable: true } });
+        this.events({ t: "task", task: { id: thread, provider: this.def.id, kind: "agent", label: s?.label ?? "Codex sub-agent", toolUseId: s?.call, startedAt: sub.startedAt, status: status === "completed" ? "done" : status === "interrupted" || sub.stopping ? "stopped" : "failed", stoppable: true } });
     }
 
     // ---------------------------------------------------------------------

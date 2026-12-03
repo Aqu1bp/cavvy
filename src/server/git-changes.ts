@@ -61,11 +61,13 @@ export interface GitOut {
 /**
  * Up to `max` bytes of a stream; `cut` once it had more. A `skim` stream is
  * read to its end with the rest dropped, so the writer never sees a closed pipe.
+ * Once `stop` settles, the read is given up.
  */
-async function drain(stream: ReadableStream<Uint8Array>, max: number, skim = false): Promise<{ buf: Buffer; cut: boolean }> {
+async function drain(stream: ReadableStream<Uint8Array>, max: number, skim = false, stop?: Promise<unknown>): Promise<{ buf: Buffer; cut: boolean }> {
     const chunks: Uint8Array[] = [];
     let size = 0;
     const reader = stream.getReader();
+    void stop?.then(() => reader.cancel().catch(() => {}));
     for (;;) {
         const { done, value } = await reader.read();
         if (done) return { buf: Buffer.concat(chunks), cut: false };
@@ -137,14 +139,25 @@ export async function git(cwd: string, args: string[], o: { input?: string; maxB
         stderr: "pipe",
     });
     let timedOut = false;
-    const timer = setTimeout(() => ((timedOut = true), proc.kill()), left);
+    let late!: () => void;
+    const ended = new Promise<undefined>((r) => (late = () => r(undefined)));
+    const timer = setTimeout(() => ((timedOut = true), proc.kill(), late()), left);
+    const tooSlow = () => new RpcError(`git ${args[0]} took too long in this folder.`, "timeout");
     try {
-        const [out, err] = await Promise.all([
-            drain(proc.stdout, o.maxBytes ?? 64 * 1024 * 1024).then((r) => (r.cut && proc.kill(), r)),
-            drain(proc.stderr, 4096, true),
+        // The deadline ends the call, whether or not the output has: a process git started can hold it open after git
+        // is killed, and Bun can leave a finished git's last output unread for good (#290). Either kept a session's close
+        // waiting for its turn's snapshot forever.
+        const read = await Promise.race([
+            Promise.all([
+                drain(proc.stdout, o.maxBytes ?? 64 * 1024 * 1024, false, ended).then((r) => (r.cut && proc.kill(), r)),
+                drain(proc.stderr, 4096, true, ended),
+            ]),
+            ended,
         ]);
-        const code = await proc.exited;
-        if (timedOut) throw new RpcError(`git ${args[0]} took too long in this folder.`, "timeout");
+        if (!read || timedOut) throw tooSlow();
+        const [out, err] = read;
+        const code = await Promise.race([proc.exited, ended]);
+        if (code === undefined || timedOut) throw tooSlow();
         return { code: out.cut ? 0 : code, out: out.buf, cut: out.cut, err: err.buf.toString("utf-8") };
     } finally {
         clearTimeout(timer);

@@ -3551,6 +3551,8 @@ describe("reopening a Claude Code session", () => {
     }
     /** What a fake CLI was started with and sent (FAKE_LOG). */
     const logged = (log: string) => fakeLog(log);
+    /** The argv a fake Claude Code was started with for a session (not a sign-in check's, `auth status`). */
+    const launches = (log: string): string[][] => logged(log).flatMap((l) => (l.argv?.includes("--input-format") ? [l.argv] : []));
     const sentPrompts = (log: string) => logged(log).filter((l) => l.received?.type === "user").map((l) => JSON.stringify(l.received.message.content));
     const working = (v: { turns: Turn[] }) => v.turns.length > 0 && tools(lastTurn(v)).map((b) => `${b.name}:${b.status}`).join() === "Write:ok,Bash:running";
     const shown = (t: Turn) => t.blocks.filter((b) => b.t !== "notice").map((b) => (b.t === "tool" ? `${b.name}:${b.status}` : b.t === "text" ? b.text : b.t));
@@ -3791,8 +3793,9 @@ describe("reopening a Claude Code session", () => {
                 await c2.call("session.send", { id, text: "and now?" });
                 await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 2, 30_000);
                 expect(sentPrompts(log).at(-1)).not.toContain("switched the permission mode");
-                // The effort it runs with is the one it was left at.
-                expect(logged(log).filter((l) => l.argv).at(-1).argv.join(" ")).toContain("--effort high");
+                // The effort it runs with is the one it was left at: in the session's own launch (a sign-in check may
+                // be logged after it).
+                expect(launches(log).at(-1)?.join(" ")).toContain("--effort high");
                 // Another mode is news.
                 await c2.call("session.setMode", { id, mode: "default" });
                 await c2.call("session.send", { id, text: "and then?" });

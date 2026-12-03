@@ -407,8 +407,11 @@ describe("Codex", () => {
         queue.push("also fix the links");
         a.agent.queueChanged();
         expect(await done).toBe("done");
-        const steer = received().find((m) => m.method === "turn/steer");
-        expect(steer?.params).toMatchObject({ expectedTurnId: "turn-2", input: [{ text: "also fix the links" }] });
+        // The goal's update comes just before turn-1's end: a message sent between the two can still name turn-1 in its
+        // steer, which isn't taken, and goes into turn-2 after (steerTurn). Into turn-2 at last, and not as a turn of its own.
+        const steers = received().filter((m) => m.method === "turn/steer");
+        expect(steers.at(-1)?.params).toMatchObject({ expectedTurnId: "turn-2", input: [{ text: "also fix the links" }] });
+        expect(received().filter((m) => m.method === "turn/start" && JSON.stringify(m.params.input).includes("also fix the links"))).toEqual([]);
     });
 
     test("one Codex refuses because it started the goal's turn first: the message goes into that turn", async () => {

@@ -4062,6 +4062,77 @@ describe("table of cases — all four surfaces agree", () => {
         expect(git(cwd, ["reflog", "-4", "--format=%gs"]).out.split("\n")).toContain("rebase: fast-forward");
         expect([counts(await snapshots.changes({ scope: "turn", turnId: 1 })), counts(await snapshots.changes({ scope: "session" }))]).toEqual([[["b.txt", 1, 0]], [["b.txt", 1, 0]]]);
     });
+
+    // What a sub-agent of the session's own wrote after its turn ended is the session's work: the next turn begins
+    // where that one ended, so its card and This session have it.
+    test("144. a sub-agent still running as its turn ends writes a file and commits another before the next turn: both are on that turn's card and in the session; with none running, they're no turn's", async () => {
+        for (const running of [true, false]) {
+            const { cwd, snapshots } = setupRepo();
+            let asked: number | undefined;
+            snapshots.backgroundSince = (since) => ((asked = since), running);
+            await snapshots.begin(1, "start a sub-agent");
+            write(cwd, "b.txt", "b1\nb2\nturn 1\n");
+            await snapshots.end();
+            const ended = snapshots.list()[0]!.endedAt;
+            write(cwd, "a.txt", "line 1\nline 2\nline 3\nlate\n");
+            write(cwd, "new.txt", "n1\n");
+            git(cwd, ["add", "new.txt"]);
+            git(cwd, ["commit", "-q", "-m", "Late", "--", "new.txt"]);
+            await snapshots.begin(2, "its report");
+            write(cwd, "b.txt", "b1\nb2\nturn 1\nturn 2\n");
+            await snapshots.end();
+            expect(asked).toBe(ended);
+            for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+                const [one, two, session] = [await s.changes({ scope: "turn", turnId: 1 }), await s.changes({ scope: "turn", turnId: 2 }), await s.changes({ scope: "session" })];
+                expect([running, counts(one), counts(two), two.notes ?? []]).toEqual([running, [["b.txt", 1, 0]], running ? [["a.txt", 1, 0], ["b.txt", 1, 0], ["new.txt", 1, 0]] : [["b.txt", 1, 0]], []]);
+                expect([running, counts(session), marks(session)]).toEqual([running, running ? [["a.txt", 1, 0], ["b.txt", 2, 0], ["new.txt", 1, 0]] : [["b.txt", 2, 0]], {}]);
+            }
+        }
+    });
+
+    test("145. a prompt taken while a turn runs, with a sub-agent running: the turn before ends where this one begins, as ever", async () => {
+        const { cwd, snapshots } = setupRepo();
+        snapshots.backgroundSince = () => true;
+        await snapshots.begin(1, "start a sub-agent");
+        write(cwd, "a.txt", "line 1\nline 2\nline 3\nturn 1\n");
+        await snapshots.begin(2, "steered in");
+        write(cwd, "b.txt", "b1\nb2\nturn 2\n");
+        await snapshots.end();
+        expect([counts(await snapshots.changes({ scope: "turn", turnId: 1 })), counts(await snapshots.changes({ scope: "turn", turnId: 2 }))]).toEqual([[["a.txt", 1, 0]], [["b.txt", 1, 0]]]);
+    });
+
+    test("146. a sub-agent running after a turn that was rewound: the next turn begins from the folder as it is", async () => {
+        const { cwd, snapshots } = setupRepo();
+        snapshots.backgroundSince = () => true;
+        await snapshots.begin(1, "start a sub-agent");
+        write(cwd, "a.txt", "line 1\nline 2\nline 3\nturn 1\n");
+        await snapshots.end();
+        snapshots.rewound(1);
+        write(cwd, "a.txt", "line 1\nline 2\nline 3\n");
+        write(cwd, "b.txt", "b1\nb2\nbetween\n");
+        await snapshots.begin(2, "again");
+        write(cwd, "a.txt", "line 1\nline 2\nline 3\nturn 2\n");
+        await snapshots.end();
+        expect(counts(await snapshots.changes({ scope: "turn", turnId: 2 }))).toEqual([["a.txt", 1, 0]]);
+    });
+
+    test("147. a conflict a turn leaves with a sub-agent running, which settles it or gives it up before the next turn: that turn is told the settling from the file as the commit had it, never Git's block", async () => {
+        for (const how of ["settled", "given up"] as const) {
+            const { cwd, snapshots, ten } = await mergeStopped();
+            snapshots.backgroundSince = () => true;
+            if (how === "settled") {
+                write(cwd, "r.txt", ten(["TURN 5", "SIDE 5"]));
+                git(cwd, ["add", "-A"]);
+                git(cwd, ["commit", "-q", "--no-edit"]);
+            } else git(cwd, ["merge", "--abort"]);
+            await snapshots.begin(2, "its report");
+            await snapshots.end();
+            for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
+                const [two, session] = [await s.changes({ scope: "turn", turnId: 2 }), await s.changes({ scope: "session" })];
+                expect([how, counts(two), counts(session), conflictNotes(session)]).toEqual([how, how === "settled" ? [["r.txt", 1, 0]] : [], [["r.txt", 1, how === "settled" ? 0 : 1]], []]);
+            }
+        }
+    });
 });
 
 describe("a file a turn moved", () => {
