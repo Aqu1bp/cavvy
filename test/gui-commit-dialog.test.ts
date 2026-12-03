@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
+import { libImports } from "./helpers/gui-imports";
+// What CommitDialog.tsx imports from gui/src/lib, by the names it uses; the platform's are the fixture's.
+const libs = await libImports(new URL("../gui/src/components/CommitDialog.tsx", import.meta.url), ["../lib/platform", "../lib/model-name"]);
 
 // Exercise the dialog's event handlers without a browser DOM. Signals and JSX
 // are reduced to values and nodes; the component and commit callback are real.
@@ -24,14 +27,17 @@ function find(tree: unknown, match: (node: Node) => boolean): Node | undefined {
     }
 }
 
-async function mountDialog(branch: string | undefined, o: { paths?: string[]; every?: boolean; files?: { path: string; pathToken?: string; kind?: string }[]; generated?: string } = {}) {
+async function mountDialog(branch: string | undefined, o: { paths?: string[]; every?: boolean; files?: { path: string; pathToken?: string; kind?: string }[]; generated?: string; defaultBase?: string; handle?: unknown } = {}) {
     const effects: (() => unknown)[] = [];
     const calls: unknown[][] = [];
+    /** What a new branch's name was asked for from (session.gitBranchName's text). */
+    const named: string[] = [];
     let drafts = 0;
     const sha = "1234567890abcdef1234567890abcdef12345678";
     const request: { id: string; paths?: string[] } = { id: "session", ...(o.every ? {} : { paths: o.paths ?? ["selected.txt"] }) };
     let activeRequest: typeof request | undefined = request;
     const dependencies = {
+        ...libs,
         createSignal: (initial: unknown) => {
             let value = initial;
             return [() => value, (next: unknown) => {
@@ -43,8 +49,10 @@ async function mountDialog(branch: string | undefined, o: { paths?: string[]; ev
         For: "For",
         Show: "Show",
         app: { activeId: request.id },
-        handleFor: () => ({}),
-        rpc: { call: async () => ({ repo: true, head: { branch, sha }, files: o.files ?? [{ path: "selected.txt" }] }) },
+        handleFor: () => o.handle ?? ({}),
+        rpc: { call: async (method: string, params: { text?: string }) => method === "session.gitBranchName"
+            ? (named.push(params.text!), { branch: `topic/${named.length}`, model: "small" })
+            : ({ repo: true, head: { branch, sha }, ...(o.defaultBase ? { defaultBase: o.defaultBase } : {}), files: o.files ?? [{ path: "selected.txt" }] }) },
         gitCommit: async (...args: unknown[]) => {
             calls.push(args);
         },
@@ -79,6 +87,7 @@ async function mountDialog(branch: string | undefined, o: { paths?: string[]; ev
     return {
         tree: () => tree,
         calls,
+        named,
         request,
         sha,
         get activeRequest() { return activeRequest; },
@@ -156,4 +165,43 @@ test("opened without a list of files (Commit in This session), it offers the unc
     find(tree, (n) => n.tag === "button" && n.props.class === "btn btn-primary")!.props.onClick();
     await Promise.resolve();
     expect(d.calls).toEqual([[d.request.id, ["a.txt", "b.txt"], "feat: both", { branch: "main", detached: false }, []]]);
+});
+
+// Pinned before the dialog's rules moved to gui/src/lib: which branches warn (and so offer a new branch), and what a
+// new branch is named from.
+const tick = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+test("pinned: the default branch or no branch warns and can commit to a new branch; another branch commits where it is", async () => {
+    const cases: [string | undefined, string | undefined, boolean][] = [
+        ["main", undefined, true], ["master", undefined, true], ["develop", undefined, false], ["feature", "origin/feature", true],
+        ["feature", "origin/main", false], ["main", "origin/trunk", false], ["trunk", "trunk", true], [undefined, undefined, true], [undefined, "origin/main", true],
+    ];
+    const seen: unknown[] = [];
+    for (const [branch, defaultBase] of cases) {
+        const d = await mountDialog(branch, { defaultBase });
+        const tree = d.tree();
+        find(tree, (n) => n.tag === "textarea")!.props.onInput({ currentTarget: { value: "feat: the change\n\nwhy" } });
+        find(tree, (n) => n.tag === "input" && n.props.type === "checkbox")!.props.onChange({ currentTarget: { checked: true } });
+        await tick();
+        find(tree, (n) => n.tag === "button" && n.props.class === "btn btn-primary")!.props.onClick();
+        await tick();
+        seen.push([branch ?? "-", defaultBase ?? "-", d.named, d.calls[0]?.[5]]);
+    }
+    expect(seen).toEqual(cases.map(([branch, base, warns]) => [branch ?? "-", base ?? "-", ["feat: the change"], warns ? "topic/1" : undefined]));
+});
+
+test("pinned: a new branch is named from the message's subject, else the session's title, else its first prompt", async () => {
+    const asks = async (message: string, handle: unknown) => {
+        const d = await mountDialog("main", { handle });
+        const tree = d.tree();
+        find(tree, (n) => n.tag === "textarea")!.props.onInput({ currentTarget: { value: message } });
+        find(tree, (n) => n.tag === "button" && n.props.class === "btn btn-sm" && n.children.flat(Infinity).includes("Suggest"))!.props.onClick();
+        await tick();
+        return d.named;
+    };
+    const turns = [{ id: "t0" }, { id: "t1", prompt: { text: "port the home screen" } }, { id: "t2", prompt: { text: "later" } }];
+    expect(await asks("  fix: subject  \nbody", { view: { state: { title: "Title" }, turns } })).toEqual(["fix: subject"]);
+    expect(await asks("", { view: { state: { title: "Title" }, turns } })).toEqual(["Title"]);
+    expect(await asks("   ", { view: { state: {}, turns } })).toEqual(["port the home screen"]);
+    // Nothing to name it from: not asked ("Write a commit message first.").
+    expect(await asks("", { view: { state: {}, turns: [] } })).toEqual([]);
 });

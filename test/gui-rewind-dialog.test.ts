@@ -5,8 +5,11 @@ import { readFileSync } from "fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
+import { libImports } from "./helpers/gui-imports";
 
 const source = readFileSync(new URL("../gui/src/components/RewindDialog.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
+// What RewindDialog.tsx imports from gui/src/lib, by the names it uses; what a test passes stands in for it.
+const libs = await libImports(new URL("../gui/src/components/RewindDialog.tsx", import.meta.url), ["../lib/platform", "../lib/clock"]);
 
 function compile(dependencies: Record<string, unknown>) {
     const resolve = (value: any): any => (typeof value === "function" ? resolve(value()) : value);
@@ -31,7 +34,7 @@ function compile(dependencies: Record<string, unknown>) {
         .transformSync(compiled)
         .replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;")
         .replace(/^export /gm, "");
-    const scope = { renderer, ...solid, ...dependencies };
+    const scope = { renderer, ...solid, ...libs, ...dependencies };
     return new Function(...Object.keys(scope), `${js}; return RewindDialog;`)(...Object.values(scope));
 }
 
@@ -40,6 +43,8 @@ function rewind() {
     const [active, setActive] = solid.createSignal("a");
     const [open, setOpen] = solid.createSignal(false);
     const [busy, setBusy] = solid.createSignal<Record<string, boolean>>({});
+    /** Sessions whose work is a compaction started while idle. */
+    const [idle, setIdle] = solid.createSignal<Record<string, boolean>>({});
     let target: number | undefined;
     const calls: { method: string; id: string; index?: number }[] = [];
     const errors: unknown[] = [];
@@ -52,7 +57,7 @@ function rewind() {
     const RewindDialog = compile({
         app: { get activeId() { return active(); } },
         connFor: () => "open",
-        handleFor: (id?: string) => (id ? { view: { state: { get busy() { return Boolean(busy()[id]); } } } } : undefined),
+        handleFor: (id?: string) => (id ? { view: { state: { get busy() { return Boolean(busy()[id]); }, get activity() { return idle()[id] ? { label: "Compacting while idle", since: 0, idle: true } : undefined; } } } } : undefined),
         reportError: (e: unknown) => errors.push(e),
         rpc: {
             call: async (method: string, p: { id: string; index?: number }) => {
@@ -84,7 +89,7 @@ function rewind() {
         open: (at?: number) => { target = at; setOpen(true); },
         close: () => setOpen(false),
         show: setActive,
-        work: (id: string, on: boolean) => setBusy({ ...busy(), [id]: on }),
+        work: (id: string, on: boolean, compacting = false) => { setIdle({ ...idle(), [id]: compacting }); setBusy({ ...busy(), [id]: on }); },
         asked, errors, dispose,
         get title() { return title; },
     };
@@ -137,6 +142,18 @@ test("opened while a response runs: nothing is read until it ends, then the prom
         d.open();
         await settle();
         expect(d.asked().filter((c) => c.method === "session.rewindTargets")).toHaveLength(2);
+    } finally {
+        d.dispose();
+    }
+});
+
+test("pinned: opened while only an idle compaction runs, it reads at once: the compaction stops for a rewind", async () => {
+    const d = rewind();
+    try {
+        d.work("a", true, true);
+        d.open(1);
+        await settle();
+        expect(d.asked()).toEqual([{ method: "session.rewindTargets", id: "a" }, { method: "session.rewindPlan", id: "a", index: 1 }]);
     } finally {
         d.dispose();
     }
