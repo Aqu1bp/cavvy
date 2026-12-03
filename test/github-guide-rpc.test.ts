@@ -30,6 +30,7 @@ function file(path: string, start = 1, n = 5, extra: Partial<GhPrFile> = {}): Gh
 interface Fake {
     host: GuideHost;
     events: GhGuideState[];
+    sent: Parameters<GuideHost["emit"]>[0][];
     prompts: string[];
     timeouts: (number | undefined)[];
     calls: string[];
@@ -50,6 +51,7 @@ interface Fake {
 function fake(cwd = tmp()): Fake {
     const f: Fake = {
         events: [],
+        sent: [],
         prompts: [],
         timeouts: [],
         calls: [],
@@ -86,7 +88,10 @@ function fake(cwd = tmp()): Fake {
         api,
         dir: f.dir,
         log: () => {},
-        emit: (e) => f.events.push(e.state),
+        emit: (e) => {
+            f.events.push(e.state);
+            f.sent.push(e);
+        },
         model: async () => f.model,
         async complete(_cwd, req): Promise<GuideCompletion> {
             f.prompts.push(req.prompt);
@@ -410,6 +415,7 @@ test("a guide being written for the old base isn't joined after a retarget", asy
     await rpc.write({ ...where, head: H1, baseRef: "feat-a" });
     while (!f.prompts.length) await Bun.sleep(2);
     expect((await rpc.guide({ ...where, head: H1, baseRef: "main" })).status).toBe("none");
+    expect(f.sent.at(-1)).toMatchObject({ head: H1, baseRef: "feat-a", mergeBase: BASE });
     f.baseRef = "main";
     f.reply = { lines: GOOD };
     await rpc.write({ ...where, head: H1, baseRef: "main" });

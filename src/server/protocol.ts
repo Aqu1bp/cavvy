@@ -2607,7 +2607,8 @@ export type ServerEvent =
     /** A pull request a window watches (github.prWatch) changed: what it is now, to the windows watching it. */
     | { type: "github.pr"; cwd: string; repo: string; number: number; detail: GhPrDetail }
     /** A review guide moved on (a stop written, done, failed), to the windows that asked for it. */
-    | { type: "github.guide"; cwd: string; repo: string; number: number; head: string; state: GhGuideState }
+    /** `baseRef` and `mergeBase`: the base it's written against, when known; a window on another base ignores it. */
+    | { type: "github.guide"; cwd: string; repo: string; number: number; head: string; baseRef?: string; mergeBase?: string; state: GhGuideState }
     /** A sign-in started with github.signIn finished, or gave up (`signedIn` false). */
     | { type: "github.auth"; cwd: string; signedIn: boolean; login?: string };
 
@@ -3046,7 +3047,7 @@ export interface Methods {
      * The review guide for `head`, or the latest for an earlier head (stale), and whether one is being written. The
      * engine routes these three to githubGuideRpc() (src/github/guide-contract.ts).
      */
-    /** `baseRef` (GhPrDetail.base.ref) and `mergeBase` (GhPrDiff.base, when read): which base the guide must be for. */
+    /** `baseRef` (GhPrDetail.base.ref) and `mergeBase` (GhPrDiff.base of the "all" range, when read): which base the guide must be for. */
     "github.guide": { params: GhWhere & { number: number; head: string; baseRef?: string; mergeBase?: string }; result: GhGuideState };
     /** Starts writing one for `head` (or answers with the one being written); `github.guide` events follow. */
     "github.writeGuide": { params: GhWhere & { number: number; head: string; baseRef?: string; mergeBase?: string }; result: GhGuideState };

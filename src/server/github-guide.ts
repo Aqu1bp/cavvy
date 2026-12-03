@@ -172,8 +172,8 @@ class GuideWriter implements GuideRpc {
         return { guide: { ...older, stops }, stale: { files } };
     }
 
-    private emit(job: Pick<Job, "cwd" | "repo" | "number" | "head">, state: GhGuideState) {
-        this.host.emit({ cwd: job.cwd, repo: job.repo, number: job.number, head: job.head, state });
+    private emit(job: Pick<Job, "cwd" | "repo" | "number" | "head" | "baseRef" | "mergeBase">, state: GhGuideState) {
+        this.host.emit({ cwd: job.cwd, repo: job.repo, number: job.number, head: job.head, ...(job.baseRef ? { baseRef: job.baseRef } : {}), ...(job.mergeBase ? { mergeBase: job.mergeBase } : {}), state });
     }
 
     private fail(job: Pick<Job, "key" | "cwd" | "repo" | "number" | "head" | "baseRef" | "mergeBase">, state: GhGuideState): GhGuideState {

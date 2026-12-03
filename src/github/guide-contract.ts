@@ -34,7 +34,7 @@ export interface GuideHost {
      */
     complete(cwd: string, req: { system: string; prompt: string; maxTokens: number; signal: AbortSignal; onText?: (chunk: string) => void; timeoutMs?: number }): Promise<GuideCompletion>;
     /** Sends a `github.guide` event to the windows that asked about this pull request. */
-    emit(e: { cwd: string; repo: string; number: number; head: string; state: GhGuideState }): void;
+    emit(e: { cwd: string; repo: string; number: number; head: string; baseRef?: string; mergeBase?: string; state: GhGuideState }): void;
     /** Where guides are kept: ~/.cavvy/github/guides on this machine. */
     dir: string;
     log(message: string): void;
@@ -43,8 +43,9 @@ export interface GuideHost {
 /**
  * Which version of the pull request a guide is for: its head, and its base as the window knows it. `baseRef` is
  * GhPrDetail.base.ref, which the window always has: a retarget (the next pull request of a stack, once the one under
- * it merged) changes it with the same head. `mergeBase` is GhPrDiff.base, when the window has read the diff: given,
- * it decides exactly (a base branch force-pushed moves it too). Without either, a guide is matched by head only.
+ * it merged) changes it with the same head. `mergeBase` is GhPrDiff.base of the whole diff (range "all") for this
+ * head and base branch, when the window has read it (another range's `base` is the commit it's compared with, not
+ * the merge base): given, it decides exactly (a base branch force-pushed moves it too). Without either, a guide is matched by head only.
  */
 export type GuideVersion = { number: number; head: string; baseRef?: string; mergeBase?: string };
 
