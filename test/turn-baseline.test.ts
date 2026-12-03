@@ -3674,4 +3674,30 @@ describe("table of cases — all four surfaces agree", () => {
             }
         }
     });
+
+    test("129. a commit left on one branch, amended on a second, with a third made on the amendment: the line is said once for the two, on the upper, whichever second the amendment was made in", async () => {
+        const twelve = (changed: Record<number, string>) => Array.from({ length: 12 }, (_, i) => changed[i + 1] ?? `a${i + 1}`).join("\n") + "\n";
+        const { cwd, snapshots } = setupRepo({ "a.txt": twelve({}), "b.txt": "b1\n" });
+        // (The branch it's rebased onto changes the file too: the folder's change to it isn't the very one the branches have.)
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "a.txt", twelve({ 11: "a11 up" }));
+        git(cwd, ["commit", "-q", "-am", "Up"]);
+        git(cwd, ["switch", "-q", "main"]);
+        await snapshots.begin(1, "a commit on main, amended on one, another on top on two, back to one and rebased");
+        write(cwd, "a.txt", twelve({ 3: "a3\nturn 1" }));
+        git(cwd, ["commit", "-q", "-am", "Turn 1"]);
+        const first = git(cwd, ["rev-parse", "HEAD"]).out.trim();
+        git(cwd, ["switch", "-q", "-c", "one"]);
+        // (A commit of its own, as an amendment made a second later is.)
+        git(cwd, ["commit", "-q", "--amend", "--no-edit", "--allow-empty"], true, { GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" });
+        expect(git(cwd, ["rev-parse", "HEAD"]).out.trim()).not.toBe(first);
+        git(cwd, ["switch", "-q", "-c", "two"]);
+        write(cwd, "b.txt", "b1\nturn 1\n");
+        git(cwd, ["commit", "-q", "-am", "Turn 1, more"]);
+        git(cwd, ["switch", "-q", "one"]);
+        git(cwd, ["rebase", "-q", "up"]);
+        await snapshots.end();
+        const turn = await snapshots.changes({ scope: "turn", turnId: 1 });
+        expect([counts(turn), turn.files.map((f) => f.pieces?.map((x) => x.label)), marks(turn)]).toEqual([[["a.txt", 2, 0], ["b.txt", 1, 0]], [["On two", "In the folder"], ["On two"]], { "b.txt": "changed" }]);
+    });
 });

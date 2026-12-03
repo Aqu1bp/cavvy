@@ -338,6 +338,12 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
      * shadow still tells what the turns wrote, and the session's answer must be that too.
      */
     let untouched = true;
+    /**
+     * Every file a turn wrote in, one it left as it began too: a line it committed and then took out without
+     * committing that is still in its commit, and is in the folder again once what was uncommitted is lost (a switch
+     * by hand through a branch without the line). The folder then no longer says what the turns did.
+     */
+    const wroteIn = new Set<string>();
     /** The session's shadow is played along while it can be: not once the person has worked in the turns' part of a file, which it hasn't alike. */
     let shadowed = true;
     let endedTexts = new Map<string, string>();
@@ -387,21 +393,25 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         const began = folder(real);
         // Something else changed a file the turns wrote, since the last one ended.
         const beganTexts = texts(real);
-        for (const path of new Set([...endedTexts.keys(), ...beganTexts.keys()])) if (recorded.has(path) && endedTexts.get(path) !== beganTexts.get(path)) untouched = false;
+        for (const path of new Set([...endedTexts.keys(), ...beganTexts.keys()])) if ((recorded.has(path) || wroteIn.has(path)) && endedTexts.get(path) !== beganTexts.get(path)) untouched = false;
         const tipsBefore = tips();
         const all = shadowed ? [mine, shadow, session] : [mine, shadow];
         await snapshots.begin(turn, `turn ${turn}`);
         log.push(`--- turn ${turn}${cleanStart ? " (nothing uncommitted)" : ""}`);
         let own = 0, branches = 0;
+        /** The turn's commits it amended, each to what it became. */
+        const amended = new Map<string, string>();
         for (let n = 3 + r.int(6); n > 0 && !stopped; n--) {
             const what = r.pick(["write", "write", "write", "write", "new file", "commit", "commit", "amend", "merge", "merge", "pull", "rebase", "branch", "switch", "soft", "mixed", "hard", "hard to", "upstream", "append", ...(wide ? (["aside", "aside", "merge local", "merge local", "rebase local", "switch local", "switch local", "hard to local"] as const) : [])] as const);
             if (what === "write") {
                 const e: Edit = { file: r.pick(FILES), zone: "t", at: r.int(6), ...(r.chance(0.7) ? { line: fresh(`turn${turn}`) } : {}) };
                 log.push(`write: ${JSON.stringify(e)}`);
+                wroteIn.add(e.file);
                 edit(real, e);
             } else if (what === "new file") {
                 const name = `new-${++unique}.txt`;
                 log.push(`write: ${name}`);
+                wroteIn.add(name);
                 writeFileSync(join(real, name), `${fresh(`turn${turn}`)}\n${fresh(`turn${turn}`)}\n`);
             } else if (what === "append") {
                 // A file that came in from elsewhere, which nobody changes after: a line at its end.
@@ -409,11 +419,18 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                 const lines = read(join(real, name));
                 if (!lines) continue;
                 log.push(`write: a line at the end of ${name}`);
+                wroteIn.add(name);
                 write(join(real, name), [...lines, fresh(`turn${turn}`)]);
             } else if (what === "commit") {
                 if (each(all, "git add -A && git commit", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--allow-empty", "-m", `Turn ${turn}`).ok)) own++;
             } else if (what === "amend") {
-                if (own) each(all, "git add -A && git commit --amend", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--amend", "--no-edit", "--allow-empty").ok);
+                if (own) {
+                    const was = git(real, "rev-parse", "HEAD").out.trim();
+                    each(all, "git add -A && git commit --amend", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--amend", "--no-edit", "--allow-empty").ok);
+                    // (The same commit again where nothing changed and the clock's second hasn't: then there's one.)
+                    const is = git(real, "rev-parse", "HEAD").out.trim();
+                    if (is !== was) amended.set(was, is);
+                }
             } else if (what === "merge") {
                 const args = ["merge", "-q", "--no-edit", ...(r.chance(0.4) ? ["--no-ff"] : []), r.pick(["origin/up", "origin/side"])];
                 each(all, `git ${args.join(" ")}`, (c) => moved(c, ...args));
@@ -435,6 +452,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
                 feats.push(name);
                 const e: Edit = { file: r.pick(FILES), zone: "t", at: r.int(6), line: fresh(`turn${turn}`) };
                 log.push(`write: ${JSON.stringify(e)}`);
+                wroteIn.add(e.file);
                 edit(real, e);
                 each(all, "git add -A && git commit", (c) => git(c.dir, "add", "-A").ok && git(c.dir, "commit", "-q", "--allow-empty", "-m", `Turn ${turn}, aside`).ok);
                 each(all, "git switch -", (c) => moved(c, "switch", "-q", "-"));
@@ -505,8 +523,16 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         const now = tips();
         const moved_ = [...now].filter(([b, tip]) => tipsBefore.get(b) !== tip && tip !== head);
         const left = moved_.filter(([b, tip]) => !moved_.some(([other, top]) => top === tip && other < b));
-        /** The other such branches with this one's commit under theirs: what they have of its work as well, they say. */
-        const over = new Map(left.map(([b, tip]) => [b, left.filter(([other, top]) => other !== b && top !== tip && git(real, "merge-base", "--is-ancestor", tip, top).ok).map(([other]) => other)]));
+        /**
+         * The other such branches with this one's commit under theirs: what they have of its work as well, they say.
+         * A commit the turn amended is under its amendment, and so under what was made on that: a branch left at the
+         * commit before it was amended has the same work, in a commit of its own.
+         */
+        const under = (tip: string, top: string) => {
+            for (let x: string | undefined = tip, n = 0; x && n < 64; x = amended.get(x), n++) if (git(real, "merge-base", "--is-ancestor", x, top).ok) return true;
+            return false;
+        };
+        const over = new Map(left.map(([b, tip]) => [b, left.filter(([other, top]) => other !== b && top !== tip && under(tip, top)).map(([other]) => other)]));
         const trees = new Map<string, Map<string, string>>();
         const tree = (branch: string) => trees.get(branch) ?? trees.set(branch, at(real, branch)).get(branch)!;
         const at = (dir: string, branch: string) => new Map(git(dir, "ls-tree", "-r", "--name-only", branch).out.split("\n").filter(Boolean).map((path) => [path, git(dir, "show", `${branch}:${path}`).out] as const));
@@ -570,7 +596,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         }
         if (leftOn.size) untouched = false;
         // A command of the turn's (a switch, a merge) changed a file the turns before wrote: the folder no longer says what they did.
-        for (const path of new Set([...beganTexts.keys(), ...shadowTexts.keys()])) if (recorded.has(path) && beganTexts.get(path) !== shadowTexts.get(path)) untouched = false;
+        for (const path of new Set([...beganTexts.keys(), ...shadowTexts.keys()])) if ((recorded.has(path) || wroteIn.has(path)) && beganTexts.get(path) !== shadowTexts.get(path)) untouched = false;
 
         // What the session wrote: its turns' truths, combined. (A turn told wrong, or hedged, would put it out too.)
         for (const [path, ps] of pieces) for (const x of ps) recorded.add(turn, path, x.old, x.now, x.left);
@@ -659,7 +685,7 @@ test.skipIf(process.env.CAVVY_ORACLE_FIRST !== undefined).each([
     expect(turns).toBeGreaterThan(WIDE);
 }, 60_000 + WIDE * 20_000);
 
-const ONCE_WRONG = [64, 109, 111, 119, 121, 125, 159, 204, 249, 287, 328, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1489, 1493, 1966, 2149, 2233, 3021, 3245, 6391, 10546, 11589, 11751, 11884, 12241, 12443, 13249, 13413, 15023, 15209, 16030, 19844, 19856, 21616, 22042, 23016, 23601, 28055, 28307, 28617, 29390, 31582, 102257, 102307, 103074];
+const ONCE_WRONG = [64, 109, 111, 119, 121, 125, 159, 204, 249, 287, 328, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1489, 1493, 1966, 2149, 2233, 3021, 3245, 6391, 10546, 11589, 11751, 11884, 12241, 12443, 13249, 13413, 15023, 15209, 16030, 19844, 19856, 21616, 22042, 23016, 23601, 28055, 28307, 28617, 29390, 31582, 101676, 102257, 102307, 103074];
 test.skipIf(process.env.CAVVY_ORACLE_SEEDS !== undefined)(`the histories that were once told wrong: ${ONCE_WRONG.length}`, async () => {
     const failures: string[] = [];
     for (const seed of ONCE_WRONG) failures.push(...(await play(seed)).failures);
