@@ -2533,13 +2533,26 @@ describe("using a plan through an installed CLI", () => {
 
     test("a CLI that isn't installed says how to get it", async () => {
         const c = await client();
+        // A home of its own: the lookup also reads ~/.local/bin, where a developer's Mac may have the real CLI.
+        const HOME = process.env.HOME;
+        const home = tempDir("no-cli-home-");
         process.env.PATH = "/nonexistent";
-        expect((await claudeCode(c)).agentCli.installed).toBe(false);
-        await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
-        await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
-        await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
-        process.env.PATH = PATH;
-        c.close();
+        process.env.HOME = home;
+        try {
+            expect((await claudeCode(c)).agentCli.installed).toBe(false);
+            await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
+            await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
+            await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
+            // Off PATH but in ~/.local/bin, where its installer puts it, it's found.
+            mkdirSync(join(home, ".local", "bin"), { recursive: true });
+            writeFileSync(join(home, ".local", "bin", "claude"), "#!/bin/sh\n");
+            chmodSync(join(home, ".local", "bin", "claude"), 0o755);
+            expect((await claudeCode(c)).agentCli).toMatchObject({ installed: true, path: join(home, ".local", "bin", "claude") });
+        } finally {
+            process.env.PATH = PATH;
+            process.env.HOME = HOME;
+            c.close();
+        }
     });
 });
 
