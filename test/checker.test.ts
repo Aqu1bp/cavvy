@@ -1605,6 +1605,11 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
         expect(ghMergesOrReviews("gh api -X PUT repos/me/app/pulls/12/merge -H -XGET")).toBeTruthy();
         expect(ghMergesOrReviews("gh api -X PUT repos/me/app/pulls/12/merge -f note=-XGET")).toBeTruthy();
         expect(ghMergesOrReviews("gh api repos/me/app/pulls/12/merge -- -X PUT")).toBeUndefined();
+        // Short flags clustered as gh reads them: -iX PUT is --include --method PUT.
+        expect(ghMergesOrReviews("gh api -iX PUT repos/me/app/pulls/12/merge")).toBeTruthy();
+        expect(ghMergesOrReviews("gh api -iXPUT repos/me/app/pulls/12/merge")).toBeTruthy();
+        expect(ghMergesOrReviews("gh api -iH x -X PUT repos/me/app/pulls/12/merge")).toBeTruthy();
+        expect(ghMergesOrReviews("gh api -i repos/me/app/pulls/12/merge")).toBeUndefined();
     });
 
     test("settings whose rules' origin is unknown allow no merge; copies of loaded settings keep it", async () => {

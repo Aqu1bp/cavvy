@@ -2607,25 +2607,38 @@ function reviewVerdict(args: string[]): boolean {
     return Object.values(verdict).some(Boolean);
 }
 
-/** `gh api`'s options that take a value as the next word (when it isn't attached: -XPUT, --method=PUT). */
-const API_VALUE_OPTS = new Set(["-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-p", "--preview", "-q", "--jq", "-t", "--template", "--input", "--hostname", "--cache"]);
+/** `gh api`'s long options that take a value (as the next word unless attached with =). */
+const API_LONG_VALUES = new Set(["method", "header", "raw-field", "field", "preview", "jq", "template", "input", "hostname", "cache"]);
+/** Its short options that take one: attached (-XPUT, -X=PUT, -iXPUT) or as the next word (-X PUT, -iX PUT). */
+const API_SHORT_VALUES = new Set(["X", "H", "f", "F", "p", "q", "t"]);
 
-/** The HTTP method a `gh api` call uses: the last -X/--method in its options (not inside another's value), else POST when it sends fields, else GET. */
+/** The HTTP method a `gh api` call uses, its options read as gh reads them: the last -X/--method, else POST when it sends fields, else GET. */
 function apiMethod(words: string[]): string {
     let method: string | undefined;
     let fields = false;
+    const take = (name: string, value: string) => {
+        if (name === "X" || name === "method") method = value.toUpperCase();
+        if (["f", "F", "raw-field", "field", "input"].includes(name)) fields = true;
+    };
     for (let i = 0; i < words.length; i++) {
         const w = words[i]!;
         if (w === "--") break;
-        if (API_VALUE_OPTS.has(w)) {
-            const value = words[++i] ?? "";
-            if (w === "-X" || w === "--method") method = value.toUpperCase();
-            else if (w !== "-H" && w !== "--header" && w !== "-q" && w !== "--jq" && w !== "-t" && w !== "--template" && w !== "-p" && w !== "--preview" && w !== "--hostname" && w !== "--cache") fields = true;
+        if (w.startsWith("--")) {
+            const eq = w.indexOf("=");
+            const name = eq < 0 ? w.slice(2) : w.slice(2, eq);
+            if (API_LONG_VALUES.has(name)) take(name, eq < 0 ? (words[++i] ?? "") : w.slice(eq + 1));
             continue;
         }
-        const attached = /^(?:-X=?|--method=)(.+)$/.exec(w);
-        if (attached) method = attached[1]!.toUpperCase();
-        else if (/^(-f|-F|--field=|--raw-field=|--input=)/.test(w)) fields = true;
+        if (!w.startsWith("-") || w === "-") continue;
+        // A cluster of short flags: boolean ones (-i, -s), up to one that takes a value, which is the rest of the word or the next.
+        const letters = w.slice(1);
+        for (let j = 0; j < letters.length; j++) {
+            const c = letters[j]!;
+            if (!API_SHORT_VALUES.has(c)) continue;
+            const rest = letters.slice(j + 1).replace(/^=/, "");
+            take(c, rest || (words[++i] ?? ""));
+            break;
+        }
     }
     return method ?? (fields ? "POST" : "GET");
 }
