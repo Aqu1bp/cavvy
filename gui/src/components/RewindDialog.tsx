@@ -1,10 +1,11 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { promptPreview } from "../lib/review-comments";
 import { AlertTriangle } from "lucide-solid";
-import type { RewindPlanInfo, RewindTargetInfo } from "@shared/protocol";
+import type { RewindPlanInfo } from "@shared/protocol";
 import { app, connFor, handleFor, reportError, rpc, toast } from "../state/app";
 import { rewindOpen, rewindTarget, setRewindOpen } from "../state/ui";
 import { plural } from "../lib/format";
+import { changedLabel, filesHeading, listedCount as filesListed, names, noFilesLine, onlyOwnEdits } from "../lib/rewind-words";
 import { busyNotIdle } from "../lib/session-status";
 import { rewindTimes } from "../lib/rewind-times";
 import { refreshGitChanges } from "../state/changes";
@@ -12,27 +13,6 @@ import { undoRestore } from "../state/actions";
 import { Dialog } from "./ui/Dialog";
 import "../styles/rewind.css";
 import { userMovedFocus } from "../lib/focus-trap";
-
-/** "Claude Code", "Claude Code and Codex". */
-const names = (backends: string[]) => backends.join(" and ");
-/**
- * Why everything can't be restored, and what can: one line ("Another session is working here: only Cavvy's edits can be
- * restored."), which also says where the rest is when Claude Code or Codex answered since ("Use git for Claude Code's").
- * With none of Cavvy's edits to restore either (`any` false): "…, so files can't be restored. Use git."
- */
-const onlyOwnEdits = (refused: string, backends: string[] | undefined, any: boolean) =>
-    any ? `${refused.replace(/\.$/, "")}: only Cavvy's edits can be restored.${backends?.length ? ` Use git for ${names(backends.map((b) => `${b}'s`))}.` : ""}` : `${refused.replace(/\.$/, "")}, so files can't be restored. Use git.`;
-
-/** What answering the prompt changed in files, as far as Cavvy knows. */
-function changedLabel(t: RewindTargetInfo): string {
-    if (t.forked) return "from before the fork";
-    // Without a record of the whole folder, Claude Code and Codex change files with their own tools that Cavvy doesn't see.
-    const untracked = t.backends?.length && !t.whole ? `${names(t.backends)} changes not tracked` : undefined;
-    if (!t.tracked) return untracked ?? "files not tracked";
-    if (t.files) return untracked ? `${plural(t.files, "file")} changed · ${untracked}` : `${plural(t.files, "file")} changed`;
-    return untracked ?? "";
-}
-
 
 export function RewindDialog() {
     /** The session the dialog was opened for; it closes if another one is shown. */
@@ -157,7 +137,7 @@ export function RewindDialog() {
         rows[to]!.focus();
     };
     /** How many files the plan restores, those past the list's end too. */
-    const listedCount = () => (plan()?.restore.length ?? 0) + (plan()?.more ?? 0);
+    const listedCount = () => filesListed(plan());
     /** Nothing to rewind to (yet, or while a response runs): the line, and Close alone. */
     const empty = () => busySession() || list()?.length === 0;
     const go = async (code: boolean, conversation: boolean) => {
@@ -248,10 +228,10 @@ export function RewindDialog() {
                                         </div>
                                     </div>
                                 </Show>
-                                <Show when={plan()!.restore.length} fallback={<Show when={!plan()!.refused}><div class="rw-none">{plan()!.forked ? "No file changes to undo since the fork." : plan()!.tracked ? (plan()!.backends?.length && !plan()!.whole ? "Cavvy made no file changes to undo since then." : "No file changes to undo since then.") : "File changes from then can't be undone."}</div></Show>}>
+                                <Show when={plan()!.restore.length} fallback={<Show when={!plan()!.refused}><div class="rw-none">{noFilesLine(plan()!)}</div></Show>}>
                                     {/* Said only when it isn't the row's own count: changes since then, from later prompts or by hand. */}
                                     <Show when={listedCount() !== list()?.find((t) => t.index === chosen())?.files}>
-                                        <div class="rw-head">{plan()!.whole ? `${plural(listedCount(), "file")} changed since then:` : `Cavvy changed ${plural(listedCount(), "file")} ${plan()!.forked ? "in this session since the fork" : "since then"}:`}</div>
+                                        <div class="rw-head">{filesHeading(plan()!)}</div>
                                     </Show>
                                     <div class="rw-files">
                                         <For each={plan()!.restore}>
