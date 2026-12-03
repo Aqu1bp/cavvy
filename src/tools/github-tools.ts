@@ -488,7 +488,8 @@ async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promis
             lines.push("", quoted(String(i.body)));
             break;
     }
-    if (spec.writes && !w.private) lines.unshift("Public repository: anyone can read this.");
+    // Said where it publishes text: a merge or a label on a public repository puts out no words of its own.
+    if (githubCallMatches(spec.autoAsks?.public, i) && !w.private) lines.unshift("Public repository: anyone can read this.");
     return { summary, body: lines.join("\n").trim() || undefined };
 }
 
@@ -702,7 +703,9 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
             const r = await prAct(ctx, w, { kind: "reviewers", ...(Array.isArray(i.add) ? { add: i.add as string[] } : {}), ...(Array.isArray(i.remove) ? { remove: i.remove as string[] } : {}) });
             if (failed(r)) return fail(`Couldn't change the reviewers of ${at}: ${r.failed}`);
             const asked = r.reviewers.filter((x) => x.requested).map((x) => x.actor.login);
-            return out(`Reviewers of ${at} now requested: ${asked.join(", ") || "nobody"}.`, "Reviewers changed");
+            // GitHub drops a request it can't make (someone who can't see the repository) without saying so.
+            const dropped = ((i.add as string[] | undefined) ?? []).filter((l) => !asked.some((x) => x.toLowerCase() === l.toLowerCase()));
+            return out(`Reviewers of ${at} now requested: ${asked.join(", ") || "nobody"}.${dropped.length ? ` GitHub didn't add: ${dropped.join(", ")}.` : ""}`, "Reviewers changed");
         }
         case "ResolveReviewThread": {
             const pr = await readPr(ctx, w);

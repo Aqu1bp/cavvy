@@ -386,6 +386,8 @@ describe("writing, by mode", () => {
         expect(review.preview.body).toContain("This name");
         expect(merge.preview.body).toContain("Merge now: merge, then delete the branch");
         expect(merge.preview.body).toContain(`Head feature at ${"a".repeat(10)} into main`);
+        // A merge publishes no text: the public line is for what does.
+        expect(merge.preview.body).not.toContain("Public repository");
     });
 });
 
@@ -578,6 +580,11 @@ describe("what goes out and what's refused", () => {
         expect(reply.content).toContain("pass review: true");
         // Into the review is what it's for: that goes.
         expect((await m.call("CommentOnPullRequest", { pr: 12, replyTo: "T1", body: "x", review: true })).isError).toBeFalsy();
+    });
+
+    test("a reviewer GitHub didn't add is named", async () => {
+        const m = makeAgent({ mode: "bypassPermissions" });
+        expect((await m.call("RequestReviewers", { pr: 12, add: ["octocat"] })).content).toContain("GitHub didn't add: octocat.");
     });
 
     test("bad input is refused before anything is asked", async () => {
