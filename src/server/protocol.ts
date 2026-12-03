@@ -18,11 +18,13 @@ import type {
     GhIssueAction,
     GhIssueDetail,
     GhIssueListPage,
-    GhIssueTemplate,
+    GhIssueForms,
     GhIssueWorktree,
     GhLabel,
+    GhMilestone,
     GhNewIssue,
     GhPrAction,
+    GhPrCommit,
     GhPrDetail,
     GhPrDiff,
     GhPrListPage,
@@ -3008,20 +3010,28 @@ export interface Methods {
     "github.context": { params: { cwd: string; sessionId?: string }; result: GhContext };
     /** A sign-in from the page, without a session: the device code to show, then a `github.auth` event. */
     "github.signIn": { params: { cwd: string; sessionId?: string }; result: GhSignIn };
-    /** The saved views (built-in ones included, hidden ones marked), for every repository. */
+    /**
+     * The saved views (built-in ones included, hidden ones marked), for every repository: kept by the Cavvy this
+     * window is connected to, not routed to a folder's machine.
+     */
     "github.views": { params: Record<string, never>; result: GhSavedView[] };
     /** Adds or replaces (by id) a view; a built-in one only changes `hidden`. */
     "github.saveView": { params: { view: GhSavedView }; result: GhSavedView[] };
     "github.deleteView": { params: { id: string }; result: GhSavedView[] };
-    /** A page of the repository's pull requests matching `query` (a view's), newest updated first. */
-    "github.prs": { params: GhWhere & { query: string; after?: string }; result: GhPrListPage };
+    /** A page of the repository's pull requests matching `query` (a view's), newest updated first. `limit` as GhListOptions (0: the count only). */
+    "github.prs": { params: GhWhere & { query: string; after?: string; limit?: number }; result: GhPrListPage };
     "github.pr": { params: GhWhere & { number: number }; result: GhPrDetail };
+    /** Its commits, oldest first, for the Files tab's commit menu. */
+    "github.prCommits": { params: GhWhere & { number: number }; result: GhPrCommit[] };
     /**
      * The pull request's diff at `head` (stale if it can't be had). As session.gitChanges: `lines` caps the reply
      * (later files come `deferred`), `path` is one file, `full` that file with every line as context.
      */
     "github.prDiff": { params: GhWhere & { number: number; head: string; range?: GhDiffRange; path?: string; full?: boolean; lines?: number; ignoreWhitespace?: boolean }; result: GhPrDiff };
-    /** While a window shows the pull request (`on`), `github.pr` events bring it up to date; off when it's hidden or left. */
+    /**
+     * While a window shows the pull request (`on`), `github.pr` events bring it up to date: a light read each minute,
+     * and the whole pull request again when that shows a change. Off when it's hidden or left.
+     */
     "github.prWatch": { params: GhWhere & { number: number; on: boolean }; result: null };
     /** Does it, and answers with the pull request as it is after. */
     "github.prAction": { params: GhWhere & { number: number; action: GhPrAction }; result: GhPrDetail };
@@ -3031,16 +3041,20 @@ export interface Methods {
     "github.checkLog": { params: GhWhere & { check: string; tail?: number }; result: GhCheckLog };
     "github.candidates": { params: GhWhere & { kind: "reviewers" | "assignees"; query: string; number?: number }; result: GhActor[] };
     "github.labels": { params: GhWhere & { query?: string }; result: GhLabel[] };
-    /** The review guide for `head`, or the latest for an earlier head (stale), and whether one is being written. */
+    "github.milestones": { params: GhWhere; result: GhMilestone[] };
+    /**
+     * The review guide for `head`, or the latest for an earlier head (stale), and whether one is being written. The
+     * engine routes these three to githubGuideRpc() (src/github/guide-contract.ts).
+     */
     "github.guide": { params: GhWhere & { number: number; head: string }; result: GhGuideState };
     /** Starts writing one for `head` (or answers with the one being written); `github.guide` events follow. */
     "github.writeGuide": { params: GhWhere & { number: number; head: string }; result: GhGuideState };
     "github.cancelGuide": { params: GhWhere & { number: number }; result: null };
-    "github.issues": { params: GhWhere & { query: string; after?: string }; result: GhIssueListPage };
+    "github.issues": { params: GhWhere & { query: string; after?: string; limit?: number }; result: GhIssueListPage };
     "github.issue": { params: GhWhere & { number: number }; result: GhIssueDetail };
     "github.createIssue": { params: GhWhere & GhNewIssue; result: GhIssueDetail };
     "github.issueAction": { params: GhWhere & { number: number; action: GhIssueAction }; result: GhIssueDetail };
-    "github.issueTemplates": { params: GhWhere; result: GhIssueTemplate[] };
+    "github.issueTemplates": { params: GhWhere; result: GhIssueForms };
     /** A worktree on a new branch for the issue, for a new session there (as git.prWorktree). */
     "github.issueWorktree": { params: GhWhere & { number: number }; result: GhIssueWorktree };
     "session.gitPublishInfo": { params: { id: string }; result: GitPublishInfo };

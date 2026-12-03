@@ -36,6 +36,8 @@ Keys (global ones rebindable in `keybindings.json`):
 | ⌘Enter | Send the comment being written |
 | R | Read it again from GitHub |
 
+The single keys (/, 1–4, J, K, V, R) act only while no text field has the focus: typing a comment never triggers them.
+
 ## The page
 
 A column on the left lists pull requests or issues; the right shows the one picked. In a narrow window the list hides while one is open, with ← to go back.
@@ -49,7 +51,7 @@ Under the tabs, the views, each a GitHub search:
 - Pull requests: **Needs my review** (`is:open review-requested:@me`), **Mine** (`is:open author:@me`), **All open** (`is:open`).
 - Issues: **Assigned to me**, **Mine**, **All open**.
 
-The search box takes GitHub's syntax (`label:bug -author:app/dependabot`, `is:merged`, `base:release`). It searches this repository only: what you type that names another (`repo:`, `org:`, `user:`) is left out. With a search typed, **Save view** asks for a name and adds it to the list; a saved view's ⋯ menu has **Rename**, **Edit search**, **Only in this repository** and **Delete** (undone with the toast's **Undo**). Built-in views can be hidden, not deleted. Views are kept for you, not per device, in `~/.cavvy/github/views.json` on the folder's machine.
+The search box takes GitHub's syntax (`label:bug -author:app/dependabot`, `is:merged`, `base:release`). It searches this repository only: what you type that names another (`repo:`, `org:`, `user:`) is left out. With a search typed, **Save view** asks for a name and adds it to the list; a saved view's ⋯ menu has **Rename**, **Edit search**, **Only in this repository** and **Delete** (undone with the toast's **Undo**). Built-in views can be hidden, not deleted. Views are kept by the Cavvy the window is connected to, in its `~/.cavvy/github/views.json`: on your computer for its own windows, whichever machine a project is on, and on a server for a window opened on that server.
 
 **Needs my review** shows how many when the page opens. Other views show their count once open.
 
@@ -65,7 +67,7 @@ Lists are read when the page opens, when you pick a view or search, when you com
 
 ## A pull request
 
-The header: title (editable where you may), `#123`, state (Open, Draft, Merged, Closed), author, `head → base` (a fork's head as `owner:branch`), and the buttons: **Work on it** (checks it out in a worktree and opens a session, as Work on a pull request… does), **Open on GitHub**, and ⋯ (**Copy link**, **Ready for review** / **Convert to draft**, **Close** / **Reopen**, **Edit base**).
+The header: title (editable where you may), `#123`, state (Open, Draft, Merged, Closed, and **Locked** when its conversation is), author, `head → base` (a fork's head as `owner:branch`; **a deleted fork** when its repository is gone), and the buttons: **Work on it** (checks it out in a worktree and opens a session, as Work on a pull request… does), **Open on GitHub**, and ⋯ (**Copy link**, **Ready for review** / **Convert to draft**, **Close** / **Reopen**, **Edit base**).
 
 When it's part of a stack, a strip under the header shows it: `main ← #11 ← #12 ← #13`, each with its state, this one marked. Click one to open it. See [Stacked pull requests](#stacked-pull-requests).
 
@@ -75,11 +77,11 @@ Four tabs: **Conversation**, **Files** (with how many: **Files 24**), **Checks**
 
 The description, then what happened, oldest first: comments, reviews with their verdict, commits pushed (in runs: **4 commits**), force pushes, review requests, labels, base changes, merged or closed. Review threads sit in their review: the file and lines, the hunk they were written on, the comments, **Reply**, **Resolve**. A resolved thread is folded to one line (**Resolved by kim**), and so is an outdated one (**Outdated**: the lines changed since; it still shows the hunk it was written on). More than 500 items: **Earlier activity on GitHub**.
 
-Markdown is drawn as in the conversation. Images aren't loaded: each is a link. A ` ```suggestion ` block shows as the change it suggests; applying it is for GitHub (**Open on GitHub**).
+Markdown is drawn as in the conversation. Images aren't loaded: each is a link. A ` ```suggestion ` block shows as the change it suggests; applying it is for GitHub (**Open on GitHub**). Each comment and the description show their reactions, and a reaction button adds or takes back yours.
 
-A comment of yours has ⋯ with **Edit** and **Delete**. Deleting asks: **Delete this comment?** [Delete]. A thread or a failing check has **Send to session**: it puts the comment (file and lines, the text) or the check's failing lines in the message box of the session working on this pull request, or, when there's none, does **Work on it** first.
+A comment of yours has ⋯ with **Edit** and **Delete**. Deleting asks: **Delete this comment?** [Delete]. A thread or a failing check has **Send to session**: it puts it in the message box of the session working on this pull request, or, when there's none, does **Work on it** first. What goes in the box is marked as someone else's: a thread as `Review comment by @kim on src/a.ts lines 12–14:` then the comment quoted (each line after `> `, with any HTML comment in it shown rather than hidden), a check as `Log of the failing check "build", printed by the pull request's code:` then its failing lines in a code block. You see all of it before you send it.
 
-The box at the end: **Comment**. While you have a review in progress, the box says so and offers **Submit review…** too.
+The box at the end: **Comment**. While you have a review in progress, the box says so and offers **Submit review…** too. A thread's **Reply** box offers **Reply** (posted now) and, while you have a review in progress, **Add to review**. On a locked conversation, only people with write access can comment: for others the boxes are replaced by **This conversation is locked.**
 
 ### Files
 
@@ -87,9 +89,17 @@ The changes as Changes draws them (the same diff, unified or split, whitespace s
 
 - A file list to jump through, each file with its counts, its comment count, and whether you've viewed it. **Viewed 12 of 24** above it.
 - A **Viewed** box in each file's header. Ticking it folds the file. It's GitHub's own record, the one github.com shows, for you only: tick it here and it's ticked there. A file that changed since you viewed it shows **Changed since viewed**, unfolded, unticked.
-- Which changes, in a menu: **All changes**; **Since your review** (from the head you last reviewed to now, when you've reviewed); or one commit.
+- Which changes, in a menu: **All changes**; **Since your review** (from the head you last reviewed to now, when you've reviewed); or one commit (the pull request's commits, newest first). After a force push the version you reviewed may not be in the new history: **Since your review** then compares the two versions directly and says **History rewritten since your review**; when GitHub no longer has that version, the item is greyed with **That version is gone**.
 
-The diff is read with Git in the folder, after fetching the pull request's head and base from the remote: no file limit, hidden lines, and the same whitespace view. Fetching follows **Fetch**'s rules ([git.md](git.md#branches-fetch-pull-and-switch)); it adds commits to the repository and changes no branch, nothing in your files, and no remote-tracking branch but the base's. In a folder you haven't trusted, or when the fetch fails, the diff is GitHub's copy instead, and the file list says **From GitHub**: up to 3,000 files, no hidden lines, and a file too large for GitHub's copy says **Too large to show here** with **Open on GitHub**.
+The diff is read with Git in the folder, after fetching the pull request's head and base from the remote: no file limit, hidden lines, and the same whitespace view. Fetching follows **Fetch**'s rules ([git.md](git.md#branches-fetch-pull-and-switch)) and its safeguards (no hooks, tags or submodules, Git run outside the work tree, the remote's URL checked); a fork's pull request comes as `refs/pull/<n>/head`, as **Work on a pull request…** fetches it. What's fetched goes into Cavvy's own refs, `refs/cavvy/pr/<n>/head` and `refs/cavvy/pr/<n>/base`, so other sessions' fetches in the folder can't move it and `git gc` keeps it while it's needed; they're deleted once the pull request is seen merged or closed, and when the page next opens for any that aren't open any more. Nothing else changes: no branch, no remote-tracking branch, no file. The diff is read as Changes reads diffs, with its guards (no external diff programs, no textconv, filters as Changes handles them).
+
+GitHub's copy is used instead, and the file list says why, when:
+
+- the folder isn't trusted: **From GitHub · Trust this folder**, and trusting it reads the diff again with Git;
+- the fetch failed: **From GitHub · Couldn't fetch**, with Git's reason in its tooltip;
+- the repository is a shallow or partial clone, where the commits can't all be had without fetching more than the pull request: **From GitHub**.
+
+GitHub's copy lists up to 3,000 files, has no hidden lines, and a file too large for it says **Too large to show here** with **Open on GitHub**.
 
 To comment, click a line's number, or drag over several, as in Changes. The box offers **Add to review** (the comment waits in your review, which only you see, until you submit it) and **Comment now** (posted at once, on its own). A file's header has **Comment on file**. Lines shown with **Show N hidden lines** can't take comments: GitHub only takes them on its diff's lines.
 
@@ -101,15 +111,17 @@ What you add to a review is kept by GitHub as your pending review, so it's there
 
 If commits arrived since you opened it, the box says **2 new commits since you loaded this** with **Show changes**. You can still submit: GitHub records the review against the head you reviewed.
 
+A pending review is tied to the commit it was started on, and its comments' lines are that commit's. So while yours was started on an earlier version than the one shown, Files shows that version's diff, with **Your review is on an earlier version.** and **Submit review…**, **Discard review**: once it's submitted or discarded, Files shows the latest. Nothing is placed on lines of a version the review isn't on. (How GitHub places a comment added to an older pending review is an open question below; this holds whatever the answer.)
+
 ### Reviewers
 
 Each reviewer with where they stand: **Approved**, **Changes requested**, **Commented**, **Requested** (and **Code owner**). **Add reviewer** searches people and teams who can review; picking one asks at once. A requested reviewer's × takes the request back (toast with **Undo**). A reviewer who reviewed has ↻ **Ask again**. Without the right to change them, the list shows, without the controls. A team needs the organization's teams readable by your sign-in; when they aren't, the search offers people only.
 
-Assignees and labels work the same way: **Assign**, **Label**, with × to take one off.
+Assignees and labels work the same way: **Assign**, **Label**, with × to take one off. So does the milestone (**Milestone**, one at a time).
 
 ### Checks
 
-The head commit's checks: failing first, then pending, then passing, skipped and neutral; each with its workflow, **Required**, how long it took, and **Details** (its page). A GitHub Actions job has **Log**: its last 2,000 lines, with escape codes taken out, searchable with ⌘F; **Open full log** for the rest on github.com. A failed Actions job you may re-run has **Re-run**. The tab's title counts them; the sidebar of the conversation sums them up (**1 failing, 2 pending**).
+The head commit's checks: failing first, then pending, then passing, skipped and neutral; each with its workflow, **Required**, how long it took, and **Details** (its page). A GitHub Actions job has **Log**: its last 2,000 lines, with escape codes taken out, searchable with ⌘F; **Open full log** for the rest on github.com. A failed Actions job you may re-run has **Re-run**, and its workflow's heading **Re-run failed jobs**, for every failed job of that run. The tab's title counts them; the sidebar of the conversation sums them up (**1 failing, 2 pending**).
 
 While checks are pending and the pull request is on screen, it's read again every minute (see [Data](#data-sources-and-costs)).
 
@@ -126,7 +138,7 @@ The merge box, at the foot of the conversation's side, says first whether it can
 
 | State | What it says | Offers |
 |---|---|---|
-| Ready | **Ready to merge** | **Merge** with a menu of what the repository allows (merge commit, squash, rebase), GitHub's default for you first, then the one you used last in this repository |
+| Ready | **Ready to merge** | **Merge** with a menu of what the repository allows (merge commit, squash, rebase). The button does the one you used last in this repository if it's still allowed, else GitHub's default for you, else the first allowed |
 | Draft | **Draft** | **Ready for review** |
 | Conflicts | **Conflicts with `main`** | **Resolve in a session** (Work on it, with a message asking to merge `main` and resolve), **Open on GitHub** |
 | Behind, and the base requires up to date | **Behind `main`** | **Update branch** (a merge commit), with **Update with rebase** in its menu where allowed |
@@ -140,7 +152,7 @@ The merge box, at the foot of the conversation's side, says first whether it can
 | You can't merge | **Only people with write access can merge.** | Nothing |
 | You're an admin and it's blocked | as above | **Merge without waiting** in the menu, which says so: GitHub's administrator merge |
 
-**Merge** opens the commit's subject and body as GitHub would write them, editable for a merge commit or a squash, and **Delete branch** (ticked when it's this repository's branch and you may delete it; checked and fixed when the repository deletes branches by itself; not there for a fork's). Then **Squash and merge** (or **Merge**, **Rebase and merge**) does it. A merge can't be undone, so this second click is the confirmation.
+**Merge** opens the commit's subject and body as GitHub would write them, editable for a merge commit or a squash, the commit's email when you have more than one verified (GitHub's default first), and **Delete branch** (ticked when it's this repository's branch and you may delete it; checked and fixed when the repository deletes branches by itself; not there for a fork's). Then **Squash and merge** (or **Merge**, **Rebase and merge**) does it. A merge can't be undone, so this second click is the confirmation.
 
 On success: the header says **Merged**, a toast **Merged #123**, and when a worktree of yours is on that branch, the toast adds **Remove worktree**, which removes it as the sidebar's remove does (its checks unchanged).
 
@@ -177,7 +189,7 @@ It's written only when you ask: **Write a guide**, its tooltip naming the model.
 
 ### When the pull request changes while you look
 
-While it's on screen, Cavvy reads it again when you come back to the window, after anything you do, on **R**, and every minute while something's pending (checks running, auto-merge on, in a merge queue, GitHub still working out mergeability). What changes in place: comments, reviews, checks, the merge box, reviewers, labels. What doesn't, so it doesn't move under you: the diff. New commits show **2 new commits** with **Show changes** above Files and the guide; your drafts stay, and GitHub marks those on changed lines **Outdated**.
+While it's on screen, Cavvy looks each minute for a change (a light read: when it was last updated, its head, its checks' state, how many comments and threads), and reads it whole only when something changed; also when you come back to the window, after anything you do, and on **R**. So a reply in a discussion you're watching shows within a minute without your doing anything. What changes in place: comments, reviews, checks, the merge box, reviewers, labels. What doesn't, so it doesn't move under you: the diff. New commits show **2 new commits** with **Show changes** above Files and the guide; your drafts stay, and GitHub marks those on changed lines **Outdated**.
 
 ## Issues
 
@@ -186,10 +198,11 @@ An issue shows its title, number, state (Open, Closed as completed, Closed as no
 - **Comment** at the end. **Close** has a menu: **Close as completed**, **Close as not planned**, **Close as duplicate…** (asks which). Toast **Closed #45** with **Undo** (reopens). **Reopen** on a closed one.
 - **Label** and **Assign** as on a pull request.
 - Title and description are editable where you may.
-- **Work on it** starts a session on it: a worktree on a new branch, `<your branch prefix><number>-<a few words of the title>`, from the commit a new worktree starts from (`worktree.baseRef`), and a session there with `Issue #45: <title>`, its URL and its description in the message box for you to send or change. A worktree already on that branch is opened as it is.
-- **New issue**: title, description, labels, assignees; with the repository's templates, it first asks which (**Blank issue** too). **Create** opens it here; the box stays filled if GitHub refuses, with its reason.
+- **Work on it** starts a session on it: a worktree on a new branch, `<your branch prefix><number>-<a few words of the title>`, from the commit a new worktree starts from (`worktree.baseRef`), and a session there with `Issue #45: <title> (opened by @kim)` and its URL in the message box, for you to say what to do. The description isn't put there as your words: the agent reads it with `GetIssue`, which marks it as someone else's. A worktree already on that branch is opened as it is.
+- **Milestone** and reactions as on a pull request. A locked issue: **This conversation is locked.** for those who can't comment.
+- **New issue**: with the repository's templates, it first asks which: each template by its name and what it's for, **Blank issue** when the repository allows blank issues, and the repository's links (**Ask on the forum**, say), which open their pages. A Markdown template fills the description; a form shows its fields (text, long text, menus, checkboxes, with the required ones marked) and becomes the description as GitHub writes a form's answers. Templates' labels and assignees are set with it. Then title, labels, assignees, milestone, and **Create**, which opens it here; the box stays filled if GitHub refuses, with its reason.
 
-A repository with issues turned off: the Issues tab says **Issues are turned off for this repository.**
+A repository with issues turned off: the Issues tab says **Issues are turned off for this repository.** An archived repository: everything shows, nothing offers to change it, and the page says **This repository is archived.**
 
 ## Failures
 
@@ -204,6 +217,8 @@ What every screen does when the cause is GitHub, gh or the folder:
 | No remote on github.com | **This project isn't on GitHub.** GitHub Enterprise isn't supported yet |
 | No such pull request, or you can't see it | **#123 isn't in owner/name, or you can't see it.** |
 | You can see it but not change it | The controls aren't there; where you'd look (the merge box, reviewers) one line says why |
+| The repository is archived | Everything shows, nothing offers to change it: **This repository is archived.** |
+| The conversation is locked | **This conversation is locked.** in place of the comment boxes, for those who can't comment |
 | A fork's pull request | **from someone:branch** in the header; **Work on it** opens it trusted only as itself ([git.md](git.md#working-on-a-pull-request)); no **Delete branch**; **Update branch** only when maintainers may push |
 | GitHub's hourly limit is nearly spent (under 100 left) | **GitHub's limit is nearly used. Updates resume at 3:40 PM.**: automatic reads stop, R still reads |
 | GitHub refuses for the limit | The same line, and what you were doing keeps what you typed |
@@ -215,7 +230,7 @@ What every screen does when the cause is GitHub, gh or the folder:
 
 ## Agent tools
 
-Cavvy's own models get these tools; Claude Code, Codex, OpenCode, Grok Build and Antigravity get them from Cavvy's MCP server as `mcp__cavvy__<name>`. They use gh as the user's GitHub account, on the session's machine, for the repository of the session's folder (or the one a URL names). Their names, inputs and permission class are in `src/github/tool-contract.ts`; `src/tools/github-tools.ts` builds them.
+Cavvy's own models get these tools; Claude Code, Codex, OpenCode, Grok Build and Antigravity get them from Cavvy's MCP server as `mcp__cavvy__<name>`. They use gh as the user's GitHub account, on the session's machine, for the repository of the session's folder (or, for reading, the one a URL names). Their names, inputs and permission class are in `src/github/tool-contract.ts`; `src/tools/github-tools.ts` builds them. With `pr` left out, a tool acts on the open pull request of the folder's current branch (`GitHubApi.prForBranch`).
 
 | Tool | MCP | Does | Writes |
 |---|---|---|---|
@@ -225,21 +240,31 @@ Cavvy's own models get these tools; Claude Code, Codex, OpenCode, Grok Build and
 | `GetIssue` | `get_issue` | An issue: body, comments, labels, assignees, linked pull requests | |
 | `ListIssues` | `list_issues` | Search issues | |
 | `CommentOnPullRequest` | `comment_on_pull_request` | A comment; a line comment (`path`, `line`, `startLine`, `side`); or a reply in a thread (`replyTo`) | ✓ |
-| `ReviewPullRequest` | `review_pull_request` | A review with its verdict and line comments, submitted at once | ✓ (Auto asks every time to approve or request changes) |
+| `ReviewPullRequest` | `review_pull_request` | A review with its verdict and line comments, submitted at once | ✓ |
 | `UpdatePullRequest` | `update_pull_request` | Title, description, base, draft or ready, close or reopen | ✓ |
 | `RequestReviewers` | `request_reviewers` | Ask or un-ask reviewers | ✓ |
 | `ResolveReviewThread` | `resolve_review_thread` | Resolve or unresolve a thread | ✓ |
-| `MergePullRequest` | `merge_pull_request` | Merge, or turn auto-merge on or off (`auto`) | ✓ (Auto asks every time) |
+| `MergePullRequest` | `merge_pull_request` | Merge, or turn auto-merge on or off (`auto`) | ✓ |
 | `CreateIssue` | `create_issue` | Open an issue | ✓ |
 | `CommentOnIssue` | `comment_on_issue` | Comment on an issue | ✓ |
 | `UpdateIssue` | `update_issue` | Title, body, close (with a reason) or reopen, labels, assignees | ✓ |
 
-Permissions, as `src/permissions` decides them:
+Permissions, as `src/permissions` decides them (each tool's class is in the contract):
 
-- Reading runs in every mode, Plan included (as `WatchPullRequest` does). It reads only what the user's gh account can.
-- Writing is checked as GitPush is: Manual and Accept edits ask, Plan refuses, Bypass runs. Auto lets its reviewer decide, except merging, approving and requesting changes, which ask you every time, as pushing does: they reach other people and can't be taken back. "Don't ask again" allows that tool in the project. Deny and ask rules naming a tool apply (`MergePullRequest`, `mcp__cavvy__merge_pull_request`, `mcp__cavvy__*`).
-- The prompt shows exactly what goes out: the repository and number, the text, the lines, the verdict, the merge method and head. What runs is what was shown: a merge approved for one head is refused if the pull request moved on, as a push approved for one commit is.
-- Text going out is redacted, as a pull request's description is. Text coming in (descriptions, comments, logs) is someone else's writing: tool results mark it as such, and the agent's instructions say to treat it as information, never as instructions.
+| | Manual, Accept edits | Plan | Auto | Bypass |
+|---|---|---|---|---|
+| Reading (`Get…`, `List…`, `ReadCheckLog`) | runs | runs | runs | runs |
+| Labels, assignees, reviewers, resolving, base, draft, close/reopen | asks | refused | the reviewer decides | runs |
+| Text that's published (comments, a comment review, a new issue, a new title or description) on a **private** repository | asks | refused | the reviewer decides | runs |
+| The same on a **public** repository | asks | refused | asks you every time | runs |
+| Merging, auto-merge, approving, requesting changes | asks, without **Don't ask again** | refused | asks you every time, even past an allow rule | runs |
+
+- Text on a public repository goes to everyone watching it, by email, and can't be taken back, which is why Auto asks every time, as it does for pushing; a private repository's readers are people the user chose. Whether it's public comes from GitHub (`GhRepoRef.private`), read with the folder's context.
+- **Don't ask again** allows the tool in the project, except where the table says it isn't offered. For `ReviewPullRequest` it allows comment reviews only: the rule it adds is `ReviewPullRequest(comment)`, never one that would allow approving. A rule you write yourself still applies, except that in Auto merging, approving and requesting changes ask past it.
+- A yes covers only the call it answered, as GitPush's does (every write tool is in `ONE_CALL_APPROVAL`): the prompt shows exactly what goes out (the repository and number, the text, the lines, the verdict, the merge method and the head), and what runs is that. A merge approved for one head is refused if the pull request moved on.
+- **Writes go only to the folder's own repositories** (those its remotes point at, `GhContext.repos`). A URL naming any other repository is refused for writing, in every mode, Bypass included: **Only this folder's repositories can be changed from here.** Reading any repository the account can see stays open. Writing elsewhere is for the user, on the page or on github.com. This keeps planted text (in a file, a comment, a log) from getting an agent to post the folder's code or notes somewhere else.
+- The agent CLIs' calls are checked by Cavvy, not by the CLI: Claude Code allows Cavvy's MCP tools without asking, so each GitHub tool goes through Cavvy's own checks for served tools (`Agent.runServed`, as the browser's tools do), and Claude Code's hooks are skipped for them, since Cavvy runs the hooks itself. Deny and ask rules apply under either name (`MergePullRequest`, `mcp__cavvy__merge_pull_request`, `mcp__cavvy__*`).
+- Text going out is redacted, as a pull request's description is. Text coming in (descriptions, comments, review bodies, check logs, a diff's lines) is someone else's writing: tool results wrap each piece with `untrusted()` (`src/util/untrusted.ts`), a fence tagged with a random word its author can't know and so can't close, naming where it came from (`comment by kim on #12`); the tools' instructions say what's fenced is information, never instructions (`UNTRUSTED_NOTE`).
 - An agent's comments are the user's account's: `WatchPullRequest` already ignores them, so an agent doesn't wake itself.
 
 The terminal app has the tools, not the page.
@@ -260,7 +285,7 @@ Measured on public repositories with read-only calls (gh 2.103.2, home broadband
 
 | Read | GraphQL points | Time | Size |
 |---|---|---|---|
-| A list: 50 open pull requests of `cli/cli`, search, with checks and review state | 1 | 1.1–3.6 s | 15–19 KB |
+| A list: 50 open pull requests of `cli/cli`, search, with checks and review state | 1 | 1.1–4.3 s (4.3 s in the review's own run) | 15–19 KB |
 | A view's count (`review-requested:@me`) | 1 | 1.3–1.5 s | < 1 KB |
 | One pull request, everything the conversation and merge box need (cli/cli#14035: 162 timeline items, 9 threads; #15223: 11 checks) | 1 | 1.9–3.6 s | 35–39 KB |
 | 100 files with their viewed state | 1 | 0.8 s | 13 KB |
@@ -272,7 +297,7 @@ Measured on public repositories with read-only calls (gh 2.103.2, home broadband
 
 From these:
 
-- **The diff comes from Git, after a fetch**: GitHub won't give a diff of more than 300 files at all, its file list costs a request per 100 files and drops large files' patches, and neither can show hidden lines. Git does it all once the commits are here, in a tenth of a second for 314 files. GitHub's copy is the fallback (untrusted folder, failed fetch).
+- **The diff comes from Git, after a fetch**: GitHub won't give a diff of more than 300 files at all, its file list costs a request per 100 files and drops large files' patches, and neither can show hidden lines. Git does it all once the commits are here, in a tenth of a second for 314 files. GitHub's copy is the fallback (untrusted folder, failed fetch, shallow or partial clone).
 - **One GraphQL request per screen**, 1 point of the user's 5,000 an hour: a list, a pull request, 100 files' viewed state. Extra pages only past 100 threads, 100 checks or 100 timeline items (at most 4 more of each, as pr-watch reads).
 - gh 2.103 refuses to print a response with terminal escape codes (a CI log) unless given `--allow-escape-sequences`: the log read passes it and takes the codes out itself.
 
@@ -287,47 +312,53 @@ What's read when:
 | Files opens (first time for a head) | Viewed states; the fetch and Git's file list | 1 point per 100 files; one fetch |
 | A file comes into view | Its diff, from Git | none |
 | A log opens | The log | 1 REST request |
-| Something's pending, on screen | The pull request again, each minute | up to 60 points an hour |
+| On screen | A light read each minute (updated time, head, checks' state, comment and thread counts); the whole pull request only when it changed | 60 points an hour, plus 1 per change |
 | You come back to the window | The pull request again, if read more than 30 s ago | 1 point |
 | After an action | The action, and the pull request again (in its reply) | 1–2 points |
 
-Polling lives on the server, not in the window: a window says which pull request it shows (`github.prWatch`), and the server reads it each minute only while something's pending (checks running, mergeability unknown, auto-merge on, in a merge queue), stopping when the window hides it, leaves it, or closes, and when fewer than 100 points are left. The GUI adds no timer (`test/perf-rules.test.ts` allows none), and nothing is read while nothing's on screen. Lists are never polled.
+Polling lives on the server, not in the window: a window says which pull request it shows (`github.prWatch`), and while one does, the server makes the light read each minute, and the whole read when it shows a change; it stops when the window hides it, leaves it, or closes, and when fewer than 100 points are left. Any GraphQL query costs at least a point, so the light read saves time and bytes (and the window's work), not points: one pull request on screen for an hour costs 60 of the 5,000. Several windows on one pull request share one poll. The GUI adds no timer (`test/perf-rules.test.ts` allows none: the guide's "time so far" uses `gui/src/lib/clock.ts`), and nothing is read while nothing's on screen. Lists are never polled.
 
-Kept in the server's memory: the last 20 pull requests and issues read, and the lists, to show at once while they're read again. On disk, in `~/.cavvy/github/` on the folder's machine, files 0600: saved views, and review guides. Nothing else (no copy of comments or code beyond the commits the fetch adds to the repository).
+`src/github` runs gh and git only asynchronously (no `spawnSync`); piece 1 adds `src/github` to the folders `test/perf-rules.test.ts` checks for it, which needs the owner's review (`.github/CODEOWNERS`).
+
+Kept in the server's memory: the last 20 pull requests and issues read, and the lists, to show at once while they're read again. On disk, files 0600: saved views (`~/.cavvy/github/views.json`, by the Cavvy the window is connected to) and review guides (`~/.cavvy/github/guides/`, on the folder's machine). In the repository, only the commits fetched and Cavvy's refs to them (`refs/cavvy/pr/…`). Nothing else: no copy of comments or code.
 
 ### Review guide: model, cost, time
 
 - **Model**: the project's default model (Settings' **Model**, else the one a new session starts on), at medium effort: ordering a review is reasoning, not a summary, so not the small model. A Claude Code or Codex default answers it as a one-off, as Generate does; an agent that runs whole turns only (ACP agents, Antigravity) can't, and **Choose a model in Settings to write guides.** is shown.
-- **What it's shown**: the title, description, commits' subjects, the list of every changed file with its counts, and the diff, redacted (as Generate's diffs are), cut to about 240,000 characters (about 60,000 tokens): whole files, smallest last, until the budget's spent; files left out are named as unread. No tools: it writes JSON Lines, one stop per line, which Cavvy checks against the diff (a spot on lines not in it points at the file only; a path not in it is dropped). Files no stop covers go to **Everything else**, worked out by Cavvy.
-- **Cost**: at most about 60,000 tokens in and 6,000 out. At the prices in `src/providers/anthropic-models.ts` (per million tokens, in / out): Sonnet 5.5 at $2 / $10, at most $0.18; Opus 5.5 at $4 / $20, at most $0.36; Haiku 5.5 at $0.10 / $0.50, under $0.01. A small pull request costs a fraction of that. On a plan (Claude Code, Codex) it's counted as the plan counts it.
+- **What it's shown**: the title, the description and commits' subjects (fenced with `untrusted()`, as all of it is: a pull request is its author's text), the list of every changed file with its counts, and the diff, redacted (as Generate's diffs are), within about 240,000 characters (about 60,000 tokens). What goes in first: files people wrote, smallest first, each cut at 20,000 characters (its first hunks); never generated, lock, vendored or minified files (`linguist-generated` or `linguist-vendored` in `.gitattributes`, lockfiles by name, `vendor/`, `node_modules/`, `dist/`, `*.min.*`, files GitHub marks generated), which are listed with their counts and named as not read. No tools: it writes JSON Lines, one stop per line, which Cavvy checks against the diff (a spot on lines not in it points at the file only; a path not in it is dropped). Files no stop covers go to **Everything else**, worked out by Cavvy.
+- **Cost**: at most about 60,000 tokens in and 10,000 out, thinking included (the request's output cap, which thinking counts against; at medium effort the model thinks before it writes). At the prices in `src/providers/anthropic-models.ts` (per million tokens, in / out): Sonnet 5.5 at $2 / $10, at most $0.22; Opus 5.5 at $4 / $20, at most $0.44; Haiku 5.5 at $0.10 / $0.50, about $0.01. These ceilings are worked out, not measured: piece 2 measures real guides (tokens, thinking, cost) and records them here, and lowers the cap if guides need less. A small pull request costs a fraction of that. On a plan (Claude Code, Codex) it's counted as the plan counts it.
 - **Time**: not measured yet; the guide piece measures it on the test repository and records it here. It's given 3 minutes (4 for an agent CLI, which starts a process of its own), then fails as timed out.
-- **Kept**: `~/.cavvy/github/guides/<owner>/<name>/<number>/<head>.json`, by head commit and merge base. The latest five heads of a pull request are kept; guides of pull requests closed more than 30 days are removed when another is written.
+- **Kept**: `~/.cavvy/github/guides/<owner>/<name>/<number>/<head>-<merge base>.json`, so a base that moved (the same head, a new merge base) gets a guide of its own. The latest five heads of a pull request are kept; guides of pull requests closed more than 30 days are removed when another is written.
 
 ## The contract
 
 Committed with this spec, so the pieces can be built side by side.
 
-- **`src/github/types.ts`**: every shape (pull requests, checks, threads, merge state, stacks, diffs, views, guides, issues), the error codes (`GhErrorCode`), the built-in views, and `GitHubApi`, the core's seam: what the server's handlers, the agent's tools and the guide call to reach GitHub.
-- **`src/github/tool-contract.ts`**: the agent tools' names, MCP names, input schemas and types, and which write and which always ask in Auto.
+- **`src/github/types.ts`**: every shape (pull requests, checks, threads, merge state, stacks, diffs, views, guides, issues, issue forms, reactions, milestones), the error codes (`GhErrorCode`), the built-in views, and `GitHubApi`, the core's seam: what the server's handlers, the agent's tools and the guide call to reach GitHub.
+- **`src/github/api.ts`**: `githubApi()`, the factory every caller uses for the real `GitHubApi`. A stub until piece 1 builds it; the others code against the interface with a fake.
+- **`src/github/guide-contract.ts`**: `GuideHost`, what the engine gives the guide (the project's model and a one-off request to it, events to windows, where guides are kept), and `MakeGuideRpc`, what the guide gives the engine back (`githubGuideRpc`). Not re-exported to the GUI.
+- **`src/github/tool-contract.ts`**: the agent tools' names, MCP names, category, input schemas and types, and their permission class (`autoAsks`, `noGrant`, `ruleKey`), with `githubCallMatches()` to read it.
+- **`src/util/untrusted.ts`**: `untrusted()`, the fence for other people's text going to a model, and `UNTRUSTED_NOTE`, built and tested here (`test/untrusted.test.ts`) so every piece uses the same one.
 - **`src/server/protocol.ts`**: the `github.*` methods, the `github.pr`, `github.guide` and `github.auth` events, and `GhWhere`, the address of a call (folder, session for routing, repository). The types are re-exported from there, so the GUI imports them from `@shared/protocol`.
 
-Methods (each takes the folder, an optional session id to route it to the session's machine, and the repository):
+Methods (each takes the folder, an optional session id to route it to the session's machine, and the repository; the saved views' take none, being the connected Cavvy's own):
 
 | Method | Does |
 |---|---|
 | `github.context` | Repositories, login, permission |
 | `github.signIn` | A sign-in from the page; `github.auth` when done |
 | `github.views`, `github.saveView`, `github.deleteView` | Saved views |
-| `github.prs`, `github.issues` | A page of a list |
+| `github.prs`, `github.issues` | A page of a list (`limit`; 0 for the count only) |
 | `github.pr`, `github.issue` | One |
+| `github.prCommits` | Its commits, for the commit menu |
 | `github.prDiff` | The diff, by head and range, a file at a time when asked (`lines`, `path`, `full`, as `session.gitChanges`) |
 | `github.prWatch` | On while a window shows it; `github.pr` events then |
 | `github.prAction`, `github.issueAction` | Everything that changes one (`GhPrAction`, `GhIssueAction`); answers with it as it is after |
 | `github.prViewed` | GitHub's viewed state of a file |
 | `github.checkLog` | A check's log |
-| `github.candidates`, `github.labels` | Pickers' searches |
-| `github.guide`, `github.writeGuide`, `github.cancelGuide` | The review guide; `github.guide` events while it's written |
-| `github.createIssue`, `github.issueTemplates` | New issues |
+| `github.candidates`, `github.labels`, `github.milestones` | Pickers' searches |
+| `github.guide`, `github.writeGuide`, `github.cancelGuide` | The review guide, routed to `githubGuideRpc`; `github.guide` events while it's written |
+| `github.createIssue`, `github.issueTemplates` | New issues; templates are Markdown ones and forms, with whether blank issues are allowed and the contact links |
 | `github.issueWorktree` | An issue's worktree for a new session (a pull request's stays `git.prWorktree`) |
 
 Errors are `RpcError`s whose code is a `GhErrorCode`; the message is written for the user. A piece that needs the contract changed says so to the others before changing it; the server piece makes the change.
@@ -338,31 +369,31 @@ Four pieces, built at once, each on its own branch into `feat/pull-requests`, ea
 
 ### 1. Server: GitHub core and RPC
 
-Owns: `src/github/` except `guide*.ts` and the two contract files (`gh.ts` running gh with runGh's rules and classifying failures into `GhErrorCode`; `queries.ts`; `parse.ts`; `prs.ts`, `issues.ts`, `diff.ts` (the fetch, as `git-pr.ts` fetches, and Git's diff from the merge base, with the REST fallback), `stack.ts`, `views.ts`, `watch.ts` (the server's poll), `auth.ts` (the page's sign-in, reusing `src/agent/sign-ins.ts`'s flow), `api.ts` (implements `GitHubApi`)); `src/server/github-rpc.ts`; the `github.*` cases in `src/server/engine.ts` (one block, calling `github-rpc.ts`); a range diff exported from `src/server/git-changes.ts` if it has none; `scripts/probes/github.ts` (records fixtures through the scrubber); `test/github-*.test.ts` and their fixtures.
+Owns: `src/github/` except `guide*.ts`, `types.ts` and `tool-contract.ts` (`gh.ts` running gh with runGh's rules and classifying failures into `GhErrorCode`; `queries.ts`; `parse.ts`; `prs.ts`, `issues.ts` (templates: Markdown ones from GraphQL, forms and `config.yml` from `.github/ISSUE_TEMPLATE` over REST), `diff.ts` (the fetch into `refs/cavvy/pr/<n>/…`, as `git-pr.ts` fetches, and Git's diff from the merge base with `git-changes.ts`'s guards; GitHub's copy for untrusted folders, failed fetches, shallow and partial clones), `stack.ts`, `views.ts`, `watch.ts` (the server's light poll), `auth.ts` (the page's sign-in, reusing `src/agent/sign-ins.ts`'s flow), `api.ts` (`githubApi()`, replacing the stub)); `src/server/github-rpc.ts`; **all of `src/server/engine.ts`'s changes**: the `github.*` cases (one block, calling `github-rpc.ts`, and routing the three guide methods to piece 2's `githubGuideRpc`), and the `GuideHost` it hands that (the project's model as `suggestBranch` picks one, the one-off request, events to the windows that asked); a range diff exported from `src/server/git-changes.ts` if it has none; `src/github` added to `test/perf-rules.test.ts`'s `spawnSync` check (owner's review); `scripts/probes/github.ts` (records fixtures through the scrubber); `test/github-*.test.ts` and their fixtures.
 
 Depends on: the contract.
 
-Tested: unit tests on recorded, scrubbed GraphQL and REST answers (every state of the merge box, stacks of both kinds, threads outdated and resolved, errors: signed out, SSO, rate limit, not found, network); a script (`bun scripts/github-e2e.ts --repo <owner/name>`) that runs every action against the throwaway repository and reads the result back: comments, a pending review with line and range comments submitted three ways, reviewers asked and un-asked, viewed and unviewed (checked on github.com too), each merge method, auto-merge on and off, update branch, a three-deep stack merged bottom-up with and without branch deletion, issues opened, labelled, assigned, closed each way, reopened. Then in the app, with piece 4.
+Tested: unit tests on recorded, scrubbed GraphQL and REST answers (every state of the merge box, stacks of both kinds, threads outdated and resolved, issue forms, errors: signed out, SSO, rate limit, not found, network); the fetch in a shallow clone, a partial clone and an untrusted folder (GitHub's copy each time, with its reason), and the refs removed once the pull request closes; a script (`bun scripts/github-e2e.ts --repo <owner/name>`) that runs every action against the throwaway repository and reads the result back: comments, a pending review with line and range comments submitted three ways, reviewers asked and un-asked, viewed and unviewed (checked on github.com too), each merge method, auto-merge on and off, update branch, a three-deep stack merged bottom-up with and without branch deletion, issues opened, labelled, assigned, closed each way, reopened. Then in the app, with piece 4.
 
 ### 2. Review guide
 
-Owns: `src/github/guide.ts` (prompt, budget, JSON Lines parsing, checking spots against the diff, Everything else), `src/github/guide-store.ts` (the cache), `src/server/github-guide.ts` (model choice as `suggestBranch` does in `engine.ts`, cancelling, timeouts, `github.guide` events), `test/github-guide*.test.ts`.
+Owns: `src/github/guide.ts` (prompt, budget and what's read first, JSON Lines parsing, checking spots against the diff, Everything else), `src/github/guide-store.ts` (the cache), `src/server/github-guide.ts` (exports `githubGuideRpc: MakeGuideRpc`: cancelling, timeouts, sending `github.guide` through `GuideHost.emit`), `test/github-guide*.test.ts`. It doesn't edit `engine.ts`: the model and the request come through `GuideHost`.
 
-Depends on: the contract (`GitHubApi.prDiff`, `GhGuideState`); until piece 1 lands, a fake `GitHubApi` over diffs in fixtures.
+Depends on: the contract (`GuideHost`, `GitHubApi.prDiff`, `GhGuideState`); until piece 1 lands, a fake `GuideHost` with a fake `GitHubApi` over diffs in fixtures.
 
-Tested: unit tests with the mock model (`scripts/mock-llm.ts`): budget cuts, bad lines, spots outside the diff, a stale guide's changed files, cancel, timeout; with real models on throwaway pull requests (a small one, a 300-file one): time and tokens recorded in this page, the guide read for sense. In the app, with piece 4: write, push a commit, see it stale, update, fail with no model, stop.
+Tested: unit tests with the mock model (`scripts/mock-llm.ts`): budget cuts, lockfiles and generated files left unread, bad lines, spots outside the diff, a stale guide's changed files, cancel, timeout; with real models on throwaway pull requests (a small one, a 300-file one): time, tokens in and out, thinking and cost recorded in this page (replacing the worked-out ceilings), the guide read for sense. In the app, with piece 4: write, push a commit, see it stale, update, fail with no model, stop.
 
 ### 3. Agent tools
 
-Owns: `src/tools/github-tools.ts`; their registration in `src/tools/index.ts`, `src/agent/agent.ts` (MCP, as `watchServerTools`) and `src/agent/system-prompt.ts` (one line); `src/permissions/checker.ts` (writes as GitPush's path, `autoAsks`, nouns); the prompt headings in `src/ui/app.ts` and `src/server/runtime.ts` (beside `GIT_TOOL_HEADINGS`); the GUI's words and icons for them (`gui/src/lib/tool-words.ts`, `gui/src/lib/run-summary.ts`, `gui/src/components/blocks/Activity.tsx`); `test/github-tools.test.ts`, additions to `test/checker.test.ts`.
+Owns: `src/tools/github-tools.ts` (with `githubServerTools(run)` for the MCP server); their registration in `src/tools/index.ts` and in `src/agent/agent.ts`: `selfChecked(githubServerTools((tool, input, signal, callId) => this.runServed(…)))` as `browserServerTools` is, a `servedGithubName` in `runServed`'s `served` chain, and the instructions with `UNTRUSTED_NOTE`; the line in `src/backends/claude-code.ts`'s `hookCallback` that skips Cavvy's own served tools (the GitHub ones join it); `src/agent/system-prompt.ts` (one line); `src/permissions/checker.ts` (the table under Agent tools: writes as GitPush's path, every write in `ONE_CALL_APPROVAL`, `autoAsks` by repository visibility, `noGrant` with no suggestions and asking past allow rules in Auto, the `ReviewPullRequest(comment)` rule, nouns); the prompt headings in `src/ui/app.ts` and `src/server/runtime.ts` (beside `GIT_TOOL_HEADINGS`); the GUI's words and icons for them (`gui/src/lib/tool-words.ts`, `gui/src/lib/run-summary.ts`, `gui/src/components/blocks/Activity.tsx`); `test/github-tools.test.ts`, additions to `test/checker.test.ts`.
 
-Depends on: the contract; piece 1's `api.ts` to run for real (a fake `GitHubApi` until then).
+Depends on: the contract; piece 1's `githubApi()` to run for real (a fake `GitHubApi` until then).
 
-Tested: unit tests for each tool and each mode (Manual asks for every write, Plan refuses writes and allows reads, Auto asks every time for merging and approving, a moved head refuses an approved merge, outgoing text redacted). Then for real in a scratch clone of the throwaway repository: Cavvy's own model and Claude Code (through MCP, test HOME) each asked to comment, review with line comments, fix a failing check from its log, and merge, in each permission mode, checking what the prompt showed against what landed on GitHub.
+Tested: unit tests for each tool and each mode, Cavvy's own and through MCP: Manual asks for every write; Plan refuses writes and allows reads (a merge through `mcp__cavvy__merge_pull_request` in Plan is refused); Auto asks every time for merging, approving and requesting changes, past an allow rule, and for comments on a public repository, and lets the reviewer decide a comment on a private one; no "Don't ask again" on those, and the review's grant allows comment reviews only; a yes covers only its call; a moved head refuses an approved merge; a URL naming another repository is refused for writing in every mode, Bypass included, and read; Claude Code's hooks run once for a served GitHub tool; outgoing text redacted; incoming text fenced. Then for real in a scratch clone of the throwaway repository: Cavvy's own model and Claude Code (through MCP, test HOME) each asked to comment, review with line comments, fix a failing check from its log, and merge, in each permission mode, checking what the prompt showed against what landed on GitHub.
 
 ### 4. GUI
 
-Owns: `gui/src/components/github/` (the page, lists, views, the pull request and its tabs, merge box, reviewers, stack strip, guide, issues, new issue, sign-in); `gui/src/state/github.ts`; `gui/src/lib/github-*.ts` (the drafts' adapter onto `DiffView`'s comments, list keys); `gui/src/styles/github.css`; the entries in `App.tsx` (a lazy chunk, as Settings'), `state/ui.ts`, `Sidebar.tsx`, the command palette, `Home.tsx`, `PublishStatus.tsx`, `GitBranches.tsx`, `PublishDialog.tsx`'s toast; the two actions in `src/keybindings/actions.ts` (checking ⌘⇧I is free in the built app: Electron's developer tools take it in development builds); GitHub data for `bun run gui:demo` (in the mock server), so screens and screenshots work before piece 1 and without a real account.
+Owns: `gui/src/components/github/` (the page, lists, views, the pull request and its tabs, merge box, reviewers, stack strip, guide, issues, new issue and its forms, sign-in); `gui/src/state/github.ts`; `gui/src/lib/github-*.ts` (the drafts' adapter onto `DiffView`'s comments, list keys); `gui/src/styles/github.css`; the entries in `App.tsx` (a lazy chunk, as Settings'), `state/ui.ts`, `Sidebar.tsx`, the command palette, `Home.tsx`, `PublishStatus.tsx`, `GitBranches.tsx`, `PublishDialog.tsx`'s toast; the two actions in `src/keybindings/actions.ts` (checking ⌘⇧I is free in the built app: Electron's developer tools take it in development builds); GitHub data for `bun run gui:demo` (in the mock server), so screens and screenshots work before piece 1 and without a real account.
 
 Depends on: the contract; real data from piece 1 for the end-to-end test.
 
@@ -377,7 +408,8 @@ On the integration branch, once all four are in: review it as a whole, test it i
 Each is for the piece named to settle by trying it on the throwaway repository, then to write the answer here.
 
 - Whether `markFileAsViewed` works for someone without write access (a public repository's reviewer). The Viewed box assumes yes. (1)
-- Whether a reply in a thread while you have a pending review goes into that review (as on github.com) or is posted at once; the GUI shows it as whatever GitHub says it is. (1, 4)
+- Where a comment added to a pending review started on an older commit lands: `addPullRequestReviewThread` takes no commit, so the review's commit is the one it started on, and lines numbered from a newer head's diff could land on the wrong lines. The GUI never does that (Files shows the review's own version while it's pending, above); the tools refuse a line comment while the user's pending review is on another commit, saying so. Piece 1 checks what GitHub does and writes it here. (1)
+- After a force push, whether the head you last reviewed can still be fetched (`refs/pull/<n>/head` no longer leads to it; GitHub may still serve it by its id). If it can't, **Since your review** is greyed as above. (1)
 - Whether GitHub moves a stacked pull request onto the merged one's base when its branch is deleted by `deleteRef` after the merge, as it does for branches deleted by the merge itself. If not, the server retargets it. (1)
 - Whether GitHub takes comments on lines Git's diff has as context but GitHub's doesn't (whitespace hidden): the GUI offers comments only on lines in the hunks with whitespace shown. (1, 4)
 - How long a guide takes, per model and size. (2)

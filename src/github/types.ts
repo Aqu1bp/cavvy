@@ -61,6 +61,8 @@ export interface GhRepoRef {
     fork?: boolean;
     parent?: string;
     private?: boolean;
+    /** Archived: read-only on GitHub, so nothing here offers to change it. */
+    archived?: boolean;
     hasIssues: boolean;
 }
 
@@ -84,6 +86,23 @@ export interface GhActor {
     login: string;
     kind: "user" | "bot" | "team" | "mannequin";
     name?: string;
+    /** In a reviewer search: one GitHub suggests for this pull request (suggestedReviewerActors), listed first. */
+    suggested?: boolean;
+}
+
+/** A reaction's count on a comment or a description, and whether the viewer gave it. */
+export interface GhReaction {
+    content: GhReactionContent;
+    count: number;
+    viewer: boolean;
+}
+export type GhReactionContent = "thumbs_up" | "thumbs_down" | "laugh" | "hooray" | "confused" | "heart" | "rocket" | "eyes";
+
+export interface GhMilestone {
+    number: number;
+    title: string;
+    dueOn?: number;
+    state: "open" | "closed";
 }
 
 export interface GhLabel {
@@ -108,7 +127,8 @@ export interface GhSignIn {
 /**
  * A list filter: GitHub's search syntax without the repository and kind (`is:open review-requested:@me`). The
  * server adds `repo:<owner/name> is:pr` (or `is:issue`) and drops any repo:, org:, user: or is:pr/is:issue the
- * query has, so a view always lists the repository the page shows.
+ * query has, so a view always lists the repository the page shows. Views are kept by the Cavvy the window is
+ * connected to (this computer, or the server a window is on), not by the folder's machine.
  */
 export interface GhSavedView {
     id: string;
@@ -248,6 +268,8 @@ export interface GhCheck {
     completedAt?: number;
     /** A GitHub Actions job: its log can be read (github.checkLog). */
     hasLog?: boolean;
+    /** Its workflow run's id (Actions): "Re-run failed jobs" acts on the whole run (GhPrAction rerunFailed). */
+    runId?: string;
     /** Finished and failed or cancelled, in Actions, and the viewer can write: it can be re-run. */
     canRerun?: boolean;
 }
@@ -272,6 +294,7 @@ export interface GhComment {
     edited?: boolean;
     canEdit: boolean;
     canDelete: boolean;
+    reactions: GhReaction[];
 }
 
 /** A comment in a review thread. `pending`: in the viewer's own unsubmitted review, which only they can see. */
@@ -300,6 +323,7 @@ export interface GhThread {
     resolvedBy?: string;
     outdated: boolean;
     canResolve: boolean;
+    canUnresolve: boolean;
     canReply: boolean;
     comments: GhReviewComment[];
     /** Comments past the 50 read. */
@@ -316,7 +340,7 @@ export type GhTimelineItem =
     /** Something that happened: `detail` names what it was about (a reviewer, a label, the new base, the other pull request). */
     | {
           kind: "event";
-          event: "merged" | "closed" | "reopened" | "ready" | "draft" | "review_requested" | "review_request_removed" | "base_changed" | "head_deleted" | "labeled" | "unlabeled" | "assigned" | "unassigned" | "referenced" | "auto_merge_enabled" | "auto_merge_disabled";
+          event: "merged" | "closed" | "reopened" | "ready" | "draft" | "review_requested" | "review_request_removed" | "base_changed" | "head_deleted" | "labeled" | "unlabeled" | "assigned" | "unassigned" | "referenced" | "auto_merge_enabled" | "auto_merge_disabled" | "renamed" | "milestoned" | "demilestoned" | "locked" | "unlocked";
           actor: string;
           at: number;
           detail?: string;
@@ -357,8 +381,8 @@ export interface GhPrDetail {
     head: {
         ref: string;
         sha: string;
-        /** "owner/name" of the repository it's in; a fork's when `fork`. */
-        repo: string;
+        /** "owner/name" of the repository it's in; a fork's when `fork`. Unset when that fork was deleted. */
+        repo?: string;
         fork: boolean;
         /** The branch is gone (deleted after a merge, say). */
         deleted?: boolean;
@@ -372,7 +396,11 @@ export interface GhPrDetail {
     commits: number;
     labels: GhLabel[];
     assignees: GhActor[];
-    milestone?: string;
+    milestone?: GhMilestone;
+    /** The description's reactions. */
+    reactions: GhReaction[];
+    /** Conversation locked: only people with write access can comment (`viewer.canComment` says whether the viewer can). */
+    locked?: boolean;
     /** Issues it closes when merged. */
     closes: GhIssueRef[];
     reviewers: GhReviewer[];
@@ -381,7 +409,10 @@ export interface GhPrDetail {
         login: string;
         permission: GhPermission;
         isAuthor: boolean;
+        canComment: boolean;
         canUpdate: boolean;
+        /** GitHub's reasons the viewer can't change it (viewerCannotUpdateReasons), for the line that says why. */
+        cannotUpdate?: string[];
         canMergeAsAdmin: boolean;
         canEnableAutoMerge: boolean;
         canDisableAutoMerge: boolean;
@@ -410,13 +441,21 @@ export interface GhPrDetail {
 /** GitHub's own record of whether the viewer has looked at a file (PullRequestChangedFile.viewerViewedState). */
 export type GhViewedState = "viewed" | "unviewed" | "dismissed";
 
-export interface GhPrFile extends FileDiff, Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "lines">> {
+export interface GhPrFile extends FileDiff, Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "lines" | "at" | "pathToken">> {
     /** "dismissed": viewed, then changed since. */
     viewed: GhViewedState;
 }
 
 /** What the Files tab shows: everything, what changed since the viewer's last review, or one commit. */
 export type GhDiffRange = { kind: "all" } | { kind: "since"; sha: string } | { kind: "commit"; sha: string };
+
+/** A commit of the pull request, for the Files tab's "one commit" menu (github.prCommits): oldest first. */
+export interface GhPrCommit {
+    sha: string;
+    subject: string;
+    author: string;
+    at: number;
+}
 
 export interface GhPrDiff {
     repo: string;
@@ -425,9 +464,13 @@ export interface GhPrDiff {
     head: string;
     base: string;
     range: GhDiffRange;
-    /** "local": git in the folder, after fetching the pull request. "github": GitHub's copy (`note` says why). */
+    /** "local": git in the folder, after fetching the pull request. "github": GitHub's copy (`why` says why). */
     source: "local" | "github";
+    /** Why it's GitHub's copy: the folder isn't trusted (the window offers Trust), the fetch failed, or a shallow or partial clone. */
+    why?: "untrusted" | "fetch_failed" | "shallow";
     note?: string;
+    /** "since" whose commit isn't an ancestor of the head (a force push since): the two versions compared directly. */
+    rewritten?: boolean;
     files: GhPrFile[];
     /** Files past what's listed (GitHub's copy lists at most 3,000). */
     more?: number;
@@ -453,7 +496,8 @@ export type GhPrAction =
     | { kind: "comment"; body: string }
     | { kind: "editComment"; id: string; body: string }
     | { kind: "deleteComment"; id: string }
-    | { kind: "reply"; thread: string; body: string }
+    /** `review`: into the viewer's pending review rather than posted at once (GitHub's "Add to review"). */
+    | { kind: "reply"; thread: string; body: string; review?: boolean }
     | { kind: "resolve"; thread: string; resolved: boolean }
     /** A comment in the viewer's pending review, which is started if there's none. */
     | { kind: "draft"; path: string; subject: "line" | "file"; line?: number; side?: GhDiffSide; startLine?: number; startSide?: GhDiffSide; body: string; head: string }
@@ -464,14 +508,20 @@ export type GhPrAction =
     | { kind: "edit"; title?: string; body?: string; base?: string }
     | { kind: "draftState"; draft: boolean }
     /** Refused with `stale` when the head isn't `head` any more. */
-    | { kind: "merge"; method: GhMergeMethod; head: string; subject?: string; body?: string; deleteBranch?: boolean; admin?: boolean }
+    /** `authorEmail`: one of the viewer's verified addresses, for the merge commit (GitHub's default when unset). */
+    | { kind: "merge"; method: GhMergeMethod; head: string; subject?: string; body?: string; deleteBranch?: boolean; admin?: boolean; authorEmail?: string }
     | { kind: "autoMerge"; on: boolean; method?: GhMergeMethod; head?: string; subject?: string; body?: string; includeStack?: boolean }
     | { kind: "queue"; on: boolean; head?: string }
     | { kind: "updateBranch"; method: "merge" | "rebase"; head: string }
     | { kind: "state"; open: boolean }
     | { kind: "labels"; add?: string[]; remove?: string[] }
     | { kind: "assignees"; add?: string[]; remove?: string[] }
-    | { kind: "rerunCheck"; check: string };
+    | { kind: "rerunCheck"; check: string }
+    /** Every failed job of a workflow run (GhCheck.runId). */
+    | { kind: "rerunFailed"; run: string }
+    /** `subject`: a comment's id, or the pull request's own (its description). */
+    | { kind: "react"; subject: string; content: GhReactionContent; on: boolean }
+    | { kind: "milestone"; number: number | null };
 
 // ---------------------------------------------------------------------------
 // Review guides
@@ -565,13 +615,17 @@ export interface GhIssueDetail {
     closedAt?: number;
     labels: GhLabel[];
     assignees: GhActor[];
-    milestone?: string;
+    milestone?: GhMilestone;
+    reactions: GhReaction[];
+    locked?: boolean;
+    /** Closed as a duplicate of this one. */
+    duplicateOf?: GhIssueRef;
     /** Pull requests that close it, and ones that mention it. */
     linkedPrs: { number: number; title: string; state: GhPrState; url: string; closes: boolean }[];
     /** Comments and events, oldest first (review and commit items don't occur). */
     timeline: GhTimelineItem[];
     timelineMore?: boolean;
-    viewer: { canUpdate: boolean; canClose: boolean; canReopen: boolean; canLabel: boolean; canAssign: boolean; canComment: boolean };
+    viewer: { canUpdate: boolean; canClose: boolean; canReopen: boolean; canLabel: boolean; canAssign: boolean; canComment: boolean; canSetMilestone: boolean; cannotUpdate?: string[] };
     fetchedAt: number;
     rate?: GhRate;
 }
@@ -583,22 +637,62 @@ export type GhIssueAction =
     | { kind: "edit"; title?: string; body?: string }
     | { kind: "state"; open: boolean; reason?: GhIssueReason; duplicateOf?: number }
     | { kind: "labels"; add?: string[]; remove?: string[] }
-    | { kind: "assignees"; add?: string[]; remove?: string[] };
+    | { kind: "assignees"; add?: string[]; remove?: string[] }
+    | { kind: "milestone"; number: number | null }
+    | { kind: "react"; subject: string; content: GhReactionContent; on: boolean };
 
+/** A form's answers become the body as GitHub writes it: each field as "### <label>", a blank line, its answer ("_No response_" when empty). */
 export interface GhNewIssue {
     title: string;
     body?: string;
     labels?: string[];
     assignees?: string[];
+    milestone?: number;
 }
 
-/** An issue form or template of the repository's (Repository.issueTemplates). */
+/** A field of an issue form (.github/ISSUE_TEMPLATE/*.yml, GitHub's form schema). */
+export interface GhIssueFormField {
+    type: "markdown" | "input" | "textarea" | "dropdown" | "checkboxes";
+    id?: string;
+    /** For markdown: the text shown. */
+    label?: string;
+    description?: string;
+    placeholder?: string;
+    value?: string;
+    required?: boolean;
+    /** Dropdown options, or checkboxes' labels. */
+    options?: string[];
+    multiple?: boolean;
+    /** A textarea shown as code in this language. */
+    render?: string;
+}
+
+/**
+ * An issue template of the repository's: Markdown (.md, from Repository.issueTemplates) or a form (.yml in
+ * .github/ISSUE_TEMPLATE, read over REST: GitHub's GraphQL leaves forms out).
+ */
 export interface GhIssueTemplate {
+    kind: "markdown" | "form";
+    /** The file's name, which tells two of the same name apart. */
+    file: string;
     name: string;
     about?: string;
     title?: string;
+    /** markdown: the body to start from. */
     body?: string;
+    /** form: its fields, in order. */
+    fields?: GhIssueFormField[];
     labels?: string[];
+    assignees?: string[];
+}
+
+/** What New issue offers (github.issueTemplates). */
+export interface GhIssueForms {
+    templates: GhIssueTemplate[];
+    /** Blank issues are allowed (Repository.isBlankIssuesEnabled, or config.yml's blank_issues_enabled). */
+    blank: boolean;
+    /** config.yml's contact_links: offered beside the templates, each opening its page. */
+    links: { name: string; url: string; about?: string }[];
 }
 
 /** An issue's new worktree, for a session to work on it (github.issueWorktree), as git.prWorktree's for a pull request. */
@@ -641,21 +735,36 @@ export interface GhError extends Error {
     url?: string;
 }
 
+/** A page of a list: `limit` rows (default 50, at most 100; 0: only the count, `total`, at the same cost). */
+export interface GhListOptions {
+    after?: string;
+    limit?: number;
+}
+
+/**
+ * Made by `githubApi()` in src/github/api.ts (one per process; it runs the gh of the machine it's on). Tests and the
+ * pieces built before it pass a fake of this interface instead.
+ */
 export interface GitHubApi {
     context(cwd: string, signal?: AbortSignal): Promise<GhContext>;
-    listPrs(t: GhTarget, query: string, after?: string): Promise<GhPrListPage>;
+    /** The open pull request whose head is the folder's current branch (in GhContext.repo, or its fork), if any. */
+    prForBranch(cwd: string, signal?: AbortSignal): Promise<{ repo: string; number: number } | undefined>;
+    listPrs(t: GhTarget, query: string, o?: GhListOptions): Promise<GhPrListPage>;
     pr(t: GhTarget, number: number): Promise<GhPrDetail>;
+    /** Its commits, oldest first (GitHub lists at most 250). */
+    prCommits(t: GhTarget, number: number): Promise<GhPrCommit[]>;
     prDiff(t: GhTarget, number: number, o: GhDiffOptions): Promise<GhPrDiff>;
     /** Does it, then reads the pull request again: what it is now. */
     prAction(t: GhTarget, number: number, action: GhPrAction): Promise<GhPrDetail>;
     setViewed(t: GhTarget, number: number, path: string, viewed: boolean): Promise<GhViewedState>;
     checkLog(t: GhTarget, check: string, tail?: number): Promise<GhCheckLog>;
-    listIssues(t: GhTarget, query: string, after?: string): Promise<GhIssueListPage>;
+    listIssues(t: GhTarget, query: string, o?: GhListOptions): Promise<GhIssueListPage>;
     issue(t: GhTarget, number: number): Promise<GhIssueDetail>;
     createIssue(t: GhTarget, input: GhNewIssue): Promise<GhIssueDetail>;
     issueAction(t: GhTarget, number: number, action: GhIssueAction): Promise<GhIssueDetail>;
-    issueTemplates(t: GhTarget): Promise<GhIssueTemplate[]>;
+    issueTemplates(t: GhTarget): Promise<GhIssueForms>;
     /** People who can be asked to review `number` (reviewers) or assigned (assignees), matching `query`. */
     candidates(t: GhTarget, kind: "reviewers" | "assignees", query: string, number?: number): Promise<GhActor[]>;
     labels(t: GhTarget, query?: string): Promise<GhLabel[]>;
+    milestones(t: GhTarget): Promise<GhMilestone[]>;
 }
