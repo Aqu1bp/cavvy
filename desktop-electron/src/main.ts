@@ -12,7 +12,7 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowserHost } from "./browser-host";
 import { mark, startMetrics } from "./metrics";
-import { consoleProblem, problem, problemsBuild, record as recordProblem, watchProblems, windowProblem } from "./problems";
+import { consoleProblem, problem, problemsReady, record as recordProblem, watchProblems, windowProblem } from "./problems";
 import { askInPage, type PageAsk, type QuitQuestion } from "./quit-ask";
 import { MIN_SIZE, restorable, type WindowState } from "./window-state";
 
@@ -107,7 +107,9 @@ function startServer() {
                 if (h.type === "ready" && h.port && h.token) {
                     mark("serverReady");
                     console.error(`[cavvy] server ready on port ${h.port}`);
-                    problemsBuild(h.build);
+                    // What the window signs in with never reaches the problems log (a console line that held it), and
+                    // what waited for Cavvy's folder is written now that the server has made it.
+                    problemsReady(h.token, h.build);
                     info = { port: h.port, token: h.token };
                     for (const w of infoWaiters.splice(0)) w(info);
                     host.connect(info);
@@ -127,7 +129,8 @@ function startServer() {
         if (quitting) return;
         console.error(`[cavvy] server exited (${signal ?? code}); restarting`);
         // Sessions stop mid-turn when it does: kept, with the last it said (the server can't keep its own death).
-        const last = said.split("\n").filter((l) => l.trim()).slice(-SAID_LINES).join("\n");
+        // Whole lines only: the first may be cut where the kept part starts, through something that's taken out whole.
+        const last = said.split("\n").slice(said.length < SAID_CHARS ? 0 : 1).filter((l) => l.trim()).slice(-SAID_LINES).join("\n");
         recordProblem({ message: `The server stopped (${signal ?? `exit code ${code}`})`, stack: last || undefined });
         setTimeout(startServer, 600);
     });

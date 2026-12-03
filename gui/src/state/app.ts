@@ -38,7 +38,7 @@ export const serversUi = () => import("../components/Servers");
 export const [connNote, setConnNote] = createSignal<string>();
 export const rpc = new Rpc(machine ? async (stream?: boolean) => (await serversUi()).machineCredentials(stream) : credentials, windowKey);
 // In a browser there's no app to keep what goes wrong in the page: the server it came from does.
-if (!isElectron) problemsToServer((p) => void rpc.call("problem.report", p).catch(() => undefined));
+if (!isElectron) rpc.onState((s) => s === "open" && problemsToServer((p) => rpc.call("problem.report", p)));
 
 /**
  * Sessions of another machine opened in this window (activate), by id: the connection to that machine's Cavvy

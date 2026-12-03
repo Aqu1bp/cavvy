@@ -10,6 +10,7 @@ import { isolate, tempDir } from "./helpers/isolate";
 const iso = isolate();
 const { errorProblem, formatProblems, groupProblems, parseProblems, ProblemLog, problemsFile, readProblems, sessionHash } = await import("../src/util/problems");
 const { scrub } = await import("../src/util/scrub");
+const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { startServer } = await import("../src/server/server");
 import type { ProblemEntry, Problem } from "../src/util/problems";
 
@@ -55,6 +56,29 @@ describe("what's kept of a problem", () => {
 
     test("a version isn't taken for an address, nor this machine's own for another's", () => {
         expect(scrub("bun@1.4.4 listening on 127.0.0.1:4100, not 10.0.0.12")).toBe("bun@1.4.4 listening on 127.0.0.1:4100, not <address>");
+        expect(scrub("bun@1 at x (src/a.ts:12:34)")).toBe("bun@1 at x (src/a.ts:12:34)");
+    });
+
+    test("an ssh account on a host with a plain name, and an IPv6 address, are taken out; a stack's frame as Safari writes it isn't", () => {
+        expect(scrub("dev@buildbox: Permission denied, then fe80::1c2:3ff:fe4:5 and 2001:db8:0:0:0:0:2:1 at 10:00:00")).toBe("<email>: Permission denied, then <address> and <address> at 10:00:00");
+        expect(scrub("render@http://127.0.0.1:4100/assets/index.js:1:2")).toBe("render@http://127.0.0.1:4100/assets/index.js:1:2");
+    });
+
+    test("a secret is taken out whole before anything is split or cut: one over two lines, one that holds the home folder", () => {
+        const twoLines = "first-half-of-it\nsecond-half-of-it";
+        const withHome = `${homedir()}/key-material-0123456789`;
+        registerSecret(twoLines, "test-secret");
+        registerSecret(withHome, "test-secret");
+        try {
+            const l = log();
+            l.problems.record({ message: `it said ${twoLines} and ${withHome}` });
+            const text = readFileSync(l.file, "utf8");
+            for (const gone of ["first-half", "second-half", "key-material"]) expect(text).not.toContain(gone);
+            expect(l.entries()[0]!.message).toBe("it said [REDACTED test-secret] and [REDACTED test-secret]");
+        } finally {
+            unregisterSecret(twoLines);
+            unregisterSecret(withHome);
+        }
     });
 
     test("a session is kept as its id's hash, named in the message or given", () => {
@@ -87,6 +111,11 @@ describe("what's kept of a problem", () => {
         expect(errorProblem("just words", "Unhandled rejection")).toEqual({ message: "Unhandled rejection: just words" });
         expect(errorProblem({ code: 7 })).toEqual({ message: '{"code":7}' });
         expect(errorProblem(undefined).message).toBe("undefined");
+        // What can't be made into text at all: said so, never thrown from where a failure is being handled.
+        expect(errorProblem(Object.create(null), "session.open")).toEqual({ message: "session.open: {}" });
+        const circular: Record<string, unknown> = Object.create(null);
+        circular.self = circular;
+        expect(errorProblem(circular, "session.open")).toEqual({ message: "session.open: something that can't be described" });
     });
 });
 
@@ -99,6 +128,26 @@ describe("what it costs when something keeps failing", () => {
         l.problems.record({ message: "it failed", stack: "    at x" });
         expect(l.entries().map((e) => e.n)).toEqual([undefined, 500]);
         expect(groupProblems(l.entries())[0]!.count).toBe(501);
+    });
+
+    test("the same thing in two sessions is each session's own", () => {
+        const l = log();
+        for (const id of ["20261203-142508-88645b", "20261203-142509-aaaaaa", "20261203-142508-88645b"]) l.problems.record({ message: `session ${id}: no title` });
+        l.problems.flush();
+        expect(l.entries().map((e) => [e.message, e.session, e.n])).toEqual([
+            ["session <session>: no title", sessionHash("20261203-142508-88645b"), undefined],
+            ["session <session>: no title", sessionHash("20261203-142509-aaaaaa"), undefined],
+            ["session <session>: no title", sessionHash("20261203-142508-88645b"), undefined],
+        ]);
+    });
+
+    test("more different problems than are counted one by one still cost thirty lines a minute", () => {
+        const l = log();
+        for (let round = 0; round < 2; round++) for (let i = 0; i < 450; i++) l.problems.record({ message: `failure ${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}` });
+        expect(l.entries()).toHaveLength(30);
+        l.clock.now += 61_000;
+        l.problems.record({ message: "later" });
+        expect(l.entries().slice(30).map((e) => e.message)).toEqual(["870 more problems weren't recorded: too many at once", "later"]);
     });
 
     test("what's only been counted is written when the process ends", () => {
@@ -152,6 +201,22 @@ describe("what it costs when something keeps failing", () => {
         ready = true;
         problems.record({ message: "now" });
         expect(readProblems(dir).map((e) => e.message)).toEqual([...Array.from({ length: 20 }, (_, i) => `early ${i}`), "now"]);
+    });
+
+    test("what waited is written as soon as there's somewhere, without another problem to carry it; with nothing waiting, no file is made", () => {
+        const dir = tempDir("cavvy-problems-");
+        let ready = false;
+        const problems = new ProblemLog({ file: () => (ready ? problemsFile(dir) : undefined), source: "main", version: "1" });
+        ready = true;
+        problems.flush();
+        expect(existsSync(problemsFile(dir))).toBe(false);
+        ready = false;
+        problems.record({ message: "early" });
+        problems.flush();
+        ready = true;
+        problems.flush();
+        problems.flush();
+        expect(readProblems(dir).map((e) => e.message)).toEqual(["early"]);
     });
 });
 
@@ -323,7 +388,9 @@ describe("where problems come from", () => {
 
     test("the window, in a browser: told to the server, once there's one to tell, and to the console without the error itself", async () => {
         const { told, printed } = await page("browser");
-        expect(told.map((t) => String(t.server.message).split("\n")[0])).toEqual(["Uncaught: TypeError: no such thing in ~/work/app.ts", "Unhandled rejection: Error: refused with [REDACTED anthropic-key]", "Unhandled rejection: just words", "Render: RangeError: drawn wrong"]);
+        // The first try found the connection down: it waited, and went with the rest once it was up again.
+        expect(told[0]).toBe("refused");
+        expect(told.slice(1).map((t) => String(t.server.message).split("\n")[0]).sort()).toEqual(["Render: RangeError: drawn wrong", "Uncaught: TypeError: no such thing in ~/work/app.ts", "Unhandled rejection: Error: refused with [REDACTED anthropic-key]", "Unhandled rejection: just words"]);
         expect(printed).toHaveLength(4);
         expect(printed[0]).toStartWith("Uncaught: TypeError: no such thing in ~/work/app.ts\n");
         expect(printed.join("\n")).not.toContain("alice");
@@ -353,8 +420,11 @@ describe("the desktop app's own process", () => {
             app.problem("the server keeps stopping; not restarting it again");
             expect(existsSync(home)).toBe(false);
             mkdirSync(home);
-            app.problemsBuild("abc123def456");
-            app.problemsBuild("not a build!");
+            // The server is up: what waited is written, and from here on which build this is and what the window signs in with are known.
+            const token = "f".repeat(64);
+            app.problemsReady(token, "abc123def456");
+            expect(readProblems(logs).map((e) => e.message)).toEqual(["the server keeps stopping; not restarting it again"]);
+            app.problemsReady(token, "not a build!");
             app.record({ message: "The server stopped (SIGKILL)", stack: "[cavvy serve] listening on http://127.0.0.1:4100" });
             app.problem("couldn't freeze a tab", new Error(`no target for /Users/alice/x with ${KEY}`));
             app.windowProblem({ message: "Render: RangeError: drawn wrong\nRangeError: drawn wrong\n    at draw (cavvy://app/assets/index.js:1:2)" });
@@ -364,7 +434,7 @@ describe("the desktop app's own process", () => {
             app.consoleProblem("error", "Uncaught TypeError: x is not a function", true);
             // It hasn't (its code never ran): the console's line is all there is.
             app.consoleProblem("error", "Uncaught SyntaxError: Unexpected token", false);
-            app.consoleProblem("error", "Refused to load the script 'https://example.com/x.js'", true);
+            app.consoleProblem("error", `Refused to load the script 'https://example.com/x.js?auth=${token}'`, true);
             app.consoleProblem("warning", "A slow thing happened", true);
             app.consoleProblem("error", "ResizeObserver loop completed with undelivered notifications.", false);
             const entries = readProblems(logs);
@@ -374,7 +444,7 @@ describe("the desktop app's own process", () => {
                 ["main", undefined, "couldn't freeze a tab: Error: no target for ~/x with [REDACTED anthropic-key]"],
                 ["window", undefined, "Render: RangeError: drawn wrong"],
                 ["window", undefined, "Uncaught SyntaxError: Unexpected token"],
-                ["window", undefined, "Refused to load the script 'https://example.com/x.js'"],
+                ["window", undefined, "Refused to load the script 'https://example.com/x.js?auth=[REDACTED gui-token]'"],
                 ["window", "warning", "A slow thing happened"],
             ]);
             // The version is the app's to say as it starts (watchProblems, which also listens to the process: not here).

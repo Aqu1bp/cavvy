@@ -61,10 +61,10 @@ const boxRow = (status: string) => upsertSession(summary("b1", { machine: "box",
 
 try {
     assert.equal(
-        rowProblem({ row: "idle", session: "running", seconds: 10, on: "a server", rowIsThere: false, there: null, held: { status: null, link: "unreachable" } }),
-        "the row says idle while the open session says running\nfor 10 s or more, in a session on a server\nthe row is that machine's: no\nthat machine's own list says: not listed\nthis computer's Cavvy holds: not listed (server unreachable)",
+        rowProblem({ id: "b1", row: "idle", session: "running", seconds: 10, on: "a server", rowIsThere: false, there: null, held: { status: null, link: "unreachable" } }),
+        "the row says idle while session b1 says running\nfor 10 s or more, on a server\nthe row is that machine's: no\nthat machine's own list says: not listed\nthis computer's Cavvy holds: not listed (server unreachable)",
     );
-    assert.equal(rowProblem({ row: "running", session: "idle", seconds: 10, on: "this computer" }), "the row says running while the open session says idle\nfor 10 s or more, in a session on this computer\nthat machine's own list says: no answer");
+    assert.equal(rowProblem({ id: "l1", row: "running", session: "idle", seconds: 10, on: "this computer" }), "the row says running while session l1 says idle\nfor 10 s or more, on this computer\nthat machine's own list says: no answer");
 
     start();
     await settle();
@@ -83,11 +83,27 @@ try {
     await wait(WAIT * 3);
     assert.deepEqual(told, []);
 
+    // Left behind, but this computer is asking the user something for it: its row says what it does on purpose.
+    const { far } = await import("../../gui/src/state/actions");
+    far.asks = () => ({ id: "x", items: [] });
+    boxRow("waiting");
+    await wait(WAIT * 4);
+    far.asks = undefined;
+    boxRow("running");
+    // And while the session's own connection is down, what it last said isn't how it is.
+    handleFor("b1")!.setReady(false);
+    boxRow("idle");
+    await wait(WAIT * 4);
+    assert.deepEqual(told, []);
+    boxRow("running");
+    handleFor("b1")!.setReady(true);
+    await settle();
+
     // Left behind again, and it lasts: kept once, with what the row's machine and this computer's Cavvy say.
     boxRow("idle");
     await wait(WAIT * 4);
     await settle();
-    assert.deepEqual(told, ["Sidebar: the row says idle while the open session says running\nfor 10 s or more, in a session on a server\nthe row is that machine's: yes\nthat machine's own list says: running\nthis computer's Cavvy holds: idle (server connected)"]);
+    assert.deepEqual(told, ["Sidebar: the row says idle while session b1 says running\nfor 10 s or more, on a server\nthe row is that machine's: yes\nthat machine's own list says: running\nthis computer's Cavvy holds: idle (server connected)"]);
     // Still wrong, and still the same thing: not kept again and again.
     await wait(WAIT * 4);
     assert.equal(told.length, 1);
@@ -102,7 +118,7 @@ try {
     upsertSession(summary("l1", { status: "running" }) as never);
     await wait(WAIT * 4);
     await settle();
-    assert.deepEqual(told, ["Sidebar: the row says running while the open session says idle\nfor 10 s or more, in a session on this computer\nthe row is that machine's: yes\nthat machine's own list says: idle"]);
+    assert.deepEqual(told, ["Sidebar: the row says running while session l1 says idle\nfor 10 s or more, on this computer\nthe row is that machine's: yes\nthat machine's own list says: idle"]);
     process.stdout.write("ok");
     process.exit(0);
 } catch (e) {

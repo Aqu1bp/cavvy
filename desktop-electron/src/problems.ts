@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { errorProblem, ProblemLog, problemsFile, type Problem } from "../../src/util/problems";
+import { registerSecret } from "../../src/util/redact";
 import { NOT_A_PROBLEM } from "../../src/util/scrub";
 
 let version = "?";
@@ -37,9 +38,15 @@ const log = {
     flush: () => made?.flush(),
 };
 
-/** The server said which build this is (its handshake): the app's own code has no other way to know. */
-export function problemsBuild(id: unknown) {
+/**
+ * The server is up (its handshake). `token`: what the window signs in to it with, taken out of anything kept from
+ * here on. `id`: which build this is, which the app's own code has no other way to know. And Cavvy's folder is
+ * there now: what waited for it is written.
+ */
+export function problemsReady(token: unknown, id: unknown) {
+    if (typeof token === "string") registerSecret(token, "gui-token");
     if (typeof id === "string" && /^[0-9a-z][0-9a-z.-]{5,60}$/.test(id)) build = id;
+    log.flush();
 }
 
 /** Something of the app's own went wrong: printed as before, and kept. */
@@ -71,10 +78,17 @@ export function consoleProblem(level: "error" | "warning", message: string, told
     log.record({ source: "window", message, ...(level === "warning" ? { level } : {}) });
 }
 
-/** The app's own process, of this version: what it throws and nothing catches. It goes on as it would have. */
+/**
+ * The app's own process, of this version: what it throws and nothing catches. It goes on as it would have: both are
+ * only listened to. A promise nobody waited for is heard as the warning Node gives of it (its text is the error's
+ * stack; a second one, of the same name, only says what a rejection is): listening for the rejection itself would
+ * take the place of that warning, and of the exit code that goes with it.
+ */
 export function watchProblems(appVersion: string) {
     version = appVersion;
     process.on("uncaughtExceptionMonitor", (e) => log.record(errorProblem(e, "Uncaught exception")));
-    process.on("unhandledRejection", (e) => problem("Unhandled rejection", e));
+    process.on("warning", (w) => {
+        if (w.name === "UnhandledPromiseRejectionWarning" && !w.message.startsWith("Unhandled promise rejection.")) log.record({ message: `Unhandled rejection: ${w.message}` });
+    });
     process.on("exit", () => log.flush());
 }

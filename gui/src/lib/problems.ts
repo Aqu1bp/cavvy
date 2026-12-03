@@ -11,14 +11,16 @@ export interface WindowProblem {
     message: string;
 }
 
-let toServer: ((p: WindowProblem) => void) | undefined;
-/** Told before there's a connection to tell it over: a few wait for it. */
+let toServer: ((p: WindowProblem) => Promise<unknown>) | undefined;
+/** Told while there's no connection to tell it over (before the first, between two): a few wait for it. */
 const waiting: WindowProblem[] = [];
+const wait = (p: WindowProblem) => void (waiting.length < 10 && waiting.push(p));
+const tell = (p: WindowProblem) => void (toServer ? toServer(p).catch(() => wait(p)) : wait(p));
 
-/** In a browser: how the server is told. */
-export function problemsToServer(send: (p: WindowProblem) => void) {
+/** In a browser: how the server is told, said each time the connection to it opens. */
+export function problemsToServer(send: (p: WindowProblem) => Promise<unknown>) {
     toServer = send;
-    for (const p of waiting.splice(0)) send(p);
+    waiting.splice(0).forEach(tell);
 }
 
 /** Told a minute at most: something failing on every frame isn't told every frame. */
@@ -39,8 +41,7 @@ export function reportProblem(error: unknown, what: string): void {
         if (electron?.problem) return electron.problem(p);
         // Never the Error itself: browsers expand its unredacted stack.
         console.error(p.message);
-        if (toServer) toServer(p);
-        else if (waiting.length < 10) waiting.push(p);
+        tell(p);
     } catch {
         // not kept
     }

@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { redact } from "./redact";
 import { scrub } from "./scrub";
 
 export type ProblemSource = "server" | "host" | "main" | "window";
@@ -74,19 +75,16 @@ const olderFile = (file: string) => file.replace(/\.jsonl$/, "") + ".1.jsonl";
 /** An error as a problem: what it says, and where it was thrown. `what`: what was being done, in a few words. */
 export function errorProblem(e: unknown, what?: string): Problem {
     const says = (text: string) => (what ? `${what}: ${text}` : text);
-    if (!(e instanceof Error)) return { message: says(typeof e === "string" ? e : describe(e)) };
-    const head = `${e.name}: ${e.message}`;
-    let stack = typeof e.stack === "string" ? e.stack : undefined;
-    // V8 and Bun both start the stack with the error's own line.
-    if (stack?.startsWith(head)) stack = stack.slice(head.length).replace(/^\n/, "");
-    return { message: says(head), stack: stack || undefined };
-}
-
-function describe(value: unknown): string {
+    // Whatever was thrown (an object that can't be made into text, an error whose message throws): saying so never fails.
     try {
-        return typeof value === "object" && value !== null ? JSON.stringify(value) ?? String(value) : String(value);
+        if (!(e instanceof Error)) return { message: says(typeof e === "string" ? e : typeof e === "object" && e !== null ? (JSON.stringify(e) ?? String(e)) : String(e)) };
+        const head = `${e.name}: ${e.message}`;
+        let stack = typeof e.stack === "string" ? e.stack : undefined;
+        // V8 and Bun both start the stack with the error's own line.
+        if (stack?.startsWith(head)) stack = stack.slice(head.length).replace(/^\n/, "");
+        return { message: says(head), stack: stack || undefined };
     } catch {
-        return String(value);
+        return { message: says("something that can't be described") };
     }
 }
 
@@ -116,7 +114,8 @@ export class ProblemLog {
         try {
             const now = this.o.now?.() ?? Date.now();
             const entry = this.entry(p, now);
-            const key = `${entry.source}\n${entry.level ?? ""}\n${entry.message}\n${entry.stack?.slice(0, 300) ?? ""}`;
+            // By session too: what's said of two sessions reads the same once their ids are out of it.
+            const key = `${entry.source}\n${entry.level ?? ""}\n${entry.session ?? ""}\n${entry.message}\n${entry.stack?.slice(0, 300) ?? ""}`;
             const was = this.counted.get(key);
             if (was && now - was.at < REPEAT_MS) {
                 was.held++;
@@ -124,7 +123,8 @@ export class ProblemLog {
                 return;
             }
             if (!was && this.counted.size >= MAX_COUNTED) {
-                this.flush();
+                // Too many different ones to go on counting each: what was only counted is in the number left out.
+                for (const c of this.counted.values()) this.dropped += c.held;
                 this.counted.clear();
             }
             const n = 1 + (was?.held ?? 0);
@@ -135,15 +135,17 @@ export class ProblemLog {
         }
     }
 
-    /** Writes what's only been counted so far. For when the process ends. */
+    /** Writes what's only been counted so far, and what waited for somewhere to be written. For when the process ends, or there's somewhere. */
     flush(): void {
         try {
             for (const c of this.counted.values()) {
                 if (!c.held) continue;
-                this.append({ ...c.entry, n: c.held });
+                this.append(c.held > 1 ? { ...c.entry, n: c.held } : c.entry);
                 c.held = 0;
             }
             if (this.dropped) this.append(this.tooMany(this.o.now?.() ?? Date.now()));
+            const file = this.waiting.length ? this.o.file() : undefined;
+            if (file) this.put(file, "");
         } catch {
             // not kept
         }
@@ -151,8 +153,12 @@ export class ProblemLog {
 
     private entry(p: Problem, now: number): ProblemEntry {
         const build = this.buildNow();
-        let message = String(p.message ?? "");
-        let stack = typeof p.stack === "string" && p.stack.trim() ? p.stack : undefined;
+        // Found before anything is taken out, and everything taken out before anything is cut: a secret is matched whole.
+        const named = p.session ?? String(p.message ?? "").match(SESSION_ID)?.[0];
+        const clean = (text: string) => scrub(this.home.length > 1 ? redact(text).split(this.home).join("~") : text).replace(SESSION_ID, "<session>");
+        const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+        let message = clean(String(p.message ?? ""));
+        let stack = typeof p.stack === "string" && p.stack.trim() ? clean(p.stack) : undefined;
         // One line says what; the rest is where.
         const lines = message.trim().split("\n");
         if (lines.length > 1) {
@@ -161,11 +167,6 @@ export class ProblemLog {
             const rest = lines.slice(lines[1]!.trim() && message.endsWith(lines[1]!.trim()) ? 2 : 1);
             stack = [rest.join("\n"), stack].filter(Boolean).join("\n");
         }
-        const named = p.session ?? message.match(SESSION_ID)?.[0];
-        const clean = (text: string, max: number) => {
-            const out = scrub(this.home.length > 1 ? text.split(this.home).join("~") : text).replace(SESSION_ID, "<session>");
-            return out.length > max ? `${out.slice(0, max)}…` : out;
-        };
         const source = p.source && SOURCES.includes(p.source) ? p.source : this.o.source;
         return {
             t: new Date(now).toISOString(),
@@ -173,8 +174,8 @@ export class ProblemLog {
             ...(build ? { build } : {}),
             source,
             ...(p.level === "warning" ? { level: "warning" as const } : {}),
-            message: clean(message.trim(), MAX_MESSAGE),
-            ...(stack ? { stack: clean(stack.replace(/\s+$/, ""), MAX_STACK) } : {}),
+            message: cut(message.trim(), MAX_MESSAGE),
+            ...(stack ? { stack: cut(stack.replace(/\s+$/, ""), MAX_STACK) } : {}),
             ...(named ? { session: sessionHash(named) } : {}),
         };
     }
@@ -218,6 +219,11 @@ export class ProblemLog {
             if (this.waiting.length < MAX_WAITING) this.waiting.push(line);
             return;
         }
+        this.put(file, line);
+    }
+
+    /** `line`, after what waited, into the file. */
+    private put(file: string, line: string) {
         const text = this.waiting.join("") + line;
         mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
         let size = 0;

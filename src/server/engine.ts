@@ -3494,7 +3494,9 @@ export class Engine {
         this.limitMisses.set(key, (this.limitMisses.get(key) ?? 0) + 1);
         if (this.limitWhy.get(key) === why) return;
         this.limitWhy.set(key, why);
-        this.failed(`Plan limits of ${limitAccountLabel(provider, accountId)} weren't read: ${why.slice(0, 200)}`);
+        this.log(`Plan limits of ${limitAccountLabel(provider, accountId)} weren't read: ${why.slice(0, 200)}`);
+        // Kept without which account: its name is the user's own word for it.
+        this.o.problem?.({ message: `Plan limits of ${providerLabel(provider)} weren't read: ${why.slice(0, 200)}` });
     }
 
     private hasAccount(provider: string, accountId: string): boolean {

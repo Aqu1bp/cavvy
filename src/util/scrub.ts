@@ -8,10 +8,15 @@ export function scrubPaths(text: string): string {
     return text.replace(/\/(?:Users|home)\/[^/\s]+/g, "~").replace(/[A-Z]:\\Users\\[^\\\s]+/gi, "~");
 }
 
-/** someone@somewhere: an email address, or the account an ssh connection signs in to. Not a package@1.2.3. */
-const AT = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g;
-const VERSION = /^\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9-]+)?$/;
+/**
+ * someone@somewhere: an email address, or the account an ssh connection signs in to (dev@buildbox). Not a
+ * package@1.2.3, nor a function's name before its file in a stack as Safari writes it (render@http://…).
+ */
+const AT = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)(?![A-Za-z0-9-]|:\/\/)/g;
+const VERSION = /^\d+(?:\.\d+){0,2}(?:-[A-Za-z0-9-]+)?$/;
 const ADDRESS = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+/** IPv6, written out (four groups or more: a line:column pair is two) or shortened from a prefix (fe80::1, 2001:db8::1). */
+const ADDRESS6 = /\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b|\b[0-9a-f]{3,4}(?::[0-9a-f]{1,4})*::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?/gi;
 /** Accounts, organizations, installations and the CLIs' own sessions are named by these. */
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
@@ -20,6 +25,7 @@ export function scrub(text: string): string {
     return scrubPaths(redact(text))
         .replace(AT, (all, host: string) => (VERSION.test(host) ? all : "<email>"))
         .replace(ADDRESS, (ip) => (ip.startsWith("127.") || ip === "0.0.0.0" ? ip : "<address>"))
+        .replace(ADDRESS6, "<address>")
         .replace(UUID, "<id>");
 }
 
