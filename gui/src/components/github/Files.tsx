@@ -20,7 +20,7 @@ import type { ReviewComment } from "../../lib/review-comments";
 import { prefs } from "../../state/prefs";
 import { reviewSplit } from "../../state/ui";
 import { toast } from "../../state/app";
-import { askTrust, failureOf, gh, keyOf, noteMergeBase, prCommits, prDiff, prOf, setViewed, type Failure } from "../../state/github";
+import { askTrust, draftText, failureOf, gh, keyOf, noteMergeBase, prCommits, prDiff, prOf, setViewed, type Failure } from "../../state/github";
 import { Body, Refused, When, Writer } from "./bits";
 import { usePr, type PrView } from "./context";
 import { ThreadCard } from "./Conversation";
@@ -452,12 +452,15 @@ export function Files(p: {
                 return (
                     <div class="gh-inline">
                         {/* What's typed is kept by the file, not by its lines: after Show changes it's there again
-                            wherever in the file the box is opened next. */}
+                            wherever in the file the box is opened next. Cancel drops it, as in the viewer's own box. */}
                         <DraftBox
                             id={`draft:${key}:${path}`}
                             label={b.label}
                             pending={Boolean(pending())}
-                            onCancel={b.onCancel}
+                            onCancel={() => {
+                                draftText.set(`draft:${key}:${path}`, "");
+                                b.onCancel();
+                            }}
                             onSend={(body, now) => {
                                 // The lines as picked now: a pick can be widened while the box is open.
                                 const spot = spotOf(b.lines as DiffLine[]);
