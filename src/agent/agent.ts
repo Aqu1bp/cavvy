@@ -1834,6 +1834,7 @@ export class Agent {
         const theming = Boolean(this.o.host.ui.showTheme);
         // Suggested tasks: where there's a card to show them on (the app's sessions; not a -p run's).
         const suggesting = !this.oneShot && Boolean(this.state.suggest) && offered(SuggestTaskTool, this.o.settings());
+        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !worktrees && !peers && !servers && !theming && !suggesting) return undefined;
         const tools: ServerTool[] = [];
         const instructions: string[] = [];
         /** Tools whose calls run Cavvy's checks themselves (runServed, authorizeServedTool). */
@@ -1870,9 +1871,12 @@ export class Agent {
             tools.push(...watchServerTools((signal) => this.toolContext("", signal)));
             instructions.push(WATCH_INSTRUCTIONS);
         }
-        // GitHub's pull requests and issues, for every agent CLI: checked by Cavvy (runServed), since the CLIs allow Cavvy's tools unasked.
-        tools.push(...selfChecked(githubServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
-        instructions.push(GITHUB_INSTRUCTIONS);
+        // GitHub's pull requests and issues, in a session that stays open (as watching: the app's and the terminal's, not a
+        // -p run's): checked by Cavvy (runServed), since the CLIs allow Cavvy's tools unasked.
+        if (watching) {
+            tools.push(...selfChecked(githubServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            instructions.push(GITHUB_INSTRUCTIONS);
+        }
         if (monitoring) {
             tools.push(...selfChecked(monitorServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId), () => this.state)));
             instructions.push(MONITOR_INSTRUCTIONS);

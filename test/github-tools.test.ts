@@ -13,6 +13,7 @@ const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const gh = await import("../src/tools/github-tools");
+const { WakeQueue, WatcherMap } = await import("../src/agent/wakes");
 const { registerSecret } = await import("../src/util/redact");
 import type { ClassifierInput } from "../src/permissions/classifier";
 import type { ChatRequest } from "../src/providers/types";
@@ -175,7 +176,8 @@ function makeAgent(o: { mode?: PermissionMode; settings?: Record<string, unknown
         classifier: { classify: async (c: ClassifierInput) => (reviews.push(c), { decision: o.verdict ?? "allow", reason: "routine" }), userDecided: () => {}, summarize: async () => undefined } as any,
         tools: BUILTIN_TOOLS,
         mode: { get: () => mode, set: (m) => (mode = m) },
-        toolState: { cwd: ws, projectRoot: ws, fileState: new Map(), todos: [], shells: new Map() } as any,
+        // A session that stays open, as the app's: it can be woken, and its agent CLI gets Cavvy's MCP server.
+        toolState: { cwd: ws, projectRoot: ws, fileState: new Map(), todos: [], shells: new Map(), wakes: new WakeQueue({ coalesceMs: 60_000 }), watchers: new WatcherMap() } as any,
         readOnly: o.readOnly,
         host: {
             emit: (e: any) => {

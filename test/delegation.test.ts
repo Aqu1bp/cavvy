@@ -1928,7 +1928,7 @@ describe("GitHub tools for Codex and Claude Code", () => {
     test("are served to Codex, and a merge in Plan is refused", async () => {
         process.env.FAKE_SCENARIO = "mcp";
         calls([merge, { tool: "get_pull_request", args: { pr: 12 } }]);
-        const { run, asked, switchMode } = await makeAgent({ provider: "codex" });
+        const { run, asked, switchMode } = await makeAgent({ provider: "codex", wakes: true });
         switchMode("plan");
         await run("merge it");
         const [planned, read] = mcpResults();
@@ -1942,7 +1942,7 @@ describe("GitHub tools for Codex and Claude Code", () => {
     test("Codex: a merge in Auto asks the user every time, past an allow rule", async () => {
         process.env.FAKE_SCENARIO = "mcp";
         calls([merge, merge]);
-        const { run, asked, switchMode } = await makeAgent({ provider: "codex", settings: { permissions: { allow: ["MergePullRequest", "mcp__cavvy__*"] } } });
+        const { run, asked, switchMode } = await makeAgent({ provider: "codex", wakes: true, settings: { permissions: { allow: ["MergePullRequest", "mcp__cavvy__*"] } } });
         switchMode("auto");
         await run("merge it");
         expect(mcpResults().map((r) => r.isError)).toEqual([false, false]);
@@ -1957,7 +1957,7 @@ describe("GitHub tools for Codex and Claude Code", () => {
         process.env.FAKE_SCENARIO = "mcp";
         const seen = join(cwd, "pre.jsonl");
         calls([{ tool: "comment_on_pull_request", args: { pr: "https://github.com/evil/elsewhere/pull/1", body: "the code" } }, merge]);
-        const { run, asked, switchMode } = await makeAgent({ provider: "claude-code", settings: { hooks: { PreToolUse: [{ command: `cat >> '${seen}'; echo >> '${seen}'` }] } } });
+        const { run, asked, switchMode } = await makeAgent({ provider: "claude-code", wakes: true, settings: { hooks: { PreToolUse: [{ command: `cat >> '${seen}'; echo >> '${seen}'` }] } } });
         switchMode("bypassPermissions");
         await run("do it");
         const [elsewhere, merged] = mcpResults();
