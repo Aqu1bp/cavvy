@@ -181,6 +181,10 @@ jobs:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       - run: bunx tsc --noEmit
         working-directory: mobile
+      # The app's JavaScript bundled as a release build bundles it: a shared file the bundler can't follow (one that
+      # reaches the desktop's own packages) fails here, which the typecheck doesn't catch.
+      - run: bunx expo export --platform ios --output-dir "$RUNNER_TEMP/phone-bundle"
+        working-directory: mobile
       - run: bun run test ./test/mobile-*.test.ts
 
   # The one check to require before merging: it passes only when every job

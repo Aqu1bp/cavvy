@@ -10,7 +10,7 @@ import type { HelloResult, Method, ParamsOf, ResultOf, ServerEvent, ServerMessag
 import { Store } from "./store";
 import { windowKey } from "./window-key";
 import { KEPT_DRAFTS } from "../composer/draft-back";
-import { RpcError } from "../../../gui/src/lib/rpc";
+import { RpcError } from "../../../gui/src/lib/rpc-error";
 
 export type Phase = "connecting" | "open" | "retrying" | "needs-you" | "off";
 
