@@ -254,7 +254,7 @@ export class PermissionChecker {
         const d = this.decide(tool, input, mode, cwd, own?.memoryDir);
         if (d.behavior !== "ask") return d;
         // Rules that ask every time keep asking; an action the user allowed for the session runs.
-        if (!d.rule && this.grantedActions.has(this.actionKey(tool, input, cwd, d.sandbox))) return { behavior: "allow", remembered: true, reason: "allowed for the session", ...(d.sandbox ? { sandbox: true } : {}), ...(d.hosts ? { hosts: d.hosts } : {}) };
+        if (!d.rule && !d.everyTime && this.grantedActions.has(this.actionKey(tool, input, cwd, d.sandbox))) return { behavior: "allow", remembered: true, reason: "allowed for the session", ...(d.sandbox ? { sandbox: true } : {}), ...(d.hosts ? { hosts: d.hosts } : {}) };
         return d;
     }
 
@@ -557,8 +557,9 @@ export class PermissionChecker {
         const ghShell = isShellTool(tool.name) && mode === "auto" ? ghMergesOrReviews(judged, cwd) : undefined;
         if (ghShell) return { behavior: "ask", everyTime: true, suggestions: [], reason: `This command ${ghShell}; auto mode always asks for that.` };
 
-        // Merging, approving and requesting changes take a rule the user wrote, never one a repository checked in.
-        const own = gh && githubCallMatches(gh.noGrant, input) ? [...(ownAllowRules(s) ?? s.permissions?.allow ?? []), ...this.sessionAllow, ...this.grants(cwd).rules] : allow;
+        // Merging, approving and requesting changes take a rule the user wrote, never one a repository checked in (and
+        // none from settings whose rules' origin is unknown).
+        const own = gh && githubCallMatches(gh.noGrant, input) ? [...(ownAllowRules(s) ?? []), ...this.sessionAllow, ...this.grants(cwd).rules] : allow;
         const allowed = findMatch(own, t, this.root, "allow");
         // A prefix rule approves the program, not where its output goes:
         // `Bash(cat:*)` must not approve `cat x > ~/.zshrc`.

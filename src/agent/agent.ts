@@ -56,7 +56,9 @@ import { withContext } from "./side-chat";
 import { cacheTtl, idleCompactPlan, type CacheWindow, type IdleCompactPlan } from "./idle-compact";
 import { agentMemoryDir, agentMemoryPrompt, DEFAULT_MAX_TURNS, findSkill, loadAgents, readAgentMemory, type AgentDef } from "./agents";
 import { childMode, createAgentWorktree, finishAgentWorktree, fromServers, keepLocal, startAgentServers, withAgentHooks, worktreeNote, type AgentServers, type AgentWorktree, type WorktreeOutcome } from "./subagent-setup";
-import { buildSystemPrompt, EXPLORE_APPEND, SUBAGENT_CORE } from "./system-prompt";
+import { buildSystemPrompt, EXPLORE_APPEND, GITHUB_PROMPT, SUBAGENT_CORE } from "./system-prompt";
+/** How a prompt that already has the GitHub tools' note (one frozen by an earlier version, too) is told. */
+const GITHUB_PROMPT_MARK = "with the GitHub tools (GetPullRequest";
 import { FileHistory, promptNotes, resetToolState } from "./checkpoints";
 import { TurnSnapshots, type TurnCapture } from "./turn-snapshots";
 import { redact, redactedLine } from "../util/redact";
@@ -728,11 +730,17 @@ export class Agent {
 
     /** The system prompt as sent: the session's, plus --append-system-prompt. */
     systemPrompt(): string {
-        const base = this.o.systemPrompt ?? this.session.meta.system ?? "";
+        const base = this.withGithubNote(this.o.systemPrompt ?? this.session.meta.system ?? "");
         const append = this.o.appendSystemPrompt;
         // Sessions frozen by older versions may end with it already, as its own paragraph.
         if (!append || base === append || base.endsWith(`\n\n${append}`)) return base;
         return base ? `${base}\n\n${append}` : append;
+    }
+
+    /** The GitHub tools' note where they go with the request (toolSchemas), and only once. */
+    private withGithubNote(base: string): string {
+        if (base.includes(GITHUB_PROMPT_MARK) || !this.tools.some((t) => isGithubTool(t.name)) || !hasGithubRemote(this.state.cwd)) return base;
+        return base ? `${base}\n\n${GITHUB_PROMPT}` : GITHUB_PROMPT;
     }
 
     private toolSchemas() {

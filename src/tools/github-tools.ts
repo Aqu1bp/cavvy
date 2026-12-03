@@ -407,8 +407,9 @@ const shownFor = new WeakMap<object, Shown>();
  * repository: adding an unknown label to an issue, or opening one with it, creates the label).
  */
 async function labelWords(names: string[], t: { cwd: string; repo: string; signal?: AbortSignal }): Promise<string> {
+    // Looked up as it would go out (redacted): nothing unapproved reaches GitHub, not even in a search.
     const known = async (n: string) => (await githubToolDeps.api().labels(t, n).catch(() => undefined))?.some((l) => l.name.toLowerCase() === n.toLowerCase());
-    const marks = await Promise.all(names.map(async (n) => `${redact(n)}${(await known(n)) === false ? " (new: GitHub creates it)" : ""}`));
+    const marks = await Promise.all(names.map((n) => redact(n)).map(async (n) => `${n}${(await known(n)) === false ? " (new: GitHub creates it)" : ""}`));
     return marks.join(", ");
 }
 
@@ -473,7 +474,7 @@ async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promis
             if (i.draft !== undefined) lines.push(i.draft ? "Back to draft" : "Ready for review");
             if (i.state !== undefined) lines.push(i.state === "closed" ? `Close${i.reason ? ` as ${String(i.reason).replace("_", " ")}` : ""}${i.duplicateOf ? ` of #${i.duplicateOf}` : ""}` : "Reopen");
             if (Array.isArray(i.addLabels) && i.addLabels.length) lines.push(`Add labels: ${await labelWords(i.addLabels as string[], t)}`);
-            for (const [k, l] of [["removeLabels", "Remove labels"], ["addAssignees", "Assign"], ["removeAssignees", "Unassign"]] as const) if (Array.isArray(i[k]) && (i[k] as string[]).length) lines.push(`${l}: ${(i[k] as string[]).map((x) => redact(x)).join(", ")}`);
+            for (const [k, l] of [["removeLabels", "Remove labels"], ["addAssignees", "Assign"], ["removeAssignees", "Unassign"]] as const) if (Array.isArray(i[k]) && (i[k] as string[]).length) lines.push(`${l}: ${(i[k] as string[]).map((x) => one(x, 60)).join(", ")}`);
             if (i.body !== undefined) lines.push("", "Description:", quoted(String(i.body)));
             break;
         case "RequestReviewers":
@@ -490,7 +491,7 @@ async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promis
         case "CreateIssue":
             lines.push(`Title: ${redact(String(i.title))}`);
             if (Array.isArray(i.labels) && i.labels.length) lines.push(`Labels: ${await labelWords(i.labels as string[], t)}`);
-            if (Array.isArray(i.assignees) && i.assignees.length) lines.push(`Assignees: ${i.assignees.map((x) => redact(String(x))).join(", ")}`);
+            if (Array.isArray(i.assignees) && i.assignees.length) lines.push(`Assignees: ${i.assignees.map((x) => one(String(x), 60)).join(", ")}`);
             if (i.body !== undefined) lines.push("", quoted(String(i.body)));
             break;
         case "CommentOnIssue":

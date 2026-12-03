@@ -14,6 +14,7 @@ const H = realpathSync(mkdtempSync(join(tmpdir(), "cavvy-test-")));
 process.env.CAVVY_HOME = H;
 
 const { PermissionChecker, likelyHosts } = await import("../src/permissions/checker");
+const { ownedByUser } = await import("../src/config/settings");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const { paths } = await import("../src/config/paths");
 const { caselessFold, spellings, CASE_INSENSITIVE_FS } = await import("../src/util/files");
@@ -1494,6 +1495,8 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
 
     test("Auto: merging, approving and requesting changes ask every time past an allow rule, with nothing to keep", () => {
         settings.permissions = { allow: ["MergePullRequest", "ReviewPullRequest", "*"] };
+        // The user's own rules (as loadSettings marks them): what may allow these in Manual.
+        ownedByUser(settings);
         for (const [name, input] of [["MergePullRequest", {}], ["MergePullRequest", { auto: true }], ["ReviewPullRequest", { event: "approve" }], ["ReviewPullRequest", { event: "request_changes" }]] as const) {
             expect(check(T(name), input, "auto")).toMatchObject({ behavior: "ask", everyTime: true, suggestions: [] });
             // Not in Manual: a rule the user wrote applies.
@@ -1560,6 +1563,44 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
         const { findMatch } = await import("../src/permissions/rules");
         for (const cmd of ["gh pr merge 12 --squash", "gh pr review 12 --approve", "gh api -X PUT repos/me/app/pulls/12/merge", `gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'`, "gh api -X POST repos/me/app/pulls/12/reviews -f event=APPROVE", `gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'`]) {
             expect([cmd, Boolean(findMatch(GH_ASKS, { toolName: "Bash", command: cmd }, W, "deny"))]).toEqual([cmd, true]);
+        }
+    });
+
+    test("a command allowed for the session in Manual still asks every time in Auto when it merges", () => {
+        const sandboxed = new PermissionChecker(() => settings, W, () => "seatbelt");
+        const cmd = bash("gh pr merge 12 --squash");
+        sandboxed.approve(T("Bash"), cmd, W, { grant: { label: "gh pr merge", rules: [] } });
+        expect(sandboxed.check(T("Bash"), cmd, "default", W)).toMatchObject({ behavior: "allow", remembered: true });
+        expect(sandboxed.check(T("Bash"), cmd, "auto", W)).toMatchObject({ behavior: "ask", everyTime: true });
+    });
+
+    test("gh's verdicts in clustered short flags count, a flag's value doesn't, and a GET of the merge path is a read", async () => {
+        const { ghMergesOrReviews } = await import("../src/permissions/bash-safety");
+        expect(ghMergesOrReviews("gh pr review 12 -ab ok")).toBeTruthy();
+        expect(ghMergesOrReviews("gh pr review 12 -cb -a")).toBeUndefined();
+        expect(ghMergesOrReviews("gh pr review 12 --body -r --comment")).toBeUndefined();
+        expect(ghMergesOrReviews("gh pr review 12 --approve=false --comment -b x")).toBeUndefined();
+        expect(ghMergesOrReviews("gh api repos/me/app/pulls/12/merge")).toBeUndefined();
+        expect(ghMergesOrReviews("gh api --method PUT repos/me/app/pulls/12/merge")).toBeTruthy();
+        expect(ghMergesOrReviews("gh api -XPUT repos/me/app/pulls/12/merge")).toBeTruthy();
+    });
+
+    test("settings whose rules' origin is unknown allow no merge; copies of loaded settings keep it", async () => {
+        const { loadSettings, keepOwnAllow } = await import("../src/config/settings");
+        const { mergeSettings } = await import("../src/run-setup");
+        const plain = { permissions: { allow: ["MergePullRequest"] } };
+        expect(new PermissionChecker(() => plain, W).check(T("MergePullRequest"), {}, "default", W).behavior).toBe("ask");
+        const proj = realpathSync(mkdtempSync(join(tmpdir(), "cavvy-test-proj-")));
+        try {
+            writeFileSync(paths.userSettings(), JSON.stringify({ permissions: { allow: ["MergePullRequest"] } }));
+            const loaded = loadSettings(proj, { trusted: true });
+            // The desktop's copy with an effort, and an embedder's settings on top (theirs count as the user's).
+            for (const s of [keepOwnAllow(loaded, { ...loaded, effort: "high" }), mergeSettings(loaded, { env: { X: "1" } })]) expect(new PermissionChecker(() => s, proj).check(T("MergePullRequest"), {}, "default", proj).behavior).toBe("allow");
+            const sdk = mergeSettings(loadSettings(proj, { trusted: true }), { permissions: { allow: ["ReviewPullRequest"] } });
+            expect(new PermissionChecker(() => sdk, proj).check(T("ReviewPullRequest"), { event: "approve" }, "default", proj).behavior).toBe("allow");
+        } finally {
+            rmSync(paths.userSettings(), { force: true });
+            rmSync(proj, { recursive: true, force: true });
         }
     });
 

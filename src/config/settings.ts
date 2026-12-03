@@ -500,6 +500,19 @@ export function ownAllowRules(s: Settings): string[] | undefined {
     return ownAllow.get(s);
 }
 
+/** Settings the user gave themselves whole (a test's, an embedder's): every allow rule in them is their own. */
+export function ownedByUser(s: Settings): Settings {
+    ownAllow.set(s, [...(s.permissions?.allow ?? [])]);
+    return s;
+}
+
+/** `to`, a copy of `from` (with `added` allow rules the user gave themselves on top), keeping which of its allow rules are the user's own. */
+export function keepOwnAllow(from: Settings, to: Settings, added: string[] = []): Settings {
+    const own = ownAllow.get(from);
+    if (own) ownAllow.set(to, [...own, ...added]);
+    return to;
+}
+
 /** Whether the Simulator tools and pane are on (a malformed value is the default, on). */
 export function simulatorEnabled(s: Settings): boolean {
     return !(typeof s.simulator === "object" && s.simulator !== null && s.simulator.enabled === false);

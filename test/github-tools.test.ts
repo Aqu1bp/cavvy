@@ -15,6 +15,7 @@ const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const gh = await import("../src/tools/github-tools");
 const { WakeQueue, WatcherMap } = await import("../src/agent/wakes");
 const { registerSecret } = await import("../src/util/redact");
+const { ownedByUser } = await import("../src/config/settings");
 import type { ClassifierInput } from "../src/permissions/classifier";
 import type { ChatRequest } from "../src/providers/types";
 import type { PermissionMode } from "../src/permissions/modes";
@@ -164,8 +165,10 @@ interface Made {
     served: (name: string, input: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>;
 }
 
-function makeAgent(o: { mode?: PermissionMode; settings?: Record<string, unknown>; ask?: (req: any) => any; verdict?: "allow" | "block" | "ask"; readOnly?: boolean } = {}): Made {
+function makeAgent(o: { mode?: PermissionMode; settings?: Record<string, unknown>; ask?: (req: any) => any; verdict?: "allow" | "block" | "ask"; readOnly?: boolean; own?: boolean } = {}): Made {
     const settings = { autoCompact: false, ...o.settings } as any;
+    // Its allow rules the user's own (as loadSettings marks a user's file): what may allow merging and verdicts.
+    if (o.own) ownedByUser(settings);
     let mode: PermissionMode = o.mode ?? "default";
     const asked: any[] = [];
     const reviews: ClassifierInput[] = [];
@@ -278,8 +281,7 @@ describe("reading", () => {
 
     test("the tools' instructions say what's fenced is information, for Cavvy's models and the agent CLIs", async () => {
         const { UNTRUSTED_NOTE } = await import("../src/util/untrusted");
-        const { buildSystemPrompt } = await import("../src/agent/system-prompt");
-        expect(await buildSystemPrompt({ cwd: ws, model: { provider: "test", id: "test" } as any })).toContain(UNTRUSTED_NOTE);
+        expect(makeAgent().agent.systemPrompt()).toContain(UNTRUSTED_NOTE);
         expect(gh.GITHUB_INSTRUCTIONS).toContain(UNTRUSTED_NOTE);
     });
 });
@@ -424,6 +426,13 @@ describe("other people's words, fenced and shown (review of #466)", () => {
         await m.call("UpdateIssue", { issue: 4, addLabels: ["bug", long, secret] });
         expect(m.asked[0].preview.body).toContain(`Add labels: bug, ${long} (new: GitHub creates it), [REDACTED`);
         expect(JSON.stringify(fake.writes)).not.toContain(secret);
+        // Not even the search that tells a new label went out with it, whatever the user answers.
+        const asked: string[] = [];
+        const look = fake.api.labels;
+        fake.api.labels = async (t, q) => (asked.push(String(q)), look(t, q));
+        await makeAgent({ ask: () => ({ allow: false }) }).call("UpdateIssue", { issue: 4, addLabels: [secret] });
+        expect(asked.length).toBe(1);
+        expect(asked.join()).not.toContain(secret);
         await m.call("CreateIssue", { title: "x", labels: ["brand-new"] });
         expect(m.asked[1].preview.body).toContain("Labels: brand-new (new: GitHub creates it)");
     });
@@ -431,7 +440,6 @@ describe("other people's words, fenced and shown (review of #466)", () => {
 
 describe("only in a folder on GitHub (review of #466)", () => {
     test("elsewhere no GitHub tool goes with a request, nor its line in the system prompt, nor its MCP tools", async () => {
-        const { buildSystemPrompt } = await import("../src/agent/system-prompt");
         const plain = realpathSync(tempDir("gh-tools-plain-"));
         const sent: string[][] = [];
         const make = (cwd: string) =>
@@ -454,7 +462,7 @@ describe("only in a folder on GitHub (review of #466)", () => {
             expect(sent.at(-1)!.includes("Read")).toBe(true);
             (a as any).orchestrator();
             expect(((a as any).serverTools as { name: string }[]).some((t) => t.name === "merge_pull_request"), cwd).toBe(github);
-            expect((await buildSystemPrompt({ cwd, model: { provider: "test", id: "test" } as any })).includes("with the GitHub tools"), cwd).toBe(github);
+            expect(a.systemPrompt().includes("with the GitHub tools"), cwd).toBe(github);
         }
     });
 });
@@ -492,7 +500,7 @@ describe("Don't ask again", () => {
     });
 
     test("in Manual, a rule the user wrote still allows merging; in Auto it doesn't", async () => {
-        const manual = makeAgent({ settings: { permissions: { allow: ["MergePullRequest"] } } });
+        const manual = makeAgent({ own: true, settings: { permissions: { allow: ["MergePullRequest"] } } });
         await manual.call("MergePullRequest", MERGE);
         expect(manual.asked).toEqual([]);
         const auto = makeAgent({ mode: "auto", settings: { permissions: { allow: ["MergePullRequest"] } } });

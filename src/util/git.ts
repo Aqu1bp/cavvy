@@ -238,8 +238,20 @@ export function headBranch(cwd: string): string | undefined {
     }
 }
 
-/** A remote URL on github.com: https, ssh (scp-like or ssh://) or git://. */
-const GITHUB_URL = /^\s*(?:url|pushurl)\s*=\s*"?(?:(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?github\.com[:/]|[^@/\s]+@github\.com:)/im;
+/** A remote's URL on github.com, as the GitHub page's resolver takes them (src/server/git-publish.ts githubRepo). */
+const GITHUB_URL = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(?:\.git)?\/?$/;
+
+/** Whether a config file names a remote whose (fetch) URL is on github.com. */
+function configHasGithub(text: string): boolean {
+    let remote = false;
+    for (const line of text.split(/\r?\n/)) {
+        const section = /^\s*\[([^\]]*)\]/.exec(line);
+        if (section) remote = /^remote\s+"[^"]*"$/i.test(section[1]!.trim());
+        const url = remote && /^\s*url\s*=\s*"?([^"\s]+)"?\s*$/i.exec(line);
+        if (url && GITHUB_URL.test(url[1]!)) return true;
+    }
+    return false;
+}
 const remoteCache = new Map<string, { at: number; github: boolean }>();
 
 /**
@@ -273,7 +285,7 @@ export function hasGithubRemote(cwd: string): boolean {
                 if (st.isFile() && st.size <= 1 << 20) {
                     const bytes = Buffer.alloc(st.size);
                     readSync(fd, bytes, 0, st.size, 0);
-                    github = GITHUB_URL.test(bytes.toString("utf8"));
+                    github = configHasGithub(bytes.toString("utf8"));
                 }
             } finally {
                 closeSync(fd);

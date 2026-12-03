@@ -2544,16 +2544,53 @@ export function ghMergesOrReviews(cmd: string, cwd?: string): string | undefined
             if (words.includes("pr")) {
                 const what = sub("pr");
                 if (what === "merge") return "merges a pull request";
-                if (what === "review" && words.some((w) => /^(-a|-r|--approve|--request-changes)(=|$)/.test(w))) return "approves or requests changes on a pull request";
+                if (what === "review" && reviewVerdict(words.slice(words.indexOf("review") + 1))) return "approves or requests changes on a pull request";
             }
             if (words.includes("api")) {
                 const text = words.join(" ");
-                if (/\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b|\/pulls\/[^\s/]+\/merge\b/i.test(text)) return "merges a pull request";
+                if (/\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b/.test(text)) return "merges a pull request";
+                // The REST merge is a PUT; a GET of the same path only says whether it's merged.
+                if (/\/pulls\/[^\s/]+\/merge\b/i.test(text) && apiMethod(words) === "PUT") return "merges a pull request";
                 if (/review/i.test(text) && /\b(APPROVE|REQUEST_CHANGES)\b/.test(text)) return "approves or requests changes on a pull request";
             }
         }
     }
     return undefined;
+}
+
+/** `gh pr review`'s options (after the subcommand): whether they approve or request changes. Values are skipped; short flags may be clustered (-ab x). */
+function reviewVerdict(args: string[]): boolean {
+    const takesValue = new Set(["b", "F", "R"]);
+    for (let i = 0; i < args.length; i++) {
+        const w = args[i]!;
+        if (w === "--") return false;
+        if (w.startsWith("--")) {
+            const [name, value] = w.slice(2).split("=", 2) as [string, string | undefined];
+            if ((name === "approve" || name === "request-changes") && value !== "false") return true;
+            if (["body", "body-file", "repo"].includes(name) && value === undefined) i++;
+            continue;
+        }
+        if (!w.startsWith("-") || w === "-") continue;
+        for (const [j, c] of [...w.slice(1)].entries()) {
+            if (c === "a" || c === "r") return true;
+            // The rest of the word, or the next one, is its value.
+            if (takesValue.has(c)) {
+                if (j === w.length - 2) i++;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+/** The HTTP method a `gh api` call uses: -X/--method, else POST when it sends fields, else GET. */
+function apiMethod(words: string[]): string {
+    for (let i = 0; i < words.length; i++) {
+        const w = words[i]!;
+        const m = /^(?:-X|--method=?)(.*)$/.exec(w);
+        if (m) return (m[1] || words[i + 1] || "").toUpperCase();
+    }
+    return words.some((w) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(w) || /^-[fF].+/.test(w)) ? "POST" : "GET";
 }
 
 const DEFAULT_BRANCH = /^(refs\/heads\/)?(main|master|trunk)$/;

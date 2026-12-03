@@ -1,6 +1,6 @@
 import { platform, release } from "os";
 import { APP_TITLE } from "../config/paths";
-import { gitSnapshot, gitRoot, hasGithubRemote } from "../util/git";
+import { gitSnapshot, gitRoot } from "../util/git";
 import { formatMemory, loadMemory } from "./memory";
 import { SESSION_CONTEXT_HEADING, type ModelInfo } from "../providers/types";
 import { pickShell } from "../tools/bash";
@@ -123,13 +123,15 @@ export function shellNotes(os: string, shell: string, which: (prog: string) => s
     return notes;
 }
 
-/** The Git section's line for the GitHub tools: only where the folder has a remote on github.com, as the tools are. */
-const GITHUB_LINE = `- Read, comment on, review, update and merge pull requests, and read, open, comment on and update issues, with the GitHub tools (GetPullRequest, ReviewPullRequest, MergePullRequest, GetIssue …) rather than gh in Bash. They act as the user's GitHub account, change only this folder's repositories, and ask the user first unless they've allowed it. Approve, request changes or merge only when the user asked you to. ${UNTRUSTED_NOTE}`;
-const GIT_LINE_AFTER = "call WatchPullRequest and end your turn: you're woken when there's news. Don't poll or sleep in Bash.";
+/**
+ * The GitHub tools' note, added to the prompt as sent (Agent.systemPrompt) where they are: in a folder with a
+ * github.com remote, decided when each request is made, as the tool list is.
+ */
+export const GITHUB_PROMPT = `# GitHub
+- Read, comment on, review, update and merge pull requests, and read, open, comment on and update issues, with the GitHub tools (GetPullRequest, ReviewPullRequest, MergePullRequest, GetIssue …) rather than gh in Bash. They act as the user's GitHub account, change only this folder's repositories, and ask the user first unless they've allowed it. Approve, request changes or merge only when the user asked you to. ${UNTRUSTED_NOTE}`;
 
 export async function buildSystemPrompt(o: SystemPromptOptions): Promise<string> {
-    const core = hasGithubRemote(o.cwd) ? CORE.replace(GIT_LINE_AFTER, `${GIT_LINE_AFTER}\n${GITHUB_LINE}`) : CORE;
-    const parts = [o.replaceCore ?? core, environmentBlock(o.checkout?.project ?? o.cwd, o.model, Boolean(o.checkout))];
+    const parts = [o.replaceCore ?? CORE, environmentBlock(o.checkout?.project ?? o.cwd, o.model, Boolean(o.checkout))];
     if (o.includeMemory ?? true) {
         const mem = formatMemory(loadMemory(o.cwd, o.projectFiles), o.cwd);
         if (mem) parts.push(mem);
