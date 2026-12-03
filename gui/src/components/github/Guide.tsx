@@ -68,7 +68,7 @@ export function Guide(p: {
     const writing = () => state()?.status === "writing";
     /** The stops on screen: the guide's, or those written so far. */
     const stops = createMemo<readonly GhGuideStop[]>(() => (writing() || (state()?.status === "failed" && !guide()) ? (state()?.partial ?? []) : (guide()?.stops ?? state()?.partial ?? [])));
-    const model = () => (state()?.model ? modelName(state()!.model!) : undefined);
+    const model = () => state()?.modelName ?? (state()?.model ? modelName(state()!.model!) : undefined);
     const err = () => state()?.error;
     const unfinished = () => state()?.status === "failed" && Boolean(state()?.partial?.length) && !guide();
     onMount(() => {
@@ -165,7 +165,7 @@ export function Guide(p: {
                         <div class="gh-guide-overview">
                             <Body text={guide()!.overview} empty="" />
                             <p class="gh-guide-meta">
-                                {modelName(guide()!.model)} · <When at={guide()!.createdAt} />
+                                {guide()!.modelName ?? modelName(guide()!.model)} · <When at={guide()!.createdAt} />
                                 <Show when={guide()!.cost !== undefined}> · {usd(guide()!.cost!)}</Show>
                             </p>
                         </div>

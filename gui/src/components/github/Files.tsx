@@ -20,7 +20,7 @@ import type { ReviewComment } from "../../lib/review-comments";
 import { prefs } from "../../state/prefs";
 import { reviewSplit } from "../../state/ui";
 import { requestTrust, toast } from "../../state/app";
-import { failureOf, gh, keyOf, prCommits, prDiff, prOf, setViewed, type Failure } from "../../state/github";
+import { failureOf, gh, keyOf, noteMergeBase, prCommits, prDiff, prOf, setViewed, type Failure } from "../../state/github";
 import { Body, Refused, When, Writer } from "./bits";
 import { usePr, type PrView } from "./context";
 import { ThreadCard } from "./Conversation";
@@ -212,7 +212,10 @@ export function Files(p: {
         async (a): Promise<Got> => {
             const of = JSON.stringify([a.head, a.range, a.ws]);
             try {
-                return { of, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
+                const data = await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) });
+                // The whole diff's base is the merge base: a guide is written against it.
+                if (a.range.kind === "all" && data.source === "local") noteMergeBase(view.number, a.head, data.base);
+                return { of, data };
             } catch (e) {
                 const error = failureOf(e);
                 // The version you last reviewed can't be had any more (a force push since): the item greys.

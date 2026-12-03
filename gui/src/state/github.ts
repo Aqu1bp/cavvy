@@ -82,6 +82,8 @@ export interface PrState {
     error?: Failure;
     /** The head and commit count when the window last showed its diff: new commits are counted from here. */
     seen?: { head: string; commits: number };
+    /** The merge base of a head's whole diff, once Files has read it: which base a guide must be for. */
+    mergeBase?: { head: string; base: string };
     guide?: GhGuideState;
 }
 
@@ -249,9 +251,12 @@ function heard(e: ServerEvent) {
     } else if (e.type === "github.guide") {
         if (e.cwd !== gh.where?.cwd) return;
         const key = keyOf(e.repo, e.number);
-        // One for a head the window isn't on (asked for before new commits were shown) says nothing of this one.
-        const head = gh.prs[key]?.detail?.head.sha;
-        if (head && e.head !== head) return;
+        // One for a head the window isn't on (asked for before new commits were shown), or written against another
+        // base, says nothing of this one: the merge bases decide when both are known, else the base branches.
+        const detail = gh.prs[key]?.detail;
+        if (detail && e.head !== detail.head.sha) return;
+        const mine = guideBase(e.number);
+        if (e.mergeBase && mine.mergeBase ? e.mergeBase !== mine.mergeBase : e.baseRef && mine.baseRef ? e.baseRef !== mine.baseRef : false) return;
         setGh("prs", key, (s) => ({ ...(s ?? { loading: false }), guide: e.state }));
     } else if (e.type === "github.auth") {
         if (e.cwd !== gh.where?.cwd) return;
@@ -464,12 +469,25 @@ export async function checkLog(check: string): Promise<GhCheckLog> {
 // ---------------------------------------------------------------------------
 // The review guide
 
+/** Which base a guide for the pull request on screen must be for: its base branch, and its merge base once the diff was read. */
+function guideBase(n: number): { baseRef?: string; mergeBase?: string } {
+    const s = prOf(n);
+    const d = s?.detail;
+    if (!d) return {};
+    return { baseRef: d.base.ref, ...(s.mergeBase?.head === d.head.sha ? { mergeBase: s.mergeBase.base } : {}) };
+}
+
+/** Files read the whole diff of `head`: its merge base. */
+export function noteMergeBase(n: number, head: string, base: string) {
+    if (gh.repo && gh.prs[keyOf(gh.repo, n)]) setGh("prs", keyOf(gh.repo, n), "mergeBase", { head, base });
+}
+
 export async function loadGuide(n: number) {
     const s = prOf(n);
     if (!s?.detail) return;
     const key = keyOf(gh.repo!, n);
     try {
-        const state = await call("github.guide", { ...repoParam(), number: n, head: s.detail.head.sha });
+        const state = await call("github.guide", { ...repoParam(), number: n, head: s.detail.head.sha, ...guideBase(n) });
         setGh("prs", key, "guide", state);
     } catch (e) {
         if (e instanceof Gone) return;
@@ -483,16 +501,16 @@ export async function writeGuide(n: number) {
     if (!s?.detail) return;
     const key = keyOf(gh.repo!, n);
     const was = s.guide;
-    setGh("prs", key, "guide", { status: "writing", guide: was?.guide, stale: was?.stale, partial: [], startedAt: Date.now(), model: was?.model });
+    setGh("prs", key, "guide", { status: "writing", guide: was?.guide, stale: was?.stale, partial: [], startedAt: Date.now(), model: was?.model, modelName: was?.modelName });
     try {
-        const state = await call("github.writeGuide", { ...repoParam(), number: n, head: s.detail.head.sha });
+        const state = await call("github.writeGuide", { ...repoParam(), number: n, head: s.detail.head.sha, ...guideBase(n) });
         // Its events may have moved it on already: only an answer that says more than "writing" replaces them.
         if (state.status !== "writing" || gh.prs[key]?.guide?.status !== "writing") setGh("prs", key, "guide", state);
-        else setGh("prs", key, "guide", (g) => ({ ...g!, startedAt: state.startedAt ?? g!.startedAt, model: state.model ?? g!.model }));
+        else setGh("prs", key, "guide", (g) => ({ ...g!, startedAt: state.startedAt ?? g!.startedAt, model: state.model ?? g!.model, modelName: state.modelName ?? g!.modelName }));
     } catch (e) {
         if (e instanceof Gone) return;
         const f = failureOf(e);
-        setGh("prs", key, "guide", { status: "failed", guide: was?.guide, stale: was?.stale, model: was?.model, error: { code: f.code === "no_model" ? "no_model" : "failed", message: f.message } });
+        setGh("prs", key, "guide", { status: "failed", guide: was?.guide, stale: was?.stale, model: was?.model, modelName: was?.modelName, error: { code: f.code === "no_model" ? "no_model" : "failed", message: f.message } });
     }
 }
 
