@@ -1,14 +1,14 @@
 // The real GitHubApi (src/github/types.ts): gh on this machine, as its signed-in user (docs/pull-requests.md).
 // Tests pass fakes through GitHubApiDeps; the other pieces may pass a fake GitHubApi instead.
 
-import { ghClient, isGhError, runGhAway, type GhClient, type GhRun } from "./gh";
+import { ghClient, ghError, isGhError, runGhAway, type GhClient, type GhRun } from "./gh";
 import { readContext, readPrForBranch } from "./context";
 import { dropPrRefs, prDiff, prFilesInfo, prRefNumbers, type PrFilesInfo } from "./diff";
 import { createIssue, issueAct, issueTemplates, listIssues, readIssue } from "./issues";
 import { candidates, listPrs, OpenBranches, prAct, readCheckLog, readPr, readPrCommits, repoLabels, repoMilestones, setViewed, submitWholeReview } from "./prs";
 import { PR_PROBE } from "./queries";
 import { probeSignature, type PrProbe } from "./watch";
-import type { GhError, GhPrDetail, GhRate, GhTarget, GitHubApi } from "./types";
+import type { GhPrDetail, GhRate, GhTarget, GitHubApi } from "./types";
 
 /** What githubApi() reaches the outside world with; tests swap in fakes. */
 export interface GitHubApiDeps {
@@ -34,16 +34,12 @@ const DIFFS_KEPT = 6;
 const valid = (repo: unknown): repo is string => typeof repo === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo);
 const checkTarget = (t: GhTarget) => {
     if (!t || typeof t.cwd !== "string" || !valid(t.repo)) {
-        const e = new Error("That isn't a repository.") as GhError;
-        e.code = "invalid";
-        throw e;
+        throw ghError("invalid", "That isn't a repository.");
     }
 };
 const checkNumber = (n: unknown) => {
     if (!Number.isSafeInteger(n) || (n as number) < 1) {
-        const e = new Error("That isn't a pull request or issue number.") as GhError;
-        e.code = "invalid";
-        throw e;
+        throw ghError("invalid", "That isn't a pull request or issue number.");
     }
 };
 
@@ -201,11 +197,7 @@ export function githubApi(deps: GitHubApiDeps = {}): GitHubServerApi {
             const gh = client(t.cwd);
             const d = await gh.graphql(PR_PROBE, { owner, name, number }, { signal: t.signal, notFound: `#${number} isn't in ${t.repo}, or you can't see it.` });
             const pr = d?.repository?.pullRequest;
-            if (!pr) {
-                const e = new Error(`#${number} isn't in ${t.repo}, or you can't see it.`) as GhError;
-                e.code = "not_found";
-                throw e;
-            }
+            if (!pr) throw ghError("not_found", `#${number} isn't in ${t.repo}, or you can't see it.`);
             return { signature: probeSignature(pr), updatedAt: Date.parse(pr.updatedAt) || 0, head: String(pr.headRefOid ?? ""), ...(gh.rate() ? { rate: gh.rate() } : {}) };
         },
     };

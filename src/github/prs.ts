@@ -393,7 +393,9 @@ export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAc
             try {
                 await addThread(gh, t, review, head, a);
             } catch (e) {
-                await mutate(gh, t, "deletePullRequestReview", { pullRequestReviewId: review }).catch(() => undefined);
+                // The review goes, and with it whatever comment of it landed.
+                const gone = await mutate(gh, t, "deletePullRequestReview", { pullRequestReviewId: review }).then(() => true, () => false);
+                if (gone && isGhError(e) && e.code === "stale") throw ghError("stale", "New commits arrived. Comment on the latest version.");
                 throw e;
             }
             await mutate(gh, t, "submitPullRequestReview", { pullRequestReviewId: review, event: "COMMENT" });

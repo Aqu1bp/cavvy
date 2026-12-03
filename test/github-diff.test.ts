@@ -69,6 +69,7 @@ function setup() {
     git(seed, "commit", "-qm", "main moves");
     git(seed, "push", "-q", remote, "main");
     const base = git(seed, "rev-parse", "HEAD");
+    const mergeBase = git(seed, "merge-base", base, head);
     process.env.FAKE_PR_REMOTE = remote;
     const clone = (name: string, ...extra: string[]) => {
         const cwd = join(root, name);
@@ -76,11 +77,11 @@ function setup() {
         git(cwd, "remote", "set-url", "origin", URL_);
         return cwd;
     };
-    return { root, remote, seed, first, head, base, clone };
+    return { root, remote, seed, first, head, base, mergeBase, clone };
 }
 
 /** gh, faked: PR_FILES answers with the head and base; REST pulls/files with GitHub's copy; the detail as `state`. */
-function fakeGh(s: { head: string; base: string }, o: { state?: string; now?: string } = {}) {
+function fakeGh(s: { head: string; base: string; mergeBase?: string }, o: { state?: string; now?: string } = {}) {
     const calls: string[][] = [];
     const run = async (_cwd: string, args: string[], _signal?: AbortSignal, stdin?: string) => {
         calls.push(args);
@@ -90,6 +91,7 @@ function fakeGh(s: { head: string; base: string }, o: { state?: string; now?: st
             return { code: 0, err: "", out: JSON.stringify({ data: { rateLimit: { remaining: 4000 }, repository: { pullRequest: { headRefOid: s.head, baseRefOid: s.base, baseRefName: "main", changedFiles: 3, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "a.txt", viewerViewedState: "VIEWED" }, { path: "b.txt", viewerViewedState: "DISMISSED" }, { path: "gone.txt", viewerViewedState: "UNVIEWED" }] } } } } }) };
         }
         if (q.includes("{ headRefOid baseRefOid } }")) return { code: 0, err: "", out: JSON.stringify({ data: { repository: { pullRequest: { headRefOid: o.now ?? s.head, baseRefOid: s.base } } } }) };
+        if (args.some((a) => a.startsWith(`repos/${REPO}/compare/`) && a.endsWith("?per_page=1&page=1000"))) return { code: 0, err: "", out: JSON.stringify({ merge_base_commit: { sha: s.mergeBase } }) };
         if (args.includes(`repos/${REPO}/pulls/5/files?per_page=100&page=1`)) {
             return { code: 0, err: "", out: JSON.stringify([
                 { filename: "a.txt", status: "modified", additions: 1, deletions: 1, patch: "@@ -12,7 +12,7 @@ line 11\n line 12\n line 13\n line 14\n-line 15\n+line 15 changed\n line 16\n line 17\n line 18" },
@@ -116,7 +118,7 @@ test("a trusted folder: fetched into Cavvy's refs, read with Git from the merge 
     const gh = fakeGh(s);
     const api = githubApi({ gh: gh.run });
     const d = await api.prDiff({ cwd, repo: REPO }, 5, { head: s.head });
-    expect(d).toMatchObject({ source: "local", head: s.head, repo: REPO, number: 5 });
+    expect(d).toMatchObject({ source: "local", head: s.head, repo: REPO, number: 5, base: s.mergeBase });
     expect(d.why).toBeUndefined();
     // c.txt is main's, after the branch: not the pull request's.
     expect(d.files.map((f) => [f.path, f.change, f.added, f.removed, f.viewed])).toEqual([
@@ -169,7 +171,8 @@ test("untrusted, shallow, partial: GitHub's copy, and why", async () => {
     for (const [cwd, why] of [[untrusted, "untrusted"], [shallow, "shallow"], [partial, "shallow"]] as const) {
         const api = githubApi({ gh: fakeGh(s).run });
         const d = await api.prDiff({ cwd, repo: REPO }, 5, { head: s.head });
-        expect(d).toMatchObject({ source: "github", why });
+        // Where the branch left main, as the local diff says it: not main's tip.
+        expect(d).toMatchObject({ source: "github", why, base: s.mergeBase });
         expect(d.files.map((f) => [f.path, f.change, f.added, f.removed, f.viewed])).toEqual([
             ["a.txt", "modified", 1, 1, "viewed"],
             ["b.txt", "added", 1, 0, "dismissed"],

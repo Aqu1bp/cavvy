@@ -128,7 +128,7 @@ export interface DiffCache {
     get(key: string): GitHubFiles | undefined;
     set(key: string, v: GitHubFiles): void;
 }
-type GitHubFiles = { files: GitFileDiff[]; more: number };
+type GitHubFiles = { files: GitFileDiff[]; more: number; mergeBase?: string };
 
 /** The pull request's diff at `o.head`, as GhPrDiff. */
 export async function prDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOptions, info: PrFilesInfo, cache?: DiffCache): Promise<GhPrDiff> {
@@ -256,6 +256,7 @@ async function githubDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOp
     if (!got) {
         const files: GitFileDiff[] = [];
         let more = 0;
+        let mergeBase: string | undefined;
         if (range.kind === "all") {
             for (let page = 1; page <= GITHUB_PAGES; page++) {
                 const list = await gh.rest<any[]>("GET", `repos/${t.repo}/pulls/${number}/files?per_page=100&page=${page}`, { signal: t.signal, notFound: `#${number} isn't in ${t.repo}, or you can't see it.` });
@@ -268,6 +269,11 @@ async function githubDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOp
             const [owner, name] = t.repo.split("/");
             const now = (await gh.graphql(PR_HEAD, { owner, name, number }, { signal: t.signal }))?.repository?.pullRequest;
             if (now?.headRefOid !== o.head || now?.baseRefOid !== info.base) throw ghError("stale", "New commits arrived. Show changes to see them.");
+            // Where they meet, as the local diff says it (GhPrDiff.base): a guide is matched by it. A page past the end
+            // leaves the commits and files out and keeps the merge base (measured: 7 KB, not 179 KB, for 321 files).
+            const c = await gh.rest("GET", `repos/${t.repo}/compare/${info.base}...${o.head}?per_page=1&page=1000`, { signal: t.signal });
+            if (typeof c?.merge_base_commit?.sha !== "string") throw ghError("gh", "GitHub didn't say where the pull request starts.");
+            mergeBase = c.merge_base_commit.sha;
         } else {
             const path = range.kind === "commit" ? `repos/${t.repo}/commits/${range.sha}` : `repos/${t.repo}/compare/${range.sha}...${o.head}`;
             let v: any;
@@ -281,7 +287,7 @@ async function githubDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOp
             if (range.kind === "since" && v?.merge_base_commit?.sha !== range.sha) throw ghError("not_allowed", "GitHub's copy can't compare versions from before a force push.");
             files.push(...(Array.isArray(v?.files) ? v.files : []).map(githubFileOf));
         }
-        got = { files, more };
+        got = { files, more, ...(mergeBase ? { mergeBase } : {}) };
         cache?.set(key, got);
     }
     let files = got.files;
@@ -297,7 +303,7 @@ async function githubDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOp
         repo: t.repo,
         number,
         head: o.head,
-        base: range.kind === "all" ? info.base : range.sha,
+        base: range.kind === "all" ? (got.mergeBase ?? info.base) : range.sha,
         range,
         source: "github",
         why,

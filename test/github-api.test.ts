@@ -239,6 +239,15 @@ test("a job's log: escape codes out, the last lines, an expired one said so; a s
     expect((await f.api.checkLog(T, "status:lint").catch((x) => x)).code).toBe("invalid");
 });
 
+test("the API's own refusals are GitHub failures the watch and the diff act on", async () => {
+    const { isGhError } = await import("../src/github/gh");
+    const f = fake();
+    const bad = await f.api.pr({ cwd: "/x", repo: "not a repo" }, 1).catch((x) => x);
+    expect(isGhError(bad) && bad.code).toBe("invalid");
+    const gone = await githubApi({ gh: async () => ok({ repository: { pullRequest: null } }) }).probe(T, 9).catch((x) => x);
+    expect(isGhError(gone) && gone.code).toBe("not_found");
+});
+
 test("gh's failures as codes the window acts on", () => {
     expect(classify("To get started with GitHub CLI, please run:  gh auth login").code).toBe("sign_in");
     expect(classify("gh: API rate limit exceeded for user (HTTP 403)").code).toBe("rate_limited");
