@@ -18,6 +18,7 @@ import { Engine, RpcError, type EngineClient, type EngineOptions } from "./engin
 import { parseInput } from "../browser/interact";
 import type { BrowserInput, ClientMessage, Method, ServerEvent, ServerMessage } from "./protocol";
 import { redact, registerSecret } from "../util/redact";
+import { errorProblem } from "../util/problems";
 import { encodeBrowserFrame, encodeSimulatorFrame } from "./browser-wire";
 import { attachDesktopHost, detachDesktopHost, type DesktopHost } from "../browser/host";
 import { wireReplacer } from "./timeline";
@@ -349,7 +350,11 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                     reply = { id: msg.id, result: result ?? null };
                 } catch (e) {
                     const err = e as Error;
-                    if (!(e instanceof RpcError)) log(`error in ${msg.method}: ${redact(err?.stack ?? String(e))}`);
+                    // Not something it meant to say to the window: a fault of its own.
+                    if (!(e instanceof RpcError)) {
+                        log(`error in ${msg.method}: ${redact(err?.stack ?? String(e))}`);
+                        o.problem?.(errorProblem(e, msg.method));
+                    }
                     reply = { id: msg.id, error: { message: redact(err?.message ?? String(e)), code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined, ...(e instanceof RpcError ? e.data : undefined) } };
                 }
                 if (!notification && ws.readyState === 1) {

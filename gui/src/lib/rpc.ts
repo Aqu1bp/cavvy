@@ -4,6 +4,7 @@
 
 import type { Method, ParamsOf, ResultOf, ServerEvent, ServerMessage } from "@shared/protocol";
 import { decodeBrowserFrame, decodeSimulatorFrame, type BrowserImageFrame, type SimulatorImageFrame } from "../../../src/server/browser-wire";
+import { reportProblem } from "./problems";
 import { RequestAges } from "./request-age";
 
 export interface Credentials {
@@ -235,7 +236,7 @@ export class Rpc {
                 try {
                     fn(msg.event);
                 } catch (e) {
-                    console.error(e);
+                    reportProblem(e, "Server event");
                 }
             }
             return;

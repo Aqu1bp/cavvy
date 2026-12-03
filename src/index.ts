@@ -11,6 +11,7 @@
 //   cavvy gui | serve          the desktop/browser GUI (see src/server/)
 //   cavvy servers …            servers Cavvy runs on, reached over SSH (see src/servers/)
 //   cavvy host …               what such a server runs (started by `servers`, not by hand)
+//   cavvy problems             what Cavvy noticed going wrong (see src/util/problems.ts)
 
 import { basename, dirname, join, resolve } from "path";
 import { existsSync, readFileSync } from "fs";
@@ -64,6 +65,7 @@ ${bold("Usage")}
   ${APP_NAME} servers add <name> <user@host>   set Cavvy up on a server you reach with ssh (${APP_NAME} servers --help)
   ${APP_NAME} --server <name>[:<folder>]   the terminal app, running on that server
   ${APP_NAME} gui --server <name>          that server's GUI in your browser
+  ${APP_NAME} problems                     what went wrong in Cavvy itself, from the log it keeps here (${APP_NAME} problems --help)
 
 ${bold("Options")}
   -p, --print                    non-interactive: print the response and exit
@@ -697,6 +699,8 @@ async function main() {
     const installDir = dirname(import.meta.dir);
     const env = loadCavvyEnv([join(cavvyHome(), ".env"), join(installDir, ".env")]);
     const sub = argv[0];
+    // Reads a file, or a server's: no keys, and its own --server.
+    if (sub === "problems") process.exit(await (await import("./problems-cli")).problemsCommand(argv.slice(1)));
     // What a server runs for others keeps its keys in the 0600 file: a keyring there is only reachable while someone
     // is signed in to the machine, and this runs when nobody is. Decided before the first key is looked up.
     if (sub === "host") process.env.CAVVY_NO_KEYCHAIN ??= "1";
