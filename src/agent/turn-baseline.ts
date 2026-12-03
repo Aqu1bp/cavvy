@@ -1190,11 +1190,25 @@ export async function transportBaseline(o: {
         // again): from the files of the commit it was made on.
         if (also) {
             const since = await treeDiff(also.root, at);
+            // (The turn's own commits under it, which the folder has made again: what they changed is the folder's to say.)
+            let first = also.root;
+            for (let n = 0; n < 4096 && madeFrom.has(first); n++) first = madeFrom.get(first)!;
+            const under = first === also.root ? undefined : await treeDiff(first, also.root);
+            const same = also.paths.filter((p) => !since.has(p) && !under?.has(p));
+            const tip = same.length ? await entriesAt(o.root, at, same, o.deadline, o.pin) : new Map<string, Entry>();
             for (const p of also.paths) {
                 const d = since.get(p);
-                if (!d) continue;
-                changed.set(p, d);
-                held.set(p, d.old);
+                held.delete(p);
+                changed.delete(p);
+                if (under?.has(p)) {
+                    if (!d) continue;
+                    changed.set(p, d);
+                    held.set(p, d.old);
+                    continue;
+                }
+                // Else from the file as the turn began: less what was uncommitted in it then, and none where a commit on top took the change out again.
+                changed.set(p, d ?? { path: p, old: tip.get(p), now: tip.get(p) });
+                if (baseline.has(p)) held.set(p, await heldOn(at, p, also.root, baseline.get(p)!.entry));
             }
         }
         leaves.push({ at, root, changed, held, before });

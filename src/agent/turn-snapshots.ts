@@ -230,16 +230,19 @@ function overridden(parts: readonly { id?: number; over?: TurnOwn["over"] }[]): 
  * begins (`under`: the commit being merged then; `rebasing`: a rebase is). The files Git couldn't merge are all those
  * since it stopped: one settled and staged in a turn between is no longer in Git's list, and is the stop's still.
  */
-function stopsCarried(before: SnapshotTurn | undefined, under: string | undefined, rebasing: boolean): Pick<SnapshotTurn, "mergeAtStart" | "rebaseAtStart" | "stuckAtStart"> {
+function stopsCarried(before: SnapshotTurn | undefined, under: string | undefined, rebasing: boolean, unmerged?: readonly string[]): Pick<SnapshotTurn, "mergeAtStart" | "rebaseAtStart" | "stuckAtStart"> {
     const all = (...lists: (readonly string[] | undefined)[]) => [...new Set(lists.flatMap((l) => l ?? []))].slice(0, MAX_UNMERGED);
     const merging = before?.merging && under === before.merging.with ? before.merging : undefined;
     const same = merging && before!.mergeAtStart?.with === merging.with ? before!.mergeAtStart : undefined;
     const stopped = before && (before.rebasing || (before.rebaseAtStart && !before.concludes)) && rebasing;
+    // The files in conflict it left (one cut short: was left), less those settled since (`unmerged`: Git's list as this one begins).
+    const was = before?.stuck ? { ...before.stuck, turn: before.id } : before && !before.end ? before.stuckAtStart : undefined;
+    const paths = was?.paths.filter((p) => !unmerged || unmerged.includes(p)) ?? [];
     return {
         ...(merging ? { mergeAtStart: { head: merging.head, with: merging.with, unmerged: all(same?.unmerged, merging.unmerged), since: merging.since ?? before!.id } } : {}),
         ...(stopped ? { rebaseAtStart: { since: before!.rebaseAtStart?.since ?? before!.id, unmerged: all(before!.rebaseAtStart?.unmerged, before!.rebasing?.unmerged) } } : {}),
         // (Whatever became of the merge or rebase since: a file is taken so only while it's still as that turn left it.)
-        ...(before?.stuck ? { stuckAtStart: { ...before.stuck, turn: before.id } } : {}),
+        ...(was && paths.length ? { stuckAtStart: { ...was, paths } } : {}),
     };
 }
 
@@ -1438,7 +1441,9 @@ export class TurnSnapshots {
                 : await readReflogEntries(gitDir, { ranges: [{ start: start.reflog, end: end.reflog, span: [turn.startedAt, turn.endedAt ?? turn.startedAt] as const }], onUnread: () => (unread = true) });
             // A merge under way that moved no branch has no entry: one the turn began, or one of the turn before's gone since.
             const began = turn.merging?.began ? turn.merging : undefined;
-            const gone = turn.mergeAtStart && turn.merging?.with !== turn.mergeAtStart.with ? turn.mergeAtStart : undefined;
+            // (Not one quit with its conflicts unsettled: what it merged is in the folder still.)
+            const quitMerge = !!turn.stuck && !turn.merging && !turn.concludes;
+            const gone = turn.mergeAtStart && turn.merging?.with !== turn.mergeAtStart.with && !quitMerge ? turn.mergeAtStart : undefined;
             const classified = entries.length || began || gone ? await classifyReflogMoves(start.root, entries, deadline, undefined, { began, gone, stopped: turn.rebasing }) : undefined;
             if (classified?.unread) unread = true;
             // (A reset that only went back down the turn's own commits brought nothing in: but it left them.)
@@ -1511,7 +1516,8 @@ export class TurnSnapshots {
                         mine = new Set((await diffTreeEntries(start.root, root, under, deadline, undefined, () => (unread = true))).keys());
                     }
                     for (const [p, e] of sided) {
-                        if (mine.has(p)) continue;
+                        // (Nor one in conflict as it began: that began as the commit HEAD was on then has it.)
+                        if (mine.has(p) || sidedStart.has(p)) continue;
                         baseline.set(p, { entry: e, fromCommit: true });
                         conflicts = conflicts.filter((c) => c !== p);
                     }
@@ -1865,6 +1871,9 @@ export class TurnSnapshots {
         if (!unrecorded) for (const t of this.turns.values()) before = t;
         const under = gitDir && (unrecorded || before?.merging) ? await mergeHeadOf(gitDir) : undefined;
         const rebasing = !!gitDir && (!!unrecorded || !!before?.rebasing || !!(before?.rebaseAtStart && !before.concludes)) && (await rebaseUnderWay(gitDir)) !== undefined;
+        // The files it left in conflict that are in conflict still (Git is asked only where it left some).
+        const prior = unrecorded ?? before;
+        const unmerged = captured.root && prior && (prior.stuck ?? this.stopsAt.get(prior)?.stuck ?? (prior.end ? undefined : prior.stuckAtStart)) ? await this.unmergedIn(captured.root, Date.now() + 5000).catch(() => undefined) : undefined;
         if (closing) await this.finish(closing);
         if (this.stopped) return;
         // What the turn before worked in is that turn's, not part of this one's start.
@@ -1872,8 +1881,8 @@ export class TurnSnapshots {
         delete captured.alsoHere;
         delete captured.ownEdits;
         delete captured.notOurs;
-        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured, ...stopsCarried(closing ?? before, under, rebasing) };
-        if (unrecorded && unrecorded !== closing) this.owed.set(unrecorded.id, { to: id, under, rebasing });
+        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured, ...stopsCarried(closing ?? before, under, rebasing, unmerged) };
+        if (unrecorded && unrecorded !== closing) this.owed.set(unrecorded.id, { to: id, under, rebasing, unmerged });
         this.persist(this.active);
         this.listenForWarming();
     }
@@ -2035,7 +2044,7 @@ export class TurnSnapshots {
     /** Turns that have ended and aren't recorded yet (close, finish), oldest first. */
     private unrecorded = new Map<number, SnapshotTurn>();
     /** By such a turn: the one begun meanwhile (`to`), and what was under way as it began (stopsCarried). */
-    private owed = new Map<number, { to: number; under?: string; rebasing: boolean }>();
+    private owed = new Map<number, { to: number; under?: string; rebasing: boolean; unmerged?: string[] }>();
 
     private async finish(turn: SnapshotTurn) {
         try {
@@ -2047,7 +2056,7 @@ export class TurnSnapshots {
             this.owed.delete(turn.id);
             const next = owed && (this.active?.id === owed.to ? this.active : this.unrecorded.get(owed.to));
             if (next && !this.stopped) {
-                Object.assign(next, stopsCarried(turn, owed.under, owed.rebasing));
+                Object.assign(next, stopsCarried(turn, owed.under, owed.rebasing, owed.unmerged));
                 if (next === this.active && (next.mergeAtStart || next.rebaseAtStart || next.stuckAtStart)) this.persist(next);
             }
         }
@@ -2106,7 +2115,8 @@ export class TurnSnapshots {
         // The files in conflict as it ends: told as the commit HEAD is on has them (computeSpan), and said by name
         // where they came to be so in this turn.
         if (to && stops.stuck && this.hasReflogTracking(turn)) turn.stuck = stops.stuck;
-        const fresh = turn.stuck?.paths.filter((p) => !turn.stuckAtStart?.paths.includes(p)) ?? [];
+        // (HEAD elsewhere: another stop, on the same file or not.)
+        const fresh = turn.stuck?.paths.filter((p) => turn.stuckAtStart?.head !== turn.stuck!.head || !turn.stuckAtStart.paths.includes(p)) ?? [];
         if (began && changes?.length && !(turn.merging && !turn.merging.unmerged.length && this.hasReflogTracking(turn))) captured.notes.push(fresh.length && turn.merging ? noteConflict(fresh) : NOTE_UNFINISHED_MERGE);
         // So with a rebase stopped part-way (on a conflict, to edit) that went on during the turn.
         const rebasing = changes?.length && to ? stops.rebase : undefined;
