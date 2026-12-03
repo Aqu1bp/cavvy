@@ -111,7 +111,7 @@ const host: GuideHost = {
     async complete(_cwd, req) {
         started = Date.now();
         metrics.promptChars = req.prompt.length + req.system.length;
-        writeFileSync(join(out, `${repo.replace("/", "_")}-${number}.prompt.txt`), `${req.system}\n\n----\n\n${req.prompt}`);
+        writeFileSync(join(out, `${repo.replace("/", "_")}-${number}.prompt.txt`), `${req.system}\n\n----\n\n${req.prompt}`, { mode: 0o600 });
         const env = { ...process.env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } as Record<string, string | undefined>;
         for (const k of Object.keys(env)) if (/^CLAUDE_CODE_(ENTRYPOINT|SESSION|MESSAGING|CHILD|EXECPATH)|^CLAUDECODE$|^CLAUDE_PID$|^CLAUDE_EFFORT$/.test(k)) delete env[k];
         const args = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--tools", "", "--disable-slash-commands", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", req.system, "--model", model, ...(partial ? ["--include-partial-messages"] : [])];

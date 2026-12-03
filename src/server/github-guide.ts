@@ -6,7 +6,7 @@ import { readFile, stat } from "fs/promises";
 import { dirname, join } from "path";
 import { agentCli } from "../backends/defs";
 import type { GuideHost, GuideModel, GuideRpc, MakeGuideRpc } from "../github/guide-contract";
-import { DiffIndex, GUIDE_BUDGET, GUIDE_MAX_TOKENS, GUIDE_SYSTEM, GuideLineReader, guidePrompt, parseGitattributes, selectInput, type GuideLine } from "../github/guide";
+import { DiffIndex, GUIDE_BUDGET, GUIDE_FILE_CAP, GUIDE_MAX_TOKENS, notWritten, GUIDE_SYSTEM, GuideLineReader, guidePrompt, parseGitattributes, selectInput, type GuideLine } from "../github/guide";
 import { GuideStore } from "../github/guide-store";
 import type { GhGuide, GhGuideState, GhGuideStop, GhPrFile, GhTarget } from "../github/types";
 
@@ -172,16 +172,20 @@ class GuideWriter implements GuideRpc {
         let firstStop: number | undefined;
         let modelStarted = 0;
         try {
-            const [pr, diff, commits, attrs] = await Promise.all([
+            // Stop and the time limit end it at once, even while GitHub is read or if the model is slow to notice.
+            const aborted = new Promise<never>((_, reject) => job.ctrl.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+            aborted.catch(() => {});
+            const [pr, diff, commits, attrs] = await Promise.race([aborted, Promise.all([
                 this.host.api.pr(t, job.number),
                 this.host.api.prDiff(t, job.number, { head: job.head }),
                 this.host.api.prCommits(t, job.number).catch(() => []),
                 repoRoot(job.cwd).then((root) => readFile(join(root, ".gitattributes"), "utf8")).catch(() => ""),
-            ]);
+            ])]);
             const rules = parseGitattributes(attrs);
-            const files = await this.fillDeferred(t, job, diff.files);
+            const files = await Promise.race([aborted, this.fillDeferred(t, job, diff.files, rules)]);
             const input = selectInput(files, rules);
-            const index = new DiffIndex(files, new Set(input.files.filter((e) => e.skip).map((e) => e.file.path)));
+            const skipped = (budget: boolean) => new Set(input.files.filter((e) => e.skip && (e.skip === "budget") === budget).map((e) => e.file.path));
+            const index = new DiffIndex(files, skipped(false), skipped(true));
             const prompt = guidePrompt(pr, commits, input);
             const take = (l: GuideLine) => {
                 if (l.kind === "overview") {
@@ -203,9 +207,6 @@ class GuideWriter implements GuideRpc {
             }, ms);
             job.ctrl.signal.throwIfAborted();
             modelStarted = Date.now();
-            // Stop and the time limit end it here even if the provider is slow to notice the signal.
-            const aborted = new Promise<never>((_, reject) => job.ctrl.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
-            aborted.catch(() => {});
             const res = await Promise.race([aborted, this.host.complete(job.cwd, {
                 system: GUIDE_SYSTEM,
                 prompt,
@@ -270,15 +271,17 @@ class GuideWriter implements GuideRpc {
      * The hunks of files the diff left out for its size (`deferred`), smallest first, as many as the model could be
      * shown: one request each.
      */
-    private async fillDeferred(t: GhTarget, job: Job, files: GhPrFile[]): Promise<GhPrFile[]> {
-        const want = files.filter((f) => f.deferred && !f.hunks.length).sort((a, b) => a.added + a.removed - (b.added + b.removed));
+    private async fillDeferred(t: GhTarget, job: Job, files: GhPrFile[], rules: ReturnType<typeof parseGitattributes>): Promise<GhPrFile[]> {
+        const written = files.filter((f) => !notWritten(f.path, rules));
+        const want = written.filter((f) => f.deferred && !f.hunks.length).sort((a, b) => a.added + a.removed - (b.added + b.removed));
         if (!want.length) return files;
-        let left = GUIDE_BUDGET - files.reduce((n, f) => n + f.hunks.reduce((m, h) => m + h.lines.reduce((k, l) => k + l.text.length + 8, 0), 0), 0);
+        // What the files already here will take of the budget, each at most its cap.
+        let left = GUIDE_BUDGET - written.reduce((n, f) => n + Math.min(GUIDE_FILE_CAP, f.hunks.reduce((m, h) => m + h.lines.reduce((k, l) => k + l.text.length + 8, 0), 0)), 0);
         const got = new Map<string, GhPrFile>();
         for (const f of want) {
             // About 60 characters a changed line, with its context.
-            if (left <= 0) break;
-            left -= Math.min((f.added + f.removed) * 60, 20_000);
+            if (left <= 0 || job.ctrl.signal.aborted) break;
+            left -= Math.min((f.added + f.removed) * 60, GUIDE_FILE_CAP);
             const one = await this.host.api.prDiff(t, job.number, { head: job.head, path: f.path }).catch(() => undefined);
             const full = one?.files.find((o) => o.path === f.path);
             if (full?.hunks.length) got.set(f.path, full);

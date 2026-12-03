@@ -154,3 +154,24 @@ test("spots are checked on the diff: unknown paths dropped, lines outside it lef
     expect(s).toEqual({ id: "s2", title: "T", why: "W", spots: [{ path: "src/a.ts", start: 10, end: 11 }, { path: "src/new.ts" }] });
     expect(idx.rest([s])).toEqual(["src/gone.ts", "big/gen.ts"]);
 });
+
+test("a secret is redacted before a line is cut, and in file names", () => {
+    const secret = "sk-test-abcdefghijklmnopqrstuvwxyz0123456789";
+    registerSecret(secret, "test key");
+    try {
+        const f = file(`src/${secret}.ts`, [[1, 1]]);
+        f.hunks[0]!.lines[0]!.text = `${"x".repeat(390)}${secret}`;
+        const { text } = fileText(f);
+        expect(text).not.toContain(secret.slice(0, 10));
+        const p = guidePrompt({ ...PR, body: `${"y".repeat(7_995)}${secret}` } as GhPrDetail, [], selectInput([f]));
+        expect(p).not.toContain(secret.slice(0, 10));
+    } finally {
+        unregisterSecret(secret);
+    }
+});
+
+test("a stop on a file left out for the budget is dropped: the model knew only its name", () => {
+    const idx = new DiffIndex([file("src/a.ts"), file("src/huge.ts")], new Set(), new Set(["src/huge.ts"]));
+    expect(idx.stop({ kind: "stop", title: "Huge", why: "", spots: [{ path: "src/huge.ts" }] }, "s1")).toBeUndefined();
+    expect(idx.rest([])).toEqual(["src/a.ts", "src/huge.ts"]);
+});

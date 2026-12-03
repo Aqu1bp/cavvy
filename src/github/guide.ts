@@ -133,18 +133,21 @@ function hunkText(h: DiffHunk): string {
     let a = h.oldStart;
     let b = h.newStart;
     for (const l of h.lines) {
-        const text = l.text.length > LINE_CAP ? `${l.text.slice(0, LINE_CAP)}…` : l.text;
-        if (l.t === "del") out.push(`${l.a ?? a}-${text}`);
-        else out.push(`${l.b ?? b}${l.t === "add" ? "+" : " "}${text}`);
+        if (l.t === "del") out.push(`${l.a ?? a}-${l.text}`);
+        else out.push(`${l.b ?? b}${l.t === "add" ? "+" : " "}${l.text}`);
         if (l.t !== "add") a = (l.a ?? a) + 1;
         if (l.t !== "del") b = (l.b ?? b) + 1;
     }
-    return out.join("\n");
+    // Redacted whole, then each line cut: a secret across the cut can't leave its start.
+    return redact(out.join("\n"))
+        .split("\n")
+        .map((line) => (line.length > LINE_CAP ? `${line.slice(0, LINE_CAP)}…` : line))
+        .join("\n");
 }
 
 function fileHeader(f: GhPrFile): string {
     const what = f.change === "renamed" && f.from ? `renamed from ${f.from}` : f.status;
-    return `=== ${f.path} (${what}, +${f.added} -${f.removed}) ===`;
+    return redact(`=== ${f.path} (${what}, +${f.added} -${f.removed}) ===`);
 }
 
 /** A file's diff as the model reads it, its first hunks up to `cap` characters, redacted. */
@@ -154,7 +157,7 @@ export function fileText(f: GhPrFile, cap = GUIDE_FILE_CAP): { text: string; cut
     let text = fileHeader(f);
     let cut = false;
     for (const [i, h] of f.hunks.entries()) {
-        const next = redact(hunkText(h));
+        const next = hunkText(h);
         // The last hunk needs no room for the note.
         const room = cap - text.length - 1 - (i === f.hunks.length - 1 ? 0 : CUT_NOTE.length);
         if (next.length > room) {
@@ -201,7 +204,8 @@ export function selectInput(files: GhPrFile[], rules: AttrRule[] = [], budget = 
         return { file };
     });
     const whole = new Map<GuideInput["files"][number], number>();
-    for (const e of out) if (!e.skip) whole.set(e, fileText(e.file, fileCap).text.length + 1);
+    // Each file's text and the blank line between it and the next, as the prompt joins them.
+    for (const e of out) if (!e.skip) whole.set(e, fileText(e.file, fileCap).text.length + 2);
     const order = [...whole.keys()].sort((x, y) => whole.get(x)! - whole.get(y)!);
     // The share: the most each file can have with all of them in the budget.
     let left = budget;
@@ -218,14 +222,15 @@ export function selectInput(files: GhPrFile[], rules: AttrRule[] = [], budget = 
     const texts = new Map<string, string>();
     left = budget;
     for (const e of order) {
-        if (left < GUIDE_MIN_SHARE) {
+        // A file that fits whole is read whatever is left; one that would be cut needs room for a useful part.
+        if (whole.get(e)! > left && left < GUIDE_MIN_SHARE) {
             e.skip = "budget";
             continue;
         }
-        const { text, cut } = fileText(e.file, Math.min(share, left));
+        const { text, cut } = fileText(e.file, Math.min(share, left - 2));
         texts.set(e.file.path, text);
         if (cut) e.cut = true;
-        left -= text.length + 1;
+        left -= text.length + 2;
     }
     return { files: out, texts, unread: out.filter((e) => e.skip === "budget").length, chars: budget - left };
 }
@@ -252,10 +257,11 @@ ${UNTRUSTED_NOTE}`;
 
 /** The request: the pull request's text, its commits and files, and the diffs read, each fenced as the author's. */
 export function guidePrompt(pr: Pick<GhPrDetail, "repo" | "number" | "title" | "body" | "author" | "base" | "head">, commits: GhPrCommit[], input: GuideInput): string {
-    const body = pr.body.length > BODY_CAP ? `${pr.body.slice(0, BODY_CAP)}\n(the rest of the description is left out)` : pr.body;
+    const whole = redact(pr.body);
+    const body = whole.length > BODY_CAP ? `${whole.slice(0, BODY_CAP)}\n(the rest of the description is left out)` : whole;
     const parts = [
-        `Pull request #${pr.number} in ${pr.repo}, by @${pr.author}: ${pr.head.ref} into ${pr.base.ref}.`,
-        untrusted(`title and description of #${pr.number} by ${pr.author}`, redact(`${pr.title}\n\n${body || "(no description)"}`)),
+        redact(`Pull request #${pr.number} in ${pr.repo}, by @${pr.author}: ${pr.head.ref} into ${pr.base.ref}.`),
+        untrusted(`title and description of #${pr.number} by ${pr.author}`, `${redact(pr.title)}\n\n${body || "(no description)"}`),
     ];
     if (commits.length) {
         const shown = commits.slice(-COMMITS_CAP);
@@ -356,8 +362,10 @@ export class DiffIndex {
     private byPath = new Map<string, GhPrFile>();
     constructor(
         readonly files: GhPrFile[],
-        /** Files the model wasn't shown: a spot there points at the file only. */
+        /** Files the model wasn't shown (lock, generated, binary): a spot there points at the file only. */
         private unread = new Set<string>(),
+        /** Files left out for the budget: the model knows only their names, so a spot there is dropped. */
+        private dropped = new Set<string>(),
     ) {
         for (const f of files) this.byPath.set(f.path, f);
         for (const f of files) if (f.from && !this.byPath.has(f.from)) this.byPath.set(f.from, f);
@@ -366,7 +374,7 @@ export class DiffIndex {
     /** `s` on the diff: a path not in it is dropped (undefined), lines not in it are left out. */
     spot(s: RawSpot): GhGuideSpot | undefined {
         const f = this.byPath.get(s.path) ?? this.byPath.get(s.path.replace(/^\.?\//, "").replace(/^[ab]\//, ""));
-        if (!f) return undefined;
+        if (!f || this.dropped.has(f.path)) return undefined;
         const spot: GhGuideSpot = { path: f.path };
         if (s.start === undefined || this.unread.has(f.path) || !f.hunks.length) return spot;
         const side = s.side ?? (f.status === "deleted" ? "old" : "new");

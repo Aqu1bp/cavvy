@@ -39,6 +39,8 @@ interface Fake {
     since?: GhPrFile[] | Error;
     dir: string;
     closed: Map<number, { state: GhPrDetail["state"]; at?: number }>;
+    /** GitHub doesn't answer, nor notice the signal. */
+    prHangs?: boolean;
 }
 
 function fake(cwd = tmp()): Fake {
@@ -56,6 +58,7 @@ function fake(cwd = tmp()): Fake {
     const api = {
         async pr(_t, n) {
             f.calls.push(`pr ${n}`);
+            if (f.prHangs) await new Promise(() => {});
             const c = f.closed.get(n);
             return { repo: "o/r", number: n, title: "Add core", body: "It adds core.", author: "kim", state: c?.state ?? "open", closedAt: c?.at, mergedAt: c?.state === "merged" ? c.at : undefined, head: { ref: "feat", sha: H1, fork: false }, base: { ref: "main", sha: BASE } } as unknown as GhPrDetail;
         },
@@ -336,4 +339,24 @@ test("once a model is chosen, 'no model' isn't shown any more", async () => {
     await rpc.write({ ...where, head: H1 });
     f.model = { ref: "anthropic:claude-haiku-5-5", name: "Claude Haiku 5.5" };
     expect(await rpc.guide({ ...where, head: H1 })).toEqual({ status: "none", model: "anthropic:claude-haiku-5-5", modelName: "Claude Haiku 5.5" });
+});
+
+test("Stop ends it while GitHub is still being read", async () => {
+    const f = fake();
+    f.prHangs = true;
+    const rpc = guideRpc(f.host);
+    await rpc.write({ ...where, head: H1 });
+    await rpc.cancel({ ...where });
+    expect(await settled(f)).toMatchObject({ status: "failed", error: { code: "cancelled" } });
+    expect(f.prompts.length).toBe(0);
+});
+
+test("a large lockfile doesn't keep deferred hand-written files from being read, and a deferred lockfile isn't fetched", async () => {
+    const f = fake();
+    f.files = [file("package-lock.json", 1, 20_000), { ...file("yarn.lock", 1, 30), hunks: [], deferred: true }, { ...file("src/huge.ts", 1, 30), hunks: [], deferred: true }];
+    f.reply = { lines: ['{"title": "Huge", "why": "", "spots": [{"path": "src/huge.ts", "start": 3, "end": 4}]}'] };
+    await guideRpc(f.host).write({ ...where, head: H1 });
+    await settled(f);
+    expect(f.calls).toContain("diff 12 all src/huge.ts");
+    expect(f.calls).not.toContain("diff 12 all yarn.lock");
 });
