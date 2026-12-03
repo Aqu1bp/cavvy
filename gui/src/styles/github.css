@@ -150,8 +150,9 @@
     display: inline-grid;
 }
 
-/* A narrow page: the list hides while one is open, with ← to go back. Files asks for more room than the rest. */
-@container gh-page (max-width: 900px) {
+/* A narrow page: the list hides while one is open, with ← to go back (so the conversation keeps its side beside
+   it). Files asks for more room than the rest. */
+@container gh-page (max-width: 1100px) {
     .gh-page[data-one="on"] .gh-list,
     .gh-page[data-one="off"] .gh-detail {
         display: none;
@@ -166,7 +167,9 @@
     .gh-back {
         display: inline-grid;
     }
+}
 
+@container gh-page (max-width: 760px) {
     .gh-new-btn {
         display: none;
     }
@@ -690,15 +693,11 @@
 
 /* ---------- the conversation and its side ---------- */
 
+/* The conversation and its side scroll apart, so the merge box at the side's foot is always in reach. */
 .gh-talk {
     display: flex;
-    align-items: flex-start;
-    gap: calc(28 * var(--sp));
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
-    padding: calc(18 * var(--sp)) calc(20 * var(--sp)) calc(40 * var(--sp));
-    scrollbar-gutter: stable;
 }
 
 .gh-talk-main {
@@ -707,29 +706,51 @@
     gap: calc(14 * var(--sp));
     flex: 1;
     min-width: 0;
+    overflow-y: auto;
+    padding: calc(18 * var(--sp)) calc(14 * var(--sp)) calc(40 * var(--sp)) calc(20 * var(--sp));
+    scrollbar-gutter: stable;
+}
+
+.gh-talk-main > * {
+    flex: none;
+    width: 100%;
     max-width: calc(820 * var(--sp));
 }
 
 .gh-side {
-    position: sticky;
-    top: 0;
     display: flex;
     flex-direction: column;
     gap: calc(16 * var(--sp));
     flex: none;
-    width: calc(248 * var(--sp));
+    width: calc(276 * var(--sp));
+    overflow-y: auto;
+    padding: calc(18 * var(--sp)) calc(16 * var(--sp)) calc(40 * var(--sp)) calc(12 * var(--sp));
 }
 
-/* Too narrow for both: the side goes under the conversation. */
+.gh-side > * {
+    flex: none;
+}
+
+/* Too narrow for both: the side goes under the conversation, and they scroll as one. */
 @container gh-detail (max-width: 700px) {
     .gh-talk {
         flex-direction: column;
-        align-items: stretch;
+        overflow-y: auto;
+    }
+
+    .gh-talk-main,
+    .gh-side {
+        flex: none;
+        width: auto;
+        overflow: visible;
+    }
+
+    .gh-talk-main {
+        padding-bottom: calc(8 * var(--sp));
     }
 
     .gh-side {
-        position: static;
-        width: auto;
+        padding: calc(8 * var(--sp)) calc(20 * var(--sp)) calc(40 * var(--sp));
     }
 }
 
@@ -907,8 +928,19 @@
     color: var(--text-3);
 }
 
-.gh-more {
+.gh-more,
+.gh-comment-head .gh-react-add {
     color: var(--text-3);
+}
+
+/* A comment's own buttons show as it's pointed at, or one of them has the keyboard. */
+.gh-comment-head :is(.gh-more, .gh-react-add) {
+    opacity: 0;
+}
+
+.gh-comment:hover > .gh-comment-head :is(.gh-more, .gh-react-add),
+.gh-comment-head :is(.gh-more, .gh-react-add):is(:focus-visible, [aria-expanded="true"]) {
+    opacity: 1;
 }
 
 .gh-body {
@@ -1122,7 +1154,8 @@
 }
 
 .gh-thread-path {
-    min-width: 0;
+    flex: 0 1 auto;
+    min-width: calc(80 * var(--sp));
     font-family: var(--font-mono);
     font-size: calc(12 * var(--sp));
 }
@@ -1138,6 +1171,7 @@
 }
 
 .gh-thread-peek {
+    flex: 1 100 0;
     min-width: 0;
     color: var(--text-3);
 }
@@ -1323,6 +1357,10 @@
     gap: calc(12 * var(--sp));
 }
 
+.gh-merge-form > .segmented {
+    align-self: flex-start;
+}
+
 .gh-merge-body,
 .gh-review-text,
 .gh-new-body {
@@ -1338,6 +1376,10 @@
 
 .gh-files {
     flex: 1;
+}
+
+.gh-files .rv-file-actions {
+    align-items: center;
 }
 
 .gh-files .rv-bar {
@@ -1498,9 +1540,17 @@
     gap: calc(6 * var(--sp));
 }
 
-.gh-tour .note-body {
-    flex: 1;
-    min-width: 0;
+.gh-tour {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    flex: none;
+    min-height: calc(34 * var(--sp));
+    padding: 0 calc(12 * var(--sp)) 0 calc(16 * var(--sp));
+    border-bottom: 1px solid var(--line);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: calc(12.5 * var(--sp));
 }
 
 /* The lines a thread or a guide's stop pointed at, as Files arrives on them. */

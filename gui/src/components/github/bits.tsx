@@ -78,11 +78,33 @@ export function Label(p: { label: GhLabel; onRemove?: () => void }) {
 const EMOJI: Record<GhReactionContent, string> = { thumbs_up: "👍", thumbs_down: "👎", laugh: "😄", hooray: "🎉", confused: "😕", heart: "❤️", rocket: "🚀", eyes: "👀" };
 const EMOJI_NAME: Record<GhReactionContent, string> = { thumbs_up: "Thumbs up", thumbs_down: "Thumbs down", laugh: "Laugh", hooray: "Hooray", confused: "Confused", heart: "Heart", rocket: "Rocket", eyes: "Eyes" };
 
-/** A comment's or a description's reactions, and the button that adds or takes back yours. */
-export function Reactions(p: { reactions: readonly GhReaction[]; onReact?: (content: GhReactionContent, on: boolean) => void }) {
+/** The button that adds a reaction, or takes back yours: in a comment's header. */
+export function React(p: { reactions: readonly GhReaction[]; onReact: (content: GhReactionContent, on: boolean) => void }) {
     const [open, setOpen] = createSignal(false);
     let anchor: HTMLButtonElement | undefined;
     const mine = (c: GhReactionContent) => Boolean(p.reactions.find((r) => r.content === c)?.viewer);
+    return (
+        <>
+            <button ref={anchor} class="icon-btn icon-btn-sm gh-react-add" aria-label="React" title="React" aria-haspopup="menu" aria-expanded={open()} onClick={() => setOpen(!open())}>
+                <SmilePlus size={14} />
+            </button>
+            <Menu label="React" class="menu gh-react-menu" open={open()} anchor={() => anchor} onClose={() => setOpen(false)} align="end" offset={4} width={228}>
+                <div class="gh-react-row">
+                    <For each={Object.keys(EMOJI) as GhReactionContent[]}>
+                        {(c) => (
+                            <button class="gh-react-pick" classList={{ on: mine(c) }} role="menuitemcheckbox" aria-checked={mine(c)} aria-label={EMOJI_NAME[c]} title={EMOJI_NAME[c]} onClick={() => (setOpen(false), p.onReact(c, !mine(c)))}>
+                                {EMOJI[c]}
+                            </button>
+                        )}
+                    </For>
+                </div>
+            </Menu>
+        </>
+    );
+}
+
+/** A comment's or a description's reactions: each takes yours, or takes it back. */
+export function Reactions(p: { reactions: readonly GhReaction[]; onReact?: (content: GhReactionContent, on: boolean) => void }) {
     return (
         <div class="gh-reactions">
             <For each={p.reactions.filter((r) => r.count > 0)}>
@@ -93,22 +115,6 @@ export function Reactions(p: { reactions: readonly GhReaction[]; onReact?: (cont
                     </button>
                 )}
             </For>
-            <Show when={p.onReact}>
-                <button ref={anchor} class="icon-btn icon-btn-sm gh-react-add" aria-label="React" title="React" aria-haspopup="menu" aria-expanded={open()} onClick={() => setOpen(!open())}>
-                    <SmilePlus size={13} />
-                </button>
-                <Menu label="React" class="menu gh-react-menu" open={open()} anchor={() => anchor} onClose={() => setOpen(false)} align="start" offset={4} width={228}>
-                    <div class="gh-react-row">
-                        <For each={Object.keys(EMOJI) as GhReactionContent[]}>
-                            {(c) => (
-                                <button class="gh-react-pick" classList={{ on: mine(c) }} role="menuitemcheckbox" aria-checked={mine(c)} aria-label={EMOJI_NAME[c]} title={EMOJI_NAME[c]} onClick={() => (setOpen(false), p.onReact!(c, !mine(c)))}>
-                                    {EMOJI[c]}
-                                </button>
-                            )}
-                        </For>
-                    </div>
-                </Menu>
-            </Show>
         </div>
     );
 }

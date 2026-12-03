@@ -493,6 +493,23 @@ function DiffViewContent(p: DiffProps) {
             setSel(undefined);
         }
     };
+    /** The comments' own box for a new one (DiffComments.box): its lines read as they are, while there's a draft. */
+    const ownBox = () =>
+        p.comments!.box!({
+            get lines() {
+                const d = draft();
+                return d ? linesIn(d.lo, d.hi) : [];
+            },
+            get label() {
+                const d = draft();
+                return d ? rangeLabel(d.lo, d.hi) : "";
+            },
+            initial: draftText,
+            autofocus: takeBoxFocus(),
+            onText: (text) => (draftText = text),
+            onCancel: () => closeDraft(true),
+            onDone: () => closeDraft(false),
+        });
     // Each row asks only whether something goes under it, and only the rows whose answer changed are told.
     const anchoredAt = createSelector(() => placed().at, (idx: number, at: ReadonlyMap<number, unknown>) => at.has(idx));
     const hasSlot = (idx: number) => anchoredAt(idx) || draftAt(idx);
@@ -507,7 +524,7 @@ function DiffViewContent(p: DiffProps) {
             </For>
             <Show when={draftAt(s.idx)}>
                 {p.comments!.box
-                    ? p.comments!.box({ lines: linesIn(draft()!.lo, draft()!.hi), label: rangeLabel(draft()!.lo, draft()!.hi), initial: draftText, autofocus: takeBoxFocus(), onText: (text) => (draftText = text), onCancel: () => closeDraft(true), onDone: () => closeDraft(false) })
+                    ? untrack(ownBox)
                     : <CommentBox label={rangeLabel(draft()!.lo, draft()!.hi)} initial={draftText} autofocus={takeBoxFocus()} onText={(text) => (draftText = text)} onSubmit={submit} onCancel={() => closeDraft(true)} />}
             </Show>
         </div>

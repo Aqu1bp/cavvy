@@ -350,7 +350,7 @@ test("the worktree picker never offers another project's worktrees while this on
     expect(items.map(text)).toEqual(["main/work/a· main checkout", "fix/work/a-wt", "New worktree…", "Work on a pull request…", "Pull requests", "Issues"]);
     // Home moved to the same path on another machine, its listing not back yet: nothing of this computer's folder.
     expect(elements(elements(picker("/work/a", a, true, "box").tree, "Popover")[0]!, "button")).toHaveLength(0);
-    expect(byClass(elements(picker("/work/a", { ...a, on: "box" }, true, "box").tree, "Popover"), "button", "menu-item")).toHaveLength(4);
+    expect(byClass(elements(picker("/work/a", { ...a, on: "box" }, true, "box").tree, "Popover"), "button", "menu-item")).toHaveLength(6);
 });
 
 test("where its server offers it, the picker's default is a new branch in a worktree of its own; the folder itself is the other choice", () => {

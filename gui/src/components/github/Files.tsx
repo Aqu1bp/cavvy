@@ -381,8 +381,12 @@ export function Files(p: {
     const threads = () => pr().threads;
     const mine = () => localDrafts(key);
     const counts = createMemo(() => threadCounts(threads()));
-    /** Lines take comments on the whole pull request's diff, with whitespace shown: the lines GitHub's own diff has. */
-    const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all" && !prefs.reviewIgnoreWhitespace;
+    /**
+     * Lines take comments on the whole pull request's diff: the lines GitHub's own diff has. With whitespace changes
+     * hidden that still holds: what's left changed is changed in GitHub's diff too, and its context lies within the
+     * same lines of it.
+     */
+    const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all";
     const send = (d: Omit<LocalDraft, "id" | "status" | "error"> & { id?: string }) => sendLocal(view, key, head(), d);
     const commentsFor = (path: string): DiffComments => {
         // The same comments in the same places keep their objects, so the viewer keeps their cards (and a reply being typed).
@@ -420,15 +424,17 @@ export function Files(p: {
                 );
             },
             box: (b) => {
-                const spot: DraftSpot | undefined = spotOf(b.lines as DiffLine[]);
+                const first: DraftSpot | undefined = spotOf(b.lines as DiffLine[]);
                 return (
                     <div class="gh-inline">
                         <DraftBox
-                            id={`draft:${key}:${path}:${spot?.side}:${spot?.startLine ?? ""}:${spot?.line}`}
+                            id={`draft:${key}:${path}:${first?.side}:${first?.startLine ?? ""}:${first?.line}`}
                             label={b.label}
                             pending={Boolean(pending())}
                             onCancel={b.onCancel}
                             onSend={(body, now) => {
+                                // The lines as picked now: a pick can be widened while the box is open.
+                                const spot = spotOf(b.lines as DiffLine[]);
                                 if (spot) send({ path, subject: "line", ...spot, body, now });
                                 b.onDone();
                             }}
@@ -580,6 +586,29 @@ export function Files(p: {
                     </button>
                 </Show>
             </header>
+            {/* The guide's stop Files is on: above what scrolls, so ← and → stay in reach. */}
+            <Show when={p.tour}>
+                {(t) => (
+                    <div class="gh-tour" role="status">
+                        <span class="truncate">
+                            <b>
+                                Stop {t().at} of {t().of}
+                            </b>{" "}
+                            · {t().title}
+                        </span>
+                        <span class="grow" />
+                        <button class="icon-btn icon-btn-sm" aria-label="Previous stop" title="Previous stop (K)" disabled={t().at <= 1} onClick={() => p.onTour?.(-1)}>
+                            <ArrowLeft size={14} />
+                        </button>
+                        <button class="icon-btn icon-btn-sm" aria-label="Next stop" title="Next stop (J)" disabled={t().at >= t().of} onClick={() => p.onTour?.(1)}>
+                            <ArrowRight size={14} />
+                        </button>
+                        <button class="link-btn" onClick={() => p.onEndTour?.()}>
+                            Done
+                        </button>
+                    </div>
+                )}
+            </Show>
             <div class="gh-files-cols" data-list={listShown() ? "on" : "off"}>
                 <Show when={listShown()}>
                     <nav class="gh-filelist" aria-label="Changed files">
@@ -639,27 +668,6 @@ export function Files(p: {
                 </Show>
                 <div ref={scroller} class="insp-body rv-body gh-files-body" aria-busy={got.loading} onScroll={onScroll}>
                     <div class="rv-notes">
-                        <Show when={p.tour}>
-                            {(t) => (
-                                <div class="note gh-tour" role="status">
-                                    <span class="note-body truncate">
-                                        <b>
-                                            Stop {t().at} of {t().of}
-                                        </b>{" "}
-                                        · {t().title}
-                                    </span>
-                                    <button class="icon-btn icon-btn-sm" aria-label="Previous stop" title="Previous stop (K)" disabled={t().at <= 1} onClick={() => p.onTour?.(-1)}>
-                                        <ArrowLeft size={14} />
-                                    </button>
-                                    <button class="icon-btn icon-btn-sm" aria-label="Next stop" title="Next stop (J)" disabled={t().at >= t().of} onClick={() => p.onTour?.(1)}>
-                                        <ArrowRight size={14} />
-                                    </button>
-                                    <button class="link-btn" onClick={() => p.onEndTour?.()}>
-                                        Done
-                                    </button>
-                                </div>
-                            )}
-                        </Show>
                         <Show when={earlier()}>
                             <div class="note selectable" data-tone="amber" role="status">
                                 <span class="note-body">Your review is on an earlier version.</span>

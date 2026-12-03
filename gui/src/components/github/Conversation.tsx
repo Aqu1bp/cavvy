@@ -14,7 +14,7 @@ import { dirOf, nameOf } from "../../lib/inspector";
 import { eventText, hunkTail, parseHunk, quoteThread, REVIEW_VERB, threadLines, threadText } from "../../lib/github-format";
 import { toast } from "../../state/app";
 import { failureOf } from "../../state/github";
-import { Body, Reactions, When, Writer } from "./bits";
+import { Body, React, Reactions, When, Writer } from "./bits";
 import { usePr } from "./context";
 
 /** What a conversation's own parts ask for: the same for a pull request's and an issue's. */
@@ -95,6 +95,9 @@ export function CommentCard(p: {
                 {p.tag}
                 <span class="grow" />
                 <Show when={!p.readOnly}>
+                    <Show when={p.onReact && !editing()}>
+                        <React reactions={p.reactions} onReact={p.onReact!} />
+                    </Show>
                     <OwnMenu canEdit={p.canEdit} canDelete={p.canDelete} url={p.url} onEdit={() => setEditing(true)} onDelete={p.onDelete} />
                 </Show>
             </header>
@@ -113,7 +116,7 @@ export function CommentCard(p: {
                 }
             >
                 <Body text={p.body} replaced={p.replaced} empty={p.empty} />
-                <Show when={p.reactions.some((r) => r.count > 0) || (p.onReact && !p.readOnly)}>
+                <Show when={p.reactions.some((r) => r.count > 0)}>
                     <Reactions reactions={p.reactions} onReact={p.readOnly ? undefined : p.onReact} />
                 </Show>
             </Show>

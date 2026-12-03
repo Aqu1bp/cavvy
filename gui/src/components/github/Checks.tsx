@@ -1,7 +1,7 @@
 // A pull request's Checks: the head commit's, failing first. A GitHub Actions job has its log (its last lines,
 // searchable), a failed one Re-run, and its workflow Re-run failed jobs.
 
-import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, Search } from "lucide-solid";
 import type { GhCheck } from "@shared/protocol";
 import { Spinner } from "../ui/bits";
@@ -89,6 +89,8 @@ function Log(p: { check: GhCheck }) {
             if (pageKeys.find === find) delete pageKeys.find;
         });
     });
+    // A log is read from its end: that's where a failure says what failed.
+    createEffect(() => log()?.log && requestAnimationFrame(() => pre && (pre.scrollTop = pre.scrollHeight)));
     const expired = () => log()?.error?.code === "not_found";
     return (
         <div class="gh-log">

@@ -558,20 +558,20 @@ function seed(): Map<number, Pr> {
     const th = (path: string, line: number, more: Partial<GhThread>, comments: GhThread["comments"], hunk: string): GhThread => ({ id: id("T"), path, subject: "line", line, side: "new", originalLine: line, diffHunk: hunk, resolved: false, outdated: false, canResolve: true, canUnresolve: true, canReply: true, comments, ...more });
     const t1 = th(
         "src/auth/saml.ts",
-        25,
+        22,
         { resolved: true, resolvedBy: "tomas" },
         [comment("sam-w", "Should the skew be configurable? Our IdP's clock has drifted by a minute before.", ago(26 * HOUR)), comment("tomas", "Made it a constant for now; #130 moves it into `config.saml`.", ago(25 * HOUR))],
-        "@@ -0,0 +1,26 @@\n+const CLOCK_SKEW_MS = 30_000;\n+\n+/** The identity provider's answer, checked: who signed in, or why it's refused. */\n+export function verifyAssertion(a: Assertion, now = Date.now()): { ok: true } | { ok: false; reason: string } {\n+    if (a.issuer !== config.saml.issuer) return { ok: false, reason: \"issuer\" };\n+    if (a.audience !== config.saml.audience) return { ok: false, reason: \"audience\" };\n+    if (a.notOnOrAfter + CLOCK_SKEW_MS < now) return { ok: false, reason: \"expired\" };",
+        "@@ -0,0 +16,7 @@\n+const CLOCK_SKEW_MS = 30_000;\n+\n+/** The identity provider's answer, checked: who signed in, or why it's refused. */\n+export function verifyAssertion(a: Assertion, now = Date.now()): { ok: true } | { ok: false; reason: string } {\n+    if (a.issuer !== config.saml.issuer) return { ok: false, reason: \"issuer\" };\n+    if (a.audience !== config.saml.audience) return { ok: false, reason: \"audience\" };\n+    if (a.notOnOrAfter + CLOCK_SKEW_MS < now) return { ok: false, reason: \"expired\" };",
     );
     const t2 = th(
         "src/auth/saml.ts",
-        38,
-        { startLine: 37 },
+        34,
+        { startLine: 33 },
         [
             comment("priya", "A user who exists but is deactivated gets a session here.\n\n```suggestion\n    const user = await findUserByEmail(assertion.email);\n    if (!user || user.deactivated) return res.status(403).json({ error: \"no account\" });\n```", ago(5 * HOUR), { reactions: reactions([["eyes", 1]]) }),
             comment("tomas", "Good catch. I'll take the suggestion and add a test.", ago(4 * HOUR)),
         ],
-        "@@ -0,0 +1,38 @@\n+        audit(\"saml.refused\", { reason: checked.reason });\n+        return res.status(401).json({ error: \"sign-in refused\" });\n+    }\n+    const user = await findUserByEmail(assertion.email);\n+    if (!user) return res.status(403).json({ error: \"no account\" });",
+        "@@ -0,0 +30,5 @@\n+        audit(\"saml.refused\", { reason: checked.reason });\n+        return res.status(401).json({ error: \"sign-in refused\" });\n+    }\n+    const user = await findUserByEmail(assertion.email);\n+    if (!user) return res.status(403).json({ error: \"no account\" });",
     );
     const t3 = th(
         "src/auth/sessions.ts",
@@ -580,7 +580,7 @@ function seed(): Map<number, Pr> {
         [comment("kim", "`via` should be required here, or every old caller silently becomes a password session.", ago(30 * HOUR)), comment("tomas", "Defaulted it and listed the callers in the description.", ago(29 * HOUR))],
         "@@ -12,7 +14,7 @@ const TTL_MS = 12 * 60 * 60 * 1000;\n export const sessions = {\n-    async create(userId: string): Promise<Session> {\n+    async create(userId: string, via?: Session[\"via\"]): Promise<Session> {",
     );
-    const t4 = th("src/auth/saml.ts", 47, {}, [{ ...comment(ME, "`//evil.example` is handled; what about `/\\\\evil.example`? Some browsers treat a backslash as a slash.", ago(40 * MIN)), pending: true }], "@@ -0,0 +1,47 @@\n+/** Where to go after signing in: only a path of ours, never another site's. */\n+export function relayTarget(state: unknown): string {\n+    if (typeof state !== \"string\" || !state.startsWith(\"/\") || state.startsWith(\"//\")) return \"/\";");
+    const t4 = th("src/auth/saml.ts", 42, {}, [{ ...comment(ME, "`//evil.example` is handled; what about `/\\\\evil.example`? Some browsers treat a backslash as a slash.", ago(40 * MIN)), pending: true }], "@@ -0,0 +40,3 @@\n+/** Where to go after signing in: only a path of ours, never another site's. */\n+export function relayTarget(state: unknown): string {\n+    if (typeof state !== \"string\" || !state.startsWith(\"/\") || state.startsWith(\"//\")) return \"/\";");
     const t5: GhThread = { ...th("README.md", undefined as unknown as number, { subject: "file", line: undefined, originalLine: undefined }, [comment("sam-w", "Worth a line on how to turn SAML on for a company (the two env vars).", ago(6 * HOUR))], ""), diffHunk: "" };
     rich.threads = [t1, t2, t3, t4, t5];
     rich.pendingReview = { id: "PRR_1", comments: 1, at: ago(40 * MIN), sha: rich.head.sha };
