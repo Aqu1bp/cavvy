@@ -93,7 +93,8 @@ export async function rewindCommand(app: App, args = "") {
     // The turn just answered is recorded a moment after its reply: waited for before the session is read, so the list
     // counts it and is the session's that's open once it's in.
     await snapshotsOf(app)?.settledSoon();
-    const messages = app.session.messages;
+    const session = app.session;
+    const messages = session.messages;
     const compacted = messages[0]?.role === "user" && messages[0].meta?.kind === "summary";
     const targets = rewindTargets(messages).reverse();
     if (!targets.length) {
@@ -119,6 +120,8 @@ export async function rewindCommand(app: App, args = "") {
         }),
     )) as number | undefined;
     if (pick === undefined) return;
+    // Shown after another dialog that switched sessions (/resume's, opened during the wait): that list isn't this session's.
+    if (app.session !== session) return void app.notice("The session changed since this was shown; nothing was rewound.", "warn");
     if (pick === -1) return undoLastRestore(app);
     const target = targets[pick]!;
     const chosen = messages[target.index];

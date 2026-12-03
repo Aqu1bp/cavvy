@@ -927,6 +927,20 @@ describe("/rewind command", () => {
         }
     });
 
+    test("/rewind's list answered after another dialog switched sessions does nothing", async () => {
+        const proj = project();
+        const a = join(proj, "a.txt");
+        const s = setup(proj, { one: [write(a, "1\n")] });
+        await s.run("one");
+        const other = setup(project(), { two: [] });
+        await other.run("two");
+        const f = fakeApp(s, proj, [(d: any) => { f.app.session = other.session; return pickLabel("one")(d); }]);
+        await rewindCommand(f.app);
+        expect(f.printed).toContain("The session changed since this was shown; nothing was rewound.");
+        expect(readFileSync(a, "utf-8")).toBe("1\n");
+        expect(rewindTargets(s.session.messages).map((t) => t.text)).toEqual(["one"]);
+    });
+
     test("in a trusted Git project, what a shell command changed is restored too, and /rewind undo puts it back", async () => {
         const proj = project();
         const { gitArgv, gitEnv } = await import("../src/util/git");
