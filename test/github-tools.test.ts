@@ -609,6 +609,7 @@ describe("what goes out and what's refused", () => {
             ["CommentOnPullRequest", { pr: 12, body: "x", path: "a.ts" }, "line must be a line number"],
             ["UpdateIssue", { issue: 4, state: "closed", reason: "duplicate" }, "needs duplicateOf"],
             ["MergePullRequest", { pr: 12, auto: false, method: "squash" }, "auto: false only turns auto-merge off"],
+            ["MergePullRequest", { pr: 12, method: "rebase", subject: "x" }, "A rebase merge keeps the commits as they are"],
             ["CommentOnPullRequest", { pr: "https://gitlab.com/a/b/pull/1", body: "x" }, "Not a pull request"],
         ] as const) {
             const r = await m.call(name, input);

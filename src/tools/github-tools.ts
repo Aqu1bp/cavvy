@@ -284,6 +284,7 @@ function issueText(issue: GhIssueDetail): string[] {
 
 type Input = Record<string, unknown>;
 const MAX_BODY = 65_536;
+const REBASE_MESSAGE = "A rebase merge keeps the commits as they are and takes no message: leave out subject and body, or pick merge or squash.";
 const MAX_TITLE = 256;
 
 const str = (v: unknown) => typeof v === "string";
@@ -363,6 +364,7 @@ function inputProblem(name: GithubToolName, i: Input): string | undefined {
             if (!optBool(i.auto) || !optBool(i.deleteBranch)) return "auto and deleteBranch are true or false.";
             if (i.auto === false && (i.method !== undefined || i.subject !== undefined || i.body !== undefined || i.deleteBranch !== undefined)) return "auto: false only turns auto-merge off: give nothing else.";
             if (i.auto === true && i.deleteBranch !== undefined) return "deleteBranch goes with a merge now: auto-merge follows the repository's setting.";
+            if (i.method === "rebase" && (i.subject !== undefined || i.body !== undefined)) return REBASE_MESSAGE;
             return textProblem("subject", i.subject, false, MAX_TITLE) ?? textProblem("body", i.body, false);
         case "CreateIssue":
             return textProblem("a title", i.title, true, MAX_TITLE) ?? textProblem("body", i.body, false) ?? (optList(i.labels) && optList(i.assignees) ? undefined : "labels and assignees are lists of names.");
@@ -744,6 +746,8 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
             if (i.auto === true && queue && (i.method !== undefined || i.subject !== undefined || i.body !== undefined)) return fail(`${pr.base.ref} merges through a merge queue, which merges its own way: leave out method, subject and body.`);
             const method = (i.method as GhMergeMethod | undefined) ?? shownFor.get(i)?.method ?? pr.merge.defaultMethod ?? pr.merge.methods[0];
             if (!method) return fail(`${pr.repo} allows no merge method for ${at}.`);
+            // Not dropped quietly: what the user was shown would go out doesn't.
+            if (method === "rebase" && (i.subject !== undefined || i.body !== undefined)) return fail(REBASE_MESSAGE);
             if (!pr.merge.methods.includes(method)) return fail(`${pr.repo} doesn't allow ${method} merges. It allows: ${pr.merge.methods.join(", ") || "none"}.`);
             const message = { ...(i.subject !== undefined ? { subject: text(i.subject) } : {}), ...(i.body !== undefined ? { body: text(i.body) } : {}) };
             if (i.auto === true) {
