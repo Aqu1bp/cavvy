@@ -372,6 +372,9 @@ await step("review: reply now, into a review, refused beside one, a line comment
     // With none pending, a line comment goes out at once, on its own.
     d = await call("github.prAction", { ...W, number: PA, action: { kind: "lineComment", path, subject: "line", line: 150, side: "new", body: `Now, on its own (${STAMP}).`, head } });
     check(!d.pendingReview && d.threads.some((t: any) => t.comments.some((c: any) => c.body.startsWith("Now, on its own") && !c.pending)), "posted at once");
+    // A file comment, which GitHub takes only through a review started and submitted.
+    d = await call("github.prAction", { ...W, number: PA, action: { kind: "lineComment", path, subject: "file", body: `On the file, now (${STAMP}).`, head } });
+    check(!d.pendingReview && d.threads.some((t: any) => t.subject === "file" && t.comments.some((c: any) => c.body.startsWith("On the file, now") && !c.pending)), "a file comment posted at once");
     const outside = await refused("github.prAction", { ...W, number: PA, action: { kind: "lineComment", path, subject: "line", line: 80, side: "new", body: "Outside.", head } });
     d = await call("github.pr", { ...W, number: PA });
     check(outside.code === "invalid" && !d.pendingReview, "outside the hunks: refused, and no empty review left");

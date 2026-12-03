@@ -94,19 +94,37 @@ test("a draft: refused for lines of an older version; a pending review started o
     expect(e).toMatchObject({ code: "invalid", message: "GitHub takes comments only on lines in its diff." });
 });
 
-test("a line comment now: a review of one, submitted; refused beside a pending review; nothing left when GitHub drops it", async () => {
-    let f = fake({ mutations: { addPullRequestReview: () => ({ pullRequestReview: { id: "PRR_1" } }), addPullRequestReviewThread: () => ({ thread: { id: "T" } }) } });
-    await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "line", line: 2, body: "now", head: HEAD });
-    expect(f.mutations().map((m) => m[0])).toEqual(["addPullRequestReview", "addPullRequestReviewThread", "submitPullRequestReview"]);
-    expect(f.mutations()[2]![1]).toEqual({ pullRequestReviewId: "PRR_1", event: "COMMENT" });
+test("a line comment now: one request, a review of one, so nothing can join it; refused beside a pending review", async () => {
+    let f = fake();
+    await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "line", startLine: 1, line: 2, side: "old", body: "now", head: HEAD });
+    expect(f.mutations()).toEqual([
+        ["addPullRequestReview", { pullRequestId: "PR_1", commitOID: HEAD, event: "COMMENT", threads: [{ path: "a.ts", line: 2, side: "LEFT", body: "now", startLine: 1, startSide: "LEFT" }] }],
+    ]);
 
     f = fake({ pending: { id: "PRR_have" } });
     const e = await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "line", line: 2, body: "now", head: HEAD }).catch((x) => x);
     expect(e.code).toBe("conflict");
     expect(f.mutations()).toEqual([]);
+    // Beside a pending review on a moved head too: the review in progress is what's in the way.
+    f = fake({ pending: { id: "PRR_have" }, head: "c".repeat(40) });
+    expect((await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "line", line: 2, body: "now", head: HEAD }).catch((x) => x)).code).toBe("conflict");
+    f = fake({ head: "c".repeat(40) });
+    expect((await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "line", line: 2, body: "now", head: HEAD }).catch((x) => x)).code).toBe("stale");
+    expect(f.mutations()).toEqual([]);
 
-    f = fake({ mutations: { addPullRequestReview: () => ({ pullRequestReview: { id: "PRR_1" } }), addPullRequestReviewThread: () => ({ thread: null }) } });
+    // A line outside GitHub's diff refuses the request: nothing lands, nothing to take back.
+    f = fake({ mutations: { addPullRequestReview: () => ({ code: 1, err: "", out: JSON.stringify({ data: { addPullRequestReview: null }, errors: [{ type: "UNPROCESSABLE", message: "Line could not be resolved" }] }) }) } });
     expect((await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "line", line: 99, body: "x", head: HEAD }).catch((x) => x)).code).toBe("invalid");
+    expect(f.mutations().map((m) => m[0])).toEqual(["addPullRequestReview"]);
+});
+
+test("a file comment now: GitHub takes none in one request, so a review of one is started, filled and submitted", async () => {
+    let f = fake({ mutations: { addPullRequestReview: () => ({ pullRequestReview: { id: "PRR_1" } }), addPullRequestReviewThread: () => ({ thread: { id: "T" } }) } });
+    await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "file", body: "the file", head: HEAD });
+    expect(f.mutations().map((m) => m[0])).toEqual(["addPullRequestReview", "addPullRequestReviewThread", "submitPullRequestReview"]);
+    expect(f.mutations()[2]![1]).toEqual({ pullRequestReviewId: "PRR_1", event: "COMMENT" });
+    f = fake({ mutations: { addPullRequestReview: () => ({ pullRequestReview: { id: "PRR_1" } }), addPullRequestReviewThread: () => ({ thread: null }) } });
+    expect((await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "file", body: "x", head: HEAD }).catch((x) => x)).code).toBe("invalid");
     expect(f.mutations().map((m) => m[0])).toEqual(["addPullRequestReview", "addPullRequestReviewThread", "deletePullRequestReview"]);
 });
 
