@@ -3,7 +3,8 @@
 // front end starts one the same way; the window's own calls and machines are state/suggestions.ts's.
 
 import type { EffortLevel, ModelSummary, SuggestionStarted, SuggestionState, StartTaskParams, StartTaskResult } from "@shared/protocol";
-import { RpcError, type Rpc } from "./rpc";
+import { RpcError } from "./rpc-error";
+import type { Rpc } from "./rpc";
 import { effortLevels, takesEffort } from "./effort";
 import { tildify } from "./format";
 
