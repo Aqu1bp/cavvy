@@ -90,6 +90,9 @@ async function undoLastRestore(app: App) {
 
 export async function rewindCommand(app: App, args = "") {
     if (args.trim() === "undo") return undoLastRestore(app);
+    // The turn just answered is recorded a moment after its reply: waited for before the session is read, so the list
+    // counts it and is the session's that's open once it's in.
+    await snapshotsOf(app)?.settledSoon();
     const messages = app.session.messages;
     const compacted = messages[0]?.role === "user" && messages[0].meta?.kind === "summary";
     const targets = rewindTargets(messages).reverse();
@@ -99,7 +102,6 @@ export async function rewindCommand(app: App, args = "") {
     }
     const history = FileHistory.for(app.session);
     const snapshots = snapshotsOf(app);
-    await snapshots?.settledSoon();
     const undoable = !!lastUndo(snapshots);
     const header: string[] = [];
     if (compacted) header.push(theme.muted("Prompts from before the last /compact can't be rewound to."));
