@@ -31,7 +31,7 @@ import type { HookConfig } from "../config/settings";
 import { backendMatcher, claudeCodeHookOutput, type HookEvent } from "../agent/hooks";
 import { homedir, tmpdir } from "os";
 import { basename, isAbsolute, join } from "path";
-import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, Usage } from "../providers/types";
+import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, StreamEvent, Usage } from "../providers/types";
 import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from "./one-off";
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
@@ -391,22 +391,25 @@ export class ClaudeCodeBackend implements AgentBackendClient {
      * no tools, settings, MCP servers or session file. Its token limit isn't
      * one Claude Code takes, so maxTokens is left to the model.
      */
-    async stream(req: ChatRequest): Promise<AssistantMessage> {
+    async stream(req: ChatRequest, onEvent?: (e: StreamEvent) => void): Promise<AssistantMessage> {
         const refused = oneOffRefusal(this.def.name, req);
         if (refused) throw refused;
         const bin = requireCli(this.def.id, CLAUDE_CLI);
+        // The answer's words as they come, only for a caller that asked: the CLI then writes a line per few words.
+        const partial = req.streamOneOff && onEvent ? ["--include-partial-messages"] : [];
         const model = req.model.id === "default" ? [] : ["--model", req.model.id];
-        const args = [...extraArgs(this.def.id), ...STREAM_ARGS, "--tools", "", "--disable-slash-commands", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", req.system, ...model];
+        const args = [...extraArgs(this.def.id), ...STREAM_ARGS, "--tools", "", "--disable-slash-commands", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", req.system, ...model, ...partial];
         // Without the CLI's own telemetry, update and flag requests: a title cost 0.77 -> 0.42 CPU-s to its answer (measured,
         // Linux, the bench's stand-in API), the same model answering. Only here: a session's CLI and the model list keep them.
         const env = { ...cliEnv(this.def.id, req.account ?? defaultAccount(this.def.id)), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
         const proc = new JsonLinesProcess(bin, args, { cwd: homedir(), env });
         const kill = () => void proc.kill();
         req.signal?.addEventListener("abort", kill, { once: true });
-        const timer = setTimeout(kill, ONE_OFF_TIMEOUT_MS);
+        const timer = setTimeout(kill, req.oneOffTimeoutMs ?? ONE_OFF_TIMEOUT_MS);
         try {
             proc.send({ type: "user", message: { role: "user", content: [{ type: "text", text: oneOffPrompt(req) }] }, parent_tool_use_id: null, session_id: "" });
             for await (const m of proc.messages()) {
+                if (partial.length && m.type === "stream_event" && m.event?.type === "content_block_delta" && m.event.delta?.type === "text_delta" && typeof m.event.delta.text === "string") onEvent!({ type: "text", text: m.event.delta.text });
                 if (m.type !== "result") continue;
                 if (m.is_error || m.subtype !== "success") throw new ProviderError(`${this.def.name}: ${cliMessage(String(m.result ?? m.subtype ?? "the request failed"))}`);
                 return oneOffAnswer(this.def.id, req.model.id, typeof m.result === "string" ? m.result : "");
