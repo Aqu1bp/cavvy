@@ -8,7 +8,6 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, FlatList, ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { DAYS, dayOf, type DayLabel } from "../../../gui/src/lib/session-order";
 import type { Row } from "../state/app";
 import { useStore } from "../state/store";
 import { SessionRow } from "../sessions/SessionRow";
@@ -24,6 +23,7 @@ import { Archive, ChevronDown, ChevronRight, Laptop, Plus, Search, Server, Setti
 import { markShown } from "../ui/perf";
 import { useToastFloor } from "../ui/Toast";
 import { useHomeRows } from "./data";
+import { homeGroups } from "./groups";
 import { SearchLayer } from "./SearchLayer";
 
 /** The bar at the bottom: its controls' height, and the space over and under them. */
@@ -81,26 +81,12 @@ const Sessions = memo(function Sessions() {
     const items = useMemo(() => {
         const f = STATUS_FILTERS.find((x) => x.id === filter.status) ?? STATUS_FILTERS[0]!;
         const list = onMachine.filter((r) => f.has(r, unread.has(r.key))).sort((a, b) => b.updatedAt - a.updatedAt);
-        const now = Date.now();
         const out: Item[] = [];
-        const group = (label: string, of: Row[], needs?: boolean) => {
-            if (!of.length) return;
-            out.push({ head: true, key: `head:${label}`, label, count: of.length, needs });
-            out.push(...of);
-        };
-        // What waits on you leads, then what's pinned; the rest by the day it last moved.
-        group(
-            "Needs you",
-            list.filter((r) => r.status === "waiting"),
-            true,
-        );
-        const rest = list.filter((r) => r.status !== "waiting");
-        const by = new Map<DayLabel, Row[]>();
-        for (const r of rest) {
-            const day = dayOf(r, now);
-            by.set(day, [...(by.get(day) ?? []), r]);
+        // What waits on you leads; the rest by the day it last moved, then what's snoozed and what's settled.
+        for (const g of homeGroups(list, Date.now())) {
+            out.push({ head: true, key: `head:${g.label}`, label: g.label, count: g.rows.length, needs: g.needs });
+            out.push(...g.rows);
         }
-        for (const day of DAYS) group(day, by.get(day) ?? []);
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [onMachine, unread, filter.status, today]);
