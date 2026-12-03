@@ -11,7 +11,7 @@ import { toastMs, type ToastAction } from "../../../gui/src/lib/toasts";
 import { Machine, type MachineKind, type Transport } from "./machine";
 import { readJson, writeJson } from "./persist";
 import { Store } from "./store";
-import { lookingAt, seeNew } from "./seen";
+import { lookingAt, noteStopped, seeNew } from "./seen";
 import { keepDraft } from "../composer/drafts";
 import { router } from "expo-router";
 
@@ -90,7 +90,10 @@ export function addMachine(id: string, name: string, kind: MachineKind, transpor
     machine.onOpen(() => {
         machine
             .call("sessions.list", { limit: 200 })
-            .then((list) => setList(id, () => list))
+            .then((list) => {
+                noteStopped(lists.get()[id] ?? [], list, list.map((x) => keyOf(id, x.id)));
+                setList(id, () => list);
+            })
             .catch(() => undefined);
         readSettings(machine);
         // A new connection is taken for one showing every session it has open: it's told which one is.
@@ -118,6 +121,7 @@ export function removeMachine(id: string) {
 function onEvent(machine: Machine, ev: ServerEvent) {
     switch (ev.type) {
         case "sessions.upsert":
+            noteStopped(lists.get()[machine.id] ?? [], [ev.session], [keyOf(machine.id, ev.session.id)]);
             setList(machine.id, (list) => {
                 const i = list.findIndex((s) => s.id === ev.session.id);
                 if (i < 0) return [ev.session, ...list];

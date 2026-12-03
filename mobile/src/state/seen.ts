@@ -47,3 +47,24 @@ export function isUnread(key: string, s: Pick<SessionSummary, "status" | "update
     const at = all[key];
     return at !== undefined && s.updatedAt > at + 1500;
 }
+
+/**
+ * Sessions the list had working (or waiting on you) that come back stopped: the machine was stopped or died while
+ * they worked, and started again. News, as a turn that ended while you were elsewhere is, even when nothing was
+ * written since you last looked (the row says "Stopped"). As the desktop's noteStopped. `keys` match `next`.
+ */
+export function noteStopped(before: readonly SessionSummary[], next: readonly SessionSummary[], keys: readonly string[]) {
+    let was: Map<string, SessionSummary> | undefined;
+    let lower: Record<string, number> | undefined;
+    const all = seen.get();
+    next.forEach((s, i) => {
+        const key = keys[i]!;
+        if (!s.stopped || s.status !== "idle" || key === looking) return;
+        was ??= new Map(before.map((x) => [x.id, x]));
+        const b = was.get(s.id);
+        if (b?.status !== "running" && b?.status !== "waiting") return;
+        const at = all[key];
+        if (at === undefined || s.updatedAt <= at + 1500) (lower ??= {})[key] = s.updatedAt - 1501;
+    });
+    if (lower) seen.set((now) => ({ ...now, ...lower }));
+}
