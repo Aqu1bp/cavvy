@@ -3723,7 +3723,7 @@ describe("table of cases — all four surfaces agree", () => {
         expect([marks(turnFull), marks(sessionFull)]).toEqual([{ "a.txt": "changed" }, { "a.txt": "changed" }]);
     });
 
-    test("131. the same, with the folder's branch ahead of the one the branch is made from, and the folder left there: the turn tells the removal as on the folder's branch, the line on the new one", async () => {
+    test("131. the same, with the folder's branch ahead of the one the branch is made from, and the folder left there: the removal is on the folder's branch, the line on the new one, in This session too", async () => {
         const { cwd, snapshots } = setupRepo({ "a.txt": "a1\na2\na3\n", "b.txt": "b1\n" });
         git(cwd, ["branch", "other"]);
         write(cwd, "a.txt", "main\na1\na2\na3\n");
@@ -3743,8 +3743,8 @@ describe("table of cases — all four surfaces agree", () => {
         // Not one piece on `second` with both: the line was never there to be taken out.
         const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["a.txt", 1, 1], ["b.txt", 1, 0]], added: 2, removed: 1, setAside: "Excludes changes from 2 branch switches." });
         expect(turnFull.files[0]!.pieces).toEqual([{ label: "On main", hunks: 1, added: 0, removed: 1 }, { label: "On second", hunks: 1, added: 1, removed: 0 }]);
-        // This session joins a turn's two where Git can take the one out of the other's start (as for two turns).
-        expect(sessionFull.files[0]!.pieces?.map((x) => [x.label, x.added, x.removed])).toEqual([["On second", 1, 1]]);
+        // This session too: a turn's own two are apart by where they are, not drawn as one on the later branch.
+        expect(sessionFull.files[0]!.pieces?.map((x) => [x.label, x.added, x.removed])).toEqual([["Turn 1, on main", 0, 1], ["Turn 1, on second", 1, 0]]);
         expect(turnFull.files[1]!.pieces?.map((x) => x.label)).toEqual(["On main"]);
     });
 

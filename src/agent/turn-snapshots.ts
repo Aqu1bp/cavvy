@@ -4127,16 +4127,18 @@ export class TurnSnapshots {
                 st.cur = next();
                 return;
             }
-            const joined = sameEntry(cur.now, old) ? { old: cur.old } : await this.join(cur.old, cur.now, old, deadline, made);
+            // A turn's own two, what it left on a branch and what it left in the folder or on another branch, are apart by
+            // where they are: joined, the one would be drawn where the other is.
+            const same = cur.turns!.includes(n);
+            const joined = same ? undefined : sameEntry(cur.now, old) ? { old: cur.old } : await this.join(cur.old, cur.now, old, deadline, made);
             if (!joined) {
-                // Apart from another turn's change: something else changed the file between the two. (A turn's own two,
-                // what it left on a branch and what it left in the folder, are apart by where they are.)
-                if (!cur.turns!.includes(n)) st.between = true;
+                // Apart from another turn's change: something else changed the file between the two.
+                if (!same) st.between = true;
                 st.done.push(cur);
                 st.cur = next();
                 return;
             }
-            st.cur = { old: joined.old, now, turns: cur.turns!.includes(n) ? cur.turns : [...cur.turns!, n], ...(on ?? {}), ...(raw ? { raw } : {}) };
+            st.cur = { old: joined.old, now, turns: [...cur.turns!, n], ...(on ?? {}), ...(raw ? { raw } : {}) };
         };
         // A file told once over several turns (TurnOwn.over) takes the place of what each of them said of it.
         const told = overridden(parts);
