@@ -9,7 +9,7 @@ import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
 const { errorProblem, formatProblems, groupProblems, parseProblems, ProblemLog, problemsFile, readProblems, sessionHash } = await import("../src/util/problems");
-const { scrub } = await import("../src/util/scrub");
+const { scrub, whole } = await import("../src/util/scrub");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { startServer } = await import("../src/server/server");
 import type { ProblemEntry, Problem } from "../src/util/problems";
@@ -62,6 +62,19 @@ describe("what's kept of a problem", () => {
     test("an ssh account on a host with a plain name, and an IPv6 address, are taken out; a stack's frame as Safari writes it isn't", () => {
         expect(scrub("dev@buildbox: Permission denied, then fe80::1c2:3ff:fe4:5 and 2001:db8:0:0:0:0:2:1 at 10:00:00")).toBe("<email>: Permission denied, then <address> and <address> at 10:00:00");
         expect(scrub("render@http://127.0.0.1:4100/assets/index.js:1:2")).toBe("render@http://127.0.0.1:4100/assets/index.js:1:2");
+        // Shortened from the start; this machine's own stays.
+        expect(scrub("connect ECONNREFUSED ::ffff:c000:201, not [::1]:4100")).toBe("connect ECONNREFUSED <address>, not [::1]:4100");
+    });
+
+    test("a long run of hex digits is an id or what a window signs in with: taken out; a commit's short name isn't", () => {
+        expect(scrub(`ws://box.test/ws?token=${"a1".repeat(32)} for machine ${"0f".repeat(16)} at 252a954c`)).toBe("ws://box.test/ws?token=<id> for machine <id> at 252a954c");
+    });
+
+    test("text is cut between two words, so a key isn't left half there and unrecognized", () => {
+        const text = `${"word ".repeat(10)}${KEY}`;
+        const cut = whole(text, text.length - 5);
+        expect(cut).toBe("word ".repeat(10));
+        expect(whole(text, text.length)).toBe(text);
     });
 
     test("a secret is taken out whole before anything is split or cut: one over two lines, one that holds the home folder", () => {
@@ -214,9 +227,23 @@ describe("what it costs when something keeps failing", () => {
         problems.record({ message: "early" });
         problems.flush();
         ready = true;
-        problems.flush();
-        problems.flush();
+        problems.drain();
+        problems.drain();
         expect(readProblems(dir).map((e) => e.message)).toEqual(["early"]);
+        // Writing what waited isn't the moment to write what's being counted: that's when it next happens, or at the end.
+        problems.record({ message: "early" });
+        problems.drain();
+        expect(readProblems(dir)).toHaveLength(1);
+        problems.flush();
+        expect(readProblems(dir).map((e) => e.n)).toEqual([undefined, undefined]);
+    });
+
+    test("a full file that can't be moved aside doesn't cost the new line", () => {
+        const l = log({ maxBytes: 200 });
+        // Another process moved it in the same instant, or something's in the way: here, a folder that isn't empty.
+        mkdirSync(join(l.dir, "problems.1.jsonl", "in-the-way"), { recursive: true });
+        for (let i = 0; i < 4; i++) l.problems.record({ message: `failure number ${i}` });
+        expect(parseProblems(readFileSync(l.file, "utf8")).map((e) => e.message)).toEqual([0, 1, 2, 3].map((i) => `failure number ${i}`));
     });
 });
 
@@ -340,6 +367,9 @@ describe("where problems come from", () => {
 
             expect(await call("problem.report", { message: "Uncaught: TypeError: x is not a function", stack: "    at click (app.js:1:2)" })).toMatchObject({ result: null });
             expect(told).toEqual([{ source: "window", message: "Uncaught: TypeError: x is not a function", stack: "    at click (app.js:1:2)" }]);
+            // About a session: given beside what's said, whatever its id looks like.
+            await call("problem.report", { message: "Sidebar: the row says idle while its session says running", session: "imported_session-7" });
+            expect(told[1]).toEqual({ source: "window", message: "Sidebar: the row says idle while its session says running", session: "imported_session-7" });
             expect((await call("problem.report", { stack: "no message" })).error.message).toBe("message must be a string");
 
             told.length = 0;
@@ -430,6 +460,7 @@ describe("the desktop app's own process", () => {
             app.windowProblem({ message: "Render: RangeError: drawn wrong\nRangeError: drawn wrong\n    at draw (cavvy://app/assets/index.js:1:2)" });
             app.windowProblem({ stack: "no message" });
             app.windowProblem(null);
+            app.windowProblem({ message: "Sidebar: the row says idle while its session says running", session: "imported_session-7" });
             // The page loaded and said it tells the app itself of what nothing caught.
             app.consoleProblem("error", "Uncaught TypeError: x is not a function", true);
             // It hasn't (its code never ran): the console's line is all there is.
@@ -443,12 +474,14 @@ describe("the desktop app's own process", () => {
                 ["main", undefined, "The server stopped (SIGKILL)"],
                 ["main", undefined, "couldn't freeze a tab: Error: no target for ~/x with [REDACTED anthropic-key]"],
                 ["window", undefined, "Render: RangeError: drawn wrong"],
+                ["window", undefined, "Sidebar: the row says idle while its session says running"],
                 ["window", undefined, "Uncaught SyntaxError: Unexpected token"],
                 ["window", undefined, "Refused to load the script 'https://example.com/x.js?auth=[REDACTED gui-token]'"],
                 ["window", "warning", "A slow thing happened"],
             ]);
             // The version is the app's to say as it starts (watchProblems, which also listens to the process: not here).
-            expect(entries.map((e) => [e.v, e.build])).toEqual([["?", undefined], ...Array.from({ length: 6 }, () => ["?", "abc123def456"])]);
+            expect(entries.map((e) => [e.v, e.build])).toEqual([["?", undefined], ...Array.from({ length: 7 }, () => ["?", "abc123def456"])]);
+            expect(entries[4]!.session).toBe(sessionHash("imported_session-7"));
             expect(entries[1]!.stack).toBe("[cavvy serve] listening on http://127.0.0.1:4100");
             expect(entries[2]!.stack).toMatch(/^\s+at /);
             // The page says what and where in one: the error's own line isn't kept twice.

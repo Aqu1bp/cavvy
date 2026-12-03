@@ -76,6 +76,7 @@ import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
 import { maskKey, redact, redactPrefix } from "../util/redact";
 import { errorProblem, type Problem } from "../util/problems";
+import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
@@ -5998,7 +5999,7 @@ export class Engine {
             case "app.update.start":
                 return await this.updates.update();
             case "problem.report":
-                this.o.problem?.({ source: "window", message: str(p.message, "message").slice(0, 16_000), stack: typeof p.stack === "string" ? p.stack.slice(0, 16_000) : undefined });
+                this.o.problem?.({ source: "window", message: whole(str(p.message, "message"), 16_000), stack: typeof p.stack === "string" ? whole(p.stack, 16_000) : undefined, session: typeof p.session === "string" ? p.session.slice(0, 200) : undefined });
                 return null;
             default:
                 throw new RpcError(`Unknown method ${String(method)}`, "unknown_method");

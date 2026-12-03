@@ -21,13 +21,14 @@ page.dispatchEvent(event("unhandledrejection", { reason: "just words" }));
 page.dispatchEvent(event("error", { error: null, message: "ResizeObserver loop completed with undelivered notifications." }));
 // Told before there's a server to tell: it waits. Then the connection is there, and down again for the first told.
 let down = true;
-const send = async (p: unknown) => {
+const send = (p: unknown) => {
     if (down) {
         down = false;
         told.push("refused");
-        throw new Error("Not connected");
+        return false;
     }
     told.push({ server: p });
+    return true;
 };
 problemsToServer(send);
 await new Promise((r) => setTimeout(r, 10));

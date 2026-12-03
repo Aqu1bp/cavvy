@@ -17,8 +17,6 @@ import { app, awayMachine, handleFor, rpc, rpcFor } from "../state/app";
 export const ROW_DISAGREES_MS = 10_000;
 
 export interface RowFacts {
-    /** The session's id: kept as its hash, as everywhere in the log. */
-    id: string;
     row: string;
     session: string;
     /** How long they've disagreed, at least. */
@@ -35,7 +33,7 @@ export interface RowFacts {
 
 /** What's kept: what disagrees, then what each hop says. */
 export function rowProblem(f: RowFacts): string {
-    const lines = [`the row says ${f.row} while session ${f.id} says ${f.session}`, `for ${f.seconds} s or more, on ${f.on}`];
+    const lines = [`the row says ${f.row} while its session says ${f.session}`, `for ${f.seconds} s or more, on ${f.on}`];
     if (f.rowIsThere !== undefined) lines.push(`the row is that machine's: ${f.rowIsThere ? "yes" : "no"}`);
     lines.push(`that machine's own list says: ${f.there === undefined ? "no answer" : (f.there ?? "not listed")}`);
     if (f.held) lines.push(`this computer's Cavvy holds: ${f.held.status ?? "not listed"} (server ${f.held.link})`);
@@ -45,54 +43,62 @@ export function rowProblem(f: RowFacts): string {
 const ASK_MS = 5000;
 const asked = <T>(p: Promise<T>): Promise<T | undefined> => Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => setTimeout(r, ASK_MS))]);
 
+const rowOf = (id: string) => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id);
+
 /**
  * What the row of the session on screen says and what the session says, while they differ. Not while the session's
  * own connection is down (what it last said isn't how it is), nor while this computer asks the user something for a
  * server's session: its row says "waiting" on purpose then, which the server doesn't know (lib/lent.ts).
  */
-function differing(id = app.activeId): { id: string; row: string; session: string } | undefined {
+function differing(): { id: string; row: string; session: string } | undefined {
+    const id = app.activeId;
     const h = handleFor(id);
     const session = h?.ready() ? h.view.state.status : undefined;
-    const row = id && session && !far.asks?.(id) ? app.sessions.find((s) => s.id === id) : undefined;
-    return row && row.status !== session ? { id: id!, row: row.status, session: session! } : undefined;
+    const row = id && session && !far.asks?.(id) ? rowOf(id)?.status : undefined;
+    return row && row !== session ? { id: id!, row, session: session! } : undefined;
 }
 
-/** The row of session `id` and the session have disagreed for ROW_DISAGREES_MS: ask each hop what it holds, and keep it. */
-export async function rowDisagrees(id: string): Promise<void> {
-    const was = differing(id);
-    const machineOfRow = app.sessions.find((s) => s.id === id)?.machine;
-    if (!was) return;
+/** Counts each time what differs changes (it's the same again, another session, other words): what was found out about the one before isn't about this one. */
+let turn = 0;
+
+/** A row and its session have said these different things for ROW_DISAGREES_MS: ask each hop what it holds, and keep it. */
+async function rowDisagrees(was: { id: string; row: string; session: string }): Promise<void> {
+    const { id } = was;
+    const mine = turn;
     const on = awayMachine(id) || undefined;
     // In a window on this computer, a row and a session say which machine they're on the same way.
     const here = machine === undefined;
+    const rowIsThere = rowOf(id)?.machine === on;
     const [lists, overview] = await Promise.all([
         asked(Promise.all([rpcFor(id).call("sessions.list", { limit: 300 }), rpcFor(id).call("sessions.list", { limit: 300, archived: true })])),
         here && on ? asked(rpc.call("servers.overview", {})) : undefined,
     ]);
+    // Asking took a moment: what was asked about is only still so if nothing moved meanwhile.
+    if (mine !== turn) return;
     const server = overview?.machines.find((m) => m.name === on);
-    // Asking took a moment: only if nothing moved meanwhile is what was asked about what's still so.
-    const still = differing(id);
-    if (app.activeId !== id || still?.row !== was.row || still.session !== was.session) return;
     reportProblem(
         rowProblem({
-            ...was,
+            row: was.row,
+            session: was.session,
             seconds: ROW_DISAGREES_MS / 1000,
             on: on || (!here && awayMachine(id) === undefined) ? "a server" : "this computer",
-            ...(here ? { rowIsThere: machineOfRow === on } : {}),
+            ...(here ? { rowIsThere } : {}),
             there: lists && (lists.flat().find((s) => s.id === id)?.status ?? null),
             ...(server ? { held: { status: server.sessions.find((s) => s.id === id)?.status ?? null, link: server.state } } : {}),
         }),
         "Sidebar",
+        id,
     );
 }
 
 createRoot(() => {
-    /** The session on screen, while its row says something else than it does. */
-    const differs = createMemo(() => differing()?.id);
+    /** The session on screen and what it and its row say, while they say different things. */
+    const differs = createMemo(differing, undefined, { equals: (a, b) => a?.id === b?.id && a?.row === b?.row && a?.session === b?.session });
     createEffect(() => {
-        const id = differs();
-        if (!id) return;
-        const timer = setTimeout(() => void rowDisagrees(id), ROW_DISAGREES_MS);
+        const now = differs();
+        turn++;
+        if (!now) return;
+        const timer = setTimeout(() => void rowDisagrees(now), ROW_DISAGREES_MS);
         onCleanup(() => clearTimeout(timer));
     });
 });

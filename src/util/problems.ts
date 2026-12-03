@@ -144,6 +144,15 @@ export class ProblemLog {
                 c.held = 0;
             }
             if (this.dropped) this.append(this.tooMany(this.o.now?.() ?? Date.now()));
+            this.drain();
+        } catch {
+            // not kept
+        }
+    }
+
+    /** Writes what waited for somewhere to be written, now that there may be. Nothing else: no file where nothing waited. */
+    drain(): void {
+        try {
             const file = this.waiting.length ? this.o.file() : undefined;
             if (file) this.put(file, "");
         } catch {
@@ -232,9 +241,15 @@ export class ProblemLog {
         } catch {
             // the first line
         }
-        // Two processes at the limit together could each move the file, and the second lose the first's: it takes
-        // both failing in the same instant, and loses old lines, not new ones.
-        if (size && size + Buffer.byteLength(text) > (this.o.maxBytes ?? MAX_BYTES)) renameSync(file, olderFile(file));
+        // Two processes at the limit together could each move the file, and the second lose what the first moved: it
+        // takes both failing in the same instant, and loses old lines, not new ones.
+        if (size && size + Buffer.byteLength(text) > (this.o.maxBytes ?? MAX_BYTES)) {
+            try {
+                renameSync(file, olderFile(file));
+            } catch {
+                // another process moved it just now: this line starts the new one with its
+            }
+        }
         appendFileSync(file, text, { mode: 0o600 });
         this.waiting = [];
     }

@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { errorProblem, ProblemLog, problemsFile, type Problem } from "../../src/util/problems";
 import { registerSecret } from "../../src/util/redact";
-import { NOT_A_PROBLEM } from "../../src/util/scrub";
+import { NOT_A_PROBLEM, whole } from "../../src/util/scrub";
 
 let version = "?";
 let build: string | undefined;
@@ -36,6 +36,7 @@ const log = {
         }
     },
     flush: () => made?.flush(),
+    drain: () => made?.drain(),
 };
 
 /**
@@ -46,13 +47,14 @@ const log = {
 export function problemsReady(token: unknown, id: unknown) {
     if (typeof token === "string") registerSecret(token, "gui-token");
     if (typeof id === "string" && /^[0-9a-z][0-9a-z.-]{5,60}$/.test(id)) build = id;
-    log.flush();
+    log.drain();
 }
 
 /** Something of the app's own went wrong: printed as before, and kept. */
 export function problem(message: string, e?: unknown) {
-    console.error(`[cavvy] ${message}${e instanceof Error ? `: ${e.stack ?? e.message}` : e === undefined ? "" : `: ${String(e)}`}`);
-    log.record(e === undefined ? { message } : { ...errorProblem(e, message) });
+    const p = e === undefined ? { message } : errorProblem(e, message);
+    console.error(`[cavvy] ${p.message}${p.stack ? `\n${p.stack}` : ""}`);
+    log.record(p);
 }
 
 /** Kept without a word: what's already been printed, or is the page's to say. */
@@ -62,10 +64,10 @@ export function record(p: Problem) {
 
 /** What the window told the app went wrong in its code (gui/src/lib/problems.ts). */
 export function windowProblem(p: unknown) {
-    const v = p as { message?: unknown; stack?: unknown } | null;
+    const v = p as { message?: unknown; session?: unknown } | null;
     if (!v || typeof v.message !== "string") return;
     console.error(`[gui problem] ${v.message.split("\n", 1)[0]}`);
-    log.record({ source: "window", message: v.message.slice(0, 16_000), stack: typeof v.stack === "string" ? v.stack.slice(0, 16_000) : undefined });
+    log.record({ source: "window", message: whole(v.message, 16_000), ...(typeof v.session === "string" ? { session: v.session.slice(0, 200) } : {}) });
 }
 
 /**
@@ -88,7 +90,7 @@ export function watchProblems(appVersion: string) {
     version = appVersion;
     process.on("uncaughtExceptionMonitor", (e) => log.record(errorProblem(e, "Uncaught exception")));
     process.on("warning", (w) => {
-        if (w.name === "UnhandledPromiseRejectionWarning" && !w.message.startsWith("Unhandled promise rejection.")) log.record({ message: `Unhandled rejection: ${w.message}` });
+        if (w.name === "UnhandledPromiseRejectionWarning" && !w.message.startsWith("Unhandled promise rejection. This error originated either by throwing")) log.record({ message: `Unhandled rejection: ${w.message}` });
     });
     process.on("exit", () => log.flush());
 }

@@ -32,14 +32,14 @@ Problems that say the same thing, numbers aside, are listed once with how often 
 
 A browser tab opened with `cavvy gui` tells the server it came from; the desktop app's window tells the app, which keeps it even when the server is down.
 
-Each entry has the time, the version and build, where it's from, what it says and where it was thrown. Before it's written, these are taken out: keys and tokens (as everywhere else), home folders (`~`), email addresses and `user@host`, IP addresses other than this machine's own, and account ids and names. A session is kept as a hash of its id, never the id: `--session` hashes the id you give it and compares.
+Each entry has the time, the version and build, where it's from, what it says and where it was thrown. Before it's written, these are taken out: keys and tokens (as everywhere else), home folders (`~`), email addresses and `user@host`, IP addresses other than this machine's own, and account and machine ids. A session is kept as a hash of its id, never the id: `--session` hashes the id you give it and compares.
 
 ## When the sidebar and the session disagree
 
 Some bugs fail nothing: the window just shows something that isn't so. One is checked for. A session's row in the sidebar and the session open in the window are told how it's doing separately, so one can be left behind: a tick on a session that's working. When the row and the session on screen have said different things for ten seconds (being told takes under a second), the window asks each place that knows and records what it said:
 
 ```
-1×  window  Sidebar: the row says idle while session <session> says running
+1×  window  Sidebar: the row says idle while its session says running
     2026-12-03 21:40 · 1.0.0 4f748d16a2c1
         for 10 s or more, on a server
         the row is that machine's: yes

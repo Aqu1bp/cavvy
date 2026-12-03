@@ -15,10 +15,16 @@ export function scrubPaths(text: string): string {
 const AT = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)(?![A-Za-z0-9-]|:\/\/)/g;
 const VERSION = /^\d+(?:\.\d+){0,2}(?:-[A-Za-z0-9-]+)?$/;
 const ADDRESS = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
-/** IPv6, written out (four groups or more: a line:column pair is two) or shortened from a prefix (fe80::1, 2001:db8::1). */
-const ADDRESS6 = /\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b|\b[0-9a-f]{3,4}(?::[0-9a-f]{1,4})*::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?/gi;
-/** Accounts, organizations, installations and the CLIs' own sessions are named by these. */
-const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+/**
+ * IPv6: written out (four groups or more: a line:column pair is two), shortened after a prefix (fe80::1,
+ * 2001:db8::1) or before two groups or more (::ffff:c000:201; ::1 is this machine).
+ */
+const ADDRESS6 = /\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b|\b[0-9a-f]{3,4}(?::[0-9a-f]{1,4})*::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?|::(?:[0-9a-f]{1,4}:)+[0-9a-f]{1,4}\b/gi;
+/**
+ * Accounts, organizations, installations and the CLIs' own sessions are named by these; and by a long run of hex
+ * digits, a machine's id (32) and what a window signs in to a Cavvy with, this computer's or a server's (64).
+ */
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{32,}\b/gi;
 
 /** Text about a failure with no secret, home folder, email address, machine's address or account id in it. */
 export function scrub(text: string): string {
@@ -28,6 +34,9 @@ export function scrub(text: string): string {
         .replace(ADDRESS6, "<address>")
         .replace(UUID, "<id>");
 }
+
+/** The first `max` characters of it, ending between two words: a secret cut in two isn't recognized as one afterwards. */
+export const whole = (text: string, max: number) => (text.length > max ? text.slice(0, max).replace(/\S+$/, "") : text);
 
 /**
  * What the window's console calls an error and isn't one: Chromium saying a ResizeObserver's callback changed a

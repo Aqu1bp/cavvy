@@ -164,7 +164,7 @@ contextBridge.exposeInMainWorld("cavvyDesktop", {
         shown?.();
     },
     focusWindow: () => ipcRenderer.send("focus_window"),
-    problem: (p: { message: string }) => ipcRenderer.send("problem", p),
+    problem: (p: { message: string; session?: string }) => ipcRenderer.send("problem", p),
     problemsWatched: () => ipcRenderer.send("problems_watched"),
     openExternal: (url: string) => ipcRenderer.invoke("open_external", url),
     revealPath: (path: string) => ipcRenderer.invoke("reveal_path", path),

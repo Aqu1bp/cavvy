@@ -3157,7 +3157,7 @@ export interface Methods {
      * (src/util/problems.ts). The desktop app's window tells the app instead, which keeps it without a server.
      * `message`: what, and on the lines after it where it was thrown, when `stack` doesn't say.
      */
-    "problem.report": { params: { message: string; stack?: string }; result: null };
+    "problem.report": { params: { message: string; stack?: string; session?: string }; result: null };
     /**
      * The session's folder's MCP servers, read again from settings and
      * .mcp.json (so what the terminal's /mcp did shows), each with what it

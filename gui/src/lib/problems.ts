@@ -2,23 +2,23 @@
 // the desktop app keeps it itself, whatever machine the window shows and with no server needed; in a browser, the
 // server the page came from does. Only ever when something fails.
 
-import { NOT_A_PROBLEM } from "../../../src/util/scrub";
+import { NOT_A_PROBLEM, whole } from "../../../src/util/scrub";
 import { electron } from "./platform";
 import { renderDetails } from "./render-error";
 
-/** What it says, then where it was thrown, on the lines after. */
+/** What it says, then where it was thrown, on the lines after. `session`: the one it's about, when it's about one. */
 export interface WindowProblem {
     message: string;
+    session?: string;
 }
 
-let toServer: ((p: WindowProblem) => Promise<unknown>) | undefined;
+let toServer: ((p: WindowProblem) => boolean) | undefined;
 /** Told while there's no connection to tell it over (before the first, between two): a few wait for it. */
 const waiting: WindowProblem[] = [];
-const wait = (p: WindowProblem) => void (waiting.length < 10 && waiting.push(p));
-const tell = (p: WindowProblem) => void (toServer ? toServer(p).catch(() => wait(p)) : wait(p));
+const tell = (p: WindowProblem) => void (toServer?.(p) || (waiting.length < 10 && waiting.push(p)));
 
-/** In a browser: how the server is told, said each time the connection to it opens. */
-export function problemsToServer(send: (p: WindowProblem) => Promise<unknown>) {
+/** In a browser: how the server is told (false: there's no connection to send it over), said each time one opens. */
+export function problemsToServer(send: (p: WindowProblem) => boolean) {
     toServer = send;
     waiting.splice(0).forEach(tell);
 }
@@ -29,7 +29,7 @@ let minute = 0;
 let told = 0;
 
 /** Keeps a failure of the window's own. `what`: what was being done, in a word or two. */
-export function reportProblem(error: unknown, what: string): void {
+export function reportProblem(error: unknown, what: string, session?: string): void {
     try {
         const now = Date.now();
         if (now - minute >= 60_000) {
@@ -37,7 +37,7 @@ export function reportProblem(error: unknown, what: string): void {
             told = 0;
         }
         if (++told > PER_MINUTE) return;
-        const p = { message: `${what}: ${renderDetails(error)}`.slice(0, 16_000) };
+        const p = { message: whole(`${what}: ${renderDetails(error)}`, 16_000), session };
         if (electron?.problem) return electron.problem(p);
         // Never the Error itself: browsers expand its unredacted stack.
         console.error(p.message);
