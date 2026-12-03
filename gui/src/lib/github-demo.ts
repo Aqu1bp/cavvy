@@ -507,7 +507,6 @@ function makePr(s: Spec): Pr {
             autoMergeAllowed: true,
             deleteBranchOnMerge: false,
             updateBranchAllowed: true,
-            emails: ["dana@acme.example", "dana@users.noreply.github.com"],
             ...s.merge,
         },
         checks: { rollup: groups.failing ? "failing" : groups.pending ? "pending" : checks.length ? "passing" : "none", items: [...checks].sort((a, b) => rank(a) - rank(b)) },

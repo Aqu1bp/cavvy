@@ -152,7 +152,7 @@ The merge box, at the foot of the conversation's side, says first whether it can
 | You can't merge | **Only people with write access can merge.** | Nothing |
 | You're an admin and it's blocked | as above | **Merge without waiting** in the menu, which says so: GitHub's administrator merge |
 
-**Merge** opens the commit's subject and body as GitHub would write them, editable for a merge commit or a squash, the commit's email when you have more than one verified (GitHub's default first), and **Delete branch** (ticked when it's this repository's branch and you may delete it; checked and fixed when the repository deletes branches by itself; not there for a fork's). Then **Squash and merge** (or **Merge**, **Rebase and merge**) does it. A merge can't be undone, so this second click is the confirmation.
+**Merge** opens the commit's subject and body as GitHub would write them, editable for a merge commit or a squash, and **Delete branch** (ticked when it's this repository's branch and you may delete it; checked and fixed when the repository deletes branches by itself; not there for a fork's). Then **Squash and merge** (or **Merge**, **Rebase and merge**) does it. A merge can't be undone, so this second click is the confirmation.
 
 On success: the header says **Merged**, a toast **Merged #123**, and when a worktree of yours is on that branch, the toast adds **Remove worktree**, which removes it as the sidebar's remove does (its checks unchanged).
 

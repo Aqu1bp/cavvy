@@ -5,7 +5,7 @@
 // showing it, and waits for the hour to refill when fewer than 100 points are left. Nothing runs while nothing's
 // on screen.
 
-import type { GhPrDetail, GhRate, GhTarget } from "./types";
+import type { GhErrorCode, GhPrDetail, GhRate, GhTarget } from "./types";
 import { isGhError } from "./gh";
 
 export const prWatchTiming = {
@@ -31,6 +31,8 @@ export interface PrWatchDeps {
     seen?(t: GhTarget, number: number): { updatedAt: number; head: string } | undefined;
     /** The pull request as it is now, to the windows showing it (each with the folder it asked from). */
     emit(to: unknown, e: { cwd: string; repo: string; number: number; detail: GhPrDetail }): void;
+    /** A light or whole read failed (the first of a run of failures, or another kind than the last): the window says so. */
+    failed?(to: unknown, e: { cwd: string; repo: string; number: number; error: { code: GhErrorCode; message: string; retryAt?: number } }): void;
     log?(message: string): void;
     now?: () => number;
 }
@@ -43,6 +45,8 @@ interface Watch {
     last?: string;
     timer?: ReturnType<typeof setTimeout>;
     failures: number;
+    /** The code of the failure the windows were last told of; cleared once a read works again. */
+    failedWith?: string;
     stop: AbortController;
 }
 
@@ -117,9 +121,11 @@ export class PrWatches {
             // At first, a change between the window's whole read and this one is news too.
             const seen = first ? this.d.seen?.(t, w.number) : undefined;
             const changed = first ? !seen || (p.updatedAt ?? 0) > seen.updatedAt || (p.head !== undefined && p.head !== seen.head) : p.signature !== w.last;
-            if (changed) {
+            // After a failure the windows were told of, the whole pull request again: it says reading works again.
+            if (changed || w.failedWith) {
                 const detail = await this.d.read(t, w.number);
                 if (this.watches.get(key) !== w) return;
+                w.failedWith = undefined;
                 for (const [window, at] of w.windows) this.d.emit(window, { cwd: at, repo: w.repo, number: w.number, detail });
             }
             w.last = p.signature;
@@ -128,7 +134,13 @@ export class PrWatches {
             this.schedule(key, w, low ? Math.max(prWatchTiming.everyMs, (p.rate!.resetAt ?? now + prWatchTiming.maxBackoffMs) - now + 1000) : prWatchTiming.everyMs);
         } catch (e) {
             if (this.watches.get(key) !== w || w.stop.signal.aborted) return;
-            // Gone, or no longer visible: nothing more to read. A window reading it again says so itself.
+            const code = isGhError(e) ? e.code : "gh";
+            if (w.failedWith !== code) {
+                w.failedWith = code;
+                const error = { code, message: isGhError(e) ? e.message : "GitHub couldn't be read.", ...(isGhError(e) && e.retryAt ? { retryAt: e.retryAt } : {}) };
+                for (const [window, at] of w.windows) this.d.failed?.(window, { cwd: at, repo: w.repo, number: w.number, error });
+            }
+            // Gone, or no longer visible: nothing more to read.
             if (isGhError(e) && (e.code === "not_found" || e.code === "sign_in" || e.code === "gh_missing")) {
                 this.end(key);
                 return;
