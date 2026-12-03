@@ -2,14 +2,13 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { Search } from "lucide-solid";
 import { MODE_LABELS, type SessionSearchHit } from "@shared/protocol";
 import { machine as windowMachine, os } from "../lib/platform";
-import { activate, app, handleFor, reportError, restoredFrom, rpc, sessionPresenceVersion } from "../state/app";
+import { activate, app, handleFor, reportError, restoredFrom, rpc, sessionPresenceVersion, type SessionHandle } from "../state/app";
 import { archive, chooseProject, exportSession, fork, newSession, openProject, openReview, setMode, togglePanel, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
-import { openGit, terminalOpen, setTerminalOpen, paletteOpen, setAgentFocus, setJumpTarget, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
+import { openGit, terminalOpen, setTerminalOpen, paletteOpen, setAgentFocus, setGithubPage, setJumpTarget, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab, uncover } from "../state/ui";
 import { ago, tildify } from "../lib/format";
 import { MODES } from "./ModePicker";
 import { Dialog } from "./ui/Dialog";
-import { deleteOpen } from "./Header";
 import { Spinner } from "./ui/bits";
 import { searchRounds } from "../lib/search";
 import { plainSnippet } from "../lib/plain-snippet";
@@ -60,8 +59,12 @@ function Snippet(p: { text: string; match?: [number, number] }) {
     );
 }
 
-/** `files`: opens Go to file or Search in project (App.tsx). */
-export function CommandPalette(p: { files: (mode: "files" | "search") => void }) {
+/**
+ * `files`: opens Go to file or Search in project (App.tsx). `remove`: Delete session, the title bar's own
+ * (Header.tsx deleteOpen), handed in rather than imported: this is a chunk of its own, and one that takes anything
+ * from the window's startup code has the bundler move what they share into more files loaded at startup.
+ */
+export function CommandPalette(p: { files: (mode: "files" | "search") => void; remove: (h: SessionHandle | undefined) => void }) {
     const [q, setQ] = createSignal("");
     const [sel, setSel] = createSignal(0);
     /** Every message hit, not only the first few (Show more). */
@@ -126,7 +129,7 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
     }));
     const openHit = (h: SessionSearchHit, query: string) => {
         // Back to the conversation, from wherever the palette was opened over.
-        setSettingsTab(undefined);
+        uncover();
         setAgentFocus(undefined);
         setJumpTarget({ sessionId: h.id, seg: h.seg, index: h.index, role: h.role, query });
         // One on a server, maybe not in the list: opened from there.
@@ -148,6 +151,11 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
             },
             { id: "branch", section: "Actions", label: "Switch branch…", keywords: "git checkout pull", kbd: shortcut("app:switchBranch"), run: () => openGit("openBranches") },
             { id: "pr", section: "Actions", label: "Work on a pull request…", keywords: "github pr checkout", run: () => openGit("openPullRequests") },
+            // The GitHub page (components/github), for the project of what's in front.
+            { id: "gh-prs", section: "Actions", label: "Pull requests", keywords: "github pr review merge", kbd: shortcut("app:pullRequests"), run: () => void setGithubPage({ kind: "pr" }) },
+            { id: "gh-issues", section: "Actions", label: "Issues", keywords: "github bugs", kbd: shortcut("app:issues"), run: () => void setGithubPage({ kind: "issue" }) },
+            { id: "gh-open", section: "Actions", label: "Open pull request…", keywords: "github pr number url review", run: () => void setGithubPage({ kind: "pr", ask: true }) },
+            { id: "gh-new-issue", section: "Actions", label: "New issue…", keywords: "github bug report create", run: () => void setGithubPage({ kind: "issue", create: true }) },
             { id: "model", section: "Actions", label: "Switch model…", kbd: shortcut("chat:modelPicker"), run: () => setModelPickerOpen(true) },
             { id: "sidebar", section: "Actions", label: "Toggle sidebar", kbd: shortcut("app:toggleSidebar"), run: toggleSidebar },
             { id: "terminal", section: "Actions", label: "Toggle terminal", kbd: shortcut("app:toggleTerminal"), run: () => setTerminalOpen(!terminalOpen()) },
@@ -165,7 +173,7 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
                 { id: "compact", section: "Session", label: "Compact conversation", run: () => void rpc.call("session.compact", { id: id()! }).catch(reportError) },
                 { id: "export", section: "Session", label: "Copy conversation as Markdown", run: () => void exportSession(id()!) },
                 { id: "archive", section: "Session", label: "Archive session", run: () => void archive(id()!, true) },
-                { id: "delete", section: "Session", label: "Delete session", run: () => deleteOpen(handleFor(id())) },
+                { id: "delete", section: "Session", label: "Delete session", run: () => p.remove(handleFor(id())) },
             );
             const st = handleFor(id())?.view.state;
             const current = st?.mode ?? app.settings.defaultMode ?? "default";

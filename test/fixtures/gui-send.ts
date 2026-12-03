@@ -63,7 +63,7 @@ mock.module("../../gui/src/state/ui", () => ({
     setMcpOpen: (value: { focus?: string }) => mcpOpenings.push(value),
     ...Object.fromEntries([
         "requestComposerFocus", "setAgentFocus", "setArchiveRequest", "setFolderPickerOpen", "setModePickerOpen",
-        "setModelPickerOpen", "review", "setReview", "setRewindOpen", "setInspectorPane", "setAskSideChat", "setSettingsTab", "setTerminalMax", "railOpen", "setRailOpen", "freeRail",
+        "setModelPickerOpen", "review", "setReview", "setRewindOpen", "setInspectorPane", "setAskSideChat", "setSettingsTab", "uncover", "setTerminalMax", "railOpen", "setRailOpen", "freeRail",
     ].map((name) => [name, noop])),
     shellLayout: () => ({ railMode: "dock" }),
     splitActions: {},

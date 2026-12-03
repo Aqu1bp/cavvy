@@ -189,6 +189,11 @@
     z-index: 6;
 }
 
+/* The GitHub page (components/github): over the session as Settings is, and under Settings opened over it. */
+.main > .github-host {
+    z-index: 5;
+}
+
 [data-rail="docked"].rail-off .win-rail {
     opacity: 0;
     pointer-events: none;

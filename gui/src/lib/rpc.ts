@@ -20,6 +20,8 @@ export class RpcError extends Error {
         readonly code?: string,
         /** With "needs_trust": the folder to trust. */
         readonly folder?: string,
+        /** A GitHub failure's: the page that authorizes the sign-in (sso), when to try again in ms (rate_limited). */
+        readonly more?: { url?: string; retryAt?: number },
     ) {
         super(message);
     }
@@ -245,7 +247,7 @@ export class Rpc {
         this.updateNotice();
         // Events put off a moment (state/app.ts upsertSoon) are in before what an answer is awaited for reads.
         this.beforeAnswer?.();
-        if ("error" in msg) p.reject(new RpcError(msg.error.message, msg.error.code, msg.error.folder));
+        if ("error" in msg) p.reject(new RpcError(msg.error.message, msg.error.code, msg.error.folder, msg.error.url || msg.error.retryAt ? { url: msg.error.url, retryAt: msg.error.retryAt } : undefined));
         else p.resolve(msg.result);
     }
 

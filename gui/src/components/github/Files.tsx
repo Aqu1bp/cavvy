@@ -1,0 +1,753 @@
+// A pull request's Files: its changes as Changes draws them (the same stacked files, diff viewer, hidden lines and
+// windowing: components/ReviewPane.tsx's FileCard), with what a review adds. A list of the files to jump through,
+// each with its counts, its comments and whether you've viewed it (GitHub's own record); which changes to show
+// (all, since your review, one commit); and comments on lines, added to your pending review or posted at once.
+// The diff stays on the version it was read at: new commits are said, and shown when asked for.
+
+import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
+import { createStore } from "solid-js/store";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, MessageSquare, MessageSquarePlus, PanelLeft, RefreshCw } from "lucide-solid";
+import type { DiffLine, GhDiffRange, GhDiffSide, GhPrCommit, GhPrFile, GhThread, GhViewedState } from "@shared/protocol";
+import { FileCard, SplitToggle, WhitespaceToggle, createStack } from "../ReviewPane";
+import { Counts, type DiffComments } from "../blocks/DiffView";
+import { Menu } from "../ui/Menu";
+import { Spinner } from "../ui/bits";
+import { copyText, openExternal } from "../../lib/platform";
+import { plural } from "../../lib/format";
+import { dirOf, nameOf } from "../../lib/inspector";
+import { placeByLine, placedComments, placedId, sameAnchor, samePlaces, spotOf, threadCounts, type LocalDraft } from "../../lib/github-drafts";
+import type { ReviewComment } from "../../lib/review-comments";
+import { prefs } from "../../state/prefs";
+import { reviewSplit } from "../../state/ui";
+import { toast } from "../../state/app";
+import { askTrust, draftText, failureOf, gh, keyOf, noteMergeBase, prCommits, prDiff, prOf, setViewed, type Failure } from "../../state/github";
+import { Body, Refused, When, Writer } from "./bits";
+import { usePr, type PrView } from "./context";
+import { ThreadCard } from "./Conversation";
+import { pageKeys } from "./keys";
+import "../../styles/review.css";
+
+/** Diff lines in the list's own reply; files past them come without their hunks, fetched as they near the view. */
+const FIRST_LINES = 2500;
+/** A file with more changed lines than this isn't drawn until asked for. */
+export const LARGE_DIFF = 20_000;
+const FIRST_CARDS = 6;
+const MORE_CARDS = 16;
+
+/** Comments sent and not yet answered for, or refused, by pull request: kept while the page is open, whatever tab shows. */
+const [locals, setLocals] = createStore<Record<string, LocalDraft[]>>({});
+let localId = 0;
+export const localDrafts = (key: string): readonly LocalDraft[] => locals[key] ?? [];
+
+/** Sends a comment (again): it shows where it was written with Saving…, and stays there with the reason if GitHub refuses. */
+function sendLocal(view: PrView, key: string, head: string, d: Omit<LocalDraft, "id" | "status" | "error" | "stale" | "head"> & { id?: string }) {
+    const id = d.id ?? `${++localId}`;
+    const draft: LocalDraft = { ...d, id, head, status: "saving", error: undefined, stale: undefined };
+    setLocals(key, (list) => [...(list ?? []).filter((x) => x.id !== id), draft]);
+    const { path, subject, line, side, startLine, startSide, body, now } = draft;
+    // Posted at once on its own, or added to the review (which is started if there's none).
+    void view.act({ kind: now ? "lineComment" : "draft", path, subject, body, head, ...(line !== undefined ? { line, side } : {}), ...(startLine !== undefined ? { startLine, startSide } : {}) }).then(
+        () => setLocals(key, (list) => (list ?? []).filter((x) => x.id !== id)),
+        (e) => setLocals(key, (x) => x.id === id, { status: "failed", error: failureOf(e).message, stale: failureOf(e).code === "stale" }),
+    );
+}
+const dropLocal = (key: string, id: string) => setLocals(key, (list) => (list ?? []).filter((x) => x.id !== id));
+
+/** A comment being saved, or one GitHub refused: in its box again, with the reason. */
+function LocalCard(p: { d: LocalDraft; pending: boolean; onRetry: (body: string, now: boolean) => void; onDiscard: () => void }) {
+    const view = usePr();
+    return (
+        <Show
+            when={p.d.status === "failed"}
+            fallback={
+                <article class="gh-comment gh-local" aria-busy="true">
+                    <header class="gh-comment-head">
+                        <span class="gh-who">{view.pr().viewer.login}</span>
+                        <span class="tag">Saving…</span>
+                    </header>
+                    <Body text={p.d.body} />
+                </article>
+            }
+        >
+            <div class="gh-local-failed">
+                <Refused message={p.d.error}>
+                    {/* Written against a version new commits replaced: the latest is shown, and it's sent from there. */}
+                    <Show when={p.d.stale}>
+                        <button class="link-btn" onClick={() => view.showChanges()}>
+                            Show changes
+                        </button>
+                    </Show>
+                </Refused>
+                <Writer
+                    id={`local:${p.d.id}`}
+                    label="Your comment"
+                    initial={p.d.body}
+                    onCancel={p.onDiscard}
+                    buttons={[
+                        ...(p.pending ? [] : [{ label: "Comment now", primary: p.d.now, run: (t: string) => p.onRetry(t, true) }]),
+                        { label: "Add to review", primary: !p.d.now || p.pending, run: (t: string) => p.onRetry(t, false) },
+                    ]}
+                />
+            </div>
+        </Show>
+    );
+}
+
+/** The box for a new comment: Add to review (it waits in your review) or, with no review in progress, Comment now. */
+function DraftBox(p: { id: string; label: string; pending: boolean; onSend: (body: string, now: boolean) => void; onCancel: () => void }) {
+    return (
+        <Writer
+            id={p.id}
+            label={`Comment on ${p.label}`}
+            placeholder="Leave a comment"
+            autofocus
+            onCancel={p.onCancel}
+            note={<span class="gh-draft-lines">{p.label[0]!.toUpperCase() + p.label.slice(1)}</span>}
+            buttons={[
+                // GitHub posts a single comment only while no review of yours is pending.
+                ...(p.pending ? [] : [{ label: "Comment now", title: "Posted at once, on its own", run: (t: string) => p.onSend(t, true) }]),
+                { label: "Add to review", primary: true, title: "Waits in your review until you submit it", run: (t: string) => p.onSend(t, false) },
+            ]}
+        />
+    );
+}
+
+/** Which changes: all of them, those since your review, or one commit. */
+function RangeMenu(p: { range: GhDiffRange; onPick: (r: GhDiffRange) => void; reviewed?: string; gone: boolean; number: number }) {
+    let anchor: HTMLButtonElement | undefined;
+    const [open, setOpen] = createSignal(false);
+    const [commits] = createResource(open, async (): Promise<{ list: GhPrCommit[]; error?: string }> => {
+        try {
+            return { list: (await prCommits(p.number)).slice().reverse() };
+        } catch (e) {
+            return { list: [], error: failureOf(e).message };
+        }
+    });
+    const label = () => {
+        const r = p.range;
+        if (r.kind === "all") return "All changes";
+        if (r.kind === "since") return "Since your review";
+        return commits()?.list.find((c) => c.sha === r.sha)?.subject ?? r.sha.slice(0, 7);
+    };
+    const pick = (r: GhDiffRange) => {
+        setOpen(false);
+        p.onPick(r);
+    };
+    const Radio = (r: { on: boolean; disabled?: string; onPick: () => void; children: JSX.Element }) => (
+        <button class="menu-item menu-item-two" role="menuitemradio" aria-checked={r.on} aria-disabled={r.disabled ? "true" : undefined} onClick={() => !r.disabled && r.onPick()}>
+            <span class="menu-check">
+                <Show when={r.on}>
+                    <Check size={14} />
+                </Show>
+            </span>
+            {r.children}
+        </button>
+    );
+    return (
+        <>
+            <button ref={anchor} class="select rv-view" aria-haspopup="menu" aria-expanded={open()} aria-label={`Which changes: ${label()}`} title="Which changes" onClick={() => setOpen(!open())}>
+                <span class="select-value">{label()}</span>
+                <ChevronDown size={13} class="select-caret" />
+            </button>
+            <Menu label="Which changes" class="menu-wide menu-scroll" open={open()} anchor={() => anchor} onClose={() => setOpen(false)} placement="bottom" align="start" width={344} maxHeight={560}>
+                <Radio on={p.range.kind === "all"} onPick={() => pick({ kind: "all" })}>
+                    <span class="menu-item-text">
+                        <span class="menu-item-name">All changes</span>
+                        <span class="menu-item-sub">Everything the pull request changes</span>
+                    </span>
+                </Radio>
+                <Show when={p.reviewed}>
+                    <Radio on={p.range.kind === "since"} disabled={p.gone ? "That version is gone" : undefined} onPick={() => pick({ kind: "since", sha: p.reviewed! })}>
+                        <span class="menu-item-text">
+                            <span class="menu-item-name">Since your review</span>
+                            <span class="menu-item-sub">{p.gone ? "That version is gone" : "What changed after you last reviewed"}</span>
+                        </span>
+                    </Radio>
+                </Show>
+                <div class="menu-sep" />
+                <div class="menu-label">One commit</div>
+                <Show when={commits()} fallback={<div class="menu-note">Loading commits…</div>}>
+                    <Show when={!commits()!.error} fallback={<div class="menu-note">{commits()!.error}</div>}>
+                        <For each={commits()!.list} fallback={<div class="menu-note">No commits.</div>}>
+                            {(c) => (
+                                <Radio on={p.range.kind === "commit" && p.range.sha === c.sha} onPick={() => pick({ kind: "commit", sha: c.sha })}>
+                                    <span class="menu-item-text">
+                                        <span class="menu-item-name">{c.subject}</span>
+                                        <span class="menu-item-sub">
+                                            <span class="mono">{c.sha.slice(0, 7)}</span> · {c.author}
+                                        </span>
+                                    </span>
+                                </Radio>
+                            )}
+                        </For>
+                    </Show>
+                </Show>
+            </Menu>
+        </>
+    );
+}
+
+export interface FileJump {
+    path: string;
+    line?: number;
+    side?: GhDiffSide;
+    /** Bumped for each request, so the same place asked for twice is gone to twice. */
+    n: number;
+}
+
+export function Files(p: {
+    /** A file (and its lines) to show: a thread's place, a guide's stop. */
+    jump?: FileJump;
+    /** The guide's stop Files is on: "Stop 3 of 8", with ← and →. */
+    tour?: { at: number; of: number; title: string };
+    onTour?: (step: 1 | -1) => void;
+    onEndTour?: () => void;
+}) {
+    const view = usePr();
+    const pr = view.pr;
+    const key = keyOf(pr().repo, view.number);
+    const pending = () => pr().pendingReview;
+    /** The version on screen: the head as the window last showed it. New commits are said, and shown when asked for. */
+    const head = () => prOf(view.number)?.seen?.head ?? pr().head.sha;
+    const [range, setRange] = createSignal<GhDiffRange>({ kind: "all" });
+    const [sinceGone, setSinceGone] = createSignal(false);
+    const [again, setAgain] = createSignal(0);
+
+    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean } };
+    const [got] = createResource(
+        () => ({ head: head(), base: pr().base.ref, range: range(), ws: prefs.reviewIgnoreWhitespace, n: again() }),
+        async (a): Promise<Got> => {
+            const of = JSON.stringify([a.head, a.base, a.range, a.ws]);
+            const asked = { head: a.head, base: a.base, all: a.range.kind === "all" };
+            try {
+                return { of, asked, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
+            } catch (e) {
+                const error = failureOf(e);
+                // The version you last reviewed can't be had any more (a force push since): the item greys.
+                if (a.range.kind === "since" && (error.code === "stale" || error.code === "not_found")) {
+                    batch(() => {
+                        setSinceGone(true);
+                        setRange({ kind: "all" });
+                    });
+                    toast("That version is gone", "warn");
+                }
+                return { of, asked, error };
+            }
+        },
+    );
+    // The whole diff's base is the merge base, which a guide is written against: taken from the diff that's shown
+    // (an answer for a base branch it was since moved off is never that), with the branch it was asked for.
+    createEffect(() => {
+        const g = got();
+        if (g?.data && g.asked.all && g.data.source === "local") noteMergeBase(view.number, g.asked.head, g.asked.base, g.data.base);
+    });
+    const diff = () => got.latest?.data;
+    const error = () => (got.loading ? undefined : got.latest?.error);
+    const files = (): GhPrFile[] => diff()?.files ?? [];
+    const fileKey = (f: GhPrFile) => f.pathToken ?? f.path;
+
+    // ---- Viewed: GitHub's own record, shown at once and put back if GitHub refuses.
+    const [marks, setMarks] = createSignal<Record<string, GhViewedState>>({});
+    const viewedOf = (f: GhPrFile): GhViewedState => marks()[f.path] ?? f.viewed;
+    const viewedCount = () => files().filter((f) => viewedOf(f) === "viewed").length;
+    const [closed, setClosed] = createSignal<ReadonlySet<string>>(new Set());
+    const setFold = (ks: readonly string[], fold: boolean) =>
+        setClosed((old) => {
+            const next = new Set(old);
+            for (const k of ks) fold ? next.add(k) : next.delete(k);
+            return next;
+        });
+    // Another diff (another version, another range): its own viewed marks; what you viewed starts folded.
+    createEffect(
+        on(() => got.latest?.of, () => {
+            setMarks({});
+            setClosed(new Set(files().filter((f) => f.viewed === "viewed").map(fileKey)));
+            setMade(0);
+        }),
+    );
+    const mark = (f: GhPrFile, viewed: boolean) => {
+        const was = viewedOf(f);
+        setMarks((m) => ({ ...m, [f.path]: viewed ? "viewed" : "unviewed" }));
+        if (viewed) setFold([fileKey(f)], true);
+        void setViewed(view.number, f.path, viewed).then(
+            (now) => setMarks((m) => ({ ...m, [f.path]: now })),
+            (e) => {
+                setMarks((m) => ({ ...m, [f.path]: was }));
+                toast(failureOf(e).message, "error");
+            },
+        );
+    };
+
+    // ---- The stack
+    const stack = createStack();
+    let scroller!: HTMLDivElement;
+    let listEl!: HTMLDivElement;
+    onMount(() => stack.attach(scroller, listEl));
+    onCleanup(() => stack.detach());
+    const sameKeys = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((k, i) => k === b[i]);
+    const keys = createMemo(() => files().map(fileKey), [], { equals: sameKeys });
+    const byKey = createMemo(() => new Map(files().map((f) => [fileKey(f), f] as const)));
+    const [made, setMade] = createSignal(0);
+    createEffect(on(() => keys().length > 0 && made() === 0, (start) => start && setMade(FIRST_CARDS)));
+    createEffect(() => {
+        const m = made();
+        if (!m || m >= keys().length) return;
+        const f = requestAnimationFrame(() => setMade(m + MORE_CARDS));
+        onCleanup(() => cancelAnimationFrame(f));
+    });
+    const madeKeys = createMemo<readonly string[]>(
+        (was) => {
+            const kept = new Set(was);
+            return keys().filter((k, i) => i < made() || kept.has(k));
+        },
+        [],
+        { equals: sameKeys },
+    );
+    const [flash, setFlash] = createSignal<{ k: string; n: number }>();
+    const [current, setCurrent] = createSignal<string>();
+    /** The file at the top of the view: the list marks it, and J, K and V start from it. */
+    const noteCurrent = () => {
+        const path = stack.top()?.getAttribute("aria-label");
+        const f = path ? files().find((x) => x.path === path) : undefined;
+        setCurrent(f ? fileKey(f) : keys()[0]);
+    };
+    let scrollFrame = 0;
+    const onScroll = () => {
+        if (!scrollFrame) scrollFrame = requestAnimationFrame(() => ((scrollFrame = 0), noteCurrent()));
+    };
+    onCleanup(() => cancelAnimationFrame(scrollFrame));
+
+    /** A line of a drawn file, by its side and number. */
+    const rowOf = (card: HTMLElement, side: GhDiffSide, line: number): HTMLElement | undefined => {
+        for (const row of card.querySelectorAll<HTMLElement>(".dl:not(.sep), .sl:not(.sep)")) {
+            const cells = row.querySelectorAll<HTMLElement>(".ln");
+            const cell = row.classList.contains("sl") ? (side === "old" ? cells[0] : cells[1]) : cells.length > 1 ? (side === "old" ? cells[0] : cells[1]) : cells[0];
+            if (cell?.textContent === String(line) && (cells.length > 1 || side === "new" || row.classList.contains("del"))) return row;
+        }
+        return undefined;
+    };
+    const jumpTo = (k: string, smooth: boolean, at?: { line?: number; side?: GhDiffSide }) => {
+        setFold([k], false);
+        const i = keys().indexOf(k);
+        if (i < 0) return;
+        if (i >= made()) setMade(i + 1);
+        let tries = 0;
+        const go = () => {
+            const el = stack.card(k);
+            if (!el) return void (++tries < 20 && requestAnimationFrame(go));
+            if (tries === 0 || at?.line === undefined) {
+                stack.scrollTo(el, smooth);
+                setFlash((f) => ({ k, n: (f?.n ?? 0) + 1 }));
+                setCurrent(k);
+            }
+            if (at?.line === undefined) return;
+            // Its lines, once the file's diff is drawn (it's fetched and drawn as it nears the view).
+            const row = rowOf(el, at.side ?? "new", at.line);
+            if (row) {
+                row.scrollIntoView({ block: "center" });
+                row.classList.remove("gh-spot");
+                void row.offsetWidth;
+                row.classList.add("gh-spot");
+            } else if (++tries < 240) requestAnimationFrame(go);
+        };
+        requestAnimationFrame(go);
+    };
+    // A place asked for (a thread's file, a guide's stop): gone to once the files are listed.
+    createEffect(
+        on([() => p.jump?.n, () => keys().length > 0], () => {
+            const j = p.jump;
+            if (!j || !keys().length) return;
+            const f = files().find((x) => x.path === j.path);
+            if (f) jumpTo(fileKey(f), false, { line: j.line, side: j.side });
+            else toast(`${nameOf(j.path)} isn't in these changes`, "warn");
+        }),
+    );
+
+    // ---- Keys: J and K move between files, V marks the one in view and goes to the next not viewed.
+    const step = (by: 1 | -1) => {
+        const ks = keys();
+        if (!ks.length) return;
+        const at = ks.indexOf(current() ?? "");
+        const to = ks[Math.max(0, Math.min(ks.length - 1, (at < 0 ? (by > 0 ? -1 : ks.length) : at) + by))]!;
+        jumpTo(to, true);
+    };
+    onMount(() => {
+        pageKeys.j = () => (p.tour && p.onTour ? p.onTour(1) : step(1));
+        pageKeys.k = () => (p.tour && p.onTour ? p.onTour(-1) : step(-1));
+        pageKeys.v = () => {
+            if (view.readOnly()) return;
+            const ks = keys();
+            const at = Math.max(0, ks.indexOf(current() ?? ks[0] ?? ""));
+            const f = byKey().get(ks[at] ?? "");
+            if (!f) return;
+            if (viewedOf(f) !== "viewed") mark(f, true);
+            const next = [...ks.slice(at + 1), ...ks.slice(0, at)].find((k) => viewedOf(byKey().get(k)!) !== "viewed" && k !== ks[at]);
+            if (next) jumpTo(next, true);
+        };
+        onCleanup(() => {
+            delete pageKeys.j;
+            delete pageKeys.k;
+            delete pageKeys.v;
+        });
+    });
+
+    // ---- Comments
+    const threads = () => pr().threads;
+    const mine = () => localDrafts(key);
+    const counts = createMemo(() => threadCounts(threads()));
+    /**
+     * Lines take comments on the whole pull request's diff: the lines GitHub's own diff has. With whitespace changes
+     * hidden that still holds: what's left changed is changed in GitHub's diff too, and its context lies within the
+     * same lines of it.
+     */
+    const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all";
+    /** The version the lines on screen are of: the diff as drawn, which trails `head()` while a newer one is read. */
+    const drawnHead = () => diff()?.head ?? head();
+    const send = (d: Omit<LocalDraft, "id" | "status" | "error" | "stale" | "head"> & { id?: string }) => sendLocal(view, key, drawnHead(), d);
+    /**
+     * A refused comment, sent again. One written on a version new commits replaced goes again only if its number
+     * still names the same line here (lib/github-drafts.ts sameAnchor): else it would land on other code.
+     */
+    const retry = (d: LocalDraft, body: string, now: boolean) => {
+        const lines = files().find((f) => f.path === d.path)?.hunks.flatMap((h) => h.lines) ?? [];
+        if (d.subject === "line" && d.head !== drawnHead() && !sameAnchor(d, lines)) return void setLocals(key, (x) => x.id === d.id, { body, stale: false, error: "These lines changed. Pick them again." });
+        send({ ...d, body, now });
+    };
+    const commentsFor = (path: string): DiffComments => {
+        // The same comments in the same places keep their objects, so the viewer keeps their cards (and a reply being typed).
+        const list = createMemo<ReviewComment[]>(
+            (was) => {
+                const old = new Map(was.map((c) => [c.id, c] as const));
+                return placedComments(path, threads(), mine()).map((c) => {
+                    const o = old.get(c.id);
+                    return o && samePlaces([o], [c]) ? o : c;
+                });
+            },
+            [],
+            { equals: samePlaces },
+        );
+        const thread = (id: string): GhThread | undefined => threads().find((t) => t.id === id);
+        const local = (id: string): LocalDraft | undefined => mine().find((d) => d.id === id);
+        return {
+            get list() {
+                return list();
+            },
+            add() {},
+            edit() {},
+            remove() {},
+            place: placeByLine,
+            allows: () => commentable(),
+            card: (c) => {
+                const id = placedId(c.id);
+                return (
+                    <div class="gh-inline">
+                        <Show when={id.thread ? thread(id.thread) : undefined}>{(t) => <ThreadCard thread={t()} inline />}</Show>
+                        <Show when={id.local ? local(id.local) : undefined}>
+                            {(d) => <LocalCard d={d()} pending={Boolean(pending())} onRetry={(body, now) => retry(d(), body, now)} onDiscard={() => dropLocal(key, d().id)} />}
+                        </Show>
+                    </div>
+                );
+            },
+            box: (b) => {
+                return (
+                    <div class="gh-inline">
+                        {/* What's typed is kept by the file, not by its lines: after Show changes it's there again
+                            wherever in the file the box is opened next. Cancel drops it, as in the viewer's own box. */}
+                        <DraftBox
+                            id={`draft:${key}:${path}`}
+                            label={b.label}
+                            pending={Boolean(pending())}
+                            onCancel={() => {
+                                draftText.set(`draft:${key}:${path}`, "");
+                                b.onCancel();
+                            }}
+                            onSend={(body, now) => {
+                                // The lines as picked now: a pick can be widened while the box is open.
+                                const spot = spotOf(b.lines as DiffLine[]);
+                                if (spot) send({ path, subject: "line", ...spot, anchor: b.lines.at(-1)?.text, body, now });
+                                b.onDone();
+                            }}
+                        />
+                    </div>
+                );
+            },
+        };
+    };
+    /** The file whose own comment box is open (Comment on file). */
+    const [fileBox, setFileBox] = createSignal<string>();
+    /** Large files shown anyway. */
+    const [shownLarge, setShownLarge] = createSignal<ReadonlySet<string>>(new Set());
+    const large = (f: GhPrFile) => f.added + f.removed > LARGE_DIFF && !shownLarge().has(f.path);
+
+    const fetchOne = async (f: GhPrFile, full: boolean) => {
+        try {
+            // Of the version its card is of (the diff as drawn), not one still being read.
+            const r = await prDiff(view.number, { head: drawnHead(), range: range(), path: f.path, ...(full ? { full: true } : {}), ...(prefs.reviewIgnoreWhitespace ? { ignoreWhitespace: true } : {}) });
+            const one = r.files[0];
+            return { file: one && !one.deferred ? one : undefined, error: one ? "Couldn't load this diff." : "No longer changed. Refresh." };
+        } catch (e) {
+            return { error: failureOf(e).message };
+        }
+    };
+
+    const [listShown, setListShown] = createSignal(true);
+    const total = () => files().length + (diff()?.more ?? 0);
+    const sourceNote = () => {
+        const d = diff();
+        if (d?.source !== "github") return undefined;
+        return d.why === "fetch_failed" ? "From GitHub · Couldn't fetch" : "From GitHub";
+    };
+    const trust = () => gh.where && askTrust(gh.where.cwd, () => setAgain((n) => n + 1));
+
+    const card = (k: string) => {
+        let last = byKey().get(k)!;
+        const f = () => (last = byKey().get(k) ?? last);
+        const path = untrack(() => f().path);
+        const fileThreads = () => threads().filter((t) => t.path === path && t.subject === "file");
+        const fileLocals = () => mine().filter((d) => d.path === path && d.subject === "file");
+        /** A large file, until it's asked for: its name and counts, no lines. */
+        const shownFile = (): GhPrFile => (large(f()) ? { ...f(), hunks: [], deferred: false, truncated: false, note: "Large diff" } : f());
+        return (
+            <FileCard
+                k={k}
+                file={shownFile()}
+                stack={stack}
+                closed={closed().has(k)}
+                split={reviewSplit()}
+                comments={commentsFor(path)}
+                ownLinesOnly
+                count={counts().get(path)}
+                flash={flash()?.k === k ? flash()!.n : 0}
+                onToggle={(all) => setFold(all ? keys() : [k], !closed().has(k))}
+                onCopy={() => void copyText(path).then((ok) => ok && toast("Path copied", "success"))}
+                full={(x) => fetchOne(x as GhPrFile, false)}
+                whole={diff()?.source === "local" ? (x) => fetchOne(x as GhPrFile, true) : undefined}
+                eager={untrack(() => keys().indexOf(k)) < 2}
+                mark={viewedOf(f()) === "dismissed" ? "Changed since viewed" : undefined}
+                extra={
+                    <>
+                        <Show when={commentable()}>
+                            <button class="icon-btn icon-btn-sm" title="Comment on file" aria-label={`Comment on ${path}`} onClick={() => (setFold([k], false), setFileBox(path))}>
+                                <MessageSquarePlus size={13} />
+                            </button>
+                        </Show>
+                        <Show when={!view.readOnly()}>
+                            <label class="check gh-viewed" title="Viewed">
+                                <input type="checkbox" checked={viewedOf(f()) === "viewed"} onChange={(e) => mark(f(), e.currentTarget.checked)} aria-label={`Viewed ${path}`} />
+                                <span class="check-box" aria-hidden="true">
+                                    <Check size={11} stroke-width={3} />
+                                </span>
+                                <span class="check-label">Viewed</span>
+                            </label>
+                        </Show>
+                    </>
+                }
+                above={
+                    <>
+                        <Show when={fileThreads().length || fileLocals().length || fileBox() === path}>
+                            <div class="gh-file-talk">
+                                <For each={fileThreads()}>{(t) => <ThreadCard thread={t} inline />}</For>
+                                <For each={fileLocals()}>{(d) => <LocalCard d={d} pending={Boolean(pending())} onRetry={(body, now) => retry(d, body, now)} onDiscard={() => dropLocal(key, d.id)} />}</For>
+                                <Show when={fileBox() === path}>
+                                    <DraftBox
+                                        id={`draft:${key}:${path}:file`}
+                                        label="the file"
+                                        pending={Boolean(pending())}
+                                        onCancel={() => setFileBox(undefined)}
+                                        onSend={(body, now) => {
+                                            send({ path, subject: "file", body, now });
+                                            setFileBox(undefined);
+                                        }}
+                                    />
+                                </Show>
+                            </div>
+                        </Show>
+                        <Show when={large(f())}>
+                            <div class="rf-wait">
+                                <button class="link-btn" onClick={() => setShownLarge((s) => new Set(s).add(path))}>
+                                    Show anyway
+                                </button>
+                            </div>
+                        </Show>
+                        <Show when={diff()?.source === "github" && !f().hunks.length && !f().deferred && f().note}>
+                            <div class="rf-wait">
+                                <button class="link-btn" onClick={() => void openExternal(`${pr().url}/files`)}>
+                                    Open on GitHub
+                                </button>
+                            </div>
+                        </Show>
+                    </>
+                }
+            />
+        );
+    };
+
+    return (
+        <section class="rv gh-files" aria-label="Files">
+            <header class="rv-bar">
+                <button class="icon-btn" classList={{ active: listShown() }} aria-pressed={listShown()} aria-label="File list" title={listShown() ? "Hide the file list" : "Show the file list"} onClick={() => setListShown(!listShown())}>
+                    <PanelLeft size={15} />
+                </button>
+                <RangeMenu range={range()} onPick={setRange} reviewed={pr().viewer.reviewedSha} gone={sinceGone()} number={view.number} />
+                <Show when={files().length}>
+                    <span class="gh-viewed-count" title={`${plural(total(), "file")}`}>
+                        Viewed {viewedCount()} of {total()}
+                    </span>
+                </Show>
+                <span class="grow" />
+                <Show when={files().length}>
+                    <span class="stat rv-total">
+                        <Counts added={diff()?.added} removed={diff()?.removed} />
+                    </span>
+                </Show>
+                <WhitespaceToggle />
+                <SplitToggle />
+                <button class="icon-btn" title="Read the diff again" aria-label="Read the diff again" disabled={got.loading} onClick={() => setAgain((n) => n + 1)}>
+                    <Show when={got.loading} fallback={<RefreshCw size={14} />}>
+                        <Spinner size={14} />
+                    </Show>
+                </button>
+                <Show when={!view.readOnly() && pr().viewer.canComment}>
+                    <button class="btn btn-sm btn-primary gh-submit" onClick={() => view.review()}>
+                        Submit review…
+                        <Show when={pending()?.comments}>
+                            <span class="gh-submit-count num">{pending()!.comments}</span>
+                        </Show>
+                    </button>
+                </Show>
+            </header>
+            {/* The guide's stop Files is on: above what scrolls, so ← and → stay in reach. */}
+            <Show when={p.tour}>
+                {(t) => (
+                    <div class="gh-tour" role="status">
+                        <span class="truncate">
+                            <b>
+                                Stop {t().at} of {t().of}
+                            </b>{" "}
+                            · {t().title}
+                        </span>
+                        <span class="grow" />
+                        <button class="icon-btn icon-btn-sm" aria-label="Previous stop" title="Previous stop (K)" disabled={t().at <= 1} onClick={() => p.onTour?.(-1)}>
+                            <ArrowLeft size={14} />
+                        </button>
+                        <button class="icon-btn icon-btn-sm" aria-label="Next stop" title="Next stop (J)" disabled={t().at >= t().of} onClick={() => p.onTour?.(1)}>
+                            <ArrowRight size={14} />
+                        </button>
+                        <button class="link-btn" onClick={() => p.onEndTour?.()}>
+                            Done
+                        </button>
+                    </div>
+                )}
+            </Show>
+            <div class="gh-files-cols" data-list={listShown() ? "on" : "off"}>
+                <Show when={listShown()}>
+                    <nav class="gh-filelist" aria-label="Changed files">
+                        <Show when={sourceNote()}>
+                            <p class="gh-filelist-note" title={diff()?.note}>
+                                {sourceNote()}
+                                <Show when={diff()?.why === "untrusted"}>
+                                    {" · "}
+                                    <button class="link-btn" onClick={trust}>
+                                        Trust this folder
+                                    </button>
+                                </Show>
+                            </p>
+                        </Show>
+                        <div class="gh-filelist-rows gh-scroll">
+                            <For each={files()}>
+                                {(f) => (
+                                    <button class="gh-filerow" classList={{ on: current() === fileKey(f), viewed: viewedOf(f) === "viewed" }} title={f.from ? `${f.from} → ${f.path}` : f.path} onClick={() => jumpTo(fileKey(f), true)}>
+                                        <span class="gh-filerow-mark" aria-hidden="true">
+                                            <Show when={viewedOf(f) === "viewed"}>
+                                                <Check size={11} stroke-width={3} />
+                                            </Show>
+                                        </span>
+                                        <span class="path">
+                                            <Show when={dirOf(f.path)}>
+                                                <span class="path-dir">{dirOf(f.path)}</span>
+                                            </Show>
+                                            <span class="path-base">{nameOf(f.path)}</span>
+                                        </span>
+                                        <Show when={counts().get(f.path)}>
+                                            {(n) => (
+                                                <span class="rv-file-comments" aria-label={plural(n(), "comment")}>
+                                                    <MessageSquare size={11} aria-hidden="true" />
+                                                    {n()}
+                                                </span>
+                                            )}
+                                        </Show>
+                                        <span class="stat">
+                                            <Counts added={f.added} removed={f.removed} />
+                                        </span>
+                                        <Show when={viewedOf(f) === "viewed"}>
+                                            <span class="sr-only">Viewed</span>
+                                        </Show>
+                                    </button>
+                                )}
+                            </For>
+                            <Show when={diff()?.more}>
+                                <p class="gh-filelist-note">
+                                    {plural(diff()!.more!, "more file")} ·{" "}
+                                    <button class="link-btn" onClick={() => void openExternal(`${pr().url}/files`)}>
+                                        Open on GitHub
+                                    </button>
+                                </p>
+                            </Show>
+                        </div>
+                    </nav>
+                </Show>
+                <div ref={scroller} class="insp-body rv-body gh-files-body" aria-busy={got.loading} onScroll={onScroll}>
+                    <div class="rv-notes">
+                        <Show when={view.newCommits() !== 0}>
+                            <div class="note selectable" role="status">
+                                <span class="note-body">{view.newCommits() > 0 ? plural(view.newCommits(), "new commit") : "New commits"}</span>
+                                <button class="link-btn" onClick={() => view.showChanges()}>
+                                    Show changes
+                                </button>
+                            </div>
+                        </Show>
+                        <Show when={diff()?.rewritten}>
+                            <div class="note selectable" role="status">
+                                <span class="note-body">History rewritten since your review</span>
+                            </div>
+                        </Show>
+                        <Show when={range().kind !== "all" && pr().viewer.canComment && !view.readOnly()}>
+                            <div class="note selectable">
+                                <span class="note-body">Lines take comments in All changes.</span>
+                                <button class="link-btn" onClick={() => setRange({ kind: "all" })}>
+                                    All changes
+                                </button>
+                            </div>
+                        </Show>
+                    </div>
+                    <div ref={listEl} class="rv-list">
+                        {/* Another version's files are new cards: none keeps the last one's lines on screen while its
+                            own are read, where a comment would be numbered from the wrong one. */}
+                        <Show when={drawnHead()} keyed>
+                            {(_head) => <For each={madeKeys()}>{(k) => card(k)}</For>}
+                        </Show>
+                    </div>
+                    <Show when={!files().length}>
+                        <Show
+                            when={!error()}
+                            fallback={
+                                <div class="blank selectable" role="alert">
+                                    <p class="blank-title">{error()!.message}</p>
+                                    <button class="btn btn-sm" onClick={() => setAgain((n) => n + 1)}>
+                                        Try again
+                                    </button>
+                                </div>
+                            }
+                        >
+                            <div class="blank selectable">
+                                <Show when={diff()} fallback={<p class="blank-title">Reading the changes…</p>}>
+                                    <p class="blank-title">{range().kind === "since" ? "No changes since your review" : "No changes"}</p>
+                                </Show>
+                            </div>
+                        </Show>
+                    </Show>
+                </div>
+            </div>
+        </section>
+    );
+}

@@ -9,7 +9,7 @@ import type { SimulatorImageFrame } from "@shared/browser-wire";
 import type { SessionHandle } from "../state/app";
 import { app, reportError } from "../state/app";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, sim, simulatorState } from "../state/simulator";
-import { settingsTab } from "../state/ui";
+import { covered } from "../state/ui";
 import { AGENT_ACTIVE_MS, cornerRadius, deviceDetail, paneNote, placeScreen, screenFraction, takenNote, WHEEL_JUMP, wheelPaced, WHEEL_SERIES_MS, wheelStart, wheelSwipesAgain, wheelTurn, type Rect, type Size, type WheelSwipe } from "../lib/simulator";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
@@ -118,7 +118,7 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
     // -----------------------------------------------------------------------
     // Watching: pictures come while the pane shows and the device runs.
 
-    const watching = () => visible() && !settingsTab() && app.conn === "open" && connected() && state()?.status === "ready";
+    const watching = () => visible() && !covered() && app.conn === "open" && connected() && state()?.status === "ready";
     /** The longest side the screen is drawn at, in device pixels: pictures come no larger. */
     const side = () => {
         const dpr = window.devicePixelRatio || 1;
@@ -182,8 +182,8 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
     // Watched again after a reconnect or once the device runs, and not while hidden or covered. While the pane is
     // open but the device isn't running, the server is still asked to watch, so devices started elsewhere show.
     createEffect(
-        on([visible, connected, () => app.conn, settingsTab], () => {
-            if (visible() && connected() && app.conn === "open" && !settingsTab()) watch();
+        on([visible, connected, () => app.conn, covered], () => {
+            if (visible() && connected() && app.conn === "open" && !covered()) watch();
             else void stream.call("simulator.unwatch", { id: id() }).catch(() => undefined);
         }),
     );

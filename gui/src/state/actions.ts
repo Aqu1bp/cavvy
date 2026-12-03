@@ -15,7 +15,7 @@ import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
 import { keepSentImages } from "./images";
 import { prefs, setPrefs } from "./prefs";
-import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setTerminalMax, shellLayout, splitActions } from "./ui";
+import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setTerminalMax, shellLayout, splitActions, uncover } from "./ui";
 import { clientAction, slashName } from "../lib/commands";
 import { forkAnchor } from "../lib/fork";
 import { backgroundOf, stopOutcome, stopTasks } from "../lib/background";
@@ -251,7 +251,7 @@ export function openWaiting(id: string) {
     // Settings can hide a reader whose restored width would cover the request.
     setReview(undefined);
     if (shellLayout().inspector.mode !== "dock") setPrefs("panel", false);
-    setSettingsTab(undefined);
+    uncover();
     setAgentFocus(undefined);
     setTerminalMax(false);
     setRailOpen(false);

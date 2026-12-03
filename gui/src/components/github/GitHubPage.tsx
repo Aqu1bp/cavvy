@@ -1,0 +1,322 @@
+// The GitHub page (docs/pull-requests.md): one project's pull requests and issues, over the session area as
+// Settings is. A list on the left, the one picked on the right; in a narrow window the list hides while one is open.
+// What stops the whole page (no GitHub CLI, signed out, not a repository on GitHub) is said in its place, with the
+// way out of it.
+
+import { createEffect, createSignal, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
+import { ChevronDown, CircleDot, Check, GitPullRequest, Plus, RefreshCw, X } from "lucide-solid";
+import { Menu } from "../ui/Menu";
+import { CopyButton, Spinner } from "../ui/bits";
+import { isDesktop, openExternal, os } from "../../lib/platform";
+import { numberIn, timeAt } from "../../lib/github-format";
+import { actionOf, withShortcut } from "../../state/keybindings";
+import { prefs } from "../../state/prefs";
+import { app } from "../../state/app";
+import { githubPage, setRailOpen, setSettingsTab, settingsTab } from "../../state/ui";
+import { demo, enter, gh, leave, loadContext, pickRepo, rateLow, readOnly, repoRef, signIn } from "../../state/github";
+import { Refused } from "./bits";
+import { Issue } from "./Issue";
+import { pageKeys } from "./keys";
+import { Lists } from "./Lists";
+import { arrive, back, close, go, left, openNumber, place } from "./nav";
+import { NewIssue } from "./NewIssue";
+import { PullRequest } from "./PullRequest";
+import "../../styles/github.css";
+
+/** What stops the page, in its place: the reason, and what to do about it. */
+function Blocked() {
+    const block = () => gh.block!;
+    const s = () => gh.signIn;
+    return (
+        <div class="blank selectable gh-blocked" role="alert">
+            <Switch fallback={<p class="blank-title">{block().message}</p>}>
+                <Match when={block().code === "gh_missing"}>
+                    <p class="blank-title">GitHub needs the GitHub CLI.</p>
+                    <button class="btn btn-sm" onClick={() => void openExternal("https://cli.github.com")}>
+                        How to install
+                    </button>
+                </Match>
+                <Match when={block().code === "sign_in"}>
+                    <p class="blank-title">Sign in to GitHub</p>
+                    <Show
+                        when={s()?.code}
+                        fallback={
+                            <button class="btn btn-primary" disabled={s()?.pending} aria-busy={s()?.pending} onClick={() => void signIn()}>
+                                <Show when={s()?.pending}>
+                                    <Spinner size={12} />
+                                </Show>
+                                Sign in
+                            </button>
+                        }
+                    >
+                        {/* The code to enter on GitHub's page, as a session's sign-in card shows it. */}
+                        <div class="gh-signin">
+                            <code class="gh-signin-code">{s()!.code}</code>
+                            <CopyButton text={() => s()!.code!} label="Copy the code" words="Copy" />
+                            <Show when={s()!.url}>
+                                <button class="btn btn-sm btn-primary" onClick={() => void openExternal(s()!.url!)}>
+                                    Open
+                                </button>
+                            </Show>
+                        </div>
+                        <p class="gh-signin-wait" role="status">
+                            <Spinner size={12} /> Waiting for GitHub…
+                        </p>
+                    </Show>
+                    <Refused message={s()?.error} />
+                </Match>
+                <Match when={block().code === "sso"}>
+                    <p class="blank-title">{block().message}</p>
+                    <Show when={block().url}>
+                        <button class="btn btn-sm btn-primary" onClick={() => void openExternal(block().url!)}>
+                            Authorize
+                        </button>
+                    </Show>
+                    <button class="btn btn-sm" onClick={() => void loadContext().catch(() => undefined)}>
+                        Try again
+                    </button>
+                </Match>
+                <Match when={block().code === "not_git"}>
+                    <p class="blank-title">This folder isn't a Git repository.</p>
+                </Match>
+                <Match when={block().code === "not_github"}>
+                    <p class="blank-title">This project isn't on GitHub.</p>
+                </Match>
+            </Switch>
+        </div>
+    );
+}
+
+/** Open pull request…: `#123` or a link to one in this repository. */
+function AskNumber() {
+    const [text, setText] = createSignal("");
+    const [failure, setFailure] = createSignal<string>();
+    const open = () => {
+        const n = numberIn(text(), gh.repo ?? "");
+        if (n === undefined) return void setFailure(/github\.com/i.test(text()) ? `That isn't in ${gh.repo}.` : "Enter a number or a link.");
+        openNumber(n);
+    };
+    return (
+        <div class="blank gh-detail-blank">
+            <form class="gh-ask" onSubmit={(e) => (e.preventDefault(), open())}>
+                <label class="field">
+                    <span class="field-label">Open pull request</span>
+                    <input class="input" autofocus value={text()} placeholder="#123 or a link" spellcheck={false} onInput={(e) => (setText(e.currentTarget.value), setFailure(undefined))} />
+                </label>
+                <button type="submit" class="btn btn-primary" disabled={!text().trim()}>
+                    Open
+                </button>
+            </form>
+            <Refused message={failure()} />
+        </div>
+    );
+}
+
+/**
+ * `rail`: the rail's own two buttons (show it, new session), for the bar while the rail is hidden. Handed in by the
+ * window (App.tsx) rather than imported: a chunk that takes anything from the window's own has the bundler move what
+ * they share out of it, into more files loaded at startup.
+ */
+export function GitHubPage(p: { rail: () => JSX.Element }) {
+    // What was asked for (state/ui.ts githubPage) becomes where the page is (nav.ts): now, and for each request after.
+    arrive(untrack(githubPage));
+    createEffect(on(githubPage, arrive, { defer: true }));
+    onCleanup(() => {
+        leave();
+        left();
+    });
+    return (
+        <Show when={place()}>
+            <Page rail={p.rail} />
+        </Show>
+    );
+}
+
+/** The window's keys that still act with the page up: the rest would act on the session it covers. */
+const PASSES = new Set(["app:commandPalette", "app:settings", "app:newSession", "app:toggleSidebar", "app:previousSession", "app:nextSession", "app:pullRequests", "app:issues"]);
+
+function Page(p: { rail: () => JSX.Element }) {
+    const at = () => place()!;
+    // The folder the page is on: its repositories are read when it changes.
+    createEffect(on(() => [at().cwd, at().sessionId, at().home, at().repo] as const, ([cwd, sessionId, home, repo]) => enter({ cwd, sessionId, home }, repo)));
+    const kind = () => at().kind;
+    const one = () => at().number !== undefined || Boolean(at().create) || Boolean(at().ask);
+    const issuesOff = () => kind() === "issue" && repoRef() !== undefined && !repoRef()!.hasIssues;
+
+    const [repoMenu, setRepoMenu] = createSignal(false);
+    let repoBtn: HTMLButtonElement | undefined;
+
+    // The page covers the session, which stays mounted under it (App.tsx, lib/cover.ts): what was open or focused
+    // there lets go, as it does under Settings. A request made from Settings closes Settings.
+    createEffect(on(githubPage, () => setSettingsTab(undefined)));
+    onMount(() => {
+        setRailOpen(false);
+        const focused = document.activeElement as HTMLElement | null;
+        if (focused?.closest?.(".main > .keep, .insp")) focused.blur();
+        for (const menu of document.querySelectorAll(".popover")) menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    // Another session picked (the sidebar, a notification), or Home: the page leaves, to show it.
+    createEffect(on(() => app.activeId, close, { defer: true }));
+
+    onMount(() => {
+        /** A dialog or Settings over the page has the keys. */
+        const under = () => Boolean(settingsTab() || document.querySelector(".dialog-backdrop"));
+        // The page's own keys, before the window's (App.tsx).
+        const onKey = (e: KeyboardEvent) => {
+            if (e.defaultPrevented || under() || document.querySelector(".popover")) return;
+            const typing = (e.target as HTMLElement | null)?.matches?.("input, textarea, select, [contenteditable]");
+            const mod = e.metaKey || e.ctrlKey;
+            if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+                if (pageKeys.find?.()) (e.preventDefault(), e.stopImmediatePropagation());
+                return;
+            }
+            if (mod || e.altKey) return;
+            if (e.key === "Escape") {
+                // A field's Esc is its own (it cancels what's being written, below); from anywhere else: back, then out.
+                if (typing) return;
+                e.preventDefault();
+                back();
+                return;
+            }
+            // The single keys act only while no text field has the focus: typing a comment never triggers them.
+            if (typing || e.shiftKey) return;
+            const k = e.key.toLowerCase();
+            const run = k === "/" ? pageKeys.search : k === "j" ? pageKeys.j : k === "k" ? pageKeys.k : k === "v" ? pageKeys.v : k === "r" ? pageKeys.r : /^[1-4]$/.test(k) && pageKeys.tab ? () => pageKeys.tab!(Number(k)) : undefined;
+            if (!run) return;
+            e.preventDefault();
+            run();
+        };
+        // And after them: Esc, and the window's keys that act on a session (find, the model picker, the diff reader,
+        // interrupting a turn), stop here. The window listens on itself, after the document.
+        const hold = (e: KeyboardEvent) => {
+            if (under()) return;
+            // Esc in a field that didn't take it for itself (one that cancels stops it before here) leaves the field:
+            // after its own handlers, so a rename's Esc cancels before the blur would save it.
+            if (e.key === "Escape" && !e.defaultPrevented && (e.target as HTMLElement | null)?.matches?.("input, textarea, select, [contenteditable]")) (e.target as HTMLElement).blur();
+            const action = actionOf(e, ["Global"]);
+            if (e.key === "Escape" || (action && !PASSES.has(action))) e.stopPropagation();
+        };
+        window.addEventListener("keydown", onKey, true);
+        document.addEventListener("keydown", hold);
+        onCleanup(() => {
+            window.removeEventListener("keydown", onKey, true);
+            document.removeEventListener("keydown", hold);
+        });
+    });
+
+    const refresh = () => (gh.block || !gh.ctx ? void loadContext().catch(() => undefined) : pageKeys.r?.());
+    const end = (
+        <>
+            <Show when={gh.ctx && !gh.block}>
+                <div class="segmented segmented-sm gh-kinds" role="radiogroup" aria-label="Pull requests or issues">
+                    <button class="segmented-item" role="radio" aria-checked={kind() === "pr"} title={withShortcut("Pull requests", "app:pullRequests")} onClick={() => go({ kind: "pr", number: undefined })}>
+                        <GitPullRequest size={13} /> Pull requests
+                    </button>
+                    <button class="segmented-item" role="radio" aria-checked={kind() === "issue"} title={withShortcut("Issues", "app:issues")} onClick={() => go({ kind: "issue", number: undefined })}>
+                        <CircleDot size={13} /> Issues
+                    </button>
+                </div>
+                <Show when={repoRef()?.hasIssues && !readOnly()}>
+                    <button class="btn btn-sm gh-new-btn" onClick={() => go({ kind: "issue", create: true })}>
+                        <Plus size={13} /> New issue
+                    </button>
+                </Show>
+                <button class="icon-btn" title="Read again from GitHub (R)" aria-label="Read again from GitHub" onClick={refresh}>
+                    <RefreshCw size={14} />
+                </button>
+            </Show>
+            <button class="icon-btn" title="Close (Esc)" aria-label="Close" onClick={close}>
+                <X size={16} />
+            </button>
+        </>
+    );
+
+    return (
+        // Settings, opened over the page, covers it as it covers the session.
+        <section class="gh-page" data-one={one() ? "on" : "off"} data-kind={kind()} aria-label="GitHub" style={{ display: settingsTab() ? "none" : undefined }}>
+            {/* The title bar every main view has (Header.tsx TitleBar), as tall as the one it covers. */}
+            <header class={`main-head header ${isDesktop && os === "macos" ? "traffic" : ""} ${prefs.sidebar ? "" : "rail-off"}`}>
+                <div class="bar-rail">
+                    <div class="bar-rail-in main-head-lead">{p.rail()}</div>
+                </div>
+                <nav class="main-title" aria-label="Repository">
+                <Show when={gh.ctx} fallback={<h1 class="main-title-btn">GitHub</h1>}>
+                    <Show when={gh.ctx!.repos.length > 1} fallback={<h1 class="main-title-btn selectable">{gh.repo}</h1>}>
+                        <button ref={repoBtn} class="main-title-btn gh-repo-btn" aria-haspopup="menu" aria-expanded={repoMenu()} title="Choose the repository" onClick={() => setRepoMenu(!repoMenu())}>
+                            {gh.repo} <ChevronDown size={13} />
+                        </button>
+                        <Menu label="Repository" class="menu" open={repoMenu()} anchor={() => repoBtn} onClose={() => setRepoMenu(false)} align="start" offset={4} width={300}>
+                            {gh.ctx!.repos.map((r) => (
+                                <button class="menu-item menu-item-two" role="menuitemradio" aria-checked={r.repo === gh.repo} onClick={() => (setRepoMenu(false), pickRepo(r.repo), go({ repo: r.repo, number: undefined }))}>
+                                    <span class="menu-check">
+                                        <Show when={r.repo === gh.repo}>
+                                            <Check size={14} />
+                                        </Show>
+                                    </span>
+                                    <span class="menu-item-text">
+                                        <span class="menu-item-name">{r.repo}</span>
+                                        <span class="menu-item-sub">
+                                            {r.remote}
+                                            {r.fork && r.parent ? ` · fork of ${r.parent}` : ""}
+                                        </span>
+                                    </span>
+                                </button>
+                            ))}
+                        </Menu>
+                    </Show>
+                    <Show when={demo}>
+                        <span class="tag" title="Sample data, made in this window">Demo</span>
+                    </Show>
+                </Show>
+                </nav>
+                <span class="grow" />
+                {end}
+            </header>
+            <Show when={!gh.block} fallback={<Blocked />}>
+                <Show when={gh.ctx} fallback={<div class="blank gh-blocked">{gh.ctxLoading ? <Spinner size={16} class="blank-spinner" /> : <button class="btn btn-sm" onClick={refresh}>Try again</button>}</div>}>
+                    <div class="gh-banners">
+                        <Show when={readOnly()}>
+                            <p class="gh-banner" role="status">This repository is archived.</p>
+                        </Show>
+                        <Show when={rateLow()}>
+                            <p class="gh-banner" data-tone="amber" role="status">
+                                GitHub's limit is nearly used.{gh.rate?.resetAt ? ` Updates resume at ${timeAt(gh.rate.resetAt)}.` : ""}
+                            </p>
+                        </Show>
+                        <Show when={gh.offline !== undefined}>
+                            <p class="gh-banner" data-tone="amber" role="status">
+                                Couldn't reach GitHub. Showing what was read at {timeAt(gh.offline!)}.{" "}
+                                <button class="link-btn" onClick={refresh}>
+                                    Try again
+                                </button>
+                            </p>
+                        </Show>
+                    </div>
+                    <div class="gh-cols">
+                        <Show when={!issuesOff()} fallback={<div class="blank selectable gh-blocked"><p class="blank-title">Issues are turned off for this repository.</p></div>}>
+                            <Show when={gh.repo} keyed>
+                                <Lists kind={kind()} open={at().number} />
+                                <div class="gh-detail">
+                                    <Switch fallback={<div class="blank gh-detail-blank"><p class="blank-title">{kind() === "pr" ? "Pick a pull request" : "Pick an issue"}</p></div>}>
+                                        <Match when={at().ask}>
+                                            <AskNumber />
+                                        </Match>
+                                        <Match when={at().create && !readOnly()}>
+                                            <NewIssue />
+                                        </Match>
+                                        <Match when={kind() === "pr" && at().number} keyed>
+                                            {(n) => <PullRequest number={n} tab={at().tab ?? "conversation"} />}
+                                        </Match>
+                                        <Match when={kind() === "issue" && at().number} keyed>
+                                            {(n) => <Issue number={n} />}
+                                        </Match>
+                                    </Switch>
+                                </div>
+                            </Show>
+                        </Show>
+                    </div>
+                </Show>
+            </Show>
+        </section>
+    );
+}

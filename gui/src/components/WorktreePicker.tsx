@@ -1,9 +1,9 @@
 import { createResource, createSignal, For, lazy, Show } from "solid-js";
-import { Check, ChevronDown, FolderGit2, GitBranch, GitPullRequest, Plus, Trash2 } from "lucide-solid";
+import { Check, ChevronDown, CircleDot, FolderGit2, GitBranch, GitPullRequest, Plus, Trash2 } from "lucide-solid";
 import type { WorktreeInfo } from "@shared/protocol";
 import { app, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, rpcFor, setHomeDirect } from "../state/app";
 import { openProject } from "../state/actions";
-import { openGit, requestComposerFocus } from "../state/ui";
+import { openGit, requestComposerFocus, setGithubPage } from "../state/ui";
 import { tildify } from "../lib/format";
 import { Popover } from "./ui/Popover";
 import type { NewWorktreeRequest, RemoveWorktreeRequest } from "./WorktreeDialogs";
@@ -128,6 +128,15 @@ export function WorktreePicker(p: { cwd: string; branch?: string }) {
                             <GitPullRequest size={14} />
                             <span class="menu-item-name">Work on a pull request…</span>
                         </button>
+                        {/* The GitHub page for this folder (components/github). */}
+                        <For each={[["pr", "Pull requests", GitPullRequest], ["issue", "Issues", CircleDot]] as const}>
+                            {([kind, name, Icon]) => (
+                                <button type="button" class="menu-item" onClick={() => (setOpen(false), setGithubPage({ kind, cwd: p.cwd, home: true }))}>
+                                    <Icon size={14} />
+                                    <span class="menu-item-name">{name}</span>
+                                </button>
+                            )}
+                        </For>
                     </Show>
                 </Show>
             </Show>

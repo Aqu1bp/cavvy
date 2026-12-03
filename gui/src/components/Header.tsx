@@ -11,7 +11,7 @@ import { app, homeFolderOf, machineFor, reportError, rpc, toast } from "../state
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs, setPrefs } from "../state/prefs";
-import { agentFocus, gitModule, homeHeld, terminalOpen, setTerminalOpen, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
+import { agentFocus, gitModule, homeHeld, terminalOpen, setTerminalOpen, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout, uncover } from "../state/ui";
 import { copyText, isDesktop, machine, os } from "../lib/platform";
 import { basename, plural, tildify } from "../lib/format";
 import { asking, inFront, needsLine, needsPlace, needsYou } from "../lib/rail";
@@ -129,7 +129,7 @@ export function RailButtons() {
                     <span class="rail-dot" data-tone="amber" />
                 </Show>
             </button>
-            <button class="icon-btn" title={withShortcut("New session", "app:newSession")} aria-label="New session" onClick={() => (setSettingsTab(undefined), newSession(app.homeCwd))}>
+            <button class="icon-btn" title={withShortcut("New session", "app:newSession")} aria-label="New session" onClick={() => (uncover(), newSession(app.homeCwd))}>
                 <SquarePen size={16} />
             </button>
         </>

@@ -15,7 +15,7 @@ import { br, browserActivityAt, browserPaneShown, browserState, showBrowser } fr
 import { setShownBrowser, unshowBrowser } from "../state/browser-host";
 import { followBox } from "../lib/follow-box";
 import { frameDrag } from "../lib/drag";
-import { dockHeight, settingsTab } from "../state/ui";
+import { covered, dockHeight } from "../state/ui";
 import { currentTab, tabLabel } from "../lib/browser";
 import { clampFloat, dragWidth, floatHost, floatMax, floatShown, keyWidth, FLOAT_DEFAULT, type FloatEdge, type FloatRoom } from "../lib/browser-float";
 import { electron } from "../lib/platform";
@@ -85,7 +85,7 @@ export function FloatingBrowser(p: { handle: SessionHandle }) {
     createEffect(on(() => browserPaneShown(id()), (shown) => shown && keep(id(), false), { defer: true }));
 
     /** Where the page goes instead (the side panel, or Settings over the conversation). */
-    const elsewhere = () => browserPaneShown(id()) || Boolean(settingsTab());
+    const elsewhere = () => browserPaneShown(id()) || covered();
     const visible = () =>
         floatShown({
             agentTab: br.native(id()) && Boolean(tab()?.targetId) && tab()!.owner === "agent",

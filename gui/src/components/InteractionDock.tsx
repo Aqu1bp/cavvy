@@ -15,7 +15,7 @@ import { agentProvider } from "../lib/agent-marks";
 import { approvalChoices, approvalQuestion } from "../lib/approval";
 import { cardsKey, typingIn } from "../lib/card-keys";
 import { AgentMark } from "./ui/AgentMark";
-import { columnHeight, setPlanDialog, settingsTab } from "../state/ui";
+import { columnHeight, covered, setPlanDialog } from "../state/ui";
 import { cardArrived } from "../lib/terminal-keys";
 import { DiffView } from "./blocks/DiffView";
 import { Markdown } from "./blocks/Markdown";
@@ -25,7 +25,7 @@ import { useComposerBox } from "../lib/card-answer";
 const typing = () => typingIn(document.activeElement as HTMLElement | null);
 
 /** A card arriving takes focus only when it's in sight and nothing is typed elsewhere (Settings covers it, kept mounted). */
-export const mayFocus = () => !typing() && !settingsTab();
+export const mayFocus = () => !typing() && !covered();
 
 /** A sign-in's card, loaded with the first one. */
 const SignInCard = lazy(() => import("./SignInCard"));

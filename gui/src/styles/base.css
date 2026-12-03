@@ -708,8 +708,8 @@ svg.lucide {
    page, and tells the main process about when it has moved, as all of them do while a reply streams.
    Nor anything else that only passes under the strip unseen: a hole is cut where a control's box lies even when the
    control is scrolled out of sight or covered, and the window then won't move from a spot that looks empty. So not
-   the rows of the sidebar's list, the side panel's body or a Settings page, nor the title bar while Settings covers
-   it. Each of those starts under a bar of its own. The sidebar's is always past the strip's end, and Settings' is
+   the rows of the sidebar's list, the side panel's body, a Settings page or what scrolls on the GitHub page
+   (.gh-scroll), nor the title bar while Settings or the GitHub page covers it. Each of those starts under a bar of its own. The sidebar's is always past the strip's end, and Settings' is
    kept there (settings.css). The side panel's and the reader's shrink with the text size, and at 12 or 13 their
    body starts inside the strip: so the body's own box is a hole, which holds its rows wherever they show. */
 .app.electron::before {
@@ -724,7 +724,7 @@ svg.lucide {
     pointer-events: none;
 }
 
-.app.electron :is(button, a, input, textarea, select, summary, label, video, audio, iframe, [role], [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"]), [draggable="true"], [data-window-drag="off"]):not(.transcript *):not(:is(.side-list, .insp-body, .settings-main) *):not([data-settings="on"] .header *),
+.app.electron :is(button, a, input, textarea, select, summary, label, video, audio, iframe, [role], [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"]), [draggable="true"], [data-window-drag="off"]):not(.transcript *):not(:is(.side-list, .insp-body, .settings-main) *):not(.gh-scroll *):not(.keep[data-covered] .header *):not([data-settings="on"] .header *),
 .app.electron .insp-body,
 .app.electron .br-host-tab.shown {
     -webkit-app-region: no-drag;

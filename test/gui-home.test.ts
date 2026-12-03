@@ -326,8 +326,8 @@ function picker(cwd: string, listed: { path: string; on?: string; worktrees: unk
     const WorktreePicker = componentCode("WorktreePicker", {
         node, Show, For, createSignal, React: { Fragment: "Fragment" },
         createResource: () => [Object.assign(() => listed, { loading }), { refetch: stub }],
-        Check: "Check", ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", GitBranch: "GitBranch", GitPullRequest: "GitPullRequest", Plus: "Plus", Trash2: "Trash2", Spinner: "Spinner",
-        app: { conn: "open" }, homeOn: () => on, rpcFor: () => ({}), openGit: stub,
+        Check: "Check", ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", GitBranch: "GitBranch", GitPullRequest: "GitPullRequest", CircleDot: "CircleDot", Plus: "Plus", Trash2: "Trash2", Spinner: "Spinner",
+        app: { conn: "open" }, homeOn: () => on, rpcFor: () => ({}), openGit: stub, setGithubPage: stub,
         homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, homeMaking: () => Boolean(own.making), homeOwnOffered: () => Boolean(own.offered), homeOwnWorktree: () => Boolean(own.offered && own.chosen), setHomeDirect: stub,
         openProject: async (path: string) => void opened.push(path),
         requestComposerFocus: stub, tildify: (p: string) => p,
@@ -347,10 +347,10 @@ test("the worktree picker never offers another project's worktrees while this on
     // This folder's own, kept while it lists them again: still there.
     const same = picker("/work/a", a, true);
     const items = byClass(elements(same.tree, "Popover"), "button", "menu-item");
-    expect(items.map(text)).toEqual(["main/work/a· main checkout", "fix/work/a-wt", "New worktree…", "Work on a pull request…"]);
+    expect(items.map(text)).toEqual(["main/work/a· main checkout", "fix/work/a-wt", "New worktree…", "Work on a pull request…", "Pull requests", "Issues"]);
     // Home moved to the same path on another machine, its listing not back yet: nothing of this computer's folder.
     expect(elements(elements(picker("/work/a", a, true, "box").tree, "Popover")[0]!, "button")).toHaveLength(0);
-    expect(byClass(elements(picker("/work/a", { ...a, on: "box" }, true, "box").tree, "Popover"), "button", "menu-item")).toHaveLength(4);
+    expect(byClass(elements(picker("/work/a", { ...a, on: "box" }, true, "box").tree, "Popover"), "button", "menu-item")).toHaveLength(6);
 });
 
 test("where its server offers it, the picker's default is a new branch in a worktree of its own; the folder itself is the other choice", () => {
@@ -360,12 +360,12 @@ test("where its server offers it, the picker's default is a new branch in a work
         const items = byClass(elements(tree, "Popover"), "button", "menu-item");
         return { shown: text(elements(tree, "button")[0]!), items: items.map((b) => `${text(b)}${b.props["aria-checked"] || b.props["aria-selected"] ? " ✓" : ""}`) };
     };
-    expect(choice({ offered: true, chosen: true })).toEqual({ shown: "Own worktree", items: ["Own worktreeA new one, from main ✓", "main/work/a· main checkout", "New worktree…", "Work on a pull request…"] });
+    expect(choice({ offered: true, chosen: true })).toEqual({ shown: "Own worktree", items: ["Own worktreeA new one, from main ✓", "main/work/a· main checkout", "New worktree…", "Work on a pull request…", "Pull requests", "Issues"] });
     expect(choice({ offered: true, chosen: true, making: true }).shown).toBe("Making a worktree…");
     // The folder picked to work in as it is.
     expect(choice({ offered: true }).items.slice(0, 2)).toEqual(["Own worktreeA new one, from main", "main/work/a· main checkout ✓"]);
     // An older server doesn't offer it: the folder, as before.
-    expect(choice({})).toEqual({ shown: "main", items: ["main/work/a· main checkout ✓", "New worktree…", "Work on a pull request…"] });
+    expect(choice({})).toEqual({ shown: "main", items: ["main/work/a· main checkout ✓", "New worktree…", "Work on a pull request…", "Pull requests", "Issues"] });
 });
 
 // ---- The limit pill ---------------------------------------------------------------------------------

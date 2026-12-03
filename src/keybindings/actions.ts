@@ -57,6 +57,8 @@ export const ACTIONS: readonly ActionDef[] = [
     { id: "app:toggleTranscript", context: "Global", description: "Verbose output on or off", defaults: { tui: ["ctrl+o"] } },
     { id: "app:redraw", context: "Global", description: "Clear and redraw the screen", defaults: { tui: ["ctrl+l"] } },
     { id: "app:switchBranch", context: "Global", description: "Switch or create a Git branch", defaults: { gui: ["mod+shift+b"] } },
+    { id: "app:pullRequests", context: "Global", description: "Pull requests", defaults: { gui: ["mod+shift+p"] } },
+    { id: "app:issues", context: "Global", description: "Issues", defaults: { gui: ["mod+shift+i"] } },
     { id: "chat:modelPicker", context: "Global", description: "Switch model", defaults: { gui: ["mod+/"] } },
     { id: "chat:focusInput", context: "Global", description: "Focus the input box", defaults: { gui: ["mod+l"] } },
     // Global, like the shortcut it replaced: any binding of its key, in any context, takes the key from it.

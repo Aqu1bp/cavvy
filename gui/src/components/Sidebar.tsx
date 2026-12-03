@@ -6,12 +6,12 @@
 // them all, under Needs you, with what they ask, until answered.
 
 import { batch, createEffect, createMemo, createSignal, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from "solid-js";
-import { Archive, ArchiveRestore, Check, CheckCheck, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, X } from "lucide-solid";
+import { Archive, ArchiveRestore, Check, CheckCheck, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, GitPullRequest, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import { activate, app, handleFor, isUnread, refreshSessions, reportError, warmFor } from "../state/app";
 import { archive, archiveSessions, chooseProject, deleteSessions, newSession, openProject, openWaiting, pin, rename, settle, settleSessions, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
-import { agentFocus, railFree, requestComposerFocus, setDeletedOpen, setPaletteOpen, setRailDrag, setSettingsTab, settingsTab } from "../state/ui";
+import { agentFocus, covered, railFree, requestComposerFocus, setDeletedOpen, setGithubPage, setPaletteOpen, setRailDrag, setSettingsTab, uncover } from "../state/ui";
 import { frameDrag } from "../lib/drag";
 import { ago, monogram, projectColor, since, wakeTime } from "../lib/format";
 import { byRunOrder, dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
@@ -449,6 +449,9 @@ export function SidebarTop(p: { tools?: JSX.Element }) {
     );
 }
 
+/** A project's ⋯ in its heading (its pull requests and issues): loaded a moment after the window, as the plans' chips are. */
+const ProjectMenu = lazy(() => import("./github/ProjectMenu"));
+
 /** The entries that head a group of the list (the design's section.sgroup). */
 const HEADS = new Set<SidebarEntry["kind"]>(["needs", "day", "project", "settled", "snoozed", "archived"]);
 /** `next`, or `previous` when it holds the same keys: a list's For keeps its rows while nothing moved. */
@@ -518,7 +521,7 @@ export function Sidebar() {
     // Needs you isn't in a selection's range, so rows picked don't hold it: only the pointer or an open menu does.
     const pinnedHeld = () => (hovered() && !manualLayout() && !railFree()) || locked().size > 0;
     // Waiting on you, but the session in front of you (not under Settings or a sub-agent's view: lib/rail.ts inFront): pinned at the top as well.
-    const needs = createMemo(() => needsYou(all(), inFront({ activeId: app.activeId, settings: Boolean(settingsTab()), agentFocus: agentFocus() }), besideInFront(Boolean(settingsTab()))).map((s) => s.id), undefined, { equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]) });
+    const needs = createMemo(() => needsYou(all(), inFront({ activeId: app.activeId, settings: covered(), agentFocus: agentFocus() }), besideInFront(covered())).map((s) => s.id), undefined, { equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]) });
     // Today's midnight: the day headings move when the date does, not with every tick of the clock.
     const today = createMemo(() => new Date(now()).setHours(0, 0, 0, 0));
     // The whole list, each session in its own place: what holds still while the pointer's on the rail.
@@ -652,6 +655,8 @@ export function Sidebar() {
         click: (e, id) => {
             const kind = clickKind(e, os === "macos");
             setRailSelection(clickSelect(railSelection(), id, kind, order(), listOf));
+            // From under the GitHub page: the session shows, the one already open too.
+            if (kind === "plain") uncover();
             // The one shown already: nothing to open, and the keyboard goes back to its composer, as for any other.
             if (kind === "plain" && id === app.activeId && !agentFocus() && handleFor(id) && !app.opening) return void requestComposerFocus();
             if (kind === "plain") return void activate(id);
@@ -809,7 +814,7 @@ export function Sidebar() {
             }
         >
             <div class="side-nav">
-                <button class="nav-row" title={withShortcut("New session", "app:newSession")} onClick={() => (setSettingsTab(undefined), newSession(app.homeCwd))}>
+                <button class="nav-row" title={withShortcut("New session", "app:newSession")} onClick={() => (uncover(), newSession(app.homeCwd))}>
                     <SquarePen size={16} />
                     <span class="nav-row-label">New session</span>
                     <NavKey action="app:newSession" />
@@ -866,7 +871,8 @@ export function Sidebar() {
                                     <Show when={!open()}><span class="sgroup-count">{group().collapsed ? counts().get(gkey) : app.sessions.filter((s) => !s.settled && projectOf(s) === group().cwd).length}</span></Show>
                                     <Show when={needsYou()}><span class="dot" data-tone="amber" role="img" aria-label="A session here needs you" title="A session here needs you" /></Show>
                                 </button>
-                                <button class="icon-btn icon-btn-sm sgroup-add" title={`New session in ${group().name}`} aria-label={`New session in ${group().name}`} onClick={() => newSession(folderOf(group().cwd), group())}><Plus size={14} /></button>
+                                <Suspense><ProjectMenu name={group().name} cwd={folderOf(group().cwd)} machine={group().machine} sessions={app.sessions.filter((s) => projectOf(s) === group().cwd).map((s) => s.id)} /></Suspense>
+                                <button class="icon-btn icon-btn-sm sgroup-add" title={`New session in ${group().name}`} aria-label={`New session in ${group().name}`} onClick={() => (uncover(), newSession(folderOf(group().cwd), group()))}><Plus size={14} /></button>
                             </div>
                             {rows()}
                         </section>;
@@ -948,6 +954,9 @@ export function Sidebar() {
                         </Suspense>
                     </ErrorBoundary>
                 </Show>
+                <button class="icon-btn" title={withShortcut("Pull requests", "app:pullRequests")} aria-label="Pull requests and issues" onClick={() => setGithubPage({})}>
+                    <GitPullRequest size={16} />
+                </button>
                 <button class="icon-btn" title={withShortcut("Settings", "app:settings")} aria-label="Settings" onClick={() => setSettingsTab("general")}>
                     <Settings size={16} />
                 </button>
