@@ -22,6 +22,14 @@ import type { Scheme as ThemeScheme, ThemeEntry } from "../themes/format";
 export const PROTOCOL_VERSION = 1;
 
 /**
+ * Additions a client checks for in `hello` (HelloResult.features) before using them: a server that doesn't list one
+ * refuses it or ignores it. A Mac and its servers can run different versions.
+ * - "session.archive.ifUnused": session.archive takes `removeWorktree: "ifUnused"`.
+ */
+export const SERVER_FEATURES = ["session.archive.ifUnused"] as const;
+export type ServerFeature = (typeof SERVER_FEATURES)[number];
+
+/**
  * What a message can carry besides images. The composer refuses a file over
  * these before sending; the server checks every one again. The total keeps a
  * message's base64 (4/3 of the bytes, about 27 MB) well inside the
@@ -2642,6 +2650,8 @@ export interface ThemeReport {
 export interface HelloResult {
     version: string;
     protocol: number;
+    /** What this server takes that an older one at the same `protocol` doesn't (SERVER_FEATURES). None: an older server. */
+    features?: ServerFeature[];
     home: string;
     platform: string;
     homeDir: string;
@@ -2984,7 +2994,13 @@ export interface Methods {
      * projects.removeWorktree, and the session isn't archived until then.
      */
     /** `unused`: remove the worktree only as ArchiveOffer's `unused` said (checked again: "not_unused" if not), with its branch. */
-    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string; unused?: boolean }; result: ArchiveResult | null };
+    /**
+     * `removeWorktree: "ifUnused"` (feature "session.archive.ifUnused"), with `archived`: archived, and its worktree removed
+     * only if it's unused (ArchiveOffer.unused, checked again); kept otherwise, the result saying why (`kept`, `code`:
+     * "not_unused" when it may hold work, or what keeps any worktree). One in no managed worktree: `{ archived: true,
+     * removed: false }`. An older server archives it, keeping the worktree, and answers null.
+     */
+    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean | "ifUnused"; deleteIgnored?: string; unused?: boolean }; result: ArchiveResult | null };
     "session.archiveOffer": { params: { id: string }; result: ArchiveOffer };
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
