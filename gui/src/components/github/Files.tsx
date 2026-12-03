@@ -15,7 +15,7 @@ import { Spinner } from "../ui/bits";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { dirOf, nameOf } from "../../lib/inspector";
-import { placeByLine, placedComments, placedId, sameAnchor, samePlaces, spotOf, threadCounts, type DraftSpot, type LocalDraft } from "../../lib/github-drafts";
+import { placeByLine, placedComments, placedId, sameAnchor, samePlaces, spotOf, threadCounts, type LocalDraft } from "../../lib/github-drafts";
 import type { ReviewComment } from "../../lib/review-comments";
 import { prefs } from "../../state/prefs";
 import { reviewSplit } from "../../state/ui";
@@ -213,17 +213,14 @@ export function Files(p: {
     const [sinceGone, setSinceGone] = createSignal(false);
     const [again, setAgain] = createSignal(0);
 
-    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string };
+    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean } };
     const [got] = createResource(
         () => ({ head: head(), base: pr().base.ref, range: range(), ws: prefs.reviewIgnoreWhitespace, n: again() }),
         async (a): Promise<Got> => {
             const of = JSON.stringify([a.head, a.base, a.range, a.ws]);
+            const asked = { head: a.head, base: a.base, all: a.range.kind === "all" };
             try {
-                const data = await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) });
-                // The whole diff's base is the merge base: a guide is written against it.
-                // (into the base branch it was asked for: a retarget meanwhile asks again.)
-                if (a.range.kind === "all" && data.source === "local") noteMergeBase(view.number, a.head, a.base, data.base);
-                return { of, data };
+                return { of, asked, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
             } catch (e) {
                 const error = failureOf(e);
                 // The version you last reviewed can't be had any more (a force push since): the item greys.
@@ -234,10 +231,16 @@ export function Files(p: {
                     });
                     toast("That version is gone", "warn");
                 }
-                return { of, error };
+                return { of, asked, error };
             }
         },
     );
+    // The whole diff's base is the merge base, which a guide is written against: taken from the diff that's shown
+    // (an answer for a base branch it was since moved off is never that), with the branch it was asked for.
+    createEffect(() => {
+        const g = got();
+        if (g?.data && g.asked.all && g.data.source === "local") noteMergeBase(view.number, g.asked.head, g.asked.base, g.data.base);
+    });
     const diff = () => got.latest?.data;
     const error = () => (got.loading ? undefined : got.latest?.error);
     const files = (): GhPrFile[] => diff()?.files ?? [];
@@ -446,11 +449,12 @@ export function Files(p: {
                 );
             },
             box: (b) => {
-                const first: DraftSpot | undefined = spotOf(b.lines as DiffLine[]);
                 return (
                     <div class="gh-inline">
+                        {/* What's typed is kept by the file, not by its lines: after Show changes it's there again
+                            wherever in the file the box is opened next. */}
                         <DraftBox
-                            id={`draft:${key}:${path}:${first?.side}:${first?.startLine ?? ""}:${first?.line}`}
+                            id={`draft:${key}:${path}`}
                             label={b.label}
                             pending={Boolean(pending())}
                             onCancel={b.onCancel}

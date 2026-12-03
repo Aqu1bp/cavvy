@@ -4,24 +4,27 @@
 import { createSignal, Show } from "solid-js";
 import { CircleDot, GitPullRequest, MoreHorizontal } from "lucide-solid";
 import { Menu } from "../ui/Menu";
+import { machine } from "../../lib/platform";
 import { linkedMachine } from "../../state/app";
 import { setGithubPage } from "../../state/ui";
 
 /**
- * `machine`: the other machine the project is on, and `sessions` its sessions' ids. The page reaches that machine
- * over the connection of one of them open in this window; with none open there's no way to it, and no menu.
+ * `machine`: the machine the project is on, as its sessions name it; `sessions`: all of its sessions' ids. A project
+ * on the window's own machine is reached directly. Another machine's is reached over the connection of one of its
+ * sessions open in this window; with none open there's no way to it from here, and no menu.
  */
-export default function ProjectMenu(p: { name: string; cwd: string; machine?: string; sessions?: readonly string[] }) {
+export default function ProjectMenu(p: { name: string; cwd: string; machine?: string; sessions: readonly string[] }) {
     const [open, setOpen] = createSignal(false);
     let anchor: HTMLButtonElement | undefined;
-    const via = () => (p.machine === undefined ? undefined : p.sessions?.find((id) => linkedMachine(id)));
+    const here = () => (p.machine || "") === (machine || "");
+    const via = () => (here() ? undefined : p.sessions.find((id) => linkedMachine(id)));
     const pick = (kind: "pr" | "issue") => {
         setOpen(false);
         const sessionId = via();
         setGithubPage({ kind, cwd: p.cwd, ...(sessionId ? { sessionId } : {}) });
     };
     return (
-        <Show when={p.machine === undefined || via()}>
+        <Show when={here() || via()}>
             <button ref={anchor} class="icon-btn icon-btn-sm sgroup-add sgroup-menu" title={`More for ${p.name}`} aria-label={`More for ${p.name}`} aria-haspopup="menu" aria-expanded={open()} onClick={() => setOpen(!open())}>
                 <MoreHorizontal size={14} />
             </button>

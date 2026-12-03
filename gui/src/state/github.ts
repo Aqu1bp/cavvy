@@ -200,14 +200,17 @@ let wanted: string | undefined;
 /** The page is on this folder: its repositories and the views are read (again, when it's another folder). */
 export function enter(w: Where, repo?: string) {
     const same = gh.where?.cwd === w.cwd && gh.where.sessionId === w.sessionId && gh.where.home === w.home;
-    if (repo) wanted = repo;
     if (same && (gh.ctx || gh.ctxLoading)) {
-        // Known already: moved to now. Still being read: its answer picks the one asked for (loadContext).
+        // Known already: moved to now. Still being read: its answer picks the one asked for last (loadContext).
         const named = gh.ctx && among(gh.ctx, repo);
         if (named && named !== gh.repo) pickRepo(named);
+        else if (repo && !gh.ctx) wanted = repo;
         return;
     }
+    wanted = repo;
     epoch++;
+    // What was being read was the last folder's: its answers are dropped, and nothing here waits on them.
+    reading.clear();
     offEvents?.();
     setGh(reconcile({ ...fresh(), where: { ...w } }));
     const hear = (e: ServerEvent) => heard(e);
@@ -240,7 +243,7 @@ export async function loadContext(repo?: string) {
         const ctx = await call("github.context", {});
         batch(() => {
             setGh("ctx", reconcile(ctx));
-            setGh("repo", among(ctx, repo ?? wanted) ?? among(ctx, gh.repo) ?? ctx.repo);
+            setGh("repo", among(ctx, wanted ?? repo) ?? among(ctx, gh.repo) ?? ctx.repo);
         });
         wanted = undefined;
     } finally {
@@ -421,7 +424,8 @@ export function loadPr(n: number): Promise<void> {
     const under = reading.get(key);
     if (under) return under;
     setGh("prs", key, (s) => ({ ...(s ?? {}), loading: true }));
-    const read = (async () => {
+    let read: Promise<void> | undefined;
+    read = (async () => {
         try {
             putPr(await call("github.pr", { ...repoParam(), number: n }));
         } catch (e) {
@@ -430,7 +434,8 @@ export function loadPr(n: number): Promise<void> {
             // Gone from GitHub, or no longer yours to see: what was read before isn't shown as if it were there.
             setGh("prs", key, (s) => ({ ...s, ...(error.code === "not_found" ? { detail: undefined } : {}), loading: false, error }));
         } finally {
-            reading.delete(key);
+            // (Not another folder's read of the same number, begun since.)
+            if (reading.get(key) === read) reading.delete(key);
         }
     })();
     reading.set(key, read);
