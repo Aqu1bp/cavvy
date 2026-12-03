@@ -18,7 +18,7 @@ import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { usePalette } from "../ui/theme";
 import { ChevronRight, Sparkles } from "../ui/icons";
-import { blockedWhy, pickFor, startSuggestion, visible, whyLine } from "./start";
+import { blockedWhy, pickFor, startOn, visible, whyLine } from "./start";
 
 /** What the phone knows of each card's Start, by `<session key>#<suggestion id>`: kept while the card is drawn again. */
 interface Local {
@@ -112,28 +112,28 @@ function Pending({ s, state, machine, sessionId, cardKey, mine, onDismiss }: { s
     const start = async () => {
         if (starting || blocked) return;
         setLocal(cardKey, { busy: true, problem: undefined });
-        const out = await startSuggestion(
-            { sessionId, sessionTitle: state.title ?? "", suggestion: s, pick, machine: machine.name, resume: local.get()[cardKey]?.resume },
-            { suggestion: (params) => machine.call("session.suggestion", params as never, 60_000), start: (params) => machine.call("tasks.start", params, 120_000) },
+        const models = (lists ?? []).flatMap((g) => g.models.filter((m) => !m.deprecated));
+        const out = await startOn(
+            machine,
+            { sessionId, sessionTitle: state.title ?? "", suggestion: s, pick, models, resume: local.get()[cardKey]?.resume },
+            // Its agent would run the folder's own hooks: asked first, as a message to it is; then started.
+            (folder, again) =>
+                Alert.alert("Do you trust the files in this folder?", folder, [
+                    { text: "Cancel", style: "cancel" },
+                    {
+                        text: "Trust this folder",
+                        onPress: () =>
+                            void machine
+                                .call("projects.trust", { path: folder, trust: true })
+                                .then(again)
+                                .catch((e: Error) => say(e.message || "Couldn't trust it", "error")),
+                    },
+                ]),
+            () => void start(),
         );
         if (out.kind === "started") return setLocal(cardKey, { busy: false, started: out.started, resume: undefined });
         if (out.kind === "superseded") return setLocal(cardKey, { busy: false });
-        if (out.kind === "trust") {
-            setLocal(cardKey, { busy: false, resume: out.resume });
-            // Its agent would run the folder's own hooks: asked first, as a message to it is; then started.
-            Alert.alert("Do you trust the files in this folder?", out.folder, [
-                { text: "Cancel", style: "cancel" },
-                {
-                    text: "Trust this folder",
-                    onPress: () =>
-                        void machine
-                            .call("projects.trust", { path: out.folder, trust: true })
-                            .then(() => start())
-                            .catch((e: Error) => say(e.message || "Couldn't trust it", "error")),
-                },
-            ]);
-            return;
-        }
+        if (out.kind === "trust") return setLocal(cardKey, { busy: false, resume: out.resume });
         setLocal(cardKey, { busy: false, problem: out.message ? { message: out.message, retry: out.retry } : undefined, ...(out.resume ? { resume: out.resume } : {}) });
     };
 

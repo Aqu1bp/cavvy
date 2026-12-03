@@ -1,8 +1,11 @@
-// The phone's suggested tasks: what Start starts with (the desktop's model and effort rules), and how Start reports.
+// The phone's suggested tasks: what Start starts with (the desktop's model and effort rules), and Start on the
+// suggesting session's machine through the desktop's steps (gui/src/lib/suggestions.ts).
 
 import { describe, expect, test } from "bun:test";
 import type { ModelSummary, ProviderModels, SuggestionState } from "../src/server/protocol";
-import { blockedWhy, pickFor, startSuggestion, whyLine } from "../mobile/src/suggest/start";
+import { blockedWhy, pickFor, startOn, whyLine } from "../mobile/src/suggest/start";
+// The class the phone's machine.ts rejects with (it re-exports it).
+import { RpcError } from "../gui/src/lib/rpc";
 
 const model = (ref: string, efforts?: string[]): ModelSummary => ({ ref, id: ref.split(":")[1], name: ref, ...(efforts ? { efforts } : {}) }) as unknown as ModelSummary;
 const lists = (...models: ModelSummary[]): ProviderModels[] => [{ provider: "p", models } as unknown as ProviderModels];
@@ -35,50 +38,67 @@ describe("what the phone's Start starts with", () => {
 
 describe("the phone's Start", () => {
     const pick = pickFor(sug(), state, lists(model("p:a")), undefined);
+    const o = { sessionId: "s1", sessionTitle: "Work", suggestion: sug(), pick, models: [model("p:a")] };
+    const machine = (start: (p: any) => Promise<unknown>, said: Record<string, unknown>[] = []) =>
+        ({ name: "Mac", call: async (method: string, p: any) => (method === "tasks.start" ? start(p) : (said.push(p), p.action === "claim" ? { claimedAt: 5 } : null)) }) as never;
 
-    test("claims, starts, and says where it went", async () => {
+    test("claims, starts on the session's machine, and says where it went", async () => {
         const said: Record<string, unknown>[] = [];
-        const out = await startSuggestion(
-            { sessionId: "s1", sessionTitle: "Work", suggestion: sug(), pick, machine: "Mac" },
-            {
-                suggestion: async (p) => (said.push(p), p.action === "claim" ? { claimedAt: 5 } : null),
-                start: async (p) => {
-                    expect(p).toMatchObject({ cwd: "/r", title: "Fix the flaky test", prompt: "Make it pass", model: "p:a", worktree: true, origin: { key: "s1#call_1", session: "s1", title: "Work" } });
-                    return { sessionId: "s2", title: "Fix the flaky test", cwd: "/r-wt" };
-                },
-            },
+        const out = await startOn(
+            machine(async (p) => {
+                expect(p).toMatchObject({ cwd: "/r", title: "Fix the flaky test", prompt: "Make it pass", model: "p:a", worktree: true, origin: { key: "s1#call_1", session: "s1", title: "Work" } });
+                expect(p.origin.machine).toBeUndefined();
+                return { sessionId: "s2", title: "Fix the flaky test", cwd: "/r-wt" };
+            }, said),
+            o,
+            () => undefined,
+            () => undefined,
         );
         expect(out.kind).toBe("started");
         expect(said.map((p) => p.action)).toEqual(["claim", "started"]);
         expect(said[1]).toMatchObject({ claimedAt: 5, started: { sessionId: "s2" } });
+        expect((said[1] as any).started.machine).toBeUndefined();
     });
 
-    test("a refused start goes back to pending with the reason", async () => {
+    test("a refusal from the machine (the phone's RpcError) goes back to pending with the desktop's reason", async () => {
         const said: Record<string, unknown>[] = [];
-        const err = Object.assign(new Error("x"), { code: "not_git" });
-        const out = await startSuggestion(
-            { sessionId: "s1", sessionTitle: "Work", suggestion: sug(), pick, machine: "Mac" },
-            {
-                suggestion: async (p) => (said.push(p), {}),
-                start: async () => {
-                    throw err;
-                },
-            },
+        const out = await startOn(
+            machine(async () => {
+                throw new RpcError("x", "no_folder", "/gone");
+            }, said),
+            o,
+            () => undefined,
+            () => undefined,
         );
-        expect(out).toEqual({ kind: "failed", message: "/r isn't a Git repository." });
-        expect(said.at(-1)).toMatchObject({ action: "failed", message: "/r isn't a Git repository." });
+        expect(out).toEqual({ kind: "failed", message: "No folder /gone on Mac." });
+        expect(said.at(-1)).toMatchObject({ action: "failed", message: "No folder /gone on Mac." });
     });
 
-    test("a folder to trust asks first", async () => {
-        const out = await startSuggestion(
-            { sessionId: "s1", sessionTitle: "Work", suggestion: sug(), pick, machine: "Mac" },
-            {
-                suggestion: async () => ({}),
-                start: async () => {
-                    throw Object.assign(new Error("trust"), { code: "needs_trust", folder: "/r" });
-                },
-            },
+    test("no answer is offered again", async () => {
+        const out = await startOn(
+            machine(async () => {
+                throw new RpcError("Lost the connection to Mac.", "disconnected");
+            }),
+            o,
+            () => undefined,
+            () => undefined,
         );
-        expect(out).toEqual({ kind: "trust", folder: "/r" });
+        expect(out).toEqual({ kind: "failed", message: "Mac didn't answer.", retry: true });
+    });
+
+    test("a folder to trust asks first, then starts again", async () => {
+        const asked: string[] = [];
+        let again = 0;
+        const out = await startOn(
+            machine(async () => {
+                throw new RpcError("trust", "needs_trust", "/r");
+            }),
+            o,
+            (folder, then) => (asked.push(folder), then()),
+            () => again++,
+        );
+        expect(out).toEqual({ kind: "trust" });
+        expect(asked).toEqual(["/r"]);
+        expect(again).toBe(1);
     });
 });

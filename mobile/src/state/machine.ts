@@ -10,6 +10,7 @@ import type { HelloResult, Method, ParamsOf, ResultOf, ServerEvent, ServerMessag
 import { Store } from "./store";
 import { windowKey } from "./window-key";
 import { KEPT_DRAFTS } from "../composer/draft-back";
+import { RpcError } from "../../../gui/src/lib/rpc";
 
 export type Phase = "connecting" | "open" | "retrying" | "needs-you" | "off";
 
@@ -41,16 +42,8 @@ export class LinkError extends Error {
     }
 }
 
-export class RpcError extends Error {
-    constructor(
-        message: string,
-        readonly code?: string,
-        /** With "needs_trust": the folder to trust, when the machine says. */
-        readonly folder?: string,
-    ) {
-        super(message);
-    }
-}
+/** A call's failure, as the desktop's (lib/rpc.ts), so the shared helpers that check `instanceof RpcError` know it. */
+export { RpcError };
 
 /** What a WebSocket to a machine goes through: opened before each connection, closed with the machine. */
 export interface Transport {
