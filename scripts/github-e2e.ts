@@ -251,7 +251,7 @@ await step("lists: a view, its count, a search kept to this repository", async (
     return `${page.total} open, ${stacked.length} in stacks, ${issues.total} open issues`;
 });
 
-let head = "";
+let head: string = (await call("github.pr", { ...W, number: PA })).head.sha;
 await step("pull request: detail", async () => {
     const d = await call("github.pr", { ...W, number: PA });
     head = d.head.sha;
