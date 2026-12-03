@@ -933,6 +933,8 @@ test("a worktree made by hand before a turn that only ran commands there isn't i
         await snapshots.end();
     };
     await look(2);
+    // Its start, taken again from the last capture, lists the worktree made since.
+    expect(Object.keys(snapshots.list().find((t) => t.id === 2)!.start.places ?? {})).toContain(other);
     expect((await snapshots.changes({ scope: "turn", turnId: 2 })).places).toBeUndefined();
     expect(await snapshots.workedIn()).toBeUndefined();
     await look(3);
