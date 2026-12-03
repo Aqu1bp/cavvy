@@ -393,6 +393,8 @@ try {
     newSession("/srv/app", { machine: "pod" });
     assert.equal(homeOn(), "pod", "Home on pod immediately");
     assert.equal(connFor(), "connecting", "S11: Home sees replacement socket is still connecting (not app.conn)");
+    // Not asked for yet (the link isn't open), and not known: once it opens, its settings come after its sessions reopen.
+    assert.equal(homeUnsure(), true, "Home on pod is unsure before its settings are even asked for");
     assert.equal(local.get("cavvy.terminals.left"), undefined, "homeOnMachine promoted link and claimed left terminal tabs");
     const podHomeLink = rpcFor(undefined);
     assert.equal(await machineLink("pod"), podHomeLink, "Home and terminal panel share the promoted link");
