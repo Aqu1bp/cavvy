@@ -2,9 +2,36 @@
 // repository, other people's text quoted for a session, an issue form's answers, and review threads on a diff's lines.
 
 import { describe, expect, test } from "bun:test";
-import type { DiffLine, GhIssueFormField, GhThread } from "../src/github/types";
-import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
+import type { DiffLine, GhIssueDetail, GhIssueFormField, GhPrDetail, GhThread } from "../src/github/types";
+import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, settledIssue, settledPr, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
 import { findLines, pickedOf, placeByLine, placedComments, placedId, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
+
+describe("an answer read right after a change, when GitHub hasn't caught up", () => {
+    const comment = (id: string, pending?: boolean) => ({ id, author: "me", body: "x", ...(pending ? { pending } : {}) });
+    const pr = { state: "open", pendingReview: { id: "R1", comments: 1 }, threads: [{ id: "a", comments: [comment("1"), comment("2", true)] }, { id: "b", comments: [comment("3", true)] }] } as unknown as GhPrDetail;
+
+    test("a discarded review's drafts aren't shown as pending still", () => {
+        const told = settledPr(pr, { kind: "discardReview" });
+        expect(told.pendingReview).toBeUndefined();
+        expect(told.threads.map((t) => [t.id, t.comments.map((c) => c.id)])).toEqual([["a", ["1"]]]);
+        // Already as the change left it: the answer itself, so nothing is read again.
+        expect(settledPr(told, { kind: "discardReview" })).toBe(told);
+    });
+
+    test("closed or reopened shows at once; a merged pull request stays merged", () => {
+        expect(settledPr(pr, { kind: "state", open: false }).state).toBe("closed");
+        expect(settledPr({ ...pr, state: "closed" }, { kind: "state", open: true }).state).toBe("open");
+        expect(settledPr({ ...pr, state: "draft" }, { kind: "state", open: true }).state).toBe("draft");
+        const merged = { ...pr, state: "merged" } as GhPrDetail;
+        expect(settledPr(merged, { kind: "state", open: true })).toBe(merged);
+        const issue = { state: "closed", reason: "not_planned" } as unknown as GhIssueDetail;
+        expect(settledIssue(issue, { kind: "state", open: true })).toMatchObject({ state: "open", reason: undefined });
+        expect(settledIssue({ ...issue, state: "open", reason: undefined }, { kind: "state", open: false, reason: "completed" })).toMatchObject({ state: "closed", reason: "completed" });
+        expect(settledIssue(issue, { kind: "state", open: false })).toBe(issue);
+        // Any other change says nothing the answer doesn't.
+        expect(settledPr(pr, { kind: "comment", body: "x" })).toBe(pr);
+    });
+});
 
 describe("searches", () => {
     test("a search stays in the repository the page shows: what names another, or the kind, is left out", () => {

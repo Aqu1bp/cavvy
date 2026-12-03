@@ -33,7 +33,7 @@ import { BUILTIN_VIEWS } from "../../../src/github/types";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { homeOn, linkedMachine, machineOf, requestTrust, rpc, rpcFor } from "./app";
 import { machine } from "../lib/platform";
-import { repoQuery } from "../lib/github-format";
+import { repoQuery, settledIssue, settledPr } from "../lib/github-format";
 
 /** Why something of GitHub's failed: the code picks what the page offers (GhErrorCode), the message is the user's to read. */
 export interface Failure {
@@ -534,23 +534,6 @@ export async function prAction(n: number, action: GhPrAction, repo = gh.repo!): 
     if (told !== detail && repo === gh.repo) again(() => quiet(loadPr(n)));
     if (LISTED.has(action.kind)) touchLists();
     return told;
-}
-/**
- * GitHub can answer a read made right after a change with what was there before it (a discarded review's drafts
- * still pending, a reopened issue still closed). What the change itself settles is put right in the answer, so the
- * page shows it at once; the same object back when the answer already had it.
- */
-function settledPr(d: GhPrDetail, a: GhPrAction): GhPrDetail {
-    if (a.kind === "discardReview" && (d.pendingReview || d.threads.some((t) => t.comments.some((c) => c.pending)))) {
-        const threads = d.threads.map((t) => ({ ...t, comments: t.comments.filter((c) => !c.pending) })).filter((t) => t.comments.length);
-        return { ...d, pendingReview: undefined, threads };
-    }
-    if (a.kind === "state" && d.state !== "merged" && (d.state === "closed") === a.open) return { ...d, state: a.open ? "open" : "closed" };
-    return d;
-}
-function settledIssue(d: GhIssueDetail, a: GhIssueAction): GhIssueDetail {
-    if (a.kind === "state" && (d.state === "open") !== a.open) return { ...d, state: a.open ? "open" : "closed", reason: a.open ? undefined : a.reason };
-    return d;
 }
 /** A moment for GitHub to catch up, then `read`: once, and only after an answer that lagged. */
 const again = (read: () => void) => void setTimeout(read, 3000);
