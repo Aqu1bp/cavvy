@@ -27,6 +27,7 @@ import { KIND, scanIndexFiles, scanIndexPaths, statFiles } from "./stat-files";
 import type { Differs, IndexScan } from "./index-scan";
 import { acquireWatch, releaseWatch, type FolderWatch } from "./folder-watch";
 import { editTree, ObjectReader, parseTree, type TreeEdit } from "./tree-edit";
+import { pairRenames } from "./renames";
 
 /** Paths a turn reached that are kept (TurnSnapshots.reach): past this many, the rest go unseen. */
 const MAX_REACHED = 20_000;
@@ -259,7 +260,7 @@ function stopsCarried(before: SnapshotTurn | undefined, under: string | undefine
 /** A turn's answer as asked for: `made`, versions worked out for it that aren't stored (it couldn't be kept). */
 interface Answer { own: TurnOwn; made?: Map<string, Buffer>; unread?: boolean }
 /** A file as a view lists it: its pieces, oldest first (one, but for what's told apart), or why it has none. */
-interface Listed { path: string; pieces: Piece[]; note?: string; between?: true }
+interface Listed { path: string; pieces: Piece[]; note?: string; between?: true; /** Its old name: moved, its one piece from that file's last version (renamed). */ from?: string }
 
 /** HEAD moves kept with a turn, at most (one with more is read from the reflog each time). */
 const MAX_MOVED = 1024;
@@ -1955,6 +1956,14 @@ export class TurnSnapshots {
     }
 
     /**
+     * settled(), waited for up to STOP_WAIT_MS: what's said of past turns (a rewind's list of what each changed) has the
+     * turn just answered, which ends a moment after its reply, without hanging on a capture that's out of time.
+     */
+    async settledSoon(): Promise<void> {
+        await settlesBy(this.settled(), Date.now() + (this.options.stopWaitMs ?? STOP_WAIT_MS));
+    }
+
+    /**
      * The turn's end, captured; then compared with its start and kept. A next turn's start asked for meanwhile goes
      * before the comparing: that reads nothing of the worktree, and the next turn waits for what it's queued behind.
      */
@@ -1993,7 +2002,7 @@ export class TurnSnapshots {
      * asked for already (the last turn's end) is waited for first, up to STOP_WAIT_MS; past that, it's dropped.
      */
     async stop(): Promise<void> {
-        if (!this.stopped) await settlesBy(this.settled(), Date.now() + (this.options.stopWaitMs ?? STOP_WAIT_MS));
+        if (!this.stopped) await this.settledSoon();
         this.stopped = true;
         this.active = undefined;
         // Its agent's host (the session's runtime) is reached through this: let go of, so whatever still reaches these
@@ -4257,6 +4266,43 @@ export class TurnSnapshots {
         }
     }
 
+    /**
+     * A file the listed changes moved, as one: a file they only deleted and one they only added, paired as Git's
+     * diff pairs them (renames.ts), the deleted one's last version the start of the added one's change. Only files
+     * with one change in the folder: one with several pieces (changed between turns, or left on a branch) stays as
+     * its pieces. Exact renames are told by their ids alone; the versions of the others are read only where there's
+     * both a deleted and an added file left to compare, through this session's reader.
+     */
+    private async renamed(all: Listed[], root: string, made: ReadonlyMap<string, Buffer> | undefined, deadline: number): Promise<Listed[]> {
+        const one = (f: Listed) => (!f.note && !f.from && f.pieces.length === 1 && !f.pieces[0]!.at ? f.pieces[0]! : undefined);
+        const gone = all.filter((f) => one(f)?.old && !one(f)!.now), came = all.filter((f) => one(f)?.now && !one(f)!.old);
+        if (!gone.length || !came.length) return all;
+        const side = (f: Listed, e: Entry) => ({ path: f.path, mode: e.mode, oid: e.oid });
+        const pairs = await pairRenames(gone.map((f) => side(f, f.pieces[0]!.old!)), came.map((f) => side(f, f.pieces[0]!.now!)), async (oids) => {
+            const out = new Map<string, Buffer>();
+            for (const oid of oids) if (made?.has(oid)) out.set(oid, made.get(oid)!);
+            const rest = oids.filter((oid) => !out.has(oid));
+            if (!rest.length) return out;
+            // Not read (out of time, missing): what's drawn isn't kept, and is asked again the next time; and no more is read.
+            if (Date.now() >= deadline) throw new Error(String(++this.unanswered));
+            const read = await this.withReader(root, deadline, (r) => r.readAll(rest, MAX_DIFF_INPUT)).catch((e) => { this.unanswered++; throw e; });
+            if (rest.some((oid) => !read.has(oid))) this.unanswered++;
+            for (const [oid, o] of read) if (o.type === "blob" && o.buf) out.set(oid, o.buf);
+            return out;
+        });
+        if (!pairs.size) return all;
+        const taken = new Set<Listed>();
+        const moved = new Map<Listed, Listed>();
+        for (const [d, k] of pairs) {
+            const to = came[d]!, was = gone[k]!;
+            const a = was.pieces[0]!, b = to.pieces[0]!;
+            const turns = a.turns || b.turns ? [...new Set([...(a.turns ?? []), ...(b.turns ?? [])])].sort((x, y) => x - y) : undefined;
+            taken.add(was);
+            moved.set(to, { path: to.path, from: was.path, pieces: [{ ...b, old: a.old, ...(turns ? { turns } : {}) }] });
+        }
+        return all.filter((f) => !taken.has(f)).map((f) => moved.get(f) ?? f);
+    }
+
     /** A turn's answer as its view lists it: per file, the work it left on a branch (in the order it left it), then what's in the folder. */
     private turnListed(own: TurnOwn): Listed[] {
         const entry = (e?: Kept): Entry | undefined => (e ? { mode: e[0], oid: e[1] } : undefined);
@@ -4306,16 +4352,18 @@ export class TurnSnapshots {
                 st.cur = next();
                 return;
             }
-            const joined = sameEntry(cur.now, old) ? { old: cur.old } : await this.join(cur.old, cur.now, old, deadline, made);
+            // A turn's own two, what it left on a branch and what it left in the folder or on another branch, are apart by
+            // where they are: joined, the one would be drawn where the other is.
+            const same = cur.turns!.includes(n);
+            const joined = same ? undefined : sameEntry(cur.now, old) ? { old: cur.old } : await this.join(cur.old, cur.now, old, deadline, made);
             if (!joined) {
-                // Apart from another turn's change: something else changed the file between the two. (A turn's own two,
-                // what it left on a branch and what it left in the folder, are apart by where they are.)
-                if (!cur.turns!.includes(n)) st.between = true;
+                // Apart from another turn's change: something else changed the file between the two.
+                if (!same) st.between = true;
                 st.done.push(cur);
                 st.cur = next();
                 return;
             }
-            st.cur = { old: joined.old, now, turns: cur.turns!.includes(n) ? cur.turns : [...cur.turns!, n], ...(on ?? {}), ...(raw ? { raw } : {}) };
+            st.cur = { old: joined.old, now, turns: [...cur.turns!, n], ...(on ?? {}), ...(raw ? { raw } : {}) };
         };
         // A file told once over several turns (TurnOwn.over) takes the place of what each of them said of it.
         const told = overridden(parts);
@@ -4537,6 +4585,19 @@ export class TurnSnapshots {
      * lines); in a turn's, no mark.
      */
     private async markOf(folder: string, f: Listed, marks: "all" | "left", linked: Map<string, boolean>, made: ReadonlyMap<string, Buffer>): Promise<"changed" | "gone" | undefined> {
+        const since = await this.markAt(folder, f, marks, linked, made);
+        // A moved file is as the session left it while nothing is at its old name either: a file by that very name
+        // (not the new name in other letters, on a volume that doesn't tell them apart, nor a folder the move made).
+        if (since || f.from === undefined || marks !== "all" || !(await this.sinceOf(folder, f.from, undefined, linked).catch(() => undefined))) return since;
+        const parts = f.from.split("/");
+        for (let i = 0; i < parts.length; i++) {
+            const there = await readdir(join(folder, ...parts.slice(0, i)), { withFileTypes: true }).catch(() => []);
+            if (!there.some((e) => e.name === parts[i] && (i < parts.length - 1) === e.isDirectory())) return undefined;
+        }
+        return "changed";
+    }
+
+    private async markAt(folder: string, f: Listed, marks: "all" | "left", linked: Map<string, boolean>, made: ReadonlyMap<string, Buffer>): Promise<"changed" | "gone" | undefined> {
         let held = false, same = false;
         for (const piece of markedBy(f, marks)) {
             const since = await this.sinceOf(folder, f.path, piece.now, linked, { raw: piece.raw, left: !!piece.at }).catch(() => undefined);
@@ -4603,7 +4664,7 @@ export class TurnSnapshots {
         const listed = o.wanted !== undefined ? all.filter((f) => o.shown(f.path) === o.wanted).slice(0, 1) : all.slice(0, 300);
         out.more = o.wanted === undefined ? Math.max(0, all.length - listed.length) : 0;
         const changeOf = (f: Listed, p: Piece | undefined): Change => {
-            const from = f.pieces.length === 1 ? o.from?.get(f.path) : undefined;
+            const from = f.from ?? (f.pieces.length === 1 ? o.from?.get(f.path) : undefined);
             const old = p?.old && { ...p.old }, now = p?.now && { ...p.now };
             // `indexed`: both sides from what was kept, not the disk.
             return { path: f.path, old, now, indexed: true, ...(from ? { from } : {}), change: !p ? "modified" : !old ? "added" : !now ? "deleted" : from ? "renamed" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified", ...(p ? {} : { note: f.note }), kind: (now ?? old)?.mode === "120000" ? "link" : undefined };
@@ -4719,7 +4780,7 @@ export class TurnSnapshots {
             out.notes!.push(...this.ownNotes([a.own], !!a.unread));
             const root = turn.start.root ?? this.cwd, here = canonical(this.cwd);
             const shown = (path: string) => relative(here, join(root, path)) || ".";
-            await this.renderListed(out, this.turnListed(a.own), { root, folder: root, shown, wanted: req.path && isAbsolute(req.path) ? relative(here, req.path) : req.path, req, deadline, made: a.made ?? new Map(), own: !a.made, missing: "Snapshot object is missing; this turn is incomplete.", marks: "left" });
+            await this.renderListed(out, await this.renamed(this.turnListed(a.own), root, a.made, deadline), { root, folder: root, shown, wanted: req.path && isAbsolute(req.path) ? relative(here, req.path) : req.path, req, deadline, made: a.made ?? new Map(), own: !a.made, missing: "Snapshot object is missing; this turn is incomplete.", marks: "left" });
         } catch (e) {
             out.incomplete = true;
             out.notes!.push((e as Error).message);
@@ -4808,7 +4869,7 @@ export class TurnSnapshots {
         try {
             await this.ensureLocated(deadline);
             const asked = this.unanswered;
-            const listed = had?.listed ?? (await this.fold(parts.map((p) => ({ n: p.n, id: p.id, files: p.own.files, left: p.own.left, over: p.own.over })), deadline, made));
+            const listed = had?.listed ?? (await this.renamed(await this.fold(parts.map((p) => ({ n: p.n, id: p.id, files: p.own.files, left: p.own.left, over: p.own.over })), deadline, made), root, made, deadline));
             if (this.unanswered !== asked) fine = false;
             if (had) {
                 // Drawn before from the same answers: only the folder is looked at again.

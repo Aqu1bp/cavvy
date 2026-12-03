@@ -225,12 +225,16 @@ class Recorded {
         const st = this.files.get(path);
         if (!st) return void this.files.set(path, { done: [], cur: { old, now, turns: [turn], left } });
         const cur = st.cur;
-        const turns = cur.turns.includes(turn) ? cur.turns : [...cur.turns, turn];
-        if (cur.now === old) return void (st.cur = { old: cur.old, now, turns, left });
-        const without = mergeFile(cur.old, cur.now, old);
-        if (without !== undefined && mergeFile(without, cur.old, cur.now) === (old ?? "")) return void (st.cur = { old: cur.old === undefined && without === "" ? undefined : without, now, turns, left });
+        // A turn's own two are in two places: apart by where they are.
+        const same = cur.turns.includes(turn);
+        if (!same) {
+            const turns = [...cur.turns, turn];
+            if (cur.now === old) return void (st.cur = { old: cur.old, now, turns, left });
+            const without = mergeFile(cur.old, cur.now, old);
+            if (without !== undefined && mergeFile(without, cur.old, cur.now) === (old ?? "")) return void (st.cur = { old: cur.old === undefined && without === "" ? undefined : without, now, turns, left });
+        }
         // Apart from another turn's change, not from the same turn's on a branch it left.
-        if (!cur.turns.includes(turn)) st.apart = true;
+        if (!same) st.apart = true;
         st.done.push(cur);
         st.cur = { old, now, turns: [turn], left };
     }
