@@ -4057,7 +4057,7 @@ describe("table of cases — all four surfaces agree", () => {
         write(cwd, "b.txt", "b1\nturn\n");
         git(cwd, ["add", "-A"]);
         git(cwd, ["commit", "-q", "-m", "Turn"]);
-        git(cwd, ["rebase", "-q", "-i", "HEAD~2"], true, { GIT_SEQUENCE_EDITOR: "sed -i '2s/^pick/reword/'", GIT_EDITOR: "sed -i 's/^Turn$/Turn, reworded/'" });
+        git(cwd, ["rebase", "-q", "-i", "HEAD~2"], true, { GIT_SEQUENCE_EDITOR: "sed -i.bak '2s/^pick/reword/'", GIT_EDITOR: "sed -i.bak 's/^Turn$/Turn, reworded/'" });
         await snapshots.end();
         expect(git(cwd, ["reflog", "-4", "--format=%gs"]).out.split("\n")).toContain("rebase: fast-forward");
         expect([counts(await snapshots.changes({ scope: "turn", turnId: 1 })), counts(await snapshots.changes({ scope: "session" }))]).toEqual([[["b.txt", 1, 0]], [["b.txt", 1, 0]]]);
