@@ -126,14 +126,20 @@ class FakeAdapter implements AgentCliAdapter {
      * The CLI exits as it starts (its stdin closed): connect fails with what it said (a session it can't resume), read
      * after its exit and the end of its stderr are seen; with nothing said, connect never settles.
      */
-    exitsAtStart?: { says?: string; ended?: boolean };
+    exitsAtStart?: { says?: string; ended?: boolean; endsFirst?: boolean };
+    /** Written to stderr as it starts, which something it started then holds open for 3 s after it exits. */
+    stderrAtStart?: string;
     spawn(cfg: SpawnConfig): SpawnSpec {
-        return { bin: this.bin, args: [FIXTURE], cwd: cfg.cwd, fingerprint: spawnFingerprint({ system: cfg.appendSystemPrompt }) };
+        const spec = { bin: this.bin, args: [FIXTURE], cwd: cfg.cwd, fingerprint: spawnFingerprint({ system: cfg.appendSystemPrompt }) };
+        if (this.stderrAtStart === undefined) return spec;
+        return { ...spec, bin: "/bin/sh", args: ["-c", 'printf "%s\\n" "$0" >&2; sleep 3 >/dev/null </dev/null & exec "$1" "$2"', this.stderrAtStart, this.bin, FIXTURE] };
     }
     async connect(proc: JsonLinesProcess, events: CliEventSink) {
         if (this.exitsAtStart) {
             const { says } = this.exitsAtStart;
             proc.end();
+            // Its output ended, unanswered, before its exit is seen.
+            if (this.exitsAtStart.endsFirst) throw new CliEnded("Fake CLI ended before it answered");
             await proc.exited;
             await proc.stderrEnded;
             await Bun.sleep(20);
@@ -765,6 +771,14 @@ test("a CLI that exits as it starts: the turn ends with what it said, read after
     expect(await turn(s, "two again")).toMatchObject({ reason: "error", error: "Fake CLI stopped: exit code 0", refused: true });
     fake.exitsAtStart = undefined;
     expect((await turn(s, "three")).reason).toBe("done");
+}, 15_000);
+
+test("a CLI that ends unanswered while its stderr stays open: the turn ends with what it wrote there", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    fake.stderrAtStart = "No conversation found with session ID: gone";
+    fake.exitsAtStart = { endsFirst: true };
+    expect(await turn(s, "one")).toMatchObject({ reason: "error", error: expect.stringContaining("No conversation found with session ID: gone"), refused: true });
 }, 15_000);
 
 test("shutdown waits for a restart for new spawn settings to finish stopping the old process", async () => {

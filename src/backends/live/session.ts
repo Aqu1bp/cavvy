@@ -504,18 +504,19 @@ export class LiveCliSession {
          * says more than an exit code. Reading that to its end can come after the exit is seen.
          */
         const unlessExited = <T>(step: Promise<T>): Promise<T> => {
-            let gone = false;
-            const exited = proc.exited.then(async (code) => {
-                gone = true;
+            let code: number | undefined;
+            const exitError = () => new StartError(this.exitMessage(proc, code!));
+            const exited = proc.exited.then(async (c) => {
+                code = c;
                 await Promise.race([Promise.all([proc.stderrEnded, step.catch(() => {})]), Bun.sleep(EXIT_DRAIN_MS)]);
-                throw new StartError(this.exitMessage(proc, code));
+                throw exitError();
             });
             exited.catch(() => {});
             // A step done once the process is gone is no start; one that only says the CLI ended leaves the exit's error,
-            // with what it wrote to stderr, to say why.
+            // with what it wrote to stderr, to say why (what it wrote so far, if stderr is still held open by then).
             const told = step.then(
-                (v) => (gone ? exited : v),
-                (e) => (e instanceof CliEnded ? Promise.race([exited, Bun.sleep(EXIT_DRAIN_MS).then(() => Promise.reject(e))]) : Promise.reject(e)),
+                (v) => (code !== undefined ? exited : v),
+                (e) => (e instanceof CliEnded ? Promise.race([exited, Bun.sleep(EXIT_DRAIN_MS).then(() => Promise.reject(code === undefined ? e : exitError()))]) : Promise.reject(e)),
             );
             return Promise.race([told, exited]);
         };
