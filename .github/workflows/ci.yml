@@ -34,6 +34,10 @@ jobs:
       (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      # To read main's last test reports.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +48,27 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # The shards split the test files by each file's time, so they finish together. The times come from main's last
+      # green run, so the split keeps up as tests are added. They're worked out once, here, first, and every shard waits
+      # for them, so all of them split the files the same way. Without that run's reports: test/timings.json as it is.
+      - name: Each test file's time, from main's last green run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          id=$(gh run list --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId' || true)
+          if [ -n "$id" ] && gh run download "$id" -p 'junit-*' -D "$RUNNER_TEMP/junit"; then
+            bun scripts/test-shard.ts --timings "$RUNNER_TEMP"/junit/*/*.xml
+          else
+            echo "No reports from main's last green run: the times in test/timings.json."
+          fi
+          cp test/timings.json "$RUNNER_TEMP/timings.json"
+          git checkout -- test/timings.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-timings
+          path: ${{ runner.temp }}/timings.json
+          retention-days: 1
       # Bun's package cache (BUN_INSTALL_CACHE_DIR, on the installs only), kept across runs: an install found in it needs
       # nothing from the registry, where a stalled request once held each install for over 6 minutes and a test shard
       # ran out of time before its tests had.
@@ -85,6 +110,10 @@ jobs:
       (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      # To read this run's test times.
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -141,6 +170,21 @@ jobs:
             timeout --kill-after=5 180 "$browser" --headless --no-sandbox --dump-dom about:blank > /dev/null 2>&1 || echo "$browser didn't start"
             echo "$browser: $(( ($(date +%s%N) - start) / 1000000 )) ms"
           done
+      # Published by the job above within its first minute, while this one sets up.
+      - name: Wait for this run's test times
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for _ in $(seq 60); do
+            if gh run download "$GITHUB_RUN_ID" -n test-timings -D "$RUNNER_TEMP/timings" 2>/dev/null; then
+              cp "$RUNNER_TEMP/timings/timings.json" test/timings.json
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The Typecheck job didn't publish this run's test times within 5 minutes."
+          exit 1
       - name: Run this shard's test files
         run: bun scripts/test-shard.ts ${{ matrix.shard }} 4 --reporter=junit --reporter-outfile=junit-${{ matrix.shard }}.xml
       # Feeds `bun scripts/test-shard.ts --timings`, which rebalances the shards.
