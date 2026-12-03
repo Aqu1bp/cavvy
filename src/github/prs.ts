@@ -385,8 +385,14 @@ export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAc
             return;
         }
         case "lineComment": {
-            // GitHub has no single line comment beside a pending review: a review of one, started, filled and submitted.
             const head = requireHead(a.head);
+            // A line comment goes out in one request, a review of one: nothing in between can join it (a reply into
+            // "the review in progress"), and GitHub places its lines on `head`, the version they were numbered from.
+            if (a.subject !== "file") {
+                await submitWholeReview(gh, t, number, { event: "comment", head, comments: [{ path: a.path, line: a.line!, side: a.side, startLine: a.startLine, startSide: a.startSide, body: a.body }] });
+                return;
+            }
+            // GitHub takes no file comment in one request: a review of one, started, filled and submitted.
             const ids = await prIds(gh, t, number);
             if (ids.pending) throw pendingHolds();
             const review = await pendingReview(gh, t, ids, head);
