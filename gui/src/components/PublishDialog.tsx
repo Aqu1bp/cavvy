@@ -4,6 +4,7 @@ import type { GitPublishInfo, GitPrInfo } from "@shared/protocol";
 import { handleFor, rpc, toast } from "../state/app";
 import { commitUnavailable, refreshGitChanges } from "../state/changes";
 import { openExternal } from "../lib/platform";
+import { setGithubPage } from "../state/ui";
 import { draftedBy } from "../lib/model-name";
 import { Dialog } from "./ui/Dialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -108,7 +109,7 @@ export function PublishDialog(p: { id?: string; onClose: () => void; onPublished
                     tab.location.href = pr.url;
                 } else if (!tab) void openExternal(pr.url);
             } else tab?.close();
-            toast(pr && result.created ? `Created PR #${pr.number}` : pr ? `Pushed ${info.remote}/${info.target} · PR #${pr.number}` : `Pushed ${info.remote}/${info.target}`, "success", pr ? { label: "Open", run: () => void openExternal(pr.url) } : undefined);
+            toast(pr && result.created ? `Created PR #${pr.number}` : pr ? `Pushed ${info.remote}/${info.target} · PR #${pr.number}` : `Pushed ${info.remote}/${info.target}`, "success", pr ? [{ label: "Review", run: () => void setGithubPage({ kind: "pr", number: pr.number, cwd: handleFor(id)?.view.state.cwd, sessionId: id }) }, { label: "Open", run: () => void openExternal(pr.url) }] : undefined);
             if (revision !== version) return;
             p.onPublished(result.pr);
             p.onClose();

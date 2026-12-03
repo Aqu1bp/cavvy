@@ -480,7 +480,7 @@ export function Files(p: {
         const fileThreads = () => threads().filter((t) => t.path === path && t.subject === "file");
         const fileLocals = () => mine().filter((d) => d.path === path && d.subject === "file");
         /** A large file, until it's asked for: its name and counts, no lines. */
-        const shownFile = (): GhPrFile => (large(f()) ? { ...f(), hunks: [], deferred: false, note: "Large diff" } : f());
+        const shownFile = (): GhPrFile => (large(f()) ? { ...f(), hunks: [], deferred: false, truncated: false, note: "Large diff" } : f());
         return (
             <FileCard
                 k={k}
