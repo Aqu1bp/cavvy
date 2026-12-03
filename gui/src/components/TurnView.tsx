@@ -1,4 +1,5 @@
 import { RenderBoundary } from "./ui/ErrorBoundary";
+import { editInFolder } from "../lib/edit-folder";
 import { createComputed, createEffect, createMemo, createResource, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
 import { tip } from "../lib/tip";
@@ -408,14 +409,10 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
         const r = recorded();
         return r?.repo && r.turnId === p.turn.snapshotId && !r.error ? r : undefined;
     };
-    // The turn's own edits, but those in another worktree it worked in: that worktree's row has them.
+    // The turn's own edits in this folder: another worktree's row has its own, and one outside both isn't the project's.
     const edits = createMemo(() => {
-        // Each edit is the deepest folder's that holds it: this folder's, though it's inside a main checkout listed too.
-        const folders = [p.cwd, ...(ok()?.places ?? []).map((w) => w.path)];
-        const home = app.hello?.homeDir;
-        const at = (path: string) => (path.startsWith("/") ? path : home && path.startsWith("~/") ? `${home}/${path.slice(2)}` : `${p.cwd}/${path.replace(/^\.\//, "")}`);
-        const holder = (path: string) => folders.filter((d) => path.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
-        return turnChanges(p.turn).filter((f) => (holder(at(f.path)) ?? p.cwd) === p.cwd);
+        const others = (ok()?.places ?? []).map((w) => w.path);
+        return turnChanges(p.turn).filter((f) => editInFolder(f.path, p.cwd, others, app.hello?.homeDir));
     });
     // The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
     // the repository): then those edits.
