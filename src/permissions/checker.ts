@@ -532,7 +532,19 @@ export class PermissionChecker {
         }
 
         const askRule = findMatch(ask, t, this.root, "deny") ?? (resolved && findMatch(ask, resolved, this.root, "deny")) ?? (opened && (findMatch(ask, opened, this.root, "deny") ?? findMatch(ask, { ...opened, path: canonical(opened.path!) }, this.root, "deny")));
-        if (askRule && mode !== "bypassPermissions") return { behavior: "ask", rule: askRule, reason: `Rule ${askRule} requires confirmation` };
+        // What auto mode asks the user about every time (docs/pull-requests.md): merging, approving and requesting
+        // changes, text a public repository publishes, and the same done with gh in a shell. Past any allow rule; and an
+        // ask rule that matches first doesn't make it something a hook may answer instead.
+        const gh = GITHUB[tool.name];
+        let everyTime: Decision | undefined;
+        if (gh && mode === "auto") {
+            const where = githubCallTarget(input);
+            if (githubCallMatches(gh.autoAsks?.always, input) || (githubCallMatches(gh.autoAsks?.public, input) && !where?.private)) everyTime = { behavior: "ask", everyTime: true, suggestions: [], reason: githubEveryTime(tool.name, input, where?.repo) };
+        }
+        const ghShell = isShellTool(tool.name) && mode === "auto" ? ghMergesOrReviews(judged, cwd) : undefined;
+        if (ghShell) everyTime = { behavior: "ask", everyTime: true, suggestions: [], reason: `This command ${ghShell}; auto mode always asks for that.` };
+
+        if (askRule && mode !== "bypassPermissions") return { behavior: "ask", rule: askRule, reason: `Rule ${askRule} requires confirmation`, ...(everyTime ? { everyTime: true } : {}) };
 
         if (mode === "bypassPermissions") return { behavior: "allow", reason: "bypass mode" };
 
@@ -546,16 +558,7 @@ export class PermissionChecker {
             if (cfg) return { behavior: "ask", config: true, reason: `This command changes ${cfg} (permissions, hooks, MCP servers or programs git runs); it always needs your approval.` };
         }
 
-        const gh = GITHUB[tool.name];
-        if (gh && mode === "auto") {
-            // Merging, approving and requesting changes, and text a public repository publishes: auto mode asks the
-            // user every time, past any allow rule (docs/pull-requests.md).
-            const where = githubCallTarget(input);
-            if (githubCallMatches(gh.autoAsks?.always, input) || (githubCallMatches(gh.autoAsks?.public, input) && !where?.private)) return { behavior: "ask", everyTime: true, suggestions: [], reason: githubEveryTime(tool.name, input, where?.repo) };
-        }
-        // The same done with gh in a shell.
-        const ghShell = isShellTool(tool.name) && mode === "auto" ? ghMergesOrReviews(judged, cwd) : undefined;
-        if (ghShell) return { behavior: "ask", everyTime: true, suggestions: [], reason: `This command ${ghShell}; auto mode always asks for that.` };
+        if (everyTime) return everyTime;
 
         // Merging, approving and requesting changes take a rule the user wrote, never one a repository checked in (and
         // none from settings whose rules' origin is unknown).

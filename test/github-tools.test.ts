@@ -507,6 +507,10 @@ describe("hooks (review of #466)", () => {
             expect((await via(m, path, "MergePullRequest", MERGE)).isError, path).toBe(false);
             expect(m.asked.map((a) => a.tool.name), path).toEqual(["MergePullRequest"]);
         }
+        // Nor where an ask rule matched first.
+        const ruled = makeAgent({ mode: "auto", settings: { permissions: { ask: ["MergePullRequest"] }, hooks: { PreToolUse: [{ matcher: "MergePullRequest", command: allow }] } } });
+        await ruled.call("MergePullRequest", MERGE);
+        expect(ruled.asked.map((a) => a.tool.name)).toEqual(["MergePullRequest"]);
         const deny = `echo '${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "not today" } })}'`;
         const d = makeAgent({ mode: "auto", settings: { hooks: { PreToolUse: [{ matcher: "MergePullRequest", command: deny }] } } });
         expect((await d.call("MergePullRequest", MERGE)).content).toContain("not today");

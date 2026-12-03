@@ -2590,11 +2590,13 @@ function reviewVerdict(args: string[]): boolean {
         for (let j = 0; j < letters.length; j++) {
             const c = letters[j]!;
             // `-a=false`: the rest of the word is this flag's value.
-            if ((c === "a" || c === "r") && letters[j + 1] === "=") {
-                verdict[c] = flagValue(letters.slice(j + 2)) ?? true;
+            // -a is --approve, -r --request-changes: one flag each, the last value counting.
+            const long = c === "a" ? "approve" : c === "r" ? "request-changes" : undefined;
+            if (long && letters[j + 1] === "=") {
+                verdict[long] = flagValue(letters.slice(j + 2)) ?? true;
                 break;
             }
-            if (c === "a" || c === "r") verdict[c] = true;
+            if (long) verdict[long] = true;
             // The rest of the word, or the next one, is its value.
             if (takesValue.has(c)) {
                 if (j === letters.length - 1) i++;
@@ -2605,17 +2607,27 @@ function reviewVerdict(args: string[]): boolean {
     return Object.values(verdict).some(Boolean);
 }
 
-/** The HTTP method a `gh api` call uses: the last -X/--method (-XPUT, -X=PUT, --method=PUT, -X PUT), else POST when it sends fields, else GET. */
+/** `gh api`'s options that take a value as the next word (when it isn't attached: -XPUT, --method=PUT). */
+const API_VALUE_OPTS = new Set(["-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-p", "--preview", "-q", "--jq", "-t", "--template", "--input", "--hostname", "--cache"]);
+
+/** The HTTP method a `gh api` call uses: the last -X/--method in its options (not inside another's value), else POST when it sends fields, else GET. */
 function apiMethod(words: string[]): string {
     let method: string | undefined;
+    let fields = false;
     for (let i = 0; i < words.length; i++) {
-        const m = /^(?:-X|--method)(?:=?)(.*)$/.exec(words[i]!);
-        if (!m) continue;
-        const inline = words[i]!.startsWith("--method") ? words[i]!.slice("--method".length).replace(/^=/, "") : words[i]!.slice(2).replace(/^=/, "");
-        method = (inline || words[++i] || "").toUpperCase();
+        const w = words[i]!;
+        if (w === "--") break;
+        if (API_VALUE_OPTS.has(w)) {
+            const value = words[++i] ?? "";
+            if (w === "-X" || w === "--method") method = value.toUpperCase();
+            else if (w !== "-H" && w !== "--header" && w !== "-q" && w !== "--jq" && w !== "-t" && w !== "--template" && w !== "-p" && w !== "--preview" && w !== "--hostname" && w !== "--cache") fields = true;
+            continue;
+        }
+        const attached = /^(?:-X=?|--method=)(.+)$/.exec(w);
+        if (attached) method = attached[1]!.toUpperCase();
+        else if (/^(-f|-F|--field=|--raw-field=|--input=)/.test(w)) fields = true;
     }
-    if (method) return method;
-    return words.some((w) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(w) || /^-[fF].+/.test(w)) ? "POST" : "GET";
+    return method ?? (fields ? "POST" : "GET");
 }
 
 const DEFAULT_BRANCH = /^(refs\/heads\/)?(main|master|trunk)$/;

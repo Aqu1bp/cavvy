@@ -1566,6 +1566,13 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
         }
     });
 
+    test("an ask rule matched first keeps what Auto asks every time marked so", () => {
+        settings.permissions = { ask: ["MergePullRequest", "Bash(gh:*)"] };
+        expect(check(T("MergePullRequest"), {}, "auto")).toMatchObject({ behavior: "ask", rule: "MergePullRequest", everyTime: true });
+        expect(check(T("Bash"), bash("gh pr merge 12"), "auto")).toMatchObject({ behavior: "ask", everyTime: true });
+        expect(check(T("MergePullRequest"), {}, "default").everyTime).toBeUndefined();
+    });
+
     test("a command allowed for the session in Manual still asks every time in Auto when it merges", () => {
         const sandboxed = new PermissionChecker(() => settings, W, () => "seatbelt");
         const cmd = bash("gh pr merge 12 --squash");
@@ -1591,6 +1598,13 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
         expect(ghMergesOrReviews("gh api -X GET -X PUT repos/me/app/pulls/12/merge")).toBeTruthy();
         expect(ghMergesOrReviews("gh api -X PUT -X GET repos/me/app/pulls/12/merge")).toBeUndefined();
         expect(ghMergesOrReviews("gh api --method=put repos/me/app/pulls/12/merge")).toBeTruthy();
+        // -a and --approve are one flag: the later spelling's false clears it.
+        expect(ghMergesOrReviews("gh pr review 12 -a --approve=false --comment -b x")).toBeUndefined();
+        expect(ghMergesOrReviews("gh pr review 12 --request-changes -r=false --comment -b x")).toBeUndefined();
+        // Another option's value isn't a method; after -- nothing is an option.
+        expect(ghMergesOrReviews("gh api -X PUT repos/me/app/pulls/12/merge -H -XGET")).toBeTruthy();
+        expect(ghMergesOrReviews("gh api -X PUT repos/me/app/pulls/12/merge -f note=-XGET")).toBeTruthy();
+        expect(ghMergesOrReviews("gh api repos/me/app/pulls/12/merge -- -X PUT")).toBeUndefined();
     });
 
     test("settings whose rules' origin is unknown allow no merge; copies of loaded settings keep it", async () => {
