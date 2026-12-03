@@ -88,6 +88,8 @@ export interface PrState {
     /** The merge base of a head's whole diff into a base branch, once Files has read it: which base a guide must be for. */
     mergeBase?: { head: string; baseRef: string; base: string };
     guide?: GhGuideState;
+    /** Keeping it up to date is failing (github.prError), for a reason that's this pull request's to say; gone with the next read. */
+    behind?: Failure;
 }
 
 export interface IssueState {
@@ -184,11 +186,17 @@ async function call<M extends GhMethod>(method: M, params: Omit<ParamsOf<M>, "cw
         if (e instanceof Gone) throw e;
         if (at !== epoch) throw new Gone();
         const f = failureOf(e);
-        if (f.code && BLOCKING.has(f.code)) setGh("block", f);
-        else if (f.code === "network" || f.code === "disconnected") setGh("offline", answered);
-        else if (f.code === "rate_limited") setGh("rate", { remaining: 0, resetAt: f.retryAt ?? gh.rate?.resetAt });
+        noted(f);
         throw f;
     }
+}
+/** A failure the page itself says, whichever read met it: on its own screen (signed out…) or in its banners (offline, the limit). False for any other. */
+function noted(f: Failure): boolean {
+    if (f.code && BLOCKING.has(f.code)) setGh("block", f);
+    else if (f.code === "network" || f.code === "disconnected") setGh("offline", answered);
+    else if (f.code === "rate_limited") setGh("rate", { remaining: 0, resetAt: f.retryAt ?? gh.rate?.resetAt });
+    else return false;
+    return true;
 }
 /** For a read nobody waits on: the page shows what it has, and its own places say what failed. */
 const quiet = (p: Promise<unknown>) => void p.catch(() => undefined);
@@ -278,7 +286,17 @@ export const readOnly = () => Boolean(repoRef()?.archived);
 function heard(e: ServerEvent) {
     if (e.type === "github.pr") {
         if (e.cwd !== gh.where?.cwd) return;
+        // GitHub answers (again, after a github.prError).
+        answered = Date.now();
+        if (gh.offline !== undefined) setGh("offline", undefined);
         putPr(e.detail);
+    } else if (e.type === "github.prError") {
+        // Keeping the pull request on screen up to date failed: said as a read's failure is.
+        const key = keyOf(e.repo, e.number);
+        if (e.cwd !== gh.where?.cwd || !gh.prs[key]) return;
+        const f: Failure = e.error;
+        if (f.code === "not_found") setGh("prs", key, (s) => ({ ...s, detail: undefined, loading: false, error: f }));
+        else if (!noted(f)) setGh("prs", key, "behind", f);
     } else if (e.type === "github.guide") {
         // By its repository and number, whichever folder asked for it: another worktree's window shows the same guide.
         const key = keyOf(e.repo, e.number);
@@ -425,7 +443,7 @@ function putPr(detail: GhPrDetail) {
     batch(() => {
         if (!gh.prs[key]) setGh("prs", key, { loading: false });
         setGh("prs", key, "detail", reconcile(detail));
-        setGh("prs", key, { loading: false, error: undefined });
+        setGh("prs", key, { loading: false, error: undefined, behind: undefined });
         if (!gh.prs[key]!.seen) setGh("prs", key, "seen", { head: detail.head.sha, commits: detail.commits });
         if (detail.rate) setGh("rate", detail.rate);
     });

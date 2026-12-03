@@ -7,7 +7,7 @@
 import { createEffect, createResource, createSignal, For, Match, on, Show, Switch } from "solid-js";
 import { createStore } from "solid-js/store";
 import { ArrowLeft, Check, ExternalLink, FileText } from "lucide-solid";
-import type { GhActor, GhIssueFormField, GhIssueTemplate, GhLabel, GhMilestone, GhPermission, GhRepoRef } from "@shared/protocol";
+import type { GhActor, GhIssueFormField, GhIssueTemplate, GhLabel, GhMilestone } from "@shared/protocol";
 import { Select } from "../ui/Select";
 import { Spinner } from "../ui/bits";
 import { openExternal } from "../../lib/platform";
@@ -289,7 +289,7 @@ export function NewIssue() {
     /** Labels, assignees and the milestone are for those who may set them: GitHub drops them from anyone else's issue. */
     // On the repository picked, which isn't always the folder's first (a fork's parent).
     const canPick = () => {
-        const may = (repoRef() as (GhRepoRef & { permission?: GhPermission }) | undefined)?.permission ?? gh.ctx?.permission;
+        const may = repoRef()?.permission ?? gh.ctx?.permission;
         return may !== "read" && may !== "none";
     };
     return (

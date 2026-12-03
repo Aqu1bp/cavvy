@@ -9,7 +9,7 @@ import { Menu } from "../ui/Menu";
 import { Spinner } from "../ui/bits";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
-import { checkCounts, checksLine, PR_STATE, PR_TONE } from "../../lib/github-format";
+import { checkCounts, checksLine, failureLine, PR_STATE, PR_TONE } from "../../lib/github-format";
 import { activate, app, handleFor, toast } from "../../state/app";
 import { requestComposerFocus, uncover } from "../../state/ui";
 import { askTrust, demo, failureOf, folderLink, gh, keyOf, loadPr, onFolderMachine, prAction, prOf, rateLow, readOnly, seeHead, watch, type Failure } from "../../state/github";
@@ -448,6 +448,14 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
                         </button>
                     </nav>
                 </header>
+                {/* What's shown isn't being kept up to date, and why. */}
+                <Show when={prOf(p.number)?.behind}>
+                    {(f) => (
+                        <p class="gh-banner" data-tone="amber" role="status">
+                            {failureLine(f())}
+                        </p>
+                    )}
+                </Show>
                 <Switch>
                     <Match when={p.tab === "conversation"}>
                         <div class="gh-talk gh-scroll">

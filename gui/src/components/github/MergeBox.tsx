@@ -4,7 +4,7 @@
 
 import { createMemo, createSignal, For, Match, Show, Switch, type JSX } from "solid-js";
 import { Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, GitMerge, MoreHorizontal } from "lucide-solid";
-import type { GhMergeMethod, GhPrDetail } from "@shared/protocol";
+import type { GhMergeMethod } from "@shared/protocol";
 import { Dialog } from "../ui/Dialog";
 import { Menu } from "../ui/Menu";
 import { Select } from "../ui/Select";
@@ -51,7 +51,7 @@ function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (branchKep
             rememberMethod(pr().repo, method());
             p.onClose();
             // Its answer, now what the page holds, says when the branch was to go and is still there.
-            if (p.ask.mode === "merge") p.onMerged((pr() as GhPrDetail & { branchKept?: boolean }).branchKept === true);
+            if (p.ask.mode === "merge") p.onMerged(pr().branchKept === true);
         } catch (e) {
             setFailure(failureOf(e));
         } finally {
