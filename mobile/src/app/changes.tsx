@@ -20,11 +20,12 @@ import { incompleteLine } from "../../../gui/src/lib/turn-places";
 import { machineById, openSession, say, splitKey, type OpenSession } from "../state/app";
 import type { MachineStatus } from "../state/machine";
 import { Store, useStore } from "../state/store";
-import { changedOutside, changeOf, commitUnavailable, countsText, emptyLine, fileKey, listing, load, loadPr, prLine, prs, sessionShown, type Place, type Row, type Scope } from "../git/changes";
+import { changedOutside, changeOf, countsText, emptyLine, fileKey, listing, load, loadPr, prLine, prs, sessionShown, type Place, type Row, type Scope } from "../git/changes";
 import { pieceDiffs, shownFor, SINCE } from "../../../gui/src/lib/review-stack";
 import { viewLabel, viewMenu, type TurnItem } from "../../../gui/src/lib/review-menu";
 import { followAgent, pickScope, pickWorktree, requestWorktree, whereWorks, workingBranch, workView, type ReviewPlace } from "../../../gui/src/lib/worktree-work";
 import { lastEnded } from "../git/turn-answers";
+import { commitBlocked } from "../../../gui/src/lib/commit";
 import { Counts, fileTag, PieceLabel } from "../git/FileRow";
 import { Chip } from "../home/Home";
 import { Button } from "../ui/Button";
@@ -74,7 +75,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     const loaded = useStore(s.store, (x) => x.view !== undefined);
     const filesChanged = useStore(s.store, (x) => x.view?.state.filesChanged ?? 0);
     const busy = useStore(s.store, (x) => x.view?.state.busy ?? false);
-    const blocked = useStore(s.store, (x) => (x.view ? commitUnavailable(x.view.state, x.view.agents) : undefined));
+    const blocked = useStore(s.store, (x) => (x.view ? commitBlocked(x.view) : undefined));
     const untrusted = useStore(s.store, (x) => x.view?.state.trusted === false);
     const cwd = useStore(s.store, (x) => x.view?.state.cwd);
     // Where the session works (its latest changes' worktree, else the agent's), and the view counted there.

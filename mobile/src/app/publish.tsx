@@ -16,7 +16,9 @@ import type { GitPublishInfo } from "@shared/protocol";
 import { machineById, openSession, say, splitKey, type OpenSession } from "../state/app";
 import { RpcError, type MachineStatus } from "../state/machine";
 import { Store, useStore } from "../state/store";
-import { commitUnavailable, prLine, prs, refreshAll } from "../git/changes";
+import { prLine, prs, refreshAll } from "../git/changes";
+import { commitBlocked } from "../../../gui/src/lib/commit";
+import { publishBlocked } from "../../../gui/src/lib/commit-dialog";
 import { sessionHref } from "../sessions/SessionRow";
 import { Button } from "../ui/Button";
 import { Choice, Tick } from "../ui/Choice";
@@ -53,13 +55,7 @@ function Publish({ s }: { s: OpenSession }) {
     const insets = useSafeAreaInsets();
     const machine = machineById(splitKey(s.key).machineId);
     const connected = useStore(machine?.status ?? IDLE, (x) => x.phase === "open");
-    const blocked = useStore(s.store, (x) =>
-        x.view
-            ? commitUnavailable(x.view.state, x.view.agents)
-                  ?.replace(/committing/g, "publishing")
-                  .replace("Git runs the repository's hooks", "Git transports can run configured programs")
-            : undefined,
-    );
+    const blocked = useStore(s.store, (x) => (x.view ? publishBlocked(commitBlocked(x.view)) : undefined));
     const [info, setInfo] = useState<GitPublishInfo>();
     const [loadError, setLoadError] = useState<string>();
     const [again, setAgain] = useState(0);

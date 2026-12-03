@@ -17,7 +17,9 @@ import { nameOf } from "../../../gui/src/lib/inspector";
 import { machineById, openSession, say, splitKey, type OpenSession } from "../state/app";
 import type { MachineStatus } from "../state/machine";
 import { Store, useStore } from "../state/store";
-import { commitUnavailable, fileKey, listing, load, refreshAll, type Row } from "../git/changes";
+import { fileKey, listing, load, refreshAll, type Row } from "../git/changes";
+import { commitBlocked } from "../../../gui/src/lib/commit";
+import { branchNameSource } from "../../../gui/src/lib/commit-dialog";
 import { Counts, fileDetail } from "../git/FileRow";
 import { Button } from "../ui/Button";
 import { Well } from "../ui/Glass";
@@ -54,7 +56,7 @@ function Commit({ s }: { s: OpenSession }) {
     const insets = useSafeAreaInsets();
     const machine = machineById(splitKey(s.key).machineId);
     const connected = useStore(machine?.status ?? IDLE, (x) => x.phase === "open");
-    const blocked = useStore(s.store, (x) => (x.view ? commitUnavailable(x.view.state, x.view.agents) : undefined));
+    const blocked = useStore(s.store, (x) => (x.view ? commitBlocked(x.view) : undefined));
     const st = useMemo(() => listing(s.key, UNCOMMITTED), [s]);
     const l = useStore(st);
     // Read again on opening: the list may have been left open while git changed.
@@ -120,7 +122,7 @@ function Commit({ s }: { s: OpenSession }) {
     const suggestName = async () => {
         if (naming.busy) return;
         const v = s.store.get().view;
-        const text = message.current.split("\n")[0]!.trim() || v?.state.title || v?.turns.find((t) => t.prompt)?.prompt?.text || "";
+        const text = branchNameSource(message.current, v);
         if (!text.trim()) return setNaming({ error: "Write a commit message first." });
         setNaming({ busy: true });
         try {

@@ -7,7 +7,7 @@
 // again as edits land, when a turn starts or ends, after a commit or a push,
 // and on Refresh.
 
-import type { AgentRun, ChangesInfo, FileDiff, GitChangesInfo, GitFileDiff, GitPrInfo, GitScope, SessionState } from "@shared/protocol";
+import type { ChangesInfo, FileDiff, GitChangesInfo, GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
 import { coalesce, type Slot } from "@shared/coalesce";
 import { plural } from "../../../gui/src/lib/format";
 import type { OpenSession } from "../state/app";
@@ -166,21 +166,6 @@ export function loadPr(s: OpenSession) {
         .call("session.gitPrState", { id: s.id })
         .then((r) => prs.set((all) => ({ ...all, [s.key]: { pr: r.pr } })))
         .catch((e: Error) => prs.set((all) => ({ ...all, [s.key]: { error: e.message } })));
-}
-
-/** Work that can still edit the folder, or a folder not trusted: why committing (or pushing) waits. The server checks again. */
-export function commitUnavailable(state: SessionState | undefined, agents: readonly AgentRun[] = []): string | undefined {
-    if (!state) return "This session is no longer open.";
-    if (
-        (state.busy && !state.activity?.idle) ||
-        state.queued.length ||
-        state.interactions.length ||
-        state.shells.some((x) => x.running && !x.monitor) ||
-        agents.some((a) => !a.replayed && (a.status === "running" || a.status === "waiting"))
-    )
-        return "Wait for the session's responses, questions, shells, and tasks to finish before committing.";
-    if (!state.trusted) return "Trust this folder before committing: Git runs the repository's hooks.";
-    return undefined;
 }
 
 /** "+12 −3" with only the sides that changed, as the desktop's Counts. */
