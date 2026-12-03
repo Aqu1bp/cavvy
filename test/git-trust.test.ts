@@ -548,6 +548,20 @@ for (const end of ["exit", "SIGINT", "SIGTERM"] as const) test(`async git calls 
     expect(await gone(pids)).toBe(true);
 }, 20_000);
 
+for (const when of ["as-it-ends", "after"] as const) test(`a SIGTERM ends Cavvy when it lands ${when === "after" ? "after the last async git call" : "as the last async git call ends"}`, async () => {
+    const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "fixtures", "git-signal-end.ts"), freshRepo(), when], { stdout: "pipe", stderr: "pipe" });
+    await child.exited;
+    expect(await new Response(child.stdout).text()).toBe("ran\n");
+    expect(child.signalCode).toBe("SIGTERM");
+}, 20_000);
+
+test("Cavvy still ends on its own after an async git call", async () => {
+    const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "fixtures", "git-signal-end.ts"), freshRepo(), "none"], { stdout: "pipe", stderr: "pipe" });
+    await child.exited;
+    expect(await new Response(child.stdout).text()).toBe("ran\n");
+    expect(child.exitCode).toBe(0);
+}, 20_000);
+
 test("a timed-out per-worktree config read skips status", async () => {
     const dir = freshRepo();
     const fifo = Bun.spawnSync(["mkfifo", join(dir, ".git", "config.worktree")], { stdout: "pipe", stderr: "pipe", timeout: 3000 });
