@@ -87,16 +87,17 @@ const settledHeap = async () => {
  * - What Find kept was still there after openDone dropped it in some readings: 7.7 MB more for a 30,000-item session
  *   of Cavvy's own models, 11.4 MB for a Claude Code one. Three such samples of five failed the check on CI.
  * - A closed session was still there after 2 s, 5 readings of 10 on CI (#439). In 4 heap snapshots of 4 taken while one
- *   was (locally, in CI's shard), it was reachable from a compile in the JIT's worklist (root JITWorkList: DFG::Plan
- *   keeps an OSR entry's values, and the collector marks every plan there). One that has finished is put in place when
- *   a function reaches its tier-up to the DFG (JSC operationOptimize), which nothing here did. finishCompiles does,
- *   before each look: run when one was late, it went within 50 ms, 5 times of 5; without it, 0 of 7.
+ *   was (locally, in CI's shard), it was reachable from root JITWorkList, the JIT's queue of compiles. A function
+ *   reaching its tier-up to the DFG puts the finished ones in place (JSC operationOptimize), and nothing here did.
+ *   finishCompiles does, before each look: run when one was late, it went within 50 ms, 5 times of 5; the same looks
+ *   without it, 0 of 7.
  * Waited for at most WAIT_GONE_MS, and whether it went is said with the reading (`gone`): a reading with it in says
  * nothing was kept.
  */
 const WAIT_GONE_MS = 2000;
-/** A new function each time, run until it tiers up: one that has doesn't again. */
-const finishCompiles = () => new Function("let s = 0; for (let i = 0; i < 200000; i++) s = (s + i) | 0; return s;")();
+/** A new function each time, run until it tiers up: one that has doesn't again, nor one with the same source. */
+let compiles = 0;
+const finishCompiles = () => new Function(`let s = ${compiles++}; for (let i = 0; i < 200000; i++) s = (s + i) | 0; return s;`)();
 const heapWithout = async (dropped: WeakRef<object>, what: string) => {
     const until = performance.now() + WAIT_GONE_MS;
     for (let first = true; ; first = false) {
