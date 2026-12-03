@@ -1,0 +1,344 @@
+{
+ "data": {
+  "rateLimit": {
+   "remaining": 4863,
+   "resetAt": "2026-12-03T18:06:42Z",
+   "cost": 1
+  },
+  "search": {
+   "issueCount": 9,
+   "pageInfo": {
+    "hasNextPage": false,
+    "endCursor": "Y3Vyc29yOjk="
+   },
+   "nodes": [
+    {
+     "number": 19,
+     "title": "e2e-mx7tq8zp review me",
+     "url": "https://github.com/octo/sandbox/pull/19",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "octo"
+     },
+     "headRefName": "e2e-mx7tq8zp-pa",
+     "baseRefName": "main",
+     "isCrossRepository": false,
+     "createdAt": "2026-12-03T17:24:11Z",
+     "updatedAt": "2026-12-03T17:24:48Z",
+     "additions": 3,
+     "deletions": 2,
+     "changedFiles": 2,
+     "totalCommentsCount": 0,
+     "reviewDecision": null,
+     "isInMergeQueue": false,
+     "labels": {
+      "nodes": []
+     },
+     "autoMergeRequest": null,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "stackEntry": null
+    },
+    {
+     "number": 4,
+     "title": "Behind main",
+     "url": "https://github.com/octo/sandbox/pull/4",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "octo"
+     },
+     "headRefName": "behind",
+     "baseRefName": "main",
+     "isCrossRepository": false,
+     "createdAt": "2026-12-03T16:58:30Z",
+     "updatedAt": "2026-12-03T17:18:07Z",
+     "additions": 3,
+     "deletions": 1,
+     "changedFiles": 1,
+     "totalCommentsCount": 0,
+     "reviewDecision": null,
+     "isInMergeQueue": false,
+     "labels": {
+      "nodes": []
+     },
+     "autoMergeRequest": null,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "stackEntry": null
+    },
+    {
+     "number": 1,
+     "title": "Small change",
+     "url": "https://github.com/octo/sandbox/pull/1",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "octo"
+     },
+     "headRefName": "small",
+     "baseRefName": "main",
+     "isCrossRepository": false,
+     "createdAt": "2026-12-03T16:58:18Z",
+     "updatedAt": "2026-12-03T16:59:21Z",
+     "additions": 3,
+     "deletions": 2,
+     "changedFiles": 3,
+     "totalCommentsCount": 4,
+     "reviewDecision": null,
+     "isInMergeQueue": false,
+     "labels": {
+      "nodes": [
+       {
+        "name": "enhancement",
+        "color": "a2eeef",
+        "description": "New feature or request"
+       }
+      ]
+     },
+     "autoMergeRequest": null,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "FAILURE"
+         }
+        }
+       }
+      ]
+     },
+     "stackEntry": null
+    },
+    {
+     "number": 8,
+     "title": "Large change (321 files)",
+     "url": "https://github.com/octo/sandbox/pull/8",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "octo"
+     },
+     "headRefName": "large",
+     "baseRefName": "main",
+     "isCrossRepository": false,
+     "createdAt": "2026-12-03T16:58:42Z",
+     "updatedAt": "2026-12-03T16:58:42Z",
+     "additions": 25320,
+     "deletions": 0,
+     "changedFiles": 321,
+     "totalCommentsCount": 0,
+     "reviewDecision": null,
+     "isInMergeQueue": false,
+     "labels": {
+      "nodes": []
+     },
+     "autoMergeRequest": null,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "stackEntry": null
+    },
+    {
+     "number": 7,
+     "title": "Stack 3 of 3",
+     "url": "https://github.com/octo/sandbox/pull/7",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "octo"
+     },
+     "headRefName": "stack-3",
+     "baseRefName": "stack-2",
+     "isCrossRepository": false,
+     "createdAt": "2026-12-03T16:58:39Z",
+     "updatedAt": "2026-12-03T16:58:39Z",
+     "additions": 1,
+     "deletions": 0,
+     "changedFiles": 1,
+     "totalCommentsCount": 0,
+     "reviewDecision": null,
+     "isInMergeQueue": false,
+     "labels": {
+      "nodes": []
+     },
+     "autoMergeRequest": null,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "stackEntry": null
+    },
+    {
+     "number": 6,
+     "title": "Stack 2 of 3",
+     "url": "https://github.com/octo/sandbox/pull/6",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "octo"
+     },
+     "headRefName": "stack-2",
+     "baseRefName": "stack-1",
+     "isCrossRepository": false,
+     "createdAt": "2026-12-03T16:58:36Z",
+     "updatedAt": "2026-12-03T16:58:36Z",
+     "additions": 1,
+     "deletions": 0,
+     "changedFiles": 1,
+     "totalCommentsCount": 0,
+     "reviewDecision": null,
+     "isInMergeQueue": false,
+     "labels": {
+      "nodes": []
+     },
+     "autoMergeRequest": null,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "stackEntry": null
+    },
+    {
+     "number": 5,
+     "title": "Stack 1 of 3",
+     "url": "https://github.com/octo/sandbox/pull/5",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "octo"
+     },
+     "headRefName": "stack-1",
+     "baseRefName": "main",
+     "isCrossRepository": false,
+     "createdAt": "2026-12-03T16:58:33Z",
+     "updatedAt": "2026-12-03T16:58:33Z",
+     "additions": 1,
+     "deletions": 0,
+     "changedFiles": 1,
+     "totalCommentsCount": 0,
+     "reviewDecision": null,
+     "isInMergeQueue": false,
+     "labels": {
+      "nodes": []
+     },
+     "autoMergeRequest": null,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "stackEntry": null
+    },
+    {
+     "number": 3,
+     "title": "Conflicting change",
+     "url": "https://github.com/octo/sandbox/pull/3",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "octo"
+     },
+     "headRefName": "conflict",
+     "baseRefName": "main",
+     "isCrossRepository": false,
+     "createdAt": "2026-12-03T16:58:27Z",
+     "updatedAt": "2026-12-03T16:58:27Z",
+     "additions": 1,
+     "deletions": 1,
+     "changedFiles": 1,
+     "totalCommentsCount": 0,
+     "reviewDecision": null,
+     "isInMergeQueue": false,
+     "labels": {
+      "nodes": []
+     },
+     "autoMergeRequest": null,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "stackEntry": null
+    },
+    {
+     "number": 2,
+     "title": "Draft work",
+     "url": "https://github.com/octo/sandbox/pull/2",
+     "state": "OPEN",
+     "isDraft": true,
+     "author": {
+      "login": "octo"
+     },
+     "headRefName": "draft",
+     "baseRefName": "main",
+     "isCrossRepository": false,
+     "createdAt": "2026-12-03T16:58:24Z",
+     "updatedAt": "2026-12-03T16:58:24Z",
+     "additions": 1,
+     "deletions": 0,
+     "changedFiles": 1,
+     "totalCommentsCount": 0,
+     "reviewDecision": null,
+     "isInMergeQueue": false,
+     "labels": {
+      "nodes": []
+     },
+     "autoMergeRequest": null,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "stackEntry": null
+    }
+   ]
+  },
+  "want": {
+   "nodes": []
+  }
+ }
+}

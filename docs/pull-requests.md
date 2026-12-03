@@ -81,7 +81,7 @@ Markdown is drawn as in the conversation. Images aren't loaded: each is a link. 
 
 A comment of yours has ⋯ with **Edit** and **Delete**. Deleting asks: **Delete this comment?** [Delete]. A thread or a failing check has **Send to session**: it puts it in the message box of the session working on this pull request, or, when there's none, does **Work on it** first. What goes in the box is marked as someone else's: a thread as `Review comment by @kim on src/a.ts lines 12–14:` then the comment quoted (each line after `> `, with any HTML comment in it shown rather than hidden), a check as `Log of the failing check "build", printed by the pull request's code:` then its failing lines in a code block. You see all of it before you send it.
 
-The box at the end: **Comment**. While you have a review in progress, the box says so and offers **Submit review…** too. A thread's **Reply** box offers **Reply** (posted now) and, while you have a review in progress, **Add to review**. On a locked conversation, only people with write access can comment: for others the boxes are replaced by **This conversation is locked.**
+The box at the end: **Comment**. While you have a review in progress, the box says so and offers **Submit review…** too. A thread's **Reply** box offers **Reply** (posted now); while you have a review in progress it offers **Add to review** instead, since GitHub then takes replies only into the review. On a locked conversation, only people with write access can comment: for others the boxes are replaced by **This conversation is locked.**
 
 ### Files
 
@@ -101,7 +101,7 @@ GitHub's copy is used instead, and the file list says why, when:
 
 GitHub's copy lists up to 3,000 files, has no hidden lines, and a file too large for it says **Too large to show here** with **Open on GitHub**.
 
-To comment, click a line's number, or drag over several, as in Changes. The box offers **Add to review** (the comment waits in your review, which only you see, until you submit it) and **Comment now** (posted at once, on its own). A file's header has **Comment on file**. Lines shown with **Show N hidden lines** can't take comments: GitHub only takes them on its diff's lines.
+To comment, click a line's number, or drag over several, as in Changes. The box offers **Add to review** (the comment waits in your review, which only you see, until you submit it) and, while you have no review in progress, **Comment now** (posted at once, on its own: GitHub takes line comments only into a review in progress). A file's header has **Comment on file**. Lines shown with **Show N hidden lines** can't take comments: GitHub only takes them on its diff's lines, and drops others without an error, so Cavvy refuses them and says so.
 
 ### Your review
 
@@ -111,7 +111,7 @@ What you add to a review is kept by GitHub as your pending review, so it's there
 
 If commits arrived since you opened it, the box says **2 new commits since you loaded this** with **Show changes**. You can still submit: GitHub records the review against the head you reviewed.
 
-A pending review is tied to the commit it was started on, and its comments' lines are that commit's. So while yours was started on an earlier version than the one shown, Files shows that version's diff, with **Your review is on an earlier version.** and **Submit review…**, **Discard review**: once it's submitted or discarded, Files shows the latest. Nothing is placed on lines of a version the review isn't on. (How GitHub places a comment added to an older pending review is an open question below; this holds whatever the answer.)
+A pending review keeps the commit it was started on, but GitHub places each comment added to it on the pull request's latest version, and moves the review's earlier comments onto that version's lines (checked on the test repository, below). So Files always shows the latest version, and a comment is always numbered from it: one written against an earlier version (the window hadn't seen new commits) is refused with **New commits arrived. Comment on the latest version.**, and stays in its box.
 
 ### Reviewers
 
@@ -168,7 +168,7 @@ Pull requests stack when one's base is another's head branch. Cavvy takes the st
 
 - The strip under the header shows the stack and moves between its pull requests. The list marks each (**2 of 3**).
 - Merging one that isn't at the bottom warns in the merge box: **This merges into #11's branch, not `main`.** with **Open #11**. You can still merge it.
-- When the bottom one merges and its branch is deleted, GitHub moves the next one onto its base itself. When its branch is kept, the next one's merge box says **Its base, `feat-a`, is merged.** with **Retarget to `main`**.
+- When the bottom one merges and its branch is deleted, the next one moves onto its base: GitHub does it when the repository deletes merged branches itself; when **Delete branch** deletes it, Cavvy moves the ones based on it first (GitHub would close them instead). When its branch is kept, the next one's merge box says **Its base, `feat-a`, is merged.** with **Retarget to `main`**.
 - After a squash or rebase merge, the next one carries commits its new base already has in another form: its box says **Behind `main`** or **Conflicts**, handled as above.
 - A stack GitHub knows can merge as a whole: **Merge stack when ready** turns auto-merge on for each.
 
@@ -420,11 +420,17 @@ On the integration branch, once all four are in: review it as a whole, test it i
 
 Each is for the piece named to settle by trying it on the throwaway repository, then to write the answer here.
 
-- Whether `markFileAsViewed` works for someone without write access (a public repository's reviewer). The Viewed box assumes yes. (1)
-- Where a comment added to a pending review started on an older commit lands: `addPullRequestReviewThread` takes no commit, so the review's commit is the one it started on, and lines numbered from a newer head's diff could land on the wrong lines. The GUI never does that (Files shows the review's own version while it's pending, above); the tools refuse a line comment while the user's pending review is on another commit, saying so. Piece 1 checks what GitHub does and writes it here. (1)
-- After a force push, whether the head you last reviewed can still be fetched (`refs/pull/<n>/head` no longer leads to it; GitHub may still serve it by its id). If it can't, **Since your review** is greyed as above. (1)
-- Whether GitHub moves a stacked pull request onto the merged one's base when its branch is deleted by `deleteRef` after the merge, as it does for branches deleted by the merge itself. If not, the server retargets it. (1)
-- Whether GitHub takes comments on lines Git's diff has as context but GitHub's doesn't (whitespace hidden): the GUI offers comments only on lines in the hunks with whitespace shown. (1, 4)
+Settled by piece 1 on the test repositories (gh 2.103.2, 2026-12-03):
+
+- **A comment added to a pending review started on an older commit** lands on the pull request's *current* head: GitHub numbers its lines from the latest version (its `commit` and `originalCommit` are the new head), and moves the review's earlier comments onto the new head's lines too (a comment on old line 5 became line 7 after two lines were added above it), while the review itself keeps its old `commit`. So comments are numbered from the latest version; a draft whose `head` isn't the current head is refused (`stale`). "Your review" above says what the user sees.
+- **After a force push, the head you last reviewed can still be fetched** by its id (`git fetch <url> <sha>`), and REST's compare takes it too (`compare/<old>...<new>`, status `diverged`). How long GitHub keeps it isn't documented; when it's gone, **Since your review** is greyed (`not_found`, "That version is gone").
+- **A stacked pull request whose base branch `deleteRef` deletes after the merge is closed, not moved**: GitHub moves it onto the merged one's base only when the merge itself deletes the branch (the repository's "Automatically delete head branches"). So **Delete branch** moves the ones based on it first (`updatePullRequest` to the merged one's base), then deletes it.
+- **Comments on lines outside GitHub's hunks**: `addPullRequestReviewThread` answers `thread: null`, without an error, and nothing is added; a line inside a hunk, context lines included, is taken. So lines GitHub's diff doesn't have (Show N hidden lines; context Git shows that GitHub's diff, with whitespace shown, doesn't) can't take comments, and the server refuses such a draft (`invalid`, "GitHub takes comments only on lines in its diff.") rather than report it saved.
+- **While a review is pending, GitHub takes replies and line comments only into it**: a reply sent without the review's id joins the pending review, and REST's reply and a submitted one-comment review are refused ("can only have one pending review per pull request"). So a reply or line comment "posted now" is refused (`conflict`) while a review is pending, never slipped into it; a top-level comment still posts at once. A line comment posted now is a review of one, started, filled and submitted (`GhPrAction` `lineComment`).
+- **A reply in an existing thread** (no new thread, no new top-level comment) is seen by the watch's light read: the window had it within a minute on the test repository.
+- **GitHub's search lags a new pull request** by a few seconds: a list read right after opening one may not have it yet.
+- Not settled: **whether `markFileAsViewed` works for someone without write access** needs a second account (the test repositories have one). The Viewed box still assumes yes; an error says why if not.
+
 - ~~How long a guide takes, per model and size.~~ Measured: 5 to 40 seconds (Cost and time, above). (2)
 - ~~Whether an agent CLI's one-off streams its words or arrives whole.~~ Whole, today: Claude Code's one-off (`src/backends/claude-code.ts`) reads only the CLI's final `result`, and Codex's (`src/backends/codex.ts`) only completed messages, so with a CLI the stops all appear at the end (measured: no text before the answer, 14.9 s on #14954 with Sonnet). Claude Code can stream them: asked with `--include-partial-messages`, the first stop came at 3.5 s of 14.9 s. The page handles both. The guide's one-off asks for its words as they come (`streamOneOff`, #465): Claude Code then passes `--include-partial-messages`, and Codex sends its answer's deltas. (2)
 - ~~Whether a guide's cost appears in Usage.~~ No. Usage reads Cavvy's session transcripts and Claude Code's and Codex's own session files (`src/server/usage-reader.ts`); a guide is in none of them (a CLI's one-off runs with `--no-session-persistence` or an ephemeral thread), and Claude Code's one-off doesn't return its usage either. The guide shows its own cost when it's known. Counting it under the project needs Usage to read the kept guides' `tokens` and `cost`, and the CLIs' one-offs to return their usage: left for its own pull request. (2)

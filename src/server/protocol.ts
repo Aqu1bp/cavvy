@@ -3294,4 +3294,5 @@ export type ParamsOf<M extends Method> = Methods[M]["params"];
 export type ResultOf<M extends Method> = Methods[M]["result"];
 
 export type ClientMessage = { id: number; method: Method; params: unknown };
-export type ServerMessage = { id: number; result: unknown } | { id: number; error: { message: string; code?: string; folder?: string } } | { event: ServerEvent };
+/** An error's `retryAt` (ms) and `url` come with GitHub's failures (src/github): when to try again, the page that authorizes a sign-in. */
+export type ServerMessage = { id: number; result: unknown } | { id: number; error: { message: string; code?: string; folder?: string; retryAt?: number; url?: string } } | { event: ServerEvent };

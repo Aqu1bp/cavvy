@@ -1,0 +1,203 @@
+{
+ "data": {
+  "viewer": {
+   "login": "octo"
+  },
+  "rateLimit": {
+   "remaining": 4874,
+   "resetAt": "2026-12-03T18:06:42Z",
+   "cost": 1
+  },
+  "repository": {
+   "viewerPermission": "ADMIN",
+   "isArchived": false,
+   "defaultBranchRef": {
+    "name": "main"
+   },
+   "mergeCommitAllowed": true,
+   "squashMergeAllowed": true,
+   "rebaseMergeAllowed": true,
+   "autoMergeAllowed": false,
+   "deleteBranchOnMerge": false,
+   "allowUpdateBranch": false,
+   "viewerDefaultMergeMethod": "SQUASH",
+   "pullRequest": {
+    "id": "PR_9",
+    "number": 2,
+    "url": "https://github.com/octo/sandbox/pull/2",
+    "title": "Draft work",
+    "body": "Not ready yet.",
+    "state": "OPEN",
+    "isDraft": true,
+    "locked": false,
+    "createdAt": "2026-12-03T16:58:24Z",
+    "updatedAt": "2026-12-03T16:58:24Z",
+    "mergedAt": null,
+    "closedAt": null,
+    "author": {
+     "login": "octo"
+    },
+    "mergedBy": null,
+    "headRefName": "draft",
+    "headRefOid": "2d4685fbed37b0909f2beddda3b94b17e9615098",
+    "isCrossRepository": false,
+    "maintainerCanModify": false,
+    "headRef": {
+     "id": "REF_10"
+    },
+    "headRepository": {
+     "nameWithOwner": "octo/sandbox"
+    },
+    "baseRefName": "main",
+    "baseRefOid": "320ecc4ad41decda1ec0dca0a79dbaf76737fe46",
+    "additions": 1,
+    "deletions": 0,
+    "changedFiles": 1,
+    "commits": {
+     "totalCount": 1
+    },
+    "labels": {
+     "nodes": []
+    },
+    "assignees": {
+     "nodes": []
+    },
+    "milestone": null,
+    "reactionGroups": [
+     {
+      "content": "THUMBS_UP",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "THUMBS_DOWN",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "LAUGH",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "HOORAY",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "CONFUSED",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "HEART",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "ROCKET",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "EYES",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     }
+    ],
+    "closingIssuesReferences": {
+     "nodes": []
+    },
+    "reviewDecision": null,
+    "reviewRequests": {
+     "nodes": []
+    },
+    "latestReviews": {
+     "nodes": []
+    },
+    "latestOpinionatedReviews": {
+     "nodes": []
+    },
+    "viewerDidAuthor": true,
+    "viewerCanUpdate": true,
+    "viewerCannotUpdateReasons": [],
+    "viewerCanMergeAsAdmin": false,
+    "viewerCanEnableAutoMerge": false,
+    "viewerCanDisableAutoMerge": false,
+    "viewerCanUpdateBranch": false,
+    "viewerCanDeleteHeadRef": false,
+    "viewerCanReact": true,
+    "viewerLatestReview": null,
+    "mergeStateStatus": "CLEAN",
+    "mergeable": "MERGEABLE",
+    "mergeHeadline": "Merge pull request #2 from octo/draft",
+    "mergeBody": "Draft work",
+    "squashHeadline": "Draft: started (#2)",
+    "squashBody": "",
+    "autoMergeRequest": null,
+    "isInMergeQueue": false,
+    "isMergeQueueEnabled": false,
+    "mergeQueueEntry": null,
+    "stack": null,
+    "pending": {
+     "nodes": []
+    },
+    "commits_": {
+     "nodes": [
+      {
+       "commit": {
+        "oid": "2d4685fbed37b0909f2beddda3b94b17e9615098",
+        "statusCheckRollup": null
+       }
+      }
+     ]
+    },
+    "timelineItems": {
+     "pageInfo": {
+      "hasPreviousPage": false,
+      "startCursor": "Y3Vyc29yOnYyOpPPAAABojzWveAH2gAzNTYzMTA4MzI0MjoyZDQ2ODVmYmVkMzdiMDkwOWYyYmVkZGRhM2I5NGIxN2U5NjE1MDk4"
+     },
+     "nodes": [
+      {
+       "__typename": "PullRequestCommit",
+       "commit": {
+        "oid": "2d4685fbed37b0909f2beddda3b94b17e9615098",
+        "messageHeadline": "Draft: started",
+        "committedDate": "2026-12-03T16:57:16Z",
+        "author": {
+         "name": "octo",
+         "user": {
+          "login": "octo"
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviewThreads": {
+     "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+     },
+     "nodes": []
+    }
+   }
+  }
+ }
+}
