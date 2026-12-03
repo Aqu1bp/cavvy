@@ -11,7 +11,9 @@ export async function libImports(file: URL, skip: string[] = []): Promise<Record
     const scope: Record<string, unknown> = {};
     for (const [, names, from] of source.matchAll(/^import\s+\{([^}]*)\}\s+from\s+"((?:\.\.\/)+lib\/[\w./-]+)";/gm)) {
         if (skip.includes(from!)) continue;
-        const mod = await import(new URL(`${from}.ts`, file).pathname);
+        // One that can't load outside the app (it needs the DOM) is left to the fixture, as skipped ones are.
+        const mod = await import(new URL(`${from}.ts`, file).pathname).catch(() => undefined);
+        if (!mod) continue;
         for (const part of names!.split(",").map((s) => s.trim()).filter((s) => s && !s.startsWith("type "))) {
             const [name, as = name] = part.split(/\s+as\s+/);
             if (name! in mod) scope[as!] = mod[name!];
