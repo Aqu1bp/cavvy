@@ -550,8 +550,12 @@ export interface GhGuide {
     /** The head and merge base it was written for. */
     head: string;
     base: string;
+    /** The branch it was to merge into then (GhPrDetail.base.ref): a retarget changes it, with the same head. */
+    baseRef?: string;
     /** "provider:id". */
     model: string;
+    /** The model as the user knows it ("Claude Sonnet 5.5"). */
+    modelName?: string;
     createdAt: number;
     /** What the pull request does, in a few sentences. */
     overview: string;
@@ -562,6 +566,8 @@ export interface GhGuide {
     unread?: number;
     /** In US dollars, when the model's price is known; unset on a plan. */
     cost?: number;
+    /** What the request used, when the provider says. */
+    tokens?: { input: number; output: number };
 }
 
 export interface GhGuideState {
@@ -573,8 +579,9 @@ export interface GhGuideState {
     /** While writing: the stops so far, in order. */
     partial?: GhGuideStop[];
     startedAt?: number;
-    /** The model that writes it (now, or next time). */
+    /** The model that writes it (now, or next time): "provider:id", and as the user knows it. */
     model?: string;
+    modelName?: string;
     error?: { code: "no_model" | "failed" | "timeout" | "cancelled" | "empty"; message: string };
 }
 
