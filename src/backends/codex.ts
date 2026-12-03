@@ -360,6 +360,8 @@ export class CodexBackend implements AgentBackendClient {
         if (refused) throw refused;
         // The answer's words as they come, only for a caller that asked; commentary (left out of the answer) isn't sent.
         const send = req.streamOneOff ? onEvent : undefined;
+        // Stopped before it started: no CLI to run until its limit.
+        if (req.signal?.aborted) throw new ProviderError("Interrupted");
         const commentary = new Set<string>();
         let threadId: string | undefined;
         let turnId: string | undefined;

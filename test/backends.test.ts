@@ -234,16 +234,25 @@ describe("agent providers", () => {
     test("a one-off sends its words as they come only when asked, without Codex's commentary, on both CLIs", async () => {
         process.env.FAKE_ONEOFF_ANSWER = "Paris, France";
         process.env.FAKE_ONEOFF_COMMENTARY = "Looking it up.";
+        // The answer is held back half a second after its words: they must arrive before it does.
+        process.env.FAKE_ONEOFF_DELAY_MS = "500";
         for (const provider of ["claude-code", "codex"] as const) {
             const c = await clientFor(provider);
-            const ask = (stream: boolean) => {
+            const ask = async (stream: boolean) => {
                 const said: string[] = [];
+                let firstAt: number | undefined;
                 const req = { model: { provider, id: "default" } as any, system: "Answer briefly.", messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "capital of France?" }] }], tools: [], lightweight: true, ...(stream ? { streamOneOff: true } : {}) };
-                return c.stream(req, (e) => e.type === "text" && said.push(e.text)).then((r) => ({ r, said }));
+                const r = await c.stream(req, (e) => {
+                    if (e.type !== "text") return;
+                    firstAt ??= Date.now();
+                    said.push(e.text);
+                });
+                return { r, said, early: firstAt !== undefined && Date.now() - firstAt >= 300 };
             };
             rmSync(LOG, { force: true });
             const asked = await ask(true);
             expect(asked.said).toEqual(["Paris,", " France"]);
+            expect(asked.early).toBe(true);
             expect(asked.r.content).toEqual([{ type: "text", text: "Paris, France" }]);
             if (provider === "claude-code") expect(starts()[0].argv).toContain("--include-partial-messages");
             // Not asked: the answer only, and Claude Code isn't told to stream.
@@ -252,6 +261,15 @@ describe("agent providers", () => {
             expect(plain.said).toEqual([]);
             expect(plain.r.content).toEqual([{ type: "text", text: "Paris, France" }]);
             if (provider === "claude-code") expect(starts()[0].argv).not.toContain("--include-partial-messages");
+        }
+    });
+
+    test("a one-off stopped before it starts runs no CLI, on both CLIs", async () => {
+        for (const provider of ["claude-code", "codex"] as const) {
+            const c = await clientFor(provider);
+            rmSync(LOG, { force: true });
+            await expect(c.stream({ model: { provider, id: "default" } as any, system: "s", messages: [{ role: "user", content: [{ type: "text", text: "q" }] }], tools: [], signal: AbortSignal.abort() }, () => {})).rejects.toThrow("Interrupted");
+            expect(starts().length).toBe(0);
         }
     });
 

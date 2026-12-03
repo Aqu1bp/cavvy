@@ -397,6 +397,8 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         const bin = requireCli(this.def.id, CLAUDE_CLI);
         // The answer's words as they come, only for a caller that asked: the CLI then writes a line per few words.
         const partial = req.streamOneOff && onEvent ? ["--include-partial-messages"] : [];
+        // Stopped before it started: no CLI to run until its limit.
+        if (req.signal?.aborted) throw new ProviderError("Interrupted");
         const model = req.model.id === "default" ? [] : ["--model", req.model.id];
         const args = [...extraArgs(this.def.id), ...STREAM_ARGS, "--tools", "", "--disable-slash-commands", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", req.system, ...model, ...partial];
         // Without the CLI's own telemetry, update and flag requests: a title cost 0.77 -> 0.42 CPU-s to its answer (measured,
