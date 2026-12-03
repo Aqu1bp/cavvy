@@ -782,7 +782,18 @@ export class Engine {
                 });
                 const res = await client
                     .stream(
-                        { model, system: req.system, messages: [{ role: "user", content: [{ type: "text", text: req.prompt }] }], tools: [], maxTokens: req.maxTokens, effort: "medium", signal: req.signal },
+                        {
+                            model,
+                            system: req.system,
+                            messages: [{ role: "user", content: [{ type: "text", text: req.prompt }] }],
+                            tools: [],
+                            maxTokens: req.maxTokens,
+                            effort: "medium",
+                            signal: req.signal,
+                            // A CLI's one-off sends its words as they come only when asked, and is held to the guide's own limit.
+                            ...(req.onText ? { streamOneOff: true } : {}),
+                            ...(req.timeoutMs ? { oneOffTimeoutMs: req.timeoutMs } : {}),
+                        },
                         (e) => {
                             if (e.type === "text") req.onText?.(e.text);
                         },

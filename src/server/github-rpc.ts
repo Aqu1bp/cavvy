@@ -75,6 +75,9 @@ function rangeOf(v: unknown): GhDiffRange | undefined {
     throw bad("That isn't a range of the pull request.");
 }
 
+/** Which base a guide is for, as the window knows it (guide-contract.ts GuideVersion). */
+const guideBase = (p: Record<string, any>) => ({ ...(optStr(p.baseRef, "baseRef", 255) ? { baseRef: p.baseRef as string } : {}), ...(optStr(p.mergeBase, "mergeBase", 64) ? { mergeBase: p.mergeBase as string } : {}) });
+
 /** Handles one github.* request. */
 export async function githubRpc(host: GithubRpcHost, client: unknown, method: Method, p: Record<string, any>): Promise<unknown> {
     let folder: string | undefined;
@@ -140,13 +143,13 @@ export async function githubRpc(host: GithubRpcHost, client: unknown, method: Me
                 const t = target();
                 const number = int(p.number, "number");
                 host.askedGuide(client, t.repo, number);
-                return await host.guide.guide({ cwd: t.cwd, repo: t.repo, number, head: str(p.head, "head", 64), ...(typeof p.sessionId === "string" ? { sessionId: p.sessionId } : {}) });
+                return await host.guide.guide({ cwd: t.cwd, repo: t.repo, number, head: str(p.head, "head", 64), ...guideBase(p), ...(typeof p.sessionId === "string" ? { sessionId: p.sessionId } : {}) });
             }
             case "github.writeGuide": {
                 const t = target();
                 const number = int(p.number, "number");
                 host.askedGuide(client, t.repo, number);
-                return await host.guide.write({ cwd: t.cwd, repo: t.repo, number, head: str(p.head, "head", 64), ...(typeof p.sessionId === "string" ? { sessionId: p.sessionId } : {}) });
+                return await host.guide.write({ cwd: t.cwd, repo: t.repo, number, head: str(p.head, "head", 64), ...guideBase(p), ...(typeof p.sessionId === "string" ? { sessionId: p.sessionId } : {}) });
             }
             case "github.cancelGuide": {
                 const t = target();

@@ -86,10 +86,10 @@ test("a failure reaches the window with its code, when to try again, and the pag
     w.close();
 });
 
-test("the review guide's methods go to the guide, and say no guide until one is written", async () => {
+test("the review guide's methods go to the guide, through the engine's host: no model here, it says so", async () => {
     const w = window();
-    const r = await w.call("github.guide", { cwd: folder(), repo: "octo/sandbox", number: 1, head: "a".repeat(40) });
-    expect(r.result).toEqual({ status: "none" });
+    const r = await w.call("github.guide", { cwd: folder(), repo: "octo/sandbox", number: 1, head: "a".repeat(40), baseRef: "main" });
+    expect(r.result).toEqual({ status: "none", error: { code: "no_model", message: "Choose a model in Settings to write guides." } });
     w.close();
 });
 
