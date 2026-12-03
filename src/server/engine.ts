@@ -77,7 +77,7 @@ import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files
 import { maskKey, redact, redactPrefix } from "../util/redact";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
-import { commandRunner, realFolder, type CommandRunner } from "./command-runner";
+import { commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -676,6 +676,8 @@ export class Engine {
     }
     /** The commands each agent CLI last said it runs itself, so a new session's first message can be one. */
     private cliCommandNames = new Map<string, Set<string>>();
+    /** By provider and repository (repositoryOf): the cliCommandNames key of the folder in it that listed last. */
+    private cliCommandsInRepo = new Map<string, string>();
 
     private readonly unregisterAccountRoots: () => void;
     private stopKeybindings?: () => void;
@@ -882,11 +884,24 @@ export class Engine {
 
     /** By the folder's real path: the same list whichever path it was opened by. */
     cliCommandsReported(provider: string, cwd: string, names: string[]) {
-        this.cliCommandNames.set(`${provider}:${realFolder(cwd)}`, new Set(names));
+        const folder = realFolder(cwd);
+        this.cliCommandNames.set(`${provider}:${folder}`, new Set(names));
+        const repo = repositoryOf(folder);
+        if (repo) this.cliCommandsInRepo.set(`${provider}:${repo}`, `${provider}:${folder}`);
     }
 
+    /**
+     * What the agent CLI last listed for the folder; with none, what it listed for another worktree of the same
+     * repository (Home's folder, when its sessions each work in a worktree of their own).
+     */
     cliCommands(provider: string | undefined, cwd: string): ReadonlySet<string> | undefined {
-        return provider ? this.cliCommandNames.get(`${provider}:${realFolder(cwd)}`) : undefined;
+        if (!provider) return undefined;
+        const folder = realFolder(cwd);
+        const own = this.cliCommandNames.get(`${provider}:${folder}`);
+        if (own) return own;
+        const repo = repositoryOf(folder);
+        const sibling = repo && this.cliCommandsInRepo.get(`${provider}:${repo}`);
+        return sibling ? this.cliCommandNames.get(sibling) : undefined;
     }
 
     /** What Claude Code listed predates a plugin change: it runs the plugins' commands now enabled too. */

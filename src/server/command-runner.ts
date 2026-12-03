@@ -2,8 +2,8 @@
 // (Runtime.unknownCommand), session.create's check before it makes anything, and Home's (commands.list) all go by
 // this, so none of them lets through what another refuses.
 
-import { realpathSync } from "fs";
-import { resolve } from "path";
+import { readFileSync, realpathSync, statSync } from "fs";
+import { join, resolve } from "path";
 import { cliRunsSkill } from "../backends/native-skills";
 import { baseCli } from "../backends/defs";
 import { pluginCommandFor } from "../commands/custom";
@@ -56,5 +56,30 @@ export function realFolder(cwd: string): string {
         return realpathSync(p);
     } catch {
         return p;
+    }
+}
+
+/**
+ * The Git repository `folder` (a real path) is the top of, its main checkout or one of its worktrees: the real path
+ * of the Git directory they share. Read from the files (.git, commondir), no git process. Undefined for a folder
+ * inside a repository but not at its top, and for one that isn't in one.
+ */
+export function repositoryOf(folder: string): string | undefined {
+    const dotGit = join(folder, ".git");
+    try {
+        if (statSync(dotGit).isDirectory()) return realFolder(dotGit);
+        // A worktree's (or a submodule's): "gitdir: <its own Git directory>", which names the shared one in commondir.
+        const gitdir = readFileSync(dotGit, "utf-8").match(/^gitdir:\s*(.+?)\s*$/m)?.[1];
+        if (!gitdir) return undefined;
+        const own = resolve(folder, gitdir);
+        let common = own;
+        try {
+            common = resolve(own, readFileSync(join(own, "commondir"), "utf-8").trim());
+        } catch {
+            // A submodule's: its own.
+        }
+        return realFolder(common);
+    } catch {
+        return undefined;
     }
 }

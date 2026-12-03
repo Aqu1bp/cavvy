@@ -14,6 +14,7 @@ const iso = isolate();
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { getProvider, saveAgentConfig } = await import("../src/providers/registry");
+const { gitArgv, gitEnv } = await import("../src/util/git");
 
 const mock = startMockLlm({ delayMs: 0 });
 writeFileSync(join(iso.home, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock", baseUrl: mock.url, requiresKey: false }] }));
@@ -50,6 +51,24 @@ function folder() {
     const dir = join(folders, `p${++n}`);
     mkdirSync(dir, { recursive: true });
     return dir;
+}
+
+function git(cwd: string, ...args: string[]): string {
+    const result = Bun.spawnSync(gitArgv(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Cavvy Test", "-c", "user.email=test@example.invalid", ...args]), { cwd, env: gitEnv(), stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString().trim();
+}
+
+/** A repository with a commit, and a worktree of it inside it (where Home's own worktrees go). */
+function repo() {
+    const main = folder();
+    git(main, "init", "-b", "main");
+    writeFileSync(join(main, "readme.txt"), "hello\n");
+    git(main, "add", "-A");
+    git(main, "commit", "-m", "Initial commit");
+    const worktree = join(main, ".claude", "worktrees", "wt");
+    git(main, "worktree", "add", "--detach", worktree);
+    return { main, worktree };
 }
 
 /** `dir` by another path: a link to it, as /tmp is to /private/tmp on macOS. */
@@ -182,4 +201,52 @@ describe("a folder by another path", () => {
             await engine.stop();
         }
     }, 30_000);
+});
+
+describe("worktrees of one repository", () => {
+    test("a folder with no list of its own uses one Claude Code gave for another worktree of the repository", async () => {
+        const { main, worktree } = repo();
+        const engine = new Engine({ listModels });
+        try {
+            const c = client(engine);
+            // Before any of the repository's folders has a list: Claude Code resolves them.
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "frobnicate" })).resolves.toBeArray();
+            // Listed only for the worktree a session from Home worked in.
+            engine.cliCommandsReported("claude-code", worktree, ["code-review", "context"]);
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "frobnicate" })).rejects.toMatchObject(unknown("frobnicate"));
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "context" })).resolves.toBeArray();
+            await expect(engine.handle(c, "commands.list", { cwd: linkTo(main), provider: "claude-code", command: "frobnicate" })).rejects.toMatchObject(unknown("frobnicate"));
+            const saved = savedSessions().length;
+            for (const worktreeChoice of [undefined, "auto"]) {
+                await expect(engine.handle(c, "session.create", { cwd: main, model: "claude-code:default", text: "/frobnicate the header", ...(worktreeChoice ? { worktree: worktreeChoice } : {}) })).rejects.toMatchObject(unknown("frobnicate"));
+            }
+            expect(engine.runtimes.size).toBe(0);
+            expect(savedSessions().length).toBe(saved);
+            const made = (await engine.handle(c, "session.create", { cwd: main, model: "claude-code:default", text: "/context" })) as SessionSnapshot;
+            expect(made.turns[0]!.prompt?.text).toBe("/context");
+            // Not a subfolder of it, nor another repository: those keep the allowance.
+            mkdirSync(join(main, "sub"));
+            await expect(engine.handle(c, "commands.list", { cwd: join(main, "sub"), provider: "claude-code", command: "frobnicate" })).resolves.toBeArray();
+            await expect(engine.handle(c, "commands.list", { cwd: repo().main, provider: "claude-code", command: "frobnicate" })).resolves.toBeArray();
+        } finally {
+            await engine.stop();
+        }
+    }, 60_000);
+
+    test("a folder's own list comes first; the other way round too", async () => {
+        const { main, worktree } = repo();
+        const engine = new Engine({ listModels });
+        try {
+            const c = client(engine);
+            engine.cliCommandsReported("claude-code", main, ["only-main"]);
+            await expect(engine.handle(c, "commands.list", { cwd: worktree, provider: "claude-code", command: "only-main" })).resolves.toBeArray();
+            await expect(engine.handle(c, "commands.list", { cwd: worktree, provider: "claude-code", command: "frobnicate" })).rejects.toMatchObject(unknown("frobnicate"));
+            engine.cliCommandsReported("claude-code", worktree, ["only-worktree"]);
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "only-worktree" })).rejects.toMatchObject(unknown("only-worktree"));
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "only-main" })).resolves.toBeArray();
+            await expect(engine.handle(c, "commands.list", { cwd: worktree, provider: "claude-code", command: "only-main" })).rejects.toMatchObject(unknown("only-main"));
+        } finally {
+            await engine.stop();
+        }
+    });
 });
