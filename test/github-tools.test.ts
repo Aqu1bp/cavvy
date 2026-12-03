@@ -18,7 +18,7 @@ const { registerSecret } = await import("../src/util/redact");
 import type { ClassifierInput } from "../src/permissions/classifier";
 import type { ChatRequest } from "../src/providers/types";
 import type { PermissionMode } from "../src/permissions/modes";
-import type { GhContext, GhPrAction, GhPrDetail, GhIssueAction, GitHubApi } from "../src/github/types";
+import type { GhContext, GhNewReview, GhPrAction, GhPrDetail, GhIssueAction, GitHubApi } from "../src/github/types";
 
 afterAll(cleanup);
 
@@ -31,7 +31,7 @@ const OTHER = "evil/elsewhere";
 interface Fake {
     api: GitHubApi;
     /** Every change asked of GitHub, in order. */
-    writes: { repo: string; number?: number; action: GhPrAction | GhIssueAction | { kind: "createIssue"; title: string; body?: string } }[];
+    writes: { repo: string; number?: number; action: GhPrAction | GhIssueAction | { kind: "createIssue"; title: string; body?: string } | ({ kind: "review" } & GhNewReview) }[];
     /** Every pull request read. */
     reads: { repo: string; number: number }[];
     pr: GhPrDetail;
@@ -111,6 +111,15 @@ function makeFake(o: { private?: boolean } = {}): Fake {
         prAction: async (t, n, action) => {
             f.writes.push({ repo: t.repo, number: n, action });
             if (action.kind === "merge" && action.head !== f.pr.head.sha) throw Object.assign(new Error("The pull request moved on."), { code: "stale" });
+            // As GitHub: with a review in progress, new line comments and replies go only into it.
+            if (f.pr.pendingReview && (action.kind === "lineComment" || (action.kind === "reply" && !action.review))) throw Object.assign(new Error("You have a review in progress."), { code: "conflict" });
+            return prFor(t.repo, n);
+        },
+        submitReview: async (t, n, review) => {
+            f.writes.push({ repo: t.repo, number: n, action: { kind: "review", ...review } });
+            if (f.pr.pendingReview) throw Object.assign(new Error("You have a review in progress."), { code: "conflict" });
+            if (review.head !== f.pr.head.sha) throw Object.assign(new Error("The pull request moved on."), { code: "stale" });
+            if (review.comments?.some((c) => c.line === 9)) throw Object.assign(new Error("Line 9 of src/a.ts isn't in the diff."), { code: "invalid" });
             return prFor(t.repo, n);
         },
         setViewed: async () => "viewed",
@@ -377,6 +386,8 @@ describe("writing, by mode", () => {
         expect(review.preview.body).toContain("This name");
         expect(merge.preview.body).toContain("Merge now: merge, then delete the branch");
         expect(merge.preview.body).toContain(`Head feature at ${"a".repeat(10)} into main`);
+        // A merge with no message of its own puts out no words: the public line is for what does.
+        expect(merge.preview.body).not.toContain("Public repository");
     });
 });
 
@@ -451,10 +462,8 @@ describe("a yes covers only its call", () => {
     test("an approved review is refused the same way, and one with line comments goes on the head shown", async () => {
         const m = makeAgent();
         await m.call("ReviewPullRequest", { pr: 12, event: "comment", comments: [{ path: "src/a.ts", line: 2, body: "here" }] });
-        expect(fake.writes.map((w) => w.action)).toEqual([
-            { kind: "draft", path: "src/a.ts", subject: "line", line: 2, body: "here", head: "a".repeat(40) },
-            { kind: "submitReview", event: "comment", head: "a".repeat(40) },
-        ]);
+        // In one request, with its line comments.
+        expect(fake.writes.map((w) => w.action)).toEqual([{ kind: "review", event: "comment", head: "a".repeat(40), comments: [{ path: "src/a.ts", line: 2, body: "here" }] }]);
     });
 });
 
@@ -543,24 +552,53 @@ describe("what goes out and what's refused", () => {
         expect(fake.writes).toEqual([]);
     });
 
-    test("a failed line comment leaves no half-made review", async () => {
+    test("a review with a line outside the diff is refused whole", async () => {
         const m = makeAgent({ mode: "bypassPermissions" });
-        const act = fake.api.prAction;
-        fake.api.prAction = async (t, n, a) => {
-            if (a.kind === "draft" && a.line === 9) {
-                fake.writes.push({ repo: t.repo, number: n, action: a });
-                throw Object.assign(new Error("Line 9 isn't in the diff."), { code: "invalid" });
-            }
-            return act(t, n, a);
-        };
         const r = await m.call("ReviewPullRequest", { pr: 12, event: "comment", comments: [{ path: "src/a.ts", line: 2, body: "a" }, { path: "src/a.ts", line: 9, body: "b" }] });
         expect(r.isError).toBe(true);
-        expect(r.content).toContain("nothing was submitted");
-        expect(fake.writes.map((w) => w.action.kind)).toEqual(["draft", "draft", "discardReview"]);
-        // A first draft that fails left nothing of this call's to discard: whatever pending review there is isn't touched.
-        fake.writes.length = 0;
-        await m.call("ReviewPullRequest", { pr: 12, event: "comment", comments: [{ path: "src/a.ts", line: 9, body: "b" }] });
-        expect(fake.writes.map((w) => w.action.kind)).toEqual(["draft"]);
+        expect(r.content).toContain("Line 9 of src/a.ts isn't in the diff.");
+        expect(fake.writes.map((w) => w.action.kind)).toEqual(["review"]);
+    });
+
+    test("a line comment goes on its own, at once, on the head shown", async () => {
+        const m = makeAgent({ mode: "bypassPermissions" });
+        await m.call("CommentOnPullRequest", { pr: 12, path: "src/a.ts", line: 3, startLine: 2, body: "These two" });
+        // A review of just it, in one request: nothing else pending can go out with it.
+        expect(fake.writes.map((w) => w.action)).toEqual([{ kind: "review", event: "comment", head: "a".repeat(40), comments: [{ path: "src/a.ts", line: 3, startLine: 2, body: "These two" }] }]);
+    });
+
+    test("a review the user started in the meantime: GitHub's refusal is said plainly, for reviews, line comments and replies", async () => {
+        const m = makeAgent({ mode: "bypassPermissions" });
+        // The user starts one on github.com after the pull request was read: GitHub refuses the write itself.
+        const startsOne = () => {
+            const read = fake.api.pr;
+            fake.api.pr = async (t, n) => {
+                const pr = await read(t, n);
+                fake.pr = prDetail({ pendingReview: { id: "PRR_1", comments: 1 } });
+                fake.api.pr = read;
+                return pr;
+            };
+        };
+        startsOne();
+        expect((await m.call("ReviewPullRequest", APPROVE)).content).toContain("The user has a review in progress on me/app#12");
+        fake.pr = prDetail();
+        startsOne();
+        expect((await m.call("CommentOnPullRequest", { pr: 12, path: "src/a.ts", line: 2, body: "x" })).content).toContain("The user has a review in progress on me/app#12");
+        fake.pr = prDetail();
+        startsOne();
+        const reply = await m.call("CommentOnPullRequest", { pr: 12, replyTo: "T1", body: "x" });
+        expect(reply.content).toContain("GitHub would put this reply into it");
+        expect(reply.content).toContain("pass review: true");
+        // Each tried once, and GitHub refused each.
+        expect(fake.writes.map((w) => w.action.kind)).toEqual(["review", "review", "reply"]);
+        // Into the review is what it's for: that goes.
+        expect((await m.call("CommentOnPullRequest", { pr: 12, replyTo: "T1", body: "x", review: true })).isError).toBeFalsy();
+    });
+
+    test("a reviewer GitHub didn't add is named", async () => {
+        const m = makeAgent({ mode: "bypassPermissions" });
+        expect((await m.call("RequestReviewers", { pr: 12, add: ["octocat"] })).content).toContain("GitHub didn't add: octocat.");
+        expect((await m.call("RequestReviewers", { pr: 12, add: ["bob"], remove: ["bob"] })).content).not.toContain("didn't add");
     });
 
     test("bad input is refused before anything is asked", async () => {
@@ -571,6 +609,7 @@ describe("what goes out and what's refused", () => {
             ["CommentOnPullRequest", { pr: 12, body: "x", path: "a.ts" }, "line must be a line number"],
             ["UpdateIssue", { issue: 4, state: "closed", reason: "duplicate" }, "needs duplicateOf"],
             ["MergePullRequest", { pr: 12, auto: false, method: "squash" }, "auto: false only turns auto-merge off"],
+            ["MergePullRequest", { pr: 12, method: "rebase", subject: "x" }, "A rebase merge keeps the commits as they are"],
             ["CommentOnPullRequest", { pr: "https://gitlab.com/a/b/pull/1", body: "x" }, "Not a pull request"],
         ] as const) {
             const r = await m.call(name, input);
@@ -627,22 +666,6 @@ describe("what goes out and what's refused", () => {
         const r = await m.call("CommentOnIssue", { issue: 4, body: "x" });
         expect(r.content).toContain("became public");
         expect(fake.writes).toEqual([]);
-    });
-
-    test("reviews of one pull request go one at a time, and none takes another's pending review along", async () => {
-        const m = makeAgent({ mode: "bypassPermissions" });
-        const act = fake.api.prAction;
-        fake.api.prAction = async (t, n, a) => {
-            const r = await act(t, n, a);
-            if (a.kind === "draft") fake.pr = prDetail({ pendingReview: { id: "PRR_9", comments: 1 } });
-            if (a.kind === "submitReview" || a.kind === "discardReview") fake.pr = prDetail();
-            await Bun.sleep(5);
-            return r;
-        };
-        const review = (body: string) => m.served("ReviewPullRequest", { pr: 12, event: "comment", comments: [{ path: "src/a.ts", line: 2, body }] });
-        const [a, b] = await Promise.all([review("one"), review("two")]);
-        expect([a.isError, b.isError]).toEqual([undefined, undefined]);
-        expect(fake.writes.map((w) => (w.action.kind === "draft" ? `draft ${w.action.body}` : w.action.kind))).toEqual(["draft one", "submitReview", "draft two", "submitReview"]);
     });
 
     test("auto: true turns on auto-merge with the method shown; auto: false turns it off", async () => {
