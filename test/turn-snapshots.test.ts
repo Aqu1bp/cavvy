@@ -364,7 +364,7 @@ describe("per-turn snapshots", () => {
         expect(reopened.sessionShown()).toBe(true);
     });
 
-    test("the session's view lists what its turns changed, not what changed only between them", async () => {
+    test("the session's view lists what its turns wrote, as they wrote it: nothing that changed only between them", async () => {
         const { cwd, snapshots } = setup({ "src/a.txt": "a\n", "src/b.txt": "b\n", "c.txt": "c\n" });
         await snapshots.begin(1, "first");
         write(cwd, "src/a.txt", "a, by the turn\n");
@@ -379,10 +379,15 @@ describe("per-turn snapshots", () => {
         await snapshots.end();
         const view = await snapshots.changes({ scope: "session" });
         expect(view).toMatchObject({ incomplete: false, more: 0 });
-        expect(view.files.map((f) => f.path)).toEqual(["c.txt", "src/a.txt"]);
-        // Still from the first turn's start to the last one's end.
+        expect(view.files.map((f) => [f.path, f.since])).toEqual([["c.txt", undefined], ["src/a.txt", "changed"]]);
+        // As the turn wrote it: what you did to the file since is why it's marked, and no part of it.
         const a = view.files.find((f) => f.path === "src/a.txt")!;
-        expect(a.hunks.flatMap((h) => h.lines).map((l) => `${l.t} ${l.text}`)).toEqual(["del a", "add a, by you"]);
+        expect(a.hunks.flatMap((h) => h.lines).map((l) => `${l.t} ${l.text}`)).toEqual(["del a", "add a, by the turn"]);
+        // Put back as the turn left it, it's no longer marked: the folder is read each time, the answer isn't worked out again.
+        write(cwd, "src/a.txt", "a, by the turn\n");
+        expect((await snapshots.changes({ scope: "session" })).files.map((f) => [f.path, f.since])).toEqual([["c.txt", undefined], ["src/a.txt", undefined]]);
+        rmSync(join(cwd, "src/a.txt"));
+        expect((await snapshots.changes({ scope: "session" })).files.map((f) => [f.path, f.since])).toEqual([["c.txt", undefined], ["src/a.txt", "gone"]]);
     });
 
     test("the session's view read in a process that hasn't captured anything yet (the server restarted) still has every version", async () => {
@@ -390,7 +395,7 @@ describe("per-turn snapshots", () => {
         await snapshots.begin(1, "first");
         write(cwd, "src/a.txt", "a, by the turn\n");
         await snapshots.end();
-        // Changed and committed between the turns, in the folder both turns touch: that version is only the repository's.
+        // Changed and committed between the turns, in the folder both turns touch: no part of what the turns recorded.
         write(cwd, "src/a.txt", "a, by you\n");
         git(cwd, ["add", "-A"]);
         git(cwd, ["commit", "-q", "-m", "Between turns"]);
@@ -408,7 +413,7 @@ describe("per-turn snapshots", () => {
             incomplete: false,
             notes: [],
             files: [
-                ["src/a.txt", null, ["del a", "add a, by you"]],
+                ["src/a.txt", null, ["del a", "add a, by the turn"]],
                 ["src/b.txt", null, ["del b", "add b, by the turn"]],
             ],
         });
@@ -431,7 +436,7 @@ describe("per-turn snapshots", () => {
         expect(await snapshots.changes({ scope: "session" })).toMatchObject({ snapshotAvailable: false, files: [], turns: [] });
     });
 
-    test("the session's view starts at the first turn with a whole snapshot, and says it's incomplete", async () => {
+    test("the session's view leaves out a turn without a whole snapshot, and says so", async () => {
         const { cwd, dir, snapshots } = setup({ "a.txt": "a\n", "b.txt": "b\n" });
         await snapshots.begin(1, "first");
         write(cwd, "a.txt", "a, edited\n");
@@ -441,11 +446,11 @@ describe("per-turn snapshots", () => {
         await snapshots.end();
         // The first turn's start without a tree (its capture ran out of time, say).
         const [first, second] = snapshots.list();
-        writeFileSync(join(dir, "turn-snapshots.jsonl"), [{ ...first!, changed: undefined, start: { ...first!.start, tree: undefined, incomplete: true } }, second].map((r) => JSON.stringify(r)).join("\n") + "\n");
+        writeFileSync(join(dir, "turn-snapshots.jsonl"), [{ ...first!, changed: undefined, own: undefined, start: { ...first!.start, tree: undefined, incomplete: true } }, second].map((r) => JSON.stringify(r)).join("\n") + "\n");
         const view = await new TurnSnapshots(dir, cwd).changes({ scope: "session" });
         expect(view).toMatchObject({ snapshotAvailable: true, incomplete: true });
         expect(view.files.map((f) => f.path)).toEqual(["b.txt"]);
-        expect(view.notes?.join(" ")).toContain("this starts at turn 2");
+        expect(view.notes?.join(" ")).toContain("Turn 1 has no complete snapshot: not listed.");
     });
 
     test("closing right after a turn waits for its end, which is kept", async () => {
@@ -830,34 +835,52 @@ describe("per-turn snapshots", () => {
         }
     });
 
-    test("HEAD moved while git status ran (a soft reset): the whole capture is taken", async () => {
-        const { cwd, dir } = setup({ "a.txt": "a\n", "b.txt": "b\n" });
-        write(cwd, "a.txt", "a two\n");
-        git(cwd, ["commit", "-q", "-am", "Two"]);
-        write(cwd, "b.txt", "b staged\n");
-        git(cwd, ["add", "b.txt"]);
-        // A git that moves HEAD back one commit just before `git status` runs, leaving the index as it was.
-        const bin = join(dirname(cwd), "bin"), real = Bun.which("git")!;
-        mkdirSync(bin);
-        writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" status "*) '${real}' reset -q --soft HEAD~1 ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
-        const path = process.env.PATH;
-        process.env.PATH = `${bin}:${path}`;
-        const snapshots = new TurnSnapshots(dir, cwd, { statusFromEntries: 0 });
-        try {
-            await snapshots.begin(1, "Look");
-        } finally {
-            process.env.PATH = path;
-        }
-        const whole = new TurnSnapshots(join(dirname(dir), "whole"), cwd);
-        try {
-            await whole.begin(1, "Look");
-            expect(snapshots.statusCount).toBe(0);
-            expect(snapshots.list()[0]!.start.tree).toBe(whole.list()[0]!.start.tree);
-        } finally {
-            await snapshots.stop();
-            await whole.stop();
-        }
-    });
+    // HEAD's tree for the index and `git status` are read side by side: each order is made to happen here, the
+    // reset (and so the status capture's answer) going by which came first.
+    for (const order of ["HEAD read first", "reset first"] as const) {
+        const kept = order === "reset first";
+        test(`HEAD moved while git status ran (a soft reset), ${order}: ${kept ? "status and tree agree, so the capture from status is kept" : "the whole capture is taken"}`, async () => {
+            const { cwd, dir } = setup({ "a.txt": "a\n", "b.txt": "b\n" });
+            const first = git(cwd, ["rev-parse", "HEAD"]).toString().trim();
+            write(cwd, "a.txt", "a two\n");
+            git(cwd, ["commit", "-q", "-am", "Two"]);
+            write(cwd, "b.txt", "b staged\n");
+            git(cwd, ["add", "b.txt"]);
+            // A git that moves HEAD back one commit just before `git status` runs, leaving the index as it was; the
+            // one read of HEAD's tree or the other waits (for 2 s at most, then says so) until the other has happened.
+            const bin = join(dirname(cwd), "bin"), real = Bun.which("git")!;
+            const headRead = join(dirname(cwd), "head-read"), reset = join(dirname(cwd), "reset"), waitedOut = join(dirname(cwd), "waited-out");
+            const wait = (file: string) => `i=0; while [ ! -e '${file}' ]; do [ $i -ge 200 ] && { : > '${waitedOut}'; break; }; sleep 0.01; i=$((i+1)); done`;
+            mkdirSync(bin);
+            writeFileSync(
+                join(bin, "git"),
+                kept
+                    ? `#!/bin/sh\ncase " $* " in\n*" status "*) '${real}' reset -q --soft HEAD~1; : > '${reset}' ;;\n*" HEAD^{tree} "*) ${wait(reset)} ;;\nesac\nexec '${real}' "$@"\n`
+                    : `#!/bin/sh\ncase " $* " in\n*" status "*) ${wait(headRead)}; '${real}' reset -q --soft HEAD~1 ;;\n*" HEAD^{tree} "*) '${real}' "$@"; code=$?; : > '${headRead}'; exit $code ;;\nesac\nexec '${real}' "$@"\n`,
+                { mode: 0o755 },
+            );
+            const path = process.env.PATH;
+            process.env.PATH = `${bin}:${path}`;
+            const snapshots = new TurnSnapshots(dir, cwd, { statusFromEntries: 0 });
+            try {
+                await snapshots.begin(1, "Look");
+            } finally {
+                process.env.PATH = path;
+            }
+            const whole = new TurnSnapshots(join(dirname(dir), "whole"), cwd);
+            try {
+                await whole.begin(1, "Look");
+                expect(existsSync(waitedOut) ? `${order}: the read waited for never came` : "in order").toBe("in order");
+                // The reset happened.
+                expect(git(cwd, ["rev-parse", "HEAD"]).toString().trim()).toBe(first);
+                expect(snapshots.statusCount).toBe(kept ? 1 : 0);
+                expect(snapshots.list()[0]!.start.tree).toBe(whole.list()[0]!.start.tree);
+            } finally {
+                await snapshots.stop();
+                await whole.stop();
+            }
+        });
+    }
 
     test("ignored files are omitted, large files are marked, and ordinary files still diff", async () => {
         const { cwd, dir, snapshots } = setup({ ".gitignore": "private.txt\n", "small.txt": "before\n" });

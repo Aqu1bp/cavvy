@@ -42,6 +42,8 @@ export const paths = {
     /** What the login shell last said PATH is (server/login-env.ts). */
     loginPath: () => join(cavvyHome(), "login-path"),
     modelCache: () => join(cavvyHome(), "cache", "models.json"),
+    /** Parsed transcript usage records, kept across restarts (src/server/usage-reader.ts). */
+    usageCache: () => join(cavvyHome(), "cache", "usage.json"),
     /** The last plan limits the agent CLIs reported (src/server/limits-store.ts). */
     planLimits: () => join(cavvyHome(), "limits.json"),
     userCommands: () => join(cavvyHome(), "commands"),

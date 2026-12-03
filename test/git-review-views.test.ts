@@ -109,7 +109,7 @@ describe("commit view", () => {
 });
 
 describe("whitespace and hidden lines", () => {
-    test("ignoring whitespace: lines that differ only in it are context, and a file with nothing else says so", async () => {
+    test("ignoring whitespace: lines that differ only in it are context and still counted, and a file with nothing else says so", async () => {
         const dir = repo();
         write(dir, "a.py", "def f():\n    return 1\n\nx = 1\n");
         write(dir, "b.txt", "same words\n");
@@ -119,13 +119,14 @@ describe("whitespace and hidden lines", () => {
         const plain = await gitChanges(dir, { scope: "uncommitted" });
         expect(summary(plain)).toEqual(["modified a.py +2 -2", "modified b.txt +1 -1"]);
         const r = await gitChanges(dir, { scope: "uncommitted", ignoreWhitespace: true });
-        expect(summary(r)).toEqual(["modified a.py +1 -1", "modified b.txt +0 -0"]);
+        // The counts are of every changed line, as `git diff --numstat` has them and as with whitespace shown.
+        expect(summary(r)).toEqual(summary(plain));
         // The context shows the file as it is now.
         expect(r.files[0]!.hunks[0]!.lines.map((l) => `${l.t} ${l.text}`)).toEqual(["ctx def f():", "ctx         return 1", "ctx ", "del x = 1", "add x = 2"]);
         expect(r.files[1]).toMatchObject({ note: "Only whitespace changed", hunks: [] });
         // A commit too.
         const sha = commit(dir, "Indent");
-        expect(summary(await gitChanges(dir, { scope: "commit", commit: sha, ignoreWhitespace: true }))).toEqual(["modified a.py +1 -1", "modified b.txt +0 -0"]);
+        expect(summary(await gitChanges(dir, { scope: "commit", commit: sha, ignoreWhitespace: true }))).toEqual(["modified a.py +2 -2", "modified b.txt +1 -1"]);
     });
 
     test("a file asked for in full has every line as context, and each listing says how long the file is", async () => {

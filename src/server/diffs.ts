@@ -12,7 +12,11 @@ const MAX_LINE_CHARS = 2000;
 /** Bigger inputs aren't diffed at all. */
 export const MAX_DIFF_INPUT = 2 * 1024 * 1024;
 
-/** `ignoreWhitespace`: lines that differ only in whitespace count as unchanged; a file whose changes all do says so. */
+/**
+ * `ignoreWhitespace`: lines that differ only in whitespace are shown as unchanged; a file whose changes all do says so.
+ * The counts are of every line that changed all the same, as `git diff --numstat` has them: what's hidden is lines to
+ * read, not work done.
+ */
 export function fileDiff(path: string, before: string | null, after: string | null, opts: { context?: number; maxLines?: number; ignoreWhitespace?: boolean } = {}): FileDiff {
     const status: FileDiff["status"] = before === null ? "added" : after === null ? "deleted" : "modified";
     const a = before ?? "";
@@ -21,9 +25,18 @@ export function fileDiff(path: string, before: string | null, after: string | nu
     const ops = diffLines(a, b, { ignoreWhitespace: opts.ignoreWhitespace });
     let added = 0;
     let removed = 0;
-    for (const o of ops) {
-        if (o.type === "add") added++;
-        else if (o.type === "del") removed++;
+    const count = (all: readonly { type: string }[]) => {
+        added = removed = 0;
+        for (const o of all) {
+            if (o.type === "add") added++;
+            else if (o.type === "del") removed++;
+        }
+    };
+    count(ops);
+    if (opts.ignoreWhitespace && a !== b) {
+        // Compared again only where a line shown as unchanged isn't the line it was.
+        const was = a.split("\n");
+        if (ops.some((o) => o.type === "equal" && was[o.oldNo! - 1] !== o.line)) count(diffLines(a, b));
     }
     const max = opts.maxLines ?? MAX_LINES;
     const out: DiffHunk[] = [];

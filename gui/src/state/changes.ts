@@ -27,7 +27,7 @@ export function commitUnavailable(handle: SessionHandle | undefined): string | u
 /** What the agent's edit tools changed in a session; fetched again as edits land and when a turn ends. */
 export function useChanges(handle: () => SessionHandle) {
     return createResource(
-        () => sessionReadReady(handle()) && { id: handle().id, n: handle().view.state.filesChanged, busy: handle().view.state.busy },
+        () => sessionReadReady(handle()) && { id: handle().id, n: handle().view.state.filesChanged, edits: handle().view.state.edits, busy: handle().view.state.busy },
         async ({ id }) =>
             rpc.call("session.changes", { id }).catch((e): ChangesInfo => {
                 if (sessionReadReady(handle())) reportError(e);
@@ -97,14 +97,16 @@ export const sessionShown = (id: string): boolean | undefined => sessionShownOf[
 export const defaultView = (id: string): GitScope => defaultScope(sessionShown(id));
 
 /** The last turn that's no longer running: This session changes only when it does (a turn ends, a rewind takes turns away). */
-function lastEnded(turns: readonly Turn[]): string | undefined {
+export function lastEnded(turns: readonly Turn[]): string | undefined {
     for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.status !== "running") return turns[i]!.id;
     return undefined;
 }
 
 const [outside, setOutside] = createSignal(0);
 /** Refresh asked for (or a commit made): This session is read again on it, not on the rest of changedOutside(). */
-const [refreshed, setRefreshed] = createSignal(0);
+export const [gitRefreshGen, setRefreshed] = createSignal(0);
+/** The diff reader opened: what counts the same changes beside it (the title bar's chip, the side panel) reads again with it, so the two say the same. */
+export const readerOpened = () => setOutside((n) => n + 1);
 /** Refresh every mounted git view after a user commits. */
 export const refreshGitChanges = () => batch(() => (setOutside((n) => n + 1), setRefreshed((n) => n + 1)));
 let watching = false;
@@ -130,7 +132,8 @@ export function changedOutside(): number {
 }
 
 /**
- * Git's view of a session's folder, or of another `worktree` of its repository; fetched again as edits land,
+ * Git's view of a session's folder, or of another `worktree` of its repository; fetched again as edits land (each
+ * one, to a file already changed too),
  * when a turn starts or ends (its side chat's too), and on changedOutside(). This session's, only as a turn
  * ends (or a rewind takes some away) and on Refresh: nothing a turn streams changes it.
  */
@@ -139,7 +142,7 @@ export function useGitChanges(handle: () => SessionHandle, scope: () => GitScope
     const ended = createMemo(() => (scope() === "session" ? lastEnded(handle().view.turns) : undefined));
     return createResource(
         // `side`: its side chat's turns change the same folder (and it needn't be on screen): read again as one starts and ends.
-        () => sessionReadReady(handle()) && (scope() === "session" ? { id: handle().id, scope: scope(), worktree: worktree(), ws: prefs.reviewIgnoreWhitespace, ended: ended(), refreshed: refreshed() } : { id: handle().id, scope: scope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commit(), ws: prefs.reviewIgnoreWhitespace, n: handle().view.state.filesChanged, busy: handle().view.state.busy, side: handle().view.state.sideChat?.status, outside: changedOutside() }),
+        () => sessionReadReady(handle()) && (scope() === "session" ? { id: handle().id, scope: scope(), worktree: worktree(), ws: prefs.reviewIgnoreWhitespace, ended: ended(), refreshed: gitRefreshGen() } : { id: handle().id, scope: scope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commit(), ws: prefs.reviewIgnoreWhitespace, n: handle().view.state.filesChanged, edits: handle().view.state.edits, busy: handle().view.state.busy, side: handle().view.state.sideChat?.status, outside: changedOutside() }),
         (asked) => fetchGitChanges(asked.id, asked.scope, "base" in asked ? asked.base : undefined, undefined, "turnId" in asked ? asked.turnId : undefined, asked.worktree, undefined, { commit: "commit" in asked ? asked.commit : undefined, why: JSON.stringify(asked), summary: o.summary, first: o.first }),
     );
 }

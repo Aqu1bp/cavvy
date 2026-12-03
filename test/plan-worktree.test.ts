@@ -2,7 +2,7 @@
 // with its managed worktree: a real server and WebSocket, the mock model
 // (scripts/mock-llm.ts) presenting the plan, and temporary Git repositories.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
@@ -33,6 +33,14 @@ afterAll(async () => {
     mock.stop();
     iso.cleanup();
 }, { timeout: 30_000 });
+
+// Every wait ends before Bun's 5 s for the test does, with an error made where it waited: a step that never ends (a reply
+// that never came, #290) fails naming that line, rather than the test timing out without saying where.
+let testStart = Date.now();
+beforeEach(() => {
+    testStart = Date.now();
+});
+const timeLeft = () => Math.max(100, testStart + 4_500 - Date.now());
 
 type View = { state: SessionState; turns: Turn[]; seq: number; agents: [] };
 
@@ -65,15 +73,27 @@ class Client {
         };
     }
     opened(): Promise<void> {
+        const late = new Error("the connection didn't open");
         return new Promise((resolve, reject) => {
-            this.ws.onopen = () => resolve();
-            this.ws.onerror = () => reject(new Error("connection failed"));
+            const t = setTimeout(() => reject(late), timeLeft());
+            this.ws.onopen = () => (clearTimeout(t), resolve());
+            this.ws.onerror = () => (clearTimeout(t), reject(new Error("connection failed")));
         });
     }
     call<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
         const id = this.next++;
+        const late = new Error(`${method} (request ${id}) got no reply`);
         this.ws.send(JSON.stringify({ id, method, params }));
-        return new Promise((resolve, reject) => this.waiting.set(id, { resolve, reject }));
+        return new Promise((resolve, reject) => {
+            const t = setTimeout(() => {
+                this.waiting.delete(id);
+                reject(late);
+            }, timeLeft());
+            this.waiting.set(id, {
+                resolve: (v) => (clearTimeout(t), resolve(v)),
+                reject: (e) => (clearTimeout(t), reject(e)),
+            });
+        });
     }
     async open(method: "session.create" | "session.open", params: Record<string, unknown>): Promise<string> {
         const snap = await this.call<SessionSnapshot>(method, params);
@@ -83,7 +103,8 @@ class Client {
     view(id: string) {
         return this.views.get(id)!;
     }
-    until(id: string, pred: (v: View) => boolean, ms = 10_000): Promise<void> {
+    until(id: string, pred: (v: View) => boolean): Promise<void> {
+        const late = new Error("the session never got there");
         return new Promise((resolve, reject) => {
             const check = () => {
                 const v = this.views.get(id);
@@ -95,8 +116,11 @@ class Client {
             };
             const t = setTimeout(() => {
                 this.listeners.delete(check);
-                reject(new Error(`timed out: ${JSON.stringify(this.views.get(id)?.state.status)}`));
-            }, ms);
+                const v = this.views.get(id);
+                const turn = v?.turns.length ? lastTurn(v) : undefined;
+                late.message += `: ${JSON.stringify({ status: v?.state.status, busy: v?.state.busy, waiting: v?.state.interactions.map((i) => i.kind), turn: turn?.status })}`;
+                reject(late);
+            }, timeLeft());
             this.listeners.add(check);
             check();
         });

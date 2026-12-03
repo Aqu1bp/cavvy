@@ -105,6 +105,10 @@ test("work only in another worktree: that's where the session's work is, counted
     // Back in its own folder: there.
     await turn(snapshots, 4, [join(cwd, "a.txt")]);
     expect(await snapshots.workedIn()).toBeUndefined();
+    // The turns that changed files in the worktree, by their number in the session (the review pane's list there):
+    // not the one that changed nothing, nor the one in its own folder.
+    expect((await snapshots.turnsIn((p) => p === wt)).map((t) => [t.n, t.id, t.prompt])).toEqual([[1, 1, "turn 1"], [2, 2, "turn 2"]]);
+    expect(await snapshots.turnsIn((p) => p === join(cwd, "elsewhere"))).toEqual([]);
     // Rewound to before that turn: the worktree again.
     snapshots.rewound(4);
     expect(await snapshots.workedIn()).toBe(wt);

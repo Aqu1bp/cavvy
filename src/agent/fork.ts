@@ -64,6 +64,7 @@ const COPIED: Record<Line["t"], boolean> = {
     workdir: true,
     // The worktrees the original made stay its own: what the fork does after is the fork's.
     made: false,
+    unmade: false,
     madeScanned: false,
 };
 
