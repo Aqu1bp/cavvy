@@ -3,7 +3,7 @@
 // wake first; settled ones under Settled, at the end.
 
 import type { SessionSummary } from "@shared/protocol";
-import { DAYS, dayOf, isSnoozed } from "../../../gui/src/lib/session-order";
+import { DAYS, dayOf, isSnoozed, orderSessions } from "../../../gui/src/lib/session-order";
 
 export interface HomeGroup<R> {
     label: string;
@@ -14,7 +14,15 @@ export interface HomeGroup<R> {
 
 type Listed = Pick<SessionSummary, "status" | "pinned" | "updatedAt" | "settled" | "snoozedUntil">;
 
-/** `list` (newest first) in its groups, empty ones left out. */
+/**
+ * In the desktop's order (orderSessions): what waits on you, then pinned ones, then what's working, then the latest.
+ * The same rows, sorted.
+ */
+export function homeOrder<R extends SessionSummary>(list: readonly R[]): R[] {
+    return orderSessions(list) as R[];
+}
+
+/** `list` (in homeOrder) in its groups, empty ones left out. */
 export function homeGroups<R extends Listed>(list: readonly R[], now: number): HomeGroup<R>[] {
     const out: HomeGroup<R>[] = [];
     const add = (label: string, rows: R[], needs?: boolean) => rows.length && out.push({ label, rows, ...(needs ? { needs } : {}) });

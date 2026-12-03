@@ -23,7 +23,7 @@ import { Archive, ChevronDown, ChevronRight, Laptop, Plus, Search, Server, Setti
 import { markShown } from "../ui/perf";
 import { useToastFloor } from "../ui/Toast";
 import { useHomeRows } from "./data";
-import { homeGroups } from "./groups";
+import { homeGroups, homeOrder } from "./groups";
 import { SearchLayer } from "./SearchLayer";
 
 /** The bar at the bottom: its controls' height, and the space over and under them. */
@@ -80,7 +80,7 @@ const Sessions = memo(function Sessions() {
     const today = new Date().toDateString();
     const items = useMemo(() => {
         const f = STATUS_FILTERS.find((x) => x.id === filter.status) ?? STATUS_FILTERS[0]!;
-        const list = onMachine.filter((r) => f.has(r, unread.has(r.key))).sort((a, b) => b.updatedAt - a.updatedAt);
+        const list = homeOrder(onMachine.filter((r) => f.has(r, unread.has(r.key))));
         const out: Item[] = [];
         // What waits on you leads; the rest by the day it last moved, then what's snoozed and what's settled.
         for (const g of homeGroups(list, Date.now())) {
