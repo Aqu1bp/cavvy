@@ -153,7 +153,7 @@ import { pluginLogo } from "../plugins/logos";
 import { runPluginCli } from "../plugins/cli";
 import { pluginServerMatch } from "../plugins/loader";
 import { withPluginCommands } from "../plugins/native";
-import { IMPLEMENT_MODES, PROTOCOL_VERSION, SCRIPT_LIMITS } from "./protocol";
+import { IMPLEMENT_MODES, PROTOCOL_VERSION, SCRIPT_LIMITS, SERVER_FEATURES, type ServerFeature } from "./protocol";
 import { modelRef, textOf, type AttachedPart, type ImagePart } from "../providers/types";
 import { isAgentBackend } from "../backends/types";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED } from "./git-generate";
@@ -316,6 +316,8 @@ export interface EngineClient {
     watching?: boolean;
     /** Its window is on another machine, across a network (HelloResult.far). */
     far?: boolean;
+    /** The SERVER_FEATURES it asked for in hello. */
+    features?: Set<ServerFeature>;
 }
 
 
@@ -355,6 +357,21 @@ const MAX_UNUSED_REMOVED = 500;
 const MAX_SUGGESTED_TASKS = 500;
 /** Refused first prompts kept for their sessions (GuiStore.taskDrafts). */
 const MAX_TASK_DRAFTS = 20;
+/** Handed-back drafts kept for a client to take (Engine.keptDrafts): at most this many, and this many characters in all (attachments are base64). */
+const MAX_KEPT_DRAFTS = 50;
+const MAX_KEPT_DRAFT_CHARS = 64 * 1024 * 1024;
+
+/** It asked for drafts handed back to be kept until it takes them (feature "session.drafts.kept"). */
+function keepsDrafts(c: EngineClient): boolean {
+    return c.features?.has("session.drafts.kept") === true;
+}
+
+function draftChars(d: { text: string; images?: { data: string }[]; files?: { data: string }[] }): number {
+    let n = d.text.length;
+    for (const x of [...(d.images ?? []), ...(d.files ?? [])]) n += x.data.length;
+    return n;
+}
+
 /** Failed starts' worktrees remembered (GuiStore.taskWorktrees). */
 const MAX_TASK_WORKTREES = 50;
 /** How long a suggested task's start waits past its longest UserPromptSubmit hook timeout for their verdict (startTaskOnce). */
@@ -999,10 +1016,33 @@ export class Engine {
         for (const c of this.clients) if (c.subs.has(sessionId)) c.send({ type: "session.ops", sessionId, seq, ops });
     }
 
-    /** `after`: it goes after what's typed in the composer, not before it. */
-    draft(rt: Runtime, text: string, attachments?: AttachedPart[], after = false) {
+    /**
+     * Text handed back to `rt`'s composer goes to the clients that have it open. `after`: it goes after what's typed in
+     * the composer, not before it. Kept until a client takes it (keptDrafts) unless one that didn't ask for that (feature
+     * "session.drafts.kept") has it open: that one keeps what it's sent, as the desktop does. Not `keep`: a refused first
+     * prompt, kept as taskDraftFor keeps it.
+     */
+    draft(rt: Runtime, text: string, attachments?: AttachedPart[], after = false, keep = true) {
         const back = toWire(attachments);
-        for (const c of this.clients) if (c.subs.has(rt.id)) c.send({ type: "draft", sessionId: rt.id, text, ...back, ...(after ? { after: true as const } : {}) });
+        const ev: Extract<ServerEvent, { type: "draft" }> = { type: "draft", sessionId: rt.id, text, ...back, ...(after ? { after: true as const } : {}) };
+        const open = [...this.clients].filter((c) => c.subs.has(rt.id));
+        const kept = keep && (text.trim() || back.images?.length || back.files?.length) && !open.some((c) => !keepsDrafts(c)) ? { ...ev, draftId: randomUUID() } : undefined;
+        for (const c of open) c.send(kept && keepsDrafts(c) ? kept : ev);
+        if (!kept) return;
+        this.keptDrafts.push(kept);
+        let chars = this.keptDrafts.reduce((n, d) => n + draftChars(d), 0);
+        while (this.keptDrafts.length > 1 && (this.keptDrafts.length > MAX_KEPT_DRAFTS || chars > MAX_KEPT_DRAFT_CHARS)) chars -= draftChars(this.keptDrafts.shift()!);
+    }
+
+    /**
+     * Drafts handed back that no client has taken yet (draft), oldest first: each is sent again with every session.open
+     * of its session by a client that keeps drafts, until one takes it (session.draftTaken), or the session goes. Not
+     * saved: a restart loses them, as it loses what was queued.
+     */
+    private keptDrafts: (Extract<ServerEvent, { type: "draft" }> & { draftId: string })[] = [];
+
+    private forgetKeptDrafts(id: string) {
+        if (this.keptDrafts.some((d) => d.sessionId === id)) this.keptDrafts = this.keptDrafts.filter((d) => d.sessionId !== id);
     }
 
     /** The session's name for a notification. */
@@ -1897,6 +1937,7 @@ export class Engine {
         const parent = this.runtimes.get(rt.side.of);
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
         for (const c of this.clients) if (c.subs.delete(rt.id)) c.send({ type: "sessions.remove", id: rt.id });
+        this.forgetKeptDrafts(rt.id);
         if (this.runtimes.get(rt.id) === rt) {
             rt.interrupt();
             await this.unload(rt);
@@ -2090,7 +2131,10 @@ export class Engine {
         // Nothing of it was ever saved (only a ! command ran in it, say): there's no file to open it from again,
         // so the windows that list it are told it's gone, not left with a row that opens nothing. None was told of
         // one a suggested start discards.
-        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) this.broadcast({ type: "sessions.remove", id });
+        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) {
+            this.broadcast({ type: "sessions.remove", id });
+            this.forgetKeptDrafts(id);
+        }
         // What follows the close doesn't name `rt`: a function that ran stays within the collector's reach for a
         // while after (a word on the stack it takes for a pointer), and one that held the session kept all of it.
         const file = rt.session.path, cwd = rt.ws.cwd;
@@ -2375,6 +2419,7 @@ export class Engine {
             forget(s, id);
             forgetPlay(s, id);
         });
+        this.forgetKeptDrafts(id);
         this.broadcast({ type: "sessions.remove", id });
         return trashed;
     }
@@ -2755,7 +2800,7 @@ export class Engine {
             sent.clients.add(c);
             if (c.window) sent.windows.add(c.window);
         }
-        this.draft(rt, text);
+        this.draft(rt, text, undefined, false, false);
         this.sessionChanged(rt);
     }
 
@@ -4775,7 +4820,8 @@ export class Engine {
                     : await import("../servers/store")
                           .then((m) => m.listServers().length)
                           .catch(() => 0);
-                return { version: APP_VERSION, protocol: PROTOCOL_VERSION, home: cavvyHome(), platform: process.platform, homeDir: homedir(), user, host: hostname().replace(/\.local$/, ""), startCwd, ...(servers ? { servers } : {}), ...(client.far ? { far: true } : {}) } satisfies HelloResult;
+                if (Array.isArray(p.features)) client.features = new Set(SERVER_FEATURES.filter((f) => (p.features as unknown[]).includes(f)));
+                return { version: APP_VERSION, protocol: PROTOCOL_VERSION, features: [...SERVER_FEATURES], home: cavvyHome(), platform: process.platform, homeDir: homedir(), user, host: hostname().replace(/\.local$/, ""), startCwd, ...(servers ? { servers } : {}), ...(client.far ? { far: true } : {}) } satisfies HelloResult;
             }
             case "keybindings.get":
                 return { path: keybindingsPath(), ...readKeybindings() } satisfies KeybindingsFile;
@@ -4866,6 +4912,8 @@ export class Engine {
                 // A refused first prompt kept for it goes back in its composer, in a window that wasn't sent it yet.
                 const kept = this.taskDraftFor(rt, client, Boolean(resumed));
                 if (kept !== undefined) client.send({ type: "draft", sessionId: rt.id, text: kept });
+                // Handed back while no window had it to take: once more, to one that keeps drafts, until one takes it.
+                if (keepsDrafts(client)) for (const d of this.keptDrafts) if (d.sessionId === rt.id) client.send(d);
                 if (resumed) return resumed;
                 // Its earlier turns waited for only when what's asked for reaches them (a first open builds them after).
                 const last = typeof p.last === "number" && Number.isInteger(p.last) && p.last >= 0 ? p.last : undefined;
@@ -5014,6 +5062,12 @@ export class Engine {
                 // A box has text: a refused prompt kept for it is the window's now (its composer keeps it), not sent again.
                 if (p.present && p.dialog !== true) this.forgetTaskDraft(str(p.id, "id"), true);
                 return null;
+            case "session.draftTaken": {
+                const id = str(p.id, "id");
+                const draftId = str(p.draftId, "draftId");
+                this.keptDrafts = this.keptDrafts.filter((d) => d.sessionId !== id || d.draftId !== draftId);
+                return null;
+            }
             case "session.setFastMode":
                 if (typeof p.enabled !== "boolean") throw new RpcError("enabled must be a boolean");
                 await this.runtime(p.id).ready.catch(() => undefined);

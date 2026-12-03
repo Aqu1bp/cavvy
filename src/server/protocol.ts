@@ -22,6 +22,15 @@ import type { Scheme as ThemeScheme, ThemeEntry } from "../themes/format";
 export const PROTOCOL_VERSION = 1;
 
 /**
+ * Additions a client checks for in `hello` (HelloResult.features) before using them: a server that doesn't list one
+ * refuses it or ignores it. A Mac and its servers can run different versions.
+ * - "session.drafts.kept": asked for in hello's `features`, text handed back to a session's composer is kept for it
+ *   until this client takes it. See the `draft` event's `draftId`.
+ */
+export const SERVER_FEATURES = ["session.drafts.kept"] as const;
+export type ServerFeature = (typeof SERVER_FEATURES)[number];
+
+/**
  * What a message can carry besides images. The composer refuses a file over
  * these before sending; the server checks every one again. The total keeps a
  * message's base64 (4/3 of the bytes, about 27 MB) well inside the
@@ -2553,7 +2562,12 @@ export type ServerEvent =
     | { type: "toast"; level: "info" | "warn" | "error"; message: string }
     /** What goes back into the session's input box (unsent messages after an interrupt, a rewound prompt). */
     /** `after`: after what's typed in the composer (a steer handed back), not before it. */
-    | { type: "draft"; sessionId: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; after?: true }
+    /**
+     * `draftId` (feature "session.drafts.kept", to a connection that asked for it): no other client has it, so it's kept
+     * and sent again with each session.open of this session, until a client says it took it (session.draftTaken). A
+     * client that already has one with that id ignores it.
+     */
+    | { type: "draft"; sessionId: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; after?: true; draftId?: string }
     | { type: "models.changed" }
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
@@ -2642,6 +2656,8 @@ export interface ThemeReport {
 export interface HelloResult {
     version: string;
     protocol: number;
+    /** What this server takes that an older one at the same `protocol` doesn't (SERVER_FEATURES). None: an older server. */
+    features?: ServerFeature[];
     home: string;
     platform: string;
     homeDir: string;
@@ -2834,7 +2850,8 @@ export interface Methods {
      */
     /** Login terminals clear the screen and never replay output, regardless of `have`. */
     "terminal.attach": { params: { id: string; have?: number }; result: TerminalInfo };
-    hello: { params: { client?: string }; result: HelloResult };
+    /** `features`: the SERVER_FEATURES this connection takes part in (an older server ignores them). */
+    hello: { params: { client?: string; features?: ServerFeature[] }; result: HelloResult };
     "keybindings.get": { params: Record<string, never>; result: KeybindingsFile };
     /** The user's themes in ~/.cavvy/themes, each checked. */
     "themes.list": { params: Record<string, never>; result: ThemeEntry[] };
@@ -2911,6 +2928,8 @@ export interface Methods {
     "session.setFastMode": { params: { id: string; enabled: boolean }; result: null };
     /** The window's input box for the session has an unsent message (`present`), or no longer has: one being written holds off compacting while idle. */
     "session.draft": { params: { id: string; present: boolean; /** The Rewind dialog open on it, rather than a message being written. */ dialog?: boolean }; result: null };
+    /** (feature "session.drafts.kept") A kept draft (its `draftId`) is in a composer: not sent again. One already taken: nothing. */
+    "session.draftTaken": { params: { id: string; draftId: string }; result: null };
     "session.setEffort": { params: { id: string; effort: EffortLevel }; result: null };
     "session.rename": { params: { id: string; title: string }; result: null };
     "session.compact": { params: { id: string; instructions?: string }; result: null };
