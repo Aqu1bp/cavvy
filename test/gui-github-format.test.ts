@@ -182,6 +182,8 @@ describe("review threads on a diff's lines", () => {
         // Not in the diff as listed (its hunks not read): it can't be told, so it isn't sent.
         expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, [])).toBe(false);
         expect(sameAnchor({ line: 12, side: "new" }, lines)).toBe(false);
+        // Several lines: only the last was kept, so they're picked again.
+        expect(sameAnchor({ line: 12, side: "new", startLine: 11, anchor: "d" }, lines)).toBe(false);
     });
 
     test("a file's count is its threads still open", () => {

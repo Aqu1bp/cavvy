@@ -31,7 +31,8 @@ import type {
 } from "@shared/protocol";
 import { BUILTIN_VIEWS } from "../../../src/github/types";
 import { RpcError, type Rpc } from "../lib/rpc";
-import { app, homeOn, linkedMachine, requestTrust, rpc, rpcFor } from "./app";
+import { homeOn, linkedMachine, machineOf, requestTrust, rpc, rpcFor } from "./app";
+import { machine } from "../lib/platform";
 import { repoQuery } from "../lib/github-format";
 
 /** Why something of GitHub's failed: the code picks what the page offers (GhErrorCode), the message is the user's to read. */
@@ -193,11 +194,15 @@ export const rateLow = () => gh.rate !== undefined && gh.rate.remaining < 100 &&
 // Opening the page
 
 let offEvents: (() => void) | undefined;
+/** The repository last asked for by name (a Review link's), kept until the folder's repositories are known. */
+let wanted: string | undefined;
 
 /** The page is on this folder: its repositories and the views are read (again, when it's another folder). */
 export function enter(w: Where, repo?: string) {
     const same = gh.where?.cwd === w.cwd && gh.where.sessionId === w.sessionId && gh.where.home === w.home;
+    if (repo) wanted = repo;
     if (same && (gh.ctx || gh.ctxLoading)) {
+        // Known already: moved to now. Still being read: its answer picks the one asked for (loadContext).
         const named = gh.ctx && among(gh.ctx, repo);
         if (named && named !== gh.repo) pickRepo(named);
         return;
@@ -235,8 +240,9 @@ export async function loadContext(repo?: string) {
         const ctx = await call("github.context", {});
         batch(() => {
             setGh("ctx", reconcile(ctx));
-            setGh("repo", among(ctx, repo) ?? among(ctx, gh.repo) ?? ctx.repo);
+            setGh("repo", among(ctx, repo ?? wanted) ?? among(ctx, gh.repo) ?? ctx.repo);
         });
+        wanted = undefined;
     } finally {
         setGh("ctxLoading", false);
     }
@@ -407,19 +413,28 @@ function putPr(detail: GhPrDetail) {
     trim("prs", key);
 }
 
-export async function loadPr(n: number) {
-    if (!gh.repo) return;
+/** The reads under way, by pull request: a second asker waits for the first's answer rather than going on without it. */
+const reading = new Map<string, Promise<void>>();
+export function loadPr(n: number): Promise<void> {
+    if (!gh.repo) return Promise.resolve();
     const key = keyOf(gh.repo, n);
-    if (gh.prs[key]?.loading) return;
+    const under = reading.get(key);
+    if (under) return under;
     setGh("prs", key, (s) => ({ ...(s ?? {}), loading: true }));
-    try {
-        putPr(await call("github.pr", { ...repoParam(), number: n }));
-    } catch (e) {
-        if (e instanceof Gone) return;
-        const error = failureOf(e);
-        // Gone from GitHub, or no longer yours to see: what was read before isn't shown as if it were there.
-        setGh("prs", key, (s) => ({ ...s, ...(error.code === "not_found" ? { detail: undefined } : {}), loading: false, error }));
-    }
+    const read = (async () => {
+        try {
+            putPr(await call("github.pr", { ...repoParam(), number: n }));
+        } catch (e) {
+            if (e instanceof Gone) return;
+            const error = failureOf(e);
+            // Gone from GitHub, or no longer yours to see: what was read before isn't shown as if it were there.
+            setGh("prs", key, (s) => ({ ...s, ...(error.code === "not_found" ? { detail: undefined } : {}), loading: false, error }));
+        } finally {
+            reading.delete(key);
+        }
+    })();
+    reading.set(key, read);
+    return read;
 }
 
 /** The diff on screen is the newest head's from here on (Show changes): new commits are counted from it. */
@@ -439,8 +454,8 @@ export async function watch(repo: string, n: number, on: boolean) {
     try {
         await raw(w, "github.prWatch", { cwd: w.cwd, ...(w.sessionId ? { sessionId: w.sessionId } : {}), repo, number: n, on });
     } catch {
-        // Not watched: it's still read on focus, after an action and on R.
-        if (on) watching.delete(key);
+        // Not watched now (the connection is down, say): it stays wanted, and is asked for again once it's back
+        // (rewatch). Meanwhile it's still read on focus, after an action and on R.
     }
 }
 
@@ -505,9 +520,8 @@ function guideBase(n: number): { baseRef?: string; mergeBase?: string } {
 }
 
 /** Files read the whole diff of `head`: its merge base. */
-export function noteMergeBase(n: number, head: string, base: string) {
-    const d = prOf(n)?.detail;
-    if (d) setGh("prs", keyOf(gh.repo!, n), "mergeBase", { head, baseRef: d.base.ref, base });
+export function noteMergeBase(n: number, head: string, baseRef: string, base: string) {
+    if (prOf(n)?.detail) setGh("prs", keyOf(gh.repo!, n), "mergeBase", { head, baseRef, base });
 }
 
 export async function loadGuide(n: number) {
@@ -628,7 +642,8 @@ export function askTrust(path: string, then: () => void) {
 /** A session on the page's machine: the same path on another machine is another folder. */
 export function onFolderMachine(s: { machine?: string }): boolean {
     const w = gh.where;
-    const mine = w?.sessionId ? app.sessions.find((x) => x.id === w.sessionId)?.machine : w?.home ? homeOn() : undefined;
+    // A session's own (machineOf); Home's, where it's on another ("" is this computer, in a window on a server); else the window's.
+    const mine = w?.sessionId ? machineOf(w.sessionId) : w?.home ? (homeOn() ?? machine) : machine;
     return (s.machine || "") === (mine || "");
 }
 

@@ -215,13 +215,14 @@ export function Files(p: {
 
     type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string };
     const [got] = createResource(
-        () => ({ head: head(), range: range(), ws: prefs.reviewIgnoreWhitespace, n: again() }),
+        () => ({ head: head(), base: pr().base.ref, range: range(), ws: prefs.reviewIgnoreWhitespace, n: again() }),
         async (a): Promise<Got> => {
-            const of = JSON.stringify([a.head, a.range, a.ws]);
+            const of = JSON.stringify([a.head, a.base, a.range, a.ws]);
             try {
                 const data = await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) });
                 // The whole diff's base is the merge base: a guide is written against it.
-                if (a.range.kind === "all" && data.source === "local") noteMergeBase(view.number, a.head, data.base);
+                // (into the base branch it was asked for: a retarget meanwhile asks again.)
+                if (a.range.kind === "all" && data.source === "local") noteMergeBase(view.number, a.head, a.base, data.base);
                 return { of, data };
             } catch (e) {
                 const error = failureOf(e);
@@ -473,7 +474,8 @@ export function Files(p: {
 
     const fetchOne = async (f: GhPrFile, full: boolean) => {
         try {
-            const r = await prDiff(view.number, { head: head(), range: range(), path: f.path, ...(full ? { full: true } : {}), ...(prefs.reviewIgnoreWhitespace ? { ignoreWhitespace: true } : {}) });
+            // Of the version its card is of (the diff as drawn), not one still being read.
+            const r = await prDiff(view.number, { head: drawnHead(), range: range(), path: f.path, ...(full ? { full: true } : {}), ...(prefs.reviewIgnoreWhitespace ? { ignoreWhitespace: true } : {}) });
             const one = r.files[0];
             return { file: one && !one.deferred ? one : undefined, error: one ? "Couldn't load this diff." : "No longer changed. Refresh." };
         } catch (e) {
@@ -712,7 +714,11 @@ export function Files(p: {
                         </Show>
                     </div>
                     <div ref={listEl} class="rv-list">
-                        <For each={madeKeys()}>{(k) => card(k)}</For>
+                        {/* Another version's files are new cards: none keeps the last one's lines on screen while its
+                            own are read, where a comment would be numbered from the wrong one. */}
+                        <Show when={drawnHead()} keyed>
+                            {(_head) => <For each={madeKeys()}>{(k) => card(k)}</For>}
+                        </Show>
                     </div>
                     <Show when={!files().length}>
                         <Show

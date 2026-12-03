@@ -871,7 +871,7 @@ export function Sidebar() {
                                     <Show when={!open()}><span class="sgroup-count">{group().collapsed ? counts().get(gkey) : app.sessions.filter((s) => !s.settled && projectOf(s) === group().cwd).length}</span></Show>
                                     <Show when={needsYou()}><span class="dot" data-tone="amber" role="img" aria-label="A session here needs you" title="A session here needs you" /></Show>
                                 </button>
-                                <Suspense><ProjectMenu name={group().name} cwd={folderOf(group().cwd)} sessionId={group().machine !== undefined ? app.sessions.find((s) => projectOf(s) === group().cwd)?.id : undefined} /></Suspense>
+                                <Suspense><ProjectMenu name={group().name} cwd={folderOf(group().cwd)} machine={group().machine} sessions={group().ids} /></Suspense>
                                 <button class="icon-btn icon-btn-sm sgroup-add" title={`New session in ${group().name}`} aria-label={`New session in ${group().name}`} onClick={() => (uncover(), newSession(folderOf(group().cwd), group()))}><Plus size={14} /></button>
                             </div>
                             {rows()}

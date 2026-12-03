@@ -75,8 +75,9 @@ function placedAt(id: string, path: string, spot: DraftSpot): ReviewComment | un
  * Whether a comment written on another version of the diff still names the same line on this one: the line its
  * number names here reads as its last line did. Only then is it sent again as it is; otherwise its lines are picked anew.
  */
-export function sameAnchor(d: Pick<LocalDraft, "line" | "side" | "anchor">, lines: readonly DiffLine[]): boolean {
-    if (d.line === undefined || d.anchor === undefined) return false;
+export function sameAnchor(d: Pick<LocalDraft, "line" | "side" | "startLine" | "anchor">, lines: readonly DiffLine[]): boolean {
+    // Several lines: only its last was kept, which says nothing of the rest. Picked anew.
+    if (d.line === undefined || d.anchor === undefined || d.startLine !== undefined) return false;
     const at = indexOf(lines, d.side ?? "new", d.line);
     return at >= 0 && lines[at]!.text === d.anchor;
 }

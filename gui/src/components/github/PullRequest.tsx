@@ -24,7 +24,7 @@ import { Files, type FileJump } from "./Files";
 import { Guide, guideStops } from "./Guide";
 import { pageKeys } from "./keys";
 import { MergeBox } from "./MergeBox";
-import { back, go, openNumber, type PrTab } from "./nav";
+import { back, go, openNumber, place, type PrTab } from "./nav";
 import { ReviewDialog } from "./Review";
 import { Assignees, Labels, Linked, Milestone, Reviewers, SideBlock } from "./Side";
 
@@ -252,6 +252,9 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
         // Read first: a refusal can be the first the window hears of the new commits.
         showChanges: () =>
             void loadPr(p.number).finally(() => {
+                // Only where it was asked: the page may be on another pull request, or another repository, by now.
+                const at = place();
+                if (at?.kind !== "pr" || at.number !== p.number || gh.repo !== repo) return;
                 seeHead(p.number);
                 go({ tab: "files" });
             }),
