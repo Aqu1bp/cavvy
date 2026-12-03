@@ -395,6 +395,7 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         const beganTexts = texts(real);
         for (const path of new Set([...endedTexts.keys(), ...beganTexts.keys()])) if ((recorded.has(path) || wroteIn.has(path)) && endedTexts.get(path) !== beganTexts.get(path)) untouched = false;
         const tipsBefore = tips();
+        const movesBefore = git(real, "reflog", "show", "--format=%H", "HEAD").out.split("\n").filter(Boolean).length;
         const all = shadowed ? [mine, shadow, session] : [mine, shadow];
         await snapshots.begin(turn, `turn ${turn}`);
         log.push(`--- turn ${turn}${cleanStart ? " (nothing uncommitted)" : ""}`);
@@ -522,7 +523,12 @@ async function play(seed: number): Promise<{ failures: string[]; turns: number; 
         const view = await snapshots.changes({ scope: "turn", turnId: turn });
         const now = tips();
         const moved_ = [...now].filter(([b, tip]) => tipsBefore.get(b) !== tip && tip !== head);
-        const left = moved_.filter(([b, tip]) => !moved_.some(([other, top]) => top === tip && other < b));
+        // In the order the turn last switched or reset away from each, as the view lists them: a later turn's change
+        // joins the last one. (Not a rebase that passed through it.)
+        const moves = git(real, "reflog", "show", "--format=%H %gs", "HEAD").out.split("\n").filter(Boolean).reverse().map((l) => [l.slice(0, l.indexOf(" ")), l.slice(l.indexOf(" ") + 1)] as const);
+        const path_ = moves.slice(Math.max(0, movesBefore - 1));
+        const leftAt = (tip: string) => path_.findLastIndex(([to, why], i) => i > 0 && path_[i - 1]![0] === tip && to !== tip && /^(?:checkout|reset): /.test(why));
+        const left = moved_.filter(([b, tip]) => !moved_.some(([other, top]) => top === tip && other < b)).sort(([, x], [, y]) => leftAt(x) - leftAt(y));
         /**
          * The other such branches with this one's commit under theirs: what they have of its work as well, they say.
          * A commit the turn amended is under its amendment, and so under what was made on that: a branch left at the
@@ -685,7 +691,7 @@ test.skipIf(process.env.CAVVY_ORACLE_FIRST !== undefined).each([
     expect(turns).toBeGreaterThan(WIDE);
 }, 60_000 + WIDE * 20_000);
 
-const ONCE_WRONG = [64, 109, 111, 119, 121, 125, 159, 204, 249, 287, 328, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1489, 1493, 1966, 2149, 2233, 3021, 3245, 6391, 10546, 11589, 11751, 11884, 12241, 12443, 13249, 13413, 15023, 15209, 16030, 19844, 19856, 21616, 22042, 23016, 23601, 28055, 28307, 28617, 29390, 31582, 101676, 102257, 102307, 103074];
+const ONCE_WRONG = [64, 109, 111, 119, 121, 125, 159, 204, 249, 287, 328, 393, 475, 514, 579, 855, 884, 904, 964, 1000, 1066, 1156, 1389, 1478, 1489, 1493, 1966, 2149, 2233, 3021, 3245, 6391, 10546, 11589, 11751, 11884, 12241, 12443, 13249, 13413, 15023, 15209, 16030, 19844, 19856, 21616, 22042, 23016, 23601, 28055, 28307, 28617, 29390, 31582, 101676, 102257, 102307, 103074, 204300];
 test.skipIf(process.env.CAVVY_ORACLE_SEEDS !== undefined)(`the histories that were once told wrong: ${ONCE_WRONG.length}`, async () => {
     const failures: string[] = [];
     for (const seed of ONCE_WRONG) failures.push(...(await play(seed)).failures);
