@@ -964,6 +964,27 @@ test("a worktree made by hand before a turn that only ran commands there isn't i
     expect((await snapshots.changes({ scope: "turn", turnId: 5 })).places?.map((p) => [p.branch, p.files, p.commits])).toEqual([["mine", 1, 1]]);
 }, 20_000);
 
+test("a turn started from a capture taken before a worktree was made by hand doesn't take that worktree's earlier commits", async () => {
+    const { base, cwd, snapshots } = setup();
+    await snapshots.begin(1, "first");
+    await snapshots.end();
+    // The next prompt's capture, taken while it waits to go; meanwhile a worktree is made by hand, with a commit.
+    const prepared = await snapshots.prepare();
+    const other = join(base, "after-prepare");
+    git(cwd, ["worktree", "add", "-q", "-b", "later", other]);
+    work(other, "earlier");
+    git(other, ["add", "-A"]);
+    git(other, ["commit", "-q", "-m", "Earlier"]);
+    await Bun.sleep(1100);
+    await snapshots.beginWith(2, "look there", prepared);
+    snapshots.reach([other]);
+    write(other, "tmp.txt", "tmp\n");
+    rmSync(join(other, "tmp.txt"));
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "turn", turnId: 2 })).places).toBeUndefined();
+    expect(await snapshots.workedIn()).toBeUndefined();
+});
+
 test("when a worktree was made is its reflog's first entry, the one git worktree add writes with no message", async () => {
     const { madeAt } = await import("../src/agent/turn-places");
     const { base, cwd } = setup();

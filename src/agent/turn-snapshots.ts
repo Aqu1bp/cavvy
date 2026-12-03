@@ -3509,11 +3509,10 @@ export class TurnSnapshots {
         if (same) {
             // The worktrees as they are now all the same: the folder's watch doesn't see one made outside it (only Git's
             // own files change in it), and a turn takes one not listed as it began for one it made. No git while nothing
-            // that decides them changed.
-            if (this.root && this.worktreesListed) {
-                const listed = await worktreeListOf(this.root).get(this.root, deadline).catch(() => undefined);
-                this.worktreesListed = listed !== undefined;
-                this.worktrees = listed ? nearby(listed, this.root) : [];
+            // that decides them changed. Where git can't say, the list as it was.
+            const listed = this.root && this.worktreesListed ? await worktreeListOf(this.root).get(this.root, deadline).catch(() => undefined) : undefined;
+            if (listed && this.root) {
+                this.worktrees = nearby(listed, this.root);
                 this.nested = insideRoot(this.worktrees, this.root);
             }
             return same;
