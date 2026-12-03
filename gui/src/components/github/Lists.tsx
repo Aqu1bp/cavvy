@@ -8,7 +8,7 @@ import type { GhIssueSummary, GhPrSummary, GhSavedView } from "@shared/protocol"
 import { Menu } from "../ui/Menu";
 import { Spinner } from "../ui/bits";
 import { ago } from "../../lib/format";
-import { countLine, moveRow, repoQuery, REVIEW } from "../../lib/github-format";
+import { countLine, failureLine, moveRow, repoQuery, REVIEW } from "../../lib/github-format";
 import { toast } from "../../state/app";
 import { deleteView, failureOf, gh, hiddenViews, listOf, listsStale, loadCount, loadList, newViewId, rateLow, repoRef, saveView, viewsFor, type Kind, type ListState } from "../../state/github";
 import { Label } from "./bits";
@@ -148,6 +148,11 @@ export function Lists(p: { kind: Kind; open?: number }) {
     let more: HTMLDivElement | undefined;
 
     const read = () => void loadList(p.kind, query(), { viewId: view()?.id });
+    /** Why this list's last read failed, unless the page's banner is saying so (GitHub can't be reached: its Try again reads the list too). */
+    const unsaid = () => {
+        const f = list()?.failed;
+        return f && gh.offline !== undefined && (f.code === "network" || f.code === "disconnected") ? undefined : f;
+    };
     // Read as it opens, and for each view or search picked; again when something was done on the page.
     createEffect(on([() => gh.repo, () => p.kind, query, listsStale], () => gh.repo && read()));
     // "Needs my review" says how many as the page opens; the others once they're opened.
@@ -168,6 +173,7 @@ export function Lists(p: { kind: Kind; open?: number }) {
         pageKeys.search = () => (input?.focus(), input?.select());
         const was = pageKeys.r;
         pageKeys.r = read;
+        pageKeys.list = read;
         // The next 50 as the end of the list nears the view.
         const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && void loadList(p.kind, query(), { more: true }), { root: rowsEl, rootMargin: "200px" });
         if (more) io.observe(more);
@@ -176,6 +182,7 @@ export function Lists(p: { kind: Kind; open?: number }) {
             document.removeEventListener("visibilitychange", back);
             delete pageKeys.search;
             if (pageKeys.r === read) pageKeys.r = was;
+            if (pageKeys.list === read) delete pageKeys.list;
             io.disconnect();
         });
     });
@@ -366,13 +373,32 @@ export function Lists(p: { kind: Kind; open?: number }) {
             <Show when={list()?.error}>
                 <p class="gh-search-error selectable" role="alert">
                     {list()!.error!.message}
+                    {/* A search GitHub can't read is written again; anything else is tried again. */}
+                    <Show when={list()!.error!.code !== "invalid"}>
+                        {" "}
+                        <button class="link-btn" onClick={read}>
+                            Try again
+                        </button>
+                    </Show>
                 </p>
+            </Show>
+            {/* Not read: the rows, if any, are the last ones read. */}
+            <Show when={!list()?.loading && unsaid()}>
+                {(f) => (
+                    <p class="gh-search-error selectable" role="alert">
+                        {failureLine(f())}{" "}
+                        <button class="link-btn" onClick={read}>
+                            Try again
+                        </button>
+                    </p>
+                )}
             </Show>
             <div ref={rowsEl} class="gh-rows gh-scroll" onKeyDown={onListKey} aria-busy={list()?.loading}>
                 <Show when={p.kind === "pr"} fallback={<For each={rows() as GhIssueSummary[]}>{(i) => <IssueRow issue={i} on={p.open === i.number} />}</For>}>
                     <For each={rows() as GhPrSummary[]}>{(pr) => <PrRow pr={pr} on={p.open === pr.number} defaultBranch={repoRef()?.defaultBranch} />}</For>
                 </Show>
-                <Show when={list() && !list()!.loading && !rows().length && !list()!.error}>
+                {/* "None" is said only of a list that was read: not of one whose last read failed. */}
+                <Show when={list()?.fetchedAt !== undefined && !list()!.loading && !rows().length && !list()!.error && !list()!.failed}>
                     <div class="blank selectable">
                         <p class="blank-title">{p.kind === "pr" ? "No pull requests" : "No issues"}</p>
                         <Show when={query()}>

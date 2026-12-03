@@ -13,6 +13,8 @@ export const pageKeys: {
     search?: () => void;
     /** Read what's on screen again from GitHub: the one open, else the list. */
     r?: () => void;
+    /** Read the list again, whatever is open beside it. */
+    list?: () => void;
     /** A pull request's tab, by its number (1 to 4). */
     tab?: (n: number) => void;
 } = {};

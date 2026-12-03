@@ -229,7 +229,7 @@ export function Files(p: {
                         setSinceGone(true);
                         setRange({ kind: "all" });
                     });
-                    toast("That version is gone", "warn");
+                    toast(error.message.replace(/\.$/, ""), "warn");
                 }
                 return { of, asked, error };
             }
@@ -484,7 +484,7 @@ export function Files(p: {
             // Of the version its card is of (the diff as drawn), not one still being read.
             const r = await prDiff(view.number, { head: drawnHead(), range: range(), path: f.path, ...(full ? { full: true } : {}), ...(prefs.reviewIgnoreWhitespace ? { ignoreWhitespace: true } : {}) });
             const one = r.files[0];
-            return { file: one && !one.deferred ? one : undefined, error: one ? "Couldn't load this diff." : "No longer changed. Refresh." };
+            return { file: one && !one.deferred ? one : undefined, error: one ? "Couldn't load this diff." : "No longer changed. Read the diff again." };
         } catch (e) {
             return { error: failureOf(e).message };
         }
@@ -733,9 +733,19 @@ export function Files(p: {
                             fallback={
                                 <div class="blank selectable" role="alert">
                                     <p class="blank-title">{error()!.message}</p>
-                                    <button class="btn btn-sm" onClick={() => setAgain((n) => n + 1)}>
-                                        Try again
-                                    </button>
+                                    {/* Only Git in the folder can read it (a comparison across a force push): trusted, it does. */}
+                                    <Show
+                                        when={error()!.code === "needs_trust"}
+                                        fallback={
+                                            <button class="btn btn-sm" onClick={() => setAgain((n) => n + 1)}>
+                                                Try again
+                                            </button>
+                                        }
+                                    >
+                                        <button class="btn btn-sm" onClick={trust}>
+                                            Trust this folder
+                                        </button>
+                                    </Show>
                                 </div>
                             }
                         >

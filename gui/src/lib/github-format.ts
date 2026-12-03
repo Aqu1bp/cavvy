@@ -100,6 +100,12 @@ export const ordinal = (n: number) => {
 /** "3:12 PM", as the page says when something was read or when updates resume. */
 export const timeAt = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
+/** Why a read failed, for where its answer would have shown: the reason, and for GitHub's limit when it refills. */
+export const failureLine = (f: { code?: string; message: string; retryAt?: number }) => (f.code === "rate_limited" && f.retryAt ? `${f.message} Updates resume at ${timeAt(f.retryAt)}.` : f.message);
+
+/** GitHub can't be reached: what's on screen is from `at`, when it last answered (0: nothing is). */
+export const offlineLine = (at: number) => (at ? `Couldn't reach GitHub. Showing what was read at ${timeAt(at)}.` : "Couldn't reach GitHub.");
+
 /** A timeline event in words, after its actor: "kim merged this", "kim added the label bug". */
 export function eventText(e: Extract<GhTimelineItem, { kind: "event" }>): string {
     const d = e.detail;
@@ -142,7 +148,9 @@ export function threadLines(t: Pick<GhThread, "subject" | "line" | "startLine" |
 
 /** A review thread: who wrote it and where, then each comment quoted (HTML comments stay visible: nothing is rendered). */
 export function quoteThread(t: Pick<GhThread, "path" | "subject" | "line" | "startLine" | "originalLine" | "originalStartLine" | "comments">): string {
-    const where = t.subject === "file" ? t.path : `${t.path} ${threadLines(t)}`;
+    // The path is the pull request's text, like the comments: named as code, on one line.
+    const path = `\`${t.path.replace(/[`\r\n]+/g, " ")}\``;
+    const where = t.subject === "file" ? path : `${path} ${threadLines(t)}`;
     return t.comments
         .map((c, i) => `${i === 0 ? `Review comment by @${c.author} on ${where}:` : `Reply by @${c.author}:`}\n${quote(c.body)}`)
         .join("\n\n");

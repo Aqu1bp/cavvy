@@ -24,7 +24,7 @@ export function Coded(p: { text: string }) {
 
 type Asking = { mode: "merge" | "auto"; method: GhMergeMethod; admin?: boolean; stack?: boolean };
 
-function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (method: GhMergeMethod) => void }) {
+function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (branchKept: boolean) => void }) {
     const view = usePr();
     const pr = view.pr;
     const [method, setMethod] = createSignal(p.ask.method);
@@ -50,7 +50,8 @@ function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (method: G
             else await view.act({ kind: "merge", method: method(), head: pr().head.sha, ...text, ...(branch.shown ? { deleteBranch: deleteBranch() } : {}), ...(p.ask.admin ? { admin: true } : {}) });
             rememberMethod(pr().repo, method());
             p.onClose();
-            if (p.ask.mode === "merge") p.onMerged(method());
+            // Its answer, now what the page holds, says when the branch was to go and is still there.
+            if (p.ask.mode === "merge") p.onMerged(pr().branchKept === true);
         } catch (e) {
             setFailure(failureOf(e));
         } finally {
@@ -61,7 +62,7 @@ function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (method: G
         <Dialog
             open
             onClose={() => !busy() && p.onClose()}
-            title={`${p.ask.mode === "auto" ? "Merge when ready" : "Merge"} #${pr().number}`}
+            title={p.ask.mode === "auto" ? `Merge #${pr().number} when ready?` : `Merge #${pr().number}?`}
             subtitle={p.ask.admin ? "GitHub's administrator merge: it doesn't wait for the reviews or checks the branch requires." : undefined}
             width={520}
             class="gh-merge-dlg"
@@ -118,7 +119,8 @@ function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (method: G
     );
 }
 
-export function MergeBox(p: { onMerged: (method: GhMergeMethod) => void }) {
+/** `onMerged`: it merged; `branchKept`, with its branch still there though it was to be deleted. */
+export function MergeBox(p: { onMerged: (branchKept: boolean) => void }) {
     const view = usePr();
     const pr = view.pr;
     const box = createMemo(() => mergeBox(pr(), { archived: view.readOnly() }));

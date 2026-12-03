@@ -6,6 +6,7 @@ import { all, component, node, renderer, text, type Node } from "../helpers/gui-
 import { boundary } from "../helpers/render-boundary";
 import * as format from "../../gui/src/lib/format";
 import * as toolWords from "../../gui/src/lib/tool-words";
+import { toolGithub } from "../../gui/src/lib/tool-github";
 import * as liveLine from "../../gui/src/lib/live-line";
 import * as runSummary from "../../gui/src/lib/run-summary";
 import * as notices from "../../gui/src/lib/notices";
@@ -45,9 +46,10 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     const [reveal, setReveal] = solid.createSignal<any>();
     let icons = 0, groups = 0;
     const stops: [string, string[]][] = [];
+    const opened: unknown[] = [];
     const icon = () => { icons++; return node("icon"); };
     const scope = {
-        ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...commandRow, ...agentMarks, ...turnPlaces, ...cards, backgroundOf, app: {}, RenderBoundary: boundary(), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
+        ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...commandRow, ...agentMarks, ...turnPlaces, ...cards, backgroundOf, toolGithub, setGithubPage: (to: unknown) => void opened.push(to), openExternal: () => {}, app: {}, RenderBoundary: boundary(), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
         // The session the rows are in: its background tasks, and Stop on one (recorded).
         handleFor: () => ({ view }), loadTurn: (_h: unknown, id: string) => { turnLoads.push(id); return Promise.resolve(); }, stopBackground: (id: string, ids: string[]) => { stops.push([id, ids]); }, now: clock, motionMs: () => 0, prefs: { expandActivity: expanded, showThinking: true }, findReveal: reveal,
         CodeBlock: (p: any) => { const n = node("code"); solid.createRenderEffect(() => n.text = p.code); return n; },
@@ -56,7 +58,7 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
         Markdown: () => node("markdown"), Spinner: icon,
         // What a Copy would copy, read when it's pressed.
         CopyButton: (p: any) => { const n = icon(); n.props.label = p.label; n.props.copy = p.text; return n; }, openReview: () => {}, openInEditor: () => {},
-        ...Object.fromEntries(["AlertTriangle", "Bot", "Check", "ChevronDown", "ChevronRight", "ClipboardList", "FileDiff", "FilePen", "FilePlus2", "FileText", "FolderTree", "Globe", "Hand", "ListChecks", "MessageCircleQuestion", "Plug", "Radar", "Search", "ShieldCheck", "SquareArrowOutUpRight", "SquareTerminal", "Wrench", "X", "Brain", "Ban", "ExternalLink"].map((name) => [name, icon])),
+        ...Object.fromEntries(["AlertTriangle", "Bot", "Check", "ChevronDown", "ChevronRight", "ClipboardList", "FileDiff", "FilePen", "FilePlus2", "FileText", "FolderTree", "Globe", "GitPullRequestArrow", "Hand", "ListChecks", "MessageCircleQuestion", "Plug", "Radar", "Search", "ShieldCheck", "SquareArrowOutUpRight", "SquareTerminal", "Wrench", "X", "Brain", "Ban", "ExternalLink"].map((name) => [name, icon])),
     };
     // One copy of the module, as the app has: its components share its state (the command cards' folds).
     // The live line opens a running command into the rows' block and folds (a historical source may have neither).
@@ -72,7 +74,7 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     };
     const { root, dispose } = mount(session);
     const op = (value: any) => setView(produce((v: any) => applyOp(v, { turnId: "turn", ...value })));
-    return { root, view, setView, op, dispose, mount, setClock, setReveal, icons: () => icons, groups: () => groups, stops };
+    return { root, view, setView, op, dispose, mount, setClock, setReveal, icons: () => icons, groups: () => groups, stops, opened };
 }
 
 test("a run of steps is one line that says what it did, and opens into its rows; closed, they aren't built", () => {
@@ -828,6 +830,27 @@ test("a turn sent whole isn't asked for again as its work is opened", () => {
         worked().props.onClick({ currentTarget: worked() });
         expect(all(h.root).some((n) => has(n, "wseg"))).toBe(true);
         expect(turnLoads).toEqual([]);
+    } finally {
+        h.dispose();
+    }
+});
+
+test("a pull request or issue tool's title opens it on the GitHub page; other rows have no such title", () => {
+    const read = { t: "tool", id: "pr", name: "GetPullRequest", title: "GetPullRequest", input: { pr: "https://github.com/acme/app/pull/12" }, status: "ok", summary: "#12 open", startedAt: 1000, durationMs: 10 };
+    const h = setup([read, tool("m", "ok")], false);
+    try {
+        const title = all(row(h.root, "pr")).find((n) => n.tag === "button" && has(n, "tool-link"))!;
+        expect(text(title)).toBe("#12");
+        // The row around it opens the call's details: the title's click doesn't reach it.
+        let reached = true;
+        title.props.onClick({ stopPropagation: () => (reached = false) });
+        expect(reached).toBe(false);
+        expect(h.opened).toEqual([{ kind: "pr", number: 12, repo: "acme/app" }]);
+        expect(all(row(h.root, "m")).some((n) => has(n, "tool-link"))).toBe(false);
+        // One the call didn't name (the branch's own pull request): the one its answer names.
+        h.op({ op: "block", block: { ...read, id: "own", input: {}, summary: "#31 open" } });
+        all(row(h.root, "own")).find((n) => n.tag === "button" && has(n, "tool-link"))!.props.onClick({ stopPropagation: () => {} });
+        expect(h.opened.at(-1)).toEqual({ kind: "pr", number: 31 });
     } finally {
         h.dispose();
     }

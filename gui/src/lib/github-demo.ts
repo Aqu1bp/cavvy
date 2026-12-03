@@ -12,9 +12,11 @@
 //   #140  320 files, one of them a large diff, one binary
 //   issues #45–#52, with templates (a form, a Markdown one, a link)
 // To see what isn't a state of the data: a comment or a title with "fail" in it is refused; a comment saying
-// "push" makes two commits arrive; a search with an unbalanced quote is refused; "lots" matches 2,345.
+// "push" makes two commits arrive, "behind" or "limit" makes keeping the pull request up to date fail (the next
+// thing done to it puts that right); a search with an unbalanced quote is refused, one for "unreachable" can't reach
+// GitHub; "lots" matches 2,345; a merge whose commit message has "keep" in it leaves its branch undeleted.
 // `?github=demo:<what>` opens on a failure instead: signed-out, no-gh, sso, not-git, not-github, archived,
-// issues-off, rate, offline, read-only, no-model.
+// issues-off, rate, offline, read-only, no-model; and where nothing can be read at all: unreachable, limit, gone.
 
 import type {
     DiffHunk,
@@ -643,7 +645,7 @@ function seed(): Map<number, Pr> {
             blockers: ["no_permission"],
             updated: ago(2 * DAY),
             head_: { fork: true, repo: "wren-outside/platform", maintainerCanModify: false },
-            viewer: { canUpdate: false, canComment: false, canUpdateBranch: false, canDeleteHeadRef: false, canEnableAutoMerge: false, permission: "read", cannotUpdate: ["Only people with write access can change this pull request."] },
+            viewer: { canUpdate: false, canComment: false, canUpdateBranch: false, canDeleteHeadRef: false, canEnableAutoMerge: false, permission: "read", cannotUpdate: ["Only its author or people with write access can change this."] },
             more: { locked: true },
             labels: ["good first issue"],
         }),
@@ -808,10 +810,13 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
         if (mode === "sso") refuse("Authorize this sign-in for acme.", "sso", { url: "https://github.com/orgs/acme/sso" });
         if (mode === "not-git") refuse("This folder isn't a Git repository.", "not_git");
         if (mode === "not-github") refuse("This project isn't on GitHub.", "not_github");
+        if (mode === "unreachable") refuse("Couldn't reach GitHub.", "network");
+        if (mode === "limit") refuse("GitHub's limit is used up for now.", "rate_limited", { retryAt: Date.now() + 23 * MIN });
+        if (mode === "gone") refuse(`${REPO} isn't on GitHub, or this account can't see it.`, "not_found");
         return {
             repos: [
-                { repo: REPO, remote: "upstream", private: true, hasIssues: mode !== "issues-off", archived: mode === "archived", defaultBranch: "main" },
-                { repo: "dana/platform", remote: "origin", fork: true, parent: REPO, private: true, hasIssues: false, defaultBranch: "main" },
+                { repo: REPO, remote: "upstream", private: true, hasIssues: mode !== "issues-off", archived: mode === "archived", defaultBranch: "main", permission: mode === "read-only" ? "read" : "write" },
+                { repo: "dana/platform", remote: "origin", fork: true, parent: REPO, private: true, hasIssues: false, defaultBranch: "main", permission: "admin" },
             ],
             repo: REPO,
             viewer: ME,
@@ -823,6 +828,7 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
     /** A search, as far as the demo reads GitHub's syntax. */
     function matches<T extends { title: string; author: string; labels: GhLabel[]; number: number }>(q: string, x: T, is: (word: string) => boolean | undefined, extra: (key: string, value: string) => boolean | undefined): boolean {
         if ((q.match(/"/g)?.length ?? 0) % 2) refuse('GitHub couldn\'t read the search: a quote (") is never closed.', "invalid");
+        if (/\bunreachable\b/.test(q)) refuse("Couldn't reach GitHub.", "network");
         for (const raw of q.split(/\s+/).filter(Boolean)) {
             const neg = raw.startsWith("-");
             const word = neg ? raw.slice(1) : raw;
@@ -920,7 +926,8 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
     const guideFor = (p: Pr, stops: GhGuideStop[]): GhGuide => ({ repo: REPO, number: p.number, head: p.head.sha, base: p.base.sha, model: "mock:mock-opus", createdAt: Date.now(), overview: "Adds sign-in through a company's identity provider (SAML): one new route, a checked assertion, and a session that remembers how it started. The risk is in what's trusted from the provider's answer, so the tour starts there.", stops, rest: p.files.map((f) => f.path).filter((path) => !stops.some((s) => s.spots.some((x) => x.path === path))), cost: 0.07, ...(p.files.length > 100 ? { unread: 140 } : {}) });
     const guideEvent = (p: Pr, state: GhGuideState) => (guides.set(p.number, state), emit({ type: "github.guide", cwd, repo: REPO, number: p.number, head: p.head.sha, state }));
 
-    function prAct(p: Pr, a: GhPrAction): void {
+    /** True when it merged and left the branch it was to delete. */
+    function prAct(p: Pr, a: GhPrAction): boolean | void {
         const text = "body" in a && typeof a.body === "string" ? a.body : "title" in a && typeof a.title === "string" ? a.title : "";
         if (/\bfail\b/i.test(text)) refuse("GitHub refused it: the demo refuses anything with “fail” in it.");
         const say = (item: GhTimelineItem) => p.timeline.push(item);
@@ -936,6 +943,12 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
         switch (a.kind) {
             case "comment":
                 if (/^push$/i.test(a.body.trim())) return void push(p);
+                // Keeping it up to date starts failing, a moment after this answer: for a reason of its own, or the limit.
+                if (/^(behind|limit)$/i.test(a.body.trim())) {
+                    const limit = /limit/i.test(a.body);
+                    const error = limit ? { code: "rate_limited" as const, message: "GitHub's limit is used up for now.", retryAt: Date.now() + 23 * MIN } : { code: "no_access" as const, message: "This account can't see this pull request any more." };
+                    return void setTimeout(() => emit({ type: "github.prError", cwd, repo: REPO, number: p.number, error }), 400);
+                }
                 say({ ...comment(ME, a.body, Date.now()), kind: "comment" });
                 break;
             case "editComment": {
@@ -1035,9 +1048,10 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
                 p.mergedBy = ME;
                 p.merge.blockers = [];
                 p.merge.autoMerge = undefined;
-                if (a.deleteBranch) p.head.deleted = true;
                 event("merged", p.base.ref);
-                if (a.deleteBranch) event("head_deleted", p.head.ref);
+                // GitHub merged it and wouldn't delete the branch: said in the answer.
+                if (a.deleteBranch && /\bkeep\b/i.test(`${a.subject ?? ""} ${a.body ?? ""}`)) return true;
+                if (a.deleteBranch) (p.head.deleted = true), event("head_deleted", p.head.ref);
                 break;
             case "autoMerge":
                 p.merge.autoMerge = a.on ? { method: a.method ?? "squash", by: ME, at: Date.now() } : undefined;
@@ -1216,8 +1230,8 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
         },
         "github.prAction": (p) => {
             const x = pr(p.number);
-            prAct(x, p.action);
-            return out(x);
+            const kept = prAct(x, p.action);
+            return kept ? { ...out(x), branchKept: true } : out(x);
         },
         "github.prViewed": (p) => {
             const x = pr(p.number);

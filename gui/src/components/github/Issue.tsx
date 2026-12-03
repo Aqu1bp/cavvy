@@ -7,7 +7,6 @@ import type { GhIssueAction, GhIssueDetail, GhIssueReason } from "@shared/protoc
 import { Dialog } from "../ui/Dialog";
 import { Menu } from "../ui/Menu";
 import { Spinner } from "../ui/bits";
-import { RpcError } from "../../lib/rpc";
 import { copyText, openExternal } from "../../lib/platform";
 import { issueState, issueTone, numberIn } from "../../lib/github-format";
 import { activate, app, createSession, setApp, toast } from "../../state/app";
@@ -170,8 +169,11 @@ function Loaded(p: { issue: GhIssueDetail }) {
             }
             requestComposerFocus();
         } catch (e) {
-            if (e instanceof RpcError && e.code === "needs_trust" && e.folder && !trust) askTrust(e.folder, () => void workOn(e.folder));
-            else toast(failureOf(e).message, "error");
+            // The folder has project configuration of its own: trusted first, then again. (However the refusal
+            // came: the page's calls hand on a plain failure, the window's own an RpcError.)
+            const f = failureOf(e);
+            if (f.code === "needs_trust" && f.folder && !trust) askTrust(f.folder, () => void workOn(f.folder));
+            else toast(f.message, "error");
         } finally {
             setWorking(false);
         }

@@ -58,13 +58,14 @@ export function ReviewDialog(p: { onClose: () => void }) {
             <Dialog
                 open
                 onClose={() => !busy() && p.onClose()}
-                title="Submit review"
+                title="Submit your review?"
                 subtitle={drafts() ? `With ${plural(drafts(), "draft comment")}.` : undefined}
                 width={520}
                 class="gh-review-dlg"
                 footer={
                     <>
-                        <Show when={drafts()}>
+                        {/* One begun with no comment left in it is still pending on GitHub, and still in the way. */}
+                        <Show when={pr().pendingReview}>
                             <button class="btn btn-ghost" disabled={busy()} onClick={() => setDiscarding(true)}>
                                 Discard review
                             </button>
@@ -112,7 +113,7 @@ export function ReviewDialog(p: { onClose: () => void }) {
             </Dialog>
             <ConfirmDialog
                 open={discarding()}
-                title={`Discard your ${plural(drafts(), "draft comment")}?`}
+                title={drafts() ? `Discard your ${plural(drafts(), "draft comment")}?` : "Discard your review?"}
                 confirmLabel="Discard"
                 onClose={() => setDiscarding(false)}
                 onConfirm={async () => {

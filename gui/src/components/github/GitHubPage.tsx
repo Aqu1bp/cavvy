@@ -8,7 +8,7 @@ import { ChevronDown, CircleDot, Check, GitPullRequest, Plus, RefreshCw, X } fro
 import { Menu } from "../ui/Menu";
 import { CopyButton, Spinner } from "../ui/bits";
 import { isDesktop, openExternal, os } from "../../lib/platform";
-import { numberIn, timeAt } from "../../lib/github-format";
+import { failureLine, numberIn, offlineLine, timeAt } from "../../lib/github-format";
 import { actionOf, withShortcut } from "../../state/keybindings";
 import { prefs } from "../../state/prefs";
 import { app } from "../../state/app";
@@ -139,6 +139,18 @@ function Page(p: { rail: () => JSX.Element }) {
     const at = () => place()!;
     // The folder the page is on: its repositories are read when it changes.
     createEffect(on(() => [at().cwd, at().sessionId, at().home, at().repo] as const, ([cwd, sessionId, home, repo]) => enter({ cwd, sessionId, home }, repo)));
+    // One asked for by a link to a repository that isn't among the folder's (a tool card's, of something the agent
+    // read elsewhere): it's GitHub's own page that shows it, and the session stays in front.
+    createEffect(() => {
+        const a = at();
+        const w = gh.where;
+        if (!a.repo || a.number === undefined || gh.ctxLoading || w?.cwd !== a.cwd || w.sessionId !== a.sessionId) return;
+        // Known not to be the folder's: its repositories are read and it isn't one, or the folder has none on GitHub.
+        const none = gh.block?.code === "not_git" || gh.block?.code === "not_github";
+        if (!none && (!gh.ctx || gh.ctx.repos.some((r) => r.repo.toLowerCase() === a.repo!.toLowerCase()))) return;
+        void openExternal(`https://github.com/${a.repo}/${a.kind === "pr" ? "pull" : "issues"}/${a.number}`);
+        close();
+    });
     const kind = () => at().kind;
     const one = () => at().number !== undefined || Boolean(at().create) || Boolean(at().ask);
     const issuesOff = () => kind() === "issue" && repoRef() !== undefined && !repoRef()!.hasIssues;
@@ -205,6 +217,11 @@ function Page(p: { rail: () => JSX.Element }) {
     });
 
     const refresh = () => (gh.block || !gh.ctx ? void loadContext().catch(() => undefined) : pageKeys.r?.());
+    /** The offline banner's Try again: everything on screen, the list beside an open one too. */
+    const again = () => {
+        refresh();
+        if (gh.ctx && !gh.block && pageKeys.list !== pageKeys.r) pageKeys.list?.();
+    };
     const end = (
         <>
             <Show when={gh.ctx && !gh.block}>
@@ -273,7 +290,20 @@ function Page(p: { rail: () => JSX.Element }) {
                 {end}
             </header>
             <Show when={!gh.block} fallback={<Blocked />}>
-                <Show when={gh.ctx} fallback={<div class="blank gh-blocked">{gh.ctxLoading ? <Spinner size={16} class="blank-spinner" /> : <button class="btn btn-sm" onClick={refresh}>Try again</button>}</div>}>
+                <Show
+                    when={gh.ctx}
+                    fallback={
+                        <div class="blank selectable gh-blocked" role={gh.ctxLoading ? undefined : "alert"}>
+                            <Show when={!gh.ctxLoading} fallback={<Spinner size={16} class="blank-spinner" />}>
+                                {/* Nothing was read: why, in the lists' place. */}
+                                <Show when={gh.ctxError}>{(f) => <p class="blank-title">{failureLine(f())}</p>}</Show>
+                                <button class="btn btn-sm" onClick={refresh}>
+                                    Try again
+                                </button>
+                            </Show>
+                        </div>
+                    }
+                >
                     <div class="gh-banners">
                         <Show when={readOnly()}>
                             <p class="gh-banner" role="status">This repository is archived.</p>
@@ -285,8 +315,8 @@ function Page(p: { rail: () => JSX.Element }) {
                         </Show>
                         <Show when={gh.offline !== undefined}>
                             <p class="gh-banner" data-tone="amber" role="status">
-                                Couldn't reach GitHub. Showing what was read at {timeAt(gh.offline!)}.{" "}
-                                <button class="link-btn" onClick={refresh}>
+                                {offlineLine(gh.offline!)}{" "}
+                                <button class="link-btn" onClick={again}>
                                     Try again
                                 </button>
                             </p>

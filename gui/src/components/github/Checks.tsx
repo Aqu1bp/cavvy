@@ -249,7 +249,7 @@ export function Checks() {
                 </For>
                 <Show when={checks().more}>
                     <p class="gh-log-note">
-                        More checks on GitHub ·{" "}
+                        More checks ·{" "}
                         <button class="link-btn" onClick={() => void openExternal(`${view.pr().url}/checks`)}>
                             Open on GitHub
                         </button>
