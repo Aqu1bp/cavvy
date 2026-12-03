@@ -47,13 +47,15 @@ export function Toast() {
     // On ink, the other look's danger is the one that reads.
     const onInkDanger = palettes[p.scheme === "dark" ? "light" : "dark"].danger;
     const act = async () => {
-        const a = shown.action;
+        const was = shown;
+        const a = was.action;
         if (!a || running) return;
         setRunning(true);
         try {
             const ok = await a.run();
             if (ok === false) setRunning(false);
-            else setShown(undefined);
+            // What it said meanwhile ("Put back 2 files") stays.
+            else setShown((now) => (now === was ? undefined : now));
         } catch (e) {
             setRunning(false);
             say((e as Error).message || `Couldn't ${a.label.toLowerCase()}`, "error");

@@ -20,20 +20,8 @@ import { SheetHeader } from "../ui/Sheet";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { hairline, radius, usePalette } from "../ui/theme";
-import { AlertTriangle, ChevronRight, FileMinus2, FilePen } from "../ui/icons";
-
-/** "Claude Code", "Claude Code and Codex". */
-const names = (backends: string[]) => backends.join(" and ");
-
-/** What answering the prompt changed in files, as far as Cavvy knows. */
-function changedLabel(t: RewindTargetInfo): string {
-    if (t.forked) return "from before the fork";
-    // Claude Code and Codex change files with their own tools: Cavvy doesn't see what they did.
-    const untracked = t.backends?.length ? `${names(t.backends)} changes not tracked` : undefined;
-    if (!t.tracked) return untracked ?? "files not tracked";
-    if (t.files) return untracked ? `${plural(t.files, "file")} changed · ${untracked}` : `${plural(t.files, "file")} changed`;
-    return untracked ?? "no file changes";
-}
+import { AlertTriangle, ChevronRight, FileMinus2, FilePen, FilePlus2 } from "../ui/icons";
+import { changedLabel, filesHead, noFilesLine, planWarnings, rewoundToast, shellNote } from "../control/rewind-words";
 
 export default function RewindSheet() {
     const { key: raw, index } = useLocalSearchParams<{ key: string; index?: string }>();
@@ -106,6 +94,21 @@ function Rewind({ s, first }: { s: OpenSession; first?: number }) {
 
     const choose = useCallback((index: number) => setChosen(index), []);
 
+    // The session's last restore can still be undone: after a restart too, once the toast's Undo is gone.
+    const [canUndo, setCanUndo] = useState(false);
+    useEffect(() => {
+        setCanUndo(false);
+        if (!connected || busy) return;
+        let live = true;
+        s.machine.call("session.rewindCanUndo", { id: s.id }).then(
+            (v) => live && setCanUndo(v === true),
+            () => undefined,
+        );
+        return () => {
+            live = false;
+        };
+    }, [s, connected, busy]);
+
     const go = async (code: boolean, conversation: boolean, which: Going, sure = false) => {
         if (!plan || going) return;
         // Files changed since by something else: restoring them loses that, so it's asked.
@@ -123,9 +126,12 @@ function Rewind({ s, first }: { s: OpenSession; first?: number }) {
             // The prompt, and what it carried, back into the box.
             if (conversation && !r.failed.length) s.draftBack.set({ text: r.text, images: r.images, files: r.files, after: false, at: Date.now() });
             router.back();
+            const said = rewoundToast({ code, conversation, restored: r.restored.length, failed: r.failed.length, undo: !!r.undo });
+            const undo = r.undo && said.undo ? { label: said.undo, run: () => undoRestore(s, r.undo) } : undefined;
             const f = r.failed[0];
-            if (f) say(r.failed.length === 1 ? `Couldn't restore ${f.path}: ${f.error}` : `Couldn't restore ${plural(r.failed.length, "file")}`, "error");
-            else say(code && r.restored.length ? `Restored ${plural(r.restored.length, "file")}${conversation ? " and the conversation" : ""}` : "Rewound the conversation");
+            // One toast at a time here: a failure says so, and still offers to put back what was restored.
+            if (f) say(r.failed.length === 1 ? `Couldn't restore ${f.path}: ${f.error}` : `Couldn't restore ${plural(r.failed.length, "file")}`, "error", undo);
+            else say(said.text, "info", undo);
         } catch (e) {
             setFailed(errText(e, "Couldn't rewind"));
             setGoing(undefined);
@@ -150,6 +156,18 @@ function Rewind({ s, first }: { s: OpenSession; first?: number }) {
                     {targets.map((t) => (
                         <TargetRow key={t.index} t={t} onPress={choose} />
                     ))}
+                    {canUndo ? (
+                        <View style={{ paddingHorizontal: 20, paddingTop: 14, alignItems: "flex-start" }}>
+                            <Button
+                                label="Undo last restore"
+                                onPress={() => {
+                                    setCanUndo(false);
+                                    router.back();
+                                    void undoRestore(s);
+                                }}
+                            />
+                        </View>
+                    ) : null}
                 </>
             );
     } else {
@@ -268,18 +286,19 @@ function PlanView({ plan }: { plan: RewindPlanInfo }) {
             </T>
         </View>
     );
+    const none = noFilesLine(plan);
+    const shell = shellNote(plan);
     return (
         <View style={{ gap: 12 }}>
-            {plan.forked ? warn("Files changed before the fork can only be restored in the original session.") : null}
-            {plan.backends?.length ? warn(`What ${names(plan.backends)} changed in files isn't undone${plan.restore.length ? ", except in the files below" : ""}. Use git for that.`) : null}
+            {planWarnings(plan).map((w) => warn(w, w))}
             {plan.restore.length ? (
                 <View style={{ gap: 8 }}>
                     <T v="small" tone="fg2">
-                        Cavvy changed {plural(plan.restore.length, "file")} {plan.forked ? "in this session since the fork" : "since then"}:
+                        {filesHead(plan)}
                     </T>
                     {plan.restore.map((r) => (
                         <View key={r.path} style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 24 }}>
-                            {r.action === "delete" ? <FileMinus2 size={15} color={p.danger} /> : <FilePen size={15} color={p.fg3} />}
+                            {r.action === "delete" ? <FileMinus2 size={15} color={p.danger} /> : r.action === "create" ? <FilePlus2 size={15} color={p.fg3} /> : <FilePen size={15} color={p.fg3} />}
                             <T v="code" mono numberOfLines={1} ellipsizeMode="head" style={{ flex: 1 }}>
                                 {r.path}
                             </T>
@@ -289,26 +308,41 @@ function PlanView({ plan }: { plan: RewindPlanInfo }) {
                                 </T>
                             ) : null}
                             <T v="meta" tone="fg3">
-                                {r.action === "delete" ? "delete" : "restore"}
+                                {r.action === "delete" ? "delete" : r.action === "create" ? "recreate" : "restore"}
                             </T>
                         </View>
                     ))}
+                    {plan.more ? (
+                        <T v="meta" tone="fg3">
+                            and {plan.more} more
+                        </T>
+                    ) : null}
                 </View>
-            ) : (
+            ) : none ? (
                 <T v="small" tone="fg3">
-                    {plan.forked
-                        ? "No file changes to undo since the fork."
-                        : plan.tracked
-                          ? plan.backends?.length
-                              ? "Cavvy made no file changes to undo since then."
-                              : "No file changes to undo since then."
-                          : "File changes from then can't be undone."}
+                    {none}
                 </T>
-            )}
+            ) : null}
             {plan.skipped.map((k) => warn(`${k.path}: ${k.reason}`, k.path))}
-            <T v="meta" tone="fg3">
-                Changes made by shell commands aren't undone.
-            </T>
+            {shell ? (
+                <T v="meta" tone="fg3">
+                    {shell}
+                </T>
+            ) : null}
         </View>
     );
+}
+
+/** Put back the files a rewind restored (`undo` from its result; without it, the session's last restore). */
+async function undoRestore(s: OpenSession, undo?: string): Promise<boolean> {
+    try {
+        const r = await s.machine.call("session.rewindUndo", { id: s.id, ...(undo ? { undo } : {}) }, LONG_MS);
+        const f = r.failed[0];
+        if (f) say(r.failed.length === 1 ? `Couldn't put back ${f.path}: ${f.error}` : `Couldn't put back ${plural(r.failed.length, "file")}`, "error");
+        else if (r.restored.length) say(`Put back ${plural(r.restored.length, "file")}`);
+    } catch (e) {
+        // Nothing to undo, or a response running: a note, not an error.
+        say(errText(e, "Couldn't undo"));
+    }
+    return true;
 }
