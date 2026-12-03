@@ -12,7 +12,7 @@ import { useStore } from "../state/store";
 import { findBg, openFind } from "../find/marks";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { usePalette } from "../ui/theme";
+import { font, usePalette } from "../ui/theme";
 import { clock } from "../ui/useNow";
 import { Bot, User } from "../ui/icons";
 import { goToSession, prefetch } from "./SessionRow";
@@ -35,17 +35,17 @@ export const HitRow = memo(function HitRow({ hit }: { hit: Hit }) {
                 openFind(hit.sessionKey, hit.query, { seg: hit.seg, index: hit.index, role: hit.role });
                 goToSession(hit.sessionKey);
             }}
-            style={{ flexDirection: "row", alignItems: "flex-start", gap: 16, paddingLeft: 26, paddingRight: 22, paddingVertical: 12 }}
+            style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 16, paddingVertical: 12 }}
         >
-            <View style={{ width: 22, height: 24, alignItems: "center", justifyContent: "center" }}>
-                <Icon size={18} color={p.fg3} strokeWidth={1.9} />
+            <View style={{ width: 36, height: 24, alignItems: "center", justifyContent: "center" }}>
+                <Icon size={18} color={p.fg3} strokeWidth={2} />
             </View>
             <View style={{ flex: 1, gap: 3 }}>
-                <T v="row" numberOfLines={2} style={{ fontSize: 16.5, lineHeight: 22 }}>
+                <T v="row" numberOfLines={2}>
                     {sn.match ? (
                         <>
                             {sn.text.slice(0, sn.match[0])}
-                            <Text style={{ backgroundColor: findBg(p) }}>{sn.text.slice(sn.match[0], sn.match[1])}</Text>
+                            <Text style={{ backgroundColor: findBg(p), fontFamily: font.ui }}>{sn.text.slice(sn.match[0], sn.match[1])}</Text>
                             {sn.text.slice(sn.match[1])}
                         </>
                     ) : (

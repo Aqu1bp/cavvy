@@ -7,25 +7,39 @@ import { Button } from "../ui/Button";
 import { Mark } from "../ui/Mark";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
-import { ScanLine } from "../ui/icons";
+import { QrCode } from "../ui/icons";
 import { usePalette } from "../ui/theme";
+
+const STEPS = ["Open Cavvy on your Mac", "Go to Settings, then Phone", "Scan the code it shows"];
 
 export function Welcome() {
     const p = usePalette();
     const insets = useSafeAreaInsets();
     return (
         <Screen>
-            <View style={{ flex: 1, justifyContent: "center", paddingHorizontal: 28, gap: 14 }}>
-                <Mark size={44} />
-                <T v="title" style={{ fontSize: 28, lineHeight: 34, fontWeight: "700", marginTop: 10 }}>
+            <View style={{ flex: 1, justifyContent: "center", paddingHorizontal: 30, paddingBottom: 24 }}>
+                <Mark size={56} />
+                <T accessibilityRole="header" weight="600" style={{ fontSize: 34, lineHeight: 38, letterSpacing: -1.2, marginTop: 30, marginBottom: 12 }}>
                     Connect to your Mac
                 </T>
-                <T v="body" tone="fg2">
-                    In Cavvy on your Mac, open Settings → Phone.
+                <T tone="fg2" style={{ fontSize: 17, lineHeight: 25 }}>
+                    See what your agents are doing, answer what they ask, and start new work, from wherever you are.
                 </T>
+                <View style={{ marginTop: 36, gap: 14 }}>
+                    {STEPS.map((s, i) => (
+                        <View key={s} style={{ flexDirection: "row", alignItems: "center", gap: 13 }}>
+                            <View style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: p.fill1, alignItems: "center", justifyContent: "center" }}>
+                                <T weight="600" tone="fg2" style={{ fontSize: 13.5, lineHeight: 18 }}>
+                                    {i + 1}
+                                </T>
+                            </View>
+                            <T v="row">{s}</T>
+                        </View>
+                    ))}
+                </View>
             </View>
-            <View style={{ paddingHorizontal: 20, paddingBottom: insets.bottom + 16 }}>
-                <Button kind="ink" size="lg" label="Scan code" icon={<ScanLine size={19} color={p.inkFg} />} onPress={() => router.push("/pair")} />
+            <View style={{ paddingHorizontal: 20, paddingBottom: insets.bottom + 6 }}>
+                <Button kind="ink" size="lg" label="Scan code" icon={<QrCode size={20} color={p.inkFg} strokeWidth={2} />} onPress={() => router.push("/pair")} />
             </View>
         </Screen>
     );

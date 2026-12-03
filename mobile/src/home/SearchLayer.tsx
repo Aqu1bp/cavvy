@@ -1,6 +1,6 @@
-// Search, over Home: the page clears to the sessions whose titles
-// match and the messages that say it, with the field at the bottom under the
-// thumb, as the list's own search does.
+// Search, over Home: the page clears to the sessions whose titles match and
+// the messages that say it, with the field at the bottom under the thumb,
+// where Home's own bar was.
 
 import { useMemo, useState } from "react";
 import { FlatList, StyleSheet, View } from "react-native";
@@ -11,8 +11,7 @@ import { HitRow } from "../sessions/HitRow";
 import { SessionRow } from "../sessions/SessionRow";
 import { useMessageSearch } from "../sessions/search";
 import { T } from "../ui/Text";
-import { BottomFade } from "../ui/TopFade";
-import { usePalette } from "../ui/theme";
+import { hairline, usePalette } from "../ui/theme";
 import { useHomeRows } from "./data";
 
 export function SearchLayer({ onDone }: { onDone: () => void }) {
@@ -36,19 +35,19 @@ export function SearchLayer({ onDone }: { onDone: () => void }) {
                 keyExtractor={(r) => r.key}
                 keyboardDismissMode="on-drag"
                 keyboardShouldPersistTaps="handled"
-                contentContainerStyle={{ paddingTop: insets.top + 24, paddingBottom: insets.bottom + BAR + 40 }}
+                contentContainerStyle={{ paddingTop: insets.top + 8, paddingBottom: insets.bottom + BAR + 40 }}
                 renderItem={({ item, index }) => ("head" in item ? <Heading label={item.label} first={item.first} /> : "hit" in item ? <HitRow hit={item} /> : <SessionRow row={item} unread={unread.has(item.key)} first={index === 0} />)}
                 ListFooterComponent={query.trim() ? <SearchNote said={said} empty={!items.length} /> : undefined}
                 ListEmptyComponent={
                     query.trim() && said.state !== "waiting" ? (
-                        <T v="sub" tone="fg3" style={{ paddingHorizontal: 28, paddingTop: 12 }}>
+                        <T v="sub" tone="fg3" style={{ paddingHorizontal: 18, paddingTop: 14 }}>
                             {said.state === "slow" ? "Searching messages…" : "Nothing matches"}
                         </T>
                     ) : undefined
                 }
             />
-            <BottomFade height={insets.bottom + BAR + 34} />
-            <KeyboardStickyView offset={{ opened: insets.bottom - 8 }} style={{ position: "absolute", left: 20, right: 20, bottom: insets.bottom + 8 }}>
+            {/* The bar rides the keyboard: over it, the home indicator's strip isn't there to clear. */}
+            <KeyboardStickyView offset={{ opened: insets.bottom - 6 }} style={{ position: "absolute", left: 0, right: 0, bottom: 0, paddingTop: 10, paddingHorizontal: 16, paddingBottom: insets.bottom + 4, backgroundColor: p.base, borderTopWidth: hairline, borderTopColor: p.line }}>
                 <SearchBar query={query} setQuery={setQuery} onDone={onDone} />
             </KeyboardStickyView>
         </View>

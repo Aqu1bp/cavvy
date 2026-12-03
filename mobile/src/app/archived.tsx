@@ -1,4 +1,4 @@
-// Archived sessions, from the list's top right: each machine's, newest first.
+// Archived sessions, from the end of Home's list: each machine's, newest first.
 // One opens as any session does; Restore puts it back in the list.
 
 import { useEffect, useState } from "react";
@@ -15,7 +15,7 @@ import { SheetHeader } from "../ui/Sheet";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { useNow } from "../ui/useNow";
-import { usePalette } from "../ui/theme";
+import { radius, usePalette } from "../ui/theme";
 
 export default function Archived() {
     const insets = useSafeAreaInsets();
@@ -62,14 +62,14 @@ export default function Archived() {
                         !rows ? (
                             <ActivityIndicator style={{ padding: 30 }} />
                         ) : (
-                            <T v="sub" tone="fg3" style={{ padding: 20, textAlign: "center" }}>
+                            <T v="small" tone="fg3" style={{ paddingHorizontal: 44, paddingTop: 28, paddingBottom: 36, textAlign: "center" }}>
                                 {failed ?? (ms.some((e) => e.machine.open) ? "Nothing archived" : "No machine connected")}
                             </T>
                         )
                     }
-                    contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+                    contentContainerStyle={{ paddingBottom: insets.bottom + 14 }}
                     renderItem={({ item: r }) => (
-                        <View style={{ flexDirection: "row", alignItems: "center", paddingRight: 16 }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 8, paddingRight: 8 }}>
                             <Tap
                                 feedback="fill"
                                 accessibilityRole="button"
@@ -78,9 +78,9 @@ export default function Archived() {
                                     router.back();
                                     goToSession(r.key);
                                 }}
-                                style={{ flex: 1, paddingLeft: 20, paddingRight: 10, paddingVertical: 12, gap: 3 }}
+                                style={{ flex: 1, minHeight: 56, justifyContent: "center", paddingLeft: 12, paddingRight: 10, paddingVertical: 8, gap: 1, borderRadius: radius.row }}
                             >
-                                <T v="row" numberOfLines={1}>
+                                <T v="row" weight="500" numberOfLines={1}>
                                     {r.title || "Untitled"}
                                 </T>
                                 <T v="sub" tone="fg3" numberOfLines={1}>
@@ -88,7 +88,7 @@ export default function Archived() {
                                     {many ? ` · ${ms.find((e) => e.machine.id === r.machineId)?.machine.name ?? ""}` : ""}
                                 </T>
                             </Tap>
-                            <Button label="Restore" onPress={() => restore(r)} style={{ height: 36, paddingHorizontal: 14 }} />
+                            <Button size="sm" label="Restore" onPress={() => restore(r)} />
                         </View>
                     )}
                 />

@@ -328,6 +328,9 @@ export function openSession(key: string): OpenSession | undefined {
     return s;
 }
 
+/** A session the phone already has (on screen, or kept from a moment ago), without asking the machine for it. */
+export const peekSession = (key: string): OpenSession | undefined => warm.get(key);
+
 export function holdSession(s: OpenSession): () => void {
     s.refs++;
     clearTimeout(s.closeTimer);

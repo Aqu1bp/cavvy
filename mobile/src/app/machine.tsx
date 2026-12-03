@@ -88,7 +88,8 @@ function Live({ m, mac }: { m: Machine; mac?: MacConfig }) {
                 icon={<List size={20} color={p.fg2} />}
                 onPress={() => {
                     listFilter.set((f) => ({ ...f, machineId: m.id }));
-                    router.back();
+                    // Home is where they're listed: back to it, from wherever in Settings this was opened.
+                    router.dismissAll();
                 }}
             />
             {mac ? <Choice label="Forget" tone={p.danger} icon={<Trash2 size={20} color={p.danger} />} onPress={() => askForget(mac)} /> : null}

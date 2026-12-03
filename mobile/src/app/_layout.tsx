@@ -104,6 +104,7 @@ export default function Root() {
                         <Stack.Screen name="account" options={sheet} />
                         <Stack.Screen name="prompt-actions" options={sheet} />
                         <Stack.Screen name="machine" options={sheet} />
+                        <Stack.Screen name="machines" options={sheet} />
                         <Stack.Screen name="add" options={sheet} />
                         <Stack.Screen name="model" options={{ ...sheet, sheetAllowedDetents: [0.86] }} />
                         <Stack.Screen name="folder" options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }} />
