@@ -108,7 +108,8 @@ function MenuFor({ sessionKey, s }: { sessionKey: string; s: NonNullable<ReturnT
                     const { machine: m, id } = s;
                     void m
                         .call("session.delete", { id })
-                        .then(() => say("Deleted", "info", { label: "Undo", run: async () => void (await m.call("session.restore", { id })) }, UNDO_DELETE_MS))
+                        // Never saved: nothing for Undo to bring back.
+                        .then((r) => (r?.unsaved ? say("Deleted") : say("Deleted", "info", { label: "Undo", run: async () => void (await m.call("session.restore", { id })) }, UNDO_DELETE_MS)))
                         .catch((e: Error) => say(e.message || "Couldn't delete", "error"));
                 }}
             />
