@@ -12,7 +12,7 @@
 
 import { githubApi } from "../github/api";
 import { GITHUB_TOOLS, githubCallMatches, type GithubToolName, type GithubToolSpec } from "../github/tool-contract";
-import type { GhCheck, GhContext, GhError, GhIssueAction, GhIssueDetail, GhIssueListPage, GhIssueSummary, GhPrListPage, GhPrSummary, GhMergeMethod, GhPrAction, GhPrDetail, GhPrFile, GhThread, GhTimelineItem, GitHubApi } from "../github/types";
+import type { GhCheck, GhContext, GhError, GhErrorCode, GhIssueAction, GhIssueDetail, GhIssueListPage, GhIssueSummary, GhPrListPage, GhPrSummary, GhMergeMethod, GhPrAction, GhPrDetail, GhPrFile, GhThread, GhTimelineItem, GitHubApi } from "../github/types";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
 import { redact } from "../util/redact";
 import { untrusted, UNTRUSTED_NOTE } from "../util/untrusted";
@@ -153,11 +153,12 @@ function ghMessage(e: unknown): string {
  * Runs `f`; if GitHub is signed out, asks the user to sign in (the sign-in card) and runs it once more. A string is
  * what the model is told when it fails.
  */
-async function withSignIn<T>(ctx: ToolContext, f: () => Promise<T>): Promise<T | { failed: string }> {
+async function withSignIn<T>(ctx: ToolContext, f: () => Promise<T>): Promise<T | Failed> {
+    const failure = (e: unknown): Failed => ({ failed: ghMessage(e), ...((e as GhError)?.code ? { code: (e as GhError).code } : {}) });
     try {
         return await f();
     } catch (e) {
-        if ((e as GhError)?.code !== "sign_in") return { failed: ghMessage(e) };
+        if ((e as GhError)?.code !== "sign_in") return failure(e);
         if (!ctx.ui.requestSignIn) return { failed: `${ghMessage(e)} No one is here to sign in (non-interactive session): the user has to run \`gh auth login\` themselves.` };
         const r = await ctx.ui.requestSignIn({ targets: [{ target: "gh" }], tool: ctx.signInTool ?? "RequestSignIn" }, ctx.signal);
         if (!r.signedIn) return { failed: r.text };
@@ -165,14 +166,19 @@ async function withSignIn<T>(ctx: ToolContext, f: () => Promise<T>): Promise<T |
         try {
             return await f();
         } catch (again) {
-            return { failed: ghMessage(again) };
+            return failure(again);
         }
     }
 }
-const failed = (r: unknown): r is { failed: string } => Boolean(r && typeof r === "object" && "failed" in r && typeof (r as { failed: unknown }).failed === "string" && Object.keys(r).length === 1);
+/** What the model is told when a call to GitHub failed, and GitHub's reason (GhErrorCode) when there is one. */
+interface Failed {
+    failed: string;
+    code?: GhErrorCode;
+}
+const failed = (r: unknown): r is Failed => Boolean(r && typeof r === "object" && "failed" in r && typeof (r as { failed: unknown }).failed === "string" && Object.keys(r).every((k) => k === "failed" || k === "code"));
 
 /** The call's target: as validate worked it out (the same object runs), else worked out now. Writes only to the folder's own. */
-async function whereFor(spec: GithubToolSpec, kind: "pr" | "issue" | "repo", ref: unknown, input: object, ctx: ToolContext): Promise<GithubWhere | { failed: string }> {
+async function whereFor(spec: GithubToolSpec, kind: "pr" | "issue" | "repo", ref: unknown, input: object, ctx: ToolContext): Promise<GithubWhere | Failed> {
     const known = targets.get(input);
     if (known) return spec.writes && !known.own ? { failed: OTHER_REPO } : known;
     const r = await withSignIn(ctx, () => resolveWhere(kind, ref, ctx.state.cwd, ctx.signal, spec.writes));
@@ -490,7 +496,7 @@ async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promis
 // Running them
 
 /** A pull request, read; a thread id checked to be one of its. */
-async function readPr(ctx: ToolContext, w: GithubWhere): Promise<GhPrDetail | { failed: string }> {
+async function readPr(ctx: ToolContext, w: GithubWhere): Promise<GhPrDetail | Failed> {
     return withSignIn(ctx, () => githubToolDeps.api().pr({ cwd: ctx.state.cwd, repo: w.repo, signal: ctx.signal }, w.number!));
 }
 
@@ -518,11 +524,11 @@ function movedOn(i: Input, pr: GhPrDetail): string | undefined {
     return `The pull request moved on since the user was asked: they approved this for head ${was.slice(0, 10)}, and it's now at ${pr.head.sha.slice(0, 10)}. Nothing was done; check with the user before trying again.`;
 }
 
-async function prAct(ctx: ToolContext, w: GithubWhere, action: GhPrAction): Promise<GhPrDetail | { failed: string }> {
+async function prAct(ctx: ToolContext, w: GithubWhere, action: GhPrAction): Promise<GhPrDetail | Failed> {
     return withSignIn(ctx, () => githubToolDeps.api().prAction({ cwd: ctx.state.cwd, repo: w.repo, signal: ctx.signal }, w.number!, action));
 }
 
-async function issueAct(ctx: ToolContext, w: GithubWhere, action: GhIssueAction): Promise<GhIssueDetail | { failed: string }> {
+async function issueAct(ctx: ToolContext, w: GithubWhere, action: GhIssueAction): Promise<GhIssueDetail | Failed> {
     return withSignIn(ctx, () => githubToolDeps.api().issueAction({ cwd: ctx.state.cwd, repo: w.repo, signal: ctx.signal }, w.number!, action));
 }
 
@@ -631,19 +637,19 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
                 if (moved) return fail(moved);
                 if (typeof i.replyTo === "string") {
                     if (!pr.threads.some((x) => x.id === i.replyTo)) return fail(`Thread ${one(i.replyTo, 60)} isn't on ${at}${pr.threadsMore ? " (or isn't among its threads read)" : ""}. Take a thread id from GetPullRequest.`);
-                    const thread = i.replyTo;
-                    // Into the pending review: one at a time with reviews, so none submits it.
-                    const r = i.review ? await oneReviewAtATime(ctx, w, async () => (await stillAsChecked(ctx, w)) ?? (await prAct(ctx, w, { kind: "reply", thread, body, review: true }))) : await prAct(ctx, w, { kind: "reply", thread, body });
-                    if (typeof r === "string") return fail(r);
+                    const r = await prAct(ctx, w, { kind: "reply", thread: i.replyTo, body, ...(i.review ? { review: true } : {}) });
+                    // Posted now, it would go into the user's review in progress instead: GitHub refuses that.
+                    if (failed(r) && r.code === "conflict" && !i.review) return fail(`The user has a review in progress on ${at}, and GitHub would put this reply into it rather than post it. Nothing was done: ask the user to submit or discard their review first, or pass review: true to add the reply to their review.`);
                     if (failed(r)) return fail(`Couldn't reply on ${at}: ${r.failed}`);
                     return out(i.review ? `Added the reply to your pending review on ${at}: the user submits it.` : `Replied in the thread on ${at}: ${pr.url}`, i.review ? "Added to review" : "Replied");
                 }
-                // One line comment: a review of its own, with just that comment, submitted at once.
-                const pending = pendingProblem(pr, at);
-                if (pending) return fail(pending);
-                const head = shownFor.get(i)?.head ?? pr.head.sha;
-                const r = await submitReview(ctx, w, head, "comment", undefined, [{ path: String(i.path), line: i.line as number, startLine: i.startLine as number | undefined, side: i.side as "old" | "new" | undefined, body: String(i.body) }]);
-                if (r) return fail(`Couldn't comment on ${at}: ${r}`);
+                // One line comment, posted at once. GitHub takes new line comments only into a review in progress.
+                const pending = `The user has a review in progress on ${at}, and GitHub takes new line comments only into it. Nothing was done: ask the user to submit or discard their review first.`;
+                if (pr.pendingReview) return fail(pending);
+                const side = i.side as "old" | "new" | undefined;
+                const start = typeof i.startLine === "number" && i.startLine !== i.line ? { startLine: i.startLine, ...(side ? { startSide: side } : {}) } : {};
+                const r = await prAct(ctx, w, { kind: "lineComment", path: String(i.path), subject: "line", line: i.line as number, ...(side ? { side } : {}), ...start, body, head: shownFor.get(i)?.head ?? pr.head.sha });
+                if (failed(r)) return fail(r.code === "conflict" ? pending : r.code === "stale" ? movedSince(pr) : `Couldn't comment on ${at}: ${r.failed}`);
                 return out(`Commented on ${one(String(i.path), 200)}:${i.line} in ${at}: ${pr.url}`, "Commented");
             }
             const r = await prAct(ctx, w, { kind: "comment", body });
@@ -658,9 +664,13 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
             const pending = pendingProblem(pr, at);
             if (pending) return fail(pending);
             const head = shownFor.get(i)?.head ?? pr.head.sha;
-            const comments = ((i.comments as Input[] | undefined) ?? []).map((c) => ({ path: String(c.path), line: c.line as number, startLine: c.startLine as number | undefined, side: c.side as "old" | "new" | undefined, body: String(c.body) }));
-            const r = await submitReview(ctx, w, head, i.event as "comment" | "approve" | "request_changes", typeof i.body === "string" ? i.body : undefined, comments);
-            if (r) return fail(`Couldn't review ${at}: ${r}`);
+            const comments = ((i.comments as Input[] | undefined) ?? []).map((c) => {
+                const side = c.side as "old" | "new" | undefined;
+                return { path: String(c.path), line: c.line as number, ...(side ? { side } : {}), ...(typeof c.startLine === "number" && c.startLine !== c.line ? { startLine: c.startLine, ...(side ? { startSide: side } : {}) } : {}), body: redact(String(c.body)) };
+            });
+            // Sent whole, in one request: nothing of the user's own review in progress can go with it.
+            const r = await withSignIn(ctx, () => api.submitReview(t, pr.number, { event: i.event as "comment" | "approve" | "request_changes", ...(typeof i.body === "string" && i.body.trim() ? { body: redact(i.body) } : {}), head, ...(comments.length ? { comments } : {}) }));
+            if (failed(r)) return fail(r.code === "conflict" ? pendingProblem({ ...pr, pendingReview: pr.pendingReview ?? { id: "", comments: 0 } }, at)! : r.code === "stale" ? movedSince(pr) : `Couldn't review ${at}: ${r.failed}`);
             const verdict = i.event === "approve" ? "Approved" : i.event === "request_changes" ? "Requested changes on" : "Reviewed";
             return out(`${verdict} ${at}${comments.length ? ` with ${plural(comments.length, "line comment")}` : ""}: ${pr.url}`, verdict === "Requested changes on" ? "Changes requested" : verdict);
         }
@@ -776,47 +786,12 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
 /** Why a review can't go now: the user's own review in progress would go out with it. */
 function pendingProblem(pr: GhPrDetail, at: string): string | undefined {
     if (!pr.pendingReview) return undefined;
-    return `The user has a review in progress on ${at} (${plural(pr.pendingReview.comments, "comment")}, not submitted): submitting one now would send theirs too. Nothing was done; ask the user to submit or discard it on the pull request first.`;
+    return `The user has a review in progress on ${at}${pr.pendingReview.comments ? ` (${plural(pr.pendingReview.comments, "comment")}, not submitted)` : ""}, and GitHub takes one review in progress at a time. Nothing was done; ask the user to submit or discard theirs on the pull request first.`;
 }
 
-/**
- * A review: its line comments drafted into a new pending review, then submitted with its verdict. A failure on the
- * way discards what was drafted, so nothing is left half done. Returns why it failed.
- */
-/** Reviews under way, by pull request: one at a time, since GitHub keeps one pending review per person and pull request. */
-const reviewing = new Map<string, Promise<unknown>>();
-
-function oneReviewAtATime<T>(ctx: ToolContext, w: GithubWhere, f: () => Promise<T>): Promise<T> {
-    const key = label(w).toLowerCase();
-    const mine = (reviewing.get(key) ?? Promise.resolve()).catch(() => undefined).then(f);
-    reviewing.set(key, mine);
-    return mine.finally(() => reviewing.get(key) === mine && reviewing.delete(key));
-}
-
-function submitReview(ctx: ToolContext, w: GithubWhere, head: string, event: "comment" | "approve" | "request_changes", body: string | undefined, comments: { path: string; line: number; startLine?: number; side?: "old" | "new"; body: string }[]): Promise<string | undefined> {
-    return oneReviewAtATime(ctx, w, async () => {
-        // What changed while this waited its turn: a pending review this would take along, or the repository.
-        const pr = await readPr(ctx, w);
-        if (failed(pr)) return pr.failed;
-        return pendingProblem(pr, label(w)) ?? (await stillAsChecked(ctx, w)) ?? draftAndSubmit(ctx, w, head, event, body, comments);
-    });
-}
-
-async function draftAndSubmit(ctx: ToolContext, w: GithubWhere, head: string, event: "comment" | "approve" | "request_changes", body: string | undefined, comments: { path: string; line: number; startLine?: number; side?: "old" | "new"; body: string }[]): Promise<string | undefined> {
-    for (const [n, c] of comments.entries()) {
-        const r = await prAct(ctx, w, { kind: "draft", path: c.path, subject: "line", line: c.line, ...(c.side ? { side: c.side } : {}), ...(c.startLine && c.startLine !== c.line ? { startLine: c.startLine, ...(c.side ? { startSide: c.side } : {}) } : {}), body: redact(c.body), head });
-        if (failed(r)) {
-            // Only once this call has drafted into it: the pending review is then its own (none was there before).
-            if (n > 0) await prAct(ctx, w, { kind: "discardReview" });
-            return `${r.failed} (on ${c.path}:${c.line}; nothing was submitted)`;
-        }
-    }
-    const r = await prAct(ctx, w, { kind: "submitReview", event, ...(body?.trim() ? { body: redact(body) } : {}), head });
-    if (failed(r)) {
-        if (comments.length) await prAct(ctx, w, { kind: "discardReview" });
-        return `${r.failed} (nothing was submitted)`;
-    }
-    return undefined;
+/** GitHub refused it for a new head (`stale`): what the model is told. */
+function movedSince(pr: GhPrDetail): string {
+    return `${pr.repo}#${pr.number} moved on (a new push) while this was being sent. Nothing was done; read it again (GetPullRequest) before trying again.`;
 }
 
 // ---------------------------------------------------------------------------
