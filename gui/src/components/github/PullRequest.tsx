@@ -204,8 +204,9 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
             if (there && !demo) {
                 uncover();
                 await activate(there.id);
-                // Into its message box, as what a session hands back to it is: there once the session is open, shown or not yet.
-                if (more) handleFor(there.id)?.addDraft({ text: more });
+                // Into its message box, after what's typed there, as what a session hands back to it is: there once the
+                // session is open, shown or not yet.
+                if (more) handleFor(there.id)?.addDraft({ text: more, after: true });
                 requestComposerFocus();
             } else {
                 await openPrSession(made, folderAt(gh.where!.sessionId), more);
