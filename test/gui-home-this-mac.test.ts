@@ -10,5 +10,6 @@ test("back on this computer with no project of its own, Home shows none, not the
     expect(goTo).toContain('if (!cwd) setApp("homeCwd", undefined);');
     // And nothing of the folder it left: whether it was a repository, or needed trusting.
     const home = await Bun.file(new URL("../gui/src/components/Home.tsx", import.meta.url)).text();
-    expect(home).toContain("const info = () => (app.homeCwd ? inspected() : undefined);");
+    expect(home).toContain("const keyNow = () => (app.homeCwd ? homeKey(app.homeCwd, homeOn()) : undefined);");
+    expect(home).toContain("return cur && cur[0] === keyNow() ? cur[1] : undefined;");
 });

@@ -126,10 +126,9 @@ try {
     assert.equal(panelColumn(), "on", "the side panel's column stays open while the session it's for opens");
     requests.find((r) => r.id === "slow")!.answer();
     await settle();
-    assert.ok(text(root).includes("Opening session"), "cached handle must not bypass minimum visible time");
-    await slow;
-    assert.equal(app.opening, undefined);
+    assert.equal(app.opening, undefined, "loaded session clears opening immediately without waiting out a timer");
     assert.ok(all(root).some((n) => n.tag === "SessionView"));
+    await slow;
 
     const failure = activate("failure");
     await settle();
@@ -148,8 +147,7 @@ try {
     assert.equal(app.opening, undefined);
     assert.equal(app.activeId, "failure");
 
-    // Also cover a snapshot adopted just before disconnect, while its spinner is
-    // still visible: reconnect reopens that handle and must release the old screen.
+    // Also cover disconnect while the spinner is visible (before answer), and immediately after a slow open resolves.
     for (const adopted of [false, true]) {
         const id = adopted ? "reconnect-adopted" : "reconnect-pending";
         const reconnecting = activate(id);
@@ -160,20 +158,20 @@ try {
             requests.at(-1)!.answer();
             await settle();
             assert.ok(appModule.handleFor(id)?.ready());
-            assert.equal(app.opening?.visible, true);
+            assert.equal(app.opening, undefined, "loaded session clears opening immediately");
         }
         Socket.instances.at(-1)!.close();
-        await settle(); // The old success/catch is waiting out the minimum spinner time.
-        assert.equal(app.opening?.error, undefined);
+        await settle();
+        if (adopted) assert.equal(app.opening, undefined);
+        else assert.match(app.opening?.error ?? "", /Disconnected/);
         answerImmediately = true;
         rpc.reconnectNow(); // Same action as the banner's Reconnect now button.
         await settle();
         Socket.instances.at(-1)!.open();
         await settle();
         await settle();
-        assert.equal(requests.filter((r) => r.id === id).length, 2, "bootstrap supersedes the previous connection's opening request");
+        assert.equal(requests.filter((r) => r.id === id).length, 2, "bootstrap supersedes or reopens after reconnect");
         await reconnecting;
-        await Bun.sleep(420); // Let the superseded request's original deadline pass too.
         assert.equal(app.activeId, id);
         assert.ok(appModule.handleFor(id)?.ready());
         assert.equal(app.opening, undefined, "an old result cannot replace restored content");

@@ -1,40 +1,36 @@
 import { expect, jest, test } from "bun:test";
 import { DelayedPending } from "../gui/src/lib/delayed-pending";
 
-test("pending starts at 400ms, stays visible for 400ms, and cancellation releases old waits", async () => {
+test("pending starts at 400ms, clears immediately on finish, and cancellation suppresses old waits", () => {
     jest.useFakeTimers();
-    let now = 0;
     let shown = 0;
-    const pending = new DelayedPending(() => shown++, () => now);
-    const advance = (ms: number) => { now += ms; jest.advanceTimersByTime(ms); };
+    const pending = new DelayedPending(() => shown++);
     try {
+        // Fast opens (< 400 ms) never flash a loading state.
         pending.start();
-        advance(399);
+        jest.advanceTimersByTime(399);
         expect(shown).toBe(0);
-        await pending.finish();
-        advance(1000);
-        expect(shown).toBe(0); // Fast opens never flash a loading state.
+        pending.finish();
+        jest.advanceTimersByTime(1000);
+        expect(shown).toBe(0);
+
+        // Slow opens show at 400 ms and release immediately on finish (no artificial hold).
         pending.start();
-        advance(400);
+        jest.advanceTimersByTime(400);
         expect(shown).toBe(1);
-        advance(50);
-        let finished = false;
-        const done = pending.finish().then(() => { finished = true; });
-        advance(349);
-        await Promise.resolve();
-        expect(finished).toBe(false);
-        advance(1);
-        await done;
-        expect(finished).toBe(true);
+        jest.advanceTimersByTime(50);
+        pending.finish();
+        jest.advanceTimersByTime(1000);
+        expect(shown).toBe(1);
+
+        // Restarting or cancelling suppresses any earlier timer.
         pending.start();
-        advance(400);
-        const superseded = pending.finish();
+        jest.advanceTimersByTime(300);
         pending.start();
-        await superseded;
-        advance(399);
-        expect(shown).toBe(2);
+        jest.advanceTimersByTime(399);
+        expect(shown).toBe(1);
         pending.cancel();
-        advance(1000);
-        expect(shown).toBe(2);
+        jest.advanceTimersByTime(1000);
+        expect(shown).toBe(1);
     } finally { pending.cancel(); jest.useRealTimers(); }
 });

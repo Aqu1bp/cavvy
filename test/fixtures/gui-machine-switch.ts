@@ -17,10 +17,12 @@ Bun.plugin({
 });
 let reloads = 0;
 const store = new Map<string, string>();
+const local = new Map<string, string>();
 Object.assign(globalThis, {
     requestAnimationFrame: (f: (t: number) => void) => setTimeout(() => f(performance.now()), 0),
     cancelAnimationFrame: (t: ReturnType<typeof setTimeout>) => clearTimeout(t),
     sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) },
+    localStorage: { getItem: (k: string) => local.get(k) ?? null, setItem: (k: string, v: string) => void local.set(k, v), removeItem: (k: string) => void local.delete(k) },
     location: { reload: () => void reloads++, hash: "", href: "http://test/", search: "" },
     // The desktop app's bridge: a reload counted, anything else a no-op.
     window: Object.assign(new EventTarget(), { cavvyDesktop: new Proxy({ reloadHeld: () => void reloads++ } as Record<string, unknown>, { get: (t, k) => (typeof k === "string" && k in t ? t[k] : () => undefined) }) }),
@@ -29,6 +31,8 @@ Object.assign(globalThis, {
 
 const summary = (id: string, o: object = {}) => ({ id, cwd: "/srv/app", projectName: "app", title: id, createdAt: 1, updatedAt: 1, messages: 1, status: "idle", pinned: false, archived: false, settled: false, live: false, ...o });
 const opened: { url: string; id: string }[] = [];
+/** RPC methods sent to each remote host, in exact send order. */
+const remoteMethods: { url: string; method: string; params: any }[] = [];
 /** Sessions made (session.create), and messages sent (session.send): where each went. */
 const made: { url: string; cwd: string; mode?: string }[] = [];
 const sent: { url: string; id: string; text: string }[] = [];
@@ -41,22 +45,31 @@ const updated: { url: string; patch: Record<string, unknown> }[] = [];
 /** Where each lookup by folder or path went (fs.*), and what it was. */
 const looked: { url: string; method: string }[] = [];
 
+let holdNextSocketOpen = false;
+let releaseSocketOpen: (() => void) | undefined;
+
 class ServerSocket extends Socket {
     url: string;
-    constructor(url: string) {
+    protocols: string[];
+    constructor(url: string, protocols?: string | string[]) {
         super();
         this.url = String(url);
-        queueMicrotask(() => this.open());
+        this.protocols = Array.isArray(protocols) ? protocols : protocols ? [protocols] : [];
+        if (holdNextSocketOpen && this.url.includes("pod")) {
+            holdNextSocketOpen = false;
+            releaseSocketOpen = () => this.open();
+        } else queueMicrotask(() => this.open());
     }
     send(raw: string) {
         super.send(raw);
         const { id, method, params } = JSON.parse(raw);
         const reply = (result: unknown) => queueMicrotask(() => this.message({ id, result }));
         const onBox = this.url.includes("box");
+        if (!this.url.includes("local")) remoteMethods.push({ url: this.url, method, params });
         if (method === "hello") reply({});
         else if (method === "sessions.list") reply(params?.archived ? [] : onBox ? [summary("b1", { status: "running", live: true })] : [summary("l1")]);
         else if (method === "servers.overview") reply({ machines: [{ name: "box", state: "connected", sessions: [summary("b1", { status: "running", live: true })] }] });
-        else if (method === "servers.connect") reply(params?.name === "gone" ? { status: "failed", problem: { message: "no route to gone" } } : { status: "connected", url: "ws://box.test/ws", token: "box-token" });
+        else if (method === "servers.connect") reply(params?.name === "gone" ? { status: "failed", problem: { message: "no route to gone" } } : { status: "connected", url: `ws://${params?.name}.test/ws`, token: `${params?.name}-token` });
         else if (method === "session.open") {
             opened.push({ url: this.url, id: params.id });
             reply({ seq: 0, epoch: "e", state: { id: params.id, cwd: "/srv/app", busy: false, interactions: [] }, turns: [{ id: `${params.id}-t`, status: "done", startedAt: 1, prompt: { text: "hi" }, blocks: [] }], agents: [] });
@@ -91,7 +104,7 @@ class ServerSocket extends Socket {
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
 
-const { start, rpc, app, activate, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey } = await import("../../gui/src/state/app");
+const { start, rpc, app, activate, connFor, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, warmLink, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey, machineLink } = await import("../../gui/src/state/app");
 const { folderPickerOpen } = await import("../../gui/src/state/ui");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
 try {
@@ -144,6 +157,79 @@ try {
     await rpc.call("fs.exists", { sessionId: "b1", paths: ["README.md"] } as never);
     await rpcFor("l1").call("fs.mentions", { cwd: "/srv/app", query: "rea" });
     assert.deepEqual(looked.map((l) => [l.method, l.url.includes("box") ? "box" : "here"]), [["fs.mentions", "box"], ["fs.exists", "box"], ["fs.mentions", "here"]]);
+
+    // First RPC sent on a fresh remote link when opening a session is session.open (never blocked behind models.list/settings.get).
+    const boxMethods = remoteMethods.filter((m) => m.url.includes("box")).map((m) => m.method);
+    assert.equal(boxMethods[0], "session.open", `session.open must be sent first on remote link, got: ${boxMethods.join(", ")}`);
+
+    // Opening an uncached second thread on an already-linked server also sends session.open before session.shown (S1).
+    upsertSession(summary("b-second", { machine: "box" }) as never);
+    const boxCallsBeforeSecond = remoteMethods.filter((m) => m.url.includes("box")).length;
+    await activate("b-second");
+    await settle();
+    const boxAfterSecond = remoteMethods.filter((m) => m.url.includes("box")).slice(boxCallsBeforeSecond).map((m) => m.method);
+    assert.equal(boxAfterSecond[0], "session.open", `second uncached remote open must send session.open before session.shown, got: ${boxAfterSecond.join(", ")}`);
+    assert.equal(boxAfterSecond.includes("session.shown"), true, "session.shown is sent after session.open");
+
+    // Pointerdown (warmFor(id, true)) starts opening immediately even right after hover (without waiting 120 ms).
+    upsertSession(summary("b-fast", { machine: "box" }) as never);
+    warmFor("b-fast");
+    await settle();
+    assert.equal(opened.filter((o) => o.id === "b-fast").length, 0, "hover waits before opening");
+    warmFor("b-fast", true);
+    await settle();
+    assert.equal(opened.filter((o) => o.id === "b-fast").length, 1, "pointerdown starts session.open immediately");
+
+    // Pre-warming a connected server opens its WS and loads models in the background without stealing another
+    // window's left terminal tabs (S4) or prematurely caching settings.get (S9). Speculative hover/pointerdown
+    // prefetches also leave left tabs alone until foreground navigation commits.
+    const oldWinKey = "a".repeat(32);
+    local.set("cavvy.terminals.left", JSON.stringify({ den: { [oldWinKey]: { saved: { tabs: [{ id: "t1", cwd: "/srv/app", number: 1, terminal: "term-1" }], next: 2, open: true }, at: Date.now() } } }));
+    warmLink("den");
+    await new Promise((r) => setTimeout(r, 20));
+    await settle();
+    const denWarmSock = Socket.instances.findLast((x) => (x as ServerSocket).url.includes("den")) as ServerSocket;
+    assert.equal(denWarmSock?.readyState, 1, "warmLink opens WS ahead of click");
+    assert.ok(local.get("cavvy.terminals.left")?.includes(oldWinKey), "background warmLink does not steal left terminal tabs");
+    assert.ok(!denWarmSock.protocols.includes(`window.${oldWinKey}`), "pre-warmed socket uses this window's own key");
+    const denBefore = remoteMethods.filter((m) => m.url.includes("den")).map((m) => m.method);
+    assert.ok(denBefore.includes("models.list"), `warmLink preloads models.list: ${denBefore.join(", ")}`);
+    assert.ok(!denBefore.includes("settings.get"), `warmLink does not prematurely cache settings.get: ${denBefore.join(", ")}`);
+    // Calling warmLink again when already open does not duplicate metadata calls.
+    warmLink("den");
+    await settle();
+    assert.equal(remoteMethods.filter((m) => m.url.includes("den") && m.method === "models.list").length, 1, "models.list not duplicated");
+    // Pointerdown prefetch on den opens the thread speculatively WITHOUT stealing left terminal tabs (S4).
+    upsertSession(summary("d1", { machine: "den" }) as never);
+    warmFor("d1", true);
+    await settle();
+    assert.ok(handleFor("d1"), "pointerdown prefetched d1");
+    assert.ok(local.get("cavvy.terminals.left")?.includes(oldWinKey), "speculative pointerdown prefetch does not steal left terminal tabs");
+    // Foreground activation on den claims the left tabs, reconnects under the inherited window key, and fetches fresh settings.get (S4, S9).
+    await activate("d1");
+    await settle();
+    const denActiveSock = Socket.instances.findLast((x) => (x as ServerSocket).url.includes("den")) as ServerSocket;
+    assert.notEqual(denActiveSock, denWarmSock, "foreground use reconnected after claiming left tabs");
+    assert.ok(denActiveSock.protocols.includes(`window.${oldWinKey}`), "claimed socket connects with inherited window key");
+    assert.equal(local.get("cavvy.terminals.left"), undefined, "left tabs claimed on foreground use");
+    assert.ok(remoteMethods.some((m) => m.url.includes("den") && m.method === "settings.get"), "foreground use fetches fresh settings.get");
+
+    // Pre-warming a server with no left tabs reuses the already-open pre-warmed socket with zero reconnect,
+    // sends session.open first, and fetches fresh settings.get afterward (S9).
+    warmLink("lab");
+    await new Promise((r) => setTimeout(r, 20));
+    await settle();
+    const labWarmSock = Socket.instances.findLast((x) => (x as ServerSocket).url.includes("lab")) as ServerSocket;
+    assert.equal(labWarmSock?.readyState, 1);
+    upsertSession(summary("lab1", { machine: "lab" }) as never);
+    const labCallsBeforeClick = remoteMethods.filter((m) => m.url.includes("lab")).length;
+    await activate("lab1");
+    await settle();
+    assert.equal(Socket.instances.findLast((x) => (x as ServerSocket).url.includes("lab")), labWarmSock, "reuses warm socket when no left tabs exist");
+    const labAfterClick = remoteMethods.filter((m) => m.url.includes("lab")).slice(labCallsBeforeClick).map((m) => m.method);
+    assert.equal(labAfterClick[0], "session.open", `session.open precedes settings.get on reused warm socket: ${labAfterClick.join(", ")}`);
+    assert.ok(labAfterClick.includes("settings.get"), "foreground open fetches fresh settings.get after session.open");
+    assert.equal(remoteMethods.filter((m) => m.url.includes("lab") && m.method === "models.list").length, 1);
 
     // And back: the window's own, at once (its handle kept), and box's still there for next time.
     lost = [];
@@ -277,6 +363,50 @@ try {
     await goHomeOn("gone");
     await settle();
     assert.deepEqual(switched, [["gone"]], "sent there, to be told why");
+
+    // S9 + S10: a speculatively-opened handle on a warm socket reconnecting does NOT prematurely cache settings.get;
+    // then clicking the project's New session (homeOnMachine) promotes the link (claiming left terminal tabs) so Home,
+    // machineLink, and session.create all share the new live socket and fetch fresh settings.get.
+    const podWinKey = "b".repeat(32);
+    local.set("cavvy.terminals.left", JSON.stringify({ pod: { [podWinKey]: { saved: { tabs: [{ id: "t2", cwd: "/srv/app", number: 1, terminal: "term-2" }], next: 2, open: true }, at: Date.now() } } }));
+    warmLink("pod");
+    await new Promise((r) => setTimeout(r, 20));
+    await settle();
+    upsertSession(summary("p1", { machine: "pod" }) as never);
+    warmFor("p1", true);
+    await settle();
+    assert.ok(handleFor("p1"), "speculatively prefetched p1");
+    const podWarmSock = Socket.instances.findLast((x) => (x as ServerSocket).url.includes("pod")) as ServerSocket;
+    podWarmSock.close();
+    const waitReady = Date.now() + 3000;
+    while (!handleFor("p1")!.ready() && Date.now() < waitReady) await new Promise((r) => setTimeout(r, 20));
+    await settle();
+    assert.equal(handleFor("p1")!.ready(), true, "warm socket reconnected and reopened p1");
+    assert.ok(!remoteMethods.some((m) => m.url.includes("pod") && m.method === "settings.get"), "warm reconnect does not fetch settings.get before foreground use");
+    assert.ok(local.get("cavvy.terminals.left")?.includes(podWinKey), "warm reconnect leaves left terminal tabs unclaimed");
+    const podMadeBefore = made.length;
+    holdNextSocketOpen = true;
+    newSession("/srv/app", { machine: "pod" });
+    assert.equal(homeOn(), "pod", "Home on pod immediately");
+    assert.equal(connFor(), "connecting", "S11: Home sees replacement socket is still connecting (not app.conn)");
+    assert.equal(local.get("cavvy.terminals.left"), undefined, "homeOnMachine promoted link and claimed left terminal tabs");
+    const podHomeLink = rpcFor(undefined);
+    assert.equal(await machineLink("pod"), podHomeLink, "Home and terminal panel share the promoted link");
+    await settle();
+    assert.equal(connFor(), "connecting", "replacement socket stays connecting until open");
+    assert.ok(releaseSocketOpen, "delayed replacement socket captured");
+    releaseSocketOpen!();
+    releaseSocketOpen = undefined;
+    await settle();
+    assert.equal(connFor(), "open", "S11: connFor() flips to open once replacement socket opens");
+    const podActiveSock = Socket.instances.findLast((x) => (x as ServerSocket).url.includes("pod")) as ServerSocket;
+    assert.ok(podActiveSock.protocols.includes(`window.${podWinKey}`), "promoted Home link connects with inherited window key");
+    assert.equal(podActiveSock.readyState, 1, "promoted Home link is open");
+    assert.ok(remoteMethods.some((m) => m.url.includes("pod") && m.method === "settings.get"), "foreground Home fetches fresh settings.get");
+    assert.ok(remoteMethods.some((m) => m.url.includes("pod") && m.method === "projects.recent"), "promoted Home loads projects.recent once open");
+    assert.ok(await send("hello pod"), "session.create succeeds on promoted Home link");
+    assert.equal(made.length, podMadeBefore + 1);
+    assert.ok(made.at(-1)!.url.includes("pod"), "new session created on pod");
 } catch (e) {
     console.error(e);
     process.exit(1);

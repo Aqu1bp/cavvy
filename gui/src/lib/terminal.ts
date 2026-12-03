@@ -168,20 +168,21 @@ export function keepOwnTabs(own: () => string, now = Date.now()) {
  * Before this window first reaches server `on`: the tabs a window that went left there (the latest to go), if this
  * one has none of its own there. Taken once: no other window gets them.
  */
-export function takeLeftTabs(on: string, own: () => string, now = Date.now()) {
-    if (!on || loadTabs(on).tabs.length) return;
+export function takeLeftTabs(on: string, own: () => string, now = Date.now()): boolean {
+    if (!on || loadTabs(on).tabs.length) return false;
     const left = readLeft(now);
     const mine = keyOn(on, own);
     const [key, entry] = Object.entries(left[on] ?? {}).filter(([k]) => k !== mine).sort((a, b) => b[1].at - a[1].at)[0] ?? [];
-    if (!key || !entry) return;
+    if (!key || !entry) return false;
     try {
         sessionStorage.setItem(`${KEY_FOR}.${on}`, key);
     } catch {
-        return;
+        return false;
     }
     saveTabs(entry.saved, on);
     delete left[on]![key];
     writeLeft(left);
+    return true;
 }
 
 /** As this window goes: its tabs on each server, with the key they're its under there. */

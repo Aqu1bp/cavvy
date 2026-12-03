@@ -1,33 +1,11 @@
-/** Delayed feedback with a minimum visible lifetime; superseded waits are released. */
+/** Delayed feedback: shows only after a wait, and clears at once when work finishes or is superseded. */
 export class DelayedPending {
     private timer?: ReturnType<typeof setTimeout>;
-    private shownAt?: number;
-    private release?: () => void;
-
-    constructor(private show: () => void, private now = () => performance.now()) {}
-
+    constructor(private show: () => void, private delayMs = 400) {}
     start() {
         this.cancel();
-        this.timer = setTimeout(() => {
-            this.shownAt = this.now();
-            this.show();
-        }, 400);
+        this.timer = setTimeout(this.show, this.delayMs);
     }
-
-    finish(): Promise<void> {
-        clearTimeout(this.timer);
-        const remaining = this.shownAt === undefined ? 0 : Math.max(0, 400 - (this.now() - this.shownAt));
-        if (!remaining) return Promise.resolve();
-        return new Promise((resolve) => {
-            this.release = resolve;
-            this.timer = setTimeout(() => { this.release = undefined; resolve(); }, remaining);
-        });
-    }
-
-    cancel() {
-        clearTimeout(this.timer);
-        this.release?.();
-        this.release = undefined;
-        this.shownAt = undefined;
-    }
+    finish() { this.cancel(); }
+    cancel() { clearTimeout(this.timer); }
 }

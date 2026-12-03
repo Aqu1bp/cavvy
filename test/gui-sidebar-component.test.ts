@@ -43,6 +43,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
     const [agentFocus, setAgentFocus] = solid.createSignal<string>();
     const [railSelection, setRailSelection] = solid.createSignal<railSelect.RailSelection>(railSelect.NO_SELECTION);
     const bulk = { settle: mock((_ids: readonly string[], _on: boolean) => Promise.resolve([] as string[])), archive: mock((_ids: readonly string[], _on: boolean) => Promise.resolve([] as string[])), deleteSessions: mock((_ids: readonly string[]) => Promise.resolve([] as string[])) };
+    const warmFor = mock((_id: string, _now?: boolean) => {});
     let reduced = false;
     const app = { get sessions() { return sessions(); }, get archived() { return archived(); }, get activeId() { return activeId(); }, projects: [], models: [], limits: {}, providers: [], get conn() { return conn(); }, get sessionsLoaded() { return sessionsLoaded(); }, get sessionsError() { return sessionsError(); } };
     const prefs = { get groupBy() { return groupBy(); }, get settledOpen() { return settledOpen(); }, get motion() { return motion(); }, get collapsedProjects() { return collapsedProjects(); }, get foldedDays() { return foldedDays(); }, get foldedRuns() { return foldedRuns(); } };
@@ -88,7 +89,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
         })),
         setPrefs: (key: string, value: any) => key === "groupBy" ? setGroupBy(value) : key === "collapsedProjects" ? setCollapsedProjects(value) : key === "foldedDays" ? setFoldedDays(value) : key === "foldedRuns" ? setFoldedRuns(value) : setSettledOpen(value),
         setSidebarOrder: (value: string[] | undefined) => { ids = value ?? []; }, now: () => 100000,
-        handleFor: () => undefined, limitsFor: () => ({}), providersFor: () => [], isUnread: () => true, activate: setActiveId, openWaiting: setActiveId, refreshSessions, reportError,
+        handleFor: () => undefined, limitsFor: () => ({}), providersFor: () => [], isUnread: () => true, activate: setActiveId, openWaiting: setActiveId, refreshSessions, reportError, warmFor,
         Menu: (p: any) => { menus.push(p); return solid.createMemo(() => p.open ? p.children : null); },
         besideInFront: () => undefined, inSplit: () => false, setDraggedSession() {}, SESSION_DRAG: "application/x-cavvy-session",
         isTauri: false, isDesktop: false, isElectron: false, machine: undefined, connNote: () => undefined, serversUi: () => new Promise(() => {}), mod: "⌘", os: "macos", toggleSidebar() {}, setPaletteOpen() {}, setSettingsTab() {}, shortcut: () => "⌘+K", keyText: (k: string) => k.replaceAll("+", ""), withShortcut: (label: string) => label,
@@ -105,7 +106,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
     const update = (id: string, patch: Partial<SessionSummary>) => setSessions((list) => list.map((s) => s.id === id ? { ...s, ...patch } : s));
     const flushFrames = () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(); } };
     const contextMenu = (row: any) => row.props.onContextMenu({ target: row.querySelector(), currentTarget: row, button: 2, clientX: 40, clientY: 60, preventDefault() {} });
-    return { extras, railSelection, setRailSelection, bulk, setSettingsTab, setAgentFocus, collapsedProjects, setCollapsedProjects, foldedDays, setFoldedDays, setSessionsError, refreshSessions, reportError, setSessionsLoaded, setConn, nodes, menus, descendants, contextMenu, nav, update, setGroupBy, setSettledOpen, setActiveId, setSessions, sessions, archived, setArchived, setMotion, animations,
+    return { extras, railSelection, setRailSelection, bulk, warmFor, setSettingsTab, setAgentFocus, collapsedProjects, setCollapsedProjects, foldedDays, setFoldedDays, setSessionsError, refreshSessions, reportError, setSessionsLoaded, setConn, nodes, menus, descendants, contextMenu, nav, update, setGroupBy, setSettledOpen, setActiveId, setSessions, sessions, archived, setArchived, setMotion, animations,
         resetEntryKeyReads: () => { entryKeyReads = 0; }, get entryKeyReads() { return entryKeyReads; },
         setReduced: (value: boolean) => { reduced = value; }, flushFrames, dispose, get ids() { return [...ids]; } };
 }
@@ -847,5 +848,31 @@ test("selection and folds: a Shift-click range skips a folded project's rows; fo
         expect(f.railSelection().ids).toEqual(order.filter((id) => Number(id) % 3 !== 1));
         heading(f, "/p/2").props.onClick();
         expect(f.railSelection().ids).toEqual(order.filter((id) => Number(id) % 3 === 0));
+    } finally { f.dispose(); }
+});
+
+test("pointerdown prefetches plain primary clicks without changing selection, skipping modifiers, secondary clicks, and touch", () => {
+    const f = fixture(4);
+    try {
+        const makeRow = (attr: string, id: string) => ({ getAttribute: (k: string) => (k === attr ? id : null), hasAttribute: (k: string) => k === attr });
+        const hitTarget = (attr: string, id: string) => ({
+            closest: (sel: string) => (sel === "button.srow-main" ? { closest: () => makeRow(attr, id) } : null),
+        });
+        const down = (extra: Record<string, unknown> = {}, attr = "data-session-id", id = "1") =>
+            f.nav.props.onPointerDown({ button: 0, pointerType: "mouse", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, target: hitTarget(attr, id), ...extra });
+        down({ button: 2 });
+        down({ pointerType: "touch" });
+        down({ metaKey: true });
+        down({ shiftKey: true });
+        // Clicking an action button outside button.srow-main does not prefetch.
+        f.nav.props.onPointerDown({ button: 0, pointerType: "mouse", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, target: { closest: () => null } });
+        expect(f.warmFor).not.toHaveBeenCalled();
+        down();
+        expect(f.warmFor).toHaveBeenCalledWith("1", true);
+        // Needs-you rows prefetch even with modifiers (matching click behavior).
+        down({ metaKey: true }, "data-needs-id", "2");
+        expect(f.warmFor).toHaveBeenCalledWith("2", true);
+        // Active session has not changed yet (drag-to-split and click-cancel stay intact).
+        expect(f.nodes.some((n) => n.props["aria-current"] === "page")).toBe(false);
     } finally { f.dispose(); }
 });

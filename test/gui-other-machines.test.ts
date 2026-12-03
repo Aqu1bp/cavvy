@@ -98,6 +98,8 @@ test("nothing of other machines is loaded or asked for unless this Cavvy has ser
     expect(others).toContain("seenRail.observe(rail, { childList: true });");
     expect(others).not.toContain("subtree");
     expect(others).not.toContain("setInterval");
+    expect(others).toContain("warmLink(m.name)");
+    expect(others).toContain("warmLink(m.name, false)");
 });
 
 test("a session that left with the whole list (its server said too much at once to say each) is still that server's: Undo of its delete goes there", () => {

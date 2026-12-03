@@ -16,6 +16,8 @@ export type LinkProblem = { status: Exclude<ConnectResult["status"], "connected"
 const links = new Map<string, Rpc>();
 /** The last time each couldn't be reached, until it is again. */
 const problems = new WeakMap<Rpc, LinkProblem>();
+/** Links started only by background pre-warming: left terminal tabs are claimed only on first foreground use. */
+const warmedLinks = new WeakSet<Rpc>();
 
 /** Opening a session over a link failed: why, and what servers.connect said if it was that. */
 export class LinkError extends Error {
@@ -42,11 +44,14 @@ function problemOf(name: string, r: Exclude<ConnectResult, { status: "connected"
  * disconnected on purpose stays so (lib/machines.ts asks the user before starting it), and one that can't be reached
  * is tried again, as the window's own connection is, until it can.
  */
-export function linkTo(name: string | undefined, via: Rpc, own: Rpc | undefined, heard: (e: Parameters<Parameters<Rpc["onEvent"]>[0]>[0], link: Rpc) => void): Rpc {
+export function linkTo(name: string | undefined, via: Rpc, own: Rpc | undefined, heard: (e: Parameters<Parameters<Rpc["onEvent"]>[0]>[0], link: Rpc) => void, warm = false): Rpc {
     if (name === undefined && own) return own;
     const key = name ?? "";
-    let link = links.get(key);
-    if (link) return link;
+    const link = links.get(key);
+    if (link) {
+        if (warm || !warmedLinks.delete(link) || !name || !takeLeftTabs(name, windowKey)) return link;
+        dropLink(name);
+    }
     /** A sign-in was given and hasn't opened anything yet: the next one asked for is a new one (a restart there, an expiry). */
     let unproven = false;
     const credentials = async (): Promise<Credentials | undefined> => {
@@ -62,9 +67,9 @@ export function linkTo(name: string | undefined, via: Rpc, own: Rpc | undefined,
         return { url: r.url, token: r.token };
     };
     // A server's shells left by a window that went are this window's now, under that window's key (lib/terminal.ts).
-    if (name) takeLeftTabs(name, windowKey);
-    link = new Rpc(credentials, name ? () => keyOn(name, windowKey) : windowKey);
-    const made = link;
+    if (!warm && name) takeLeftTabs(name, windowKey);
+    const made = new Rpc(credentials, name ? () => keyOn(name, windowKey) : windowKey);
+    if (warm) warmedLinks.add(made);
     made.retriesCredentials = true;
     made.onState((s) => { if (s === "open") unproven = false; });
     made.onEvent((e) => heard(e, made));
@@ -83,16 +88,15 @@ export function linkOf(name: string | undefined): Rpc | undefined {
     return links.get(name ?? "");
 }
 
-/** Every connection made to another machine. */
-export function allLinks(): Rpc[] {
-    return [...links.values()];
-}
+/** Whether `link` was opened only for background/speculative warming and has not been used in the foreground yet. */
+export const isWarmLink = (link: Rpc) => warmedLinks.has(link);
 
 /** Let go of the connection to that machine (nothing of it is open here, and it couldn't be reached). */
 export function dropLink(name: string | undefined) {
-    const link = links.get(name ?? "");
+    const key = name ?? "";
+    const link = links.get(key);
     if (!link) return;
-    links.delete(name ?? "");
+    links.delete(key);
     link.close();
 }
 

@@ -20,7 +20,7 @@ import { RpcError } from "../lib/rpc";
 import { orderSessions } from "../lib/session-order";
 import { prefs } from "../state/prefs";
 import { freeRail, splitActions } from "../state/ui";
-import { activate, app, forgetSession, leaveSession, markSeenAll, others, reportError, rpc, setApp, upsertSession } from "../state/app";
+import { activate, app, forgetSession, leaveSession, markSeenAll, others, reportError, rpc, setApp, upsertSession, warmLink } from "../state/app";
 
 /** The servers as this computer's Cavvy last described them, by name. */
 const servers = new Map<string, MachineOverview>();
@@ -231,6 +231,13 @@ function tell(ev: Extract<ServerEvent, { type: "servers.notify" }>) {
     void notify(`${ev.name ?? here}: ${ev.title}`, ev.body, open, { tag: `machine:${ev.name ?? ""}:${ev.sessionId}` });
 }
 
+/** Keep an idle WebSocket link warm for connected servers (and drop it if disconnected/stopped while unused). */
+function syncLink(m: MachineOverview) {
+    if (m.name === machine) return;
+    if (m.state === "connected") warmLink(m.name);
+    else if (m.state === "stopped" || m.state === "disconnected" || m.state === "removed") warmLink(m.name, false);
+}
+
 let started = false;
 
 /**
@@ -247,6 +254,7 @@ export function watchOthers(hereName: string) {
                 servers.set(m.name, m);
                 // Only of one that's connected: while it's being reached again, what it ran isn't forgotten.
                 if (m.state === "connected") serverBehind(m.name, m.behind);
+                syncLink(m);
             }
             relist();
         }, reportError);
@@ -267,6 +275,7 @@ export function watchOthers(hereName: string) {
         if (e.type === "servers.overview") {
             servers.set(e.machine.name, e.machine);
             if (e.machine.state === "connected") serverBehind(e.machine.name, e.machine.behind);
+            syncLink(e.machine);
             relist();
         } else if (e.type === "servers.session") {
             const m = servers.get(e.name);

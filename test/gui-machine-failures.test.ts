@@ -17,6 +17,14 @@ test("loaded again with another machine's session on screen, it opens from there
     expect(await run("reload")).toEqual({ code: 0, stdout: "", stderr: "" });
 }, 60_000);
 
+test("leaving a restoring remote session before its link connects does not fall back to local open", async () => {
+    expect(await run("reload-leave")).toEqual({ code: 0, stdout: "", stderr: "" });
+}, 60_000);
+
+test("focusing the other pane during split restore keeps the remote ahead open alive", async () => {
+    expect(await run("reload-split")).toEqual({ code: 0, stdout: "", stderr: "" });
+}, 60_000);
+
 test("a window on a server, one of this computer's sessions opened in it: the server's sessions still borrow this computer's simulator", async () => {
     expect(await run("lent")).toEqual({ code: 0, stdout: "", stderr: "" });
 }, 60_000);

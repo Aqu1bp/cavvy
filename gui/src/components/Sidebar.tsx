@@ -247,10 +247,12 @@ const draggable = (_s: SessionSummary, editing: boolean) => (!editing ? "true" :
 /** In a split, the one beside the session in view. */
 const beside = (id: string) => app.activeId !== id && inSplit(id);
 
+const ROW_SEL = "[data-session-id],[data-needs-id]";
+const rowOf = (t: EventTarget | null | undefined, sel = ROW_SEL) => (t as Element | null | undefined)?.closest?.(sel);
+const rowId = (row: Element | null | undefined) => row?.getAttribute("data-session-id") ?? row?.getAttribute("data-needs-id");
 /** A row's drag: the session it carries, for the stage to show where it would go. */
 function dragRow(e: DragEvent) {
-    const row = (e.target as HTMLElement | null)?.closest?.("[data-session-id], [data-needs-id]");
-    const id = row?.getAttribute("data-session-id") ?? row?.getAttribute("data-needs-id");
+    const id = rowId(rowOf(e.target));
     if (!id || !e.dataTransfer) return;
     e.dataTransfer.setData(SESSION_DRAG, id);
     e.dataTransfer.effectAllowed = "move";
@@ -725,7 +727,7 @@ export function Sidebar() {
         const target = e.target as HTMLElement | null;
         if (e.defaultPrevented || target?.closest?.("input, textarea, select, [contenteditable]")) return;
         // A row under Needs you acts on its session too; it only isn't where a Shift+arrow range runs.
-        const row = target?.closest?.<HTMLElement>("[data-session-id], [data-needs-id]");
+        const row = target?.closest?.<HTMLElement>(ROW_SEL);
         const pinned = row?.dataset.needsId;
         const focused = row?.dataset.sessionId ?? pinned;
         const bare = !e.metaKey && !e.ctrlKey && !e.altKey;
@@ -829,10 +831,14 @@ export function Sidebar() {
                 onPointerLeave={() => setHovered(false)}
                 // Another machine's session: connected to as the pointer comes to it (warmFor), not as it's clicked.
                 onPointerOver={(e) => {
-                    // A row in Needs you is marked as that one (data-needs-id).
-                    const row = (e.target as HTMLElement | null)?.closest?.("[data-session-id],[data-needs-id]");
-                    const id = row?.getAttribute("data-session-id") ?? row?.getAttribute("data-needs-id");
+                    const id = rowId(rowOf(e.target));
                     if (id) warmFor(id);
+                }}
+                onPointerDown={(e) => {
+                    if (e.button !== 0 || e.pointerType === "touch") return;
+                    const row = rowOf(rowOf(e.target, "button.srow-main"));
+                    const id = rowId(row);
+                    if (id && (row!.hasAttribute("data-needs-id") || !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey))) warmFor(id, true);
                 }}>
                 <For each={groupKeys()}>{(gkey) => {
                     const items = createMemo<string[]>((previous) => sameKeys(previous, groups().items.get(gkey) ?? []));

@@ -9,7 +9,7 @@ const mode = process.env.MODE ?? "main";
 let reloads = 0;
 const store = new Map<string, string>();
 // Loaded again while box's session was on screen: what the window kept of where it was.
-if (mode === "reload") store.set("cavvy.navigation", JSON.stringify({ activeId: "b1", homeCwd: "/srv/app", on: "box" }));
+if (mode === "reload" || mode === "reload-leave" || mode === "reload-split") store.set("cavvy.navigation", JSON.stringify({ activeId: "b1", homeCwd: "/srv/app", on: "box" }));
 // A window on box, on a Mac that lends box's sessions its simulators: one of this computer's sessions opened in it.
 if (mode === "lent") {
     store.set("cavvy.machine", "box");
@@ -34,9 +34,17 @@ Object.assign(globalThis, {
 const summary = (id: string, o: object = {}) => ({ id, cwd: "/srv/app", projectName: "app", title: id, createdAt: 1, updatedAt: 1, messages: 1, status: "idle", pinned: false, archived: false, settled: false, live: false, ...o });
 const snapshot = (id: string) => ({ seq: 0, epoch: "e", state: { id, cwd: "/srv/app", busy: false, interactions: [] }, turns: [{ id: `${id}-t`, status: "done", startedAt: 1, prompt: { text: "hi" }, blocks: [] }], agents: [] });
 
+/** Local sessions.list answers held back in reload mode to verify remote openAhead runs in parallel. */
+const heldLists: (() => void)[] = [];
+let holdLists = mode === "reload";
 /** What box's Cavvy can be asked for: reached, or why not; a held answer waits for `release`. */
-let reach: "ok" | "failed" | "hold" = "ok";
+let reach: "ok" | "failed" | "hold" = mode === "reload-leave" || mode === "reload-split" ? "hold" : "ok";
 let release: (() => void) | undefined;
+/** Reject or hold a specific session.open on box, or fail providers.list once (S5). */
+let failOpenId: string | undefined;
+let holdOpenId: string | undefined;
+let holdFailProviders: (() => void) | undefined;
+let holdNextProviders = false;
 /** Box's next connection is refused before it opens (a sign-in it no longer takes). */
 let refuseNext = false;
 /** Every call, by where it went. */
@@ -61,13 +69,19 @@ class ServerSocket extends Socket {
         const onBox = this.url.includes("box");
         calls.push({ on: onBox ? "box" : "here", method, params });
         if (method === "hello") reply({});
-        else if (method === "sessions.list") reply(params?.archived ? [] : onBox ? [summary("b1")] : [summary("l1")]);
+        else if (method === "sessions.list") {
+            const answer = () => reply(params?.archived ? [] : onBox ? [summary("b1")] : [summary("l1")]);
+            if (!onBox && holdLists) heldLists.push(answer);
+            else answer();
+        }
         else if (method === "servers.connect") {
             const answer = () => reply(reach === "failed" ? { status: "failed", problem: { message: "Can't reach box.example." } } : { status: "connected", url: "ws://box.test/ws", token: "box-token" });
             if (reach === "hold") release = answer;
             else answer();
         } else if (method === "session.open") {
             if (!onBox && params.id !== "l1") return fail("No such session", "not_found");
+            if (onBox && params.id === failOpenId) return fail("Busy", "in_use");
+            if (onBox && params.id === holdOpenId) return;
             reply(snapshot(params.id));
         } else if (method === "session.fork") reply(snapshot("f1"));
         // Box has no simulators, and only its own sessions; this computer (a Mac) has one.
@@ -77,7 +91,14 @@ class ServerSocket extends Socket {
         } else if (method === "offers.session") reply({ offered: true, asks: [] });
         else if (method === "offers.asking") reply([]);
         else if (method === "models.list") reply([]);
-        else if (method === "settings.get") reply({});
+        else if (method === "providers.list") {
+            if (onBox && holdNextProviders) {
+                holdNextProviders = false;
+                holdFailProviders = () => fail("temporary", "internal");
+                return;
+            }
+            reply([{ id: "claude-code", name: "Claude Code", kind: "agent", configured: true, requiresKey: false }]);
+        } else if (method === "settings.get") reply({});
         else reply(null);
     }
 }
@@ -93,7 +114,7 @@ const until = async (what: string, ok: () => boolean, ms = 5000) => {
 /** An event from box's Cavvy, as it would send it. */
 const fromBox = (event: unknown) => boxSockets().filter((s) => s.readyState === 1).forEach((s) => s.message({ event }));
 
-const { start, rpc, app, activate, handleFor, upsertSession, warmFor, connFor, forkSession, toasts, problemFor } = await import("../../gui/src/state/app");
+const { start, rpc, app, activate, openBeside, onScreen, handleFor, upsertSession, warmFor, warmLink, connFor, forkSession, toasts, problemFor } = await import("../../gui/src/state/app");
 const { sessionReadReady } = await import("../../gui/src/state/changes");
 const connects = () => calls.filter((c) => c.method === "servers.connect");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
@@ -122,12 +143,62 @@ try {
         assert.ok(lentTo("b1"), "box's session still borrows this computer's simulator");
         process.exit(0);
     }
+    if (mode === "reload-split") {
+        // S3: split restore keeps remote openAhead alive when focus moves to the other split pane while linkFor is pending.
+        onScreen.beside = () => ["b1", "l1"];
+        start();
+        await until("servers.connect held", () => Boolean(release));
+        await settle();
+        // Focus moves to the local pane while b1 remains in the split beside it, and the unfocused pane calls openBeside("b1").
+        await activate("l1");
+        const pane = openBeside("b1");
+        await settle();
+        reach = "ok";
+        release?.();
+        const h = await pane;
+        assert.equal(h.id, "b1");
+        assert.ok(handleFor("b1"), "unfocused split pane opened b1 on box without cancellation error");
+        assert.ok(!calls.some((c) => c.on === "here" && c.method === "session.open" && c.params.id === "b1"));
+        process.exit(0);
+    }
+    if (mode === "reload-leave") {
+        // S3: restore consumes remote openAhead, user leaves before linkFor settles -> must NOT fall through to local openFresh("b1").
+        start();
+        await until("servers.connect held", () => Boolean(release));
+        // Local sessions.list finished, restoreActiveSession() consumed ahead and is awaiting it.
+        await settle();
+        await activate("l1");
+        await settle();
+        assert.equal(app.activeId, "l1");
+        // Now release box's servers.connect: canceled openAhead must not send session.open("b1") to local rpc!
+        reach = "ok";
+        release?.();
+        await settle();
+        assert.ok(!calls.some((c) => c.on === "here" && c.method === "session.open" && c.params.id === "b1"), "canceled remote openAhead never falls through to local openFresh");
+        // Returning to b1 opens it cleanly on box.
+        upsertSession(summary("b1", { machine: "box" }) as never);
+        await activate("b1");
+        await settle();
+        assert.equal(app.activeId, "b1");
+        assert.ok(handleFor("b1"), "returning to b1 opens it on box");
+        assert.ok(!calls.some((c) => c.on === "here" && c.method === "session.open" && c.params.id === "b1"), "still never asked of this computer");
+        process.exit(0);
+    }
     if (mode === "reload") {
         start();
-        // Box's rows come later than the window's own (the servers code lists them): it's opened from box all the same.
-        await settle();
-        await until("box's session to open", () => app.activeId === "b1" && Boolean(handleFor("b1")));
+        // Remote openAhead starts connecting and opening box's session while local lists are still in flight.
+        await until("box's session to open ahead of local lists", () => app.activeId === "b1" && Boolean(handleFor("b1")));
+        assert.equal(app.sessionsLoaded, false, "opened before local sessions.list even answered");
+        // First RPC sent to box is session.open (never blocked behind models.list/settings.get).
+        assert.equal(calls.find((c) => c.on === "box")?.method, "session.open");
         assert.ok(!calls.some((c) => c.on === "here" && c.method === "session.open" && c.params.id === "b1"), "not asked of this computer");
+        holdLists = false;
+        for (const answer of heldLists.splice(0)) answer();
+        await settle();
+        assert.equal(app.sessionsLoaded, true);
+        assert.equal(app.activeId, "b1");
+        assert.equal(app.opening, undefined);
+        assert.equal(calls.filter((c) => c.on === "box" && c.method === "session.open").length, 1, "opened only once");
         assert.equal(reloads, 0);
         process.exit(0);
     }
@@ -138,17 +209,106 @@ try {
     listBox();
     await settle();
 
+    // Idle pre-warmed link: opens once, warms models (not settings), and if it later drops while nothing uses it, closes
+    // without polling servers.connect AND marks cached models stale so the replacement socket refreshes them (S5, S9).
+    reach = "ok";
+    warmLink("box");
+    await new Promise((r) => setTimeout(r, 20));
+    await settle();
+    assert.ok(boxSockets().some((s) => s.readyState === 1), "warmLink connected to box");
+    const modelsBeforeIdleDrop = calls.filter((c) => c.on === "box" && c.method === "models.list").length;
+    assert.equal(modelsBeforeIdleDrop, 1);
+    assert.equal(calls.filter((c) => c.on === "box" && c.method === "settings.get").length, 0, "warmLink does not prematurely cache settings.get");
+    const connectsBeforeIdleDrop = connects().length;
+    for (const s of boxSockets()) if (s.readyState === 1) s.close();
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(connects().length, connectsBeforeIdleDrop, "dropped idle pre-warmed link does not keep polling");
+
+    // S5: re-warming after drop refreshes models.list; if foreground activation completes while the warm
+    // providers.list is STILL PENDING and that warm request later fails, foreground automatically retries once.
+    holdNextProviders = true;
+    const providersBeforePartialFail = calls.filter((c) => c.on === "box" && c.method === "providers.list").length;
+    warmLink("box");
+    await new Promise((r) => setTimeout(r, 20));
+    await settle();
+    assert.equal(calls.filter((c) => c.on === "box" && c.method === "models.list").length, modelsBeforeIdleDrop + 1, "replacement link refreshes models.list");
+    assert.equal(calls.filter((c) => c.on === "box" && c.method === "providers.list").length, providersBeforePartialFail + 1, "warmLink started providers.list (still pending)");
+    assert.ok(holdFailProviders, "warm providers.list is pending");
+    upsertSession(summary("b-retry-meta", { machine: "box" }) as never);
+    await activate("b-retry-meta");
+    await settle();
+    // Foreground shares the pending warm batch without duplicating providers.list while in flight.
+    assert.equal(calls.filter((c) => c.on === "box" && c.method === "providers.list").length, providersBeforePartialFail + 1, "foreground shares pending warm batch");
+    // Now the warm providers.list rejects: foreground retries once automatically for the open thread.
+    const rejectWarm = holdFailProviders!;
+    holdFailProviders = undefined;
+    rejectWarm();
+    await settle();
+    assert.equal(calls.filter((c) => c.on === "box" && c.method === "providers.list").length, providersBeforePartialFail + 2, "foreground retried providers.list after pending warm batch failed");
+    await activate("l1");
+    await settle();
+    const { forgetSession } = await import("../../gui/src/state/app");
+    forgetSession("b-retry-meta");
+    await settle();
+
+    // S2 (drop during in-flight foreground session.open): remoteOpening suppresses onState cleanup while in flight,
+    // so openRemote's finally rechecks and drops the disconnected unused link once the open fails.
+    upsertSession(summary("b-drop", { machine: "box" }) as never);
+    holdOpenId = "b-drop";
+    const midDrop = activate("b-drop");
+    await until("b-drop session.open sent", () => calls.some((c) => c.on === "box" && c.method === "session.open" && c.params.id === "b-drop"));
+    const connectsBeforeMidDrop = connects().length;
+    for (const s of boxSockets()) if (s.readyState === 1) s.close();
+    await midDrop;
+    holdOpenId = undefined;
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(connects().length, connectsBeforeMidDrop, "socket dropped mid-open is cleaned up once open settles");
+    await activate("l1");
+    await settle();
+
+    // S2: a failed remote open/prefetch (no live handle on box) does NOT pin the link as in-use; dropping/stopping
+    // clears its stale route so it stops polling and a later click reconnects fresh.
+    warmLink("box");
+    await settle();
+    upsertSession(summary("b-fail", { machine: "box" }) as never);
+    failOpenId = "b-fail";
+    warmFor("b-fail", true);
+    await settle();
+    failOpenId = undefined;
+    assert.equal(handleFor("b-fail"), undefined);
+    const connectsBeforeFailDrop = connects().length;
+    for (const s of boxSockets()) if (s.readyState === 1) s.close();
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(connects().length, connectsBeforeFailDrop, "failed prefetch does not pin a dropped link");
+    // Reopening b-fail after the link dropped creates a fresh socket and succeeds (stale route cleared).
+    await activate("b-fail");
+    await settle();
+    assert.ok(handleFor("b-fail"), "stale route cleared so reopening connects on a fresh socket");
+    await activate("l1");
+    await settle();
+    // Clean up b-fail handle before the rest of the script tests warmLink drop & unreachable hover.
+    forgetSession("b-fail");
+    await settle();
+
+    // Unused pre-warmed link can be explicitly dropped (e.g. server stopped/disconnected).
+    warmLink("box");
+    await settle();
+    assert.ok(boxSockets().some((s) => s.readyState === 1));
+    warmLink("box", false);
+    assert.ok(boxSockets().every((s) => s.readyState !== 1), "warmLink(name, false) closes idle socket");
+
     // Pointed at while box can't be reached: asked as a connection trying again by itself (a server stopped on purpose
     // stays stopped), as the window's own link to box (this computer's Cavvy doesn't take the window to be on box),
     // and not kept trying.
     reach = "failed";
+    const connectsBeforeWarmFail = connects().length;
     warmFor("b1");
     await settle();
-    const asked = calls.filter((c) => c.method === "servers.connect");
+    const asked = calls.filter((c) => c.method === "servers.connect").slice(connectsBeforeWarmFail);
     assert.deepEqual(asked.map((c) => c.params), [{ name: "box", link: true, retry: true }]);
     // Let go of: not asked again by itself (a link kept for it would try every few seconds).
     await new Promise((r) => setTimeout(r, 1200));
-    assert.equal(connects().length, 1, "a machine only pointed at isn't kept trying");
+    assert.equal(connects().length, connectsBeforeWarmFail + 1, "a machine only pointed at isn't kept trying");
     // Then clicked, once box can be: it opens (it was hung for good, the failed connection kept).
     reach = "ok";
     await activate("b1");
@@ -167,7 +327,7 @@ try {
     assert.equal(connFor("l1"), "open");
     assert.equal(handleFor("b1")!.ready(), false);
     assert.equal(sessionReadReady(handleFor("b1")!), false, "its Changes wait for its connection");
-    await until("a try to reconnect", () => calls.filter((c) => c.method === "servers.connect").length > asked.length + 1);
+    await until("a try to reconnect", () => calls.filter((c) => c.method === "servers.connect").length > connectsBeforeWarmFail + asked.length + 1);
     assert.match(problemFor("b1")?.message ?? "", /Couldn't reach box/, "the banner says why");
     reach = "ok";
     await until("box's session back", () => handleFor("b1")!.ready() && connFor("b1") === "open", 15_000);

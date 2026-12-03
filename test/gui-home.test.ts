@@ -167,10 +167,10 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
     const cliProps: Record<string, any>[] = [];
     const Home = componentCode("Home", {
         node, Show, For, createSignal, onCleanup: stub, onMount: stub, React: { Fragment: "Fragment" },
-        createResource: () => [() => ({ needsTrust: o.needsTrust ?? [], askTrust: o.askTrust, git: true, branch: "main" }), { refetch: stub }],
+        createResource: () => [() => [`\n${o.cwd === undefined ? "/work/cavvy" : o.cwd}`, { needsTrust: o.needsTrust ?? [], askTrust: o.askTrust, git: true, branch: "main" }], { refetch: stub }],
         ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", FolderOpen: "FolderOpen", KeyRound: "KeyRound", Plug: "Plug", ShieldAlert: "ShieldAlert", Shield: "Shield", ShieldQuestion: "ShieldQuestion",
         app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
-        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
+        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), connFor: () => "open", homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
         createEffect: (fn: () => void) => fn(), isElectron: false, motionMs: () => 0, machine: undefined, serversUi: () => Promise.reject(new Error("not loaded here")),
@@ -312,6 +312,36 @@ test("a folder with nothing to protect, not yet trusted, is asked about in a row
     expect(bar(settings)).toBeUndefined();
 });
 
+test("Home waits for Home's own machine connection and ignores a previous folder's inspection while connecting", () => {
+    let conn = "connecting";
+    let source: (() => unknown) | undefined;
+    const recorded: unknown[] = [];
+    // Simulate Solid retaining the previous folder's resource value with loading=false when source returns false.
+    let value: unknown = ["\n/local/app", { needsTrust: [], git: true, branch: "main", ownWorktree: true, startMode: "bypassPermissions" }];
+    const Home = componentCode("Home", {
+        node, Show, For, createSignal, onCleanup: stub, onMount: stub, React: { Fragment: "Fragment" },
+        createResource: (src: () => unknown) => ((source = src), [Object.assign(() => value, { loading: false }), { refetch: stub, mutate: stub }]),
+        ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", FolderOpen: "FolderOpen", KeyRound: "KeyRound", Plug: "Plug", ShieldAlert: "ShieldAlert", Shield: "Shield", ShieldQuestion: "ShieldQuestion",
+        app: { conn: "open", homeCwd: "/srv/app", providers: [], projects: [], models: [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
+        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), connFor: () => conn, homeOn: () => "pod", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: (x: unknown) => void recorded.push(x), homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
+        noModel: () => false, createEffect: (fn: () => void) => fn(), isElectron: false, motionMs: () => 0, machine: undefined, serversUi: () => Promise.reject(new Error("not loaded")),
+        connectCli: stub, openProject: stub, trustAndContinue: stub, homeJumped: () => false, inspect: stub, inspectedBefore: () => undefined, forgetInspected: stub,
+        requestComposerFocus: stub, setSettingsTab: stub, homeHeld: () => false, setHomeHeld: stub,
+        ago: stub, basename: (p: string) => p.split("/").pop(), tildify: (p: string) => p, now: stub, isWindowShown: () => true,
+        document: { execCommand: () => false },
+        CliSessions: tagged("CliSessions"), Composer: tagged("Composer"), ErrorCards: tagged("ErrorCards"), Menu: tagged("Menu"), ProviderIcon: tagged("ProviderIcon"), WorktreePicker: tagged("WorktreePicker"),
+    }) as () => Element;
+    const whileConnecting = Home();
+    expect(source!()).toBe(false);
+    expect(recorded).toEqual([]);
+    expect(elements(whileConnecting, "WorktreePicker")).toHaveLength(0);
+    conn = "open";
+    expect(source!()).toEqual(["/srv/app", "pod", "pod\n/srv/app"]);
+    value = ["pod\n/srv/app", { needsTrust: [], git: false, ownWorktree: false, startMode: "default" }];
+    Home();
+    expect(recorded).toEqual([{ key: "pod\n/srv/app", own: false, mode: "default" }]);
+});
+
 test("Home shows the error cards over the composer, where a session has them", () => {
     const source = readFileSync(new URL("../gui/src/components/Home.tsx", import.meta.url), "utf8");
     const at = source.indexOf('<ErrorCards place="home" />');
@@ -327,7 +357,7 @@ function picker(cwd: string, listed: { path: string; on?: string; worktrees: unk
         node, Show, For, createSignal, React: { Fragment: "Fragment" },
         createResource: () => [Object.assign(() => listed, { loading }), { refetch: stub }],
         Check: "Check", ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", GitBranch: "GitBranch", GitPullRequest: "GitPullRequest", Plus: "Plus", Trash2: "Trash2", Spinner: "Spinner",
-        app: { conn: "open" }, homeOn: () => on, rpcFor: () => ({}), openGit: stub,
+        app: { conn: "open" }, connFor: () => "open", homeOn: () => on, rpcFor: () => ({}), openGit: stub,
         homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, homeMaking: () => Boolean(own.making), homeOwnOffered: () => Boolean(own.offered), homeOwnWorktree: () => Boolean(own.offered && own.chosen), setHomeDirect: stub,
         openProject: async (path: string) => void opened.push(path),
         requestComposerFocus: stub, tildify: (p: string) => p,

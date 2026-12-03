@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, lazy, Show } from "solid-js";
 import { Check, ChevronDown, FolderGit2, GitBranch, GitPullRequest, Plus, Trash2 } from "lucide-solid";
 import type { WorktreeInfo } from "@shared/protocol";
-import { app, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, rpcFor, setHomeDirect } from "../state/app";
+import { app, connFor, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, rpcFor, setHomeDirect } from "../state/app";
 import { openProject } from "../state/actions";
 import { openGit, requestComposerFocus } from "../state/ui";
 import { tildify } from "../lib/format";
@@ -25,7 +25,7 @@ export function WorktreePicker(p: { cwd: string; branch?: string }) {
     // Listed before it opens: the control shows whether this folder is the main checkout or a worktree of it.
     const [listing, { refetch }] = createResource(
         // Home's machine's (rpcFor): the same path on another machine is another folder.
-        () => app.conn === "open" && ([p.cwd, homeOn()] as const),
+        () => connFor() === "open" && ([p.cwd, homeOn()] as const),
         async ([path, on]): Promise<{ path: string; on?: string; worktrees: WorktreeInfo[]; error?: string }> => {
             try { return { path, on, worktrees: await rpcFor(undefined).call("projects.worktrees", { path }) }; }
             catch (e) { return { path, on, worktrees: [], error: e instanceof Error ? e.message : String(e) }; }

@@ -6,7 +6,7 @@
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Check, ChevronDown, FolderOpen, KeyRound, ShieldQuestion } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
-import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, trustRequest } from "../state/app";
+import { app, connFor, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, trustRequest } from "../state/app";
 import { chooseProject, connectCli, homeJumped, openProject, trustAndContinue } from "../state/actions";
 import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab } from "../state/ui";
 import { ago, basename, tildify } from "../lib/format";
@@ -58,19 +58,20 @@ export function Home() {
     const [pickerOpen, setPickerOpen] = createSignal(false);
     /** The project chip: the recent-projects menu opens by it. */
     const [pickerAnchor, setPickerAnchor] = createSignal<HTMLElement>();
+    const keyNow = () => (app.homeCwd ? homeKey(app.homeCwd, homeOn()) : undefined);
     const [inspected, { refetch: inspectAgain, mutate }] = createResource(
         // On Home's machine (another's, in a folder of its own).
-        () => (app.conn === "open" && app.homeCwd ? { path: app.homeCwd, on: homeOn() } : false),
-        ({ path, on }) => {
-            const fresh = inspect(rpcFor(undefined), on, path).catch((e) => {
-                if (app.conn === "open") reportError(e);
+        () => (connFor() === "open" && app.homeCwd ? ([app.homeCwd, homeOn(), keyNow()!] as const) : false),
+        ([path, on, key]) => {
+            const fresh = inspect(rpcFor(undefined), on, path).then((r) => [key, r] as const, (e) => {
+                if (keyNow() === key && connFor() === "open") reportError(e);
                 return undefined;
             });
             // Asked for before Home came here (state/home-ahead.ts): shown with the folder, and replaced by what's said now.
             const before = inspectedBefore(on, path);
             if (!before) return fresh;
-            void fresh.then((r) => r && app.homeCwd === path && homeOn() === on && mutate(r));
-            return before;
+            void fresh.then((r) => r && keyNow() === key && mutate(r));
+            return [key, before] as const;
         },
     );
     /** After trusting or not: what it says now, not what it said before. */
@@ -92,15 +93,18 @@ export function Home() {
             if (app.conn === "open" && app.hello && app.modelsLoaded && app.homeCwd && !inspected.loading) done();
         });
     }
-    // No folder (none chosen yet, or none on the machine Home came back to): what the last one was isn't this one's.
-    const info = () => (app.homeCwd ? inspected() : undefined);
+    // No folder, or a result from another folder/machine while this one connects: don't reuse it here.
+    const info = () => {
+        const cur = inspected();
+        return cur && cur[0] === keyNow() ? cur[1] : undefined;
+    };
     // Its server says a new session here can have a worktree of its own (an older one doesn't): the Branch row's default.
     // Known once inspected (a first message waits for it: state/actions.ts send).
     // Not known while the folder couldn't be inspected (asked again on reconnecting, or picking it again).
     createEffect(() => {
         const i = info();
-        if (inspected.loading || !app.homeCwd || !i) return;
-        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree), mode: i.startMode });
+        if (inspected.loading || !i) return;
+        setHomeInspected({ key: keyNow()!, own: !!i.ownWorktree, mode: i.startMode });
     });
     // The default mode, or whether Bypass can be chosen, changed in Settings, or the trust dialog was answered (a
     // message sent before the folder was trusted asks there): what the folder needs, and the mode a session here

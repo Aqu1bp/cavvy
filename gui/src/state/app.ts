@@ -9,7 +9,7 @@ import type { AgentRun, AgentsMore, AppUpdateInfo, GuiSettings, HelloResult, Per
 import { applyOp, fromWireLimits, fromWireState, type SessionView } from "@shared/timeline";
 import { servedKey } from "../lib/limits";
 import { Rpc, RpcError, type ConnectionState } from "../lib/rpc";
-import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
+import { dropLink, isWarmLink, LinkError, linkOf, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
 import { canReveal, credentials, focused, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
 import { prefs, setPrefs } from "./prefs";
 import { backgroundOf, COALESCE_MS, combineEnded, noticeRoute, tabOf, workTabFor } from "../lib/background";
@@ -69,10 +69,11 @@ rpc.route = (method, params) => {
  * What machine `id` is on: its row's, or (its row not listed yet, after a reload) the one the window was showing it
  * from (cavvy.navigation's `on`); else the window's own.
  */
+export const rowFor = (id: string | undefined) => (id ? app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id) : undefined);
 export function machineOf(id: string): string | undefined {
     // Opened here from another machine (a fork made there may not be listed yet).
     if (awayOn.has(id)) return awayOn.get(id) || undefined;
-    const at = [...app.sessions, ...app.archived].find((s) => s.id === id);
+    const at = rowFor(id);
     if (at) return at.machine;
     if (restoredOn.has(id)) return restoredOn.get(id) || undefined;
     return machine;
@@ -92,8 +93,12 @@ function machineProjectsAgain(on: string, link: Rpc): Promise<unknown> {
 }
 /** Each other machine's settings, for Home on it: the model, effort and permission mode a session made there starts with. */
 const [machineSettings, setMachineSettings] = createStore<Record<string, GuiSettings>>({});
+/** Per-link metadata state: `modelsBatch` resolves `true` when models/providers/limits all succeeded; `settingsOn` marks fresh settings. */
+const modelsBatch = new WeakMap<Rpc, Promise<boolean>>();
+const settingsOn = new WeakSet<Rpc>();
 function machineSettingsAgain(on: string, link: Rpc): Promise<unknown> {
-    return link.call("settings.get", {}).then((s) => setMachineSettings(on, reconcile(s)), () => undefined);
+    settingsOn.add(link);
+    return link.call("settings.get", {}).then((s) => setMachineSettings(on, reconcile(s)), () => void settingsOn.delete(link));
 }
 /** The other machine Home is on, while it's shown in that machine's folder ("" this computer, in a window on a server). */
 export function homeOn(): string | undefined {
@@ -106,10 +111,10 @@ export function homeOn(): string | undefined {
  */
 export function homeOnMachine(on: string, cwd: string): boolean {
     const id = [...awayOn].find(([k, m]) => m === on && away.has(k))?.[0];
-    // Or Home's own, when it's there already (another of its projects picked on Home).
-    const link = id !== undefined ? away.get(id) : homeAway()?.on === on ? homeAway()!.link : undefined;
-    if (!link) return false;
-    homeOnLink(on, cwd, link);
+    const h = homeAway();
+    const found = id !== undefined ? away.get(id) : h?.on === on ? h.link : undefined;
+    if (!found) return false;
+    homeOnLink(on, cwd, promoteLink(on || undefined) ?? found);
     return true;
 }
 /** Home in `cwd` on `on`, over `link` (linkFor's): what it shows of that machine is asked for again behind it. */
@@ -119,9 +124,8 @@ export function homeOnLink(on: string, cwd: string, link: Rpc) {
         setApp("homeCwd", cwd);
         setApp("activeId", undefined);
     });
-    if (!(on in machineSettings)) machineSettingsAgain(on, link);
-    machineProjectsAgain(on, link);
-    if (!(on in machineModels)) machineModelsAgain(on, link);
+    ensureMachineMeta(on, link);
+    if (link.state === "open") void machineProjectsAgain(on, link);
 }
 /**
  * `pick` taken up on machine `on` (undefined: the window's own), over `link`, once its settings and models are in:
@@ -215,15 +219,12 @@ export function homeCwdAfter(id: string): string | undefined {
 }
 /** The folder Home goes to from a session: the project it was started from, for one in a worktree Cavvy made it there. */
 export function homeFolderOf(id: string, cwd: string): string {
-    return (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.from ?? cwd;
+    return rowFor(id)?.from ?? cwd;
 }
 /** A session made on another machine from one of its sessions opened here (a fork, a plan carried out, a side chat): on there too. */
 export function sameMachine(from: string, made: string) {
     const link = away.get(from);
-    if (!link || away.get(made) === link) return;
-    away.set(made, link);
-    awayOn.set(made, awayOn.get(from)!);
-    setAwayCount((n) => n + 1);
+    if (link) attachLink(made, awayOn.get(from), link);
 }
 /** The last row the pointer came to (warmFor): coming to it again asks nothing more. */
 let warmed: string | undefined;
@@ -236,37 +237,22 @@ const WARM_OPEN_MS = 120;
  * network, the session itself is fetched too once the pointer rests there: the click shows it at once, where it waited
  * a round trip and its turns (on a phone's link, a second and more).
  */
-export function warmFor(id: string) {
-    if (id === warmed) return;
+export function warmFor(id: string, now = false) {
+    if (!now && id === warmed) return;
     warmed = id;
     clearTimeout(warmTimer);
-    if (handles.has(id) || openingNow.has(id)) return;
-    const at = app.sessions.find((s) => s.id === id);
+    const busy = () => handles.has(id) || openingNow.has(id);
+    if (busy()) return;
+    const at = rowFor(id);
     if (!at) return;
-    const elsewhere = at.machine !== machine;
     const on = at.machine;
-    const reached =
-        elsewhere && !away.has(id)
-            ? linkFor(on).then(
-                  () => true,
-                  () => {
-                      // Not reached: it isn't kept trying for a row only pointed at. A click tries again, and says why.
-                      if (![...awayOn.values()].includes(on ?? "") && !heldLinks.has(on ?? "")) dropLink(on);
-                      return false;
-                  },
-              )
-            : Promise.resolve(true);
+    const elsewhere = on !== machine;
+    const warmOpen = () => void openRemote(id, on, true).catch(() => undefined);
+    if (now) return warmOpen();
     // This window's own, on this computer: opened as quickly when it's clicked.
     if (!elsewhere && !overLink(id)) return;
-    warmTimer = setTimeout(
-        () =>
-            void reached.then((ok) => {
-                if (!ok || warmed !== id || handles.has(id)) return;
-                // Failing here says nothing: the click asks again, and says why.
-                void (elsewhere ? openBeside(id) : openSession(id)).catch(() => undefined);
-            }),
-        WARM_OPEN_MS,
-    );
+    const reached = elsewhere && !away.has(id) ? linkFor(on, true).catch(() => dropUnused(on)) : Promise.resolve(1);
+    warmTimer = setTimeout(() => void reached.then((ok) => ok && warmed === id && !busy() && warmOpen()), WARM_OPEN_MS);
 }
 
 /** Whether Finder can show `sessionId`'s files: they're on this computer, and so is the window. */
@@ -285,7 +271,23 @@ export function modelsFor(sessionId: string | undefined): ProviderModels[] {
 }
 /** That machine's models asked for again (`refresh`: from its providers, as Refresh asks). */
 function machineModelsAgain(on: string, link: Rpc, refresh = false): Promise<unknown> {
-    return Promise.all([link.call("models.list", { refresh }).then((m) => setMachineModels(on, reconcile(m, { key: "provider" })), () => undefined), machineProvidersAgain(on, link)]);
+    let ok = true;
+    const fail = () => { ok = false; };
+    const p: Promise<boolean> = Promise.all([
+        link.call("models.list", { refresh }).then((m) => setMachineModels(on, reconcile(m, { key: "provider" })), fail),
+        link.call("providers.list", {}).then((p) => setMachineProviders(on, reconcile(p, { key: "id" })), fail),
+        link.call("limits.get", {}).then((l) => Array.isArray(l) && setMachineLimits(on, reconcile(Object.fromEntries(l.map((x) => [planLimitKey(x.provider, x.accountId), fromWireLimits(x)])))), fail),
+    ]).then(() => (ok || (modelsBatch.get(link) === p && modelsBatch.delete(link)), ok));
+    modelsBatch.set(link, p);
+    return p;
+}
+function ensureMachineMeta(on: string, link: Rpc | undefined, withSettings = true) {
+    if (link?.state !== "open") return;
+    const going = modelsBatch.get(link);
+    if (!going) void machineModelsAgain(on, link);
+    if (!withSettings) return;
+    if (going) void going.then((ok) => !ok && ensureMachineMeta(on, link, false));
+    if (!settingsOn.has(link)) void machineSettingsAgain(on, link);
 }
 /** Each other machine's providers, as its Cavvy lists them: its CLIs' accounts, for its sessions opened in this window (providersFor). */
 const [machineProviders, setMachineProviders] = createStore<Record<string, ProviderInfo[]>>({});
@@ -293,11 +295,6 @@ const [machineProviders, setMachineProviders] = createStore<Record<string, Provi
 export function providersFor(sessionId: string | undefined): ProviderInfo[] {
     const on = awayMachine(sessionId);
     return on === undefined ? app.providers : (machineProviders[on] ?? []);
-}
-function machineProvidersAgain(on: string, link: Rpc): Promise<unknown> {
-    const listed = link.call("providers.list", {}).then((p) => setMachineProviders(on, reconcile(p, { key: "id" })), () => undefined);
-    void link.call("limits.get", {}).then((l) => Array.isArray(l) && setMachineLimits(on, reconcile(Object.fromEntries(l.map((x) => [planLimitKey(x.provider, x.accountId), fromWireLimits(x)])))), () => undefined);
-    return listed;
 }
 /** Each other machine's plan limits, as its Cavvy knows them: its accounts are its own ("Default" there isn't this computer's). */
 const [machineLimits, setMachineLimits] = createStore<Record<string, Record<string, PlanLimits>>>({});
@@ -328,7 +325,7 @@ export function problemFor(sessionId: string | undefined): (LinkProblem & { mach
     return issue && { ...issue, machine: on! };
 }
 /** The state of the connection `sessionId` is shown over: its machine's, or the window's own. */
-export function connFor(sessionId: string | undefined): ConnectionState {
+export function connFor(sessionId?: string): ConnectionState {
     return connOn(awayMachine(sessionId));
 }
 /** The state of the connection to machine `on` (awayMachine's names; undefined: the window's own). */
@@ -358,14 +355,27 @@ function tellShown() {
     const shown = id === undefined ? [] : [id, ...onScreen.beside().filter((x) => x !== id)];
     // One not linked yet is the window's only if it's on the window's machine.
     const on = (link: Rpc) => shown.find((x) => (away.get(x) ?? ((machineOf(x) ?? "") === (machine ?? "") ? rpc : undefined)) === link);
+    const openingOn = app.opening && !app.opening.error ? machineOf(app.opening.id) : machine;
+    const skip = openingOn !== machine ? linkOf(openingOn) : undefined;
     if (app.conn === "open") void rpc.call("session.shown", { id: on(rpc) }).catch(() => undefined);
-    for (const link of new Set([...allLinks(), ...away.values()])) if (link.state === "open") void link.call("session.shown", { id: on(link) }).catch(() => undefined);
+    for (const link of new Set(away.values())) if (link.state === "open" && link !== skip) void link.call("session.shown", { id: on(link) }).catch(() => undefined);
 }
 /** Connections already listened to: what each says of its sessions comes to the window's handling of its own. */
 const heard = new WeakSet<Rpc>();
 
 /** Machines whose connection a terminal panel holds (machineLink): kept, though none of their sessions is open here. */
 const heldLinks = new Set<string>();
+/** Machines with a session open starting or in flight: background warm-up defers metadata so `session.open` goes first. */
+const remoteOpening = new Map<string, number>();
+const linkInUse = (on: string) => heldLinks.has(on) || homeAway()?.on === on || remoteOpening.has(on) || [...handles.keys()].some((id) => awayOn.get(id) === on);
+function dropUnused(name: string | undefined, expected?: Rpc, onlyDown = false) {
+    const cur = linkOf(name);
+    if (!cur || (expected && cur !== expected) || (onlyDown && (cur.state === "open" || cur.state === "connecting")) || linkInUse(name ?? "")) return;
+    dropLink(name);
+    const before = away.size;
+    for (const [id, l] of away) if (l === cur) (away.delete(id), awayOn.delete(id));
+    if (away.size !== before) setAwayCount((n) => n + 1);
+}
 
 /**
  * The connection to machine `on` (awayMachine's names: "" this computer, in a window on a server), made if it isn't,
@@ -376,23 +386,30 @@ export function machineLink(on: string): Promise<Rpc> {
     return linkMade(on || undefined);
 }
 
-/** The connection to `name`'s Cavvy started now, not waited on: about to be picked from the list of machines. */
-export function warmLink(name: string | undefined) {
-    void linkMade(name).catch(() => undefined);
+/**
+ * Start (`up = true`) or drop if unused (`up = false`) a pre-warmed connection to `name`'s Cavvy ahead of any click.
+ * Once open, its models and settings load in the background unless a session on it is already opening.
+ */
+export function warmLink(name: string | undefined, up = true) {
+    if (!up) return dropUnused(name);
+    const on = name ?? "";
+    void linkMade(name, true)
+        .then((link) => opened(link, name).then(() => setTimeout(() => !remoteOpening.has(on) && ensureMachineMeta(on, link, false), 0), () => dropUnused(name, link)))
+        .catch(() => undefined);
 }
 
 /** Connected to `name`'s Cavvy (undefined: this computer's), to open a session of it in this window. */
-export async function linkFor(name: string | undefined): Promise<Rpc> {
-    const link = await linkMade(name);
+export async function linkFor(name: string | undefined, warm = false): Promise<Rpc> {
+    const link = await linkMade(name, warm);
     await opened(link, name);
     return link;
 }
 
-/** The connection to `name`'s Cavvy, made and listened to if it isn't: not waited on. */
-async function linkMade(name: string | undefined): Promise<Rpc> {
-    // This computer's Cavvy says where a server's is. In a window on a server it's another connection of the window's.
-    const home = machine ? (await import("../lib/machines")).home : undefined;
+/** Cached `home` RPC from `lib/machines` once loaded, so foreground link promotion can run synchronously. */
+let homeLink: Rpc | undefined;
+function linkSync(name: string | undefined, home: Rpc | undefined, warm: boolean): Rpc {
     const on = name ?? "";
+    const prev = linkOf(name);
     const theirs = (e: ServerEvent, from: Rpc) => {
         const sessionId = (e as { sessionId?: unknown }).sessionId;
         // As if heard on the window's own connection: what listens there (onEvent, the browser's state) has it.
@@ -404,7 +421,12 @@ async function linkMade(name: string | undefined): Promise<Rpc> {
         // Its accounts' limits, as they move: for the meter of its sessions here.
         else if (e.type === "limits" && on in machineLimits) setMachineLimits(on, planLimitKey(e.limits.provider, e.limits.accountId), reconcile(fromWireLimits(e.limits)));
     };
-    const link = linkTo(name, home ?? rpc, home, theirs);
+    const link = linkTo(name, home ?? rpc, home, theirs, warm);
+    if (prev && prev !== link) {
+        for (const [sid, l] of away) if (l === prev) (away.set(sid, link), openingNow.delete(sid), handles.get(sid)?.setReady(false));
+        if (homeAway()?.link === prev) setHomeAway((h) => h && { ...h, link });
+        setAwayCount((n) => n + 1);
+    }
     if (!heard.has(link)) {
         heard.add(link);
         // A reply overdue on it is said as one on the window's own is.
@@ -414,18 +436,41 @@ async function linkMade(name: string | undefined): Promise<Rpc> {
         setLinkStates(on, link.state);
         // Dropped and back: its sessions here have what they missed (session.open's since), as the window's own do.
         link.onState((s) => {
+            const cur = linkOf(name);
+            if (cur && cur !== link) return;
             batch(() => {
                 setLinkStates(on, s);
                 setLinkIssues(on, s === "open" ? undefined : linkProblem(link));
             });
             const mine = [...handles.values()].filter((h) => away.get(h.id) === link);
-            if (s !== "open") return void mine.forEach((h) => h.setReady(false));
-            void Promise.all(mine.map((h) => reopen(h)));
-            if (mine.length && on in machineModels) machineModelsAgain(on, link);
-            tellShown();
+            if (s !== "open") {
+                modelsBatch.delete(link);
+                settingsOn.delete(link);
+                mine.forEach((h) => h.setReady(false));
+                // An idle pre-warmed link that dropped doesn't keep polling servers.connect on its own.
+                if (s !== "connecting") queueMicrotask(() => dropUnused(name, link, true));
+                return;
+            }
+            const fg = !isWarmLink(link);
+            const onHome = homeAway()?.link === link;
+            if (mine.length || onHome) {
+                void Promise.all(mine.map(reopen)).finally(() => (ensureMachineMeta(on, link, fg), fg && tellShown(), onHome && machineProjectsAgain(on, link)));
+            }
         });
     }
     return link;
+}
+
+/** Promote a pre-warmed link to foreground use synchronously (claiming left terminal tabs and rebinding prefetched routes if needed). */
+function promoteLink(name: string | undefined): Rpc | undefined {
+    return name !== machine && linkOf(name) ? linkSync(name, homeLink, false) : undefined;
+}
+
+/** The connection to `name`'s Cavvy, made and listened to if it isn't: not waited on. */
+async function linkMade(name: string | undefined, warm = false): Promise<Rpc> {
+    // This computer's Cavvy says where a server's is. In a window on a server it's another connection of the window's.
+    if (machine && !homeLink) homeLink = (await import("../lib/machines")).home;
+    return linkSync(name, homeLink, warm);
 }
 rpc.retriesCredentials = isDesktop;
 
@@ -1115,15 +1160,21 @@ export function openSession(id: string): Promise<SessionHandle> {
     return opened;
 }
 
+const wanted = (id: string) => app.activeId === id || onScreen.beside().includes(id);
+
 async function openNow(id: string): Promise<SessionHandle> {
     // Asked for already, with the lists (openAhead): that answer, whatever it was.
     const early = aheadFor(id);
     if (early) {
         ahead = undefined;
         const taken = await early;
+        // Superseded while awaiting a remote link: never fall through to local openFresh().
+        if (!taken && !wanted(id)) throw new Error();
         // Let go since (the server had it opened again, and that was refused): it's asked for anew.
-        if (handles.get(id) === taken) return taken;
+        if (taken && handles.get(id) === taken) return taken;
     }
+    const on = machineOf(id);
+    if (on !== machine && !away.has(id)) attachLink(id, on, await linkFor(on));
     return adopt(await openFresh(id));
 }
 
@@ -1137,17 +1188,62 @@ async function openNow(id: string): Promise<SessionHandle> {
  * The answer belongs to the connection that asked: one from before a reconnect, or left over from a start that
  * failed, is nobody's.
  */
-let ahead: { id: string; connection: number; opened: Promise<SessionHandle> } | undefined;
+async function openRemote(
+    id: string,
+    on: string | undefined,
+    warm = false,
+    ok = () => true,
+    open: () => Promise<SessionHandle> = () => openSession(id),
+    beforeMeta?: (h: SessionHandle) => void,
+): Promise<SessionHandle | undefined> {
+    const k = on !== machine ? (on ?? "") : undefined;
+    if (k !== undefined) remoteOpening.set(k, (remoteOpening.get(k) ?? 0) + 1);
+    try {
+        if (k !== undefined && !aheadFor(id) && away.get(id)?.state !== "open") {
+            const link = await linkFor(on, warm);
+            if (!ok()) return undefined;
+            attachLink(id, on, link);
+        }
+        const h = await open();
+        if (!ok()) return undefined;
+        beforeMeta?.(h);
+        const attached = away.get(id);
+        if (attached) {
+            ensureMachineMeta(k!, attached, !warm);
+            if (!warm) tellShown();
+        }
+        return h;
+    } finally {
+        if (k !== undefined) {
+            const n = remoteOpening.get(k)! - 1;
+            if (n) remoteOpening.set(k, n);
+            else (remoteOpening.delete(k), dropUnused(on, undefined, true));
+        }
+    }
+}
+
+let ahead: { id: string; connection: number; opened: Promise<SessionHandle | undefined> } | undefined;
 const aheadFor = (id: string | undefined) => (ahead && ahead.id === id && ahead.connection === connectionVersion ? ahead.opened : undefined);
 function openAhead() {
     ahead = undefined;
     const id = app.activeId;
-    // Another machine's is opened over a connection of its own (activate).
-    if (!id || handles.has(id) || machineOf(id) !== machine) return;
-    const opened = openFresh(id).then(adopt);
+    if (!id || handles.has(id)) return;
+    const on = machineOf(id);
+    const conn = connectionVersion;
+    const opened = openRemote(
+        id,
+        on,
+        false,
+        () => {
+            if (conn === connectionVersion && wanted(id)) return true;
+            if (ahead?.id === id && ahead.connection === conn) ahead = undefined;
+            return false;
+        },
+        () => openFresh(id).then(adopt),
+    );
     // Its failure is restoreActiveSession's to show.
     opened.catch(() => undefined);
-    ahead = { id, connection: connectionVersion, opened };
+    ahead = { id, connection: conn, opened };
 }
 
 /**
@@ -1475,11 +1571,7 @@ export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { 
     // From Home on another machine: made there, and opened here as one of its sessions is.
     const { there, mode } = at;
     const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}) });
-    if (there) {
-        away.set(snap.state.id, there.link);
-        awayOn.set(snap.state.id, there.on);
-        setAwayCount((n) => n + 1);
-    }
+    if (there) attachLink(snap.state.id, there.on, there.link);
     return adopt(snap);
 }
 
@@ -1504,7 +1596,7 @@ export async function forkSession(id: string, at: { index: number; text: string;
     sameMachine(id, snap.state.id);
     const h = adopt(snap);
     // Its row too, selected as it's shown, until the server lists it: the original's, as the fork starts.
-    const o = snap.making ? [...app.sessions, ...app.archived].find((s) => s.id === id) : undefined;
+    const o = snap.making ? rowFor(id) : undefined;
     if (o && !upsertsDue.has(h.id) && !app.sessions.some((s) => s.id === h.id)) {
         const { run: _r, waitingKind: _w, turnStartedAt: _t, ...kept } = o;
         upsertSession({ ...kept, id: h.id, title: snap.state.title ?? o.title, createdAt: snap.state.createdAt, updatedAt: Date.now(), status: "idle", pinned: false, archived: false, settled: false, live: true, making: true });
@@ -1550,14 +1642,19 @@ function slowOn(conn: Rpc, slow: boolean) {
     setApp("slowRequest", slowConns.size > 0);
 }
 
+/** Route `id`'s RPCs over `link` to machine `on` without firing metadata calls ahead of `session.open`. */
+function attachLink(id: string, on: string | undefined, link: Rpc) {
+    const key = on ?? "";
+    if (away.get(id) === link && awayOn.get(id) === key) return;
+    away.set(id, link);
+    awayOn.set(id, key);
+    setAwayCount((n) => n + 1);
+}
+
 /** `id`, a session of machine `on`'s, is opened here over `link` from now on. */
 function linked(id: string, on: string | undefined, link: Rpc) {
-    away.set(id, link);
-    awayOn.set(id, on ?? "");
-    setAwayCount((n) => n + 1);
-    if (!((on ?? "") in machineModels)) machineModelsAgain(on ?? "", link);
-    // And its settings: Home on it (a new session from this one) starts with them.
-    if (!((on ?? "") in machineSettings)) machineSettingsAgain(on ?? "", link);
+    attachLink(id, on, link);
+    ensureMachineMeta(on ?? "", link);
     tellShown();
 }
 
@@ -1565,10 +1662,10 @@ function linked(id: string, on: string | undefined, link: Rpc) {
  * Opens a session without showing it in the main view (the one beside it in a split, Panes): one of another
  * machine's over the connection to it, made first if it isn't.
  */
-export async function openBeside(id: string): Promise<SessionHandle> {
+export function openBeside(id: string): Promise<SessionHandle> {
     const on = machineOf(id);
-    if (on !== machine && !away.has(id)) linked(id, on, await linkFor(on));
-    return openSession(id);
+    promoteLink(on);
+    return openRemote(id, on) as Promise<SessionHandle>;
 }
 
 /** Show a session in the main view. Select immediately; only the newest request may finish navigation. */
@@ -1576,22 +1673,27 @@ export async function activate(id: string | undefined, cwd?: string) {
     // One on another machine: opened here, over a connection to that machine's Cavvy (linkFor), as one of the window's
     // own is. (The window went there instead, loading again: 0.5-0.8 s each way, its sessions opened afresh each time.)
     const on = id ? machineOf(id) : machine;
-    const elsewhere = id !== undefined && on !== machine && !away.has(id);
     if (jumpTarget() && jumpTarget()!.sessionId !== id) setJumpTarget(undefined);
     if (id !== app.activeId) setFindOpen(false);
     pending.cancel();
     const version = ++openingVersion;
+    if (id) promoteLink(on);
+    const show = (h: SessionHandle) => {
+        pending.finish();
+        batch(() => {
+            setApp("activeId", h.id);
+            setApp("opening", undefined);
+            if (h.view.state.cwd) setApp("homeCwd", homeFolderOf(h.id, h.view.state.cwd));
+            markSeen(h.id);
+        });
+    };
     const cached = id ? handles.get(id) : undefined;
     if (cached) {
         // Preserve the mounted view (pagination, scroll, drafts) when picking it again.
         // Cached navigation never needs a loading screen, even for another session.
         cached.lastUsed = Date.now();
-        batch(() => {
-            setApp("activeId", id);
-            setApp("opening", undefined);
-            if (cached.view.state.cwd) setApp("homeCwd", homeFolderOf(cached.id, cached.view.state.cwd));
-            markSeen(cached.id);
-        });
+        show(cached);
+        ensureMachineMeta(awayOn.get(cached.id)!, away.get(cached.id));
         return;
     }
     const connection = openingConnection = connectionVersion;
@@ -1602,7 +1704,7 @@ export async function activate(id: string | undefined, cwd?: string) {
     batch(() => {
         setApp("activeId", id);
         setApp("opening", id ? { id, visible: false, error: undefined } : undefined);
-        const row = app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id);
+        const row = rowFor(id);
         const where = row?.from ?? row?.cwd ?? cwd;
         if (where) setApp("homeCwd", where);
     });
@@ -1611,24 +1713,10 @@ export async function activate(id: string | undefined, cwd?: string) {
     const current = () => version === openingVersion && connection === connectionVersion && app.activeId === id && app.homeCwd === project;
     pending.start();
     try {
-        if (elsewhere) {
-            const link = await linkFor(on);
-            if (!current()) return;
-            linked(id, on, link);
-        }
-        const h = await openSession(id);
-        if (!current()) return;
-        await pending.finish();
-        if (!current()) return;
-        batch(() => {
-            setApp("opening", undefined);
-            if (h.view.state.cwd) setApp("homeCwd", homeFolderOf(id, h.view.state.cwd));
-            markSeen(id);
-        });
+        await openRemote(id, on, false, current, undefined, show);
     } catch (e) {
         if (!current()) return;
-        await pending.finish();
-        if (!current()) return;
+        pending.finish();
         if (e instanceof RpcError && e.code === "not_found") {
             forgetSession(id);
             if (picked) reportError(e);
@@ -1647,11 +1735,11 @@ export async function activate(id: string | undefined, cwd?: string) {
         }
         const error = safeRenderText(e instanceof Error ? e.message : String(e));
         setApp("opening", { id, visible: true, error: error || "Opening failed. Try again." });
+        if (away.size) tellShown();
         if (e instanceof RpcError && e.code === "needs_trust" && project) {
             // The folder the server names (the repository, for its worktree made again): only trusting it lets Git go on.
             // Else the folder it works in, which may not be Home's (a worktree of its own outside the project).
-            const own = (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.cwd;
-            requestTrust(e.folder ?? own ?? project, () => { if (current()) void activate(id, project); }, e.folder ? "agent" : undefined, e.folder ? e.message : undefined, rpcFor(id), awayMachine(id));
+            requestTrust(e.folder ?? rowFor(id)?.cwd ?? project, () => { if (current()) void activate(id, project); }, e.folder ? "agent" : undefined, e.folder ? e.message : undefined, rpcFor(id), awayMachine(id));
         }
         if (jumpTarget()?.sessionId === id) setJumpTarget(undefined);
     }
@@ -1713,7 +1801,7 @@ export async function refreshSessions() {
     // (What came before the list is in it.)
     upsertsFirst();
     // The open search result can be older than the server's list window.
-    const active = [...app.sessions, ...app.archived].find((s) => s.id === app.activeId);
+    const active = rowFor(app.activeId);
     if (active && !deleted.has(active.id) && ![...list, ...archived].some((s) => s.id === active.id)) {
         (active.archived ? archived : list).push(active);
     }

@@ -3,7 +3,7 @@ import { watchCodeMetrics } from "./lib/code-metrics";
 import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
 import { Unplug } from "lucide-solid";
 import { ErrorCards } from "./components/ErrorCards";
-import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
+import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rowFor, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
 import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
@@ -373,19 +373,20 @@ export function App() {
     // None shows (another machine's session still opening): the sheet keeps no terminal row for it.
     createEffect(() => { if (terminalShowing() === null) setTerminalShown(false); });
     const [terminalMachines, setTerminalMachines] = createSignal<{ on: string | undefined; link: Rpc }[]>([{ on: undefined, link: rpc }]);
-    const addTerminalMachine = (on: string, link: Rpc) => {
-        if (!untrack(terminalMachines).some((m) => m.on === on)) setTerminalMachines((all) => [...all, { on, link }]);
+    const hasTerminal = (on: string) => untrack(terminalMachines).some((m) => m.on === on);
+    const holdTerminalMachine = (on: string, onErr: (e: unknown) => void = () => undefined) => {
+        if (!hasTerminal(on)) void machineLink(on).then((link) => !hasTerminal(on) && setTerminalMachines((all) => [...all, { on, link }]), onErr);
     };
     createEffect(() => {
         const at = terminalAt();
-        if (at !== "pending" && at.on !== undefined && at.link) addTerminalMachine(at.on, at.link);
+        if (at !== "pending" && at.on !== undefined && at.link) holdTerminalMachine(at.on);
     });
     // In a window on a server, a sign-in on the user's own computer (Settings → Providers): its panel, made if
     // there's none, opens it (TerminalPanel.tsx).
     if (machine) {
         terminalActions.loginOnHome = (ask) => {
             setHomeLogin(ask);
-            void machineLink("").then((link) => addTerminalMachine("", link), reportError);
+            holdTerminalMachine("", reportError);
         };
         onCleanup(() => delete terminalActions.loginOnHome);
     }
@@ -394,7 +395,7 @@ export function App() {
     // Shells kept on other machines for this window's tabs (a reload): their panels come back now, not when one of
     // their sessions is next shown, so their shells are attached to again before they're let go (src/server/terminals.ts).
     onMount(() => {
-        for (const on of tabMachines()) if (on !== (machine ?? "")) void machineLink(on).then((link) => addTerminalMachine(on, link), () => undefined);
+        for (const on of tabMachines()) if (on !== (machine ?? "")) holdTerminalMachine(on);
     });
     // Settings', the diff reader's and the terminal's chunks, once nothing more pressing is left to do after the window opened:
     // there by the time either is first opened.
@@ -447,8 +448,8 @@ export function App() {
     const holding = () => !split() && Boolean(stage() && stage() !== active());
     /**
      * The opening screen: a session opening, with none held while it does (or past the moment one is). Not New session's.
-     * Not once it's here and "Opening session…" never showed: that's only to be kept up its least time (state/app.ts),
-     * and in between the stage would be let go of and made again (the session left with it, not kept: Panes.tsx).
+     * Not once it's here and "Opening session…" never showed: between adoption and `opening` clearing, the stage would
+     * otherwise be let go of and made again (the session left with it, not kept: Panes.tsx).
      */
     const openingScreen = () => !split() && app.opening !== undefined && app.opening.id === app.activeId && !holding() && (app.opening.visible || !active());
     const blocked = () => Boolean(document.querySelector(".dialog-backdrop, .popover"));
@@ -724,7 +725,7 @@ export function App() {
                                     >
                                         <Match when={!split() && openingScreen() && app.opening}>
                                             {(opening) => <>
-                                                <Header title={(app.sessions.find((s) => s.id === opening().id) ?? app.archived.find((s) => s.id === opening().id))?.title} />
+                                                <Header title={rowFor(opening().id)?.title} />
                                                 <div class="session-opening" aria-busy={!opening().error}>
                                                     <Show when={opening().error} fallback={<Show when={opening().visible}><div role="status"><Spinner size={16} /> Opening session…</div><div class="session-skeleton" aria-hidden="true"><i /><i /><i /></div></Show>}>
                                                         <p role="alert" class="selectable">Couldn't open this session: {opening().error}</p>
