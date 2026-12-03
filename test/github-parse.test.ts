@@ -80,6 +80,45 @@ test("the merge box: draft, conflicts, and each other state, most pressing first
     expect(variant((pr) => ((pr.state = "MERGED"), (pr.mergeStateStatus = "UNKNOWN"))).blockers).toEqual([]);
 });
 
+test("the base branch's required checks that haven't reported are expected; approvals still needed are counted", () => {
+    const rules = (pr: any) => {
+        pr.baseRef = {
+            branchProtectionRule: { requiredStatusCheckContexts: ["build"], requiredApprovingReviewCount: 1 },
+            refUpdateRule: null,
+            rules: { nodes: [{ type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: [{ context: "lint" }, { context: "deploy" }] } }, { type: "PULL_REQUEST", parameters: { requiredApprovingReviewCount: 2 } }] },
+        };
+        pr.mergeStateStatus = "BLOCKED";
+        pr.reviewDecision = "REVIEW_REQUIRED";
+        pr.latestOpinionatedReviews = { nodes: [{ author: { login: "kim" }, state: "APPROVED" }] };
+    };
+    const d = detail("pr-1.json", rules);
+    // build and deploy haven't reported; lint has, and whether it's required stays GitHub's to say.
+    expect(d.checks.items.map((c) => [c.name, c.status, c.required, c.expected ?? false])).toEqual([
+        ["lint", "failure", false, false],
+        ["build", "pending", true, true],
+        ["deploy", "pending", true, true],
+        ["slow", "pending", false, false],
+        ["check", "success", false, false],
+    ]);
+    expect(d.merge.blockers).toEqual(["review_required", "checks_pending"]);
+    // Two required, one given.
+    expect(d.merge.reviewsNeeded).toBe(1);
+    // Only an open pull request expects anything.
+    expect(detail("pr-1.json", (pr) => (rules(pr), (pr.state = "MERGED"))).checks.items.some((c) => c.expected)).toBe(false);
+    // A passing rollup with one still expected is pending.
+    const passing = detail("pr-6.json", (pr) => {
+        pr.baseRef = { refUpdateRule: { requiredStatusCheckContexts: ["build"] } };
+        pr.commits_.nodes[0].commit.statusCheckRollup = { state: "SUCCESS", contexts: { pageInfo: {}, nodes: [{ __typename: "StatusContext", context: "other", state: "SUCCESS" }] } };
+    });
+    expect(passing.checks.rollup).toBe("pending");
+});
+
+test("why the viewer can't change it, in words, GitHub's unknown reasons left out", () => {
+    const d = detail("pr-1.json", (pr) => (pr.viewerCannotUpdateReasons = ["INSUFFICIENT_ACCESS", "SOMETHING_NEW", "LOCKED"]));
+    expect(d.viewer.cannotUpdate).toEqual(["Only its author or people with write access can change this.", "This conversation is locked."]);
+    expect(detail("pr-1.json", (pr) => (pr.viewerCannotUpdateReasons = ["SOMETHING_NEW"])).viewer.cannotUpdate).toBeUndefined();
+});
+
 test("an archived repository: nothing offers to change it", () => {
     const d = detail("pr-1.json", (_pr, repo) => (repo.isArchived = true));
     expect(d.viewer).toMatchObject({ canComment: false, canUpdate: false, canMergeAsAdmin: false, canUpdateBranch: false });

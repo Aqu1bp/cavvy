@@ -31,7 +31,6 @@ function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (method: G
     const written = () => pr().merge.message[method()];
     const [subject, setSubject] = createSignal<string>();
     const [body, setBody] = createSignal<string>();
-    const [email, setEmail] = createSignal(pr().merge.emails?.[0] ?? "");
     const branch = deleteBranchChoice(pr());
     const [deleteBranch, setDeleteBranch] = createSignal(branch.checked);
     const [busy, setBusy] = createSignal(false);
@@ -48,7 +47,7 @@ function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (method: G
         const text = hasMessage() ? { subject: (subject() ?? written()?.subject)?.trim() || undefined, body: body() ?? written()?.body } : {};
         try {
             if (p.ask.mode === "auto") await view.act({ kind: "autoMerge", on: true, method: method(), head: pr().head.sha, ...text, ...(p.ask.stack ? { includeStack: true } : {}) });
-            else await view.act({ kind: "merge", method: method(), head: pr().head.sha, ...text, ...(branch.shown ? { deleteBranch: deleteBranch() } : {}), ...(p.ask.admin ? { admin: true } : {}), ...(email() && (pr().merge.emails?.length ?? 0) > 1 ? { authorEmail: email() } : {}) });
+            else await view.act({ kind: "merge", method: method(), head: pr().head.sha, ...text, ...(branch.shown ? { deleteBranch: deleteBranch() } : {}), ...(p.ask.admin ? { admin: true } : {}) });
             rememberMethod(pr().repo, method());
             p.onClose();
             if (p.ask.mode === "merge") p.onMerged(method());
@@ -105,12 +104,6 @@ function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (method: G
                     <label class="field">
                         <span class="field-label">Description</span>
                         <textarea class="textarea gh-merge-body" rows={5} value={body() ?? written()?.body ?? ""} disabled={busy()} onInput={(e) => setBody(e.currentTarget.value)} />
-                    </label>
-                </Show>
-                <Show when={p.ask.mode === "merge" && (pr().merge.emails?.length ?? 0) > 1}>
-                    <label class="field">
-                        <span class="field-label">Commit email</span>
-                        <Select label="Commit email" value={email()} options={pr().merge.emails!.map((e) => ({ value: e, label: e }))} onChange={setEmail} width={300} />
                     </label>
                 </Show>
                 <Refused message={failure()?.message}>

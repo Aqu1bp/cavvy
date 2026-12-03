@@ -3,7 +3,7 @@
 // depend on the folder's files or Git settings, so reading GitHub needs no folder trust. Failures come back as a
 // GhError whose code says what the window offers (docs/pull-requests.md, "Failures").
 
-import { mkdtempSync } from "fs";
+import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { delimiter, isAbsolute, join } from "path";
 import { childEnv } from "../util/env";
@@ -32,7 +32,11 @@ export const isGhError = (e: unknown): e is GhError => e instanceof Error && (e 
 let away: string | undefined;
 /** The empty folder gh runs in: made once per process. */
 function awayDir(): string {
-    away ??= mkdtempSync(join(tmpdir(), "cavvy-gh-"));
+    if (!away) {
+        const dir = mkdtempSync(join(tmpdir(), "cavvy-gh-"));
+        away = dir;
+        process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+    }
     return away;
 }
 
@@ -113,7 +117,7 @@ export function classify(text: string, o: { notFound?: string; types?: string[] 
     }
     if (types.includes("FORBIDDEN") || /HTTP 403|Resource not accessible|must have (?:admin|push|write)|does not have (?:the )?(?:correct )?permission|permission to|FORBIDDEN/i.test(t)) return ghError("no_access", reason(t) || "This account can't change that.");
     if (/HTTP 422|Validation Failed|UNPROCESSABLE|INVALID|Invalid search|cannot be searched/i.test(t) || types.some((x) => x === "UNPROCESSABLE" || x === "INVALID_ARGUMENT")) return ghError("invalid", reason(t) || "GitHub refused the request.");
-    return ghError("gh", reason(t) || "gh failed without saying why.");
+    return ghError("gh", reason(t) || "GitHub didn't say what went wrong.");
 }
 
 /** GitHub's own words, without gh's wrapping ("gh: ", "GraphQL: … (path)", "(HTTP 422)"). */

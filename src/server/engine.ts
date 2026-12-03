@@ -706,7 +706,7 @@ export class Engine {
 
     private githubLoading?: Promise<GithubRpcHost>;
 
-    /** Loaded on the first github.* request: nothing of it is read at startup. */
+    /** The server's GitHub parts, loaded on the first github.* request (the agent's tools load src/github/api.ts, whose core loads on its first call). */
     private github(): Promise<GithubRpcHost> {
         if (this.githubHost) return Promise.resolve(this.githubHost);
         this.githubLoading ??= this.loadGithub().finally(() => (this.githubLoading = undefined));
@@ -733,6 +733,7 @@ export class Engine {
                 read: (t, n) => api.pr(t, n),
                 seen: (t, n) => api.seen(t, n),
                 emit: (client, e) => (this.clients.has(client as EngineClient) ? (client as EngineClient).send({ type: "github.pr", ...e }) : undefined),
+                failed: (client, e) => (this.clients.has(client as EngineClient) ? (client as EngineClient).send({ type: "github.prError", ...e }) : undefined),
                 log,
             }),
             auth: new GhAuth({ host: () => localSignInHost({ away: this.away }) }),
@@ -818,6 +819,7 @@ export class Engine {
                     if (!this.clients.has(c)) to!.delete(c);
                     else c.send({ type: "github.guide", ...e });
                 }
+                if (to && !to.size) this.guideAskers.delete(`${e.repo.toLowerCase()}#${e.number}`);
             },
         };
     }
@@ -2385,7 +2387,7 @@ export class Engine {
         for (const rt of this.runtimes.values()) rt.simulator.unwatch(client);
         this.setups.drop(client);
         this.githubHost?.watches.drop(client);
-        for (const set of this.guideAskers.values()) set.delete(client);
+        for (const [k, set] of this.guideAskers) if (set.delete(client) && !set.size) this.guideAskers.delete(k);
         for (const rt of this.runtimes.values()) {
             rt.setDrafting(client, false);
             rt.setDrafting(dialogOf(client), false);

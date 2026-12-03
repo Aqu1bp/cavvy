@@ -12,6 +12,7 @@ export type { BackgroundTaskInfo } from "../backends/live/info";
 import type {
     GhActor,
     GhCheckLog,
+    GhErrorCode,
     GhContext,
     GhDiffRange,
     GhGuideState,
@@ -2606,6 +2607,11 @@ export type ServerEvent =
     | { type: "app.update"; info: AppUpdateInfo }
     /** A pull request a window watches (github.prWatch) changed: what it is now, to the windows watching it. */
     | { type: "github.pr"; cwd: string; repo: string; number: number; detail: GhPrDetail }
+    /**
+     * Reading a watched pull request failed (the first of a run of failures, or of another kind): `retryAt` with a
+     * rate limit. The next `github.pr` event says it works again. not_found, sign_in, gh_missing end the watch.
+     */
+    | { type: "github.prError"; cwd: string; repo: string; number: number; error: { code: GhErrorCode; message: string; retryAt?: number } }
     /** A review guide moved on (a stop written, done, failed), to the windows that asked for it. */
     /**
      * `baseRef` and `mergeBase`: the base it's written against, when known. A window on another base ignores it, by

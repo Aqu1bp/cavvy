@@ -171,6 +171,46 @@ test("the watch's first light read catches a change since the window's whole rea
     }
 });
 
+test("a failed background read is told to the window once, and the whole pull request follows once it works again", async () => {
+    const was = prWatchTiming.everyMs;
+    prWatchTiming.everyMs = 20;
+    try {
+        let failing: Error | undefined = ghError("network", "Couldn't reach GitHub.");
+        const failed: any[] = [];
+        const sent: any[] = [];
+        const w = new PrWatches({
+            probe: async () => {
+                if (failing) throw failing;
+                return { signature: "x", updatedAt: 1, head: "h" };
+            },
+            read: async (_t, n) => ({ number: n }) as any,
+            seen: () => ({ updatedAt: 1, head: "h" }),
+            emit: (_to, e) => sent.push(e),
+            failed: (_to, e) => failed.push(e),
+        });
+        w.set({}, { cwd: "/a", repo: "o/r" }, 3, true);
+        for (let i = 0; i < 50 && !failed.length; i++) await Bun.sleep(10);
+        // Backing off, it fails again: told once.
+        await Bun.sleep(150);
+        expect(failed).toEqual([{ cwd: "/a", repo: "o/r", number: 3, error: { code: "network", message: "Couldn't reach GitHub." } }]);
+        // Another kind: told.
+        failing = ghError("rate_limited", "GitHub's limit is used up for now.", { retryAt: Date.now() + 30 });
+        for (let i = 0; i < 100 && failed.length < 2; i++) await Bun.sleep(10);
+        expect(failed[1].error).toMatchObject({ code: "rate_limited", retryAt: expect.any(Number) });
+        // A window that starts showing it meanwhile hears how it stands.
+        const late = {};
+        w.set(late, { cwd: "/b", repo: "o/r" }, 3, true);
+        expect(failed[2]).toMatchObject({ cwd: "/b", error: { code: "rate_limited" } });
+        // Working again: the whole pull request, though nothing changed.
+        failing = undefined;
+        for (let i = 0; i < 200 && !sent.length; i++) await Bun.sleep(10);
+        expect(sent).toEqual([{ cwd: "/a", repo: "o/r", number: 3, detail: { number: 3 } }, { cwd: "/b", repo: "o/r", number: 3, detail: { number: 3 } }]);
+        w.stopAll();
+    } finally {
+        prWatchTiming.everyMs = was;
+    }
+});
+
 test("the watch waits for the hour to refill when few points are left, and ends when the pull request is gone", async () => {
     const was = prWatchTiming.everyMs;
     prWatchTiming.everyMs = 20;
