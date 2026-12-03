@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import { boundary } from "../helpers/render-boundary";
-import { basename, firstChangedLine, plural, tildify } from "../../gui/src/lib/format";
+import { basename, plural, tildify } from "../../gui/src/lib/format";
 import * as turnPlaces from "../../gui/src/lib/turn-places";
 import { agentProvider } from "../../gui/src/lib/agent-marks";
-import { editInFolder } from "../../gui/src/lib/edit-folder";
+import * as turnCard from "../../gui/src/lib/turn-card";
 import { CASES, HOME, type CardCase, type CardSummary } from "./turn-card-cases";
 
 // The real ChangesCard (compiled from TurnView.tsx), drawn for each case; only the server call and leaf widgets are stand-ins.
@@ -18,10 +18,10 @@ const said = (what: string) => (...args: unknown[]) => void opened.push(`${what}
 const fetchGitChanges = async (...args: unknown[]) => ({ turnId: args[4], ...answer });
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
-    RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify,
+    RenderBoundary: boundary(), fetchGitChanges, plural, basename, tildify,
     openReview: said("review"), openInEditor: (path: unknown, line: unknown, o: { gitToken?: string }) => said("editor")(path, line, o.gitToken), openWorktreeReview: said("worktree"),
     handleFor: () => ({ epoch: "e1", view: { turns: [] } }), lastEnded: () => undefined, changedOutside: () => 0, sessionReadReady: () => true, handleVersion: () => 0, gitRefreshGen: () => 0, prefs: { reviewIgnoreWhitespace: true }, loadTurn() {},
-    ...turnPlaces, agentProvider, editInFolder, app: { hello: { homeDir: HOME }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
+    ...turnPlaces, ...turnCard, agentProvider, app: { hello: { homeDir: HOME }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
     // The design's "+a −d" (blocks/Activity.tsx Stat): only the sides that changed.
     Stat: (p: { added?: number; removed?: number }) => { const n = node("stat"); solid.createEffect(() => { n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); }); return n; },
     ExternalLink: stub, Folder: stub, FolderGit2: stub, AlertTriangle: stub, ProviderIcon: stub,
