@@ -20,6 +20,7 @@ bun run test ./test/foo.test.ts    # the test files for what you changed; CI run
 | `src/tools` | Built-in tools |
 | `src/mcp` | MCP client, and the MCP server that offers Cavvy's own tools to the agent CLIs |
 | `src/browser` | The browser the agent's tools and the Browser pane share: a headless Chrome for each project, or the desktop app's own pages |
+| `src/github` | GitHub pull requests and issues: reading and changing them with `gh`, and review guides ([pull-requests.md](pull-requests.md)) |
 | `src/simulator` | Xcode's iOS simulators, for the agent's tools and the Simulator pane |
 | `src/servers` | Cavvy on your servers: setting one up, connecting over SSH, syncing, and what runs there (`cavvy host`) |
 | `src/themes` | Themes: the built-in ones, your own files, and the tools an agent makes one with |
