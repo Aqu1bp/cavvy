@@ -28,7 +28,12 @@ const HAND_MERGE = /^commit \(merge\):/;
 const REBASE_START = /^(?:rebase|pull\b[^:]*)\s+\(start\):/;
 const REBASE_FINISH = /^(?:rebase|pull\b[^:]*)\s+\(finish\):/;
 const REBASE_ABORT = /^(?:rebase|pull\b[^:]*)\s+\(abort\):/;
-const REBASE_STEP = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge|skip|finish|abort)\):/;
+/**
+ * A step inside such a block. Git writes `rebase: fast-forward` (so, whatever began the rebase) where a commit to
+ * replay is on where the rebase has got to already: after one it made again just as it was (the same second), or one
+ * `rebase -i` keeps.
+ */
+const REBASE_STEP = /^(?:(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge|skip|finish|abort)\):|rebase: fast-forward$)/;
 /** Standalone rebase steps (continuing a rebase begun in an earlier turn): the turn's own commit work. */
 const REBASE_REPLAY = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|merge)\):/;
 const REBASE_CONTINUE = /^(?:rebase|pull\b[^:]*)\s+\((?:pick|reword|edit|squash|fixup|continue|merge)\):/;

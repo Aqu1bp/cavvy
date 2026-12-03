@@ -4020,9 +4020,52 @@ describe("table of cases — all four surfaces agree", () => {
         expect([counts(await again.changes({ scope: "turn", turnId: 3 })), counts(await again.changes({ scope: "session" }))]).toEqual([[], [["r.txt", 1, 1]]]);
     });
 
+    test("142. a rebase that makes a commit again as one made earlier in the same second, and so fast-forwards past the next: a line uncommitted as the turn began, in its commit, isn't the turn's", async () => {
+        // (Git then writes `rebase: fast-forward`, with no parentheses, between the rebase's picks.)
+        const when = { GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" };
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "b.txt": "b1\n", "p.txt": "p1\n", "q.txt": "q1\n", "u.txt": "u1\n" });
+        git(cwd, ["switch", "-q", "-c", "up"]);
+        write(cwd, "u.txt", "u1\nu2\n");
+        git(cwd, ["commit", "-q", "-am", "Up"]);
+        git(cwd, ["switch", "-q", "-c", "other", "main"]);
+        write(cwd, "p.txt", "p1\np2\n");
+        git(cwd, ["commit", "-q", "-am", "On other"]);
+        git(cwd, ["switch", "-q", "-c", "feat"]);
+        write(cwd, "q.txt", "q1\nq2\n");
+        git(cwd, ["commit", "-q", "-am", "On feat"]);
+        // By hand: the branch moved onto up, which makes "On other" again on it.
+        git(cwd, ["rebase", "-q", "up"], true, when);
+        git(cwd, ["switch", "-q", "other"]);
+        write(cwd, "a.txt", "a1\nby hand\n");
+        await snapshots.begin(1, "merge feat, a line, commit all, rebase onto up");
+        git(cwd, ["merge", "-q", "--no-edit", "feat"]);
+        write(cwd, "b.txt", "b1\nturn\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Turn"]);
+        git(cwd, ["rebase", "-q", "up"], true, when);
+        await snapshots.end();
+        expect(git(cwd, ["reflog", "-3", "--format=%gs"]).out.split("\n")).toContain("rebase: fast-forward");
+        expect([counts(await snapshots.changes({ scope: "turn", turnId: 1 })), counts(await snapshots.changes({ scope: "session" }))]).toEqual([[["b.txt", 1, 0]], [["b.txt", 1, 0]]]);
+    });
+
+    test("143. `rebase -i` that keeps the person's commit and rewords the turn's, which took a line uncommitted as the turn began: that line isn't the turn's", async () => {
+        const { cwd, snapshots } = setupRepo({ "a.txt": "a1\n", "b.txt": "b1\n", "p.txt": "p1\n" });
+        write(cwd, "p.txt", "p1\np2\n");
+        git(cwd, ["commit", "-q", "-am", "By hand"]);
+        write(cwd, "a.txt", "a1\nby hand\n");
+        await snapshots.begin(1, "commit all, then reword it");
+        write(cwd, "b.txt", "b1\nturn\n");
+        git(cwd, ["add", "-A"]);
+        git(cwd, ["commit", "-q", "-m", "Turn"]);
+        git(cwd, ["rebase", "-q", "-i", "HEAD~2"], true, { GIT_SEQUENCE_EDITOR: "sed -i.bak '2s/^pick/reword/'", GIT_EDITOR: "sed -i.bak 's/^Turn$/Turn, reworded/'" });
+        await snapshots.end();
+        expect(git(cwd, ["reflog", "-4", "--format=%gs"]).out.split("\n")).toContain("rebase: fast-forward");
+        expect([counts(await snapshots.changes({ scope: "turn", turnId: 1 })), counts(await snapshots.changes({ scope: "session" }))]).toEqual([[["b.txt", 1, 0]], [["b.txt", 1, 0]]]);
+    });
+
     // What a sub-agent of the session's own wrote after its turn ended is the session's work: the next turn begins
     // where that one ended, so its card and This session have it.
-    test("142. a sub-agent still running as its turn ends writes a file and commits another before the next turn: both are on that turn's card and in the session; with none running, they're no turn's", async () => {
+    test("144. a sub-agent still running as its turn ends writes a file and commits another before the next turn: both are on that turn's card and in the session; with none running, they're no turn's", async () => {
         for (const running of [true, false]) {
             const { cwd, snapshots } = setupRepo();
             let asked: number | undefined;
@@ -4047,7 +4090,7 @@ describe("table of cases — all four surfaces agree", () => {
         }
     });
 
-    test("143. a prompt taken while a turn runs, with a sub-agent running: the turn before ends where this one begins, as ever", async () => {
+    test("145. a prompt taken while a turn runs, with a sub-agent running: the turn before ends where this one begins, as ever", async () => {
         const { cwd, snapshots } = setupRepo();
         snapshots.backgroundSince = () => true;
         await snapshots.begin(1, "start a sub-agent");
@@ -4058,7 +4101,7 @@ describe("table of cases — all four surfaces agree", () => {
         expect([counts(await snapshots.changes({ scope: "turn", turnId: 1 })), counts(await snapshots.changes({ scope: "turn", turnId: 2 }))]).toEqual([[["a.txt", 1, 0]], [["b.txt", 1, 0]]]);
     });
 
-    test("144. a sub-agent running after a turn that was rewound: the next turn begins from the folder as it is", async () => {
+    test("146. a sub-agent running after a turn that was rewound: the next turn begins from the folder as it is", async () => {
         const { cwd, snapshots } = setupRepo();
         snapshots.backgroundSince = () => true;
         await snapshots.begin(1, "start a sub-agent");
@@ -4073,7 +4116,7 @@ describe("table of cases — all four surfaces agree", () => {
         expect(counts(await snapshots.changes({ scope: "turn", turnId: 2 }))).toEqual([["a.txt", 1, 0]]);
     });
 
-    test("145. a conflict a turn leaves with a sub-agent running, which settles it or gives it up before the next turn: that turn is told the settling from the file as the commit had it, never Git's block", async () => {
+    test("147. a conflict a turn leaves with a sub-agent running, which settles it or gives it up before the next turn: that turn is told the settling from the file as the commit had it, never Git's block", async () => {
         for (const how of ["settled", "given up"] as const) {
             const { cwd, snapshots, ten } = await mergeStopped();
             snapshots.backgroundSince = () => true;
