@@ -217,6 +217,12 @@ if (argv.includes("--tools") && argv[argv.indexOf("--tools") + 1] === "" && argv
         log({ oneOff: { system: argv[argv.indexOf("--system-prompt") + 1], prompt: m.message?.content?.[0]?.text, model: argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : undefined } });
         log({ oneOffConfigDir: process.env.CLAUDE_CONFIG_DIR });
         const fail = process.env.FAKE_ONEOFF_FAIL;
+        const answer = process.env.FAKE_ONEOFF_ANSWER ?? '{"ok": true}';
+        // Asked for partial messages: the answer's words first, in two pieces, as the CLI streams them.
+        if (!fail && argv.includes("--include-partial-messages"))
+            for (const text of [answer.slice(0, answer.length >> 1), answer.slice(answer.length >> 1)]) process.stdout.write(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } }) + "\n");
+        // FAKE_ONEOFF_DELAY_MS: the answer takes that long.
+        if (process.env.FAKE_ONEOFF_DELAY_MS) await Bun.sleep(Number(process.env.FAKE_ONEOFF_DELAY_MS));
         process.stdout.write(JSON.stringify({ type: "result", subtype: fail ? "error_during_execution" : "success", is_error: Boolean(fail), result: fail ?? process.env.FAKE_ONEOFF_ANSWER ?? '{"ok": true}' }) + "\n");
         process.exit(0);
     }

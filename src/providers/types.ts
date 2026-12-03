@@ -184,6 +184,13 @@ export interface ChatRequest {
     cacheKey?: string;
     /** Claude Code and Codex: the account a one-off goes through (the session's); else the CLI's default. */
     account?: string;
+    /**
+     * Claude Code and Codex one-offs: send the answer's words as they come, as text events, for a caller that shows
+     * them (a review guide's stops). Off by default: titles, hooks and reviews only need the answer.
+     */
+    streamOneOff?: boolean;
+    /** Claude Code and Codex one-offs: how long the CLI may take, in place of ONE_OFF_TIMEOUT_MS (a caller's own longer limit). */
+    oneOffTimeoutMs?: number;
 }
 
 export type StreamEvent =
