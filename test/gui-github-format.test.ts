@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import type { DiffLine, GhIssueFormField, GhThread } from "../src/github/types";
 import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
-import { placeByLine, placedComments, placedId, sameAnchor, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
+import { findLines, pickedOf, placeByLine, placedComments, placedId, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
 
 describe("searches", () => {
     test("a search stays in the repository the page shows: what names another, or the kind, is left out", () => {
@@ -194,17 +194,34 @@ describe("review threads on a diff's lines", () => {
         expect(samePlaces(placed, placedComments("src/a.ts", [thread("1", { line: 13 })], [local]))).toBe(false);
     });
 
-    test("a refused comment goes again on a newer version only if its number still names the same line", () => {
-        // Line 12 of the new side read "d" when it was written.
-        expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, lines)).toBe(true);
-        // A commit put a line above it: 12 is other code now, and the comment would land there.
+    test("lines picked on one version are found on another where they read the same, or not at all", () => {
+        const one = pickedOf([lines[3]!]);
+        // Still where it was.
+        expect(findLines(one, lines, 12)).toEqual({ lo: 3, hi: 3 });
+        // A commit put a line above it: found a line down, not at its old number (which is other code now).
         const moved: DiffLine[] = [{ t: "add", text: "new", b: 11 }, { t: "add", text: "c", b: 12 }, { t: "add", text: "d", b: 13 }];
-        expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, moved)).toBe(false);
-        // Not in the diff as listed (its hunks not read): it can't be told, so it isn't sent.
-        expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, [])).toBe(false);
-        expect(sameAnchor({ line: 12, side: "new" }, lines)).toBe(false);
-        // Several lines: only the last was kept, so they're picked again.
-        expect(sameAnchor({ line: 12, side: "new", startLine: 11, anchor: "d" }, lines)).toBe(false);
+        expect(findLines(one, moved, 12)).toEqual({ lo: 2, hi: 2 });
+        // Rewritten, or not in the diff as listed (its hunks not read): nowhere.
+        expect(findLines(one, [{ t: "add", text: "D", b: 12 }], 12)).toBeUndefined();
+        expect(findLines(one, [], 12)).toBeUndefined();
+        expect(findLines(undefined, lines, 12)).toBeUndefined();
+        // Several lines are found as a run, each of its kind: a removed line isn't an added one.
+        expect(findLines(pickedOf(lines.slice(1, 4)), [{ t: "ctx", text: "x", a: 1, b: 1 }, ...lines], 12)).toEqual({ lo: 2, hi: 4 });
+        expect(findLines(pickedOf([lines[1]!]), [{ t: "add", text: "b", b: 11 }], 11)).toBeUndefined();
+        // Reading the same in several places (a brace): the one still at its number, else none.
+        const braces: DiffLine[] = [{ t: "add", text: "}", b: 5 }, { t: "add", text: "x", b: 6 }, { t: "add", text: "}", b: 7 }];
+        expect(findLines([{ t: "add", text: "}" }], braces, 7)).toEqual({ lo: 2, hi: 2 });
+        expect(findLines([{ t: "add", text: "}" }], braces, 9)).toBeUndefined();
+    });
+
+    test("on an older version than the threads are numbered for, a thread is drawn only where it still reads the same", () => {
+        const hunk = "@@ -10,3 +10,4 @@\n a\n-b\n+c\n+d";
+        const here = thread("1", { line: 12, diffHunk: hunk });
+        expect(placedComments("src/a.ts", [here], [], lines).map((c) => c.id)).toEqual(["t:1"]);
+        // GitHub moved it to 13 on the newest version: line 13 here is other code, so it waits for that version.
+        expect(placedComments("src/a.ts", [thread("1", { line: 13, diffHunk: hunk })], [], lines)).toEqual([]);
+        // The version on screen is the one they're numbered for: placed by number, as ever.
+        expect(placedComments("src/a.ts", [thread("1", { line: 13, diffHunk: hunk })], []).map((c) => c.id)).toEqual(["t:1"]);
     });
 
     test("a file's count is its threads still open", () => {

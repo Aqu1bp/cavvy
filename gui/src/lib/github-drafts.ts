@@ -6,6 +6,7 @@
 
 import type { DiffLine, GhDiffSide, GhPrAction, GhThread } from "@shared/protocol";
 import type { ReviewComment } from "./review-comments";
+import { threadText } from "./github-format";
 
 type DraftAction = Extract<GhPrAction, { kind: "draft" }>;
 /** Where a line comment goes, as the `draft` action takes it. */
@@ -24,9 +25,27 @@ export interface LocalDraft extends DraftSpot {
     error?: string;
     /** Refused because commits arrived since the diff on screen was read: it's written again on the latest version. */
     stale?: boolean;
-    /** The head its lines are numbered from (the diff it was written on), and its last line's text there. */
+    /** The head its lines are numbered from (the diff it was written on), and those lines as they read there. */
     head: string;
-    anchor?: string;
+    picked?: Picked;
+}
+
+/** Lines picked for a comment, as they read on the version they were picked on: how they're known again on another. */
+export type Picked = { t: DiffLine["t"]; text: string }[];
+export const pickedOf = (lines: readonly DiffLine[]): Picked => lines.map((l) => ({ t: l.t, text: l.text }));
+
+/**
+ * Where lines picked on one version of a file are in another (indexes into `lines`): the same lines in a row,
+ * reading the same. Found in several places (a lone brace), it's the one still at `number`, its last line's number
+ * then; with none there, nowhere: a comment goes to lines that are known to be the ones it was written on, or it
+ * waits to be placed by hand.
+ */
+export function findLines(picked: Picked | undefined, lines: readonly DiffLine[], number?: number): { lo: number; hi: number } | undefined {
+    if (!picked?.length) return undefined;
+    const found: number[] = [];
+    for (let i = 0; i + picked.length <= lines.length; i++) if (picked.every((p, j) => lines[i + j]!.t === p.t && lines[i + j]!.text === p.text)) found.push(i);
+    const at = found.length === 1 ? found[0] : found.find((i) => numberOf(lines[i + picked.length - 1]!) === number);
+    return at === undefined ? undefined : { lo: at, hi: at + picked.length - 1 };
 }
 
 const sideOf = (l: DiffLine): GhDiffSide => (l.t === "del" ? "old" : "new");
@@ -72,24 +91,14 @@ function placedAt(id: string, path: string, spot: DraftSpot): ReviewComment | un
 }
 
 /**
- * Whether a comment written on another version of the diff still names the same line on this one: the line its
- * number names here reads as its last line did. Only then is it sent again as it is; otherwise its lines are picked anew.
- */
-export function sameAnchor(d: Pick<LocalDraft, "line" | "side" | "startLine" | "anchor">, lines: readonly DiffLine[]): boolean {
-    // Several lines: only its last was kept, which says nothing of the rest. Picked anew.
-    if (d.line === undefined || d.anchor === undefined || d.startLine !== undefined) return false;
-    const at = indexOf(lines, d.side ?? "new", d.line);
-    return at >= 0 && lines[at]!.text === d.anchor;
-}
-
-/**
  * A file's threads and local comments as the viewer's comments: those on lines of the diff as it is now. A thread
  * on the file itself, and one whose lines changed since (outdated), have no line to sit under.
  */
-export function placedComments(path: string, threads: readonly GhThread[], locals: readonly LocalDraft[]): ReviewComment[] {
+export function placedComments(path: string, threads: readonly GhThread[], locals: readonly LocalDraft[], older?: readonly DiffLine[]): ReviewComment[] {
     const out: ReviewComment[] = [];
     for (const t of threads) {
         if (t.path !== path || t.subject !== "line" || t.outdated || t.line === undefined) continue;
+        if (older && !readsThere(t, older)) continue;
         const c = placedAt(THREAD + t.id, path, { line: t.line, side: t.side, startLine: t.startLine, startSide: t.startSide });
         if (c) out.push(c);
     }
@@ -99,6 +108,17 @@ export function placedComments(path: string, threads: readonly GhThread[], local
         if (c) out.push(c);
     }
     return out;
+}
+
+/**
+ * `older`: the lines on screen are an earlier version's than the threads are numbered for (new commits not shown
+ * yet). A thread is drawn there only where its number still names its own line: one GitHub moved waits for the
+ * version it's numbered on.
+ */
+function readsThere(t: GhThread, lines: readonly DiffLine[]): boolean {
+    const at = indexOf(lines, t.side, t.line!);
+    const own = threadText(t).at(-1);
+    return at >= 0 && own !== undefined && lines[at]!.text === own;
 }
 
 /** The same comments in the same places: the viewer keeps its cards (and what's typed in them) as they are. */

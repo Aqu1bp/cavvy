@@ -865,7 +865,11 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
         const github = p.diffSource?.source === "github";
         const made: GhPrFile[] = files.map((f) => {
             const big = f.path === "test/fixtures/invoices.json";
-            const d = hunksOf(f.old, f.edits, o.full ? undefined : 3);
+            // What was pushed: two lines at the top of the first file it adds, and the account check in it rewritten.
+            // So a comment being written there moves down with its line, or finds its line gone.
+            const pushed = p.pushes > 0 && o.head === p.head.sha && f === p.files[0] && f.status === "added";
+            const edits = pushed ? f.edits.map((e) => ({ ...e, add: ["// Refuses a deactivated account.", "", ...e.add.map((l) => l.replace("if (!user)", "if (!user || user.deactivated)"))] })) : f.edits;
+            const d = hunksOf(f.old, edits, o.full ? undefined : 3);
             const counts = big ? { added: 24_860, removed: 310 } : { added: d.added, removed: d.removed };
             added += counts.added;
             removed += counts.removed;

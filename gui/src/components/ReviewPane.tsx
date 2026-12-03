@@ -596,7 +596,7 @@ export function FileCard(p: {
     const ownLines = createMemo(() => (p.ownLinesOnly ? new Set(shown().hunks.flatMap((h) => h.lines)) : undefined));
     const given = untrack(() => p.comments);
     const comments: DiffComments | undefined = given && untrack(() => p.ownLinesOnly)
-        ? { get list() { return given.list; }, add: given.add, edit: given.edit, remove: given.remove, place: given.place, card: given.card, box: given.box, allows: (l) => Boolean(ownLines()?.has(l)) && (given.allows?.(l) ?? true) }
+        ? { get list() { return given.list; }, add: given.add, edit: given.edit, remove: given.remove, place: given.place, card: given.card, box: given.box, resume: given.resume, allows: (l) => Boolean(ownLines()?.has(l)) && (given.allows?.(l) ?? true) }
         : given;
     const openGap = async (at: number) => {
         let all = whole();

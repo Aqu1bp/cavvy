@@ -107,6 +107,11 @@ export interface DiffComments {
     box?: (b: { lines: DiffLine[]; label: string; initial: string; autofocus: boolean; onText: (text: string) => void; onCancel: () => void; onDone: () => void }) => JSX.Element;
     /** Whether a line can take a comment (all can, by default): one that can't isn't picked. */
     allows?: (line: DiffLine) => boolean;
+    /**
+     * A box left open when this file was last drawn (another version of it, another tab): the lines it opens on
+     * again, as indexes into these; undefined when there was none, or its lines aren't here.
+     */
+    resume?: (lines: readonly DiffLine[]) => { lo: number; hi: number } | undefined;
 }
 
 /**
@@ -343,6 +348,18 @@ function DiffViewContent(p: DiffProps) {
         boxFocus = true;
         return v;
     };
+    // A box left open when the file was last drawn opens again on its lines, once, when there are lines to look in.
+    let resumed = false;
+    createComputed(() => {
+        if (resumed || !commentable || !p.comments?.resume) return;
+        const all = lineRows();
+        if (!all.length) return;
+        resumed = true;
+        const where = untrack(() => p.comments!.resume!(all.map((r) => r.line)));
+        if (!where) return;
+        boxFocus = false;
+        setDraft({ lo: all[where.lo]!.idx, hi: all[where.hi]!.idx });
+    });
     createComputed(on(rows, (now, before) => {
         if (!commentable || !before) return;
         setSel(undefined);
