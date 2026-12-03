@@ -9,7 +9,7 @@ import type { AgentEvent } from "../src/agent/agent";
 import { JsonLinesProcess } from "../src/backends/cli";
 import { agentCli, type AgentCliDef } from "../src/backends/defs";
 import { LiveCliPool, type PoolOptions } from "../src/backends/live/pool";
-import { EXIT_DRAIN_MS, LiveCliSession, spawnFingerprint } from "../src/backends/live/session";
+import { CliEnded, EXIT_DRAIN_MS, LiveCliSession, spawnFingerprint } from "../src/backends/live/session";
 import { BackgroundTasks } from "../src/backends/live/tasks";
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveClock, LiveSettings, SessionHost, SpawnConfig, SpawnSpec, TurnInput } from "../src/backends/live/types";
 import { backendModel } from "../src/backends/types";
@@ -122,10 +122,32 @@ class FakeAdapter implements AgentCliAdapter {
     /** Calls that wait for these first (a CLI slow to answer them); apply's settles with its answer. */
     hold: { open?: Promise<unknown>; prompt?: Promise<unknown>; apply?: Promise<"applied" | "restart">; close?: Promise<unknown>; stop?: Promise<unknown> } = {};
     applies = 0;
+    /**
+     * The CLI exits as it starts (its stdin closed): connect fails with what it said (a session it can't resume), read
+     * after its exit and the end of its stderr are seen; with nothing said, connect never settles.
+     */
+    exitsAtStart?: { says?: string; ended?: boolean; endsFirst?: boolean };
+    /** Written to stderr as it starts, which something it started then holds open for 3 s after it exits. */
+    stderrAtStart?: string;
     spawn(cfg: SpawnConfig): SpawnSpec {
-        return { bin: this.bin, args: [FIXTURE], cwd: cfg.cwd, fingerprint: spawnFingerprint({ system: cfg.appendSystemPrompt }) };
+        const spec = { bin: this.bin, args: [FIXTURE], cwd: cfg.cwd, fingerprint: spawnFingerprint({ system: cfg.appendSystemPrompt }) };
+        if (this.stderrAtStart === undefined) return spec;
+        return { ...spec, bin: "/bin/sh", args: ["-c", 'printf "%s\\n" "$0" >&2; sleep 3 >/dev/null </dev/null & exec "$1" "$2"', this.stderrAtStart, this.bin, FIXTURE] };
     }
     async connect(proc: JsonLinesProcess, events: CliEventSink) {
+        if (this.exitsAtStart) {
+            const { says } = this.exitsAtStart;
+            proc.end();
+            // Its output ended, unanswered, before its exit is seen.
+            if (this.exitsAtStart.endsFirst) throw new CliEnded("Fake CLI ended before it answered");
+            await proc.exited;
+            await proc.stderrEnded;
+            await Bun.sleep(20);
+            // Or it ended without saying why, as a connection whose output ends unanswered does.
+            if (this.exitsAtStart.ended) throw new CliEnded("Fake CLI ended before it answered");
+            if (says === undefined) await new Promise(() => {});
+            throw new Error(says);
+        }
         const c = new FakeConnection(proc, events, this);
         this.connections.push(c);
         return c;
@@ -734,6 +756,30 @@ test("a CLI that can't be spawned ends the turn with the error and leaves the se
     fake.bin = process.execPath;
     expect((await turn(s, "two")).reason).toBe("done");
 });
+
+test("a CLI that exits as it starts: the turn ends with what it said, read after the exit, else with the exit", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    // As Claude Code does, asked to resume a session that's gone: what it says is how the agent knows to start a new one.
+    fake.exitsAtStart = { says: "No conversation found with session ID: gone" };
+    expect(await turn(s, "one")).toMatchObject({ reason: "error", error: "No conversation found with session ID: gone", refused: true });
+    expect(s.state).toBe("dead");
+    fake.exitsAtStart = {};
+    expect(await turn(s, "two")).toMatchObject({ reason: "error", error: "Fake CLI stopped: exit code 0", refused: true });
+    // Ended without a word on its output: the exit says more (what it wrote to stderr, here only its code).
+    fake.exitsAtStart = { ended: true };
+    expect(await turn(s, "two again")).toMatchObject({ reason: "error", error: "Fake CLI stopped: exit code 0", refused: true });
+    fake.exitsAtStart = undefined;
+    expect((await turn(s, "three")).reason).toBe("done");
+}, 15_000);
+
+test("a CLI that ends unanswered while its stderr stays open: the turn ends with what it wrote there", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    fake.stderrAtStart = "No conversation found with session ID: gone";
+    fake.exitsAtStart = { endsFirst: true };
+    expect(await turn(s, "one")).toMatchObject({ reason: "error", error: expect.stringContaining("No conversation found with session ID: gone"), refused: true });
+}, 15_000);
 
 test("shutdown waits for a restart for new spawn settings to finish stopping the old process", async () => {
     const { fake, pool } = setup({ stopGraceMs: 200 });
