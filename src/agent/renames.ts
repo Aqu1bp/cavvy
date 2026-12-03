@@ -104,11 +104,13 @@ export async function pairRenames(gone: readonly RenameSide[], came: readonly Re
     if (!srcLeft.length || !dstLeft.length) return pairs;
     // Read only as they're needed, a few at a time, and kept as spans: one that can't be read is like nothing.
     const hashed = new Map<string, Hashed | undefined>();
+    let failed = false;
     const load = async (oids: string[]) => {
         const want = [...new Set(oids)].filter((o) => !hashed.has(o));
-        for (let i = 0; i < want.length; i += READ_BATCH) {
+        for (let i = 0; i < want.length && !failed; i += READ_BATCH) {
             const batch = want.slice(i, i + READ_BATCH);
-            const bufs = await read(batch).catch(() => new Map<string, Uint8Array>());
+            // (A read that fails ends reading: the rest are like nothing.)
+            const bufs = await read(batch).catch(() => ((failed = true), new Map<string, Uint8Array>()));
             for (const o of batch) {
                 const b = bufs.get(o);
                 hashed.set(o, b && { size: b.length, spans: spans(b) });

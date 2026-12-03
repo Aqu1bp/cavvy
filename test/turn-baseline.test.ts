@@ -3873,15 +3873,17 @@ describe("a file a turn moved", () => {
     });
 
     test("a move to the same name in other letters, or into a folder of its old name, isn't marked", async () => {
-        const { cwd, snapshots } = setupRepo({ "File.ts": lines(3), "config": lines(4) });
+        const { cwd, snapshots } = setupRepo({ "File.ts": lines(3), "config": lines(4), "Docs/a.md": lines(5) });
         await snapshots.begin(1, "move both");
         git(cwd, ["mv", "File.ts", "file.ts"]);
+        git(cwd, ["mv", "Docs", "docs.tmp"]);
+        git(cwd, ["mv", "docs.tmp", "docs"]);
         git(cwd, ["mv", "config", "config.tmp"]);
         mkdirSync(join(cwd, "config"));
         git(cwd, ["mv", "config.tmp", "config/index.txt"]);
         await snapshots.end();
         const session = await snapshots.changes({ scope: "session" });
-        expect([renames(session), marks(session)]).toEqual([[["config/index.txt", "config", "renamed"], ["file.ts", "File.ts", "renamed"]], {}]);
+        expect([renames(session), marks(session)]).toEqual([[["config/index.txt", "config", "renamed"], ["docs/a.md", "Docs/a.md", "renamed"], ["file.ts", "File.ts", "renamed"]], {}]);
     });
 
     test("a rename whose only edit is whitespace says so with whitespace hidden", async () => {
