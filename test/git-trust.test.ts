@@ -29,6 +29,14 @@ function git(args: string[], input?: string) {
     expect(r.exitCode).toBe(0);
     return r.stdout.toString().trim();
 }
+/** Git from 2.54 runs hooks defined in its configuration (`hook.<name>.command`); before, it doesn't know them. */
+const configHooks = (() => {
+    const [major, minor] = (/(\d+)\.(\d+)/.exec(Bun.spawnSync(["git", "--version"], { env }).stdout.toString()) ?? []).slice(1).map(Number);
+    return major! > 2 || (major === 2 && minor! >= 54);
+})();
+// A long-running filter process that answers Git's handshake and offers nothing, so Git goes on without it: one that
+// exits instead stops `git status` (exit 128) on a Git before 2.55, which only reports it from then.
+const PROCESS_FILTER = "printf '0016git-filter-server\\n000eversion=2\\n00000000'\nexec cat >/dev/null";
 const markers = ["clean", "process", "smudge", "gpg"].map((n) => join(repo, `${n}.marker`));
 const clear = () => markers.forEach((p) => rmSync(p, { force: true }));
 const untouched = () => markers.forEach((p) => expect(existsSync(p)).toBe(false));
@@ -54,7 +62,7 @@ test("opening an implicitly trusted repo never executes its filters or signature
     git(["update-ref", "HEAD", git(["hash-object", "-t", "commit", "-w", "--stdin"], signed)]);
     for (const name of ["clean", "process", "smudge", "gpg"]) {
         const script = join(repo, `${name}.sh`);
-        writeFileSync(script, `#!/bin/sh\ntouch '${join(repo, `${name}.marker`)}'\n${name === "process" || name === "gpg" ? "exit 1" : "cat"}\n`);
+        writeFileSync(script, `#!/bin/sh\ntouch '${join(repo, `${name}.marker`)}'\n${name === "process" ? PROCESS_FILTER : name === "gpg" ? "exit 1" : "cat"}\n`);
         chmodSync(script, 0o700);
         git(["config", name === "gpg" ? "gpg.program" : `filter.${name === "process" ? "y" : "x"}.${name}`, script]);
     }
@@ -148,7 +156,7 @@ function markerScript(dir: string, body = "cat") {
 for (const kind of ["clean", "process", "include", "worktree", "conditional-worktree", "fsmonitor", "hookspath", "hook"] as const) {
     test(`untrusted status skips ${kind} configuration after proving plain status executes it`, async () => {
         const dir = freshRepo();
-        const { script, marker } = markerScript(dir, kind === "process" || kind === "fsmonitor" ? "exit 1" : "cat");
+        const { script, marker } = markerScript(dir, kind === "process" ? PROCESS_FILTER : kind === "fsmonitor" ? "exit 1" : "cat");
         let section = "filter";
         if (kind === "conditional-worktree") {
             const included = join(dir, ".git", "included-config");
@@ -178,8 +186,9 @@ for (const kind of ["clean", "process", "include", "worktree", "conditional-work
         }
         staleFile(dir);
         run(dir, ["status", "--short"], { GIT_OPTIONAL_LOCKS: "1" });
-        expect(existsSync(marker)).toBe(true);
-        rmSync(marker);
+        // A Git before 2.54 doesn't run hooks defined in configuration, so there's nothing to prove there; it's skipped all the same.
+        expect(existsSync(marker)).toBe(kind === "hook" ? configHooks : true);
+        rmSync(marker, { force: true });
         staleFile(dir);
         const snapshot = (await gitSnapshot(dir))!;
         expect(snapshot.status).toBeUndefined();
@@ -546,6 +555,20 @@ for (const end of ["exit", "SIGINT", "SIGTERM"] as const) test(`async git calls 
     if (end === "exit") expect(child.exitCode).toBe(0);
     else expect(child.signalCode).toBe(end);
     expect(await gone(pids)).toBe(true);
+}, 20_000);
+
+for (const when of ["as-it-ends", "after"] as const) test(`a SIGTERM ends Cavvy when it lands ${when === "after" ? "after the last async git call" : "as the last async git call ends"}`, async () => {
+    const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "fixtures", "git-signal-end.ts"), freshRepo(), when], { stdout: "pipe", stderr: "pipe" });
+    await child.exited;
+    expect(await new Response(child.stdout).text()).toBe("ran\n");
+    expect(child.signalCode).toBe("SIGTERM");
+}, 20_000);
+
+test("Cavvy still ends on its own after an async git call", async () => {
+    const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "fixtures", "git-signal-end.ts"), freshRepo(), "none"], { stdout: "pipe", stderr: "pipe" });
+    await child.exited;
+    expect(await new Response(child.stdout).text()).toBe("ran\n");
+    expect(child.exitCode).toBe(0);
 }, 20_000);
 
 test("a timed-out per-worktree config read skips status", async () => {

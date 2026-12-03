@@ -30,7 +30,7 @@ const { gitPrWorktree, gitPullRequests, parsePrRef } = await import("../src/serv
 const { isTrusted, trustFolder, trustedByUser } = await import("../src/config/trust");
 
 function git(cwd: string, ...args: string[]) {
-    const r = Bun.spawnSync([realGit, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const r = Bun.spawnSync([realGit, ...args], { cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
     return r.stdout.toString().trim();
 }

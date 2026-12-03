@@ -898,3 +898,104 @@ test("a worktree's review keeps a renamed file as a rename, and nothing through 
     expect(swapped.paths).toContain("lib/a.txt");
     expect(swapped.frozen).toBeUndefined();
 });
+
+test("a worktree made by hand before a turn that only ran commands there isn't its place: earlier commits there aren't its", async () => {
+    const { base, cwd, snapshots } = setup();
+    write(cwd, "b.txt", "b\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-q", "-m", "Second"]);
+    await snapshots.begin(1, "edit here");
+    snapshots.reach([join(cwd, "a.txt")], "file");
+    write(cwd, "a.txt", "one\ntwo\nthree\n");
+    await snapshots.end();
+    // Once the folder's watch has had its say on that edit: the next turn starts from this capture without looking again.
+    await Bun.sleep(400);
+    await snapshots.prepare();
+    // Between turns, by hand: a worktree outside the folder, with two commits of its own.
+    const other = join(base, "by-hand");
+    git(cwd, ["worktree", "add", "-q", "-b", "theirs", other, "HEAD~1"]);
+    git(other, ["reset", "-q", "--hard", "main"]);
+    const fifty = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n") + "\n";
+    for (const name of ["x.txt", "y.txt"]) {
+        write(other, name, fifty);
+        git(other, ["add", "-A"]);
+        git(other, ["commit", "-q", "-m", `Add ${name}`]);
+    }
+    await Bun.sleep(1100);
+    // A turn that only looks there (git status, git log) and writes a temporary file it removes.
+    const look = async (id: number) => {
+        await snapshots.begin(id, "look there");
+        snapshots.reach([other]);
+        git(other, ["status", "--short"]);
+        git(other, ["log", "--oneline"]);
+        write(other, "tmp.txt", "tmp\n");
+        rmSync(join(other, "tmp.txt"));
+        await snapshots.end();
+    };
+    await look(2);
+    // Its start, taken again from the last capture, lists the worktree made since.
+    expect(Object.keys(snapshots.list().find((t) => t.id === 2)!.start.places ?? {})).toContain(other);
+    expect((await snapshots.changes({ scope: "turn", turnId: 2 })).places).toBeUndefined();
+    expect(await snapshots.workedIn()).toBeUndefined();
+    await look(3);
+    expect((await snapshots.changes({ scope: "turn", turnId: 3 })).places).toBeUndefined();
+    // A turn whose edit there it commits: its file, from where HEAD was as it began (not the earlier commits).
+    await Bun.sleep(400);
+    await snapshots.prepare();
+    const before4 = git(other, ["rev-parse", "HEAD"]).trim();
+    await snapshots.begin(4, "edit there");
+    // (A commit in the second the turn began is taken as before it.)
+    await Bun.sleep(1100);
+    snapshots.reach([join(other, "x.txt")], "file");
+    write(other, "x.txt", fifty + "more\n");
+    git(other, ["commit", "-q", "-am", "More"]);
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "turn", turnId: 4 })).places?.map((p) => [p.branch, p.from, p.files, p.added, p.removed])).toEqual([["theirs", before4, 1, 1, 0]]);
+    // One the turn makes itself, a second or more after it began: everything on it from where it was made.
+    await Bun.sleep(400);
+    await snapshots.prepare();
+    await snapshots.begin(5, "make one");
+    await Bun.sleep(1100);
+    const mine = join(base, "made-by-turn");
+    snapshots.reach([mine]);
+    git(cwd, ["worktree", "add", "-q", "-b", "mine", mine, "main"]);
+    write(mine, "z.txt", "z\n");
+    git(mine, ["add", "-A"]);
+    git(mine, ["commit", "-q", "-m", "Add z"]);
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "turn", turnId: 5 })).places?.map((p) => [p.branch, p.files, p.commits])).toEqual([["mine", 1, 1]]);
+}, 20_000);
+
+test("a turn started from a capture taken before a worktree was made by hand doesn't take that worktree's earlier commits", async () => {
+    const { base, cwd, snapshots } = setup();
+    await snapshots.begin(1, "first");
+    await snapshots.end();
+    // The next prompt's capture, taken while it waits to go; meanwhile a worktree is made by hand, with a commit.
+    const prepared = await snapshots.prepare();
+    const other = join(base, "after-prepare");
+    git(cwd, ["worktree", "add", "-q", "-b", "later", other]);
+    work(other, "earlier");
+    git(other, ["add", "-A"]);
+    git(other, ["commit", "-q", "-m", "Earlier"]);
+    await Bun.sleep(1100);
+    await snapshots.beginWith(2, "look there", prepared);
+    snapshots.reach([other]);
+    write(other, "tmp.txt", "tmp\n");
+    rmSync(join(other, "tmp.txt"));
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "turn", turnId: 2 })).places).toBeUndefined();
+    expect(await snapshots.workedIn()).toBeUndefined();
+});
+
+test("when a worktree was made is its reflog's first entry, the one git worktree add writes with no message", async () => {
+    const { madeAt } = await import("../src/agent/turn-places");
+    const { base, cwd } = setup();
+    const other = join(base, "dated");
+    const from = Math.floor(Date.now() / 1000);
+    git(cwd, ["worktree", "add", "-q", "-b", "dated", other]);
+    work(other, "later");
+    const at = await madeAt({ path: other, main: false, real: other, gitDir: join(cwd, ".git", "worktrees", "dated") });
+    expect(at).toBeGreaterThanOrEqual(from);
+    expect(at).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+    expect(await madeAt({ path: other, main: false, real: other, gitDir: join(base, "nowhere") })).toBeUndefined();
+});
