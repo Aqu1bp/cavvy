@@ -233,6 +233,8 @@ describe("restoring files on rewind", () => {
         await snapshots.end();
         expect((await snapshots.changes({ scope: "turn", turnId: 2 })).files.map((f) => f.path)).toEqual(["late.txt", "src/b.txt"]);
         for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) expect((await planFileRestore({ snapshots: s, checkpoint: 2 })).items.map((i) => i.path)).toEqual([join(cwd, "src/b.txt")]);
+        // The rewind's list counts for the prompt what a restore would put back, not the sub-agent's file with it.
+        expect(changedBy(snapshots, new FileHistory(snapshots.dir), 2)).toEqual({ tracked: true, whole: true, files: 1 });
         const r = await restoreFiles(await planFileRestore({ snapshots, checkpoint: 2 }));
         expect([r.failed, read(cwd, "src/b.txt"), read(cwd, "late.txt")]).toEqual([[], "b\n", "the sub-agent's\n"]);
         // What the restore took out isn't the next turn's doing: opened again before that turn, too.

@@ -93,7 +93,7 @@ export function changedBy(snapshots: TurnSnapshots | undefined, history: FileHis
     if (checkpoint === undefined || !history) return { tracked: false, whole: false, files: 0 };
     const turn = snapshots?.turn(checkpoint);
     // Cavvy's own local settings are left out, as a restore leaves them (planFileRestore).
-    if (turn?.start.tree && !turn.start.incomplete && turn.changed) return { tracked: true, whole: true, files: turn.changed.filter((rel) => !CAVVY_LOCAL.test(rel)).length };
+    if (turn?.start.tree && !turn.start.incomplete && turn.changed) return { tracked: true, whole: true, files: (turn.prompted?.changed ?? turn.changed).filter((rel) => !CAVVY_LOCAL.test(rel)).length };
     return { tracked: true, whole: false, files: history.filesIn(checkpoint).length };
 }
 

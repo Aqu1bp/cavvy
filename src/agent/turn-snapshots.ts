@@ -134,7 +134,7 @@ export interface SnapshotTurn {
      * Its start is where the turn before ended, not the folder as its prompt found it (open): this is that folder,
      * which a rewind to before the prompt puts back (restorePoint).
      */
-    prompted?: { tree: string; skipped: Record<string, string>; skippedStamps?: Record<string, string> };
+    prompted?: { tree: string; skipped: Record<string, string>; skippedStamps?: Record<string, string>; /** The files that differ between it and the turn's end: what a rewind's list counts for the prompt. */ changed?: string[] };
     /** The folder's files were put back after it ended (a rewind's restore, its Undo): the next turn begins from the folder as it is. */
     putBackAfter?: true;
     /** What it changed on its own, kept once worked out (TurnOwn): its card, its Turn N, and its part of the session's view. */
@@ -992,6 +992,7 @@ export class TurnSnapshots {
                 if (r.stuckAtStart !== undefined && !(validStuck(r.stuckAtStart) && Number.isSafeInteger(r.stuckAtStart.turn))) delete r.stuckAtStart;
                 if (r.putBackAfter !== undefined && r.putBackAfter !== true) delete r.putBackAfter;
                 if (r.prompted !== undefined && !(r.start.tree && this.validCapture({ ...r.start, ...r.prompted }))) delete r.prompted;
+                if (r.prompted?.changed !== undefined && !(Array.isArray(r.prompted.changed) && r.prompted.changed.every((f: unknown) => typeof f === "string" && safePath(f)))) delete r.prompted.changed;
                 // An answer that can't be read is worked out again (and kept again).
                 if (r.own !== undefined && !(r.end?.tree && validOwn(r.own))) delete r.own;
                 this.turns.set(r.id, { ...r, version: 2 });
@@ -1887,7 +1888,8 @@ export class TurnSnapshots {
     restorePoint(turn: SnapshotTurn): TurnCapture {
         if (!turn.prompted) return turn.start;
         const { skippedStamps: _, ...start } = turn.start;
-        return { ...start, ...turn.prompted };
+        const { changed: _c, ...prompted } = turn.prompted;
+        return { ...start, ...prompted };
     }
 
     /** As `begin`, from what `prepare` captured. */
@@ -2127,6 +2129,8 @@ export class TurnSnapshots {
         try {
             changes = await this.compare(turn, Date.now() + 2000, trees);
             turn.changed = changes.map((c) => c.path);
+            // Since its prompt found the folder, where its start is the turn before's end: what a rewind's list counts.
+            if (turn.prompted) turn.prompted.changed = (await this.compare({ ...turn, start: this.restorePoint(turn) }, Date.now() + 2000)).map((c) => c.path);
         } catch {
             captured.incomplete = true;
             captured.notes.push("The snapshot comparison is unavailable; some objects may be missing.");
