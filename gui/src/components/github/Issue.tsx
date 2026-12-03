@@ -13,7 +13,7 @@ import { activate, app, createSession, setApp, toast } from "../../state/app";
 import { requestComposerFocus, uncover } from "../../state/ui";
 import { askTrust, demo, failureOf, gh, issueAction, issueOf, issueWorktree, keyOf, loadIssue, onFolderMachine, readOnly } from "../../state/github";
 import { folderAt } from "../GitBranches";
-import { Refused, Writer } from "./bits";
+import { focusSoon, Refused, Writer } from "./bits";
 import { orToast, Timeline } from "./Conversation";
 import { pageKeys } from "./keys";
 import { back, openNumber } from "./nav";
@@ -66,7 +66,7 @@ function DuplicateDialog(p: { repo: string; onClose: () => void; onPick: (n: num
                 </>
             }
         >
-            <input class="input" autofocus value={text()} placeholder="#123 or a link" aria-label="The issue it duplicates" spellcheck={false} disabled={busy()} onInput={(e) => setText(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && void close()} />
+            <input class="input" ref={focusSoon} value={text()} placeholder="#123 or a link" aria-label="The issue it duplicates" spellcheck={false} disabled={busy()} onInput={(e) => setText(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && void close()} />
             <Refused message={failure()} />
         </Dialog>
     );
@@ -190,7 +190,7 @@ function Loaded(p: { issue: GhIssueDetail }) {
                         when={!editingTitle()}
                         fallback={
                             <form class="gh-title-edit" onSubmit={(e) => (e.preventDefault(), void saveTitle())}>
-                                <input class="input" autofocus value={title()} aria-label="Title" onInput={(e) => setTitle(e.currentTarget.value)} onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), e.stopPropagation(), setEditingTitle(false))} />
+                                <input class="input" ref={focusSoon} value={title()} aria-label="Title" onInput={(e) => setTitle(e.currentTarget.value)} onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), e.stopPropagation(), setEditingTitle(false))} />
                                 <button type="submit" class="btn btn-sm btn-primary">
                                     Save
                                 </button>

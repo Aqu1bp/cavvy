@@ -9,7 +9,8 @@ import { duration, plural, usd } from "../../lib/format";
 import { now } from "../../lib/clock";
 import { modelName } from "../../lib/model-name";
 import { dirOf, nameOf } from "../../lib/inspector";
-import { setSettingsTab } from "../../state/ui";
+import { app } from "../../state/app";
+import { setSettingsTab, settingsTab } from "../../state/ui";
 import { cancelGuide, loadGuide, prOf, writeGuide } from "../../state/github";
 import { Body, When } from "./bits";
 import { usePr } from "./context";
@@ -64,6 +65,9 @@ export function Guide(p: {
     const state = () => prOf(view.number)?.guide;
     // Read when the tab opens, and again for another head (Show changes) or another base (a retarget).
     createEffect(on(() => `${view.pr().head.sha} ${view.pr().base.ref}`, () => void loadGuide(view.number)));
+    // No model to write one with: asked again when the models change (one connected in Settings), and on the way
+    // back from Settings.
+    createEffect(on([() => app.models, settingsTab], () => state()?.error?.code === "no_model" && !settingsTab() && void loadGuide(view.number), { defer: true }));
     const guide = () => state()?.guide;
     const writing = () => state()?.status === "writing";
     /** The stops on screen: the guide's, or those written so far. */
@@ -110,8 +114,8 @@ export function Guide(p: {
                     <div class="gh-guide-status" role="status">
                         <Spinner size={13} />
                         <span>Writing the guide…</span>
-                        <Show when={state()!.startedAt}>
-                            <span class="gh-guide-time num">{duration(Math.max(0, now() - state()!.startedAt!))}</span>
+                        <Show when={state()!.startedAt && now() - state()!.startedAt! >= 1000}>
+                            <span class="gh-guide-time num">{duration(now() - state()!.startedAt!)}</span>
                         </Show>
                         <span class="grow" />
                         <button class="btn btn-sm" onClick={() => void cancelGuide(view.number)}>

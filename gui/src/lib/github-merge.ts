@@ -159,6 +159,13 @@ export function mergeBox(pr: GhPrDetail, o: { archived?: boolean } = {}): MergeB
             tone = "muted";
             break;
         case "blocked":
+            // Blocked for nothing GitHub names, with required checks still to report (one expected that hasn't
+            // started on this head): it's waiting on them.
+            if (required.pending.length && blockers.length === 1) {
+                checks = required.pending;
+                offers.push(...autoOffer(), ...admin());
+                return { headline: blockerLine("checks_pending", pr, required), tone, lines: (stackLines(), lines), checks, offers };
+            }
             offers.push({ kind: "github" }, ...admin());
             break;
     }
@@ -201,9 +208,16 @@ export const METHOD: Record<GhMergeMethod, { menu: string; confirm: string }> = 
     rebase: { menu: "Rebase and merge", confirm: "Rebase and merge" },
 };
 
-/** Delete branch in the Merge dialog: not for a fork's; fixed on when the repository deletes branches by itself. */
-export function deleteBranchChoice(pr: GhPrDetail): { shown: boolean; checked: boolean; fixed: boolean } {
-    if (pr.head.fork) return { shown: false, checked: false, fixed: false };
+/**
+ * Delete branch in the Merge dialog: not for a fork's; fixed on when the repository deletes branches by itself.
+ * Else for those who may push to the repository, but never its default branch. (GitHub says who may delete a
+ * branch only once it's merged: viewerCanDeleteHeadRef is false while the pull request is open, whoever asks.)
+ * A branch a rule protects is kept, and the merge says so.
+ */
+export function deleteBranchChoice(pr: GhPrDetail, o: { defaultBranch?: string } = {}): { shown: boolean; checked: boolean; fixed: boolean } {
+    if (pr.head.fork || pr.head.deleted) return { shown: false, checked: false, fixed: false };
     if (pr.merge.deleteBranchOnMerge) return { shown: true, checked: true, fixed: true };
-    return { shown: pr.viewer.canDeleteHeadRef, checked: pr.viewer.canDeleteHeadRef, fixed: false };
+    const pushes = pr.viewer.permission === "admin" || pr.viewer.permission === "maintain" || pr.viewer.permission === "write";
+    const may = pr.viewer.canDeleteHeadRef || (pushes && pr.head.ref !== o.defaultBranch);
+    return { shown: may, checked: may, fixed: false };
 }

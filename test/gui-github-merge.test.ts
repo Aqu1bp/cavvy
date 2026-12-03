@@ -153,12 +153,31 @@ describe("the Merge dialog", () => {
 
     test("Delete branch: ticked where you may, fixed where the repository deletes them, not there for a fork's", async () => {
         const d = await pr(128);
-        expect(deleteBranchChoice(d)).toEqual({ shown: true, checked: true, fixed: false });
+        // Open, as GitHub answers for it: nobody "can delete the head ref" yet. Those who may push to the repository may.
+        expect(d.viewer.canDeleteHeadRef).toBe(false);
+        expect(deleteBranchChoice(d, { defaultBranch: "main" })).toEqual({ shown: true, checked: true, fixed: false });
         d.merge.deleteBranchOnMerge = true;
         expect(deleteBranchChoice(d)).toEqual({ shown: true, checked: true, fixed: true });
         d.merge.deleteBranchOnMerge = false;
-        d.viewer.canDeleteHeadRef = false;
-        expect(deleteBranchChoice(d)).toEqual({ shown: false, checked: false, fixed: false });
+        // Not the repository's default branch (a pull request from it), nor for someone who can only read or triage.
+        expect(deleteBranchChoice({ ...d, head: { ...d.head, ref: "main" } }, { defaultBranch: "main" }).shown).toBe(false);
+        expect(deleteBranchChoice({ ...d, viewer: { ...d.viewer, permission: "triage" } }).shown).toBe(false);
+        expect(deleteBranchChoice({ ...d, viewer: { ...d.viewer, permission: "read", canDeleteHeadRef: true } }).shown).toBe(true);
+        // A fork's branch isn't this repository's to delete; one already gone has nothing to delete.
         expect(deleteBranchChoice(await pr(118)).shown).toBe(false);
+        expect(deleteBranchChoice({ ...d, head: { ...d.head, deleted: true } }).shown).toBe(false);
+    });
+
+    test("blocked with required checks still to report is waiting on them, with Merge when ready", async () => {
+        const d = await pr(128);
+        d.merge.blockers = ["blocked"];
+        d.checks.items = [{ ...d.checks.items[0]!, name: "check", status: "pending", required: true, expected: true }];
+        const box = mergeBox(d);
+        expect(box.headline).toBe("Waiting on 1 check");
+        expect(box.checks.map((c) => c.name)).toEqual(["check"]);
+        expect(box.offers.map((x) => x.kind)).toContain("auto");
+        // Blocked for something else too, or with nothing pending: as GitHub says it.
+        d.checks.items = [];
+        expect(mergeBox(d).headline).toBe("Blocked by the repository's rules");
     });
 });

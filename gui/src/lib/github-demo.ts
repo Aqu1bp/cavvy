@@ -493,7 +493,8 @@ function makePr(s: Spec): Pr {
             canEnableAutoMerge: true,
             canDisableAutoMerge: true,
             canUpdateBranch: true,
-            canDeleteHeadRef: true,
+            // (As GitHub answers for an open pull request, whoever asks: it says who may delete the branch once it's merged.)
+            canDeleteHeadRef: false,
             ...s.viewer,
         },
         merge: {

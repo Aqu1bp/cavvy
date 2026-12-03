@@ -40,14 +40,23 @@ export function Picker<T>(p: PickerProps<T>) {
     const [refused, setRefused] = createSignal<string>();
     const [found] = createResource(
         () => p.open && ([asked()] as const),
-        async ([query]): Promise<{ items: T[]; error?: string }> => {
+        async ([query]): Promise<{ items: T[]; error?: string; of: string }> => {
             try {
-                return { items: await p.load(query) };
+                return { items: await p.load(query), of: query };
             } catch (e) {
-                return { items: [], error: failureOf(e).message };
+                return { items: [], error: failureOf(e).message, of: query };
             }
         },
     );
+    /** Enter pressed before what's typed was searched for: the first of its results is picked when they come. */
+    let entered: string | undefined;
+    createEffect(() => {
+        const f = found();
+        if (entered === undefined || found.loading || f?.of !== entered) return;
+        entered = undefined;
+        const t = f.items[0];
+        if (t) void choose(t);
+    });
     createEffect(
         on(() => p.open, (o) => {
             if (!o) return;
@@ -89,6 +98,14 @@ export function Picker<T>(p: PickerProps<T>) {
             requestAnimationFrame(() => list?.querySelector(".menu-item.sel")?.scrollIntoView({ block: "nearest" }));
         } else if (e.key === "Enter") {
             e.preventDefault();
+            // The list shown is for an earlier search (typing rests a moment before it's run): this one is run now,
+            // and Enter is for its first result, not for a row of the old list.
+            const typed = q().trim();
+            if (found.loading || found()?.of !== typed) {
+                entered = typed;
+                setAsked(typed);
+                return;
+            }
             const t = rows()[sel()];
             if (t) void choose(t);
         }
@@ -98,7 +115,7 @@ export function Picker<T>(p: PickerProps<T>) {
             <div role="dialog" aria-label={p.label} onKeyDown={onKey}>
                 <label class="rv-search">
                     <Search size={13} />
-                    <input ref={input} value={q()} onInput={(e) => setQ(e.currentTarget.value)} placeholder={p.placeholder} aria-label={p.placeholder} spellcheck={false} />
+                    <input ref={input} value={q()} onInput={(e) => ((entered = undefined), setQ(e.currentTarget.value))} placeholder={p.placeholder} aria-label={p.placeholder} spellcheck={false} />
                     <Show when={found.loading}>
                         <Spinner size={12} />
                     </Show>

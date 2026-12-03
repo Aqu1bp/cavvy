@@ -528,10 +528,32 @@ export async function prAction(n: number, action: GhPrAction, repo = gh.repo!): 
         if ((code === "conflict" || code === "stale") && repo === gh.repo) quiet(loadPr(n));
         throw e;
     }
-    putPr(detail);
+    const told = settledPr(detail, action);
+    putPr(told);
+    // GitHub hadn't caught up with the change when it was read: read again once it has.
+    if (told !== detail && repo === gh.repo) again(() => quiet(loadPr(n)));
     if (LISTED.has(action.kind)) touchLists();
-    return detail;
+    return told;
 }
+/**
+ * GitHub can answer a read made right after a change with what was there before it (a discarded review's drafts
+ * still pending, a reopened issue still closed). What the change itself settles is put right in the answer, so the
+ * page shows it at once; the same object back when the answer already had it.
+ */
+function settledPr(d: GhPrDetail, a: GhPrAction): GhPrDetail {
+    if (a.kind === "discardReview" && (d.pendingReview || d.threads.some((t) => t.comments.some((c) => c.pending)))) {
+        const threads = d.threads.map((t) => ({ ...t, comments: t.comments.filter((c) => !c.pending) })).filter((t) => t.comments.length);
+        return { ...d, pendingReview: undefined, threads };
+    }
+    if (a.kind === "state" && d.state !== "merged" && (d.state === "closed") === a.open) return { ...d, state: a.open ? "open" : "closed" };
+    return d;
+}
+function settledIssue(d: GhIssueDetail, a: GhIssueAction): GhIssueDetail {
+    if (a.kind === "state" && (d.state === "open") !== a.open) return { ...d, state: a.open ? "open" : "closed", reason: a.open ? undefined : a.reason };
+    return d;
+}
+/** A moment for GitHub to catch up, then `read`: once, and only after an answer that lagged. */
+const again = (read: () => void) => void setTimeout(read, 3000);
 /** What changes a list's row. */
 const LISTED = new Set<string>(["merge", "state", "draftState", "edit", "labels", "submitReview", "reviewers", "autoMerge", "queue", "comment", "assignees", "milestone"]);
 
@@ -645,9 +667,11 @@ export async function loadIssue(n: number) {
 
 export async function issueAction(n: number, action: GhIssueAction, repo = gh.repo!): Promise<GhIssueDetail> {
     const detail = await call("github.issueAction", { repo, number: n, action });
-    putIssue(detail);
+    const told = settledIssue(detail, action);
+    putIssue(told);
+    if (told !== detail && repo === gh.repo) again(() => quiet(loadIssue(n)));
     if (action.kind !== "react" && action.kind !== "editComment" && action.kind !== "deleteComment") touchLists();
-    return detail;
+    return told;
 }
 
 export async function createIssue(input: GhNewIssue): Promise<GhIssueDetail> {

@@ -12,7 +12,7 @@ import { Spinner } from "../ui/bits";
 import { openExternal } from "../../lib/platform";
 import { deleteBranchChoice, lastMethod, mergeBox, METHOD, pickMethod, rememberMethod, type MergeOffer } from "../../lib/github-merge";
 import { checkStatus } from "../../lib/github-format";
-import { failureOf, type Failure } from "../../state/github";
+import { failureOf, repoRef, type Failure } from "../../state/github";
 import { usePr } from "./context";
 import { Refused } from "./bits";
 import { openNumber } from "./nav";
@@ -31,7 +31,7 @@ function MergeDialog(p: { ask: Asking; onClose: () => void; onMerged: (branchKep
     const written = () => pr().merge.message[method()];
     const [subject, setSubject] = createSignal<string>();
     const [body, setBody] = createSignal<string>();
-    const branch = deleteBranchChoice(pr());
+    const branch = deleteBranchChoice(pr(), { defaultBranch: repoRef()?.defaultBranch });
     const [deleteBranch, setDeleteBranch] = createSignal(branch.checked);
     const [busy, setBusy] = createSignal(false);
     const [failure, setFailure] = createSignal<Failure>();

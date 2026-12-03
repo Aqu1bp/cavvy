@@ -337,10 +337,14 @@ export function Files(p: {
         if (i < 0) return;
         if (i >= made()) setMade(i + 1);
         let tries = 0;
+        let there = false;
         const go = () => {
             const el = stack.card(k);
-            if (!el) return void (++tries < 20 && requestAnimationFrame(go));
-            if (tries === 0 || at?.line === undefined) {
+            // (A long list's cards take a few frames to be made.)
+            if (!el) return void (++tries < 120 && requestAnimationFrame(go));
+            // To its file first, once: its lines may never be drawn (a large diff waits to be asked for).
+            if (!there) {
+                there = true;
                 stack.scrollTo(el, smooth);
                 setFlash((f) => ({ k, n: (f?.n ?? 0) + 1 }));
                 setCurrent(k);
