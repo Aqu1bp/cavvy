@@ -3,10 +3,11 @@
 // counts that process's own wait for a core, this doesn't. Runs only once asked for (server.lag), and stops a while
 // after it was last read, so a server nobody measures has no timer waking it.
 //
-// Each of the worst delays says what the process did meanwhile, which a CPU profile can't: the CPU it used (`cpuMs`)
-// and how often the OS switched it out, waiting on a call (`waits`: I/O) or taken off its core (`preempted`). Close
-// to the delay in CPU: work of the server's own. Little CPU and many preemptions: the machine was busy. These are the
-// whole process's, its other threads included.
+// Each of the worst delays says what the server did meanwhile, which a CPU profile can't: the CPU its thread used
+// (`cpuMs`) and how often the OS switched the process out, waiting on a call (`waits`: I/O) or taken off its core
+// (`preempted`). Close to the delay in CPU: work of the server's own. Little CPU and many preemptions: the machine was
+// busy. `cpuMs` is this thread's alone, so what the process's other threads (GC, JIT, workers) did meanwhile doesn't
+// read as the server working. The switches are the whole process's: Bun gives no per-thread count.
 
 import type { LoopLag } from "./protocol";
 
@@ -23,22 +24,28 @@ let lastRead = 0;
 let since = 0;
 let delays: number[] = [];
 let worst: LoopLag["worst"] = [];
-let used = process.resourceUsage();
+let used = usage();
+
+function usage() {
+    const cpu = process.threadCpuUsage();
+    const r = process.resourceUsage();
+    return { cpu: cpu.user + cpu.system, waits: r.voluntaryContextSwitches, preempted: r.involuntaryContextSwitches };
+}
 
 function tick() {
     const now = performance.now();
     const late = Math.max(0, now - due);
     const was = used;
-    used = process.resourceUsage();
+    used = usage();
     delays.push(late);
     if (delays.length > KEPT) delays = delays.slice(-KEPT / 2);
     if (worst.length < WORST || late > worst.at(-1)!.ms) {
         worst.push({
             at: Date.now(),
             ms: late,
-            cpuMs: (used.userCPUTime + used.systemCPUTime - was.userCPUTime - was.systemCPUTime) / 1000,
-            waits: used.voluntaryContextSwitches - was.voluntaryContextSwitches,
-            preempted: used.involuntaryContextSwitches - was.involuntaryContextSwitches,
+            cpuMs: (used.cpu - was.cpu) / 1000,
+            waits: used.waits - was.waits,
+            preempted: used.preempted - was.preempted,
         });
         worst.sort((a, b) => b.ms - a.ms);
         worst.length = Math.min(worst.length, WORST);
@@ -60,7 +67,7 @@ export function loopLag(o: { reset?: boolean } = {}): LoopLag {
         since = Date.now();
     }
     if (timer === undefined) {
-        used = process.resourceUsage();
+        used = usage();
         due = performance.now() + TICK_MS;
         timer = setTimeout(tick, TICK_MS);
     }
