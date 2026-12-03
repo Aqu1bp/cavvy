@@ -1,0 +1,203 @@
+{
+ "data": {
+  "viewer": {
+   "login": "octo"
+  },
+  "rateLimit": {
+   "remaining": 4955,
+   "resetAt": "2026-12-03T18:09:40Z",
+   "cost": 1
+  },
+  "repository": {
+   "viewerPermission": "ADMIN",
+   "isArchived": false,
+   "hasIssuesEnabled": true,
+   "issue": {
+    "id": "I_17",
+    "number": 9,
+    "url": "https://github.com/octo/sandbox/issues/9",
+    "title": "The step is too small",
+    "body": "Calling `f1(1)` gives 4; expected more.",
+    "state": "OPEN",
+    "stateReason": null,
+    "locked": false,
+    "createdAt": "2026-12-03T16:58:58Z",
+    "updatedAt": "2026-12-03T16:59:15Z",
+    "closedAt": null,
+    "author": {
+     "login": "octo"
+    },
+    "labels": {
+     "nodes": [
+      {
+       "name": "bug",
+       "color": "d73a4a",
+       "description": "Something isn't working"
+      },
+      {
+       "name": "area-core",
+       "color": "5319e7",
+       "description": "The core"
+      }
+     ]
+    },
+    "assignees": {
+     "nodes": [
+      {
+       "login": "octo",
+       "name": "<user>"
+      }
+     ]
+    },
+    "milestone": {
+     "number": 1,
+     "title": "v1.0",
+     "dueOn": "2027-01-30T00:00:00Z",
+     "state": "OPEN"
+    },
+    "reactionGroups": [
+     {
+      "content": "THUMBS_UP",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "THUMBS_DOWN",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "LAUGH",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "HOORAY",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "CONFUSED",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "HEART",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "ROCKET",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "EYES",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     }
+    ],
+    "duplicateOf": null,
+    "closedByPullRequestsReferences": {
+     "nodes": [
+      {
+       "number": 1,
+       "title": "Small change",
+       "state": "OPEN",
+       "isDraft": false,
+       "url": "https://github.com/octo/sandbox/pull/1"
+      }
+     ]
+    },
+    "viewerCanUpdate": true,
+    "viewerCannotUpdateReasons": [],
+    "viewerCanClose": true,
+    "viewerCanReopen": true,
+    "viewerCanLabel": true,
+    "viewerCanAssign": true,
+    "viewerCanSetMilestone": true,
+    "viewerCanReact": true,
+    "timelineItems": {
+     "pageInfo": {
+      "hasPreviousPage": false,
+      "startCursor": "Y3Vyc29yOnYyOpPPAAABojzYTFABqzM4MTE1MjMyODQ5"
+     },
+     "nodes": [
+      {
+       "__typename": "MilestonedEvent",
+       "actor": {
+        "login": "octo"
+       },
+       "createdAt": "2026-12-03T16:58:58Z",
+       "milestoneTitle": "v1.0"
+      },
+      {
+       "__typename": "AssignedEvent",
+       "actor": {
+        "login": "octo"
+       },
+       "createdAt": "2026-12-03T16:59:00Z",
+       "assignee": {
+        "login": "octo"
+       }
+      },
+      {
+       "__typename": "LabeledEvent",
+       "actor": {
+        "login": "octo"
+       },
+       "createdAt": "2026-12-03T16:59:01Z",
+       "label": {
+        "name": "bug"
+       }
+      },
+      {
+       "__typename": "LabeledEvent",
+       "actor": {
+        "login": "octo"
+       },
+       "createdAt": "2026-12-03T16:59:01Z",
+       "label": {
+        "name": "area-core"
+       }
+      },
+      {
+       "__typename": "CrossReferencedEvent",
+       "actor": {
+        "login": "octo"
+       },
+       "createdAt": "2026-12-03T16:59:13Z",
+       "source": {
+        "__typename": "PullRequest",
+        "number": 1,
+        "title": "Small change",
+        "state": "OPEN",
+        "isDraft": false,
+        "url": "https://github.com/octo/sandbox/pull/1",
+        "repository": {
+         "nameWithOwner": "octo/sandbox"
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

@@ -1344,8 +1344,30 @@ async function collectCommit(cwd: string, req: { scope: GitScope; path?: string;
     // Its first parent, from the commit itself: `<sha>^` would fail for a root commit.
     const parents = await git(root, ["rev-parse", "-q", "--verify", `${commit.sha}^1`], { deadline });
     const parent = commit.parents && parents.code === 0 ? trimNl(parents.out) : EMPTY_TREE[algo];
+    const here = canonical(cwd);
+    const shown = (rel: string) => relative(here, join(root, rel)) || ".";
+    const want = req.path === undefined ? undefined : isAbsolute(req.path) ? relative(here, join(canonical(dirname(req.path)), basename(req.path))) || "." : req.path;
+    const { files, added, removed, more } = await treeChanges(root, algo, parent, commit.sha, { want, shown, maxFiles: MAX_FILES, deadline, inTime }, how);
+    const branchName = branch.code === 0 ? trimNl(branch.out).replace(/^refs\/heads\//, "") : undefined;
+    return { repo: true, scope: "commit", files, added, removed, tracked: true, head: { branch: branchName, sha: head.code === 0 ? trimNl(head.out) : undefined }, bases: [], more, commit };
+}
+
+/**
+ * The changes from one commit (or tree) to another, from git's objects alone: nothing on disk is read and no
+ * program of the repository's runs. `want`: one file, by its shown path. Past `maxFiles` the rest are counted in
+ * `more`; files left `deferred` (past the reply's budget or deadline) keep their line counts (`counts`).
+ */
+async function treeChanges(
+    root: string,
+    algo: Algo,
+    from: string,
+    to: string,
+    o: { want?: string; shown: (rel: string) => string; maxFiles: number; deadline: number; inTime: () => void; counts?: boolean },
+    how: DiffOptions,
+): Promise<{ files: GitFileDiff[]; added: number; removed: number; more: number }> {
+    const { deadline, inTime, shown } = o;
     // Raw output: modes and ids of the paths that differ. No patch, so no diff driver or textconv runs.
-    const raw = await git(root, ["diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff", "--no-textconv", parent, commit.sha], { deadline });
+    const raw = await git(root, ["diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff", "--no-textconv", from, to], { deadline, maxBytes: 64 * 1024 * 1024 });
     if (raw.code !== 0 || raw.cut) throw new RpcError("Git couldn't read that commit.");
     const changes: Change[] = [];
     const recs = records(raw.out);
@@ -1364,26 +1386,62 @@ async function collectCommit(cwd: string, req: { scope: GitScope; path?: string;
     await blobSizes(root, changes.flatMap((c) => [c.old, c.now].filter((e): e is Entry => !!e)), deadline);
     await findRenames(changes, wt, false, inTime);
     changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const here = canonical(cwd);
-    const shown = (rel: string) => relative(here, join(root, rel)) || ".";
     let listed = changes;
     let more = 0;
-    if (req.path !== undefined) {
-        const want = isAbsolute(req.path) ? relative(here, join(canonical(dirname(req.path)), basename(req.path))) || "." : req.path;
-        listed = changes.filter((c) => shown(c.path) === want).slice(0, 1);
-    } else if (changes.length > MAX_FILES) {
-        listed = changes.slice(0, MAX_FILES);
-        more = changes.length - MAX_FILES;
+    if (o.want !== undefined) listed = changes.filter((c) => shown(c.path) === o.want).slice(0, 1);
+    else if (changes.length > o.maxFiles) {
+        listed = changes.slice(0, o.maxFiles);
+        more = changes.length - o.maxFiles;
     }
-    const files = await render(listed, { root, wt, shown, single: req.path !== undefined, deadline, eolOf: () => undefined, indexOid: () => undefined, diff: how });
+    const files = await render(listed, { root, wt, shown, single: o.want !== undefined, deadline, eolOf: () => undefined, indexOid: () => undefined, diff: how });
+    // A file left for later (the deadline came first) has no counts yet: git's, for the file list.
+    if (o.counts && files.some((f) => f.deferred && !f.added && !f.removed)) {
+        const stat = await git(root, ["diff-tree", "-r", "-z", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", ...(how.ignoreWhitespace ? ["-w"] : []), from, to], { deadline: Date.now() + GIT_TIMEOUT_MS, maxBytes: 16 * 1024 * 1024 });
+        if (stat.code === 0 && !stat.cut) {
+            const counts = new Map<string, [number, number]>();
+            for (const rec of records(stat.out)) {
+                const m = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(rec.replace(/^\n/, ""));
+                if (m) counts.set(shown(m[3]!), [m[1] === "-" ? 0 : Number(m[1]), m[2] === "-" ? 0 : Number(m[2])]);
+            }
+            for (const f of files) {
+                const c = f.deferred && !f.added && !f.removed && f.change !== "renamed" ? counts.get(f.path) : undefined;
+                if (c) [f.added, f.removed] = c;
+            }
+        }
+    }
     let added = 0;
     let removed = 0;
     for (const f of files) {
         added += f.added;
         removed += f.removed;
     }
-    const branchName = branch.code === 0 ? trimNl(branch.out).replace(/^refs\/heads\//, "") : undefined;
-    return { repo: true, scope: "commit", files, added, removed, tracked: true, head: { branch: branchName, sha: head.code === 0 ? trimNl(head.out) : undefined }, bases: [], more, commit };
+    return { files, added, removed, more };
+}
+
+/** Files listed in a range's reply (gitRangeChanges): GitHub's own copy lists at most 3,000. */
+const MAX_RANGE_FILES = 3000;
+
+/**
+ * The changes between two commits of the repository at `cwd` (a pull request's, from its merge base to its head),
+ * read from git's objects alone, as a commit's view is: no working file, no program of the repository's. Paths are
+ * the repository's own, from its top. `path`: that one file, with all its hunks (`full`: every line as context).
+ */
+export async function gitRangeChanges(
+    cwd: string,
+    req: { from: string; to: string; path?: string },
+    how: DiffOptions = {},
+): Promise<{ files: GitFileDiff[]; added: number; removed: number; more: number }> {
+    const deadline = Date.now() + DEADLINE_MS;
+    const inTime = () => {
+        if (Date.now() > deadline) throw tooLong();
+    };
+    if (!COMMIT_ID.test(req.from) || !COMMIT_ID.test(req.to)) throw new RpcError("That isn't a commit id.", "invalid");
+    const found = await repoRoot(cwd, "commit", deadline);
+    if (typeof found !== "string") throw new RpcError(found.reason ?? "This folder isn't a Git repository.", "not_git");
+    const format = await git(found, ["rev-parse", "--show-object-format"], { deadline });
+    const algo: Algo = format.code === 0 && trimNl(format.out) === "sha256" ? "sha256" : "sha1";
+    const diff = { ignoreWhitespace: how.ignoreWhitespace || undefined, full: (how.full && req.path !== undefined) || undefined };
+    return treeChanges(found, algo, req.from, req.to, { want: req.path, shown: (rel) => rel, maxFiles: MAX_RANGE_FILES, deadline, inTime, counts: true }, diff);
 }
 
 /**

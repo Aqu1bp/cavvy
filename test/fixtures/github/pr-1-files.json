@@ -1,0 +1,45 @@
+{
+ "data": {
+  "rateLimit": {
+   "remaining": 4864,
+   "resetAt": "2026-12-03T18:06:42Z",
+   "cost": 1
+  },
+  "repository": {
+   "pullRequest": {
+    "headRefOid": "07697c7285304298931759b9d1f7e5f7723c40bd",
+    "baseRefOid": "320ecc4ad41decda1ec0dca0a79dbaf76737fe46",
+    "changedFiles": 3,
+    "files": {
+     "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": "Mw"
+     },
+     "nodes": [
+      {
+       "path": "docs/long.md",
+       "additions": 1,
+       "deletions": 1,
+       "changeType": "MODIFIED",
+       "viewerViewedState": "UNVIEWED"
+      },
+      {
+       "path": "src/added.ts",
+       "additions": 1,
+       "deletions": 0,
+       "changeType": "ADDED",
+       "viewerViewedState": "UNVIEWED"
+      },
+      {
+       "path": "src/mod1.ts",
+       "additions": 1,
+       "deletions": 1,
+       "changeType": "MODIFIED",
+       "viewerViewedState": "UNVIEWED"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

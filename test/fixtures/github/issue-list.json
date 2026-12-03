@@ -1,0 +1,141 @@
+{
+ "data": {
+  "rateLimit": {
+   "remaining": 4859,
+   "resetAt": "2026-12-03T18:06:42Z",
+   "cost": 2
+  },
+  "search": {
+   "issueCount": 4,
+   "pageInfo": {
+    "hasNextPage": false,
+    "endCursor": "Y3Vyc29yOjQ="
+   },
+   "nodes": [
+    {
+     "number": 9,
+     "title": "The step is too small",
+     "url": "https://github.com/octo/sandbox/issues/9",
+     "state": "OPEN",
+     "stateReason": null,
+     "author": {
+      "login": "octo"
+     },
+     "createdAt": "2026-12-03T16:58:58Z",
+     "updatedAt": "2026-12-03T16:59:15Z",
+     "labels": {
+      "nodes": [
+       {
+        "name": "bug",
+        "color": "d73a4a",
+        "description": "Something isn't working"
+       },
+       {
+        "name": "area-core",
+        "color": "5319e7",
+        "description": "The core"
+       }
+      ]
+     },
+     "assignees": {
+      "nodes": [
+       {
+        "login": "octo"
+       }
+      ]
+     },
+     "comments": {
+      "totalCount": 0
+     },
+     "closedByPullRequestsReferences": {
+      "totalCount": 1
+     }
+    },
+    {
+     "number": 12,
+     "title": "Won't do: rewrite in another language",
+     "url": "https://github.com/octo/sandbox/issues/12",
+     "state": "CLOSED",
+     "stateReason": "NOT_PLANNED",
+     "author": {
+      "login": "octo"
+     },
+     "createdAt": "2026-12-03T16:59:08Z",
+     "updatedAt": "2026-12-03T16:59:10Z",
+     "labels": {
+      "nodes": []
+     },
+     "assignees": {
+      "nodes": []
+     },
+     "comments": {
+      "totalCount": 0
+     },
+     "closedByPullRequestsReferences": {
+      "totalCount": 0
+     }
+    },
+    {
+     "number": 11,
+     "title": "Untriaged report",
+     "url": "https://github.com/octo/sandbox/issues/11",
+     "state": "OPEN",
+     "stateReason": null,
+     "author": {
+      "login": "octo"
+     },
+     "createdAt": "2026-12-03T16:59:06Z",
+     "updatedAt": "2026-12-03T16:59:06Z",
+     "labels": {
+      "nodes": [
+       {
+        "name": "needs-triage",
+        "color": "fbca04",
+        "description": "Not looked at yet"
+       }
+      ]
+     },
+     "assignees": {
+      "nodes": []
+     },
+     "comments": {
+      "totalCount": 0
+     },
+     "closedByPullRequestsReferences": {
+      "totalCount": 0
+     }
+    },
+    {
+     "number": 10,
+     "title": "Document the modules",
+     "url": "https://github.com/octo/sandbox/issues/10",
+     "state": "OPEN",
+     "stateReason": null,
+     "author": {
+      "login": "octo"
+     },
+     "createdAt": "2026-12-03T16:59:03Z",
+     "updatedAt": "2026-12-03T16:59:03Z",
+     "labels": {
+      "nodes": [
+       {
+        "name": "docs",
+        "color": "0075ca",
+        "description": "Documentation"
+       }
+      ]
+     },
+     "assignees": {
+      "nodes": []
+     },
+     "comments": {
+      "totalCount": 0
+     },
+     "closedByPullRequestsReferences": {
+      "totalCount": 0
+     }
+    }
+   ]
+  }
+ }
+}

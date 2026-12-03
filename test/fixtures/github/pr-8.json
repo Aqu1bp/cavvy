@@ -1,0 +1,203 @@
+{
+ "data": {
+  "viewer": {
+   "login": "octo"
+  },
+  "rateLimit": {
+   "remaining": 4866,
+   "resetAt": "2026-12-03T18:06:42Z",
+   "cost": 1
+  },
+  "repository": {
+   "viewerPermission": "ADMIN",
+   "isArchived": false,
+   "defaultBranchRef": {
+    "name": "main"
+   },
+   "mergeCommitAllowed": true,
+   "squashMergeAllowed": true,
+   "rebaseMergeAllowed": true,
+   "autoMergeAllowed": false,
+   "deleteBranchOnMerge": false,
+   "allowUpdateBranch": false,
+   "viewerDefaultMergeMethod": "SQUASH",
+   "pullRequest": {
+    "id": "PR_15",
+    "number": 8,
+    "url": "https://github.com/octo/sandbox/pull/8",
+    "title": "Large change (321 files)",
+    "body": "More than GitHub's 300-file diff limit, and one file of 25,000 lines.",
+    "state": "OPEN",
+    "isDraft": false,
+    "locked": false,
+    "createdAt": "2026-12-03T16:58:42Z",
+    "updatedAt": "2026-12-03T16:58:42Z",
+    "mergedAt": null,
+    "closedAt": null,
+    "author": {
+     "login": "octo"
+    },
+    "mergedBy": null,
+    "headRefName": "large",
+    "headRefOid": "3a6dee2c60f506b4f14004237636ac0f636d300f",
+    "isCrossRepository": false,
+    "maintainerCanModify": false,
+    "headRef": {
+     "id": "REF_16"
+    },
+    "headRepository": {
+     "nameWithOwner": "octo/sandbox"
+    },
+    "baseRefName": "main",
+    "baseRefOid": "320ecc4ad41decda1ec0dca0a79dbaf76737fe46",
+    "additions": 25320,
+    "deletions": 0,
+    "changedFiles": 321,
+    "commits": {
+     "totalCount": 1
+    },
+    "labels": {
+     "nodes": []
+    },
+    "assignees": {
+     "nodes": []
+    },
+    "milestone": null,
+    "reactionGroups": [
+     {
+      "content": "THUMBS_UP",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "THUMBS_DOWN",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "LAUGH",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "HOORAY",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "CONFUSED",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "HEART",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "ROCKET",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "EYES",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     }
+    ],
+    "closingIssuesReferences": {
+     "nodes": []
+    },
+    "reviewDecision": null,
+    "reviewRequests": {
+     "nodes": []
+    },
+    "latestReviews": {
+     "nodes": []
+    },
+    "latestOpinionatedReviews": {
+     "nodes": []
+    },
+    "viewerDidAuthor": true,
+    "viewerCanUpdate": true,
+    "viewerCannotUpdateReasons": [],
+    "viewerCanMergeAsAdmin": false,
+    "viewerCanEnableAutoMerge": false,
+    "viewerCanDisableAutoMerge": false,
+    "viewerCanUpdateBranch": false,
+    "viewerCanDeleteHeadRef": false,
+    "viewerCanReact": true,
+    "viewerLatestReview": null,
+    "mergeStateStatus": "CLEAN",
+    "mergeable": "MERGEABLE",
+    "mergeHeadline": "Merge pull request #8 from octo/large",
+    "mergeBody": "Large change (321 files)",
+    "squashHeadline": "Large: 321 files, one of 25,000 lines (#8)",
+    "squashBody": "",
+    "autoMergeRequest": null,
+    "isInMergeQueue": false,
+    "isMergeQueueEnabled": false,
+    "mergeQueueEntry": null,
+    "stack": null,
+    "pending": {
+     "nodes": []
+    },
+    "commits_": {
+     "nodes": [
+      {
+       "commit": {
+        "oid": "3a6dee2c60f506b4f14004237636ac0f636d300f",
+        "statusCheckRollup": null
+       }
+      }
+     ]
+    },
+    "timelineItems": {
+     "pageInfo": {
+      "hasPreviousPage": false,
+      "startCursor": "Y3Vyc29yOnYyOpPPAAABojzXgTAH2gAzNTYzMTA4ODQ3MDozYTZkZWUyYzYwZjUwNmI0ZjE0MDA0MjM3NjM2YWMwZjYzNmQzMDBm"
+     },
+     "nodes": [
+      {
+       "__typename": "PullRequestCommit",
+       "commit": {
+        "oid": "3a6dee2c60f506b4f14004237636ac0f636d300f",
+        "messageHeadline": "Large: 321 files, one of 25,000 lines",
+        "committedDate": "2026-12-03T16:58:06Z",
+        "author": {
+         "name": "octo",
+         "user": {
+          "login": "octo"
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviewThreads": {
+     "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+     },
+     "nodes": []
+    }
+   }
+  }
+ }
+}
