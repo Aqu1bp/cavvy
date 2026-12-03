@@ -4095,7 +4095,8 @@ export class TurnSnapshots {
             const out = new Map<string, Buffer>();
             for (const oid of oids) if (made?.has(oid)) out.set(oid, made.get(oid)!);
             const rest = oids.filter((oid) => !out.has(oid));
-            const read = rest.length ? await this.withReader(root, deadline, (r) => r.readAll(rest, MAX_DIFF_INPUT)).catch(() => new Map<string, { type: string; buf?: Buffer }>()) : new Map<string, { type: string; buf?: Buffer }>();
+            // (Not read: what's drawn isn't kept, and is asked again the next time.)
+            const read = rest.length ? await this.withReader(root, deadline, (r) => r.readAll(rest, MAX_DIFF_INPUT)).catch(() => (this.unanswered++, new Map<string, { type: string; buf?: Buffer }>())) : new Map<string, { type: string; buf?: Buffer }>();
             for (const [oid, o] of read) if (o.type === "blob" && o.buf) out.set(oid, o.buf);
             return out;
         });
@@ -4393,9 +4394,11 @@ export class TurnSnapshots {
      */
     private async markOf(folder: string, f: Listed, marks: "all" | "left", linked: Map<string, boolean>, made: ReadonlyMap<string, Buffer>): Promise<"changed" | "gone" | undefined> {
         const since = await this.markAt(folder, f, marks, linked, made);
-        // A moved file is as the session left it while nothing is at its old name either.
-        if (since || f.from === undefined || marks !== "all") return since;
-        return this.sinceOf(folder, f.from, undefined, linked).catch(() => undefined);
+        // A moved file is as the session left it while nothing is at its old name either: a file by that very name
+        // (not the new name in other letters, on a volume that doesn't tell them apart, nor a folder the move made).
+        if (since || f.from === undefined || marks !== "all" || !(await this.sinceOf(folder, f.from, undefined, linked).catch(() => undefined))) return since;
+        const there = await readdir(join(folder, dirname(f.from)), { withFileTypes: true }).catch(() => []);
+        return there.some((e) => e.name === basename(f.from!) && !e.isDirectory()) ? "changed" : undefined;
     }
 
     private async markAt(folder: string, f: Listed, marks: "all" | "left", linked: Map<string, boolean>, made: ReadonlyMap<string, Buffer>): Promise<"changed" | "gone" | undefined> {

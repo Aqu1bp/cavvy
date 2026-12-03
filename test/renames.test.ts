@@ -70,12 +70,14 @@ test("pairs exact renames, edited ones over 50%, and leaves the rest", async () 
         "half.txt": lines(1, 10),
         "gone.txt": lines(100, 140),
         "e1": "",
+        "x1.txt": "old read\n",
     }, {
         "c.txt": lines(1, 3),
         "other/x.ts": lines(1, 18) + "changed\n",
         "half2.txt": lines(1, 4) + lines(50, 55),
         "new.txt": lines(200, 240),
         "e2": "",
+        "y1.txt": "two item\n",
     });
     expect(r.got).toEqual(r.want);
     expect(r.got).toEqual(["b.txt → c.txt", "dir/x.ts → other/x.ts", "e1 → e2"]);

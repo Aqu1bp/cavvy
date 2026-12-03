@@ -29,7 +29,7 @@ export function spans(buf: Uint8Array): Map<number, number> {
     const text = buf.subarray(0, 8000).indexOf(0) < 0;
     let a1 = 0, a2 = 0, n = 0;
     const end = () => {
-        const h = ((a1 + (Math.imul(a2, 0x9e3779b1) >>> 0)) >>> 0) % HASHBASE;
+        const h = ((a1 + (Math.imul(a2, 0x61) >>> 0)) >>> 0) % HASHBASE;
         out.set(h, (out.get(h) ?? 0) + n);
         a1 = a2 = n = 0;
     };
@@ -46,10 +46,15 @@ export function spans(buf: Uint8Array): Map<number, number> {
     return out;
 }
 
+/** A file as it's compared: its size and spans. */
+interface Hashed { size: number; spans: Map<number, number> }
+/** Read and hashed this many at a time, so no more than these are held whole. */
+const READ_BATCH = 16;
+
 /** How alike two files are, out of MAX_SCORE (diffcore-rename.c estimate_similarity): bytes of `b` found in `a`, over the larger. */
-function similarity(a: Uint8Array, b: Uint8Array, sa: Map<number, number>, sb: Map<number, number>): number {
-    const max = Math.max(a.length, b.length), base = Math.min(a.length, b.length);
-    if (!b.length || max * (MAX_SCORE - MIN_SCORE) < (max - base) * MAX_SCORE) return 0;
+function similarity({ size: as, spans: sa }: Hashed, { size: bs, spans: sb }: Hashed): number {
+    const max = Math.max(as, bs), base = Math.min(as, bs);
+    if (!bs || max * (MAX_SCORE - MIN_SCORE) < (max - base) * MAX_SCORE) return 0;
     let copied = 0;
     for (const [h, n] of sa) {
         const m = sb.get(h);
@@ -97,14 +102,22 @@ export async function pairRenames(gone: readonly RenameSide[], came: readonly Re
     const srcAll = [...src.keys()].filter((k) => !used.has(k)), dstAll = [...dst.keys()].filter((d) => !done.has(d));
     const srcLeft = srcAll.filter((k) => regular(src[k]!.s.mode)), dstLeft = dstAll.filter((d) => regular(dst[d]!.s.mode));
     if (!srcLeft.length || !dstLeft.length) return pairs;
-    const bufs = await read([...new Set([...srcLeft.map((k) => src[k]!.s.oid), ...dstLeft.map((d) => dst[d]!.s.oid)])]).catch(() => new Map<string, Uint8Array>());
-    const hashed = new Map<string, Map<number, number>>();
+    // Read only as they're needed, a few at a time, and kept as spans: one that can't be read is like nothing.
+    const hashed = new Map<string, Hashed | undefined>();
+    const load = async (oids: string[]) => {
+        const want = [...new Set(oids)].filter((o) => !hashed.has(o));
+        for (let i = 0; i < want.length; i += READ_BATCH) {
+            const batch = want.slice(i, i + READ_BATCH);
+            const bufs = await read(batch).catch(() => new Map<string, Uint8Array>());
+            for (const o of batch) {
+                const b = bufs.get(o);
+                hashed.set(o, b && { size: b.length, spans: spans(b) });
+            }
+        }
+    };
     const score = (k: number, d: number) => {
-        const a = bufs.get(src[k]!.s.oid), b = bufs.get(dst[d]!.s.oid);
-        if (!a || !b) return 0;
-        const sa = hashed.get(src[k]!.s.oid) ?? hashed.set(src[k]!.s.oid, spans(a)).get(src[k]!.s.oid)!;
-        const sb = hashed.get(dst[d]!.s.oid) ?? hashed.set(dst[d]!.s.oid, spans(b)).get(dst[d]!.s.oid)!;
-        return similarity(a, b, sa, sb);
+        const a = hashed.get(src[k]!.s.oid), b = hashed.get(dst[d]!.s.oid);
+        return a && b ? similarity(a, b) : 0;
     };
     // A basename only one deleted and one added file have: those two, if they're alike enough.
     const unique = (keys: number[], side: typeof src) => {
@@ -116,15 +129,18 @@ export async function pairRenames(gone: readonly RenameSide[], came: readonly Re
         return seen;
     };
     const srcNames = unique(srcAll, src), dstNames = unique(dstAll, dst);
+    const byName: [number, number][] = [];
     for (const k of srcLeft) {
         const b = basename(src[k]!.s.path);
         const d = dstNames.get(b);
-        if (srcNames.get(b) !== k || d === undefined || d < 0 || done.has(d)) continue;
-        if (score(k, d) >= BASENAME_SCORE) pair(d, k);
+        if (srcNames.get(b) === k && d !== undefined && d >= 0 && regular(dst[d]!.s.mode)) byName.push([k, d]);
     }
+    await load(byName.flatMap(([k, d]) => [src[k]!.s.oid, dst[d]!.s.oid]));
+    for (const [k, d] of byName) if (!done.has(d) && score(k, d) >= BASENAME_SCORE) pair(d, k);
     const srcRest = srcLeft.filter((k) => !used.has(k)), dstRest = dstLeft.filter((d) => !done.has(d));
     if (!srcRest.length || !dstRest.length) return pairs;
     if ((srcRest.length > RENAME_LIMIT && dstRest.length > RENAME_LIMIT) || srcRest.length * dstRest.length > RENAME_LIMIT * RENAME_LIMIT) return pairs;
+    await load([...srcRest.map((k) => src[k]!.s.oid), ...dstRest.map((d) => dst[d]!.s.oid)]);
     // Each added file's best few, then all of them best first, each file taken once.
     type Cand = { score: number; name: number; d: number; k: number };
     const worse = (a: Cand, b: Cand) => (a.score === b.score ? b.name - a.name : b.score - a.score);

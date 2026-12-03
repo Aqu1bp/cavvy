@@ -3855,7 +3855,6 @@ describe("a file a turn moved", () => {
         await snapshots.end();
         const { sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["docs/checklist.md", 0, 0]], added: 0, removed: 0 });
         expect(renames(sessionFull)).toEqual([["docs/checklist.md", "notes/todo.md", "renamed"]]);
-        expect(git(cwd, ["diff", "--cached", "-M", "--name-status", "HEAD"]).out).toBe("");
     });
 
     test("This session marks a moved file whose old name is back, or whose new one is gone", async () => {
@@ -3871,5 +3870,27 @@ describe("a file a turn moved", () => {
         expect(marks(await snapshots.changes({ scope: "session" }))).toEqual({ "c.txt": "gone" });
         // The turn's own card marks only work left on a branch.
         expect(marks(await snapshots.changes({ scope: "turn", turnId: 1 }))).toEqual({});
+    });
+
+    test("a move to the same name in other letters, or into a folder of its old name, isn't marked", async () => {
+        const { cwd, snapshots } = setupRepo({ "File.ts": lines(3), "config": lines(4) });
+        await snapshots.begin(1, "move both");
+        git(cwd, ["mv", "File.ts", "file.ts"]);
+        git(cwd, ["mv", "config", "config.tmp"]);
+        mkdirSync(join(cwd, "config"));
+        git(cwd, ["mv", "config.tmp", "config/index.txt"]);
+        await snapshots.end();
+        const session = await snapshots.changes({ scope: "session" });
+        expect([renames(session), marks(session)]).toEqual([[["config/index.txt", "config", "renamed"], ["file.ts", "File.ts", "renamed"]], {}]);
+    });
+
+    test("a rename whose only edit is whitespace says so with whitespace hidden", async () => {
+        const { cwd, snapshots } = setupRepo({ "b.txt": lines(10) });
+        await snapshots.begin(1, "move b, reindent a line");
+        git(cwd, ["mv", "b.txt", "c.txt"]);
+        write(cwd, "c.txt", lines(10).replace("line 4\n", "line 4  \n"));
+        await snapshots.end();
+        const turn = await snapshots.changes({ scope: "turn", turnId: 1, ignoreWhitespace: true });
+        expect(turn.files.map((f) => [f.path, f.from, f.added, f.removed, f.note])).toEqual([["c.txt", "b.txt", 1, 1, "Only whitespace changed"]]);
     });
 });

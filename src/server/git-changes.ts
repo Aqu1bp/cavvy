@@ -1601,7 +1601,7 @@ export async function render(listed: Change[], { root, wt, shown, single, deadli
         if (d.hunks.length && a !== null) out.lines = lineCount(a);
         if (c.old && c.now && c.old.mode !== c.now.mode && isFileMode(c.old.mode) && isFileMode(c.now.mode) && !d.hunks.length) out.note = `Mode changed ${c.old.mode} → ${c.now.mode}`;
         // Where it was is in its heading (the review's file row): what the empty diff says is why it's empty.
-        else if (c.change === "renamed" && !d.hunks.length) out.note = "Contents unchanged";
+        else if (c.change === "renamed" && !d.hunks.length && !out.note) out.note = "Contents unchanged";
         const n = d.hunks.reduce((s, h) => s + h.lines.length, 0);
         if (!single && lines + n > MAX_REPLY_LINES) {
             out.hunks = [];
