@@ -58,3 +58,7 @@ test("one step alone says what it was", () => {
 test("more than three kinds of step: the first three and how many more", () => {
     expect(summarize([tool("Read", { file_path: "/a" }), tool("Grep"), edit("/b"), bash("ls"), tool("WebSearch")])).toBe("Read 1 file, searched once, edited 1 file and 2 more");
 });
+
+test("a GitHub tool alone says what it did", () => {
+    expect(summarize([tool("MergePullRequest", { pr: 12 })])).toBe("Merge #12");
+});
