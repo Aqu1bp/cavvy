@@ -498,20 +498,28 @@ export class LiveCliSession {
         this.settings = undefined;
         this.stale = false;
         this.proc = proc;
-        const exited = proc.exited.then(async (code) => {
-            await Promise.race([proc.stderrEnded, Bun.sleep(EXIT_DRAIN_MS)]);
-            throw new StartError(this.exitMessage(proc, code));
-        });
-        exited.catch(() => {});
+        /**
+         * `step`, or the exit's error if the process exits meanwhile and `step` hasn't failed by itself once the
+         * output has drained: what the CLI said before it went (a session it can't resume) is the step's error, and
+         * says more than an exit code. Reading that to its end can come after the exit is seen.
+         */
+        const unlessExited = <T>(step: Promise<T>): Promise<T> => {
+            const exited = proc.exited.then(async (code) => {
+                await Promise.race([Promise.all([proc.stderrEnded, step.catch(() => {})]), Bun.sleep(EXIT_DRAIN_MS)]);
+                throw new StartError(this.exitMessage(proc, code));
+            });
+            exited.catch(() => {});
+            return Promise.race([step, exited]);
+        };
         // Stopped (or closed) while starting: what's started here is let go.
         const current = () => {
             if (gen !== this.generation) throw this.closed ? new Stopped() : new StartError(`${this.adapter.def.name} was stopped while starting`);
         };
         try {
-            const conn = await untilAborted(Promise.race([this.adapter.connect(proc, (e) => gen === this.generation && this.route(e), this.hostProxy, resume), exited]), signal);
+            const conn = await untilAborted(unlessExited(this.adapter.connect(proc, (e) => gen === this.generation && this.route(e), this.hostProxy, resume)), signal);
             current();
             this.conn = conn;
-            const { sessionId } = await untilAborted(Promise.race([conn.open({ ...resume, settings }), exited]), signal);
+            const { sessionId } = await untilAborted(unlessExited(conn.open({ ...resume, settings })), signal);
             current();
             this.settings = settings;
             this.noteSessionId(sessionId);
