@@ -44,12 +44,25 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # Bun's package cache (BUN_INSTALL_CACHE_DIR, on the installs only), kept across runs: an install found in it needs
+      # nothing from the registry, where a stalled request once held each install for over 6 minutes and a test shard
+      # ran out of time before its tests had.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bun-cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'gui/bun.lock', 'desktop-electron/bun.lock') }}
       - run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       - run: bun install --frozen-lockfile
         working-directory: gui
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       # The desktop app's types only: no Electron download, no native module builds (they're macOS's).
       - run: bun install --frozen-lockfile --ignore-scripts
         working-directory: desktop-electron
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       - run: bun run typecheck
       - run: bun run gui:typecheck
       - run: bun run desktop:typecheck
@@ -83,6 +96,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # Bun's package cache (BUN_INSTALL_CACHE_DIR, on the installs only), kept across runs: an install found in it needs
+      # nothing from the registry, where a stalled request once held each install for over 6 minutes and a test shard
+      # ran out of time before its tests had.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bun-cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'gui/bun.lock') }}
       # From its release on GitHub, checked against the hash below: the runners can't always reach Ubuntu's package
       # mirror, and every shard then failed here before a test ran. apt is the fallback.
       - name: Install ripgrep
@@ -105,8 +125,12 @@ jobs:
       - name: Fetch origin/main
         run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       - run: bun install --frozen-lockfile
         working-directory: gui
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       # A browser's first start on a runner reads it from disk: 1 to 35 s measured here, and up to 60 s inside a test
       # with the disk busy, which failed whichever test started one first. Read here, before any test's clock runs.
       - name: Start each browser once

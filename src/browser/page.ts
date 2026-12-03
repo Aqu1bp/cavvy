@@ -8,7 +8,7 @@ import type { ImagePart } from "../providers/types";
 import { redact } from "../util/redact";
 import { domFacts, outlineOf, SNAPSHOT_CHARS, type AxNode } from "./ax";
 import { CdpClient, COMMAND_TIMEOUT_MS } from "./cdp";
-import type { ChromeIdentity } from "./chrome";
+import { BROWSER_SCALE, type ChromeIdentity } from "./chrome";
 import { TabControl, type Owner } from "./control";
 import { ConsoleLog, NetworkLog, type ConsoleLevel } from "./logs";
 import { RefTable } from "./refs";
@@ -868,7 +868,8 @@ export class Page {
     /**
      * Frames of the page go to the hooks, at the page's size and scale. `stillScale`: its pane is watched over a
      * network, so they're lighter while the page moves (FAR_QUALITY, and the page drawn at 1x: BrowserSession.drawn),
-     * and the still when it stops is the sharp one, drawn again at the pane's scale.
+     * and the still when it stops is the sharp one, drawn again at the pane's scale, or the browser's if that's more
+     * (still).
      */
     async startScreencast(stillScale?: number) {
         const far = stillScale !== undefined;
@@ -882,14 +883,8 @@ export class Page {
                   show: (frame) => this.streaming && !this.closed && this.o.hooks.frame(this, frame),
                   still: async () => {
                       if (!this.streaming || this.closed) return undefined;
-                      const { width, height, scale } = this.viewport;
-                      // Drawn again at the pane's scale: a clip, which is in the page's coordinates, so where it's scrolled to.
-                      let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
-                      if (stillScale !== scale) {
-                          const { cssVisualViewport: v } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics");
-                          clip = { x: v.pageX, y: v.pageY, width, height, scale: stillScale / scale };
-                      }
-                      const { data } = await this.capture({ format: "jpeg", quality: STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
+                      const { width, height } = this.viewport;
+                      const data = await this.still(stillScale);
                       return { frame: { data, width, height }, key: Bun.hash(data) };
                   },
               })
@@ -927,7 +922,7 @@ export class Page {
         const seen = this.fullFrames;
         this.stillUntil = Infinity;
         try {
-            const { data } = await this.capture({ format: "jpeg", quality: STREAM_QUALITY, captureBeyondViewport: false });
+            const data = await this.still(this.viewport.scale);
             if (this.streaming && !this.closed && epoch === this.streamEpoch && this.fullFrames === seen) {
                 this.o.hooks.frame(this, { data, width: this.viewport.width, height: this.viewport.height });
             }
@@ -936,6 +931,26 @@ export class Page {
         } finally {
             this.stillUntil = Date.now() + STILL_ECHO_MS;
         }
+    }
+
+    /**
+     * The still of the pane's stream, drawn at `scale` (the pane's), or at the browser's own (chrome.ts BROWSER_SCALE)
+     * when that's more. Taken at a scale below the browser's, Chrome sent no frame of the stream for what the page drew
+     * a moment after, and the pane kept the old picture until the page changed again (#126): changed the moment a
+     * still came back, the page sent none for 24 changes of 32 at scale 1 and at 1.5 (Chrome 158 on Linux); drawn at
+     * the browser's scale, none of 32 was lost. The pane draws a picture at the page's size, whatever its pixels.
+     */
+    private async still(scale: number): Promise<string> {
+        const at = Math.max(scale, BROWSER_SCALE);
+        const { width, height, scale: drawn } = this.viewport;
+        // Drawn again at another scale: a clip, which is in the page's coordinates, so where it's scrolled to.
+        let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
+        if (at !== drawn) {
+            const { cssVisualViewport: v } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics");
+            clip = { x: v.pageX, y: v.pageY, width, height, scale: at / drawn };
+        }
+        const { data } = await this.capture({ format: "jpeg", quality: STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
+        return data;
     }
 
     async stopScreencast() {

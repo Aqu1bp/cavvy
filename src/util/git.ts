@@ -98,14 +98,16 @@ function onSignal(sig: NodeJS.Signals) {
     process.off(sig, sig === "SIGINT" ? onSigint : onSigterm);
     process.kill(process.pid, sig);
 }
-function track(pgid: number) {
-    if (!listening) {
-        listening = true;
-        process.on("exit", killGitGroups);
-        process.on("SIGINT", onSigint);
-        process.on("SIGTERM", onSigterm);
-    }
-    liveGroups.add(pgid);
+/**
+ * Called before git starts, not after: the handlers run on the event loop, so a signal that comes as git starts is
+ * handled once its group is recorded. Not yet listening, the signal would end Cavvy and leave git running.
+ */
+function listen() {
+    if (listening) return;
+    listening = true;
+    process.on("exit", killGitGroups);
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
 }
 
 /**
@@ -116,13 +118,14 @@ function track(pgid: number) {
 export async function gitAsync(cwd: string, args: string[], o: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<string | undefined> {
     if (o.signal?.aborted) return undefined;
     let p: Bun.Subprocess<"ignore", "pipe", "ignore">;
+    listen();
     try {
         const { argv, env } = gitCall(args);
         p = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", env, detached: true });
     } catch {
         return undefined;
     }
-    track(p.pid);
+    liveGroups.add(p.pid);
     const reader = p.stdout.getReader();
     const read = async () => {
         const chunks: Uint8Array[] = [];

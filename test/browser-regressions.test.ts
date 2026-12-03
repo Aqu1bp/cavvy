@@ -202,6 +202,41 @@ describe.skipIf(!chromePath)("browser regressions with Chrome", () => {
         } finally { a.unwatch(ka); b.unwatch(kb); }
     }, 30_000);
 
+    test("what a page draws as the pane's still comes back reaches the pane, at scales below the browser's (#126)", async () => {
+        // Taken at the pane's scale 1 or 1.5, a still left Chrome sending no frame for 24 changes of 32 made as it came
+        // back, and the pane kept the old picture: what failed the test above now and then.
+        for (const scale of [1, 1.5]) {
+            const b = session();
+            const p = await b.page();
+            const key = {};
+            let frames = 0;
+            let onStill: (() => void) | undefined;
+            const send = p.send.bind(p);
+            p.send = ((method: string, params?: Record<string, unknown>, timeoutMs?: number) => {
+                const answer = send(method, params, timeoutMs);
+                if (method === "Page.captureScreenshot" && onStill) {
+                    const then = onStill;
+                    onStill = undefined;
+                    answer.then(() => setTimeout(then), () => setTimeout(then));
+                }
+                return answer;
+            }) as typeof p.send;
+            b.watch(key, (_, frameId) => { frames++; queueMicrotask(() => b.ack(key, frameId)); }, { width: 400, height: 300, scale });
+            try {
+                await until(() => frames > 0, "the first frame");
+                for (const color of ["red", "blue", "green", "yellow", "purple", "orange"]) {
+                    // Past the moment after a still whose frames call for no other (page.ts STILL_ECHO_MS), the page changes;
+                    // its still follows once it stops, and the page changes again the moment that still comes back.
+                    await Bun.sleep(100);
+                    let changedAt: number | undefined;
+                    onStill = () => { changedAt = frames; void p.evaluate(`document.body.style.background = '${color}'`); };
+                    await p.evaluate(`document.body.textContent = 'before ${color}'`);
+                    await until(() => changedAt !== undefined && frames > changedAt, () => `a frame of ${color} at scale ${scale}: ${changedAt === undefined ? "no still was taken" : "none came after the still"}`);
+                }
+            } finally { b.unwatch(key); }
+        }
+    }, 60_000);
+
     test("every streamed frame is labelled with the pane's size, at scales 1, 1.5, 2 and 3, however often the page repaints", async () => {
         // At scales other than its own (2), Chrome now and then labels a frame with the picture's size ÷ 2 (frame-size.ts):
         // the pane mapped clicks with that, and they landed off by scale ÷ 2. It's rare (about one frame in a hundred),
