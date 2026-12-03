@@ -2664,7 +2664,7 @@ export interface LoopLag {
     p95: number;
     p99: number;
     max: number;
-    /** `cpuMs`, `waits`, `preempted`: what the process did over that tick (src/server/loop-lag.ts). */
+    /** `cpuMs`: the CPU the server's thread used over that tick; `waits`, `preempted`: the process's switches (src/server/loop-lag.ts). */
     worst: { at: number; ms: number; cpuMs?: number; waits?: number; preempted?: number }[];
 }
 
