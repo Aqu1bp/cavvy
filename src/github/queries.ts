@@ -69,7 +69,7 @@ const ISSUE_TIMELINE_ITEM = `__typename
  */
 const BASE_RULES = `branchProtectionRule { requiredStatusCheckContexts requiredApprovingReviewCount }
   refUpdateRule { requiredStatusCheckContexts requiredApprovingReviewCount }
-  rules(first: 50) { nodes { type parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } ... on PullRequestParameters { requiredApprovingReviewCount } } } }`;
+  rules(first: 50) { nodes { parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } ... on PullRequestParameters { requiredApprovingReviewCount } } } }`;
 
 const STACK_PR = "number title state isDraft headRefName baseRefName";
 

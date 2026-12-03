@@ -102,7 +102,7 @@ export function commentOf(c: any): GhComment {
 /** Why the viewer can't change it (viewerCannotUpdateReasons), each as the line the window shows; GitHub's others are left out. */
 const CANNOT_UPDATE: Record<string, string> = {
     ARCHIVED: "This repository is archived.",
-    INSUFFICIENT_ACCESS: "Only people with write access can change this.",
+    INSUFFICIENT_ACCESS: "Only its author or people with write access can change this.",
     LOCKED: "This conversation is locked.",
     LOGIN_REQUIRED: "Sign in to GitHub to change this.",
     MAINTENANCE: "GitHub is under maintenance. Try again later.",
@@ -312,7 +312,9 @@ export function checksOf(rollup: any, contexts: any[], o: { canRerun: boolean; m
     const rank = (c: GhCheck) => (checkFailed(c) ? 0 : c.status === "pending" ? 1 : 2);
     items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     let rollupState = rollupOf(rollup?.state);
-    if ((rollupState === "none" || rollupState === "passing") && items.length) rollupState = items.some(checkFailed) ? "failing" : items.some((c) => c.status === "pending") ? "pending" : "passing";
+    if (rollupState === "none" && items.length) rollupState = items.some(checkFailed) ? "failing" : items.some((c) => c.status === "pending") ? "pending" : "passing";
+    // GitHub's "passing" doesn't count a required check that hasn't reported.
+    if (rollupState === "passing" && items.some((c) => c.expected)) rollupState = "pending";
     return { rollup: rollupState, items, ...(o.more ? { more: true } : {}), ...(requiredOpen ? { requiredOpen: true } : {}) };
 }
 

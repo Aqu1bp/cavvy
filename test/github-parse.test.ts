@@ -115,7 +115,7 @@ test("the base branch's required checks that haven't reported are expected; appr
 
 test("why the viewer can't change it, in words, GitHub's unknown reasons left out", () => {
     const d = detail("pr-1.json", (pr) => (pr.viewerCannotUpdateReasons = ["INSUFFICIENT_ACCESS", "SOMETHING_NEW", "LOCKED"]));
-    expect(d.viewer.cannotUpdate).toEqual(["Only people with write access can change this.", "This conversation is locked."]);
+    expect(d.viewer.cannotUpdate).toEqual(["Only its author or people with write access can change this.", "This conversation is locked."]);
     expect(detail("pr-1.json", (pr) => (pr.viewerCannotUpdateReasons = ["SOMETHING_NEW"])).viewer.cannotUpdate).toBeUndefined();
 });
 

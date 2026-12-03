@@ -197,10 +197,14 @@ test("a failed background read is told to the window once, and the whole pull re
         failing = ghError("rate_limited", "GitHub's limit is used up for now.", { retryAt: Date.now() + 30 });
         for (let i = 0; i < 100 && failed.length < 2; i++) await Bun.sleep(10);
         expect(failed[1].error).toMatchObject({ code: "rate_limited", retryAt: expect.any(Number) });
+        // A window that starts showing it meanwhile hears how it stands.
+        const late = {};
+        w.set(late, { cwd: "/b", repo: "o/r" }, 3, true);
+        expect(failed[2]).toMatchObject({ cwd: "/b", error: { code: "rate_limited" } });
         // Working again: the whole pull request, though nothing changed.
         failing = undefined;
         for (let i = 0; i < 200 && !sent.length; i++) await Bun.sleep(10);
-        expect(sent).toEqual([{ cwd: "/a", repo: "o/r", number: 3, detail: { number: 3 } }]);
+        expect(sent).toEqual([{ cwd: "/a", repo: "o/r", number: 3, detail: { number: 3 } }, { cwd: "/b", repo: "o/r", number: 3, detail: { number: 3 } }]);
         w.stopAll();
     } finally {
         prWatchTiming.everyMs = was;

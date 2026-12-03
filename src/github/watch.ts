@@ -47,6 +47,8 @@ interface Watch {
     failures: number;
     /** The code of the failure the windows were last told of; cleared once a read works again. */
     failedWith?: string;
+    /** What they were told: a window joining meanwhile is told too. */
+    failure?: { code: GhErrorCode; message: string; retryAt?: number };
     stop: AbortController;
 }
 
@@ -76,7 +78,9 @@ export class PrWatches {
             void this.tick(key, true);
             return;
         }
+        const joining = !w.windows.has(window);
         w.windows.set(window, t.cwd);
+        if (joining && w.failure) this.d.failed?.(window, { cwd: t.cwd, repo: w.repo, number, error: w.failure });
     }
 
     /** A window went away: everything it watched stops for it. */
@@ -126,6 +130,7 @@ export class PrWatches {
                 const detail = await this.d.read(t, w.number);
                 if (this.watches.get(key) !== w) return;
                 w.failedWith = undefined;
+                w.failure = undefined;
                 for (const [window, at] of w.windows) this.d.emit(window, { cwd: at, repo: w.repo, number: w.number, detail });
             }
             w.last = p.signature;
@@ -138,6 +143,7 @@ export class PrWatches {
             if (w.failedWith !== code) {
                 w.failedWith = code;
                 const error = { code, message: isGhError(e) ? e.message : "GitHub couldn't be read.", ...(isGhError(e) && e.retryAt ? { retryAt: e.retryAt } : {}) };
+                w.failure = error;
                 for (const [window, at] of w.windows) this.d.failed?.(window, { cwd: at, repo: w.repo, number: w.number, error });
             }
             // Gone, or no longer visible: nothing more to read.
