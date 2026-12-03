@@ -4020,3 +4020,111 @@ describe("table of cases — all four surfaces agree", () => {
         expect([counts(await again.changes({ scope: "turn", turnId: 3 })), counts(await again.changes({ scope: "session" }))]).toEqual([[], [["r.txt", 1, 1]]]);
     });
 });
+
+describe("a file a turn moved", () => {
+    const lines = (n: number, edit?: number) => Array.from({ length: n }, (_, i) => (i + 1 === edit ? `edited ${i + 1}\n` : `line ${i + 1}\n`)).join("");
+    const renames = (v: { files: { path: string; from?: string; change?: string }[] }) => v.files.map((f) => [f.path, f.from ?? null, f.change]);
+
+    test("an exact rename is one renamed file with no lines changed", async () => {
+        const { cwd, snapshots } = setupRepo({ "b.txt": lines(3) });
+        await snapshots.begin(1, "move b");
+        git(cwd, ["mv", "b.txt", "c.txt"]);
+        await snapshots.end();
+        const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["c.txt", 0, 0]], added: 0, removed: 0 });
+        for (const v of [turnFull, sessionFull]) expect(renames(v)).toEqual([["c.txt", "b.txt", "renamed"]]);
+        expect(sessionFull.files[0]!.note).toBe("Contents unchanged");
+        expect(marks(sessionFull)).toEqual({});
+    });
+
+    test("a rename with an edit counts only the edited lines", async () => {
+        const { cwd, snapshots } = setupRepo({ "b.txt": lines(10) });
+        await snapshots.begin(1, "move and edit b");
+        git(cwd, ["mv", "b.txt", "c.txt"]);
+        write(cwd, "c.txt", lines(10, 4));
+        await snapshots.end();
+        const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["c.txt", 1, 1]], added: 1, removed: 1 });
+        for (const v of [turnFull, sessionFull]) expect(renames(v)).toEqual([["c.txt", "b.txt", "renamed"]]);
+    });
+
+    test("a rename across folders, beside an unrelated deletion and addition", async () => {
+        const { cwd, snapshots } = setupRepo({ "src/lib/x.ts": lines(8), "old.txt": "one\ntwo\n" });
+        await snapshots.begin(1, "move x");
+        mkdirSync(join(cwd, "pkg"), { recursive: true });
+        git(cwd, ["mv", "src/lib/x.ts", "pkg/x.ts"]);
+        git(cwd, ["rm", "-q", "old.txt"]);
+        write(cwd, "fresh.txt", "something\nelse\nentirely\n");
+        await snapshots.end();
+        const { turnFull, sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["fresh.txt", 3, 0], ["old.txt", 0, 2], ["pkg/x.ts", 0, 0]], added: 3, removed: 2 });
+        for (const v of [turnFull, sessionFull]) expect(renames(v)).toEqual([["fresh.txt", null, "added"], ["old.txt", null, "deleted"], ["pkg/x.ts", "src/lib/x.ts", "renamed"]]);
+    });
+
+    test("moved in one turn and edited in the next: one renamed file in This session", async () => {
+        const { cwd, snapshots } = setupRepo({ "b.txt": lines(10) });
+        await snapshots.begin(1, "move b");
+        git(cwd, ["mv", "b.txt", "c.txt"]);
+        await snapshots.end();
+        await snapshots.begin(2, "edit c");
+        write(cwd, "c.txt", lines(10, 7));
+        await snapshots.end();
+        const turn2 = await snapshots.changes({ scope: "turn", turnId: 2 });
+        expect([counts(turn2), renames(turn2)]).toEqual([[["c.txt", 1, 1]], [["c.txt", null, "modified"]]]);
+        const session = await snapshots.changes({ scope: "session" });
+        expect([counts(session), renames(session), session.added, session.removed]).toEqual([[["c.txt", 1, 1]], [["c.txt", "b.txt", "renamed"]], 1, 1]);
+        expect(counts(replyLines(session, { summary: true }))).toEqual([["c.txt", 1, 1]]);
+        // Moved back by the next turn: nothing.
+        await snapshots.begin(3, "move it back");
+        git(cwd, ["mv", "c.txt", "b.txt"]);
+        write(cwd, "b.txt", lines(10));
+        await snapshots.end();
+        expect(counts(await snapshots.changes({ scope: "session" }))).toEqual([]);
+    });
+
+    test("a deleted file and an unrelated added one with the same contents read as a rename, as Git reads them", async () => {
+        const { cwd, snapshots } = setupRepo({ "notes/todo.md": "- ship it\n", "keep.txt": "keep\n" });
+        await snapshots.begin(1, "delete todo, add a checklist");
+        rmSync(join(cwd, "notes/todo.md"));
+        write(cwd, "docs/checklist.md", "- ship it\n");
+        await snapshots.end();
+        const { sessionFull } = await expectAllFourAgree(snapshots, 1, { files: [["docs/checklist.md", 0, 0]], added: 0, removed: 0 });
+        expect(renames(sessionFull)).toEqual([["docs/checklist.md", "notes/todo.md", "renamed"]]);
+    });
+
+    test("This session marks a moved file whose old name is back, or whose new one is gone", async () => {
+        const { cwd, snapshots } = setupRepo({ "b.txt": lines(3) });
+        await snapshots.begin(1, "move b");
+        git(cwd, ["mv", "b.txt", "c.txt"]);
+        await snapshots.end();
+        expect(marks(await snapshots.changes({ scope: "session" }))).toEqual({});
+        write(cwd, "b.txt", lines(3));
+        expect(marks(await snapshots.changes({ scope: "session" }))).toEqual({ "c.txt": "changed" });
+        rmSync(join(cwd, "b.txt"));
+        rmSync(join(cwd, "c.txt"));
+        expect(marks(await snapshots.changes({ scope: "session" }))).toEqual({ "c.txt": "gone" });
+        // The turn's own card marks only work left on a branch.
+        expect(marks(await snapshots.changes({ scope: "turn", turnId: 1 }))).toEqual({});
+    });
+
+    test("a move to the same name in other letters, or into a folder of its old name, isn't marked", async () => {
+        const { cwd, snapshots } = setupRepo({ "File.ts": lines(3), "config": lines(4), "Docs/a.md": lines(5) });
+        await snapshots.begin(1, "move both");
+        git(cwd, ["mv", "File.ts", "file.ts"]);
+        git(cwd, ["mv", "Docs", "docs.tmp"]);
+        git(cwd, ["mv", "docs.tmp", "docs"]);
+        git(cwd, ["mv", "config", "config.tmp"]);
+        mkdirSync(join(cwd, "config"));
+        git(cwd, ["mv", "config.tmp", "config/index.txt"]);
+        await snapshots.end();
+        const session = await snapshots.changes({ scope: "session" });
+        expect([renames(session), marks(session)]).toEqual([[["config/index.txt", "config", "renamed"], ["docs/a.md", "Docs/a.md", "renamed"], ["file.ts", "File.ts", "renamed"]], {}]);
+    });
+
+    test("a rename whose only edit is whitespace says so with whitespace hidden", async () => {
+        const { cwd, snapshots } = setupRepo({ "b.txt": lines(10) });
+        await snapshots.begin(1, "move b, reindent a line");
+        git(cwd, ["mv", "b.txt", "c.txt"]);
+        write(cwd, "c.txt", lines(10).replace("line 4\n", "line 4  \n"));
+        await snapshots.end();
+        const turn = await snapshots.changes({ scope: "turn", turnId: 1, ignoreWhitespace: true });
+        expect(turn.files.map((f) => [f.path, f.from, f.added, f.removed, f.note])).toEqual([["c.txt", "b.txt", 1, 1, "Only whitespace changed"]]);
+    });
+});
