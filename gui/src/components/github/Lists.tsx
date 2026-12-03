@@ -148,11 +148,10 @@ export function Lists(p: { kind: Kind; open?: number }) {
     let more: HTMLDivElement | undefined;
 
     const read = () => void loadList(p.kind, query(), { viewId: view()?.id });
-    /** Why this list's last read failed, when the page isn't saying it already. */
+    /** Why this list's last read failed, unless the page's banner is saying so (GitHub can't be reached: its Try again reads the list too). */
     const unsaid = () => {
         const f = list()?.failed;
-        const banner = f && ((gh.offline !== undefined && (f.code === "network" || f.code === "disconnected")) || (f.code === "rate_limited" && rateLow()));
-        return banner ? undefined : f;
+        return f && gh.offline !== undefined && (f.code === "network" || f.code === "disconnected") ? undefined : f;
     };
     // Read as it opens, and for each view or search picked; again when something was done on the page.
     createEffect(on([() => gh.repo, () => p.kind, query, listsStale], () => gh.repo && read()));
@@ -174,6 +173,7 @@ export function Lists(p: { kind: Kind; open?: number }) {
         pageKeys.search = () => (input?.focus(), input?.select());
         const was = pageKeys.r;
         pageKeys.r = read;
+        pageKeys.list = read;
         // The next 50 as the end of the list nears the view.
         const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && void loadList(p.kind, query(), { more: true }), { root: rowsEl, rootMargin: "200px" });
         if (more) io.observe(more);
@@ -182,6 +182,7 @@ export function Lists(p: { kind: Kind; open?: number }) {
             document.removeEventListener("visibilitychange", back);
             delete pageKeys.search;
             if (pageKeys.r === read) pageKeys.r = was;
+            if (pageKeys.list === read) delete pageKeys.list;
             io.disconnect();
         });
     });
@@ -372,9 +373,16 @@ export function Lists(p: { kind: Kind; open?: number }) {
             <Show when={list()?.error}>
                 <p class="gh-search-error selectable" role="alert">
                     {list()!.error!.message}
+                    {/* A search GitHub can't read is written again; anything else is tried again. */}
+                    <Show when={list()!.error!.code !== "invalid"}>
+                        {" "}
+                        <button class="link-btn" onClick={read}>
+                            Try again
+                        </button>
+                    </Show>
                 </p>
             </Show>
-            {/* Not read, for a reason the page's banners don't give (they say offline and the limit): the rows, if any, are the last ones read. */}
+            {/* Not read: the rows, if any, are the last ones read. */}
             <Show when={!list()?.loading && unsaid()}>
                 {(f) => (
                     <p class="gh-search-error selectable" role="alert">

@@ -175,7 +175,8 @@ function Form(p: { template?: GhIssueTemplate; canPick: boolean; onBack?: () => 
         const text = draftText.get(key);
         keep("");
         back();
-        if (text) toast("Issue discarded", "info", { label: "Undo", run: () => (keep(text), setUndone((n) => n + 1), go({ kind: "issue", create: true })) });
+        // (Undo: back, unless this template was begun again meanwhile. What's written since is never replaced.)
+        if (text) toast("Issue discarded", "info", { label: "Undo", run: () => (draftText.get(key) || keep(text), setUndone((n) => n + 1), go({ kind: "issue", create: true })) });
     };
     const [busy, setBusy] = createSignal(false);
     const [failure, setFailure] = createSignal<string>();

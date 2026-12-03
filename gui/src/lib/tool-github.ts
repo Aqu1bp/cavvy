@@ -41,7 +41,7 @@ export function toolGithub(t: ToolBlock): ToolTarget | undefined {
     if (!answered) return undefined;
     const number = Number(answered[1]);
     // One just made is in the repository its answer links to (the push's, which needn't be the folder's first): the
-    // link with its number, not another a title may hold.
-    if (made) for (const m of (t.output ?? "").matchAll(/https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:pull|issues)\/(\d+)(?![\w/])/g)) if (Number(m[3]) === number) return { kind, number, repo: `${m[1]}/${m[2]}`, url: m[0] };
-    return { kind, number };
+    // link the answer gives on a line of its own ("Opened owner/name#12: <link>", for an issue), not one in a title.
+    const m = made && new RegExp(`^(?:Opened \\S+#${number}: )?(https://github\\.com/([\\w.-]+/[\\w.-]+)/${kind === "pr" ? "pull" : "issues"}/${number})$`, "m").exec(t.output ?? "");
+    return m ? { kind, number, repo: m[2], url: m[1] } : { kind, number };
 }

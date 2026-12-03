@@ -217,6 +217,11 @@ function Page(p: { rail: () => JSX.Element }) {
     });
 
     const refresh = () => (gh.block || !gh.ctx ? void loadContext().catch(() => undefined) : pageKeys.r?.());
+    /** The offline banner's Try again: everything on screen, the list beside an open one too. */
+    const again = () => {
+        refresh();
+        if (gh.ctx && !gh.block && pageKeys.list !== pageKeys.r) pageKeys.list?.();
+    };
     const end = (
         <>
             <Show when={gh.ctx && !gh.block}>
@@ -311,7 +316,7 @@ function Page(p: { rail: () => JSX.Element }) {
                         <Show when={gh.offline !== undefined}>
                             <p class="gh-banner" data-tone="amber" role="status">
                                 {offlineLine(gh.offline!)}{" "}
-                                <button class="link-btn" onClick={refresh}>
+                                <button class="link-btn" onClick={again}>
                                     Try again
                                 </button>
                             </p>
