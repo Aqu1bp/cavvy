@@ -8,7 +8,7 @@ import { useState } from "react";
 import { ScrollView, View } from "react-native";
 import { TextInput } from "../ui/Input";
 import * as Haptics from "expo-haptics";
-import type { Interaction, InteractionResponse, PermissionInteraction, PlanInteraction, QuestionInteraction } from "@shared/protocol";
+import type { Interaction, InteractionResponse, PermissionInteraction, PermissionModeId, PlanInteraction, QuestionInteraction } from "@shared/protocol";
 import { approvalChoices, approvalQuestion } from "../../../gui/src/lib/approval";
 import type { Machine } from "../state/machine";
 import { say } from "../state/app";
@@ -28,6 +28,7 @@ import { Diff } from "../ui/Diff";
 import { Circle, CircleCheck, ListChecks, Lock } from "../ui/icons";
 import { SignInCard } from "./SignInCard";
 import { PlanAskActions } from "../plans/PlanCard";
+import { approveLabel, planModes } from "../plans/approve-modes";
 
 export interface AskProps {
     ask: Interaction;
@@ -239,6 +240,10 @@ function Plan({ ask, machine, sessionId }: AskProps & { ask: PlanInteraction }) 
     const p = usePalette();
     const { busy, respond } = useRespond(machine, sessionId, ask.id);
     const [feedback, setFeedback] = useState("");
+    const said = feedback.trim() ? { feedback: feedback.trim() } : {};
+    // Approved, it goes on in the mode picked: the machine's offer, or (an older one) Accept edits first, Manual, Auto.
+    const { primary, others } = planModes(ask);
+    const approve = (mode: PermissionModeId) => respond({ kind: "plan", approved: true, mode, ...said }, mode);
     return (
         <Frame kind="Approve the plan?">
             {ask.plan.trim() ? (
@@ -267,9 +272,18 @@ function Plan({ ask, machine, sessionId }: AskProps & { ask: PlanInteraction }) 
                 multiline
                 style={[field(p), { maxHeight: 110 }]}
             />
-            <View style={{ flexDirection: "row", gap: 8 }}>
-                <Button label="Keep planning" busy={busy === "no"} disabled={!!busy} onPress={() => respond({ kind: "plan", approved: false, ...(feedback.trim() ? { feedback: feedback.trim() } : {}) }, "no")} style={{ flex: 1 }} />
-                <Button kind="ink" haptic label="Approve plan" busy={busy === "yes"} disabled={!!busy} onPress={() => respond({ kind: "plan", approved: true, ...(feedback.trim() ? { feedback: feedback.trim() } : {}) }, "yes")} style={{ flex: 1 }} />
+            {/* The other modes to go on in over the row of the main two: Keep planning, and the one to offer first in ink, under the thumb. */}
+            {others.length ? (
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                    {others.map((m) => (
+                        <Button key={m} label={approveLabel(m, true)} accessibilityLabel={approveLabel(m)} busy={busy === m} disabled={!!busy} onPress={() => approve(m)} style={[{ flex: 1 }, tight]} />
+                    ))}
+                </View>
+            ) : null}
+            <View style={{ flexDirection: "row", gap: 8, marginTop: others.length ? -2 : 0 }}>
+                <Button label="Keep planning" busy={busy === "no"} disabled={!!busy} onPress={() => respond({ kind: "plan", approved: false, ...said }, "no")} style={{ paddingHorizontal: 14 }} />
+                {/* Its words as long as the desktop's: all the room Keep planning leaves. */}
+                <Button kind="ink" haptic label={approveLabel(primary)} busy={busy === primary} disabled={!!busy} onPress={() => approve(primary)} style={[{ flex: 1 }, tight]} />
             </View>
             {ask.plan.trim() ? <PlanAskActions machine={machine} sessionId={sessionId} toolId={ask.toolId ?? ask.id} /> : null}
         </Frame>
