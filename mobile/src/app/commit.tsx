@@ -5,6 +5,7 @@
 // start with. What git says when it refuses (a hook's output) stays on the
 // sheet to read; a commit made closes it.
 
+import { branchWarning } from "../git/commit-branch";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, View } from "react-native";
 import { area, TextInput } from "../ui/Input";
@@ -171,8 +172,7 @@ function Commit({ s }: { s: OpenSession }) {
     }, []);
 
     const branch = a?.head?.branch;
-    const mainBranch = a?.defaultBase?.replace(/^origin\//, "") ?? (["main", "master"].includes(branch ?? "") ? branch : undefined);
-    const warning = !a?.repo ? undefined : !branch ? "This commit won't be on a branch." : branch === mainBranch ? "This is the default branch." : undefined;
+    const warning = branchWarning(a);
     const branching = !!warning && toNew;
     const busy = committing || !!gen.busy || !!naming.busy;
 
