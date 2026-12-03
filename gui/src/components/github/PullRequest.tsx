@@ -12,10 +12,10 @@ import { plural } from "../../lib/format";
 import { checkCounts, checksLine, failureLine, PR_STATE, PR_TONE } from "../../lib/github-format";
 import { activate, app, handleFor, toast } from "../../state/app";
 import { requestComposerFocus, uncover } from "../../state/ui";
-import { askTrust, demo, failureOf, folderLink, gh, keyOf, loadPr, onFolderMachine, prAction, prOf, rateLow, readOnly, seeHead, watch, type Failure } from "../../state/github";
+import { askTrust, demo, failureOf, folderLink, gh, keyOf, loadGuide, loadPr, onFolderMachine, prAction, prOf, rateLow, readOnly, seeHead, watch, type Failure } from "../../state/github";
 import { folderAt, openPrSession } from "../GitBranches";
 import type { RemoveWorktreeRequest } from "../WorktreeDialogs";
-import { Refused, Writer } from "./bits";
+import { focusSoon, Refused, Writer } from "./bits";
 import { Checks } from "./Checks";
 import { PrContext, type PrView } from "./context";
 import { orToast, Timeline } from "./Conversation";
@@ -106,7 +106,7 @@ function BaseDialog(p: { base: string; onClose: () => void; onSave: (base: strin
         >
             <label class="field">
                 <span class="field-label">Base branch</span>
-                <input class="input mono" autofocus value={value()} spellcheck={false} disabled={busy()} onInput={(e) => setValue(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && void save()} />
+                <input class="input mono" ref={focusSoon} value={value()} spellcheck={false} disabled={busy()} onInput={(e) => setValue(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && void save()} />
             </label>
             <Refused message={failure()} />
         </Dialog>
@@ -130,7 +130,11 @@ export function PullRequest(p: { number: number; tab: PrTab }) {
     });
     onMount(() => {
         const was = pageKeys.r;
-        const read = () => void loadPr(p.number);
+        // (With the guide, when it's on screen or was refused for want of a model: one may have been set up since.)
+        const read = () => {
+            void loadPr(p.number);
+            if (p.tab === "guide" || prOf(p.number)?.guide?.error?.code === "no_model") void loadGuide(p.number);
+        };
         pageKeys.r = read;
         pageKeys.tab = (n) => go({ tab: (["conversation", "files", "checks", "guide"] as const)[n - 1] });
         onCleanup(() => {
@@ -338,7 +342,7 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
                             when={!editingTitle()}
                             fallback={
                                 <form class="gh-title-edit" onSubmit={(e) => (e.preventDefault(), void saveTitle())}>
-                                    <input class="input" autofocus value={title()} aria-label="Title" onInput={(e) => setTitle(e.currentTarget.value)} onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), e.stopPropagation(), setEditingTitle(false))} />
+                                    <input class="input" ref={focusSoon} value={title()} aria-label="Title" onInput={(e) => setTitle(e.currentTarget.value)} onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), e.stopPropagation(), setEditingTitle(false))} />
                                     <button type="submit" class="btn btn-sm btn-primary">
                                         Save
                                     </button>

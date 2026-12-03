@@ -2,9 +2,36 @@
 // repository, other people's text quoted for a session, an issue form's answers, and review threads on a diff's lines.
 
 import { describe, expect, test } from "bun:test";
-import type { DiffLine, GhIssueFormField, GhThread } from "../src/github/types";
-import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
-import { placeByLine, placedComments, placedId, sameAnchor, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
+import type { DiffLine, GhIssueDetail, GhIssueFormField, GhPrDetail, GhThread } from "../src/github/types";
+import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, settledIssue, settledPr, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
+import { findLines, pickedOf, placeByLine, placedComments, placedId, readsThere, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
+
+describe("an answer read right after a change, when GitHub hasn't caught up", () => {
+    const comment = (id: string, pending?: boolean) => ({ id, author: "me", body: "x", ...(pending ? { pending } : {}) });
+    const pr = { state: "open", pendingReview: { id: "R1", comments: 1 }, threads: [{ id: "a", comments: [comment("1"), comment("2", true)] }, { id: "b", comments: [comment("3", true)] }] } as unknown as GhPrDetail;
+
+    test("a discarded review's drafts aren't shown as pending still", () => {
+        const told = settledPr(pr, { kind: "discardReview" });
+        expect(told.pendingReview).toBeUndefined();
+        expect(told.threads.map((t) => [t.id, t.comments.map((c) => c.id)])).toEqual([["a", ["1"]]]);
+        // Already as the change left it: the answer itself, so nothing is read again.
+        expect(settledPr(told, { kind: "discardReview" })).toBe(told);
+    });
+
+    test("closed or reopened shows at once; a merged pull request stays merged", () => {
+        expect(settledPr(pr, { kind: "state", open: false }).state).toBe("closed");
+        expect(settledPr({ ...pr, state: "closed" }, { kind: "state", open: true }).state).toBe("open");
+        expect(settledPr({ ...pr, state: "draft" }, { kind: "state", open: true }).state).toBe("draft");
+        const merged = { ...pr, state: "merged" } as GhPrDetail;
+        expect(settledPr(merged, { kind: "state", open: true })).toBe(merged);
+        const issue = { state: "closed", reason: "not_planned" } as unknown as GhIssueDetail;
+        expect(settledIssue(issue, { kind: "state", open: true })).toMatchObject({ state: "open", reason: undefined });
+        expect(settledIssue({ ...issue, state: "open", reason: undefined }, { kind: "state", open: false, reason: "completed" })).toMatchObject({ state: "closed", reason: "completed" });
+        expect(settledIssue(issue, { kind: "state", open: false })).toBe(issue);
+        // Any other change says nothing the answer doesn't.
+        expect(settledPr(pr, { kind: "comment", body: "x" })).toBe(pr);
+    });
+});
 
 describe("searches", () => {
     test("a search stays in the repository the page shows: what names another, or the kind, is left out", () => {
@@ -194,17 +221,40 @@ describe("review threads on a diff's lines", () => {
         expect(samePlaces(placed, placedComments("src/a.ts", [thread("1", { line: 13 })], [local]))).toBe(false);
     });
 
-    test("a refused comment goes again on a newer version only if its number still names the same line", () => {
-        // Line 12 of the new side read "d" when it was written.
-        expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, lines)).toBe(true);
-        // A commit put a line above it: 12 is other code now, and the comment would land there.
+    test("lines picked on one version are found on another where they read the same, or not at all", () => {
+        const one = pickedOf([lines[3]!]);
+        // Still where it was.
+        expect(findLines(one, lines, 12)).toEqual({ lo: 3, hi: 3 });
+        // A commit put a line above it: found a line down, not at its old number (which is other code now).
         const moved: DiffLine[] = [{ t: "add", text: "new", b: 11 }, { t: "add", text: "c", b: 12 }, { t: "add", text: "d", b: 13 }];
-        expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, moved)).toBe(false);
-        // Not in the diff as listed (its hunks not read): it can't be told, so it isn't sent.
-        expect(sameAnchor({ line: 12, side: "new", anchor: "d" }, [])).toBe(false);
-        expect(sameAnchor({ line: 12, side: "new" }, lines)).toBe(false);
-        // Several lines: only the last was kept, so they're picked again.
-        expect(sameAnchor({ line: 12, side: "new", startLine: 11, anchor: "d" }, lines)).toBe(false);
+        expect(findLines(one, moved, 12)).toEqual({ lo: 2, hi: 2 });
+        // Rewritten, or not in the diff as listed (its hunks not read): nowhere.
+        expect(findLines(one, [{ t: "add", text: "D", b: 12 }], 12)).toBeUndefined();
+        expect(findLines(one, [], 12)).toBeUndefined();
+        expect(findLines(undefined, lines, 12)).toBeUndefined();
+        // Several lines are found as a run, each of its kind: a removed line isn't an added one.
+        expect(findLines(pickedOf(lines.slice(1, 4)), [{ t: "ctx", text: "x", a: 1, b: 1 }, ...lines], 12)).toEqual({ lo: 2, hi: 4 });
+        expect(findLines(pickedOf([lines[1]!]), [{ t: "add", text: "b", b: 11 }], 11)).toBeUndefined();
+        // Reading the same in several places (a brace): the one still at its number, else none.
+        const braces: DiffLine[] = [{ t: "add", text: "}", b: 5 }, { t: "add", text: "x", b: 6 }, { t: "add", text: "}", b: 7 }];
+        expect(findLines([{ t: "add", text: "}" }], braces, 7)).toEqual({ lo: 2, hi: 2 });
+        expect(findLines([{ t: "add", text: "}" }], braces, 9)).toBeUndefined();
+    });
+
+    test("on an older version than the threads are numbered for, a thread is drawn only where its lines still read as its own", () => {
+        const hunk = "@@ -10,3 +10,4 @@\n a\n-b\n+c\n+d";
+        expect(readsThere(thread("1", { line: 12, diffHunk: hunk }), lines)).toBe(true);
+        // GitHub moved it to 13 on the newest version: line 13 here is other code, so it waits for that version.
+        expect(readsThere(thread("1", { line: 13, diffHunk: hunk }), lines)).toBe(false);
+        // Several lines: all of them, not only the last.
+        expect(readsThere(thread("1", { line: 12, startLine: 11, diffHunk: hunk }), lines)).toBe(true);
+        const above: DiffLine[] = [{ t: "add", text: "other", b: 11 }, { t: "add", text: "d", b: 12 }];
+        expect(readsThere(thread("1", { line: 12, startLine: 11, diffHunk: hunk }), above)).toBe(false);
+        // From a removed line to an added one: one side's lines don't tell it, so it waits for its own version.
+        expect(readsThere(thread("1", { line: 12, startLine: 11, startSide: "old", diffHunk: hunk }), lines)).toBe(false);
+        // Not among these lines (its hunks not read), or outdated with no line: not here.
+        expect(readsThere(thread("1", { line: 12, diffHunk: hunk }), [])).toBe(false);
+        expect(readsThere(thread("1", { line: undefined, diffHunk: hunk }), lines)).toBe(false);
     });
 
     test("a file's count is its threads still open", () => {

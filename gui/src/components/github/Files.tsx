@@ -15,7 +15,7 @@ import { Spinner } from "../ui/bits";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { dirOf, nameOf } from "../../lib/inspector";
-import { placeByLine, placedComments, placedId, sameAnchor, samePlaces, spotOf, threadCounts, type LocalDraft } from "../../lib/github-drafts";
+import { findLines, pickedOf, placeByLine, placedComments, placedId, readsThere, samePlaces, spotOf, threadCounts, type LocalDraft, type Picked } from "../../lib/github-drafts";
 import type { ReviewComment } from "../../lib/review-comments";
 import { prefs } from "../../state/prefs";
 import { reviewSplit } from "../../state/ui";
@@ -37,6 +37,13 @@ const MORE_CARDS = 16;
 /** Comments sent and not yet answered for, or refused, by pull request: kept while the page is open, whatever tab shows. */
 const [locals, setLocals] = createStore<Record<string, LocalDraft[]>>({});
 let localId = 0;
+/**
+ * The lines each file's open comment box is on, by pull request: kept when the box goes with the lines it was on
+ * (Show changes, another tab), so it opens on them again, or what was typed is shown to be placed again.
+ */
+const [boxes, setBoxes] = createStore<Record<string, Record<string, { picked: Picked; number?: number } | undefined>>>({});
+/** Comments GitHub refused whose lines aren't in the version on screen, by pull request and file: each waits, on its own, to be placed again. */
+const [waiting, setWaiting] = createStore<Record<string, Record<string, string[]>>>({});
 export const localDrafts = (key: string): readonly LocalDraft[] => locals[key] ?? [];
 
 /** Sends a comment (again): it shows where it was written with Saving…, and stays there with the reason if GitHub refuses. */
@@ -90,6 +97,20 @@ function LocalCard(p: { d: LocalDraft; pending: boolean; onRetry: (body: string,
                 />
             </div>
         </Show>
+    );
+}
+
+/** A comment typed and not sent, with no lines to be on: its text, kept in sight until it's placed again or discarded. */
+function Unplaced(p: { text: string; path?: string; onDiscard: () => void }) {
+    return (
+        <div class="gh-file-talk gh-unplaced" role="status">
+            <Refused message={p.path ? `Not sent. ${nameOf(p.path)} isn't in these changes now.` : "Not sent. Pick its lines again."}>
+                <button class="link-btn" onClick={p.onDiscard}>
+                    Discard
+                </button>
+            </Refused>
+            <Body text={p.text} />
+        </div>
     );
 }
 
@@ -213,12 +234,12 @@ export function Files(p: {
     const [sinceGone, setSinceGone] = createSignal(false);
     const [again, setAgain] = createSignal(0);
 
-    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean } };
+    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean; range: GhDiffRange; ws: boolean } };
     const [got] = createResource(
         () => ({ head: head(), base: pr().base.ref, range: range(), ws: prefs.reviewIgnoreWhitespace, n: again() }),
         async (a): Promise<Got> => {
             const of = JSON.stringify([a.head, a.base, a.range, a.ws]);
-            const asked = { head: a.head, base: a.base, all: a.range.kind === "all" };
+            const asked = { head: a.head, base: a.base, all: a.range.kind === "all", range: a.range, ws: a.ws };
             try {
                 return { of, asked, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
             } catch (e) {
@@ -332,10 +353,14 @@ export function Files(p: {
         if (i < 0) return;
         if (i >= made()) setMade(i + 1);
         let tries = 0;
+        let there = false;
         const go = () => {
             const el = stack.card(k);
-            if (!el) return void (++tries < 20 && requestAnimationFrame(go));
-            if (tries === 0 || at?.line === undefined) {
+            // (A long list's cards take a few frames to be made.)
+            if (!el) return void (++tries < 120 && requestAnimationFrame(go));
+            // To its file first, once: its lines may never be drawn (a large diff waits to be asked for).
+            if (!there) {
+                there = true;
                 stack.scrollTo(el, smooth);
                 setFlash((f) => ({ k, n: (f?.n ?? 0) + 1 }));
                 setCurrent(k);
@@ -400,7 +425,7 @@ export function Files(p: {
      * hidden that still holds: what's left changed is changed in GitHub's diff too, and its context lies within the
      * same lines of it.
      */
-    const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all";
+    const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all" && got.latest?.asked.all === true;
     /** The version the lines on screen are of: the diff as drawn, which trails `head()` while a newer one is read. */
     const drawnHead = () => diff()?.head ?? head();
     const send = (d: Omit<LocalDraft, "id" | "status" | "error" | "stale" | "head"> & { id?: string }) => sendLocal(view, key, drawnHead(), d);
@@ -409,16 +434,100 @@ export function Files(p: {
      * still names the same line here (lib/github-drafts.ts sameAnchor): else it would land on other code.
      */
     const retry = (d: LocalDraft, body: string, now: boolean) => {
-        const lines = files().find((f) => f.path === d.path)?.hunks.flatMap((h) => h.lines) ?? [];
-        if (d.subject === "line" && d.head !== drawnHead() && !sameAnchor(d, lines)) return void setLocals(key, (x) => x.id === d.id, { body, stale: false, error: "These lines changed. Pick them again." });
+        // Never to a line number of another version: `moved` put it on its lines here, or took it out of its place.
+        if (d.subject === "line" && d.head !== drawnHead()) return;
         send({ ...d, body, now });
     };
+    const linesOf = (path: string) => files().find((f) => f.path === path)?.hunks.flatMap((h) => h.lines) ?? [];
+    const slot = (path: string) => `draft:${key}:${path}`;
+    const putBox = (path: string, at: { picked: Picked; number?: number } | undefined) => {
+        if (!boxes[key]) setBoxes(key, {});
+        setBoxes(key, path, at);
+    };
+    /** The files whose comment box is drawn. */
+    const [boxOpen, setBoxOpen] = createSignal<ReadonlySet<string>>(new Set());
+    /** Counts what's put in a file's slot other than by typing in its box. */
+    const [slotted, setSlotted] = createSignal(0);
+    /** A file's comment typed and not sent, with no box open on it: shown at the file's top, to be placed again. */
+    const unplaced = (path: string): string | undefined => {
+        slotted();
+        return boxOpen().has(path) ? undefined : draftText.get(slot(path)) || undefined;
+    };
+    const waitingFor = (path: string): readonly string[] => waiting[key]?.[path] ?? [];
+    const setWaitingFor = (path: string, to: (list: readonly string[]) => string[]) => {
+        if (!waiting[key]) setWaiting(key, {});
+        setWaiting(key, path, to(waitingFor(path)));
+    };
+    /** Files with text not sent that the changes on screen don't have (a push took the file out of them): shown above the files. */
+    const strays = createMemo(() => {
+        slotted();
+        if (!diff()) return [];
+        const here = new Set(files().map((f) => f.path));
+        const paths = new Set([...Object.keys(boxes[key] ?? {}), ...Object.keys(waiting[key] ?? {})].filter((path) => !here.has(path)));
+        return [...paths].flatMap((path) => [...(draftText.get(slot(path)) ? [{ path, text: draftText.get(slot(path)), slot: true, i: 0 }] : []), ...waitingFor(path).map((text, i) => ({ path, text, slot: false, i }))]);
+    });
+    const dropUnplaced = (path: string) => {
+        draftText.set(slot(path), "");
+        putBox(path, undefined);
+        setSlotted((n) => n + 1);
+    };
+    /**
+     * Another version is on screen: a comment GitHub refused on the last one goes to its lines here, where they're
+     * found reading the same; where they aren't, its text waits at the file's top to be placed again. Never to the
+     * same line number, which is other code now.
+     */
+    let shownHead: string | undefined;
+    createEffect(() => {
+        const at = drawnHead();
+        if (!diff() || got.loading) return;
+        // Only the whole diff's lines take comments: another range (one commit) places nothing.
+        if (range().kind !== "all") return;
+        // Drawn for the first time (the tab opened), or another version: with no place asked for, it opens where
+        // a comment is still to be sent, not at the top.
+        const drawn = shownHead !== at && !(shownHead === undefined && p.jump);
+        shownHead = at;
+        let moved: LocalDraft | undefined;
+        for (const d of untrack(mine)) {
+            if (d.subject !== "line" || d.status !== "failed" || d.head === at) continue;
+            // (A file whose lines aren't listed yet has none to find it on: it waits at the file's top.)
+            const lines = linesOf(d.path);
+            const found = findLines(d.picked, lines, d.line);
+            const spot = found && spotOf(lines.slice(found.lo, found.hi + 1));
+            if (spot) {
+                setLocals(key, (x) => x.id === d.id, { ...spot, startLine: spot.startLine, startSide: spot.startSide, head: at, stale: false, error: undefined });
+                moved ??= { ...d, ...spot };
+            } else {
+                const typed = draftText.get(`local:${d.id}`) || d.body;
+                setWaitingFor(d.path, (list) => [...list, typed]);
+                draftText.set(`local:${d.id}`, "");
+                dropLocal(key, d.id);
+            }
+        }
+        if (!drawn) return;
+        const unsent = files().find((f) => draftText.get(slot(f.path)) || waitingFor(f.path).length);
+        if (unsent) {
+            // At its lines, where they're found (its box opens there); else at its file's top, where its text waits.
+            const lines = linesOf(unsent.path);
+            const box = boxes[key]?.[unsent.path];
+            const found = box && findLines(box.picked, lines, box.number);
+            const spot = found && spotOf(lines.slice(found.lo, found.hi + 1));
+            untrack(() => jumpTo(fileKey(unsent), false, spot ? { line: spot.line, side: spot.side } : undefined));
+        } else if (moved) {
+            const to = files().find((f) => f.path === moved!.path);
+            if (to) untrack(() => jumpTo(fileKey(to), false, { line: moved!.line, side: moved!.side }));
+        }
+    });
+    // What's waiting to be placed is in sight: its file isn't left folded.
+    createEffect(() => {
+        const open = files().filter((f) => closed().has(fileKey(f)) && (unplaced(f.path) || waitingFor(f.path).length));
+        if (open.length) setFold(open.map(fileKey), false);
+    });
     const commentsFor = (path: string): DiffComments => {
         // The same comments in the same places keep their objects, so the viewer keeps their cards (and a reply being typed).
         const list = createMemo<ReviewComment[]>(
             (was) => {
                 const old = new Map(was.map((c) => [c.id, c] as const));
-                return placedComments(path, threads(), mine()).map((c) => {
+                return placedComments(path, threads(), mine().filter((d) => d.head === drawnHead() || d.subject !== "line")).map((c) => {
                     const o = old.get(c.id);
                     return o && samePlaces([o], [c]) ? o : c;
                 });
@@ -435,8 +544,19 @@ export function Files(p: {
             add() {},
             edit() {},
             remove() {},
-            place: placeByLine,
+            // Threads are numbered for the newest version: on an older one (new commits not shown yet), a thread is
+            // drawn only where its lines still read as its own.
+            place: (c, lines) => {
+                const id = placedId(c.id).thread;
+                const t = id && drawnHead() !== pr().head.sha ? thread(id) : undefined;
+                return t && !readsThere(t, lines) ? undefined : placeByLine(c, lines);
+            },
             allows: () => commentable(),
+            // (Only on lines that take comments: not in another range, whose numbers aren't the whole diff's.)
+            resume: (lines) => {
+                const at = boxes[key]?.[path];
+                return commentable() && at && draftText.get(slot(path)) ? findLines(at.picked, lines, at.number) : undefined;
+            },
             card: (c) => {
                 const id = placedId(c.id);
                 return (
@@ -449,22 +569,42 @@ export function Files(p: {
                 );
             },
             box: (b) => {
+                // Nothing being written here: a refused comment waiting to be placed is, in this box.
+                const next = draftText.get(slot(path)) ? undefined : waitingFor(path)[0];
+                if (next !== undefined) {
+                    draftText.set(slot(path), next);
+                    setWaitingFor(path, (list) => list.slice(1));
+                }
+                setBoxOpen((s) => new Set(s).add(path));
+                onCleanup(() => setBoxOpen((s) => new Set([...s].filter((x) => x !== path))));
+                // The lines it's on, as they read: how it finds them again on another version.
+                createEffect(() => {
+                    const lines = b.lines as DiffLine[];
+                    if (lines.length) putBox(path, { picked: pickedOf(lines), number: spotOf(lines)?.line });
+                });
                 return (
                     <div class="gh-inline">
                         {/* What's typed is kept by the file, not by its lines: after Show changes it's there again
                             wherever in the file the box is opened next. Cancel drops it, as in the viewer's own box. */}
                         <DraftBox
-                            id={`draft:${key}:${path}`}
+                            id={slot(path)}
                             label={b.label}
                             pending={Boolean(pending())}
                             onCancel={() => {
-                                draftText.set(`draft:${key}:${path}`, "");
+                                draftText.set(slot(path), "");
+                                putBox(path, undefined);
                                 b.onCancel();
                             }}
                             onSend={(body, now) => {
+                                // Only the whole diff's lines are numbered as GitHub takes them (another range was chosen
+                                // with the box open, and its diff isn't here yet): what's typed stays, with why.
+                                if (!commentable()) throw new Error("Choose All changes to comment on lines.");
                                 // The lines as picked now: a pick can be widened while the box is open.
                                 const spot = spotOf(b.lines as DiffLine[]);
-                                if (spot) send({ path, subject: "line", ...spot, anchor: b.lines.at(-1)?.text, body, now });
+                                if (spot) send({ path, subject: "line", ...spot, picked: pickedOf(b.lines as DiffLine[]), body, now });
+                                // Sent (it shows as being saved, and comes back in a box of its own if refused): nothing waits here.
+                                draftText.set(slot(path), "");
+                                putBox(path, undefined);
                                 b.onDone();
                             }}
                         />
@@ -481,8 +621,10 @@ export function Files(p: {
 
     const fetchOne = async (f: GhPrFile, full: boolean) => {
         try {
-            // Of the version its card is of (the diff as drawn), not one still being read.
-            const r = await prDiff(view.number, { head: drawnHead(), range: range(), path: f.path, ...(full ? { full: true } : {}), ...(prefs.reviewIgnoreWhitespace ? { ignoreWhitespace: true } : {}) });
+            // Of the diff its card is of (the one drawn: its version, its range, its whitespace view), not one
+            // chosen since and still being read: its lines are numbered as the rest of the card's.
+            const of = got.latest?.asked;
+            const r = await prDiff(view.number, { head: drawnHead(), range: of?.range ?? range(), path: f.path, ...(full ? { full: true } : {}), ...((of ? of.ws : prefs.reviewIgnoreWhitespace) ? { ignoreWhitespace: true } : {}) });
             const one = r.files[0];
             return { file: one && !one.deferred ? one : undefined, error: one ? "Couldn't load this diff." : "No longer changed. Read the diff again." };
         } catch (e) {
@@ -544,6 +686,8 @@ export function Files(p: {
                 }
                 above={
                     <>
+                        <Show when={unplaced(path)}>{(text) => <Unplaced text={text()} onDiscard={() => dropUnplaced(path)} />}</Show>
+                        <For each={waitingFor(path)}>{(text, i) => <Unplaced text={text} onDiscard={() => setWaitingFor(path, (list) => list.filter((_, j) => j !== i()))} />}</For>
                         <Show when={fileThreads().length || fileLocals().length || fileBox() === path}>
                             <div class="gh-file-talk">
                                 <For each={fileThreads()}>{(t) => <ThreadCard thread={t} inline />}</For>
@@ -639,6 +783,23 @@ export function Files(p: {
                     </div>
                 )}
             </Show>
+            {/* Not sent, and its file isn't in these changes any more (a push took it out): kept in sight. */}
+            <div class="gh-strays gh-scroll" hidden={!strays().length}>
+            <For each={strays()}>
+                {(s) => (
+                    <Unplaced
+                        text={s.text}
+                        path={s.path}
+                        onDiscard={() => {
+                            if (s.slot) draftText.set(slot(s.path), "");
+                            else setWaitingFor(s.path, (list) => list.filter((_, j) => j !== s.i));
+                            if (!draftText.get(slot(s.path))) putBox(s.path, undefined);
+                            setSlotted((n) => n + 1);
+                        }}
+                    />
+                )}
+            </For>
+            </div>
             <div class="gh-files-cols" data-list={listShown() ? "on" : "off"}>
                 <Show when={listShown()}>
                     <nav class="gh-filelist" aria-label="Changed files">
@@ -723,7 +884,7 @@ export function Files(p: {
                     <div ref={listEl} class="rv-list">
                         {/* Another version's files are new cards: none keeps the last one's lines on screen while its
                             own are read, where a comment would be numbered from the wrong one. */}
-                        <Show when={drawnHead()} keyed>
+                        <Show when={got.latest?.of ?? drawnHead()} keyed>
                             {(_head) => <For each={madeKeys()}>{(k) => card(k)}</For>}
                         </Show>
                     </div>

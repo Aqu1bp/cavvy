@@ -14,7 +14,7 @@ import { openExternal } from "../../lib/platform";
 import { fieldKey, formBody, formMissing, formStart, type FormAnswers } from "../../lib/github-format";
 import { toast } from "../../state/app";
 import { createIssue, draftText, failureOf, gh, issueTemplates, milestones as listMilestones, repoRef } from "../../state/github";
-import { Body, Refused } from "./bits";
+import { Body, focusSoon, Refused } from "./bits";
 import { back, go } from "./nav";
 import { Assignees, Labels, Milestone } from "./Side";
 
@@ -221,7 +221,7 @@ function Form(p: { template?: GhIssueTemplate; canPick: boolean; onBack?: () => 
                 <form class="gh-talk-main gh-new-form" onSubmit={(e) => (e.preventDefault(), void create())}>
                     <label class="field">
                         <span class="field-label">Title</span>
-                        <input class="input" autofocus value={title()} disabled={busy()} onInput={(e) => setTitle(e.currentTarget.value)} />
+                        <input class="input" ref={focusSoon} value={title()} disabled={busy()} onInput={(e) => setTitle(e.currentTarget.value)} />
                     </label>
                     <Show
                         when={t?.kind === "form"}

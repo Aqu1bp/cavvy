@@ -134,6 +134,9 @@ export interface WriterButton {
  * Where a comment is written. What's typed is kept by `id` while the page is open (another tab and back), and
  * stays in the box with GitHub's reason when sending fails. ⌘Enter does the primary button.
  */
+/** For a field that opens to be typed in (`ref={focusSoon}`): the attribute only works as a page loads. */
+export const focusSoon = (el: HTMLElement) => void requestAnimationFrame(() => el.isConnected && el.focus({ preventScroll: true }));
+
 export function Writer(p: { id: string; label: string; placeholder?: string; initial?: string; autofocus?: boolean; rows?: number; buttons: WriterButton[]; onCancel?: () => void; note?: JSX.Element; class?: string }) {
     const [text, setText] = createSignal(draftText.get(p.id) || p.initial || "");
     const [busy, setBusy] = createSignal<string>();

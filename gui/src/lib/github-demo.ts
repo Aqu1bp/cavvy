@@ -16,7 +16,7 @@
 // thing done to it puts that right); a search with an unbalanced quote is refused, one for "unreachable" can't reach
 // GitHub; "lots" matches 2,345; a merge whose commit message has "keep" in it leaves its branch undeleted.
 // `?github=demo:<what>` opens on a failure instead: signed-out, no-gh, sso, not-git, not-github, archived,
-// issues-off, rate, offline, read-only, no-model; and where nothing can be read at all: unreachable, limit, gone.
+// issues-off, rate, offline, read-only, no-model (until a comment says "model"); and where nothing can be read at all: unreachable, limit, gone.
 
 import type {
     DiffHunk,
@@ -493,7 +493,8 @@ function makePr(s: Spec): Pr {
             canEnableAutoMerge: true,
             canDisableAutoMerge: true,
             canUpdateBranch: true,
-            canDeleteHeadRef: true,
+            // (As GitHub answers for an open pull request, whoever asks: it says who may delete the branch once it's merged.)
+            canDeleteHeadRef: false,
             ...s.viewer,
         },
         merge: {
@@ -789,6 +790,8 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
     };
     let cwd = "";
     let signedIn = mode !== "signed-out";
+    /** In `no-model`: a model was set up since (a comment saying "model"). */
+    let modelSet = false;
     let reads = 0;
     const guides = new Map<number, GhGuideState>();
     const writing = new Map<number, { stop: () => void }>();
@@ -865,7 +868,11 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
         const github = p.diffSource?.source === "github";
         const made: GhPrFile[] = files.map((f) => {
             const big = f.path === "test/fixtures/invoices.json";
-            const d = hunksOf(f.old, f.edits, o.full ? undefined : 3);
+            // What was pushed: two lines at the top of the first file it adds, and the account check in it rewritten.
+            // So a comment being written there moves down with its line, or finds its line gone.
+            const pushed = p.pushes > 0 && o.head === p.head.sha && f === p.files[0] && f.status === "added";
+            const edits = pushed ? f.edits.map((e) => ({ ...e, add: ["// Refuses a deactivated account.", "", ...e.add.map((l) => l.replace("if (!user)", "if (!user || user.deactivated)"))] })) : f.edits;
+            const d = hunksOf(f.old, edits, o.full ? undefined : 3);
             const counts = big ? { added: 24_860, removed: 310 } : { added: d.added, removed: d.removed };
             added += counts.added;
             removed += counts.removed;
@@ -943,6 +950,7 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
         switch (a.kind) {
             case "comment":
                 if (/^push$/i.test(a.body.trim())) return void push(p);
+                if (/^model$/i.test(a.body.trim())) return void (modelSet = true);
                 // Keeping it up to date starts failing, a moment after this answer: for a reason of its own, or the limit.
                 if (/^(behind|limit)$/i.test(a.body.trim())) {
                     const limit = /limit/i.test(a.body);
@@ -1251,12 +1259,12 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
         "github.guide": (p): GhGuideState => {
             const x = pr(p.number);
             const g = guides.get(x.number);
-            if (mode === "no-model") return { status: "failed", error: { code: "no_model", message: "Choose a model in Settings to write guides." } };
+            if (mode === "no-model" && !modelSet) return { status: "failed", error: { code: "no_model", message: "Choose a model in Settings to write guides." } };
             return g ?? { status: "none", model: "mock:mock-opus" };
         },
         "github.writeGuide": (p): GhGuideState => {
             const x = pr(p.number);
-            if (mode === "no-model") return { status: "failed", error: { code: "no_model", message: "Choose a model in Settings to write guides." } };
+            if (mode === "no-model" && !modelSet) return { status: "failed", error: { code: "no_model", message: "Choose a model in Settings to write guides." } };
             writing.get(x.number)?.stop();
             const was = guides.get(x.number);
             const startedAt = Date.now();
@@ -1267,7 +1275,11 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
             const next = (i: number) => {
                 if (stopped) return;
                 if (i >= STOPS.length) return void (writing.delete(x.number), guideEvent(x, { status: "ready", model: "mock:mock-opus", guide: guideFor(x, [...partial]) }));
-                partial.push({ ...STOPS[i]!, id: `s${i + 1}`, spots: STOPS[i]!.spots.filter((s) => x.files.some((f) => f.path === s.path)) });
+                // Its own places where the pull request has those files; else one of its own, further down each stop
+                // (so a long one's stops reach the files that aren't drawn until they're gone to).
+                const own = STOPS[i]!.spots.filter((s) => x.files.some((f) => f.path === s.path));
+                const far = x.files[Math.min(x.files.length - 1, Math.round(((i + 1) * (x.files.length - 1)) / STOPS.length))];
+                partial.push({ ...STOPS[i]!, id: `s${i + 1}`, spots: own.length || !far ? own : [{ path: far.path, start: 2, end: 3 }] });
                 guideEvent(x, { ...base, partial: [...partial] });
                 setTimeout(() => next(i + 1), 1300);
             };

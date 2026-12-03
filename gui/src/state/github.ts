@@ -33,7 +33,7 @@ import { BUILTIN_VIEWS } from "../../../src/github/types";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { homeOn, linkedMachine, machineOf, requestTrust, rpc, rpcFor } from "./app";
 import { machine } from "../lib/platform";
-import { repoQuery } from "../lib/github-format";
+import { repoQuery, settledIssue, settledPr } from "../lib/github-format";
 
 /** Why something of GitHub's failed: the code picks what the page offers (GhErrorCode), the message is the user's to read. */
 export interface Failure {
@@ -528,10 +528,18 @@ export async function prAction(n: number, action: GhPrAction, repo = gh.repo!): 
         if ((code === "conflict" || code === "stale") && repo === gh.repo) quiet(loadPr(n));
         throw e;
     }
-    putPr(detail);
+    const told = settledPr(detail, action);
+    putPr(told);
+    // GitHub hadn't caught up with the change when it was read: read again once it has.
+    if (told !== detail) again(repo, () => quiet(loadPr(n)));
     if (LISTED.has(action.kind)) touchLists();
-    return detail;
+    return told;
 }
+/** A moment for GitHub to catch up, then `read`, if the page is still on that folder and repository: once, and only after an answer that lagged. */
+const again = (repo: string, read: () => void) => {
+    const at = epoch;
+    setTimeout(() => at === epoch && gh.repo === repo && read(), 3000);
+};
 /** What changes a list's row. */
 const LISTED = new Set<string>(["merge", "state", "draftState", "edit", "labels", "submitReview", "reviewers", "autoMerge", "queue", "comment", "assignees", "milestone"]);
 
@@ -651,9 +659,11 @@ export async function loadIssue(n: number) {
 
 export async function issueAction(n: number, action: GhIssueAction, repo = gh.repo!): Promise<GhIssueDetail> {
     const detail = await call("github.issueAction", { repo, number: n, action });
-    putIssue(detail);
+    const told = settledIssue(detail, action);
+    putIssue(told);
+    if (told !== detail) again(repo, () => quiet(loadIssue(n)));
     if (action.kind !== "react" && action.kind !== "editComment" && action.kind !== "deleteComment") touchLists();
-    return detail;
+    return told;
 }
 
 export async function createIssue(input: GhNewIssue): Promise<GhIssueDetail> {

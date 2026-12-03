@@ -14,7 +14,7 @@ import { prefs } from "../../state/prefs";
 import { app } from "../../state/app";
 import { githubPage, setRailOpen, setSettingsTab, settingsTab } from "../../state/ui";
 import { demo, enter, gh, leave, loadContext, pickRepo, rateLow, readOnly, repoRef, signIn } from "../../state/github";
-import { Refused } from "./bits";
+import { focusSoon, Refused } from "./bits";
 import { Issue } from "./Issue";
 import { pageKeys } from "./keys";
 import { Lists } from "./Lists";
@@ -101,7 +101,7 @@ function AskNumber() {
             <form class="gh-ask" onSubmit={(e) => (e.preventDefault(), open())}>
                 <label class="field">
                     <span class="field-label">Open pull request</span>
-                    <input class="input" autofocus value={text()} placeholder="#123 or a link" spellcheck={false} onInput={(e) => (setText(e.currentTarget.value), setFailure(undefined))} />
+                    <input class="input" ref={focusSoon} value={text()} placeholder="#123 or a link" spellcheck={false} onInput={(e) => (setText(e.currentTarget.value), setFailure(undefined))} />
                 </label>
                 <button type="submit" class="btn btn-primary" disabled={!text().trim()}>
                     Open
@@ -192,6 +192,12 @@ function Page(p: { rail: () => JSX.Element }) {
             }
             // The single keys act only while no text field has the focus: typing a comment never triggers them.
             if (typing || e.shiftKey) return;
+            // ↓ with nothing in focus goes into the list.
+            if (e.key === "ArrowDown" && !mod && !e.altKey && (document.activeElement === document.body || !document.activeElement)) {
+                const row = document.querySelector<HTMLElement>(".gh-page[data-one=\"off\"] .gh-rows .gh-row") ?? document.querySelector<HTMLElement>(".gh-list:not([hidden]) .gh-rows .gh-row");
+                if (row?.offsetParent) (e.preventDefault(), row.focus());
+                return;
+            }
             const k = e.key.toLowerCase();
             const run = k === "/" ? pageKeys.search : k === "j" ? pageKeys.j : k === "k" ? pageKeys.k : k === "v" ? pageKeys.v : k === "r" ? pageKeys.r : /^[1-4]$/.test(k) && pageKeys.tab ? () => pageKeys.tab!(Number(k)) : undefined;
             if (!run) return;
@@ -226,16 +232,16 @@ function Page(p: { rail: () => JSX.Element }) {
         <>
             <Show when={gh.ctx && !gh.block}>
                 <div class="segmented segmented-sm gh-kinds" role="radiogroup" aria-label="Pull requests or issues">
-                    <button class="segmented-item" role="radio" aria-checked={kind() === "pr"} title={withShortcut("Pull requests", "app:pullRequests")} onClick={() => go({ kind: "pr", number: undefined })}>
-                        <GitPullRequest size={13} /> Pull requests
+                    <button class="segmented-item" role="radio" aria-label="Pull requests" aria-checked={kind() === "pr"} title={withShortcut("Pull requests", "app:pullRequests")} onClick={() => go({ kind: "pr", number: undefined })}>
+                        <GitPullRequest size={13} /> <span class="gh-word">Pull requests</span>
                     </button>
-                    <button class="segmented-item" role="radio" aria-checked={kind() === "issue"} title={withShortcut("Issues", "app:issues")} onClick={() => go({ kind: "issue", number: undefined })}>
-                        <CircleDot size={13} /> Issues
+                    <button class="segmented-item" role="radio" aria-label="Issues" aria-checked={kind() === "issue"} title={withShortcut("Issues", "app:issues")} onClick={() => go({ kind: "issue", number: undefined })}>
+                        <CircleDot size={13} /> <span class="gh-word">Issues</span>
                     </button>
                 </div>
                 <Show when={repoRef()?.hasIssues && !readOnly()}>
-                    <button class="btn btn-sm gh-new-btn" onClick={() => go({ kind: "issue", create: true })}>
-                        <Plus size={13} /> New issue
+                    <button class="btn btn-sm gh-new-btn" title="New issue" aria-label="New issue" onClick={() => go({ kind: "issue", create: true })}>
+                        <Plus size={13} /> <span class="gh-word">New issue</span>
                     </button>
                 </Show>
                 <button class="icon-btn" title="Read again from GitHub (R)" aria-label="Read again from GitHub" onClick={refresh}>
@@ -258,9 +264,9 @@ function Page(p: { rail: () => JSX.Element }) {
                 </div>
                 <nav class="main-title" aria-label="Repository">
                 <Show when={gh.ctx} fallback={<h1 class="main-title-btn">GitHub</h1>}>
-                    <Show when={gh.ctx!.repos.length > 1} fallback={<h1 class="main-title-btn selectable">{gh.repo}</h1>}>
+                    <Show when={gh.ctx!.repos.length > 1} fallback={<h1 class="main-title-btn selectable" title={gh.repo}>{gh.repo}</h1>}>
                         <button ref={repoBtn} class="main-title-btn gh-repo-btn" aria-haspopup="menu" aria-expanded={repoMenu()} title="Choose the repository" onClick={() => setRepoMenu(!repoMenu())}>
-                            {gh.repo} <ChevronDown size={13} />
+                            <span class="truncate">{gh.repo}</span> <ChevronDown size={13} />
                         </button>
                         <Menu label="Repository" class="menu" open={repoMenu()} anchor={() => repoBtn} onClose={() => setRepoMenu(false)} align="start" offset={4} width={300}>
                             {gh.ctx!.repos.map((r) => (

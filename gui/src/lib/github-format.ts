@@ -2,7 +2,7 @@
 // kept to this repository, states and checks in words, a timeline's events, a thread or a failing check quoted for a
 // session's message box, an issue form's answers as GitHub writes them, and a list's arrow keys. No DOM, no state.
 
-import type { DiffHunk, DiffLine, GhCheck, GhChecks, GhIssueFormField, GhIssueReason, GhPrState, GhReviewDecision, GhReviewState, GhThread, GhTimelineItem } from "@shared/protocol";
+import type { DiffHunk, DiffLine, GhCheck, GhChecks, GhIssueAction, GhIssueDetail, GhIssueFormField, GhIssueReason, GhPrAction, GhPrDetail, GhPrState, GhReviewDecision, GhReviewState, GhThread, GhTimelineItem } from "@shared/protocol";
 
 // ---------------------------------------------------------------------------
 // Searches
@@ -345,4 +345,25 @@ export function countLine(shown: number, total: number | undefined, done: boolea
     if (total === undefined) return "";
     if (done && total > shown) return `${shown.toLocaleString()} of ${total.toLocaleString()}`;
     return total.toLocaleString();
+}
+
+// ---------------------------------------------------------------------------
+// An answer read right after a change
+
+/**
+ * GitHub can answer a read made right after a change with what was there before it (a discarded review's drafts
+ * still pending, a reopened issue still closed). What the change itself settles is put right in the answer, so the
+ * page shows it at once; the same object back when the answer already had it.
+ */
+export function settledPr(d: GhPrDetail, a: GhPrAction): GhPrDetail {
+    if (a.kind === "discardReview" && (d.pendingReview || d.threads.some((t) => t.comments.some((c) => c.pending)))) {
+        const threads = d.threads.map((t) => ({ ...t, comments: t.comments.filter((c) => !c.pending) })).filter((t) => t.comments.length);
+        return { ...d, pendingReview: undefined, threads };
+    }
+    if (a.kind === "state" && d.state !== "merged" && (d.state === "closed") === a.open) return { ...d, state: a.open ? "open" : "closed" };
+    return d;
+}
+export function settledIssue(d: GhIssueDetail, a: GhIssueAction): GhIssueDetail {
+    if (a.kind === "state" && (d.state === "open") !== a.open) return { ...d, state: a.open ? "open" : "closed", reason: a.open ? undefined : a.reason };
+    return d;
 }

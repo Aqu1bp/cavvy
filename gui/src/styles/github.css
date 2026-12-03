@@ -20,14 +20,24 @@
     padding-right: calc(12 * var(--sp));
 }
 
+/* The repository's name gives way first (cut with an ellipsis); what's after it keeps its size and stays in reach. */
 .gh-page > .header .main-title {
+    flex: 0 1 auto;
+    min-width: 0;
     gap: calc(8 * var(--sp));
 }
 
+.gh-page > .header > .gh-kinds,
+.gh-page > .header > .btn,
+.gh-page > .header > .icon-btn {
+    flex: none;
+}
+
 .gh-repo-btn {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: calc(5 * var(--sp));
+    max-width: 100%;
 }
 
 .gh-repo-btn > svg {
@@ -170,8 +180,15 @@
     }
 }
 
+/* A narrow page: the bar's buttons go down to their icons (New issue first), so each stays in reach. */
 @container gh-page (max-width: 760px) {
-    .gh-new-btn {
+    .gh-new-btn .gh-word {
+        display: none;
+    }
+}
+
+@container gh-page (max-width: 600px) {
+    .gh-kinds .gh-word {
         display: none;
     }
 }
@@ -1533,6 +1550,13 @@
     max-width: calc(784 * var(--sp));
     padding: calc(10 * var(--sp)) calc(12 * var(--sp));
     border-bottom: 1px solid var(--line);
+}
+
+/* Comments not sent whose file left the changes: above the files, never taking the pane from them. */
+.gh-strays {
+    flex: none;
+    max-height: 30%;
+    overflow-y: auto;
 }
 
 .gh-local-failed {

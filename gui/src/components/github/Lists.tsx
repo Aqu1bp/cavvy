@@ -18,7 +18,24 @@ import { go } from "./nav";
 import { StateIcon } from "./PullRequest";
 
 /** What each list is on, kept while the window is open: the view picked, and what's typed in the box. */
-const [picked, setPicked] = createSignal<Record<Kind, { view?: string; query: string } | undefined>>({ pr: undefined, issue: undefined });
+type Picked = Record<Kind, { view?: string; query: string } | undefined>;
+const PICKED = "cavvy.github.lists";
+function pickedBefore(): Picked {
+    try {
+        const was = JSON.parse(sessionStorage.getItem(PICKED) ?? "null") as Partial<Picked> | null;
+        return { pr: was?.pr, issue: was?.issue };
+    } catch {
+        return { pr: undefined, issue: undefined };
+    }
+}
+const [picked, setPickedNow] = createSignal<Picked>(pickedBefore());
+/** Kept for the tab, over a reload, as the place is (nav.ts): Esc from a pull request comes back to the list it was on. */
+const setPicked = (to: (s: Picked) => Picked) => {
+    const next = setPickedNow(to);
+    try {
+        sessionStorage.setItem(PICKED, JSON.stringify(next));
+    } catch { /* private mode: not kept over a reload */ }
+};
 /** How old a list may be when you come back to the window before it's read again. */
 const STALE_MS = 30_000;
 
