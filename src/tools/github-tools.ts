@@ -494,6 +494,18 @@ async function readPr(ctx: ToolContext, w: GithubWhere): Promise<GhPrDetail | { 
     return withSignIn(ctx, () => githubToolDeps.api().pr({ cwd: ctx.state.cwd, repo: w.repo, signal: ctx.signal }, w.number!));
 }
 
+/**
+ * Why a write can't go now: the repository is no longer the folder's, or became public after it was checked private
+ * (a prompt can stay open a long time, a review can wait its turn). Read fresh, not from the cache.
+ */
+async function stillAsChecked(ctx: ToolContext, w: GithubWhere): Promise<string | undefined> {
+    const now = await withSignIn(ctx, () => githubToolDeps.api().context(ctx.state.cwd, ctx.signal));
+    if (failed(now)) return now.failed;
+    const own = ownRepo(now, w.repo);
+    if (!own) return OTHER_REPO;
+    return w.private && !own.private ? `${w.repo} became public since this was checked. Nothing was done; try again.` : undefined;
+}
+
 /** It's in the merge queue now. */
 const inQueue = (pr: GhPrDetail) => Boolean(pr.merge.queue && (pr.merge.queue.position !== undefined || pr.merge.queue.state));
 
@@ -526,12 +538,8 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
     const w = await whereFor(spec, kind, ref, i, ctx);
     if (failed(w)) return fail(w.failed);
     if (spec.writes) {
-        // The repository is still the folder's, and as private as when it was checked (a prompt can stay open a long time).
-        const now = await withSignIn(ctx, () => githubToolDeps.api().context(ctx.state.cwd, ctx.signal));
-        if (failed(now)) return fail(now.failed);
-        const own = ownRepo(now, w.repo);
-        if (!own) return fail(OTHER_REPO);
-        if (w.private && !own.private) return fail(`${w.repo} became public since this was checked. Nothing was done; try again.`);
+        const changed = await stillAsChecked(ctx, w);
+        if (changed) return fail(changed);
     }
     if (shownFor.get(i)?.blind) return fail("The user was asked without seeing where this goes (GitHub couldn't be read then). Nothing was done; try again so the prompt shows it.");
     const api = githubToolDeps.api();
@@ -604,7 +612,8 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
             const tail = typeof i.tail === "number" ? i.tail : 400;
             const log = await withSignIn(ctx, () => api.checkLog(t, check, tail));
             if (failed(log)) return fail(`Couldn't read the log of ${one(check, 100)}: ${log.failed}`);
-            const lines = [`Log of ${one(log.check, 120)}${log.cut ? ` (its last lines; ${log.cut} before them left out)` : ""}${log.url ? ` · ${log.url}` : ""}:`, untrusted(`log of check ${log.check} on ${at}, printed by the code it ran`, log.text)];
+            // The check's name is its workflow's: inside the fence, with what its code printed.
+            const lines = [`The log's last lines${log.cut ? ` (${log.cut} before them left out)` : ""}${log.url ? ` · ${log.url}` : ""}:`, untrusted(`a check's log on ${at}, printed by the code it ran`, `Check: ${one(log.check, 120)}\n\n${log.text}`)];
             return out(lines.join("\n"), `${log.text.split("\n").length} lines`);
         }
         case "GetIssue": {
@@ -622,7 +631,10 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
                 if (moved) return fail(moved);
                 if (typeof i.replyTo === "string") {
                     if (!pr.threads.some((x) => x.id === i.replyTo)) return fail(`Thread ${one(i.replyTo, 60)} isn't on ${at}${pr.threadsMore ? " (or isn't among its threads read)" : ""}. Take a thread id from GetPullRequest.`);
-                    const r = await prAct(ctx, w, { kind: "reply", thread: i.replyTo, body, ...(i.review ? { review: true } : {}) });
+                    const thread = i.replyTo;
+                    // Into the pending review: one at a time with reviews, so none submits it.
+                    const r = i.review ? await oneReviewAtATime(ctx, w, async () => (await stillAsChecked(ctx, w)) ?? (await prAct(ctx, w, { kind: "reply", thread, body, review: true }))) : await prAct(ctx, w, { kind: "reply", thread, body });
+                    if (typeof r === "string") return fail(r);
                     if (failed(r)) return fail(`Couldn't reply on ${at}: ${r.failed}`);
                     return out(i.review ? `Added the reply to your pending review on ${at}: the user submits it.` : `Replied in the thread on ${at}: ${pr.url}`, i.review ? "Added to review" : "Replied");
                 }
@@ -774,28 +786,30 @@ function pendingProblem(pr: GhPrDetail, at: string): string | undefined {
 /** Reviews under way, by pull request: one at a time, since GitHub keeps one pending review per person and pull request. */
 const reviewing = new Map<string, Promise<unknown>>();
 
-async function submitReview(ctx: ToolContext, w: GithubWhere, head: string, event: "comment" | "approve" | "request_changes", body: string | undefined, comments: { path: string; line: number; startLine?: number; side?: "old" | "new"; body: string }[]): Promise<string | undefined> {
+function oneReviewAtATime<T>(ctx: ToolContext, w: GithubWhere, f: () => Promise<T>): Promise<T> {
     const key = label(w).toLowerCase();
-    const before = (reviewing.get(key) ?? Promise.resolve()).catch(() => undefined);
-    const mine = before.then(async () => {
-        // Another review may have gone in while this one waited: it must not take a pending review along.
+    const mine = (reviewing.get(key) ?? Promise.resolve()).catch(() => undefined).then(f);
+    reviewing.set(key, mine);
+    return mine.finally(() => reviewing.get(key) === mine && reviewing.delete(key));
+}
+
+function submitReview(ctx: ToolContext, w: GithubWhere, head: string, event: "comment" | "approve" | "request_changes", body: string | undefined, comments: { path: string; line: number; startLine?: number; side?: "old" | "new"; body: string }[]): Promise<string | undefined> {
+    return oneReviewAtATime(ctx, w, async () => {
+        // What changed while this waited its turn: the repository, or a pending review this would take along.
+        const changed = await stillAsChecked(ctx, w);
+        if (changed) return changed;
         const pr = await readPr(ctx, w);
         if (failed(pr)) return pr.failed;
         return pendingProblem(pr, label(w)) ?? draftAndSubmit(ctx, w, head, event, body, comments);
     });
-    reviewing.set(key, mine);
-    try {
-        return await mine;
-    } finally {
-        if (reviewing.get(key) === mine) reviewing.delete(key);
-    }
 }
 
 async function draftAndSubmit(ctx: ToolContext, w: GithubWhere, head: string, event: "comment" | "approve" | "request_changes", body: string | undefined, comments: { path: string; line: number; startLine?: number; side?: "old" | "new"; body: string }[]): Promise<string | undefined> {
-    for (const c of comments) {
+    for (const [n, c] of comments.entries()) {
         const r = await prAct(ctx, w, { kind: "draft", path: c.path, subject: "line", line: c.line, ...(c.side ? { side: c.side } : {}), ...(c.startLine && c.startLine !== c.line ? { startLine: c.startLine, ...(c.side ? { startSide: c.side } : {}) } : {}), body: redact(c.body), head });
         if (failed(r)) {
-            await prAct(ctx, w, { kind: "discardReview" });
+            // Only once this call has drafted into it: the pending review is then its own (none was there before).
+            if (n > 0) await prAct(ctx, w, { kind: "discardReview" });
             return `${r.failed} (on ${c.path}:${c.line}; nothing was submitted)`;
         }
     }

@@ -1864,12 +1864,17 @@ export class App {
         } else if (GIT_TOOL_HEADINGS[tool.name] || GITHUB_TOOL_HEADINGS[tool.name]) {
             title = GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]!;
             if (req.preview?.summary) header.push(theme.muted(req.preview.summary));
-            const body = (req.preview?.body ?? "").split("\n");
-            // What goes to GitHub is shown whole, as far as the screen goes: it's what the user approves.
-            const room = GITHUB_TOOL_HEADINGS[tool.name] ? Math.max(16, termRows() - 16) : 16;
+            const github = Boolean(GITHUB_TOOL_HEADINGS[tool.name]);
+            // What goes to GitHub is shown whole, wrapped: it's what the user approves.
+            const body = (req.preview?.body ?? "").split("\n").flatMap((l) => (github ? wrapLine(l, cols - 8) : [l]));
+            const room = github ? Math.max(16, termRows() - 16) : 16;
             if (req.preview?.body) header.push("", ...body.slice(0, room).map((l) => "  " + l));
             if (body.length > room) header.push(theme.subtle(`  … +${body.length - room} lines`));
-            if (suggestions.length) items.push({ label: tool.name === "ReviewPullRequest" ? `Yes, and don't ask again for comment reviews in ${bold(projectName)}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
+            // Text too long to show here can't be approved here: only what was seen can be.
+            if (github && body.length > room) {
+                header.push("", theme.warning("Too long to show in full here: approve it in the Cavvy app, or ask for a shorter one."));
+                items.length = 0;
+            } else if (suggestions.length) items.push({ label: tool.name === "ReviewPullRequest" ? `Yes, and don't ask again for comment reviews in ${bold(projectName)}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
         } else if (tool.category === "mcp") {
             title = "MCP tool";
             header.push(bold(req.title));
