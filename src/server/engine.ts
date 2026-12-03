@@ -1646,7 +1646,7 @@ export class Engine {
             try {
                 await rt.send(message, images.length ? images : undefined, literal);
             } catch (e) {
-                if (this.runtimes.get(rt.id) === rt) await this.unload(rt).catch(() => undefined);
+                if (this.runtimes.get(rt.id) === rt) await this.unload(rt, true).catch(() => undefined);
                 try {
                     removeUnsavedSession(dirname(rt.session.path), rt.id);
                 } catch (err) {
@@ -2127,8 +2127,12 @@ export class Engine {
         void this.unload(rt);
     }
 
-    /** Close a session as quitting a terminal would (its SessionEnd hooks run); it can be opened again once that's done. */
-    private unload(rt: Runtime): Promise<void> {
+    /**
+     * Close a session as quitting a terminal would (its SessionEnd hooks run); it can be opened again once that's done.
+     * `undo`: closed because the request that made it failed (createAsked): its worktree goes, if unused, whatever
+     * `worktree.cleanup` says, since nobody asked for it to stay.
+     */
+    private unload(rt: Runtime, undo = false): Promise<void> {
         const id = rt.id;
         if (rt.guest) this.guestGone(rt);
         // Its side chat goes with it, and one closed a moment ago: closed once they are too (a worktree's removal waits
@@ -2157,7 +2161,7 @@ export class Engine {
                 // Closed: its folders no longer hold the worktree (removeWorktree's check), while opening it again
                 // still waits for this.
                 if (this.closing.get(id) === done) this.closingIn.delete(id);
-                await this.removeOrphan(id, file, cwd).catch(() => undefined);
+                await this.removeOrphan(id, file, cwd, undo).catch(() => undefined);
             })
             .finally(() => {
                 if (this.closing.get(id) === done) {
@@ -2174,9 +2178,9 @@ export class Engine {
      * Made in a worktree of its own and never saved (its window went away as it was made): nothing lists it or can
      * open it again, so once it's closed its worktree goes, as an unused one does when archived (unusedWorktree).
      */
-    private async removeOrphan(id: string, file: string, cwd: string): Promise<void> {
+    private async removeOrphan(id: string, file: string, cwd: string, undo = false): Promise<void> {
         const found = managedWorktreeOf(cwd);
-        const unused = async () => !existsSync(file) && found !== undefined && (await this.unusedWorktree(id, cwd, found)) !== undefined;
+        const unused = async () => !existsSync(file) && found !== undefined && (await this.unusedWorktree(id, cwd, found, undo)) !== undefined;
         if (!found || !(await unused())) return;
         await this.removeWorktree(cwd, found.worktree.path, undefined, async () => {
             if (!(await unused())) throw new RpcError("Something changed in this session's worktree, so it stays.", "not_unused");
@@ -3245,14 +3249,14 @@ export class Engine {
 
     /**
      * The worktree the session works in, if nothing in it would be lost (no changes, no commits of its own, no ignored
-     * files, still at its base), Cavvy made it (its marker), and `worktree.cleanup` is "auto": its marker, to remove it and
-     * its branch without asking.
+     * files, still at its base), Cavvy made it (its marker), and `worktree.cleanup` is "auto" (or `undo`: made by a request
+     * that failed): its marker, to remove it and its branch without asking.
      */
-    private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }): Promise<WorktreeMarker | undefined> {
+    private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }, undo = false): Promise<WorktreeMarker | undefined> {
         // As the setting is now, not as an open workspace last read it; asked, not assumed, while a file that could hold
         // it can't be read.
         if ((["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
-        if (worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
+        if (!undo && worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
         const marker = readMarker(found.worktree.path);
         if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;
         // Another session works there, an archived one too (opened again, it needs the folder): asked, not removed.

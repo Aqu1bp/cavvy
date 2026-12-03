@@ -17,7 +17,8 @@ const { gitArgv, gitEnv } = await import("../src/util/git");
 
 const mock = startMockLlm({ delayMs: 0 });
 writeFileSync(join(iso.home, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock", baseUrl: mock.url, requiresKey: false }] }));
-writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ model: "mock:mock-opus", smallModel: "mock:mock-haiku" }));
+const SETTINGS = { model: "mock:mock-opus", smallModel: "mock:mock-haiku" };
+writeFileSync(join(iso.home, "settings.json"), JSON.stringify(SETTINGS));
 const folders = join(realpathSync(tmpdir()), `cavvy-iso-${Math.random().toString(36).slice(2)}`);
 afterAll(() => {
     mock.stop();
@@ -216,6 +217,8 @@ describe("session.create with a first message", () => {
         try {
             const c = client(engine);
             const saved = savedSessions().length;
+            // Worktrees kept until asked about: one a failed request made still goes.
+            writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ ...SETTINGS, worktree: { cleanup: "ask" } }));
             // A command there is, that takes no attachments: only the session's send can say so.
             const err = await engine.handle(c as never, "session.create", { cwd: main, worktree: "auto", text: "/compact", images: [{ mediaType: "image/png", data: PNG }] }).catch((e) => e);
             expect(err.code).toBe("no_attachments");
@@ -225,6 +228,7 @@ describe("session.create with a first message", () => {
             expect(savedSessions().length).toBe(saved);
             expect(c.subs.size).toBe(0);
         } finally {
+            writeFileSync(join(iso.home, "settings.json"), JSON.stringify(SETTINGS));
             await engine.stop();
         }
     }, 30_000);
