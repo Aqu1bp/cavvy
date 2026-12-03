@@ -38,7 +38,7 @@ import { Check, ChevronDown, ChevronRight, CloudUpload, GitBranch, GitCommitHori
 const IDLE = new Store<MachineStatus>({ phase: "off", attempt: 0 });
 
 export default function ChangesSheet() {
-    const { key: raw, turn } = useLocalSearchParams<{ key: string; turn?: string }>();
+    const { key: raw, turn, worktree } = useLocalSearchParams<{ key: string; turn?: string; worktree?: string }>();
     const sessionKey = decodeURIComponent(raw ?? "");
     const s = useMemo(() => openSession(sessionKey), [sessionKey]);
     useEffect(() => markShown("changes"), []);
@@ -53,7 +53,7 @@ export default function ChangesSheet() {
         );
     }
     const turnId = turn !== undefined && turn !== "" && Number.isSafeInteger(Number(turn)) ? Number(turn) : undefined;
-    return <Changes s={s} turnId={turnId} />;
+    return <Changes s={s} turnId={turnId} worktree={worktree || undefined} />;
 }
 
 /** The branch of a worktree the agent works in, as the desktop names it (gui/src/lib/worktree-work.ts). */
@@ -63,7 +63,8 @@ const workingBranch = (w: { branch?: string; head?: string }) => w.branch || (w.
 const AWAY_SCOPES: Scope[] = ["uncommitted", "branch"];
 const OWN_SCOPES: Scope[] = ["uncommitted", "branch", "last-turn", "cavvy"];
 
-function Changes({ s, turnId }: { s: OpenSession; turnId?: number }) {
+/** `turnId`: a turn's, opened from its card; `worktree`: another worktree that turn worked in (its card's row). */
+function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: number; worktree?: string }) {
     const p = usePalette();
     const insets = useSafeAreaInsets();
     const machine = machineById(splitKey(s.key).machineId);
@@ -82,7 +83,9 @@ function Changes({ s, turnId }: { s: OpenSession; turnId?: number }) {
     const pr = useStore(prs, (all) => all[s.key]);
 
     // Opened from a turn: that turn. Otherwise where the agent works: its worktree on its branch, or the session's own folder.
-    const [at, setAt] = useState<{ scope: Scope; worktree?: string }>(() => (turnId !== undefined ? { scope: "turn" } : agentIn ? { scope: "branch", worktree: agentIn } : { scope: "uncommitted" }));
+    const [at, setAt] = useState<{ scope: Scope; worktree?: string }>(() =>
+        turnId !== undefined ? { scope: "turn", worktree: given } : given !== undefined ? { scope: "branch", worktree: given } : agentIn ? { scope: "branch", worktree: agentIn } : { scope: "uncommitted" },
+    );
     /** The base Branch view compares with, once one is picked (the main branch until then); kept across the views. */
     const [base, setBase] = useState<string>();
     const place: Place = useMemo(
@@ -184,13 +187,13 @@ function Changes({ s, turnId }: { s: OpenSession; turnId?: number }) {
     // The views, as tabs: another worktree has Git's only; a turn opened from the conversation comes first.
     const turnLabel = (() => {
         const i = a?.turns?.findIndex((t) => t.id === place.turnId) ?? -1;
-        return i < 0 ? "Turn" : `Turn ${i + 1}`;
+        return i < 0 ? "Turn" : `Turn ${a!.turns![i]!.n ?? i + 1}`;
     })();
     const scopes = away ? AWAY_SCOPES : OWN_SCOPES;
     const tabs: Tab[] = noRepo
         ? []
         : [
-              ...(turnId !== undefined && !away ? [{ id: "turn", label: turnLabel, to: { scope: "turn" as const }, on: place.scope === "turn" }] : []),
+              ...(turnId !== undefined && at.worktree === given ? [{ id: "turn", label: turnLabel, to: { scope: "turn" as const, worktree: given }, on: place.scope === "turn" }] : []),
               ...scopes.map((sc) => ({ id: sc, label: VIEW_LABEL[sc as Exclude<Scope, "turn">], to: { scope: sc, worktree: at.worktree }, on: place.scope === sc })),
           ];
 

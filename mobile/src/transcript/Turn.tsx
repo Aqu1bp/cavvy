@@ -108,7 +108,7 @@ export const TurnView = memo(function TurnView({ turn, state, last, held, sessio
                     onCaughtUp={seg.kind === "item" && seg.item.kind === "block" && seg.item.block.id === lastWords ? settled : undefined}
                 />
             ))}
-            {foldable && !turn.archived && !turn.imported ? <TurnChanges turn={turn} sessionKey={sessionKey} cwd={state.cwd} /> : null}
+            {foldable && !turn.archived && !turn.imported ? <TurnChanges turn={turn} sessionKey={sessionKey} cwd={state.cwd} busy={state.busy} /> : null}
             {end && !(turn.status === "error" && hasErrorCard(turn.blocks)) ? (
                 <Arrive>
                     <EndNote status={turn.status} text={end} />
