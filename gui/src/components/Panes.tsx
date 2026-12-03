@@ -4,7 +4,7 @@
 // (parked): switched back to, it's there as it was, nothing built or laid out again.
 
 import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, untrack } from "solid-js";
-import { activate, app, handleFor, type SessionHandle } from "../state/app";
+import { activate, app, handleFor, rowFor, type SessionHandle } from "../state/app";
 import { paneDock, shellLayout } from "../state/ui";
 import { canDrop, draggedSession, dropSession, endPaneOpen, focusPane, openPane, paneOpening, paneAgent, PaneContext, saveSplitRatio, setDraggedSession, setSplitDrag, split, splitDrag, splitIds, splitRatio, usePane, SESSION_DRAG, type Side } from "../state/split";
 import { columnSteps, splitShare, BAR_RAIL_ROOM, BAR_RUN_ROOM, PANE_NARROW } from "../lib/layout";
@@ -18,7 +18,7 @@ import { FloatingBrowser } from "./FloatingBrowser";
 import { Composer } from "./Composer";
 import { AgentView } from "./Agents";
 
-const titleOf = (id: string) => (app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id))?.title;
+const titleOf = (id: string) => rowFor(id)?.title;
 
 /** A session: the conversation, and the composer floating over its end. (Its inspector is the sheet's other column.) */
 function SessionView(p: { handle: SessionHandle }) {

@@ -46,6 +46,9 @@ const updated: { url: string; patch: Record<string, unknown> }[] = [];
 const looked: { url: string; method: string }[] = [];
 
 let holdNextSocketOpen = false;
+/** A machine whose settings.get isn't answered until heldSettings() is called. */
+let holdSettingsOn: string | undefined;
+let heldSettings: (() => void) | undefined;
 let releaseSocketOpen: (() => void) | undefined;
 
 class ServerSocket extends Socket {
@@ -82,7 +85,8 @@ class ServerSocket extends Socket {
         } else if (method.startsWith("fs.")) {
             looked.push({ url: this.url, method });
             reply(method === "fs.mentions" ? [] : {});
-        } else if (method === "settings.get") reply(onBox ? { model: "boxp:only-on-box" } : {});
+        } else if (method === "settings.get" && holdSettingsOn && this.url.includes(holdSettingsOn)) heldSettings = () => reply({});
+        else if (method === "settings.get") reply(onBox ? { model: "boxp:only-on-box" } : {});
         else if (method === "projects.recent") reply(onBox ? [{ path: "/srv/app", name: "app", exists: true, trusted: true, needsTrust: [] }, { path: "/srv/api", name: "api", exists: true, trusted: true, needsTrust: [] }] : [{ path: "/home/me/web", name: "web", exists: true, trusted: true, needsTrust: [] }]);
         else if (method === "projects.inspect") {
             inspected.push({ url: this.url, path: params.path });
@@ -104,7 +108,7 @@ class ServerSocket extends Socket {
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
 
-const { start, rpc, app, activate, connFor, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, warmLink, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey, machineLink } = await import("../../gui/src/state/app");
+const { start, rpc, app, activate, connFor, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, warmLink, homeOn, homeSettings, homeUnsure, machineFor, homeModeOf, homeProjects, homeDraftKey, machineLink } = await import("../../gui/src/state/app");
 const { folderPickerOpen } = await import("../../gui/src/state/ui");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
 try {
@@ -395,10 +399,18 @@ try {
     await settle();
     assert.equal(connFor(), "connecting", "replacement socket stays connecting until open");
     assert.ok(releaseSocketOpen, "delayed replacement socket captured");
+    holdSettingsOn = "pod";
     releaseSocketOpen!();
     releaseSocketOpen = undefined;
     await settle();
     assert.equal(connFor(), "open", "S11: connFor() flips to open once replacement socket opens");
+    // Its settings still on their way: Home names this computer's meanwhile, so nothing is sent from it (Composer off()).
+    assert.ok(heldSettings, "Home asked pod for its settings");
+    assert.equal(homeUnsure(), true, "Home on pod is unsure while its settings are on their way");
+    holdSettingsOn = undefined;
+    heldSettings!();
+    await settle();
+    assert.equal(homeUnsure(), false, "Home on pod is sure once its settings are in");
     const podActiveSock = Socket.instances.findLast((x) => (x as ServerSocket).url.includes("pod")) as ServerSocket;
     assert.ok(podActiveSock.protocols.includes(`window.${podWinKey}`), "promoted Home link connects with inherited window key");
     assert.equal(podActiveSock.readyState, 1, "promoted Home link is open");

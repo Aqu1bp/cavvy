@@ -162,6 +162,14 @@ export function homeSettings(): GuiSettings {
     const on = homeOn();
     return (on !== undefined && machineSettings[on]) || app.settings;
 }
+/**
+ * Home on another machine whose settings are still on their way (a prefetch doesn't ask for them): what it names
+ * meanwhile is this computer's, so nothing is sent from it until they're in and a session starts in what was shown.
+ */
+export function homeUnsure(): boolean {
+    const on = homeOn();
+    return on !== undefined && !machineSettings[on] && settingsOn.has(homeAway()!.link);
+}
 /** The permission mode picked on Home: its machine's own (a server's is Bypass; this computer's is never set by a server's). */
 export function homeModeOf(): PermissionModeId | undefined {
     const on = homeOn();

@@ -7,7 +7,7 @@ import { createEffect, createMemo, createResource, createSignal, For, lazy, on, 
 import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelBottom, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, homeFolderOf, machineFor, reportError, rpc, toast } from "../state/app";
+import { app, homeFolderOf, rowFor, machineFor, reportError, rpc, toast } from "../state/app";
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs, setPrefs } from "../state/prefs";
@@ -31,7 +31,7 @@ type MenuEntry = { icon: typeof Pencil; label: string; disabled?: boolean; kbd?:
 export function sessionTitle(h?: SessionHandle): string {
     if (h?.view.state.title) return h.view.state.title;
     // Untitled: as its row names it (after its first prompt), not after the first of the turns this window has.
-    const row = h && (app.sessions.find((s) => s.id === h.id) ?? app.archived.find((s) => s.id === h.id));
+    const row = h && rowFor(h.id);
     if (row && row.title !== "New session") return row.title;
     const first = h?.view.turns.find((t) => t.prompt)?.prompt?.text;
     return (first !== undefined ? promptPreview(first).slice(0, 80) : undefined) ?? "New session";

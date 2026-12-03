@@ -17,6 +17,8 @@ test("a server session's sign-in port, plan folder and Finder reveal follow its 
     expect(card).toContain("const name = awayMachine(p.sessionId) || windowMachine;");
     expect(card).toContain("const far = windowMachine ? home : rpc;");
     // Finder shows this computer's files only.
+    // Home on a server sends nothing while it names this computer's settings for want of the server's.
+    expect(await read("components/Composer.tsx")).toContain('const off = () => connFor(onId()) !== "open" || (!onId() && homeUnsure());');
     expect(await read("state/app.ts")).toContain("export const revealsIn = (sessionId: string) => canReveal && awayMachine(sessionId) === undefined;");
     for (const f of ["RightPanel.tsx", "ReviewPane.tsx", "PlanDialogs.tsx"]) expect(await read(`components/${f}`)).not.toContain("canReveal");
     // Where a plan is saved is chosen among its machine's folders.

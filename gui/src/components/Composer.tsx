@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on,
 import { isMod, machine, mod } from "../lib/platform";
 import { ArrowUp, CornerDownRight, Database, FileText, Folder, KeyRound, ListEnd, Maximize2, Minimize2, Slash, Sparkles, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, McpResourceInfo, PermissionModeId } from "@shared/protocol";
-import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
+import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeUnsure, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
 import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
@@ -96,6 +96,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const baseKey = () => p.sessionId ?? (p.aside ? `aside:${p.aside.of}` : homeDraftKey());
     /** The session whose machine it's on: a side chat not open yet is on its session's. */
     const onId = () => p.sessionId ?? p.aside?.of;
+    /** Nothing can be sent: its machine isn't connected, or Home there doesn't know that machine's settings yet. */
+    const off = () => connFor(onId()) !== "open" || (!onId() && homeUnsure());
     // A card's answer is a draft of its own: an unfinished message waits under it, and what's typed for a card that
     // went (answered or skipped) doesn't come back for the next one or as a message.
     const draftKey = () => (cardTarget() ? `${baseKey()}${CARD}${cardTarget()!.id}` : baseKey());
@@ -526,7 +528,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         focus: () => ta?.focus(),
     };
     const submit = async (opposite = false) => {
-        if (connFor(onId()) !== "open") return toast("Not sent: not connected");
+        if (off()) return toast("Not sent: not connected");
         const t = text();
         if (!canSend() || sending()) return;
         // The card that's up takes what's in the box as its answer, not the agent.
@@ -815,7 +817,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
      * that sends this way and the one that sends the other; with nothing written, the key that stops it.
      */
     const sendHint = (): [string, string][] | undefined => {
-        if (runPicks() || connFor(onId()) !== "open") return undefined;
+        if (runPicks() || off()) return undefined;
         if (answering() && hasContent()) return [[prefs.enterSends ? "Enter" : `${mod} Enter`, answering()!.send]];
         if (canStop(st()) && !hasContent()) {
             const k = shortcut("app:interrupt");
@@ -1141,10 +1143,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         fallback={
                             <button
                                 class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
-                                disabled={connFor(onId()) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
+                                disabled={off() || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
                                 onClick={(e) => void submit(busy() && isMod(e))}
-                                title={connFor(onId()) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
-                                aria-description={connFor(onId()) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
+                                title={off() ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
+                                aria-description={off() ? "Not connected" : busy() ? sendTitle() : undefined}
                                 aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : answering() ? answering()!.send : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
                             >
                                 <Show when={(runPicks()?.length ?? 0) >= 2}><span>Send to {runPicks()!.length} models</span></Show>
