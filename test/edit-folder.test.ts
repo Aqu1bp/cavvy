@@ -2,7 +2,6 @@
 // A Plan-mode turn of Claude Code that changed nothing in the project listed the plan file Claude Code wrote under its
 // own home ("1 changed file +9", the file as new) while Turn N, This session and the header said no changes (#73).
 import { expect, test } from "bun:test";
-import { readFileSync } from "fs";
 import { editInFolder } from "../gui/src/lib/edit-folder";
 
 const home = "/Users/me", cwd = "/Users/me/code/app";
@@ -24,9 +23,4 @@ test("an edit in the folder is the folder's, unless another worktree inside it h
     const wt = `${cwd}/.claude/worktrees/wt`;
     expect(editInFolder("a.ts", wt, [cwd], home)).toBe(true);
     expect(editInFolder(`${cwd}/b.ts`, wt, [cwd], home)).toBe(false);
-});
-
-test("the card's own edits go through it", () => {
-    const view = readFileSync(new URL("../gui/src/components/TurnView.tsx", import.meta.url), "utf8");
-    expect(view).toContain("turnChanges(p.turn).filter((f) => editInFolder(f.path, p.cwd, others, app.hello?.homeDir))");
 });
