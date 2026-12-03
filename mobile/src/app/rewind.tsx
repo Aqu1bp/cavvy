@@ -21,7 +21,7 @@ import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { hairline, radius, usePalette } from "../ui/theme";
 import { AlertTriangle, ChevronRight, FileMinus2, FilePen, FilePlus2 } from "../ui/icons";
-import { changedLabel, filesHead, noFilesLine, planWarnings, rewoundToast, shellNote } from "../control/rewind-words";
+import { changedLabel, filesHeading, noFilesLine, planWarnings, rewoundToast, shellNote } from "../control/rewind-words";
 
 export default function RewindSheet() {
     const { key: raw, index } = useLocalSearchParams<{ key: string; index?: string }>();
@@ -258,7 +258,7 @@ const TargetRow = memo(function TargetRow({ t, onPress }: { t: RewindTargetInfo;
         <Tap
             feedback="fill"
             accessibilityRole="button"
-            accessibilityLabel={`${text}, ${detail}`}
+            accessibilityLabel={detail ? `${text}, ${detail}` : text}
             onPress={() => onPress(t.index)}
             style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 20, minHeight: 56, paddingVertical: 10 }}
         >
@@ -266,9 +266,11 @@ const TargetRow = memo(function TargetRow({ t, onPress }: { t: RewindTargetInfo;
                 <T v="row" numberOfLines={2}>
                     {text}
                 </T>
-                <T v="meta" tone="fg3" numberOfLines={1}>
-                    {detail}
-                </T>
+                {detail ? (
+                    <T v="meta" tone="fg3" numberOfLines={1}>
+                        {detail}
+                    </T>
+                ) : null}
             </View>
             <ChevronRight size={18} color={p.fg4} strokeWidth={2} />
         </Tap>
@@ -286,7 +288,8 @@ function PlanView({ plan }: { plan: RewindPlanInfo }) {
             </T>
         </View>
     );
-    const none = noFilesLine(plan);
+    // A refusal has said it already.
+    const none = plan.refused ? undefined : noFilesLine(plan);
     const shell = shellNote(plan);
     return (
         <View style={{ gap: 12 }}>
@@ -294,7 +297,7 @@ function PlanView({ plan }: { plan: RewindPlanInfo }) {
             {plan.restore.length ? (
                 <View style={{ gap: 8 }}>
                     <T v="small" tone="fg2">
-                        {filesHead(plan)}
+                        {filesHeading(plan)}
                     </T>
                     {plan.restore.map((r) => (
                         <View key={r.path} style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 24 }}>

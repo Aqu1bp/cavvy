@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { RewindPlanInfo } from "../src/server/protocol";
-import { changedLabel, filesHead, noFilesLine, planWarnings, rewoundToast, shellNote } from "../mobile/src/control/rewind-words";
+import { changedLabel, filesHeading as filesHead, noFilesLine, planWarnings, rewoundToast, shellNote } from "../mobile/src/control/rewind-words";
 
 const plan = (o: Partial<RewindPlanInfo> = {}): RewindPlanInfo => ({ index: 0, planId: "p", restore: [], skipped: [], tracked: true, ...o });
 const file = (path: string) => ({ path, action: "write" as const, outside: false });
@@ -30,7 +30,11 @@ describe("the phone's rewind words", () => {
         expect(shellNote(some)).toBeUndefined();
         const none = plan({ refused: "Another session is working here." });
         expect(planWarnings(none)).toEqual(["Another session is working here, so files can't be restored. Use git."]);
-        expect(noFilesLine(none)).toBeUndefined();
+    });
+
+    test("a prompt that changed no files says nothing of it, as on the desktop", () => {
+        expect(changedLabel({ index: 0, text: "x", files: 0, tracked: true })).toBe("");
+        expect(noFilesLine(plan())).toBe("No file changes to undo since then.");
     });
 
     test("the toast offers Undo when the files can be put back", () => {
