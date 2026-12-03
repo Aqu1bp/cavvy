@@ -90,15 +90,25 @@ function placedAt(id: string, path: string, spot: DraftSpot): ReviewComment | un
     return { id, path, start, end, text: "", snippet: "", created: 0 };
 }
 
+/** A thread of your review not submitted yet. */
+const isDraft = (t: GhThread) => t.comments.some((c) => c.pending);
+/**
+ * Whether a thread has lines to be looked for in the diff on screen. On the newest version: one that isn't outdated.
+ * On an `older` one (new commits not shown yet), a draft of yours those commits made outdated too: it was written on
+ * the lines still on screen, and stays on them until the new version is shown.
+ */
+export const inDiff = (t: GhThread, older?: boolean): boolean =>
+    t.subject === "line" && (t.outdated ? Boolean(older) && isDraft(t) && t.originalLine !== undefined : t.line !== undefined);
+
 /**
  * A file's threads and local comments as the viewer's comments: those on lines of the diff as it is now. A thread
  * on the file itself, and one whose lines changed since (outdated), have no line to sit under.
  */
-export function placedComments(path: string, threads: readonly GhThread[], locals: readonly LocalDraft[]): ReviewComment[] {
+export function placedComments(path: string, threads: readonly GhThread[], locals: readonly LocalDraft[], older?: boolean): ReviewComment[] {
     const out: ReviewComment[] = [];
     for (const t of threads) {
-        if (t.path !== path || t.subject !== "line" || t.outdated || t.line === undefined) continue;
-        const c = placedAt(THREAD + t.id, path, { line: t.line, side: t.side, startLine: t.startLine, startSide: t.startSide });
+        if (t.path !== path || !inDiff(t, older)) continue;
+        const c = placedAt(THREAD + t.id, path, { line: t.line ?? t.originalLine, side: t.side, startLine: t.startLine ?? (t.line === undefined ? t.originalStartLine : undefined), startSide: t.startSide });
         if (c) out.push(c);
     }
     for (const d of locals) {
@@ -123,6 +133,22 @@ export function readsThere(t: GhThread, lines: readonly DiffLine[]): boolean {
         const at = indexOf(lines, t.side, t.line! - (own.length - 1 - i));
         return at >= 0 && lines[at]!.text === text;
     });
+}
+
+/**
+ * Where a thread sits among the lines of an earlier version than it's numbered for (new commits not shown yet): at
+ * its number where its lines still read as its own; else where they're found reading the same, once (GitHub moved
+ * it with them: lines went in above); else nowhere here, and it's shown apart until its own version is on screen.
+ */
+export function placeOlder(t: GhThread, lines: readonly DiffLine[]): { lo: number; hi: number } | undefined {
+    const own = threadText(t);
+    if (!own.length || (t.startSide !== undefined && t.startSide !== t.side)) return undefined;
+    if (t.line !== undefined && readsThere(t, lines)) return { lo: indexOf(lines, t.side, t.line - (own.length - 1)), hi: indexOf(lines, t.side, t.line) };
+    // By what they say: the lines of its side, in a row.
+    const side = lines.map((l, i) => ({ l, i })).filter(({ l }) => (t.side === "old" ? l.t !== "add" : l.t !== "del"));
+    const found: number[] = [];
+    for (let k = 0; k + own.length <= side.length; k++) if (own.every((text, j) => side[k + j]!.l.text === text)) found.push(k);
+    return found.length === 1 ? { lo: side[found[0]!]!.i, hi: side[found[0]! + own.length - 1]!.i } : undefined;
 }
 
 /** The same comments in the same places: the viewer keeps its cards (and what's typed in them) as they are. */

@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import type { DiffLine, GhIssueDetail, GhIssueFormField, GhPrDetail, GhThread } from "../src/github/types";
 import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, settledIssue, settledPr, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
-import { findLines, pickedOf, placeByLine, placedComments, placedId, readsThere, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
+import { findLines, inDiff, pickedOf, placeByLine, placedComments, placedId, placeOlder, readsThere, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
 
 describe("an answer read right after a change, when GitHub hasn't caught up", () => {
     const comment = (id: string, pending?: boolean) => ({ id, author: "me", body: "x", ...(pending ? { pending } : {}) });
@@ -255,6 +255,35 @@ describe("review threads on a diff's lines", () => {
         // Not among these lines (its hunks not read), or outdated with no line: not here.
         expect(readsThere(thread("1", { line: 12, diffHunk: hunk }), [])).toBe(false);
         expect(readsThere(thread("1", { line: undefined, diffHunk: hunk }), lines)).toBe(false);
+    });
+
+    test("on an older version a thread stays on its own lines wherever they are; one whose lines aren't found is nowhere", () => {
+        const hunk = "@@ -10,3 +10,4 @@\n a\n-b\n+c\n+d";
+        // Where it's numbered, reading the same.
+        expect(placeOlder(thread("1", { line: 12, diffHunk: hunk }), lines)).toEqual({ lo: 3, hi: 3 });
+        // GitHub moved it down two (lines went in above, in the version not shown yet): still under "d" here.
+        expect(placeOlder(thread("1", { line: 14, diffHunk: hunk }), lines)).toEqual({ lo: 3, hi: 3 });
+        expect(placeOlder(thread("1", { line: 14, startLine: 13, diffHunk: hunk }), lines)).toEqual({ lo: 2, hi: 3 });
+        // Its lines aren't here (rewritten since), or read the same in two places: nowhere, and shown apart.
+        expect(placeOlder(thread("1", { line: 14, diffHunk: "@@ -1 +1 @@\n+z" }), lines)).toBeUndefined();
+        const twice: DiffLine[] = [{ t: "add", text: "}", b: 5 }, { t: "add", text: "x", b: 6 }, { t: "add", text: "}", b: 7 }];
+        expect(placeOlder(thread("1", { line: 9, diffHunk: "@@ -1 +9 @@\n+}" }), twice)).toBeUndefined();
+        expect(placeOlder(thread("1", { line: 7, diffHunk: "@@ -1 +7 @@\n+}" }), twice)).toEqual({ lo: 2, hi: 2 });
+        // From a removed line to an added one: not told here.
+        expect(placeOlder(thread("1", { line: 12, startLine: 11, startSide: "old", diffHunk: hunk }), lines)).toBeUndefined();
+        // Outdated by the commits not shown yet (no line on the newest version): still on the lines it was written on.
+        expect(placeOlder(thread("1", { outdated: true, line: undefined, originalLine: 12, diffHunk: hunk }), lines)).toEqual({ lo: 3, hi: 3 });
+    });
+
+    test("a draft of yours the new commits made outdated has lines to stay on until they're shown; other outdated threads don't", () => {
+        const draft = thread("1", { outdated: true, line: undefined, originalLine: 12, comments: [{ id: "c", pending: true }] as GhThread["comments"] });
+        expect(inDiff(draft, true)).toBe(true);
+        expect(inDiff(draft)).toBe(false);
+        expect(inDiff(thread("2", { outdated: true, line: undefined, originalLine: 12 }), true)).toBe(false);
+        expect(inDiff(thread("3", { line: 12 }))).toBe(true);
+        expect(inDiff(thread("4", { subject: "file" }), true)).toBe(false);
+        expect(placedComments("src/a.ts", [draft], [], true).map((c) => [c.id, c.end.line])).toEqual([["t:1", 12]]);
+        expect(placedComments("src/a.ts", [draft], [])).toEqual([]);
     });
 
     test("a file's count is its threads still open", () => {

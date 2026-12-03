@@ -15,7 +15,7 @@ import { Spinner } from "../ui/bits";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { dirOf, nameOf } from "../../lib/inspector";
-import { findLines, pickedOf, placeByLine, placedComments, placedId, readsThere, samePlaces, spotOf, threadCounts, type LocalDraft, type Picked } from "../../lib/github-drafts";
+import { findLines, pickedOf, inDiff, placeByLine, placedComments, placedId, placeOlder, samePlaces, spotOf, threadCounts, type LocalDraft, type Picked } from "../../lib/github-drafts";
 import type { ReviewComment } from "../../lib/review-comments";
 import { prefs } from "../../state/prefs";
 import { reviewSplit } from "../../state/ui";
@@ -289,7 +289,8 @@ export function Files(p: {
     const mark = (f: GhPrFile, viewed: boolean) => {
         const was = viewedOf(f);
         setMarks((m) => ({ ...m, [f.path]: viewed ? "viewed" : "unviewed" }));
-        if (viewed) setFold([fileKey(f)], true);
+        // Viewed folds it away; not viewed after all, it's open again.
+        setFold([fileKey(f)], viewed);
         void setViewed(view.number, f.path, viewed).then(
             (now) => setMarks((m) => ({ ...m, [f.path]: now })),
             (e) => {
@@ -428,6 +429,8 @@ export function Files(p: {
     const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all" && got.latest?.asked.all === true;
     /** The version the lines on screen are of: the diff as drawn, which trails `head()` while a newer one is read. */
     const drawnHead = () => diff()?.head ?? head();
+    /** The lines on screen are an earlier version's than the newest, which the threads are numbered for. */
+    const older = () => drawnHead() !== pr().head.sha;
     const send = (d: Omit<LocalDraft, "id" | "status" | "error" | "stale" | "head"> & { id?: string }) => sendLocal(view, key, drawnHead(), d);
     /**
      * A refused comment, sent again. One written on a version new commits replaced goes again only if its number
@@ -527,7 +530,7 @@ export function Files(p: {
         const list = createMemo<ReviewComment[]>(
             (was) => {
                 const old = new Map(was.map((c) => [c.id, c] as const));
-                return placedComments(path, threads(), mine().filter((d) => d.head === drawnHead() || d.subject !== "line")).map((c) => {
+                return placedComments(path, threads(), mine().filter((d) => d.head === drawnHead() || d.subject !== "line"), older()).map((c) => {
                     const o = old.get(c.id);
                     return o && samePlaces([o], [c]) ? o : c;
                 });
@@ -545,11 +548,12 @@ export function Files(p: {
             edit() {},
             remove() {},
             // Threads are numbered for the newest version: on an older one (new commits not shown yet), a thread is
-            // drawn only where its lines still read as its own.
+            // drawn on its own lines, wherever they are here (lib/github-drafts.ts placeOlder); one whose lines
+            // aren't found is at the file's top meanwhile (`moved`, below).
             place: (c, lines) => {
                 const id = placedId(c.id).thread;
-                const t = id && drawnHead() !== pr().head.sha ? thread(id) : undefined;
-                return t && !readsThere(t, lines) ? undefined : placeByLine(c, lines);
+                const t = id && older() ? thread(id) : undefined;
+                return t ? placeOlder(t, lines) : placeByLine(c, lines);
             },
             allows: () => commentable(),
             // (Only on lines that take comments: not in another range, whose numbers aren't the whole diff's.)
@@ -646,6 +650,15 @@ export function Files(p: {
         const f = () => (last = byKey().get(k) ?? last);
         const path = untrack(() => f().path);
         const fileThreads = () => threads().filter((t) => t.path === path && t.subject === "file");
+        /**
+         * Threads on lines that aren't found in the version on screen (an earlier one than they're numbered for):
+         * kept in sight at the file's top until Show changes. Told once the file's lines are listed.
+         */
+        const moved = createMemo(() => {
+            if (!older() || f().deferred) return [];
+            const lines = linesOf(path);
+            return lines.length ? threads().filter((t) => t.path === path && inDiff(t, true) && !placeOlder(t, lines)) : [];
+        });
         const fileLocals = () => mine().filter((d) => d.path === path && d.subject === "file");
         /** A large file, until it's asked for: its name and counts, no lines. */
         const shownFile = (): GhPrFile => (large(f()) ? { ...f(), hunks: [], deferred: false, truncated: false, note: "Large diff" } : f());
@@ -688,6 +701,17 @@ export function Files(p: {
                     <>
                         <Show when={unplaced(path)}>{(text) => <Unplaced text={text()} onDiscard={() => dropUnplaced(path)} />}</Show>
                         <For each={waitingFor(path)}>{(text, i) => <Unplaced text={text} onDiscard={() => setWaitingFor(path, (list) => list.filter((_, j) => j !== i()))} />}</For>
+                        <Show when={moved().length}>
+                            <div class="gh-file-talk gh-moved">
+                                <p class="note" role="status">
+                                    <span class="note-body">Moved in the new version</span>
+                                    <button class="link-btn" onClick={() => view.showChanges()}>
+                                        Show changes
+                                    </button>
+                                </p>
+                                <For each={moved()}>{(t) => <ThreadCard thread={t} inline />}</For>
+                            </div>
+                        </Show>
                         <Show when={fileThreads().length || fileLocals().length || fileBox() === path}>
                             <div class="gh-file-talk">
                                 <For each={fileThreads()}>{(t) => <ThreadCard thread={t} inline />}</For>
