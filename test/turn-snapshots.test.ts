@@ -835,34 +835,49 @@ describe("per-turn snapshots", () => {
         }
     });
 
-    test("HEAD moved while git status ran (a soft reset): the whole capture is taken", async () => {
-        const { cwd, dir } = setup({ "a.txt": "a\n", "b.txt": "b\n" });
-        write(cwd, "a.txt", "a two\n");
-        git(cwd, ["commit", "-q", "-am", "Two"]);
-        write(cwd, "b.txt", "b staged\n");
-        git(cwd, ["add", "b.txt"]);
-        // A git that moves HEAD back one commit just before `git status` runs, leaving the index as it was.
-        const bin = join(dirname(cwd), "bin"), real = Bun.which("git")!;
-        mkdirSync(bin);
-        writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" status "*) '${real}' reset -q --soft HEAD~1 ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
-        const path = process.env.PATH;
-        process.env.PATH = `${bin}:${path}`;
-        const snapshots = new TurnSnapshots(dir, cwd, { statusFromEntries: 0 });
-        try {
-            await snapshots.begin(1, "Look");
-        } finally {
-            process.env.PATH = path;
-        }
-        const whole = new TurnSnapshots(join(dirname(dir), "whole"), cwd);
-        try {
-            await whole.begin(1, "Look");
-            expect(snapshots.statusCount).toBe(0);
-            expect(snapshots.list()[0]!.start.tree).toBe(whole.list()[0]!.start.tree);
-        } finally {
-            await snapshots.stop();
-            await whole.stop();
-        }
-    });
+    // HEAD's tree for the index and `git status` are read side by side: each order is made to happen here, the
+    // reset (and so the status capture's answer) going by which came first.
+    for (const order of ["HEAD read first", "reset first"] as const) {
+        const kept = order === "reset first";
+        test(`HEAD moved while git status ran (a soft reset), ${order}: ${kept ? "status and tree agree, so the capture from status is kept" : "the whole capture is taken"}`, async () => {
+            const { cwd, dir } = setup({ "a.txt": "a\n", "b.txt": "b\n" });
+            write(cwd, "a.txt", "a two\n");
+            git(cwd, ["commit", "-q", "-am", "Two"]);
+            write(cwd, "b.txt", "b staged\n");
+            git(cwd, ["add", "b.txt"]);
+            // A git that moves HEAD back one commit just before `git status` runs, leaving the index as it was; the
+            // one read of HEAD's tree or the other waits (for 2 s at most, then says so) until the other has happened.
+            const bin = join(dirname(cwd), "bin"), real = Bun.which("git")!;
+            const headRead = join(dirname(cwd), "head-read"), reset = join(dirname(cwd), "reset"), waitedOut = join(dirname(cwd), "waited-out");
+            const wait = (file: string) => `i=0; while [ ! -e '${file}' ]; do [ $i -ge 200 ] && { : > '${waitedOut}'; break; }; sleep 0.01; i=$((i+1)); done`;
+            mkdirSync(bin);
+            writeFileSync(
+                join(bin, "git"),
+                kept
+                    ? `#!/bin/sh\ncase " $* " in\n*" status "*) '${real}' reset -q --soft HEAD~1; : > '${reset}' ;;\n*" HEAD^{tree} "*) ${wait(reset)} ;;\nesac\nexec '${real}' "$@"\n`
+                    : `#!/bin/sh\ncase " $* " in\n*" status "*) ${wait(headRead)}; '${real}' reset -q --soft HEAD~1 ;;\n*" HEAD^{tree} "*) '${real}' "$@"; code=$?; : > '${headRead}'; exit $code ;;\nesac\nexec '${real}' "$@"\n`,
+                { mode: 0o755 },
+            );
+            const path = process.env.PATH;
+            process.env.PATH = `${bin}:${path}`;
+            const snapshots = new TurnSnapshots(dir, cwd, { statusFromEntries: 0 });
+            try {
+                await snapshots.begin(1, "Look");
+            } finally {
+                process.env.PATH = path;
+            }
+            const whole = new TurnSnapshots(join(dirname(dir), "whole"), cwd);
+            try {
+                await whole.begin(1, "Look");
+                expect(existsSync(waitedOut) ? `${order}: the read waited for never came` : "in order").toBe("in order");
+                expect(snapshots.statusCount).toBe(kept ? 1 : 0);
+                expect(snapshots.list()[0]!.start.tree).toBe(whole.list()[0]!.start.tree);
+            } finally {
+                await snapshots.stop();
+                await whole.stop();
+            }
+        });
+    }
 
     test("ignored files are omitted, large files are marked, and ordinary files still diff", async () => {
         const { cwd, dir, snapshots } = setup({ ".gitignore": "private.txt\n", "small.txt": "before\n" });
