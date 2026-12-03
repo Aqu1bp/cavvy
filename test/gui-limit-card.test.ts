@@ -57,7 +57,7 @@ test("pinned: the latest card, on the account that's out, before its reset: othe
 });
 
 test("pinned: a switch waits for the reply, not for an idle compaction; a waiting resume can be called off from any card", async () => {
-    // A card whose row only appears when the accounts arrive isn't drawn here: this fixture's renderer loops on it.
+    // Not drawn here: a card whose row first appears when the accounts arrive (this fixture's renderer doesn't settle on it).
     const cases: [string, Record<string, unknown>, string[], typeof ACCOUNTS?][] = [
         ["busy", { state: state({ busy: true }) }, ["Use Work account (disabled)", "Use Home account (disabled)", "Continue after the limit resets"]],
         ["idle compaction", { state: state({ busy: true, activity: { label: "Compacting while idle", since: 0, idle: true } }) }, ["Use Work account", "Use Home account", "Continue after the limit resets"]],
