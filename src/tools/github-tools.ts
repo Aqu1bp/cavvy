@@ -357,6 +357,7 @@ function inputProblem(name: GithubToolName, i: Input): string | undefined {
             if (i.method !== undefined && !["merge", "squash", "rebase"].includes(String(i.method))) return "method is merge, squash or rebase.";
             if (!optBool(i.auto) || !optBool(i.deleteBranch)) return "auto and deleteBranch are true or false.";
             if (i.auto === false && (i.method !== undefined || i.subject !== undefined || i.body !== undefined || i.deleteBranch !== undefined)) return "auto: false only turns auto-merge off: give nothing else.";
+            if (i.auto === true && i.deleteBranch !== undefined) return "deleteBranch goes with a merge now: auto-merge follows the repository's setting.";
             return textProblem("subject", i.subject, false, MAX_TITLE) ?? textProblem("body", i.body, false);
         case "CreateIssue":
             return textProblem("a title", i.title, true, MAX_TITLE) ?? textProblem("body", i.body, false) ?? (optList(i.labels) && optList(i.assignees) ? undefined : "labels and assignees are lists of names.");
@@ -387,31 +388,43 @@ function refOf(name: GithubToolName, i: Input): { kind: "pr" | "issue" | "repo";
 // What the prompt showed, so the approved call does that
 
 interface Shown {
-    /** The pull request's head when the user was asked. */
+    /** The prompt couldn't read GitHub, so it didn't show where this goes: the call is refused. */
+    blind?: boolean;
+    /** The pull request's head and base when the user was asked. */
     head?: string;
+    base?: string;
     method?: GhMergeMethod;
+    /** auto: true meant joining the merge queue. */
+    queue?: boolean;
 }
 const shownFor = new WeakMap<object, Shown>();
 
-const quoted = (s: string, max = 3000) => cap(redact(s), max);
+/** Text as it goes out, whole: the prompt shows everything the user approves. */
+const quoted = (s: string) => redact(s);
 
 async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promise<ToolDisplay | undefined> {
     const spec = SPECS[name]!;
     const { kind, ref } = refOf(name, i);
     const w = await whereFor(spec, kind, ref, i, ctx);
-    if (failed(w)) return { summary: w.failed };
+    const blind = (why: string): ToolDisplay => (shownFor.set(i, { blind: true }), { summary: `${why} This will be refused: try again once GitHub can be read.` });
+    if (failed(w)) return blind(w.failed);
     const api = githubToolDeps.api();
     const t = { cwd: ctx.state.cwd, repo: w.repo, signal: ctx.signal };
     const lines: string[] = [];
     let summary = label(w);
     if (w.number !== undefined && kind === "pr") {
-        const pr = await api.pr(t, w.number).catch(() => undefined);
-        if (pr) {
+        const pr = await api.pr(t, w.number).catch((e) => ghMessage(e));
+        if (typeof pr === "string") return blind(`Couldn't read ${label(w)}: ${pr}`);
+        {
             summary = `${label(w)}: ${one(pr.title, 100)}`;
-            const shown: Shown = { head: pr.head.sha };
-            if (name === "MergePullRequest" && i.auto !== false) {
+            const shown: Shown = { head: pr.head.sha, base: pr.base.ref };
+            if (name === "MergePullRequest" && i.auto === true && pr.merge.queue) {
+                shown.queue = true;
+                lines.push(`Add to the merge queue for ${one(pr.base.ref, 100)}`, `Head ${one(pr.head.ref, 100)} at ${pr.head.sha.slice(0, 10)}`);
+            } else if (name === "MergePullRequest" && i.auto !== false) {
                 const method = (i.method as GhMergeMethod | undefined) ?? pr.merge.defaultMethod ?? pr.merge.methods[0];
                 shown.method = method;
+                shown.queue = false;
                 lines.push(`${i.auto ? "Merge automatically once its requirements are met" : "Merge now"}: ${method ?? "the repository's default"}${i.deleteBranch ? ", then delete the branch" : ""}`);
                 lines.push(`Head ${one(pr.head.ref, 100)} at ${pr.head.sha.slice(0, 10)} into ${one(pr.base.ref, 100)}`);
                 if (pr.merge.blockers.length) lines.push(`GitHub says: ${pr.merge.blockers.join(", ").replaceAll("_", " ")}`);
@@ -434,7 +447,7 @@ async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promis
         case "ReviewPullRequest": {
             lines.push(`Verdict: ${String(i.event).replace("_", " ")}`);
             if (typeof i.body === "string" && i.body.trim()) lines.push("", quoted(i.body));
-            for (const c of (i.comments as Input[] | undefined) ?? []) lines.push("", `${one(String(c.path), 200)}:${c.startLine ? `${c.startLine}-` : ""}${c.line}${c.side === "old" ? " (old side)" : ""}`, quoted(String(c.body), 1500));
+            for (const c of (i.comments as Input[] | undefined) ?? []) lines.push("", `${one(String(c.path), 200)}:${c.startLine ? `${c.startLine}-` : ""}${c.line}${c.side === "old" ? " (old side)" : ""}`, quoted(String(c.body)));
             break;
         }
         case "UpdatePullRequest":
@@ -481,7 +494,9 @@ async function readPr(ctx: ToolContext, w: GithubWhere): Promise<GhPrDetail | { 
 
 /** Refuses when the pull request moved on since the user was shown it. */
 function movedOn(i: Input, pr: GhPrDetail): string | undefined {
-    const was = shownFor.get(i)?.head;
+    const shown = shownFor.get(i);
+    if (shown?.base && shown.base !== pr.base.ref) return `The pull request's base changed since the user was asked: they approved this into ${one(shown.base, 100)}, and it now goes into ${one(pr.base.ref, 100)}. Nothing was done; check with the user before trying again.`;
+    const was = shown?.head;
     if (!was || was === pr.head.sha) return undefined;
     return `The pull request moved on since the user was asked: they approved this for head ${was.slice(0, 10)}, and it's now at ${pr.head.sha.slice(0, 10)}. Nothing was done; check with the user before trying again.`;
 }
@@ -502,6 +517,7 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
     const { kind, ref } = refOf(name, i);
     const w = await whereFor(spec, kind, ref, i, ctx);
     if (failed(w)) return fail(w.failed);
+    if (shownFor.get(i)?.blind) return fail("The user was asked without seeing where this goes (GitHub couldn't be read then). Nothing was done; try again so the prompt shows it.");
     const api = githubToolDeps.api();
     const t = { cwd: ctx.state.cwd, repo: w.repo, signal: ctx.signal };
     const at = label(w);
@@ -513,7 +529,8 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
             const include = (i.include as string[] | undefined) ?? ["conversation", "checks"];
             const lines = prSummary(pr);
             if (include.includes("checks")) {
-                lines.push("", `Checks (${pr.checks.rollup}${pr.checks.requiredOpen ? ", required ones still running" : ""}):`, ...(pr.checks.items.length ? pr.checks.items.map(checkLine) : ["(none)"]));
+                // Their names are the workflows', which a pull request from a fork can write.
+                lines.push("", `Checks (${pr.checks.rollup}${pr.checks.requiredOpen ? ", required ones still running" : ""}):`, pr.checks.items.length ? untrusted(`check names on #${pr.number}, from its workflows`, pr.checks.items.map(checkLine).join("\n")) : "(none)");
                 if (pr.checks.more) lines.push("(more checks not read)");
             }
             if (include.includes("conversation")) {
@@ -535,7 +552,7 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
                     const r = diffText(pr, d.files, 120_000);
                     lines.push("", `Diff against ${d.base.slice(0, 10)} (${d.source === "local" ? "from git here" : "GitHub's copy"}):`, ...r.text);
                     if (r.left.length) lines.push(`Not shown here (ask for one with path): ${r.left.slice(0, 50).map((p) => one(p, 200)).join(", ")}${r.left.length > 50 ? ` and ${r.left.length - 50} more` : ""}`);
-                } else lines.push("", `Files (${d.files.length}${d.more ? `, ${d.more} more not listed` : ""}):`, ...d.files.map((f) => `- ${f.status} ${one(f.path, 300)} +${f.added} −${f.removed}`));
+                } else lines.push("", `Files (${d.files.length}${d.more ? `, ${d.more} more not listed` : ""}):`, untrusted(`file names in #${pr.number}`, d.files.map((f) => `- ${f.status} ${one(f.path, 300)} +${f.added} −${f.removed}`).join("\n")));
                 if (!failed(d) && d.more) lines.push(`(${d.more} more files not listed)`);
             }
             return out(lines.join("\n"), `#${pr.number} ${pr.state}`);
@@ -670,14 +687,20 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
                 return out(`${inQueue ? "Took it out of the merge queue" : "Turned auto-merge off"} for ${at}.`, "Auto-merge off");
             }
             const head = shownFor.get(i)?.head ?? pr.head.sha;
+            // Someone else's fork: its branch isn't the user's to delete.
+            if (i.deleteBranch && pr.head.fork) return fail(`${at} is from a fork: its branch can't be deleted from here. Merge without deleteBranch.`);
+            // Auto-merge or the merge queue, as the prompt showed it.
+            const queue = shownFor.get(i)?.queue ?? Boolean(pr.merge.queue);
+            if (i.auto === true && queue !== Boolean(pr.merge.queue)) return fail(`${pr.base.ref} ${queue ? "no longer has" : "now has"} a merge queue since the user was asked. Nothing was done; try again.`);
+            if (i.auto === true && queue && (i.method !== undefined || i.subject !== undefined || i.body !== undefined)) return fail(`${pr.base.ref} merges through a merge queue, which merges its own way: leave out method, subject and body.`);
             const method = (i.method as GhMergeMethod | undefined) ?? shownFor.get(i)?.method ?? pr.merge.defaultMethod ?? pr.merge.methods[0];
             if (!method) return fail(`${pr.repo} allows no merge method for ${at}.`);
             if (!pr.merge.methods.includes(method)) return fail(`${pr.repo} doesn't allow ${method} merges. It allows: ${pr.merge.methods.join(", ") || "none"}.`);
             const message = { ...(i.subject !== undefined ? { subject: text(i.subject) } : {}), ...(i.body !== undefined ? { body: text(i.body) } : {}) };
             if (i.auto === true) {
-                const r = await prAct(ctx, w, pr.merge.queue ? { kind: "queue", on: true, head } : { kind: "autoMerge", on: true, method, head, ...message });
+                const r = await prAct(ctx, w, queue ? { kind: "queue", on: true, head } : { kind: "autoMerge", on: true, method, head, ...message });
                 if (failed(r)) return fail(`Couldn't turn auto-merge on for ${at}: ${r.failed}${pr.merge.blockers.length ? ` (GitHub lists: ${pr.merge.blockers.join(", ")})` : ""}`);
-                return out(pr.merge.queue ? `Added ${at} to the merge queue.` : `Auto-merge is on for ${at} (${method}): it merges once its requirements are met.`, pr.merge.queue ? "Queued" : "Auto-merge on");
+                return out(queue ? `Added ${at} to the merge queue.` : `Auto-merge is on for ${at} (${method}): it merges once its requirements are met.`, queue ? "Queued" : "Auto-merge on");
             }
             const r = await prAct(ctx, w, { kind: "merge", method, head, ...message, ...(i.deleteBranch ? { deleteBranch: true } : {}) });
             if (failed(r)) return fail(`Couldn't merge ${at}: ${r.failed}${pr.merge.blockers.length ? ` (GitHub lists: ${pr.merge.blockers.join(", ")}; auto: true merges once they clear)` : ""}`);

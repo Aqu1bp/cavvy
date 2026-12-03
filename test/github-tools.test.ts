@@ -245,7 +245,7 @@ describe("reading", () => {
         const m = makeAgent();
         const r = await m.call("GetPullRequest", { pr: 12, include: ["conversation", "checks", "diff"] });
         const tags = [...r.content.matchAll(/<(untrusted-[0-9a-f]{12}) source="([^"]*)">/g)];
-        expect(tags.map((t) => t[2])).toEqual(["title and description by kim on #12", "comment by mallory on #12", "comment by bob on src/a.ts:3 in #12", "diff of src/a.ts on #12"]);
+        expect(tags.map((t) => t[2])).toEqual(["title and description by kim on #12", "check names on #12, from its workflows", "comment by mallory on #12", "comment by bob on src/a.ts:3 in #12", "diff of src/a.ts on #12"]);
         // Each fence's own tag, random, closes it: the description's fake closing tag is just text inside.
         const desc = tags[0]!;
         const inner = r.content.slice(desc.index! + desc[0].length, r.content.indexOf(`</${desc[1]}>`));
@@ -346,6 +346,8 @@ describe("writing, by mode", () => {
                 ["UpdateIssue", true],
             ]);
             expect(m.asked[0].decision.reason).toContain("me/app is public");
+            // Asked every time: no rule, and no choice for the session.
+            expect(m.asked.map((a) => [a.decision.suggestions, a.decision.grant])).toEqual(Array(4).fill([[], undefined]));
             expect(m.reviews).toEqual([]);
             // Labels aren't published text: the reviewer decides.
             expect((await via(m, path, "UpdateIssue", { issue: 4, addLabels: ["bug"] })).isError).toBe(false);
@@ -357,13 +359,15 @@ describe("writing, by mode", () => {
     test("the prompt shows what goes out: repository, number, text, lines, verdict, method and head", async () => {
         fake = makeFake({ private: false });
         const m = makeAgent();
-        await m.call("ReviewPullRequest", { pr: 12, event: "request_changes", body: "Please rename it.", comments: [{ path: "src/a.ts", line: 2, body: "This name" }] });
+        const long = `Please rename it.${" More.".repeat(2000)} The end.`;
+        await m.call("ReviewPullRequest", { pr: 12, event: "request_changes", body: long, comments: [{ path: "src/a.ts", line: 2, body: "This name" }] });
         await m.call("MergePullRequest", { pr: 12, method: "merge", deleteBranch: true });
         const [review, merge] = m.asked;
         expect(review.preview.summary).toBe("me/app#12: Add the thing");
         expect(review.preview.body).toContain("Public repository: anyone can read this.");
         expect(review.preview.body).toContain("Verdict: request changes");
-        expect(review.preview.body).toContain("Please rename it.");
+        // Whole, however long: it's what the user approves.
+        expect(review.preview.body).toContain(long);
         expect(review.preview.body).toContain("src/a.ts:2");
         expect(review.preview.body).toContain("This name");
         expect(merge.preview.body).toContain("Merge now: merge, then delete the branch");
@@ -488,7 +492,7 @@ describe("only the folder's own repositories", () => {
         expect(fake.writes.map((w) => w.action)).toEqual([{ kind: "reply", thread: "T1", body: "Because." }]);
     });
 
-    test("signed out or offline when it's checked: Auto asks the user, and the call still holds it to the folder's", async () => {
+    test("offline when it's checked: Auto asks the user, and a yes to a prompt that couldn't show the target runs nothing", async () => {
         let down = true;
         const real = fake.api.context;
         fake.api.context = async (cwd) => {
@@ -504,7 +508,12 @@ describe("only the folder's own repositories", () => {
         });
         const r = await m.call("CommentOnPullRequest", COMMENT);
         expect(m.asked[0].decision.everyTime).toBe(true);
-        expect(r.isError).toBeFalsy();
+        expect(m.asked[0].preview.summary).toContain("This will be refused");
+        expect(r.isError).toBe(true);
+        expect(r.content).toContain("The user was asked without seeing where this goes");
+        expect(fake.writes).toEqual([]);
+        // Back online, it's asked about as it is and runs.
+        expect((await m.call("CommentOnPullRequest", COMMENT)).isError).toBeFalsy();
         expect(fake.writes.map((w) => w.repo)).toEqual([OWN]);
     });
 });
@@ -567,6 +576,27 @@ describe("what goes out and what's refused", () => {
         const r = await m.call("CommentOnPullRequest", COMMENT);
         expect(r.isError).toBe(true);
         expect((await m.call("GetPullRequest", { pr: 12 })).isError).toBeFalsy();
+        expect(fake.writes).toEqual([]);
+    });
+
+    test("a merge goes as shown: the merge queue where there is one, no branch deleted on a fork, refused if the base changed", async () => {
+        const queued = makeAgent();
+        fake.pr = prDetail({ merge: { ...fake.pr.merge, queue: {} } });
+        await queued.call("MergePullRequest", { pr: 12, auto: true });
+        expect(queued.asked[0].preview.body).toContain("Add to the merge queue for main");
+        expect(fake.writes.map((w) => w.action)).toEqual([{ kind: "queue", on: true, head: "a".repeat(40) }]);
+        expect((await queued.call("MergePullRequest", { pr: 12, auto: true, method: "merge" })).content).toContain("merges through a merge queue");
+        expect((await queued.call("MergePullRequest", { pr: 12, auto: true, deleteBranch: true })).content).toContain("deleteBranch goes with a merge now");
+
+        fake = makeFake();
+        fake.pr = prDetail({ head: { ...fake.pr.head, fork: true, repo: "someone/app" } });
+        const fork = makeAgent({ mode: "bypassPermissions" });
+        expect((await fork.call("MergePullRequest", { pr: 12, deleteBranch: true })).content).toContain("is from a fork");
+        expect(fake.writes).toEqual([]);
+
+        fake = makeFake();
+        const rebased = makeAgent({ ask: () => ((fake.pr = prDetail({ base: { ref: "release", sha: "b".repeat(40) } })), { allow: true }) });
+        expect((await rebased.call("MergePullRequest", MERGE)).content).toContain("base changed since the user was asked");
         expect(fake.writes).toEqual([]);
     });
 

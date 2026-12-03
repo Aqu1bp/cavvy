@@ -639,7 +639,8 @@ export class PermissionChecker {
                     if (mode !== "auto") return { behavior: "ask", suggestions };
                     // What goes to everyone (a public repository's text) and can't be taken back, the user decides; the reviewer, the rest.
                     const where = githubCallTarget(input);
-                    if (githubCallMatches(gh.autoAsks?.always, input) || (githubCallMatches(gh.autoAsks?.public, input) && !where?.private)) return { behavior: "ask", everyTime: true, suggestions, reason: githubEveryTime(tool.name, input, where?.repo) };
+                    // Asked every time: nothing to keep, for good or for the session.
+                    if (githubCallMatches(gh.autoAsks?.always, input) || (githubCallMatches(gh.autoAsks?.public, input) && !where?.private)) return { behavior: "ask", everyTime: true, suggestions: [], reason: githubEveryTime(tool.name, input, where?.repo) };
                     return { behavior: "ask", needsClassifier: true, suggestions };
                 }
                 // GitCommit, GitPush, CreatePullRequest: "don't ask again" allows the tool in this project.
