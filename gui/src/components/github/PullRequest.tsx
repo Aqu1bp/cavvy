@@ -11,8 +11,8 @@ import { RpcError } from "../../lib/rpc";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { checkCounts, checksLine, PR_STATE, PR_TONE } from "../../lib/github-format";
-import { activate, app, requestTrust, toast } from "../../state/app";
-import { setComposerAdd, uncover } from "../../state/ui";
+import { activate, app, handleFor, requestTrust, toast } from "../../state/app";
+import { requestComposerFocus, uncover } from "../../state/ui";
 import { demo, failureOf, folderLink, gh, keyOf, loadPr, prAction, prOf, readOnly, seeHead, watch, type Failure } from "../../state/github";
 import { folderAt, openPrSession } from "../GitBranches";
 import type { RemoveWorktreeRequest } from "../WorktreeDialogs";
@@ -204,7 +204,9 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
             if (there && !demo) {
                 uncover();
                 await activate(there.id);
-                if (more) setComposerAdd({ sessionId: there.id, text: more });
+                // Into its message box, as what a session hands back to it is: there once the session is open, shown or not yet.
+                if (more) handleFor(there.id)?.addDraft({ text: more });
+                requestComposerFocus();
             } else {
                 await openPrSession(made, folderAt(gh.where!.sessionId), more);
                 uncover();
@@ -250,6 +252,17 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
         },
         newCommits,
     };
+
+    // GitHub is still working out whether it merges ("Checking…"): read again shortly, a few times, then leave it to
+    // the minute's look and R.
+    let checks = 0;
+    createEffect(() => {
+        // Each read, the same answer or not, is looked at.
+        void pr().fetchedAt;
+        if (!pr().merge.blockers.includes("checking") || checks >= 3) return;
+        const t = setTimeout(() => (checks++, void loadPr(p.number)), 2500 * (checks + 1));
+        onCleanup(() => clearTimeout(t));
+    });
 
     // ---- The guide's tour through Files
     const stops = () => guideStops(p.number);
