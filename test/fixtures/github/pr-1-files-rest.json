@@ -1,0 +1,38 @@
+[
+ {
+  "sha": "2bd5481948f8169bfca2ec2665ccc5832d9e0e36",
+  "filename": "docs/long.md",
+  "status": "modified",
+  "additions": 1,
+  "deletions": 1,
+  "changes": 2,
+  "blob_url": "https://github.com/octo/sandbox/blob/07697c7285304298931759b9d1f7e5f7723c40bd/docs%2Flong.md",
+  "raw_url": "https://github.com/octo/sandbox/raw/07697c7285304298931759b9d1f7e5f7723c40bd/docs%2Flong.md",
+  "contents_url": "https://api.github.com/repos/octo/sandbox/contents/docs%2Flong.md?ref=07697c7285304298931759b9d1f7e5f7723c40bd",
+  "patch": "@@ -97,7 +97,7 @@ line 96: the quick brown fox jumps over the lazy dog\n line 97: the quick brown fox jumps over the lazy dog\n line 98: the quick brown fox jumps over the lazy dog\n line 99: the quick brown fox jumps over the lazy dog\n-line 100: the quick brown fox jumps over the lazy dog\n+line 100: changed in the middle\n line 101: the quick brown fox jumps over the lazy dog\n line 102: the quick brown fox jumps over the lazy dog\n line 103: the quick brown fox jumps over the lazy dog"
+ },
+ {
+  "sha": "4d6969757eccb15b5653fb9857ca47d338f5b0cc",
+  "filename": "src/added.ts",
+  "status": "added",
+  "additions": 1,
+  "deletions": 0,
+  "changes": 1,
+  "blob_url": "https://github.com/octo/sandbox/blob/07697c7285304298931759b9d1f7e5f7723c40bd/src%2Fadded.ts",
+  "raw_url": "https://github.com/octo/sandbox/raw/07697c7285304298931759b9d1f7e5f7723c40bd/src%2Fadded.ts",
+  "contents_url": "https://api.github.com/repos/octo/sandbox/contents/src%2Fadded.ts?ref=07697c7285304298931759b9d1f7e5f7723c40bd",
+  "patch": "@@ -0,0 +1 @@\n+export const added = true;"
+ },
+ {
+  "sha": "5796918ef9519c1b57763083473c7f0bf82867c0",
+  "filename": "src/mod1.ts",
+  "status": "modified",
+  "additions": 1,
+  "deletions": 1,
+  "changes": 2,
+  "blob_url": "https://github.com/octo/sandbox/blob/07697c7285304298931759b9d1f7e5f7723c40bd/src%2Fmod1.ts",
+  "raw_url": "https://github.com/octo/sandbox/raw/07697c7285304298931759b9d1f7e5f7723c40bd/src%2Fmod1.ts",
+  "contents_url": "https://api.github.com/repos/octo/sandbox/contents/src%2Fmod1.ts?ref=07697c7285304298931759b9d1f7e5f7723c40bd",
+  "patch": "@@ -1,6 +1,6 @@\n export function f1(x: number): number {\n   // step one\n-  const y = x + 1;\n+  const y = x + 100; // bigger step\n   // step two\n   return y * 2;\n }"
+ }
+]

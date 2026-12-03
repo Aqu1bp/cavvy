@@ -170,6 +170,8 @@ import { keepAwake } from "../agent/keep-awake";
 import { searchProject } from "./project-search";
 import { readProjectFile } from "./file-view";
 import { thumbOf } from "./tool-images";
+import type { GuideHost } from "../github/guide-contract";
+import type { GithubRpcHost } from "./github-rpc";
 
 export interface EngineOptions {
     /** How long without a turn running before memory is handed back (default SHRINK_IDLE_MS; tests). */
@@ -697,6 +699,129 @@ export class Engine {
         return this.o.guestIdleMs ?? GUEST_IDLE_MS;
     }
 
+    /** GitHub pull requests and issues (docs/pull-requests.md): made on the first github.* request. */
+    private githubHost?: GithubRpcHost;
+    /** The windows that asked about a pull request's review guide, by "owner/name#n": its github.guide events go to them. */
+    private guideAskers = new Map<string, Set<EngineClient>>();
+
+    private githubLoading?: Promise<GithubRpcHost>;
+
+    /** Loaded on the first github.* request: nothing of it is read at startup. */
+    private github(): Promise<GithubRpcHost> {
+        if (this.githubHost) return Promise.resolve(this.githubHost);
+        this.githubLoading ??= this.loadGithub().finally(() => (this.githubLoading = undefined));
+        return this.githubLoading;
+    }
+
+    private async loadGithub(): Promise<GithubRpcHost> {
+        const [{ githubApi }, { GhAuth }, { PrWatches }, { localSignInHost }, { githubGuideRpc }, { ghError }, { costOf }] = await Promise.all([
+            import("../github/api"),
+            import("../github/auth"),
+            import("../github/watch"),
+            import("../agent/sign-in-host"),
+            import("./github-guide"),
+            import("../github/gh"),
+            import("../providers/pricing"),
+        ]);
+        const log = (m: string) => this.o.log?.(m);
+        const api = githubApi({ log });
+        const key = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`;
+        const host: GithubRpcHost = {
+            api,
+            watches: new PrWatches({
+                probe: (t, n) => api.probe(t, n),
+                read: (t, n) => api.pr(t, n),
+                seen: (t, n) => api.seen(t, n),
+                emit: (client, e) => (this.clients.has(client as EngineClient) ? (client as EngineClient).send({ type: "github.pr", ...e }) : undefined),
+                log,
+            }),
+            auth: new GhAuth({ host: () => localSignInHost({ away: this.away }) }),
+            guide: githubGuideRpc(this.guideHost(api, ghError, costOf)),
+            folder: (v) => this.gitFolder(v),
+            connected: (client) => this.clients.has(client as EngineClient),
+            gitAction: (cwd, work) => this.gitAction(cwd, false, work),
+            askedGuide: (client, repo, n) => {
+                const k = key(repo, n);
+                const set = this.guideAskers.get(k) ?? new Set<EngineClient>();
+                set.add(client as EngineClient);
+                this.guideAskers.set(k, set);
+            },
+            signedIn: (cwd, r) => this.broadcast({ type: "github.auth", cwd, signedIn: r.signedIn, ...(r.login ? { login: r.login } : {}) }),
+            log,
+        };
+        this.githubHost = host;
+        return host;
+    }
+
+    /**
+     * What the review guide is given (src/github/guide-contract.ts): the project's default model (Settings' Model, else
+     * the one a new session starts on), one request to it, and its events to the windows that asked.
+     */
+    private guideHost(api: GuideHost["api"], ghError: typeof import("../github/gh").ghError, costOf: typeof import("../providers/pricing").costOf): GuideHost {
+        const pick = (cwd: string) => {
+            const settings = this.workspaces.get(cwd)?.settings ?? loadSettings(cwd, { trusted: isTrusted(cwd) });
+            return (settings.model && resolveModelInfo(settings.model)) || (this.fallbackModel && resolveModelInfo(this.fallbackModel)) || defaultModelFrom(this.listings);
+        };
+        return {
+            api,
+            dir: join(cavvyHome(), "github", "guides"),
+            log: (m) => this.o.log?.(m),
+            model: async (cwd) => {
+                const model = pick(cwd);
+                if (!model) return undefined;
+                // A provider that's gone (signed out, turned off) can't write one.
+                if (!(await clientFor(model.provider).then(() => true, () => false))) return undefined;
+                return { ref: modelRef(model), name: model.name ?? model.id };
+            },
+            complete: async (cwd, req) => {
+                const model = pick(cwd);
+                const none = () => ghError("no_model", "Choose a model in Settings to write guides.");
+                if (!model) throw none();
+                const client = await clientFor(model.provider).catch(() => {
+                    throw none();
+                });
+                const res = await client
+                    .stream(
+                        {
+                            model,
+                            system: req.system,
+                            messages: [{ role: "user", content: [{ type: "text", text: req.prompt }] }],
+                            tools: [],
+                            maxTokens: req.maxTokens,
+                            effort: "medium",
+                            signal: req.signal,
+                            // A CLI's one-off sends its words as they come only when asked, and is held to the guide's own limit.
+                            ...(req.onText ? { streamOneOff: true } : {}),
+                            ...(req.timeoutMs ? { oneOffTimeoutMs: req.timeoutMs } : {}),
+                        },
+                        (e) => {
+                            if (e.type === "text") req.onText?.(e.text);
+                        },
+                    )
+                    .catch((e) => {
+                        if (e instanceof WholeTurnsOnly) throw none();
+                        if (req.signal.aborted) throw e;
+                        this.o.log?.(`Review guide: ${(e as Error)?.message ?? e}`);
+                        throw ghError("gh", `${providerLabel(model.provider)} couldn't write the guide.`);
+                    });
+                const cost = res.usage ? costOf(res.usage, model) : undefined;
+                return {
+                    text: textOf(res),
+                    model: modelRef(model),
+                    ...(cost && !cost.unknown ? { cost: cost.usd } : {}),
+                    ...(res.usage ? { tokens: { input: res.usage.inputTokens, output: res.usage.outputTokens } } : {}),
+                };
+            },
+            emit: (e) => {
+                const to = this.guideAskers.get(`${e.repo.toLowerCase()}#${e.number}`);
+                for (const c of [...(to ?? [])]) {
+                    if (!this.clients.has(c)) to!.delete(c);
+                    else c.send({ type: "github.guide", ...e });
+                }
+            },
+        };
+    }
+
     constructor(private o: EngineOptions = {}) {
         this.fallbackModel = o.fallbackModel;
         this.terminals = new Terminals({ graceMs: o.terminalGraceMs });
@@ -857,6 +982,8 @@ export class Engine {
         for (const f of this.directSocks.values()) f.stop();
         this.directSocks.clear();
         this.updates.stop();
+        this.githubHost?.watches.stopAll();
+        this.githubHost?.auth.stop();
         for (const t of this.unloadTimers.values()) clearTimeout(t);
         this.unloadTimers.clear();
         for (const closed of this.closedSideChats.values()) clearTimeout(closed.timer);
@@ -2257,6 +2384,8 @@ export class Engine {
         for (const rt of this.runtimes.values()) rt.browser.unwatch(client);
         for (const rt of this.runtimes.values()) rt.simulator.unwatch(client);
         this.setups.drop(client);
+        this.githubHost?.watches.drop(client);
+        for (const set of this.guideAskers.values()) set.delete(client);
         for (const rt of this.runtimes.values()) {
             rt.setDrafting(client, false);
             rt.setDrafting(dialogOf(client), false);
@@ -4540,6 +4669,13 @@ export class Engine {
     }
 
     private async dispatch(client: EngineClient, method: Method, p: Record<string, any>): Promise<unknown> {
+        // GitHub pull requests and issues: src/server/github-rpc.ts.
+        if (method.startsWith("github.")) {
+            const [host, { githubRpc }] = await Promise.all([this.github(), import("./github-rpc")]);
+            // Loaded the first time: the server may have begun stopping meanwhile.
+            if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
+            return githubRpc(host, client, method, p);
+        }
         switch (method) {
             case "terminal.open":
                 if (!this.clients.has(client)) throw new RpcError("Disconnected", "disconnected");

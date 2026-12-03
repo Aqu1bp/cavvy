@@ -500,6 +500,25 @@ export interface GhCheckLog {
 
 export type GhReviewEvent = "comment" | "approve" | "request_changes";
 
+/** A line comment of a review sent whole (GitHubApi.submitReview): GitHub takes no file comments in one. */
+export interface GhNewReviewComment {
+    path: string;
+    line: number;
+    side?: GhDiffSide;
+    startLine?: number;
+    startSide?: GhDiffSide;
+    body: string;
+}
+
+/** A review with its verdict and line comments, sent to GitHub in one request (an agent's: GitHubApi.submitReview). */
+export interface GhNewReview {
+    event: GhReviewEvent;
+    body?: string;
+    /** The head its lines are numbered from: refused with `stale` when the pull request moved on. */
+    head: string;
+    comments?: GhNewReviewComment[];
+}
+
 export type GhPrAction =
     | { kind: "comment"; body: string }
     | { kind: "editComment"; id: string; body: string }
@@ -779,6 +798,12 @@ export interface GitHubApi {
     prDiff(t: GhTarget, number: number, o: GhDiffOptions): Promise<GhPrDiff>;
     /** Does it, then reads the pull request again: what it is now. */
     prAction(t: GhTarget, number: number, action: GhPrAction): Promise<GhPrDetail>;
+    /**
+     * A whole review, its verdict and line comments, in one request (addPullRequestReview with its threads): nothing
+     * of it lands unless all of it does, and it can't mix with a review the user has pending (refused, `conflict`).
+     * A line outside GitHub's diff refuses it all (`invalid`). Then reads the pull request again.
+     */
+    submitReview(t: GhTarget, number: number, review: GhNewReview): Promise<GhPrDetail>;
     setViewed(t: GhTarget, number: number, path: string, viewed: boolean): Promise<GhViewedState>;
     checkLog(t: GhTarget, check: string, tail?: number): Promise<GhCheckLog>;
     listIssues(t: GhTarget, query: string, o?: GhListOptions): Promise<GhIssueListPage>;
