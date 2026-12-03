@@ -3328,13 +3328,21 @@ export class Engine {
      * the window that asked, is closed properly first: removal refuses while
      * one is open there.
      */
-    /** `unused`: only as archiveOffer's `unused` said, checked again: else nothing's done (`code` "not_unused"), and the window asks. */
-    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string, unused?: boolean): Promise<ArchiveResult> {
+    /**
+     * `unused`: only as archiveOffer's `unused` said, checked again: else nothing's done (`code` "not_unused"), and the window asks.
+     * "if" (removeWorktree "ifUnused"): the same, but archived whatever it finds, the worktree kept unless it's unused, and
+     * why said as when something keeps it; one in no managed worktree is archived.
+     */
+    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string, unused?: boolean | "if"): Promise<ArchiveResult> {
         if (this.archiving.has(id)) throw new RpcError("This session is already being archived.", "busy");
         this.archiving.add(id);
         try {
             const { cwd, file } = this.sessionWhere(id);
             const found = isDir(cwd) ? managedWorktreeOf(cwd) : undefined;
+            if (!found && unused === "if") {
+                this.setFlag(id, "archived", true);
+                return { archived: true, removed: false };
+            }
             if (!found) throw new RpcError("This session isn't in a worktree Cavvy manages, so there's no worktree to remove.", "not_managed");
             const wt = found.worktree.path;
             let closed = false;
@@ -3344,6 +3352,7 @@ export class Engine {
             };
             // Its branch goes too, only while it's still where it started (deleteBranchAtBase): nothing on it to lose, pushed or not.
             const untouched = unused ? await this.unusedWorktree(id, cwd, found).catch(() => undefined) : undefined;
+            if (unused === "if" && !untouched) return done(false, "Its worktree may hold work, so it stays.", "not_unused");
             if (unused && !untouched) throw new RpcError("Something changed in this session's worktree.", "not_unused");
             // Removing it forgets that its trust is its own: kept with it, for when it's made again.
             const ownTrust = untouched && trustIsOwn(wt) ? { ownTrust: true as const } : {};
@@ -3356,7 +3365,7 @@ export class Engine {
             try {
                 plan = planRemoval({ path: cwd, worktree: wt, inUse: (dir) => others.some(within(dir)) });
             } catch (e) {
-                if (e instanceof RpcError && e.code !== "needs_trust") return done(false, e.message, e.code);
+                if (e instanceof RpcError && (e.code !== "needs_trust" || unused === "if")) return done(false, e.message, e.code);
                 throw e;
             }
             let waiting;
@@ -3366,6 +3375,7 @@ export class Engine {
                 if (e instanceof RpcError) return done(false, e.message, e.code);
                 throw e;
             }
+            if (waiting && unused === "if") return done(false, "Its worktree has ignored files, so it stays.", "ignored");
             if (waiting) return { archived: false, ignored: waiting.ignored, total: waiting.total, confirm: waiting.confirm };
             if (rt) {
                 // Checked again now, after the awaits above: a turn started, or another window opened it, meanwhile.
@@ -5354,6 +5364,7 @@ export class Engine {
                     if ([...this.removing].some((dir) => within(dir)(cwd))) throw new RpcError("This session's worktree is being removed. Wait for removal to finish before restoring it.", "busy");
                 }
                 if (key === "archived" && on && p.removeWorktree === true) return await this.archiveAndRemove(client, id, optText(p.deleteIgnored, "deleteIgnored", 128), p.unused === true);
+                if (key === "archived" && on && p.removeWorktree === "ifUnused") return await this.archiveAndRemove(client, id, undefined, "if");
                 this.setFlag(id, key, on);
                 return null;
             }

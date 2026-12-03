@@ -320,6 +320,72 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
         } finally { await u.engine.stop(); }
     });
 
+    describe("removeWorktree \"ifUnused\": the rule in one call", () => {
+        const archived = (s: { engine: InstanceType<typeof Engine>; id: string }) => s.engine.listSessions(Infinity, true).some((x) => x.id === s.id);
+
+        test("unused: archived with its worktree and branch removed; hello says the server takes it", async () => {
+            const s = await own("if-unused");
+            try {
+                expect((await s.call<{ features?: string[] }>("hello")).features).toContain("session.archive.ifUnused");
+                expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: "ifUnused" })).toMatchObject({ archived: true, removed: true });
+                expect(existsSync(s.wt)).toBe(false);
+                expect(git(s.main, "branch", "--list", s.branch)).toBe("");
+                expect(archived(s)).toBe(true);
+            } finally { await s.engine.stop(); }
+        });
+
+        test("anything in it, or a cleanup setting other than auto: archived, the worktree kept, and why", async () => {
+            const s = await own("if-used");
+            try {
+                writeFileSync(join(s.wt, "README.md"), "changed\n");
+                expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: "ifUnused" })).toEqual({ archived: true, removed: false, kept: "Its worktree may hold work, so it stays.", code: "not_unused", worktree: s.wt, main: s.main, closed: false });
+                expect(existsSync(s.wt)).toBe(true);
+                expect(git(s.main, "branch", "--list", s.branch)).toContain(s.branch);
+                expect(archived(s)).toBe(true);
+            } finally { await s.engine.stop(); }
+            const k = await own("if-ask", { worktree: { cleanup: "ask" } });
+            try {
+                expect(await k.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: "ifUnused" })).toMatchObject({ archived: true, removed: false, code: "not_unused" });
+                expect(existsSync(k.wt)).toBe(true);
+                expect(archived(k)).toBe(true);
+            } finally {
+                writeFileSync(join(iso.home, "settings.json"), "{}");
+                await k.engine.stop();
+            }
+        });
+
+        test("unused but working or open in another window: archived, kept, with what keeps any worktree", async () => {
+            const s = await own("if-held");
+            try {
+                const window = { subs: new Set([s.id]), send: () => {} };
+                s.engine.clients.add(window);
+                expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: "ifUnused" })).toMatchObject({ archived: true, removed: false, code: "open_elsewhere" });
+                s.engine.clients.delete(window);
+                expect(existsSync(s.wt)).toBe(true);
+                expect(archived(s)).toBe(true);
+                await s.call("session.archive", { archived: false });
+                const rt = s.engine.runtimes.get(s.id)!;
+                rt.busy = true;
+                expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: "ifUnused" })).toMatchObject({ archived: true, removed: false, code: "running" });
+                rt.busy = false;
+                expect(existsSync(s.wt)).toBe(true);
+            } finally { await s.engine.stop(); }
+        });
+
+        test("in no managed worktree: archived; plain archive of an unused one keeps it, as before", async () => {
+            const s = await own("if-plain");
+            try {
+                const there = (await s.engine.handle(s.client, "session.create", { cwd: s.main })) as SessionSnapshot;
+                s.engine.runtimes.get(there.state.id)!.session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
+                expect(await s.call("session.archive", { id: there.state.id, archived: true, removeWorktree: "ifUnused" })).toEqual({ archived: true, removed: false });
+                expect(archived({ engine: s.engine, id: there.state.id })).toBe(true);
+                expect(await s.call("session.archive", { archived: true })).toBeNull();
+                expect(existsSync(s.wt)).toBe(true);
+                expect(archived(s)).toBe(true);
+            } finally { await s.engine.stop(); }
+        });
+    });
+
     test("anything in it, or a cleanup setting other than auto: not unused, and asked as before", async () => {
         const s = await own("used");
         try {

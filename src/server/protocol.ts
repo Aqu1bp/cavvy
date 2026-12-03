@@ -28,8 +28,9 @@ export const PROTOCOL_VERSION = 1;
  *   `literal`). See SessionCreateParams.
  * - "session.drafts.kept": asked for in hello's `features`, text handed back to a session's composer is kept for it
  *   until this client takes it. See the `draft` event's `draftId`.
+ * - "session.archive.ifUnused": session.archive takes `removeWorktree: "ifUnused"`.
  */
-export const SERVER_FEATURES = ["session.create.intent", "session.drafts.kept"] as const;
+export const SERVER_FEATURES = ["session.create.intent", "session.drafts.kept", "session.archive.ifUnused"] as const;
 export type ServerFeature = (typeof SERVER_FEATURES)[number];
 
 /** A new session (session.create). */
@@ -3087,7 +3088,13 @@ export interface Methods {
      * projects.removeWorktree, and the session isn't archived until then.
      */
     /** `unused`: remove the worktree only as ArchiveOffer's `unused` said (checked again: "not_unused" if not), with its branch. */
-    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string; unused?: boolean }; result: ArchiveResult | null };
+    /**
+     * `removeWorktree: "ifUnused"` (feature "session.archive.ifUnused"), with `archived`: archived, and its worktree removed
+     * only if it's unused (ArchiveOffer.unused, checked again); kept otherwise, the result saying why (`kept`, `code`:
+     * "not_unused" when it may hold work, or what keeps any worktree). One in no managed worktree: `{ archived: true,
+     * removed: false }`. An older server archives it, keeping the worktree, and answers null.
+     */
+    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean | "ifUnused"; deleteIgnored?: string; unused?: boolean }; result: ArchiveResult | null };
     "session.archiveOffer": { params: { id: string }; result: ArchiveOffer };
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
