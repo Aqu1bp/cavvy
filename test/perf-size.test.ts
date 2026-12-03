@@ -87,11 +87,11 @@ const settledHeap = async () => {
  * - What Find kept was still there after openDone dropped it in some readings: 7.7 MB more for a 30,000-item session
  *   of Cavvy's own models, 11.4 MB for a Claude Code one. Three such samples of five failed the check on CI.
  * - A closed session was still there after 2 s, 5 readings of 10 on CI (#439). In 4 heap snapshots of 4 taken while one
- *   was (locally, in CI's shard), a compile the JIT had finished but not put in place held it (DFG::Plan keeps an OSR
- *   entry's values, and the collector marks every plan in its worklist); only JS reaching a tier-up check puts one in
- *   place. Bun.shrink(), once this job is over, clears the stack and deletes all compiled code, finishing the plans
- *   first (unless a collection is under way then). Asked before both readings alike: no closed session has been
- *   waited for since (120 readings of 120).
+ *   was (locally, in CI's shard), it was reachable from a compile in the JIT's worklist (root JITWorkList: DFG::Plan
+ *   keeps an OSR entry's values, and the collector marks every plan there); only JS reaching a tier-up check puts a
+ *   finished one in place. Bun.shrink(), once this job is over, clears the stack and deletes all compiled code,
+ *   finishing the plans first (unless a collection is under way then). Asked before both readings alike: no closed
+ *   session has been waited for since (240 readings of 240, both kinds).
  * Waited for at most WAIT_GONE_MS, and whether it went is said with the reading (`gone`): a reading with it in says
  * nothing was kept.
  */
