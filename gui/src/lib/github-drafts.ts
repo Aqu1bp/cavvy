@@ -90,15 +90,25 @@ function placedAt(id: string, path: string, spot: DraftSpot): ReviewComment | un
     return { id, path, start, end, text: "", snippet: "", created: 0 };
 }
 
+/** A thread begun in your review not submitted yet (not a published one you're replying to). */
+const isDraft = (t: GhThread) => t.comments[0]?.pending === true;
+/**
+ * Whether a thread has lines to be looked for in the diff on screen. On the newest version: one that isn't outdated.
+ * On an `older` one (new commits not shown yet), a draft of yours those commits made outdated too: it was written on
+ * the lines still on screen, and stays on them until the new version is shown.
+ */
+export const inDiff = (t: GhThread, older?: boolean): boolean =>
+    t.subject === "line" && (t.outdated ? Boolean(older) && isDraft(t) && t.originalLine !== undefined : t.line !== undefined);
+
 /**
  * A file's threads and local comments as the viewer's comments: those on lines of the diff as it is now. A thread
  * on the file itself, and one whose lines changed since (outdated), have no line to sit under.
  */
-export function placedComments(path: string, threads: readonly GhThread[], locals: readonly LocalDraft[]): ReviewComment[] {
+export function placedComments(path: string, threads: readonly GhThread[], locals: readonly LocalDraft[], older?: boolean): ReviewComment[] {
     const out: ReviewComment[] = [];
     for (const t of threads) {
-        if (t.path !== path || t.subject !== "line" || t.outdated || t.line === undefined) continue;
-        const c = placedAt(THREAD + t.id, path, { line: t.line, side: t.side, startLine: t.startLine, startSide: t.startSide });
+        if (t.path !== path || !inDiff(t, older)) continue;
+        const c = placedAt(THREAD + t.id, path, { line: t.line ?? t.originalLine, side: t.side, startLine: t.startLine ?? (t.line === undefined ? t.originalStartLine : undefined), startSide: t.startSide });
         if (c) out.push(c);
     }
     for (const d of locals) {
@@ -109,20 +119,32 @@ export function placedComments(path: string, threads: readonly GhThread[], local
     return out;
 }
 
+/** Where a thread's span is when it ends at `line` (a number on its side): its lines all there, each reading as its own. */
+function spanAt(t: GhThread, own: readonly string[], lines: readonly DiffLine[], line: number | undefined): { lo: number; hi: number } | undefined {
+    if (line === undefined) return undefined;
+    const at = own.map((_, i) => indexOf(lines, t.side, line - (own.length - 1 - i)));
+    return at.every((x, i) => x >= 0 && lines[x]!.text === own[i]) ? { lo: at[0]!, hi: at.at(-1)! } : undefined;
+}
+
 /**
- * Whether a thread's lines read here as they do where it's numbered: asked when the lines on screen are an earlier
- * version's than the threads are numbered for (new commits not shown yet). One GitHub moved, or whose lines
- * changed, waits for the version it's numbered on.
+ * Where a thread sits among the lines of an earlier version than it's numbered for (new commits not shown yet): at
+ * its number where its lines still read as its own, or at the number it was written on (first, for a draft of yours,
+ * which was written on this version); else where its lines are found reading the same, once and in a row (GitHub moved it with them: lines
+ * went in above); else nowhere here, and it's shown apart until its own version is on screen.
  */
-export function readsThere(t: GhThread, lines: readonly DiffLine[]): boolean {
+export function placeOlder(t: GhThread, lines: readonly DiffLine[]): { lo: number; hi: number } | undefined {
     const own = threadText(t);
-    // (One that starts on a removed line and ends on an added one isn't told by one side's lines: it waits.)
-    if (t.line === undefined || !own.length || (t.startSide !== undefined && t.startSide !== t.side)) return false;
-    // Its whole span, each line by its own number on its side: all here, and reading the same.
-    return own.every((text, i) => {
-        const at = indexOf(lines, t.side, t.line! - (own.length - 1 - i));
-        return at >= 0 && lines[at]!.text === text;
-    });
+    if (!own.length || (t.startSide !== undefined && t.startSide !== t.side)) return undefined;
+    // A draft of yours was written on the version on screen: the number it was written on is its line here, before
+    // the one GitHub gives it on the newest (which may name another line reading the same here). Others, the reverse.
+    const numbered = isDraft(t) ? (spanAt(t, own, lines, t.originalLine) ?? spanAt(t, own, lines, t.line)) : (spanAt(t, own, lines, t.line) ?? spanAt(t, own, lines, t.originalLine));
+    if (numbered) return numbered;
+    // By what they say: the lines of its side, one after another by their numbers (not across a gap between hunks).
+    const n = (l: DiffLine) => (t.side === "old" ? l.a : l.b);
+    const side = lines.map((l, i) => ({ l, i })).filter(({ l }) => (t.side === "old" ? l.t !== "add" : l.t !== "del"));
+    const found: number[] = [];
+    for (let k = 0; k + own.length <= side.length; k++) if (own.every((text, j) => side[k + j]!.l.text === text && n(side[k + j]!.l) === n(side[k]!.l)! + j)) found.push(k);
+    return found.length === 1 ? { lo: side[found[0]!]!.i, hi: side[found[0]! + own.length - 1]!.i } : undefined;
 }
 
 /** The same comments in the same places: the viewer keeps its cards (and what's typed in them) as they are. */

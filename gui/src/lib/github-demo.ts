@@ -1117,6 +1117,8 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
         p.commits += n;
         const t = p.threads.find((x) => !x.outdated && !x.resolved && x.subject === "line" && !x.comments.some((c) => c.pending));
         if (t) Object.assign(t, { outdated: true, line: undefined });
+        // The first push puts two lines at the top of the first file (diffOf): GitHub moves the threads under them down.
+        if (p.pushes === 1 && p.files[0]?.status === "added") for (const x of p.threads) if (x.path === p.files[0].path && x.line !== undefined) Object.assign(x, { line: x.line + 2, ...(x.startLine !== undefined ? { startLine: x.startLine + 2 } : {}) });
         const g = guides.get(p.number);
         if (g?.guide) guides.set(p.number, { ...g, status: "ready", stale: { files: [p.files[0]!.path] }, guide: { ...g.guide, stops: g.guide.stops.map((s, i) => (i < 2 ? { ...s, changedSince: true } : s)) } });
         touched(p);
