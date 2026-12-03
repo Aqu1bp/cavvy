@@ -286,13 +286,13 @@ export function Files(p: {
             setMade(0);
         }),
     );
-    /** Counts the folds and unfolds done by hand (a file's header). */
-    let byHand = 0;
+    /** Counts each file's folds and unfolds done by hand (its header), by its key. */
+    const byHand = new Map<string, number>();
     const mark = (f: GhPrFile, viewed: boolean) => {
         const was = viewedOf(f);
         const k = fileKey(f);
         const folded = closed().has(k);
-        const hand = byHand;
+        const hand = byHand.get(k);
         setMarks((m) => ({ ...m, [f.path]: viewed ? "viewed" : "unviewed" }));
         // Viewed folds it away; not viewed after all, it's open again.
         setFold([k], viewed);
@@ -301,7 +301,7 @@ export function Files(p: {
             (e) => {
                 setMarks((m) => ({ ...m, [f.path]: was }));
                 // Refused: folded or open as it was, unless it was folded or opened by hand meanwhile.
-                if (hand === byHand) setFold([k], folded);
+                if (hand === byHand.get(k)) setFold([k], folded);
                 toast(failureOf(e).message, "error");
             },
         );
@@ -689,7 +689,11 @@ export function Files(p: {
                 ownLinesOnly
                 count={counts().get(path)}
                 flash={flash()?.k === k ? flash()!.n : 0}
-                onToggle={(all) => (byHand++, setFold(all ? keys() : [k], !closed().has(k)))}
+                onToggle={(all) => {
+                    const which = all ? keys() : [k];
+                    for (const x of which) byHand.set(x, (byHand.get(x) ?? 0) + 1);
+                    setFold(which, !closed().has(k));
+                }}
                 onCopy={() => void copyText(path).then((ok) => ok && toast("Path copied", "success"))}
                 full={(x) => fetchOne(x as GhPrFile, false)}
                 whole={diff()?.source === "local" ? (x) => fetchOne(x as GhPrFile, true) : undefined}

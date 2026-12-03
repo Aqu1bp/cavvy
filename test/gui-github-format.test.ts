@@ -272,6 +272,8 @@ describe("review threads on a diff's lines", () => {
         expect(inDiff(draft, true)).toBe(true);
         expect(inDiff(draft)).toBe(false);
         expect(inDiff(thread("2", { outdated: true, line: undefined, originalLine: 12 }), true)).toBe(false);
+        // A published thread you're replying to in your review isn't a draft: outdated, it has no lines here.
+        expect(inDiff(thread("5", { outdated: true, line: undefined, originalLine: 12, comments: [{ id: "a" }, { id: "b", pending: true }] as GhThread["comments"] }), true)).toBe(false);
         expect(inDiff(thread("3", { line: 12 }))).toBe(true);
         expect(inDiff(thread("4", { subject: "file" }), true)).toBe(false);
         expect(placedComments("src/a.ts", [draft], [], true).map((c) => [c.id, c.end.line])).toEqual([["t:1", 12]]);

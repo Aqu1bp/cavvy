@@ -90,8 +90,8 @@ function placedAt(id: string, path: string, spot: DraftSpot): ReviewComment | un
     return { id, path, start, end, text: "", snippet: "", created: 0 };
 }
 
-/** A thread of your review not submitted yet. */
-const isDraft = (t: GhThread) => t.comments.some((c) => c.pending);
+/** A thread begun in your review not submitted yet (not a published one you're replying to). */
+const isDraft = (t: GhThread) => t.comments[0]?.pending === true;
 /**
  * Whether a thread has lines to be looked for in the diff on screen. On the newest version: one that isn't outdated.
  * On an `older` one (new commits not shown yet), a draft of yours those commits made outdated too: it was written on
