@@ -218,7 +218,8 @@ export function selectInput(files: GhPrFile[], rules: AttrRule[] = [], budget = 
         }
         left -= whole.get(order[i]!)!;
     }
-    share = Math.max(Math.min(share, fileCap), GUIDE_MIN_SHARE);
+    // A share counts the separator after the file too: a file at the cap still fits whole.
+    share = Math.max(Math.min(share, fileCap + 2), GUIDE_MIN_SHARE);
     const texts = new Map<string, string>();
     left = budget;
     for (const e of order) {
