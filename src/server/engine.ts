@@ -5051,6 +5051,7 @@ export class Engine {
                 const rt = this.runtime(p.id);
                 if (rt.compactingWhileIdle) await rt.yieldIdleCompaction();
                 await rt.allTurns();
+                await rt.rewindSettled();
                 return rt.rewindTargets();
             }
             case "session.rewindCanUndo":
