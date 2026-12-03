@@ -8,8 +8,8 @@ import { View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
 import type { AccountInfo, NoticeBlock, SessionState, Turn } from "@shared/protocol";
-import { limitAlternatives, until } from "../../../gui/src/lib/limits";
-import { errorParts, plainOf, untilLabel, waitingResume } from "../../../gui/src/lib/notices";
+import { limitCardLive, limitOffers, until, type LimitCard as Limit } from "../../../gui/src/lib/limits";
+import { errorParts, isLatestLimitCard, plainOf, untilLabel, waitingResume } from "../../../gui/src/lib/notices";
 import { say, type OpenSession } from "../state/app";
 import { usePhase } from "../sessions/MachinesPill";
 import { Button } from "../ui/Button";
@@ -19,7 +19,6 @@ import { Tap } from "../ui/Tap";
 import { radius, usePalette } from "../ui/theme";
 import { AlertCircle, Hourglass, X } from "../ui/icons";
 import { errText, warmAccounts } from "./actions";
-import { busyNotIdle } from "../../../gui/src/lib/session-status";
 
 /** Limit cards put away, by their notice's id: they stay away for as long as the app runs. */
 const putAway = new Set<string>();
@@ -126,11 +125,11 @@ function LimitCard({ s, state, card, blocks }: { s: OpenSession; state: SessionS
     const p = usePalette();
     const limit = card.limit!;
     const resume = useMemo(() => (state.schedules?.length ? waitingResume(card, blocks, state.schedules) : undefined), [card, blocks, state.schedules]);
-    const current = (state.accounts?.[limit.provider] ?? "default") === limit.accountId && state.model?.provider === limit.provider;
+    const lc: Limit & { resume?: string } = { provider: limit.provider, accountId: limit.accountId, resetsAt: limit.resetsAt, latest: isLatestLimitCard(card, blocks), ...(resume ? { resume: resume.id } : {}) };
     const [away, setAway] = useState(() => putAway.has(card.id));
     // The time moves on only while the card says one, or goes when the limit resets.
-    const now = useClock(!away && (!!resume || (current && limit.resetsAt !== undefined && limit.resetsAt > Date.now())));
-    const live = current && (limit.resetsAt === undefined || limit.resetsAt > now);
+    const now = useClock(!away && (!!resume || (limit.resetsAt !== undefined && limitCardLive(lc, state, Date.now))));
+    const live = limitCardLive(lc, state, () => now);
     // Only an account that's signed in helps: each is asked, as the desktop does when the card is drawn.
     const [accounts, setAccounts] = useState<AccountInfo[]>([]);
     useEffect(() => {
@@ -145,13 +144,12 @@ function LimitCard({ s, state, card, blocks }: { s: OpenSession; state: SessionS
         };
     }, [live, s.machine, limit.provider]);
     const [doing, setDoing] = useState<string>();
-    const others = live ? limitAlternatives(accounts, limit.accountId) : [];
-    const canResume = !resume && live && limit.resetsAt !== undefined;
-    if (away || !(others.length || resume || canResume)) return null;
+    // What it offers, as the desktop's card (lib/limits.ts limitOffers): other accounts, and continuing after the reset.
+    const offers = limitOffers(lc, state, accounts, now);
+    if (away || !(offers.accounts.length || offers.resume)) return null;
 
     const title = plainOf(errorParts(card, now, !!resume).title);
     const sub = resume ? `Continues at ${untilLabel(resume.nextAt, now)}${resume.nextAt - now >= 60_000 ? ` · in ${until(resume.nextAt, now)}` : ""}` : undefined;
-    const busy = busyNotIdle(state);
 
     const switchTo = async (a: AccountInfo) => {
         setDoing(a.id);
@@ -187,11 +185,11 @@ function LimitCard({ s, state, card, blocks }: { s: OpenSession; state: SessionS
                 }}
             />
             <View style={{ gap: 8 }}>
-                {others.map((a) => (
-                    <Button key={a.id} label={`Use ${a.name} account`} busy={doing === a.id} disabled={busy || !!doing} onPress={() => void switchTo(a)} />
+                {offers.accounts.map((a) => (
+                    <Button key={a.id} label={`Use ${a.name} account`} busy={doing === a.id} disabled={offers.switchWaits || !!doing} onPress={() => void switchTo(a)} />
                 ))}
-                {resume || canResume ? (
-                    <Button label={resume ? "Don't continue" : "Continue after the limit resets"} busy={doing === "resume"} disabled={!!doing} onPress={() => void toggleResume()} />
+                {offers.resume ? (
+                    <Button label={offers.resume.label} busy={doing === "resume"} disabled={!!doing} onPress={() => void toggleResume()} />
                 ) : null}
             </View>
         </Float>
