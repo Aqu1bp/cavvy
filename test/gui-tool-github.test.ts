@@ -19,6 +19,10 @@ test("with none named, the one its answer starts with: the branch's own, or the 
     expect(toolGithub(tool("GetPullRequest", {}, { summary: "#31 open" }))).toEqual({ kind: "pr", number: 31 });
     expect(toolGithub(tool("CreatePullRequest", { title: "Add a thing" }, { summary: "#32 Add a thing" }))).toEqual({ kind: "pr", number: 32 });
     expect(toolGithub(tool("CreateIssue", { title: "It breaks" }, { summary: "#9" }))).toEqual({ kind: "issue", number: 9 });
+    // One just made is in the repository its answer links to, by the link with its number: not one its title holds.
+    const made = "Opened pull request #32 (open): See https://github.com/other/repo/pull/5\nhttps://github.com/acme/fork/pull/32\n\nWatching https://github.com/acme/fork/pull/32/checks";
+    expect(toolGithub(tool("CreatePullRequest", { title: "See https://github.com/other/repo/pull/5" }, { summary: "#32 See https://github.com/other/repo/pull/5", output: made }))).toEqual({ kind: "pr", number: 32, repo: "acme/fork", url: "https://github.com/acme/fork/pull/32" });
+    expect(toolGithub(tool("CreateIssue", { title: "It breaks" }, { summary: "#9", output: "Opened acme/app#9: https://github.com/acme/app/issues/9" }))).toEqual({ kind: "issue", number: 9, repo: "acme/app", url: "https://github.com/acme/app/issues/9" });
     // Not made yet, or refused: nothing to open. A title that starts with a number names nothing.
     expect(toolGithub(tool("CreatePullRequest", { title: "#5 again" }, { status: "running" }))).toBeUndefined();
     expect(toolGithub(tool("CreateIssue", { title: "x" }, { status: "error", summary: "#9 isn't yours" }))).toBeUndefined();

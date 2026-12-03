@@ -144,8 +144,10 @@ function Page(p: { rail: () => JSX.Element }) {
     createEffect(() => {
         const a = at();
         const w = gh.where;
-        if (!a.repo || a.number === undefined || !gh.ctx || gh.ctxLoading || w?.cwd !== a.cwd || w.sessionId !== a.sessionId) return;
-        if (gh.ctx.repos.some((r) => r.repo.toLowerCase() === a.repo!.toLowerCase())) return;
+        if (!a.repo || a.number === undefined || gh.ctxLoading || w?.cwd !== a.cwd || w.sessionId !== a.sessionId) return;
+        // Known not to be the folder's: its repositories are read and it isn't one, or the folder has none on GitHub.
+        const none = gh.block?.code === "not_git" || gh.block?.code === "not_github";
+        if (!none && (!gh.ctx || gh.ctx.repos.some((r) => r.repo.toLowerCase() === a.repo!.toLowerCase()))) return;
         void openExternal(`https://github.com/${a.repo}/${a.kind === "pr" ? "pull" : "issues"}/${a.number}`);
         close();
     });

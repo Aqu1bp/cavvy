@@ -847,6 +847,9 @@ test("a pull request or issue tool's title opens it on the GitHub page; other ro
         expect(reached).toBe(false);
         expect(h.opened).toEqual([{ kind: "pr", number: 12, repo: "acme/app" }]);
         expect(all(row(h.root, "m")).some((n) => has(n, "tool-link"))).toBe(false);
+        // One the call didn't name (the branch's own pull request): its answer's number is the title.
+        h.op({ op: "block", block: { ...read, id: "own", input: {}, summary: "#31 open" } });
+        expect(text(all(row(h.root, "own")).find((n) => n.tag === "button" && has(n, "tool-link"))!)).toBe("#31");
     } finally {
         h.dispose();
     }

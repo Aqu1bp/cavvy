@@ -31,7 +31,9 @@ interface Written {
 }
 /** Where the repository's unfinished issue is kept: which template it's from, and (by template) what's written. */
 const fromKey = (repo: string) => `new-issue:${repo}`;
-const writtenKey = (repo: string, t: GhIssueTemplate | undefined) => `${fromKey(repo)}:${t ? `t:${t.name}` : "blank"}`;
+const writtenKey = (repo: string, t: GhIssueTemplate | undefined) => `${fromKey(repo)}:${t ? `t:${t.file}` : "blank"}`;
+/** Counts each Undo of a Cancel: the form is drawn again from what it brought back. */
+const [undone, setUndone] = createSignal(0);
 function writtenAt(key: string): Written | undefined {
     try {
         return JSON.parse(draftText.get(key)) as Written;
@@ -173,7 +175,7 @@ function Form(p: { template?: GhIssueTemplate; canPick: boolean; onBack?: () => 
         const text = draftText.get(key);
         keep("");
         back();
-        if (text) toast("Issue discarded", "info", { label: "Undo", run: () => (keep(text), go({ kind: "issue", create: true })) });
+        if (text) toast("Issue discarded", "info", { label: "Undo", run: () => (keep(text), setUndone((n) => n + 1), go({ kind: "issue", create: true })) });
     };
     const [busy, setBusy] = createSignal(false);
     const [failure, setFailure] = createSignal<string>();
@@ -275,9 +277,10 @@ export function NewIssue() {
     const [chosen, setChosen] = createSignal<Chosen>();
     // One being written here already: straight to it, on the template it's from.
     createEffect(
-        on(forms, (f) => {
+        on([forms, undone], ([f], was) => {
             const from = gh.repo && draftText.get(fromKey(gh.repo));
-            if (!f?.forms || !from || chosen()) return;
+            // (Already on a template: left there, unless an Undo just brought one back.)
+            if (!f?.forms || !from || (chosen() && was?.[1] === undone())) return;
             if (from === writtenKey(gh.repo!, undefined)) return void setChosen({});
             const template = f.forms.templates.find((t) => writtenKey(gh.repo!, t) === from);
             if (template) setChosen({ template });
@@ -303,7 +306,7 @@ export function NewIssue() {
                     </button>
                 </div>
             </Show>
-            <Show when={!forms()!.error && !chosen() && asks()} fallback={<Show when={!forms()!.error}><Form template={chosen()?.template} canPick={canPick()} onBack={asks() ? () => setChosen(undefined) : undefined} /></Show>}>
+            <Show when={!forms()!.error && !chosen() && asks()} fallback={<Show when={!forms()!.error && [chosen()?.template, undone()]} keyed>{([template]) => <Form template={template as GhIssueTemplate | undefined} canPick={canPick()} onBack={asks() ? () => setChosen(undefined) : undefined} />}</Show>}>
                 <div class="gh-one gh-new">
                     <header class="gh-head">
                         <div class="gh-head-title">

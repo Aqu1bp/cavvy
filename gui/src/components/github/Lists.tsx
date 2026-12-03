@@ -148,6 +148,12 @@ export function Lists(p: { kind: Kind; open?: number }) {
     let more: HTMLDivElement | undefined;
 
     const read = () => void loadList(p.kind, query(), { viewId: view()?.id });
+    /** Why this list's last read failed, when the page isn't saying it already. */
+    const unsaid = () => {
+        const f = list()?.failed;
+        const banner = f && ((gh.offline !== undefined && (f.code === "network" || f.code === "disconnected")) || (f.code === "rate_limited" && rateLow()));
+        return banner ? undefined : f;
+    };
     // Read as it opens, and for each view or search picked; again when something was done on the page.
     createEffect(on([() => gh.repo, () => p.kind, query, listsStale], () => gh.repo && read()));
     // "Needs my review" says how many as the page opens; the others once they're opened.
@@ -368,20 +374,23 @@ export function Lists(p: { kind: Kind; open?: number }) {
                     {list()!.error!.message}
                 </p>
             </Show>
+            {/* Not read, for a reason the page's banners don't give (they say offline and the limit): the rows, if any, are the last ones read. */}
+            <Show when={!list()?.loading && unsaid()}>
+                {(f) => (
+                    <p class="gh-search-error selectable" role="alert">
+                        {failureLine(f())}{" "}
+                        <button class="link-btn" onClick={read}>
+                            Try again
+                        </button>
+                    </p>
+                )}
+            </Show>
             <div ref={rowsEl} class="gh-rows gh-scroll" onKeyDown={onListKey} aria-busy={list()?.loading}>
                 <Show when={p.kind === "pr"} fallback={<For each={rows() as GhIssueSummary[]}>{(i) => <IssueRow issue={i} on={p.open === i.number} />}</For>}>
                     <For each={rows() as GhPrSummary[]}>{(pr) => <PrRow pr={pr} on={p.open === pr.number} defaultBranch={repoRef()?.defaultBranch} />}</For>
                 </Show>
-                {/* Not read (offline, the limit): that's said, not "none". */}
-                <Show when={list()?.failed && !list()!.loading && !rows().length && list()!.fetchedAt === undefined}>
-                    <div class="blank selectable" role="alert">
-                        <p class="blank-title">{failureLine(list()!.failed!)}</p>
-                        <button class="btn btn-sm" onClick={read}>
-                            Try again
-                        </button>
-                    </div>
-                </Show>
-                <Show when={list()?.fetchedAt !== undefined && !list()!.loading && !rows().length && !list()!.error}>
+                {/* "None" is said only of a list that was read: not of one whose last read failed. */}
+                <Show when={list()?.fetchedAt !== undefined && !list()!.loading && !rows().length && !list()!.error && !list()!.failed}>
                     <div class="blank selectable">
                         <p class="blank-title">{p.kind === "pr" ? "No pull requests" : "No issues"}</p>
                         <Show when={query()}>

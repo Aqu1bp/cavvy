@@ -176,10 +176,12 @@ async function call<M extends GhMethod>(method: M, params: Omit<ParamsOf<M>, "cw
         const r = await raw(w, method, { cwd: w.cwd, ...(w.sessionId ? { sessionId: w.sessionId } : {}), ...params } as unknown as ParamsOf<M>);
         if (at !== epoch) throw new Gone();
         const rate = (r as { rate?: GhRate } | null)?.rate;
-        answered = Date.now();
+        // An answer of this computer's own (a view, a guide already written, Git's diff) says nothing of GitHub.
+        const reached = !LOCAL.has(method) && !(method === "github.prDiff" && (r as GhPrDiff).source === "local");
+        if (reached) answered = Date.now();
         batch(() => {
             if (rate) setGh("rate", rate);
-            if (gh.offline !== undefined) setGh("offline", undefined);
+            if (reached && gh.offline !== undefined) setGh("offline", undefined);
         });
         return r;
     } catch (e) {
@@ -190,6 +192,8 @@ async function call<M extends GhMethod>(method: M, params: Omit<ParamsOf<M>, "cw
         throw f;
     }
 }
+/** Calls answered without asking GitHub. */
+const LOCAL: ReadonlySet<GhMethod> = new Set<GhMethod>(["github.views", "github.saveView", "github.deleteView", "github.guide", "github.writeGuide", "github.cancelGuide", "github.prWatch", "github.signIn", "github.issueWorktree"]);
 /** A failure the page itself says, whichever read met it: on its own screen (signed out…) or in its banners (offline, the limit). False for any other. */
 function noted(f: Failure): boolean {
     if (f.code && BLOCKING.has(f.code)) setGh("block", f);
@@ -305,7 +309,7 @@ function heard(e: ServerEvent) {
         // base, says nothing of this one: the merge bases decide when both are known, else the base branches.
         const detail = gh.prs[key]?.detail;
         if (detail && e.head !== detail.head.sha) return;
-        const mine = guideBase(e.number);
+        const mine = guideBase(gh.prs[key]);
         if (e.mergeBase && mine.mergeBase ? e.mergeBase !== mine.mergeBase : e.baseRef && mine.baseRef ? e.baseRef !== mine.baseRef : false) return;
         setGh("prs", key, "guide", e.state);
     } else if (e.type === "github.auth") {
@@ -559,8 +563,7 @@ export async function checkLog(check: string): Promise<GhCheckLog> {
 // The review guide
 
 /** Which base a guide for the pull request on screen must be for: its base branch, and its merge base once the diff was read. */
-function guideBase(n: number): { baseRef?: string; mergeBase?: string } {
-    const s = prOf(n);
+function guideBase(s: PrState | undefined): { baseRef?: string; mergeBase?: string } {
     const d = s?.detail;
     if (!d) return {};
     // A retarget keeps the head and changes what it merges into: the merge base read before it says nothing now.
@@ -577,7 +580,7 @@ export async function loadGuide(n: number) {
     if (!s?.detail) return;
     const key = keyOf(gh.repo!, n);
     try {
-        const state = await call("github.guide", { ...repoParam(), number: n, head: s.detail.head.sha, ...guideBase(n) });
+        const state = await call("github.guide", { ...repoParam(), number: n, head: s.detail.head.sha, ...guideBase(s) });
         setGh("prs", key, "guide", state);
     } catch (e) {
         if (e instanceof Gone) return;
@@ -593,7 +596,7 @@ export async function writeGuide(n: number) {
     const was = s.guide;
     setGh("prs", key, "guide", { status: "writing", guide: was?.guide, stale: was?.stale, partial: [], startedAt: Date.now(), model: was?.model, modelName: was?.modelName });
     try {
-        const state = await call("github.writeGuide", { ...repoParam(), number: n, head: s.detail.head.sha, ...guideBase(n) });
+        const state = await call("github.writeGuide", { ...repoParam(), number: n, head: s.detail.head.sha, ...guideBase(s) });
         // Its events may have moved it on already: only an answer that says more than "writing" replaces them.
         if (state.status !== "writing" || gh.prs[key]?.guide?.status !== "writing") setGh("prs", key, "guide", state);
         else setGh("prs", key, "guide", (g) => ({ ...g!, startedAt: state.startedAt ?? g!.startedAt, model: state.model ?? g!.model, modelName: state.modelName ?? g!.modelName }));

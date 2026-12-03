@@ -755,23 +755,24 @@ function ToolRowContent(p: ToolRowProps) {
                     </span>
                     {/* Spaces between the parts, as find counts them ("Read src/a.ts"); a flex row doesn't draw them. */}
                     <span class={shines() ? "tool-verb wverb shimmer" : p.activity && isLive(p.tool) ? "tool-verb wverb" : "tool-verb"} data-find-skip={isLive(p.tool) || undefined}>{p.activity && isLive(p.tool) ? runningVerb(p.tool) : label().verb}<Show when={shines()}><Shine text={runningVerb(p.tool)} /></Show></span>{!isLive(p.tool) && " "}
-                    <Show when={label().arg}>
+                    {/* A pull request or an issue: its title opens it here (the row around it still opens the call). One the
+                        call didn't name (the branch's own) is named by its number, which find doesn't count. */}
+                    <Show when={github()}>
+                        {(to) => (
+                            <button
+                                class={`${target()} tool-target-plain tool-link`}
+                                data-find-skip={skip() || !label().arg || undefined}
+                                title={`Open ${to().kind === "pr" ? "pull request" : "issue"} #${to().number}`}
+                                onClick={(e) => (e.stopPropagation(), openOnGithub(to(), folds.sessionId))}
+                                onKeyDown={(e) => e.stopPropagation()}
+                            >
+                                {label().arg ?? `#${to().number}`}
+                            </button>
+                        )}
+                    </Show>
+                    <Show when={!github() && label().arg}>
                         {(arg) => (
                             <Switch fallback={<span class={`${target()} tool-target-plain`} data-find-skip={skip()}>{arg()}</span>}>
-                                {/* A pull request or an issue: its title opens it here (the row around it still opens the call). */}
-                                <Match when={github()}>
-                                    {(to) => (
-                                        <button
-                                            class={`${target()} tool-target-plain tool-link`}
-                                            data-find-skip={skip()}
-                                            title={`Open ${to().kind === "pr" ? "pull request" : "issue"} #${to().number}`}
-                                            onClick={(e) => (e.stopPropagation(), openOnGithub(to(), folds.sessionId))}
-                                            onKeyDown={(e) => e.stopPropagation()}
-                                        >
-                                            {arg()}
-                                        </button>
-                                    )}
-                                </Match>
                                 <Match when={targetKind(p.tool) === "path"}>
                                     <span class={target()} data-find-skip={skip()}><Path path={arg()} /></span>
                                 </Match>
@@ -781,7 +782,7 @@ function ToolRowContent(p: ToolRowProps) {
                             </Switch>
                         )}
                     </Show>
-                    {!isLive(p.tool) && label().arg && " "}
+                    {!isLive(p.tool) && (label().arg || github()) && " "}
                     <Show when={p.also?.length}>
                         <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
                     </Show>
@@ -1535,11 +1536,11 @@ function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
                         <button class="link-btn tool-open" data-find-skip onClick={() => openOnGithub(to(), folds.sessionId)}>
                             Review
                         </button>
-                        <Show when={/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/.exec(t().output ?? "")}>
+                        <Show when={to().url}>
                             {(url) => (
                                 <>
                                     {" · "}
-                                    <button class="link-btn tool-open" data-find-skip onClick={() => void openExternal(url()[0])}>
+                                    <button class="link-btn tool-open" data-find-skip onClick={() => void openExternal(url())}>
                                         Open
                                     </button>
                                 </>

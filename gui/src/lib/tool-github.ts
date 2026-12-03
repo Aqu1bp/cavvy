@@ -9,6 +9,8 @@ export interface ToolTarget {
     number: number;
     /** Named by a github.com link: maybe not one of the folder's repositories. */
     repo?: string;
+    /** One just made: its page on github.com, as the call's answer gives it. */
+    url?: string;
 }
 
 /** A number, `#12`, or a github.com link to one, as the tools take them. */
@@ -34,7 +36,12 @@ export function toolGithub(t: ToolBlock): ToolTarget | undefined {
     if (made && t.status !== "ok") return undefined;
     // The one it names; else the one its answer starts with ("#12 open": the branch's own, or the one just made).
     const named = made ? undefined : refOf(t.input?.[kind]);
-    const answered = /^#(\d{1,9})\b/.exec(t.summary ?? "");
-    const at = named ?? (answered && t.status === "ok" ? { number: Number(answered[1]) } : undefined);
-    return at && { kind, ...at };
+    if (named) return { kind, ...named };
+    const answered = t.status === "ok" && /^#(\d{1,9})\b/.exec(t.summary ?? "");
+    if (!answered) return undefined;
+    const number = Number(answered[1]);
+    // One just made is in the repository its answer links to (the push's, which needn't be the folder's first): the
+    // link with its number, not another a title may hold.
+    if (made) for (const m of (t.output ?? "").matchAll(/https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:pull|issues)\/(\d+)(?![\w/])/g)) if (Number(m[3]) === number) return { kind, number, repo: `${m[1]}/${m[2]}`, url: m[0] };
+    return { kind, number };
 }

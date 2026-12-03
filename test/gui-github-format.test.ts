@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { DiffLine, GhIssueFormField, GhThread } from "../src/github/types";
-import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, showSuggestions, threadText, took } from "../gui/src/lib/github-format";
+import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
 import { placeByLine, placedComments, placedId, sameAnchor, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
 
 describe("searches", () => {
@@ -97,13 +97,14 @@ describe("a read that failed", () => {
     test("says why; for GitHub's limit, when it refills", () => {
         const at = new Date(2026, 0, 5, 15, 40).getTime();
         expect(failureLine({ code: "network", message: "Couldn't reach GitHub." })).toBe("Couldn't reach GitHub.");
-        expect(failureLine({ code: "rate_limited", message: "GitHub's limit is used up for now.", retryAt: at })).toMatch(/^GitHub's limit is used up for now\. Updates resume at 3:40\s?PM\.$/);
+        expect(failureLine({ code: "rate_limited", message: "GitHub's limit is used up for now.", retryAt: at })).toBe(`GitHub's limit is used up for now. Updates resume at ${timeAt(at)}.`);
         expect(failureLine({ code: "rate_limited", message: "GitHub's limit is used up for now." })).toBe("GitHub's limit is used up for now.");
         expect(failureLine({ code: "not_found", message: "acme/app isn't on GitHub, or this account can't see it." })).toBe("acme/app isn't on GitHub, or this account can't see it.");
     });
 
     test("offline: the time is of the last answer, and isn't said when there was none", () => {
-        expect(offlineLine(new Date(2026, 0, 5, 15, 12).getTime())).toMatch(/^Couldn't reach GitHub\. Showing what was read at 3:12\s?PM\.$/);
+        const read = new Date(2026, 0, 5, 15, 12).getTime();
+        expect(offlineLine(read)).toBe(`Couldn't reach GitHub. Showing what was read at ${timeAt(read)}.`);
         expect(offlineLine(0)).toBe("Couldn't reach GitHub.");
     });
 });
