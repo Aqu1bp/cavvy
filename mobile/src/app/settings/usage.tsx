@@ -6,13 +6,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
-import { planLimitKey, type PlanLimits, type ProviderInfo, type UsageDays, type UsageSource, type UsageSummary, type UsageTotals } from "@shared/protocol";
+import { planLimitKey, type PlanLimits, type ProviderInfo, type UsageDays, type UsageSource, type UsageSummary } from "@shared/protocol";
 import { plural, tokens } from "../../../../gui/src/lib/format";
-import { meterOf, planTitle, windowTone } from "../../../../gui/src/lib/limits";
+import { meterOf, planTitle } from "../../../../gui/src/lib/limits";
 import { scopedSummary } from "../../../../gui/src/lib/rail-plans";
-import { byAccount, niceTop, pct, periodName, processed, share, sourceOf, SOURCES } from "../../../../gui/src/lib/usage";
-import { emptyText, liftsAt, rangeLabel, usd, windowCaption } from "../../../../gui/src/lib/usage-limits";
+import { axisTicks, byAccount, pct, periodName, processed, share, sourceOf, SOURCES, type AccountTotal } from "../../../../gui/src/lib/usage";
+import { emptyText, liftsAt, rangeLabel, usd } from "../../../../gui/src/lib/usage-limits";
+import { accountCountLabel, accountKind, accountName, accountPlanLine, amount, byProvider, costFigure, figure, limitRows, noCostToShow, showAccounts, SOURCE_NAMES as SHORT, unpricedModels, usageFootnote, type Metric } from "../../../../gui/src/lib/usage-view";
 import type { Machine } from "../../state/machine";
+import { usePlanLimits } from "../../settings/limits";
 import { wireLimits, withLimit } from "../../settings/plan-limits";
 import { errorText, keep, keptValue, useAway, useMachine, useOpen, useProviders } from "../../settings/data";
 import { Bar, Group, Heading, Note, Page, Quiet, Row, Tabs } from "../../settings/kit";
@@ -25,20 +27,14 @@ import { useNow } from "../../ui/useNow";
 import { usePalette, type Palette } from "../../ui/theme";
 import { Hourglass, RotateCcw } from "../../ui/icons";
 
-type Shown = "cost" | "tokens" | "limits";
-type Metric = "cost" | "tokens";
+type Shown = Metric | "limits";
 
 const RANGES: { value: string; label: string }[] = [1, 7, 30, 90].map((v) => ({ value: String(v), label: v === 1 ? "24h" : `${v}d` }));
-const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", plans: "Other plans", api: "API" };
 
 /** The sources' colours, the desktop's (data colours, never the accent). */
 const srcColor = (p: Palette, s: UsageSource) =>
     (p.scheme === "dark" ? { "claude-code": "#d95926", codex: "#3987e5", plans: p.fg3, api: "#199e70" } : { "claude-code": "#eb6834", codex: "#2a78d6", plans: p.fg3, api: "#1baf7a" })[s];
 
-const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
-/** "$X+" when part of it had no price, "—" when none did, "~$X" when part is at a guessed price. */
-const costFigure = (r: { cost: number; unknown: boolean; estimated?: boolean }) => (r.unknown && !r.cost ? "—" : `${r.estimated ? "~" : ""}${usd(r.cost)}${r.unknown ? "+" : ""}`);
-const figure = (r: Parameters<typeof amount>[0] & { unknown: boolean; estimated?: boolean }, m: Metric) => (m === "tokens" ? tokens(processed(r)) : costFigure(r));
 
 export default function Usage() {
     const { id } = useLocalSearchParams<{ id: string }>();
@@ -166,29 +162,49 @@ function Limits({ m, refresh }: { m: Machine; refresh: number }) {
                                 label={`${mt!.usingCredits ? "Limit reached · using credits" : "Limit reached"}${lifts ? ` · resets ${lifts}` : ""}`}
                             />
                         ) : null}
-                        {mt!.partly.length ? <Row icon={<Hourglass size={18} color={p.warn} />} label={scopedSummary(mt!.partly) ?? ""} /> : null}
-                        {mt!.windows.map((w, i) => {
-                            const tone = windowTone(w);
-                            const color = tone === "danger" ? p.danger : tone === "warn" ? p.warn : p.accent;
-                            const full = w.reached ? 100 : Math.max(0, Math.min(100, w.pct ?? 0));
-                            return (
-                                <View key={i} style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 10 }} accessible accessibilityLabel={`${w.label}, ${windowCaption(w)}`}>
-                                    <View style={{ flexDirection: "row", alignItems: "baseline", gap: 10 }}>
-                                        <T v="row" weight="600" style={{ flex: 1 }} numberOfLines={1}>
-                                            {w.label}
-                                        </T>
-                                        <T v="sub" tone={tone === "normal" ? "fg3" : tone} numberOfLines={1}>
-                                            {windowCaption(w)}
-                                        </T>
-                                    </View>
-                                    {w.pct !== undefined || w.reset || w.reached ? <Bar pct={w.reset ? 0 : full} color={color} /> : null}
-                                </View>
-                            );
-                        })}
+                        {mt!.partly.length ? <Row icon={<Hourglass size={18} color={p.warn} />} label={scopedSummary(mt!.partly, () => undefined) ?? ""} /> : null}
+                        {limitRows(mt!.windows).flatMap((r, i) => [
+                            ...(r.group
+                                ? [
+                                      <View key={`g${i}`} style={{ paddingHorizontal: 14, paddingTop: 14, paddingBottom: 2 }}>
+                                          <T v="label" tone="fg3" numberOfLines={1} accessibilityRole="header">
+                                              {r.group}
+                                          </T>
+                                      </View>,
+                                  ]
+                                : []),
+                            <LimitRow key={`w${i}`} r={r} />,
+                        ])}
                     </Group>
                 );
             })}
         </>
+    );
+}
+
+/** A limit window's row (lib/usage-view.ts limitRows): its name and how full, a bar, and when it resets. */
+function LimitRow({ r }: { r: ReturnType<typeof limitRows>[number] }) {
+    const p = usePalette();
+    const color = r.tone === "danger" ? p.danger : r.tone === "warn" ? p.warn : p.accent;
+    return (
+        <View style={{ paddingHorizontal: 14, paddingVertical: 12, gap: 8 }} accessible accessibilityLabel={[r.label, r.percent, r.reset].filter(Boolean).join(", ")}>
+            <View style={{ flexDirection: "row", alignItems: "baseline", gap: 10 }}>
+                <T v="row" weight="600" style={{ flex: 1 }} numberOfLines={2}>
+                    {r.label}
+                </T>
+                {r.percent ? (
+                    <T v="row" tone={r.tone === "normal" ? "fg2" : r.tone} numberOfLines={1} style={{ fontVariant: ["tabular-nums"] }}>
+                        {r.percent}
+                    </T>
+                ) : null}
+            </View>
+            <Bar pct={r.bar} color={color} />
+            {r.reset ? (
+                <T v="sub" tone="fg3" numberOfLines={1}>
+                    {r.reset}
+                </T>
+            ) : null}
+        </View>
     );
 }
 
@@ -243,7 +259,7 @@ function Summary({ m, days, metric, refresh, onLonger }: { m: Machine; days: Usa
             {data.waiting?.length && data.days === days ? <Note>Adding {data.waiting.join(", ")}…</Note> : null}
             {data.uncounted?.length ? <Note>Not counted: {data.uncounted.join(", ")}.</Note> : null}
             {data.rows.length ? (
-                <Dashboard data={data} metric={metric} providers={providers} />
+                <Dashboard m={m} data={data} metric={metric} providers={providers} />
             ) : (
                 <Group note={emptyText(data)}>{!data.truncated && data.days < 90 ? <Row label="Show the last 90 days" tone="accentText" onPress={onLonger} chevron={false} /> : null}</Group>
             )}
@@ -251,20 +267,15 @@ function Summary({ m, days, metric, refresh, onLonger }: { m: Machine; days: Usa
     );
 }
 
-function Dashboard({ data, metric: mt, providers }: { data: UsageSummary; metric: Metric; providers?: ProviderInfo[] }) {
+function Dashboard({ m, data, metric: mt, providers }: { m: Machine; data: UsageSummary; metric: Metric; providers?: ProviderInfo[] }) {
     const p = usePalette();
     const total = amount(data.totals, mt);
     const sources = data.sources.filter((s) => processed(s) > 0 || s.cost > 0);
-    const unpriced = [...new Set(data.rows.filter((r) => r.unknown).map((r) => r.model))];
+    const unpriced = unpricedModels(data.rows);
     const accounts = useMemo(() => byAccount(data.accounts), [data]);
+    const count = (s: UsageSource) => accounts.filter((a) => a.source === s).length;
     // Cost, and nothing used has a price: no figure, split or chart to draw.
-    if (mt === "cost" && data.totals.cost === 0 && data.totals.unknown) return <Note>No cost to show: no price is known for {unpriced.join(", ")}.</Note>;
-    const accountName = (a: (typeof accounts)[number]) =>
-        a.source === "api"
-            ? a.providerName
-            : (data.names?.[`${a.source}:${a.accountId}`] ??
-              providers?.find((x) => x.id === a.provider)?.agentCli?.accounts?.find((x) => x.id === a.accountId)?.name ??
-              (a.accountId === "default" ? "Default" : a.accountId));
+    if (noCostToShow(data.totals, mt)) return <Note>No cost to show.{unpriced.length ? ` No price is known for ${unpriced.join(", ")}.` : ""}</Note>;
     const byType: [string, number][] =
         mt === "tokens"
             ? [
@@ -281,7 +292,6 @@ function Dashboard({ data, metric: mt, providers }: { data: UsageSummary; metric
                   ...(data.totals.costByType.unallocated ? [["Unallocated", data.totals.costByType.unallocated] as [string, number]] : []),
               ];
     const rows = data.rows.slice().sort((a, b) => amount(b, mt) - amount(a, mt));
-    const several = SOURCES.some((s) => s !== "api" && accounts.filter((a) => a.source === s).length > 1) || accounts.some((a) => a.source !== "api" && a.accountId.includes("@"));
     return (
         <>
             <View style={{ paddingHorizontal: 20, paddingBottom: 18, gap: 6 }}>
@@ -307,29 +317,14 @@ function Dashboard({ data, metric: mt, providers }: { data: UsageSummary; metric
                         <Row
                             key={s.source}
                             icon={<View style={{ width: 10, height: 10, borderRadius: 3, backgroundColor: srcColor(p, s.source) }} />}
-                            label={s.label}
-                            detail={`${mt === "tokens" ? `${costFigure(s)} at API prices` : `${tokens(processed(s))} tokens`}, ${plural(s.sessions, "session")}`}
+                            label={SHORT[s.source]}
+                            detail={`${mt === "tokens" ? `${costFigure(s)} at API prices` : `${tokens(processed(s))} tokens`}, ${plural(s.sessions, "session")}${!byProvider(s.source) && count(s.source) > 1 ? `, ${plural(count(s.source), "account")}` : ""}`}
                             value={`${figure(s, mt)} · ${pct(amount(s, mt), total)}`}
                         />
                     ))}
                 </Group>
             ) : null}
-            {several ? (
-                <Group title="By account">
-                    {accounts
-                        .slice()
-                        .sort((a, b) => amount(b, mt) - amount(a, mt))
-                        .map((a) => (
-                            <Row
-                                key={`${a.source}:${a.accountId}:${a.provider}`}
-                                icon={<ProviderIcon id={a.source === "api" ? a.provider : a.source} name={SHORT[a.source]} size={18} />}
-                                label={accountName(a)}
-                                detail={a.source === "api" ? "API key" : SHORT[a.source]}
-                                value={`${figure(a, mt)} · ${pct(amount(a, mt), total)}`}
-                            />
-                        ))}
-                </Group>
-            ) : null}
+            {showAccounts(accounts) ? <Accounts m={m} accounts={accounts} names={data.names} metric={mt} total={total} providers={providers} /> : null}
             <Chart data={data} metric={mt} />
             <Group title="By token type">
                 {byType.map(([label, v]) => (
@@ -339,20 +334,12 @@ function Dashboard({ data, metric: mt, providers }: { data: UsageSummary; metric
             </Group>
             <Group
                 title="By model"
-                note={[
-                    "Costs are at API list prices, not what a plan bills.",
-                    data.totals.unknown ? "Costs leave out unpriced usage; the Tokens view includes it." : "",
-                    data.totals.estimated ? "~ marks a newer model priced like the one before it." : "",
-                    data.approxDated ? `Times are approximate for ${plural(data.approxDated, "older record")}.` : "",
-                    data.approxPriced ? `${plural(data.approxPriced, "record")} may be unpriced.` : "",
-                ]
-                    .filter(Boolean)
-                    .join(" ")}
+                note={usageFootnote(data).join("")}
             >
                 {rows.map((r) => (
                     <Row
                         key={`${r.provider}:${r.model}`}
-                        icon={<View style={{ width: 10, height: 10, borderRadius: 3, backgroundColor: srcColor(p, sourceOf(r.provider)) }} />}
+                        icon={<View style={{ width: 10, height: 10, borderRadius: 3, backgroundColor: srcColor(p, sourceOf(r.provider, r.plan)) }} />}
                         label={r.model}
                         detail={`${r.providerName}, ${r.plan ? "plan" : "API key"} · ${plural(r.sessions, "session")}`}
                         value={`${r.unknown && !r.cost && mt === "cost" ? "No price" : figure(r, mt)} · ${pct(amount(r, mt), total)}`}
@@ -363,15 +350,59 @@ function Dashboard({ data, metric: mt, providers }: { data: UsageSummary; metric
     );
 }
 
+/** What each account gave, a group per source (as the desktop's By account): its name, and its plan or what it is. */
+function Accounts({ m, accounts, names, metric: mt, total, providers }: { m: Machine; accounts: AccountTotal[]; names?: Record<string, string>; metric: Metric; total: number; providers?: ProviderInfo[] }) {
+    const now = useNow(60_000);
+    const limits = usePlanLimits(m);
+    const info = (a: AccountTotal) => providers?.find((x) => x.id === a.provider);
+    const name = (a: AccountTotal) => accountName(a, names, info(a)?.agentCli?.accounts?.find((x) => x.id === a.accountId));
+    const meta = (a: AccountTotal) => accountKind(a.source) ?? accountPlanLine(info(a), a.accountId, limits?.find((l) => l.provider === a.provider && l.accountId === a.accountId), now);
+    const groups = SOURCES.map((s) => ({ s, list: accounts.filter((a) => a.source === s).sort((x, y) => amount(y, mt) - amount(x, mt)) })).filter((g) => g.list.length);
+    return (
+        <>
+            <Heading>By account</Heading>
+            {groups.map((g) => (
+                <Group key={g.s} title={<Heading aside={accountCountLabel(g.s, g.list.length)}>{SHORT[g.s]}</Heading>}>
+                    {g.list.map((a) => (
+                        <Row
+                            key={`${a.source}:${a.accountId}:${a.provider}`}
+                            icon={<ProviderIcon id={byProvider(a.source) ? a.provider : a.source} name={byProvider(a.source) ? a.providerName : SHORT[a.source]} size={18} />}
+                            label={name(a)}
+                            detail={meta(a) || undefined}
+                            value={`${figure(a, mt)} · ${pct(amount(a, mt), total)}`}
+                        />
+                    ))}
+                </Group>
+            ))}
+        </>
+    );
+}
+
+/** How wide an axis label may be. */
+const AXIS_LABEL = 64;
+
+/** The axis's labels with room between them on a phone: one too close to the last kept is left out (a week's days, every other). */
+function spaced<T extends { i: number }>(ticks: T[], n: number, width: number): T[] {
+    let last = -Infinity;
+    return ticks.filter((t) => {
+        const x = ((t.i + 0.5) / n) * width;
+        if (x - last < AXIS_LABEL - 4) return false;
+        last = x;
+        return true;
+    });
+}
+
 /** A stacked bar per day or hour. The line on top reads the one tapped, else the busiest. */
 function Chart({ data, metric: mt }: { data: UsageSummary; metric: Metric }) {
     const p = usePalette();
     const [at, setAt] = useState<number>();
+    const [width, setWidth] = useState(0);
     const series = data.series;
     const n = series.length;
     const hourly = data.interval === "hour";
     const tot = (i: number) => amount(series[i]!, mt);
-    const top = niceTop(Math.max(0, ...series.map((_, i) => tot(i))));
+    // The busiest fills the height; the line on top gives the scale.
+    const top = Math.max(0, ...series.map((_, i) => tot(i))) || 1;
     const busiest = series.reduce((k, _, i) => (tot(i) > tot(k) ? i : k), 0);
     const shown = at ?? busiest;
     const b = series[shown];
@@ -423,13 +454,20 @@ function Chart({ data, metric: mt }: { data: UsageSummary; metric: Metric }) {
                         );
                     })}
                 </View>
-                <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                    <T v="tiny" tone="fg4">
-                        {periodName(series[0]!.at, hourly)}
-                    </T>
-                    <T v="tiny" tone="fg4">
-                        {f(top)} top
-                    </T>
+                {/* The periods the axis names (lib/usage.ts axisTicks), each under its bar. */}
+                <View style={{ height: 16 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+                    {width
+                        ? spaced(axisTicks(series, hourly), n, width).map((t) => {
+                              // Centred under its bar, kept inside the card at the ends.
+                              const x = Math.max(0, Math.min(width - AXIS_LABEL, ((t.i + 0.5) / n) * width - AXIS_LABEL / 2));
+                              const align = x === 0 ? "left" : x === width - AXIS_LABEL ? "right" : "center";
+                              return (
+                                  <T key={t.i} v="tiny" tone="fg4" numberOfLines={1} style={{ position: "absolute", width: AXIS_LABEL, left: x, textAlign: align }}>
+                                      {t.label}
+                                  </T>
+                              );
+                          })
+                        : null}
                 </View>
             </View>
         </Group>
