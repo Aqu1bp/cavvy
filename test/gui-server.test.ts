@@ -2533,13 +2533,21 @@ describe("using a plan through an installed CLI", () => {
 
     test("a CLI that isn't installed says how to get it", async () => {
         const c = await client();
+        // Nor in ~/.local/bin, where it's looked for too: this machine's own may have one.
+        const home = process.env.HOME;
         process.env.PATH = "/nonexistent";
-        expect((await claudeCode(c)).agentCli.installed).toBe(false);
-        await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
-        await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
-        await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
-        process.env.PATH = PATH;
-        c.close();
+        process.env.HOME = tempDir("cavvy-no-cli-home-");
+        try {
+            expect((await claudeCode(c)).agentCli.installed).toBe(false);
+            await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
+            await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
+            await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
+        } finally {
+            process.env.PATH = PATH;
+            if (home === undefined) delete process.env.HOME;
+            else process.env.HOME = home;
+            c.close();
+        }
     });
 });
 
