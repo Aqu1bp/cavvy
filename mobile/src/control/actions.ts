@@ -5,9 +5,10 @@
 import { Alert, Share } from "react-native";
 import { router } from "expo-router";
 import type { AccountInfo, SessionState, Turn } from "@shared/protocol";
+import { archivedLine, archivesIfUnused, keptLine } from "./archive-words";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { plural, wakeTime } from "../../../gui/src/lib/format";
-import { openSession, say, seedSession, toast, type OpenSession } from "../state/app";
+import { keyOf, letGo, openSession, say, seedSession, toast, type OpenSession } from "../state/app";
 import type { Machine } from "../state/machine";
 import { Store, useStore } from "../state/store";
 
@@ -174,11 +175,18 @@ export function accountDetail(a: AccountInfo): string {
 // Keeping it
 
 /**
- * Archive, as the desktop does: a session working in a managed worktree asks whether the worktree goes too (removing
- * it can't be undone; the branch stays). Anything else is archived at once, with Undo.
+ * Archive, with Undo. A machine that takes `removeWorktree: "ifUnused"` (hello feature "session.archive.ifUnused")
+ * removes the session's worktree with it when nothing in it would be lost, keeps it otherwise and says why: asked
+ * nothing, as the desktop removes an unused one without asking. Undo brings the session back, and its worktree as it
+ * opens (the machine makes it again). On an older machine, as before: a session working in a managed worktree asks
+ * whether the worktree goes too (removing it can't be undone; the branch stays).
  */
 /** `leave`: closes the sheet (or screen) it's from once it's going; the question, if any, is asked over it first. */
 export async function archiveSession(m: Machine, id: string, title?: string, leave?: () => void) {
+    if (archivesIfUnused(m.hello)) {
+        leave?.();
+        return archivedIfUnused(m, id);
+    }
     const offer = await m.call("session.archiveOffer", { id }).catch(() => undefined);
     const w = offer?.worktree;
     if (!w || !offer.removable) {
@@ -194,13 +202,12 @@ export async function archiveSession(m: Machine, id: string, title?: string, lea
     ]);
 }
 
-/** The toast for an archive whose worktree stays: the machine's reason, else that it stays. */
-export const keptLine = (reason: string | undefined) => (reason ? `Archived. ${reason}` : "Archived. Its worktree stays");
 
 async function archived(m: Machine, id: string, said: string, removeWorktree = false, deleteIgnored?: string) {
     try {
         const r = await m.call("session.archive", { id, archived: true, ...(removeWorktree ? { removeWorktree } : {}), ...(deleteIgnored ? { deleteIgnored } : {}) }, 120_000);
         if (r && !r.archived) return askIgnored(m, id, r.ignored, r.total, r.confirm);
+        if (r?.closed) letGo(keyOf(m.id, id));
         // Removal asked for and not done: why it stayed, in the machine's words.
         const text = r?.archived && removeWorktree ? (r.removed ? "Archived; worktree removed" : `Worktree kept: ${r.kept ?? "it couldn't be removed."}`) : said;
         say(text, "info", { label: "Undo", run: async () => void (await m.call("session.archive", { id, archived: false })) });
@@ -210,6 +217,17 @@ async function archived(m: Machine, id: string, said: string, removeWorktree = f
 }
 
 const removing = (m: Machine, id: string) => archived(m, id, "Archived", true);
+
+async function archivedIfUnused(m: Machine, id: string) {
+    try {
+        const r = await m.call("session.archive", { id, archived: true, removeWorktree: "ifUnused" }, 120_000);
+        // Closed by the machine to remove its worktree: the phone lets go of it too, so opening it again (after Undo) starts over.
+        if (r?.archived && r.closed) letGo(keyOf(m.id, id));
+        say(archivedLine(r), "info", { label: "Undo", run: async () => void (await m.call("session.archive", { id, archived: false })) });
+    } catch (e) {
+        say(errText(e, "Couldn't archive"), "error");
+    }
+}
 
 /** Files git ignores would go with the worktree: they're named, and go only when the user says. */
 function askIgnored(m: Machine, id: string, names: string[], total: number, confirm: string) {

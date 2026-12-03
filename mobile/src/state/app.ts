@@ -354,6 +354,12 @@ export function openSession(key: string): OpenSession | undefined {
     return s;
 }
 
+/** The machine closed it (to remove its worktree as it was archived): forgotten here, not closed again; opened again, it starts over. */
+export function letGo(key: string) {
+    warm.delete(key);
+    open.delete(key);
+}
+
 /** A session the phone already has (on screen, or kept from a moment ago), without asking the machine for it. */
 export const peekSession = (key: string): OpenSession | undefined => warm.get(key);
 
