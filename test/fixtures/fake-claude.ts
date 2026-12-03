@@ -1304,6 +1304,14 @@ async function turn(content: any[], uuid?: string) {
                 results.push(`(no ${tool})`);
                 continue;
             }
+            // Its PreToolUse hooks run for MCP tools too, as Claude Code's do.
+            const pre = await sdkHook("PreToolUse", { tool_name: tool, tool_input: c.args, tool_use_id: id });
+            const refused = pre.find((r) => r?.hookSpecificOutput?.permissionDecision === "deny");
+            if (refused) {
+                toolResult(id, String(refused.hookSpecificOutput.permissionDecisionReason ?? "Denied by a hook"), true);
+                results.push(`(hook denied ${tool})`);
+                continue;
+            }
             // Its policy for the server's tools: always_allow runs without asking.
             if (!s.allowed.has(c.tool)) {
                 const r = await ask(tool, c.args, id);

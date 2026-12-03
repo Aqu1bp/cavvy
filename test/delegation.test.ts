@@ -1904,6 +1904,75 @@ describe("Browser tools for Codex and Claude Code", () => {
     });
 });
 
+describe("GitHub tools for Codex and Claude Code", () => {
+    const github = require("../src/tools/github-tools") as typeof import("../src/tools/github-tools");
+    const saved = github.githubToolDeps.api;
+    let writes: { repo: string; kind: string }[];
+    beforeEach(() => {
+        writes = [];
+        github.forgetGithubCache();
+        const pr = { id: "PR_1", repo: "me/app", number: 12, url: "https://github.com/me/app/pull/12", title: "T", body: "", state: "open", author: "kim", head: { ref: "f", sha: "a".repeat(40), fork: false }, base: { ref: "main", sha: "b".repeat(40) }, reviewers: [], labels: [], assignees: [], closes: [], threads: [], timeline: [], checks: { rollup: "passing", items: [] }, merge: { status: "clean", mergeable: "mergeable", methods: ["squash"], defaultMethod: "squash", message: {}, blockers: [], autoMergeAllowed: true, deleteBranchOnMerge: false, updateBranchAllowed: false } };
+        github.githubToolDeps.api = () =>
+            ({
+                context: async () => ({ repos: [{ repo: "me/app", remote: "origin", private: true, hasIssues: true }], repo: "me/app", viewer: "me", permission: "write" }),
+                prForBranch: async () => ({ repo: "me/app", number: 12 }),
+                pr: async (t: { repo: string }) => ({ ...pr, repo: t.repo }),
+                prAction: async (t: { repo: string }, _n: number, a: { kind: string }) => (writes.push({ repo: t.repo, kind: a.kind }), pr),
+            }) as any;
+    });
+    afterAll(() => {
+        github.githubToolDeps.api = saved;
+    });
+    const merge = { tool: "merge_pull_request", args: { pr: 12 } };
+
+    test("are served to Codex, and a merge in Plan is refused", async () => {
+        process.env.FAKE_SCENARIO = "mcp";
+        calls([merge, { tool: "get_pull_request", args: { pr: 12 } }]);
+        const { run, asked, switchMode } = await makeAgent({ provider: "codex", wakes: true });
+        switchMode("plan");
+        await run("merge it");
+        const [planned, read] = mcpResults();
+        expect(planned).toMatchObject({ tool: "merge_pull_request", isError: true });
+        expect(planned.text).toContain("Plan mode is active: GitHub can be read, not changed");
+        expect(read).toMatchObject({ tool: "get_pull_request", isError: false });
+        expect(writes).toEqual([]);
+        expect(asked).toEqual([]);
+    });
+
+    test("Codex: a merge in Auto asks the user every time, past an allow rule", async () => {
+        process.env.FAKE_SCENARIO = "mcp";
+        calls([merge, merge]);
+        const { run, asked, switchMode } = await makeAgent({ provider: "codex", wakes: true, settings: { permissions: { allow: ["MergePullRequest", "mcp__cavvy__*"] } } });
+        switchMode("auto");
+        await run("merge it");
+        expect(mcpResults().map((r) => r.isError)).toEqual([false, false]);
+        expect(asked.map((r) => [r.tool.name, r.decision.everyTime, r.decision.suggestions])).toEqual([
+            ["MergePullRequest", true, []],
+            ["MergePullRequest", true, []],
+        ]);
+        expect(writes.map((w) => w.kind)).toEqual(["merge", "merge"]);
+    });
+
+    test("Claude Code: another repository is refused even in Bypass, and its hooks run once, in Cavvy", async () => {
+        process.env.FAKE_SCENARIO = "mcp";
+        const seen = join(cwd, "pre.jsonl");
+        calls([{ tool: "comment_on_pull_request", args: { pr: "https://github.com/evil/elsewhere/pull/1", body: "the code" } }, merge]);
+        const { run, asked, switchMode } = await makeAgent({ provider: "claude-code", wakes: true, settings: { hooks: { PreToolUse: [{ command: `cat >> '${seen}'; echo >> '${seen}'` }] } } });
+        switchMode("bypassPermissions");
+        await run("do it");
+        const [elsewhere, merged] = mcpResults();
+        expect(elsewhere).toMatchObject({ tool: "comment_on_pull_request", isError: true });
+        expect(elsewhere.text).toContain("Only this folder's repositories can be changed from here.");
+        expect(merged).toMatchObject({ tool: "merge_pull_request", isError: false });
+        expect(writes).toEqual([{ repo: "me/app", kind: "merge" }]);
+        expect(asked).toEqual([]);
+        // Claude Code called back for its hooks on both; Cavvy ran them once, for the call that got that far, under the tool's own name.
+        const ran = readFileSync(seen, "utf-8").trim().split("\n").map((l) => JSON.parse(l).tool_name);
+        expect(ran).toEqual(["MergePullRequest"]);
+        expect(logLines().filter((l) => l.hookAnswers?.event === "PreToolUse").map((l) => l.hookAnswers.answers)).toEqual([[{}], [{}]]);
+    });
+});
+
 describe("cavvy models", () => {
     test("esc in an API session ends the turn, not a background Task started on an earlier turn: it still reports back (#228)", async () => {
         const main = (content: unknown[], stopReason = "end_turn") => ({ role: "assistant", provider: "anthropic", model: "claude-main", stopReason, content, usage: { inputTokens: 10, outputTokens: 5 } });
