@@ -250,6 +250,8 @@ describe("review threads on a diff's lines", () => {
         expect(readsThere(thread("1", { line: 12, startLine: 11, diffHunk: hunk }), lines)).toBe(true);
         const above: DiffLine[] = [{ t: "add", text: "other", b: 11 }, { t: "add", text: "d", b: 12 }];
         expect(readsThere(thread("1", { line: 12, startLine: 11, diffHunk: hunk }), above)).toBe(false);
+        // From a removed line to an added one: one side's lines don't tell it, so it waits for its own version.
+        expect(readsThere(thread("1", { line: 12, startLine: 11, startSide: "old", diffHunk: hunk }), lines)).toBe(false);
         // Not among these lines (its hunks not read), or outdated with no line: not here.
         expect(readsThere(thread("1", { line: 12, diffHunk: hunk }), [])).toBe(false);
         expect(readsThere(thread("1", { line: undefined, diffHunk: hunk }), lines)).toBe(false);

@@ -425,7 +425,7 @@ export function Files(p: {
      * hidden that still holds: what's left changed is changed in GitHub's diff too, and its context lies within the
      * same lines of it.
      */
-    const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all";
+    const commentable = () => !view.readOnly() && pr().viewer.canComment && range().kind === "all" && got.latest?.asked.all === true;
     /** The version the lines on screen are of: the diff as drawn, which trails `head()` while a newer one is read. */
     const drawnHead = () => diff()?.head ?? head();
     const send = (d: Omit<LocalDraft, "id" | "status" | "error" | "stale" | "head"> & { id?: string }) => sendLocal(view, key, drawnHead(), d);
@@ -596,6 +596,9 @@ export function Files(p: {
                                 b.onCancel();
                             }}
                             onSend={(body, now) => {
+                                // Only the whole diff's lines are numbered as GitHub takes them (another range was chosen
+                                // with the box open, and its diff isn't here yet): what's typed stays, with why.
+                                if (!commentable()) throw new Error("Choose All changes to comment on lines.");
                                 // The lines as picked now: a pick can be widened while the box is open.
                                 const spot = spotOf(b.lines as DiffLine[]);
                                 if (spot) send({ path, subject: "line", ...spot, picked: pickedOf(b.lines as DiffLine[]), body, now });
@@ -879,7 +882,7 @@ export function Files(p: {
                     <div ref={listEl} class="rv-list">
                         {/* Another version's files are new cards: none keeps the last one's lines on screen while its
                             own are read, where a comment would be numbered from the wrong one. */}
-                        <Show when={`${drawnHead()} ${range().kind === "commit" ? (range() as { sha: string }).sha : range().kind}`} keyed>
+                        <Show when={got.latest?.of ?? drawnHead()} keyed>
                             {(_head) => <For each={madeKeys()}>{(k) => card(k)}</For>}
                         </Show>
                     </div>

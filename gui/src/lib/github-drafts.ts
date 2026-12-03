@@ -116,7 +116,8 @@ export function placedComments(path: string, threads: readonly GhThread[], local
  */
 export function readsThere(t: GhThread, lines: readonly DiffLine[]): boolean {
     const own = threadText(t);
-    if (t.line === undefined || !own.length) return false;
+    // (One that starts on a removed line and ends on an added one isn't told by one side's lines: it waits.)
+    if (t.line === undefined || !own.length || (t.startSide !== undefined && t.startSide !== t.side)) return false;
     // Its whole span, each line by its own number on its side: all here, and reading the same.
     return own.every((text, i) => {
         const at = indexOf(lines, t.side, t.line! - (own.length - 1 - i));
