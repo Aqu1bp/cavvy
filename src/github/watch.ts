@@ -140,10 +140,11 @@ export class PrWatches {
         } catch (e) {
             if (this.watches.get(key) !== w || w.stop.signal.aborted) return;
             const code = isGhError(e) ? e.code : "gh";
+            const error = { code, message: isGhError(e) ? e.message : "GitHub couldn't be read.", ...(isGhError(e) && e.retryAt ? { retryAt: e.retryAt } : {}) };
+            // Kept as it is now, for a window that joins; those showing it hear only of another kind.
+            w.failure = error;
             if (w.failedWith !== code) {
                 w.failedWith = code;
-                const error = { code, message: isGhError(e) ? e.message : "GitHub couldn't be read.", ...(isGhError(e) && e.retryAt ? { retryAt: e.retryAt } : {}) };
-                w.failure = error;
                 for (const [window, at] of w.windows) this.d.failed?.(window, { cwd: at, repo: w.repo, number: w.number, error });
             }
             // Gone, or no longer visible: nothing more to read.

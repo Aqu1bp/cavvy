@@ -92,15 +92,15 @@ test("the base branch's required checks that haven't reported are expected; appr
         pr.latestOpinionatedReviews = { nodes: [{ author: { login: "kim" }, state: "APPROVED" }] };
     };
     const d = detail("pr-1.json", rules);
-    // lint reported (failing) and is now required; build and deploy haven't reported.
+    // build and deploy haven't reported; lint has, and whether it's required stays GitHub's to say.
     expect(d.checks.items.map((c) => [c.name, c.status, c.required, c.expected ?? false])).toEqual([
-        ["lint", "failure", true, false],
+        ["lint", "failure", false, false],
         ["build", "pending", true, true],
         ["deploy", "pending", true, true],
         ["slow", "pending", false, false],
         ["check", "success", false, false],
     ]);
-    expect(d.merge.blockers).toEqual(["review_required", "checks_failing"]);
+    expect(d.merge.blockers).toEqual(["review_required", "checks_pending"]);
     // Two required, one given.
     expect(d.merge.reviewsNeeded).toBe(1);
     // Only an open pull request expects anything.

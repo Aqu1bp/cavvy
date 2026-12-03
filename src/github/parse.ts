@@ -304,11 +304,8 @@ export function checksOf(rollup: any, contexts: any[], o: { canRerun: boolean; m
     const requiring = new Set(runs.filter((r) => r.check.required && r.group).map((r) => r.group));
     const requiredOpen = current.some((r) => r.open && requiring.has(r.group));
     const items = [...out, ...current.map((r) => r.check)];
-    for (const name of o.required ?? []) {
-        const had = items.filter((c) => c.name === name);
-        if (had.length) for (const c of had) c.required = true;
-        else items.push({ id: `expected:${name}`, name, status: "pending", required: true, expected: true });
-    }
+    // Whether a reported check is required is GitHub's to say (isRequired: it knows which app a rule names).
+    for (const name of o.required ?? []) if (!items.some((c) => c.name === name)) items.push({ id: `expected:${name}`, name, status: "pending", required: true, expected: true });
     const rank = (c: GhCheck) => (checkFailed(c) ? 0 : c.status === "pending" ? 1 : 2);
     items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     let rollupState = rollupOf(rollup?.state);
