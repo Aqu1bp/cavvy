@@ -531,12 +531,15 @@ export async function prAction(n: number, action: GhPrAction, repo = gh.repo!): 
     const told = settledPr(detail, action);
     putPr(told);
     // GitHub hadn't caught up with the change when it was read: read again once it has.
-    if (told !== detail && repo === gh.repo) again(() => quiet(loadPr(n)));
+    if (told !== detail) again(repo, () => quiet(loadPr(n)));
     if (LISTED.has(action.kind)) touchLists();
     return told;
 }
-/** A moment for GitHub to catch up, then `read`: once, and only after an answer that lagged. */
-const again = (read: () => void) => void setTimeout(read, 3000);
+/** A moment for GitHub to catch up, then `read`, if the page is still on that folder and repository: once, and only after an answer that lagged. */
+const again = (repo: string, read: () => void) => {
+    const at = epoch;
+    setTimeout(() => at === epoch && gh.repo === repo && read(), 3000);
+};
 /** What changes a list's row. */
 const LISTED = new Set<string>(["merge", "state", "draftState", "edit", "labels", "submitReview", "reviewers", "autoMerge", "queue", "comment", "assignees", "milestone"]);
 
@@ -658,7 +661,7 @@ export async function issueAction(n: number, action: GhIssueAction, repo = gh.re
     const detail = await call("github.issueAction", { repo, number: n, action });
     const told = settledIssue(detail, action);
     putIssue(told);
-    if (told !== detail && repo === gh.repo) again(() => quiet(loadIssue(n)));
+    if (told !== detail) again(repo, () => quiet(loadIssue(n)));
     if (action.kind !== "react" && action.kind !== "editComment" && action.kind !== "deleteComment") touchLists();
     return told;
 }

@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import type { DiffLine, GhIssueDetail, GhIssueFormField, GhPrDetail, GhThread } from "../src/github/types";
 import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, settledIssue, settledPr, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
-import { findLines, pickedOf, placeByLine, placedComments, placedId, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
+import { findLines, pickedOf, placeByLine, placedComments, placedId, readsThere, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
 
 describe("an answer read right after a change, when GitHub hasn't caught up", () => {
     const comment = (id: string, pending?: boolean) => ({ id, author: "me", body: "x", ...(pending ? { pending } : {}) });
@@ -241,14 +241,18 @@ describe("review threads on a diff's lines", () => {
         expect(findLines([{ t: "add", text: "}" }], braces, 9)).toBeUndefined();
     });
 
-    test("on an older version than the threads are numbered for, a thread is drawn only where it still reads the same", () => {
+    test("on an older version than the threads are numbered for, a thread is drawn only where its lines still read as its own", () => {
         const hunk = "@@ -10,3 +10,4 @@\n a\n-b\n+c\n+d";
-        const here = thread("1", { line: 12, diffHunk: hunk });
-        expect(placedComments("src/a.ts", [here], [], lines).map((c) => c.id)).toEqual(["t:1"]);
+        expect(readsThere(thread("1", { line: 12, diffHunk: hunk }), lines)).toBe(true);
         // GitHub moved it to 13 on the newest version: line 13 here is other code, so it waits for that version.
-        expect(placedComments("src/a.ts", [thread("1", { line: 13, diffHunk: hunk })], [], lines)).toEqual([]);
-        // The version on screen is the one they're numbered for: placed by number, as ever.
-        expect(placedComments("src/a.ts", [thread("1", { line: 13, diffHunk: hunk })], []).map((c) => c.id)).toEqual(["t:1"]);
+        expect(readsThere(thread("1", { line: 13, diffHunk: hunk }), lines)).toBe(false);
+        // Several lines: all of them, not only the last.
+        expect(readsThere(thread("1", { line: 12, startLine: 11, diffHunk: hunk }), lines)).toBe(true);
+        const above: DiffLine[] = [{ t: "add", text: "other", b: 11 }, { t: "add", text: "d", b: 12 }];
+        expect(readsThere(thread("1", { line: 12, startLine: 11, diffHunk: hunk }), above)).toBe(false);
+        // Not among these lines (its hunks not read), or outdated with no line: not here.
+        expect(readsThere(thread("1", { line: 12, diffHunk: hunk }), [])).toBe(false);
+        expect(readsThere(thread("1", { line: undefined, diffHunk: hunk }), lines)).toBe(false);
     });
 
     test("a file's count is its threads still open", () => {

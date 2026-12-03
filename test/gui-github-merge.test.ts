@@ -166,18 +166,7 @@ describe("the Merge dialog", () => {
         // A fork's branch isn't this repository's to delete; one already gone has nothing to delete.
         expect(deleteBranchChoice(await pr(118)).shown).toBe(false);
         expect(deleteBranchChoice({ ...d, head: { ...d.head, deleted: true } }).shown).toBe(false);
-    });
-
-    test("blocked with required checks still to report is waiting on them, with Merge when ready", async () => {
-        const d = await pr(128);
-        d.merge.blockers = ["blocked"];
-        d.checks.items = [{ ...d.checks.items[0]!, name: "check", status: "pending", required: true, expected: true }];
-        const box = mergeBox(d);
-        expect(box.headline).toBe("Waiting on 1 check");
-        expect(box.checks.map((c) => c.name)).toEqual(["check"]);
-        expect(box.offers.map((x) => x.kind)).toContain("auto");
-        // Blocked for something else too, or with nothing pending: as GitHub says it.
-        d.checks.items = [];
-        expect(mergeBox(d).headline).toBe("Blocked by the repository's rules");
+        // Never the default branch, even where the repository deletes merged branches itself.
+        expect(deleteBranchChoice({ ...d, head: { ...d.head, ref: "main" }, merge: { ...d.merge, deleteBranchOnMerge: true } }, { defaultBranch: "main" }).shown).toBe(false);
     });
 });

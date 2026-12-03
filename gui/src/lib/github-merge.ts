@@ -159,13 +159,6 @@ export function mergeBox(pr: GhPrDetail, o: { archived?: boolean } = {}): MergeB
             tone = "muted";
             break;
         case "blocked":
-            // Blocked for nothing GitHub names, with required checks still to report (one expected that hasn't
-            // started on this head): it's waiting on them.
-            if (required.pending.length && blockers.length === 1) {
-                checks = required.pending;
-                offers.push(...autoOffer(), ...admin());
-                return { headline: blockerLine("checks_pending", pr, required), tone, lines: (stackLines(), lines), checks, offers };
-            }
             offers.push({ kind: "github" }, ...admin());
             break;
     }
@@ -215,9 +208,9 @@ export const METHOD: Record<GhMergeMethod, { menu: string; confirm: string }> = 
  * A branch a rule protects is kept, and the merge says so.
  */
 export function deleteBranchChoice(pr: GhPrDetail, o: { defaultBranch?: string } = {}): { shown: boolean; checked: boolean; fixed: boolean } {
-    if (pr.head.fork || pr.head.deleted) return { shown: false, checked: false, fixed: false };
+    if (pr.head.fork || pr.head.deleted || pr.head.ref === o.defaultBranch) return { shown: false, checked: false, fixed: false };
     if (pr.merge.deleteBranchOnMerge) return { shown: true, checked: true, fixed: true };
     const pushes = pr.viewer.permission === "admin" || pr.viewer.permission === "maintain" || pr.viewer.permission === "write";
-    const may = pr.viewer.canDeleteHeadRef || (pushes && pr.head.ref !== o.defaultBranch);
+    const may = pr.viewer.canDeleteHeadRef || pushes;
     return { shown: may, checked: may, fixed: false };
 }

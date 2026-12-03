@@ -52,13 +52,14 @@ export function Picker<T>(p: PickerProps<T>) {
     let entered: string | undefined;
     createEffect(() => {
         const f = found();
-        if (entered === undefined || found.loading || f?.of !== entered) return;
+        if (entered === undefined || !p.open || found.loading || f?.of !== entered) return;
         entered = undefined;
         const t = f.items[0];
         if (t) void choose(t);
     });
     createEffect(
         on(() => p.open, (o) => {
+            entered = undefined;
             if (!o) return;
             setQ("");
             setAsked("");

@@ -94,11 +94,10 @@ function placedAt(id: string, path: string, spot: DraftSpot): ReviewComment | un
  * A file's threads and local comments as the viewer's comments: those on lines of the diff as it is now. A thread
  * on the file itself, and one whose lines changed since (outdated), have no line to sit under.
  */
-export function placedComments(path: string, threads: readonly GhThread[], locals: readonly LocalDraft[], older?: readonly DiffLine[]): ReviewComment[] {
+export function placedComments(path: string, threads: readonly GhThread[], locals: readonly LocalDraft[]): ReviewComment[] {
     const out: ReviewComment[] = [];
     for (const t of threads) {
         if (t.path !== path || t.subject !== "line" || t.outdated || t.line === undefined) continue;
-        if (older && !readsThere(t, older)) continue;
         const c = placedAt(THREAD + t.id, path, { line: t.line, side: t.side, startLine: t.startLine, startSide: t.startSide });
         if (c) out.push(c);
     }
@@ -111,14 +110,17 @@ export function placedComments(path: string, threads: readonly GhThread[], local
 }
 
 /**
- * `older`: the lines on screen are an earlier version's than the threads are numbered for (new commits not shown
- * yet). A thread is drawn there only where its number still names its own line: one GitHub moved waits for the
- * version it's numbered on.
+ * Whether a thread's lines read here as they do where it's numbered: asked when the lines on screen are an earlier
+ * version's than the threads are numbered for (new commits not shown yet). One GitHub moved, or whose lines
+ * changed, waits for the version it's numbered on.
  */
-function readsThere(t: GhThread, lines: readonly DiffLine[]): boolean {
-    const at = indexOf(lines, t.side, t.line!);
-    const own = threadText(t).at(-1);
-    return at >= 0 && own !== undefined && lines[at]!.text === own;
+export function readsThere(t: GhThread, lines: readonly DiffLine[]): boolean {
+    const at = t.line === undefined ? -1 : indexOf(lines, t.side, t.line);
+    const own = threadText(t);
+    if (at < 0 || !own.length) return false;
+    // Its whole span, up from its last line, on its side of the diff.
+    const side = lines.slice(0, at + 1).filter((l) => (t.side === "old" ? l.t !== "add" : l.t !== "del"));
+    return own.every((text, i) => side[side.length - own.length + i]?.text === text);
 }
 
 /** The same comments in the same places: the viewer keeps its cards (and what's typed in them) as they are. */

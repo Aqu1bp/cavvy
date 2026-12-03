@@ -67,7 +67,7 @@ export function Guide(p: {
     createEffect(on(() => `${view.pr().head.sha} ${view.pr().base.ref}`, () => void loadGuide(view.number)));
     // No model to write one with: asked again when the models change (one connected in Settings), and on the way
     // back from Settings.
-    createEffect(on([() => app.models, settingsTab], () => state()?.error?.code === "no_model" && !settingsTab() && void loadGuide(view.number), { defer: true }));
+    createEffect(on([() => app.models.map((g) => g.models.length).join(), settingsTab], () => state()?.error?.code === "no_model" && !settingsTab() && void loadGuide(view.number), { defer: true }));
     const guide = () => state()?.guide;
     const writing = () => state()?.status === "writing";
     /** The stops on screen: the guide's, or those written so far. */
