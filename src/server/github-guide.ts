@@ -6,7 +6,7 @@ import { readFile, stat } from "fs/promises";
 import { dirname, join } from "path";
 import { agentCli } from "../backends/defs";
 import type { GuideHost, GuideModel, GuideRpc, MakeGuideRpc } from "../github/guide-contract";
-import { DiffIndex, GUIDE_BUDGET, GUIDE_FILE_CAP, GUIDE_MAX_TOKENS, notWritten, GUIDE_SYSTEM, GuideLineReader, guidePrompt, parseGitattributes, selectInput, type GuideLine } from "../github/guide";
+import { DiffIndex, GUIDE_BUDGET, GUIDE_FILE_CAP, GUIDE_MAX_TOKENS, LINE_CAP, notWritten, GUIDE_SYSTEM, GuideLineReader, guidePrompt, parseGitattributes, selectInput, type GuideLine } from "../github/guide";
 import { GuideStore } from "../github/guide-store";
 import type { GhGuide, GhGuideState, GhGuideStop, GhPrFile, GhTarget } from "../github/types";
 
@@ -276,7 +276,7 @@ class GuideWriter implements GuideRpc {
         const want = written.filter((f) => f.deferred && !f.hunks.length).sort((a, b) => a.added + a.removed - (b.added + b.removed));
         if (!want.length) return files;
         // What the files already here will take of the budget, each at most its cap.
-        let left = GUIDE_BUDGET - written.reduce((n, f) => n + Math.min(GUIDE_FILE_CAP, f.hunks.reduce((m, h) => m + h.lines.reduce((k, l) => k + l.text.length + 8, 0), 0)), 0);
+        let left = GUIDE_BUDGET - written.reduce((n, f) => n + Math.min(GUIDE_FILE_CAP, f.hunks.reduce((m, h) => m + h.lines.reduce((k, l) => k + Math.min(l.text.length, LINE_CAP) + 8, 0), 0)), 0);
         const got = new Map<string, GhPrFile>();
         for (const f of want) {
             // About 60 characters a changed line, with its context.

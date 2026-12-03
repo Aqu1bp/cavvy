@@ -14,7 +14,7 @@ export const GUIDE_FILE_CAP = 20_000;
 /** The request's output cap, thinking included. */
 export const GUIDE_MAX_TOKENS = 10_000;
 /** A line longer than this (minified code in a file not named as such) is cut. */
-const LINE_CAP = 400;
+export const LINE_CAP = 400;
 const BODY_CAP = 8_000;
 const COMMITS_CAP = 100;
 
@@ -227,7 +227,7 @@ export function selectInput(files: GhPrFile[], rules: AttrRule[] = [], budget = 
             e.skip = "budget";
             continue;
         }
-        const { text, cut } = fileText(e.file, Math.min(share, left - 2));
+        const { text, cut } = fileText(e.file, Math.min(share, left) - 2);
         texts.set(e.file.path, text);
         if (cut) e.cut = true;
         left -= text.length + 2;
@@ -261,7 +261,7 @@ export function guidePrompt(pr: Pick<GhPrDetail, "repo" | "number" | "title" | "
     const body = whole.length > BODY_CAP ? `${whole.slice(0, BODY_CAP)}\n(the rest of the description is left out)` : whole;
     const parts = [
         redact(`Pull request #${pr.number} in ${pr.repo}, by @${pr.author}: ${pr.head.ref} into ${pr.base.ref}.`),
-        untrusted(`title and description of #${pr.number} by ${pr.author}`, `${redact(pr.title)}\n\n${body || "(no description)"}`),
+        untrusted(redact(`title and description of #${pr.number} by ${pr.author}`), `${redact(pr.title)}\n\n${body || "(no description)"}`),
     ];
     if (commits.length) {
         const shown = commits.slice(-COMMITS_CAP);
