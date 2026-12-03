@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { component, node, renderer, text } from "../helpers/gui-render";
 import { boundary } from "../helpers/render-boundary";
-import { basename, firstChangedLine, plural, tildify } from "../../gui/src/lib/format";
+import { basename, plural, tildify } from "../../gui/src/lib/format";
 import * as turnPlaces from "../../gui/src/lib/turn-places";
 import { agentProvider } from "../../gui/src/lib/agent-marks";
-import { editInFolder } from "../../gui/src/lib/edit-folder";
+import * as turnCard from "../../gui/src/lib/turn-card";
 
 // The real ChangesCard (compiled from TurnView.tsx); only the server call and leaf widgets are stubbed.
 const source = readFileSync(new URL("../../gui/src/components/TurnView.tsx", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
@@ -35,10 +35,10 @@ const fetchGitChanges = async (...args: unknown[]) => {
 };
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
-    RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview() {}, openInEditor() {},
+    RenderBoundary: boundary(), fetchGitChanges, plural, basename, tildify, openReview() {}, openInEditor() {},
     openWorktreeReview: (...args: unknown[]) => void worktreeReviews.push(args),
     handleFor: () => { handleVersion(); return { epoch: handleEpoch() }; }, sessionReadReady: () => true, handleVersion, gitRefreshGen, prefs,
-    ...turnPlaces, agentProvider, editInFolder, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
+    ...turnPlaces, ...turnCard, agentProvider, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
     // The card's "+a −d" (blocks/DiffView.tsx Counts): only the sides that changed.
     Counts: (p: { added?: number; removed?: number }) => { const n = node("counts"); n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); return n; },
     // The design's "+a −d" (blocks/Activity.tsx Stat), as Counts above.
