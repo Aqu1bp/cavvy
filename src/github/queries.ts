@@ -63,6 +63,14 @@ const ISSUE_TIMELINE_ITEM = `__typename
   ... on MarkedAsDuplicateEvent { actor { login } createdAt canonical { ... on Issue { number } ... on PullRequest { number } } }
   ... on ConnectedEvent { actor { login } createdAt subject { ... on PullRequest { number } ... on Issue { number } } }`;
 
+/**
+ * What the base branch asks of a pull request: its protection (read by those who may), the viewer's own rule, and
+ * its rulesets: the checks that must report and how many approvals.
+ */
+const BASE_RULES = `branchProtectionRule { requiredStatusCheckContexts requiredApprovingReviewCount }
+  refUpdateRule { requiredStatusCheckContexts requiredApprovingReviewCount }
+  rules(first: 50) { nodes { parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } ... on PullRequestParameters { requiredApprovingReviewCount } } } }`;
+
 const STACK_PR = "number title state isDraft headRefName baseRefName";
 
 /** The repositories the folder's remotes point at: each as `r<i>`. */
@@ -126,6 +134,7 @@ export const PR_DETAIL = `query($owner: String!, $name: String!, $number: Int!) 
       author { login } mergedBy { login }
       headRefName headRefOid isCrossRepository maintainerCanModify headRef { id } headRepository { nameWithOwner }
       baseRefName baseRefOid
+      baseRef { ${BASE_RULES} }
       additions deletions changedFiles commits { totalCount }
       ${LABELS} assignees(first: 20) { nodes { login name } } ${MILESTONE} ${REACTIONS}
       closingIssuesReferences(first: 20) { nodes { number title state url } }

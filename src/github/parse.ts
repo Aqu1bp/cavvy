@@ -99,6 +99,21 @@ export function commentOf(c: any): GhComment {
     };
 }
 
+/** Why the viewer can't change it (viewerCannotUpdateReasons), each as the line the window shows; GitHub's others are left out. */
+const CANNOT_UPDATE: Record<string, string> = {
+    ARCHIVED: "This repository is archived.",
+    INSUFFICIENT_ACCESS: "Only its author or people with write access can change this.",
+    LOCKED: "This conversation is locked.",
+    LOGIN_REQUIRED: "Sign in to GitHub to change this.",
+    MAINTENANCE: "GitHub is under maintenance. Try again later.",
+    VERIFIED_EMAIL_REQUIRED: "Your GitHub account needs a verified email first.",
+    DENIED: "GitHub doesn't let you change this.",
+};
+export function cannotUpdateOf(v: unknown): { cannotUpdate?: string[] } {
+    const lines = Array.isArray(v) ? [...new Set(v.map((r) => CANNOT_UPDATE[str(r).toUpperCase()]).filter((x): x is string => Boolean(x)))] : [];
+    return lines.length ? { cannotUpdate: lines } : {};
+}
+
 export function prStateOf(v: any): GhPrState {
     const s = str(v?.state).toUpperCase();
     return s === "MERGED" ? "merged" : s === "CLOSED" ? "closed" : v?.isDraft ? "draft" : "open";
@@ -249,7 +264,23 @@ function checkOf(n: any, canRerun: boolean): Run | undefined {
     return undefined;
 }
 
-export function checksOf(rollup: any, contexts: any[], o: { canRerun: boolean; more?: boolean }): GhChecks {
+/** The checks and approvals the base branch requires, from its protection, the viewer's rule and its rulesets. */
+export function baseRulesOf(ref: any): { checks: string[]; approvals: number } {
+    const checks = new Set<string>();
+    let approvals = 0;
+    for (const rule of [ref?.branchProtectionRule, ref?.refUpdateRule]) {
+        for (const c of Array.isArray(rule?.requiredStatusCheckContexts) ? rule.requiredStatusCheckContexts : []) if (str(c)) checks.add(str(c));
+        approvals = Math.max(approvals, num(rule?.requiredApprovingReviewCount));
+    }
+    for (const r of nodes(ref?.rules)) {
+        for (const c of Array.isArray(r.parameters?.requiredStatusChecks) ? r.parameters.requiredStatusChecks : []) if (str(c?.context)) checks.add(str(c.context));
+        approvals = Math.max(approvals, num(r.parameters?.requiredApprovingReviewCount));
+    }
+    return { checks: [...checks], approvals };
+}
+
+/** `required`: the checks the base branch requires; those that haven't reported are listed as expected. */
+export function checksOf(rollup: any, contexts: any[], o: { canRerun: boolean; more?: boolean; required?: string[] }): GhChecks {
     const runs = contexts.map((n) => checkOf(n, o.canRerun)).filter((r): r is Run => Boolean(r));
     const newest = new Map<string, Run>();
     for (const r of runs) {
@@ -273,10 +304,14 @@ export function checksOf(rollup: any, contexts: any[], o: { canRerun: boolean; m
     const requiring = new Set(runs.filter((r) => r.check.required && r.group).map((r) => r.group));
     const requiredOpen = current.some((r) => r.open && requiring.has(r.group));
     const items = [...out, ...current.map((r) => r.check)];
+    // Whether a reported check is required is GitHub's to say (isRequired: it knows which app a rule names).
+    for (const name of o.required ?? []) if (!items.some((c) => c.name === name)) items.push({ id: `expected:${name}`, name, status: "pending", required: true, expected: true });
     const rank = (c: GhCheck) => (checkFailed(c) ? 0 : c.status === "pending" ? 1 : 2);
     items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     let rollupState = rollupOf(rollup?.state);
     if (rollupState === "none" && items.length) rollupState = items.some(checkFailed) ? "failing" : items.some((c) => c.status === "pending") ? "pending" : "passing";
+    // GitHub's "passing" doesn't count a required check that hasn't reported.
+    if (rollupState === "passing" && items.some((c) => c.expected)) rollupState = "pending";
     return { rollup: rollupState, items, ...(o.more ? { more: true } : {}), ...(requiredOpen ? { requiredOpen: true } : {}) };
 }
 
@@ -286,7 +321,8 @@ export function checksOf(rollup: any, contexts: any[], o: { canRerun: boolean; m
 const METHOD: Record<string, GhMergeMethod> = { MERGE: "merge", SQUASH: "squash", REBASE: "rebase" };
 export const METHOD_WIRE: Record<GhMergeMethod, string> = { merge: "MERGE", squash: "SQUASH", rebase: "REBASE" };
 
-export function mergeStateOf(repo: any, pr: any, checks: GhChecks, permission: GhPermission): GhMergeState {
+/** `approvals`: how many approving reviews the base branch requires (0: unknown or none). */
+export function mergeStateOf(repo: any, pr: any, checks: GhChecks, permission: GhPermission, approvals = 0): GhMergeState {
     const methods: GhMergeMethod[] = [];
     if (repo.mergeCommitAllowed) methods.push("merge");
     if (repo.squashMergeAllowed) methods.push("squash");
@@ -329,6 +365,7 @@ export function mergeStateOf(repo: any, pr: any, checks: GhChecks, permission: G
             : {}),
         deleteBranchOnMerge: repo.deleteBranchOnMerge === true,
         updateBranchAllowed: repo.allowUpdateBranch === true,
+        ...(blockers.includes("review_required") && approvals > 0 ? { reviewsNeeded: Math.max(1, approvals - nodes(pr.latestOpinionatedReviews).filter((r) => str(r.state) === "APPROVED").length) } : {}),
     };
 }
 
@@ -526,7 +563,8 @@ export function prDetailOf(
         byReview.set(review, [...(byReview.get(review) ?? []), str(t.id)]);
     }
     const head = nodes(pr.commits_)[0]?.commit;
-    const checks = checksOf(head?.statusCheckRollup, extra.contexts, { canRerun: canWrite(permission) && !archived, more: extra.checksMore });
+    const rules = baseRulesOf(pr.baseRef);
+    const checks = checksOf(head?.statusCheckRollup, extra.contexts, { canRerun: canWrite(permission) && !archived, more: extra.checksMore, ...(str(pr.state).toUpperCase() === "OPEN" ? { required: rules.checks } : {}) });
     const pending = nodes(pr.pending)[0];
     const latest = pr.viewerLatestReview;
     const review = reviewDecisionOf(pr.reviewDecision);
@@ -576,7 +614,7 @@ export function prDetailOf(
             isAuthor: pr.viewerDidAuthor === true,
             canComment: !archived && (!locked || canWrite(permission)),
             canUpdate: !archived && pr.viewerCanUpdate === true,
-            ...(Array.isArray(pr.viewerCannotUpdateReasons) && pr.viewerCannotUpdateReasons.length ? { cannotUpdate: pr.viewerCannotUpdateReasons.map((r: unknown) => str(r).toLowerCase()) } : {}),
+            ...cannotUpdateOf(pr.viewerCannotUpdateReasons),
             canMergeAsAdmin: !archived && pr.viewerCanMergeAsAdmin === true,
             canEnableAutoMerge: !archived && pr.viewerCanEnableAutoMerge === true,
             canDisableAutoMerge: !archived && pr.viewerCanDisableAutoMerge === true,
@@ -584,7 +622,7 @@ export function prDetailOf(
             canDeleteHeadRef: !archived && pr.viewerCanDeleteHeadRef === true,
             ...(latest && str(latest.state).toUpperCase() !== "PENDING" && str(latest.commit?.oid) ? { reviewedSha: str(latest.commit.oid) } : {}),
         },
-        merge: mergeStateOf(repo, pr, checks, archived ? "read" : permission),
+        merge: mergeStateOf(repo, pr, checks, archived ? "read" : permission, rules.approvals),
         checks,
         timeline: timelineOf(extra.timeline, repoName, byReview),
         ...(extra.timelineMore ? { timelineMore: true } : {}),
@@ -637,7 +675,7 @@ export function issueDetailOf(repoName: string, data: any, extra: { timeline: an
             canAssign: can(i.viewerCanAssign),
             canComment: !archived && (!locked || canWrite(permission)),
             canSetMilestone: can(i.viewerCanSetMilestone),
-            ...(Array.isArray(i.viewerCannotUpdateReasons) && i.viewerCannotUpdateReasons.length ? { cannotUpdate: i.viewerCannotUpdateReasons.map((r: unknown) => str(r).toLowerCase()) } : {}),
+            ...cannotUpdateOf(i.viewerCannotUpdateReasons),
         },
         fetchedAt: Date.now(),
         ...(rateOf(data.rateLimit) ? { rate: rateOf(data.rateLimit) } : {}),

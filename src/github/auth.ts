@@ -26,7 +26,7 @@ export class GhAuth {
             return this.running.view;
         }
         const recipe = findRecipe("gh", SIGN_IN_RECIPES);
-        if (!recipe) return Promise.reject(ghError("gh", "Cavvy doesn't know how to sign gh in."));
+        if (!recipe) return Promise.reject(ghError("gh", "Signing in to GitHub isn't available here."));
         const stop = new AbortController();
         let answer!: (v: GhSignIn) => void;
         let fail!: (e: Error) => void;

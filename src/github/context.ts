@@ -69,6 +69,8 @@ export async function readContext(gh: GhClient, cwd: string, signal?: AbortSigna
             private: v.isPrivate === true,
             ...(v.isArchived ? { archived: true } : {}),
             hasIssues: v.hasIssuesEnabled === true,
+            ...(v.defaultBranchRef?.name ? { defaultBranch: String(v.defaultBranchRef.name) } : {}),
+            permission: permissionOf(v.viewerPermission),
         });
     });
     if (!repos.length) throw ghError("not_found", `${f.remotes[0]!.repo} isn't on GitHub, or this account can't see it.`);

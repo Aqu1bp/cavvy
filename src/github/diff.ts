@@ -284,7 +284,10 @@ async function githubDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOp
                 throw e;
             }
             // After a force push GitHub compares from where the two versions meet, not the two directly: it can't show this.
-            if (range.kind === "since" && v?.merge_base_commit?.sha !== range.sha) throw ghError("not_allowed", "GitHub's copy can't compare versions from before a force push.");
+            // Only Git here can: an untrusted folder can be trusted (the window offers it); otherwise it's not to be had.
+            if (range.kind === "since" && v?.merge_base_commit?.sha !== range.sha) {
+                throw why === "untrusted" ? ghError("needs_trust", "Trust this folder to compare with the version you reviewed.") : ghError("not_found", "The version you reviewed can't be compared here.");
+            }
             files.push(...(Array.isArray(v?.files) ? v.files : []).map(githubFileOf));
         }
         got = { files, more, ...(mergeBase ? { mergeBase } : {}) };

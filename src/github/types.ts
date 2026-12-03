@@ -66,6 +66,8 @@ export interface GhRepoRef {
     hasIssues: boolean;
     /** Its default branch ("main"): a list's row names a pull request's base only when it's another. */
     defaultBranch?: string;
+    /** The viewer's permission on it (GhContext.permission is the one of `GhContext.repo`). */
+    permission?: GhPermission;
 }
 
 export type GhPermission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
@@ -253,8 +255,6 @@ export interface GhMergeState {
     deleteBranchOnMerge: boolean;
     /** The repository offers "Update branch" (allowUpdateBranch). */
     updateBranchAllowed: boolean;
-    /** The viewer's verified addresses a merge commit can carry, GitHub's default first (the merge action's `authorEmail`). */
-    emails?: string[];
     /** With `review_required`: how many more approving reviews the base branch asks for, when GitHub says. */
     reviewsNeeded?: number;
 }
@@ -419,7 +419,7 @@ export interface GhPrDetail {
         isAuthor: boolean;
         canComment: boolean;
         canUpdate: boolean;
-        /** GitHub's reasons the viewer can't change it (viewerCannotUpdateReasons), for the line that says why. */
+        /** Why the viewer can't change it, each a sentence to show (from GitHub's viewerCannotUpdateReasons; ones without a sentence are left out). */
         cannotUpdate?: string[];
         canMergeAsAdmin: boolean;
         canEnableAutoMerge: boolean;
@@ -439,6 +439,8 @@ export interface GhPrDetail {
     /** The viewer's unsubmitted review: its comments are the threads' `pending` ones. */
     pendingReview?: { id: string; comments: number; at?: number; sha?: string };
     stack?: GhStack;
+    /** In a merge's reply (prAction "merge" with deleteBranch): the branch couldn't be deleted, and is still there. */
+    branchKept?: boolean;
     fetchedAt: number;
     rate?: GhRate;
 }
@@ -543,8 +545,7 @@ export type GhPrAction =
     | { kind: "edit"; title?: string; body?: string; base?: string }
     | { kind: "draftState"; draft: boolean }
     /** Refused with `stale` when the head isn't `head` any more. */
-    /** `authorEmail`: one of the viewer's verified addresses, for the merge commit (GitHub's default when unset). */
-    | { kind: "merge"; method: GhMergeMethod; head: string; subject?: string; body?: string; deleteBranch?: boolean; admin?: boolean; authorEmail?: string }
+    | { kind: "merge"; method: GhMergeMethod; head: string; subject?: string; body?: string; deleteBranch?: boolean; admin?: boolean }
     | { kind: "autoMerge"; on: boolean; method?: GhMergeMethod; head?: string; subject?: string; body?: string; includeStack?: boolean }
     | { kind: "queue"; on: boolean; head?: string }
     | { kind: "updateBranch"; method: "merge" | "rebase"; head: string }
