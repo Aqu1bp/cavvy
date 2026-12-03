@@ -50,8 +50,9 @@ export async function readContext(gh: GhClient, cwd: string, signal?: AbortSigna
         vars[`o${i}`] = o!;
         vars[`n${i}`] = n!;
     });
-    // A remote whose repository is gone, or that this account can't see, is left out; the others stay.
-    const d = await gh.graphql(contextQuery(f.remotes.length), vars, { signal, tolerate: (path) => /^r\d+$/.test(path) });
+    // A remote whose repository is gone, or that this account can't see, is left out; the others stay. Any other
+    // refusal (single sign-on, the limit) is the page's to show.
+    const d = await gh.graphql(contextQuery(f.remotes.length), vars, { signal, tolerate: (path, type) => /^r\d+$/.test(path) && type === "NOT_FOUND" });
     const repos: GhRepoRef[] = [];
     const perms = new Map<string, string>();
     f.remotes.forEach((r, i) => {
@@ -83,7 +84,9 @@ export async function readPrForBranch(gh: GhClient, cwd: string, ctx: GhContext,
     const branch = f.merge?.startsWith("refs/heads/") ? f.merge.slice(11) : f.branch;
     // Where the branch is pushed: its upstream remote's repository, else the context's.
     const pushed = (f.upstream && f.remotes.find((r) => r.remote === f.upstream)?.repo) || ctx.repo;
-    for (const target of [ctx.repo, ...ctx.repos.map((r) => r.repo).filter((r) => r !== ctx.repo)]) {
+    // A fork's pull requests are usually in what it was forked from, which may not be a remote here.
+    const targets = [...new Set([ctx.repo, ...ctx.repos.map((r) => r.repo), ...ctx.repos.flatMap((r) => (r.parent ? [r.parent] : []))])];
+    for (const target of targets) {
         const [owner, name] = target.split("/");
         const d = await gh.graphql(PR_FOR_BRANCH, { owner, name, branch }, { signal });
         const hit = (d?.repository?.pullRequests?.nodes ?? []).find((n: any) => String(n?.headRepository?.nameWithOwner ?? "").toLowerCase() === pushed.toLowerCase());

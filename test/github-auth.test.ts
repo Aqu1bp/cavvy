@@ -7,6 +7,7 @@ import type { SignInHost, SignInProcess } from "../src/agent/sign-in";
 function host(o: { signedIn?: () => boolean; print?: string; missing?: boolean }) {
     const started: string[][] = [];
     let exit!: (code: number) => void;
+    let data!: (text: string) => void;
     const h: SignInHost = {
         away: false,
         async run(_r, words) {
@@ -16,11 +17,12 @@ function host(o: { signedIn?: () => boolean; print?: string; missing?: boolean }
         },
         start(_r, words, opts): SignInProcess {
             started.push(words);
+            data = opts.onData;
             queueMicrotask(() => opts.onData(o.print ?? "! First copy your one-time code: AB12-CD34\nOpen this URL to continue in your web browser: https://github.com/login/device\n"));
             return { write() {}, kill() { exit?.(1); }, exited: new Promise((r) => (exit = r)) };
         },
     };
-    return { h, started, exit: (c: number) => exit(c) };
+    return { h, started, exit: (c: number) => exit(c), say: (text: string) => data(text) };
 }
 
 test("signed out: the code to enter, then signed in", async () => {
@@ -38,6 +40,19 @@ test("signed out: the code to enter, then signed in", async () => {
     fake.exit(0);
     for (let i = 0; i < 100 && done.length < 2; i++) await Bun.sleep(20);
     expect(done).toEqual([{ signedIn: true, login: "octo" }, { signedIn: true, login: "octo" }]);
+});
+
+test("a code that ran out ends the sign-in: the next Sign in starts a new one", async () => {
+    const fake = host({ signedIn: () => false });
+    const done: unknown[] = [];
+    const auth = new GhAuth({ host: () => fake.h });
+    expect((await auth.start((x) => done.push(x))).code).toBe("AB12-CD34");
+    fake.say("error: the code has expired\n");
+    fake.exit(1);
+    for (let i = 0; i < 100 && !done.length; i++) await Bun.sleep(20);
+    expect(done).toEqual([{ signedIn: false }]);
+    expect((await auth.start()).code).toBe("AB12-CD34");
+    expect(fake.started).toHaveLength(2);
 });
 
 test("already signed in: said at once, nothing started, nothing more to hear", async () => {

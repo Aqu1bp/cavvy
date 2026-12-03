@@ -250,7 +250,7 @@ async function pendingReview(gh: GhClient, t: GhTarget, ids: PrIds, head: string
 const pendingHolds = () => ghError("conflict", "You have a review in progress. Add this to it, or submit it first.");
 
 /** A line or file comment into review `review`. */
-async function addThread(gh: GhClient, t: GhTarget, review: string, a: { path: string; subject: "line" | "file"; line?: number; side?: "old" | "new"; startLine?: number; startSide?: "old" | "new"; body: string }) {
+async function addThread(gh: GhClient, t: GhTarget, review: string, head: string, a: { path: string; subject: "line" | "file"; line?: number; side?: "old" | "new"; startLine?: number; startSide?: "old" | "new"; body: string }) {
     if (typeof a.path !== "string" || !a.path) throw ghError("invalid", "The file is missing.");
     const input: Record<string, unknown> = { pullRequestReviewId: review, path: a.path, body: outText(a.body, "The comment") };
     if (a.subject === "file") input.subjectType = "FILE";
@@ -262,9 +262,16 @@ async function addThread(gh: GhClient, t: GhTarget, review: string, a: { path: s
             Object.assign(input, { startLine: a.startLine, startSide: SIDE(a.startSide ?? a.side) });
         }
     }
-    const r = await mutate(gh, t, "addPullRequestReviewThread", input, "thread { id }");
+    const r = await mutate(gh, t, "addPullRequestReviewThread", input, "thread { id comments(first: 1) { nodes { id commit { oid } } } }");
+    const thread = r?.addPullRequestReviewThread?.thread;
     // GitHub drops a comment on a line outside its diff's hunks without an error: it answers no thread.
-    if (!r?.addPullRequestReviewThread?.thread?.id) throw ghError("invalid", a.subject === "file" ? "GitHub didn't take a comment on this file." : "GitHub takes comments only on lines in its diff.");
+    if (!thread?.id) throw ghError("invalid", a.subject === "file" ? "GitHub didn't take a comment on this file." : "GitHub takes comments only on lines in its diff.");
+    // GitHub places it on the head it has now: pushed to since it was checked, the lines may not be the ones meant.
+    const placed = thread.comments?.nodes?.[0];
+    if (placed?.commit?.oid && placed.commit.oid !== head) {
+        await mutate(gh, t, "deletePullRequestReviewComment", { id: placed.id }).catch(() => undefined);
+        throw ghError("stale", "New commits arrived. Comment on the latest version.");
+    }
 }
 
 /** Labels, assignees and the milestone, by name over REST (pull requests are issues there). */
@@ -327,10 +334,10 @@ export async function react(gh: GhClient, t: GhTarget, subject: string, content:
 async function deleteHead(gh: GhClient, t: GhTarget, ids: PrIds, branches?: OpenBranches, log?: (m: string) => void) {
     if (ids.fork || !ids.headRefId) return;
     try {
-        const d = await gh.graphql(BASED_ON, { ...split(t.repo), branch: ids.headRef }, { signal: t.signal });
-        for (const p of d?.repository?.pullRequests?.nodes ?? []) {
-            if (p?.id) await mutate(gh, t, "updatePullRequest", { pullRequestId: p.id, baseRefName: ids.base });
-        }
+        const based = async () => ((await gh.graphql(BASED_ON, { ...split(t.repo), branch: ids.headRef }, { signal: t.signal }))?.repository?.pullRequests?.nodes ?? []).filter((p: any) => p?.id);
+        for (const p of await based()) await mutate(gh, t, "updatePullRequest", { pullRequestId: p.id, baseRefName: ids.base });
+        // One left on it (past the page, or opened meanwhile) would be closed: the branch stays.
+        if ((await based()).length) throw new Error("pull requests are still based on it");
         await mutate(gh, t, "deleteRef", { refId: ids.headRefId });
         branches?.forget(t.repo);
     } catch (e) {
@@ -371,7 +378,7 @@ export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAc
             const head = requireHead(a.head);
             const ids = await prIds(gh, t, number);
             const review = await pendingReview(gh, t, ids, head);
-            await addThread(gh, t, review, a);
+            await addThread(gh, t, review, head, a);
             return;
         }
         case "lineComment": {
@@ -381,7 +388,7 @@ export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAc
             if (ids.pending) throw pendingHolds();
             const review = await pendingReview(gh, t, ids, head);
             try {
-                await addThread(gh, t, review, a);
+                await addThread(gh, t, review, head, a);
             } catch (e) {
                 await mutate(gh, t, "deletePullRequestReview", { pullRequestReviewId: review }).catch(() => undefined);
                 throw e;

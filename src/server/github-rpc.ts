@@ -22,6 +22,8 @@ export interface GithubRpcHost {
     watches: PrWatches;
     auth: GhAuth;
     guide: GuideRpc;
+    /** The window is still connected: a watch for one that went is never started. */
+    connected(client: unknown): boolean;
     /** The folder a call names, checked to be one (the engine's gitFolder). */
     folder(v: unknown): string;
     /** A Git step in the folder as the engine runs one (trusted, one at a time). */
@@ -115,7 +117,9 @@ export async function githubRpc(host: GithubRpcHost, client: unknown, method: Me
                 });
             case "github.prWatch": {
                 const t = target();
-                host.watches.set(client, t, int(p.number, "number"), p.on === true);
+                const number = int(p.number, "number");
+                if (p.on === true && !host.connected(client)) return null;
+                host.watches.set(client, t, number, p.on === true);
                 return null;
             }
             case "github.prAction":

@@ -188,9 +188,15 @@ export const PR_PROBE = `query($owner: String!, $name: String!, $number: Int!) {
   ${RATE}
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     updatedAt headRefOid state mergeStateStatus
-    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 0) { checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
     comments { totalCount } reviewThreads { totalCount } reviews { totalCount }
   } }
+}`;
+
+/** The head and base now: GitHub's copy of a diff is of these, whatever was asked. */
+export const PR_HEAD = `query($owner: String!, $name: String!, $number: Int!) {
+  ${RATE}
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid baseRefOid } }
 }`;
 
 export const PR_COMMITS = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -236,7 +242,7 @@ export const ISSUE_TIMELINE_PAGE = `query($owner: String!, $name: String!, $numb
 /** Open pull requests based on a branch: moved onto the merged one's base before that branch is deleted. */
 export const BASED_ON = `query($owner: String!, $name: String!, $branch: String!) {
   ${RATE}
-  repository(owner: $owner, name: $name) { pullRequests(baseRefName: $branch, states: OPEN, first: 50) { nodes { id number } } }
+  repository(owner: $owner, name: $name) { pullRequests(baseRefName: $branch, states: OPEN, first: 100) { nodes { id number } } }
 }`;
 
 /** Ids the mutations need: the repository's, and labels', users' and a milestone's by name. */

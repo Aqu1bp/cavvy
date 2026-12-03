@@ -579,8 +579,8 @@ await step("stack: three deep, merged bottom-up with and without branch deletion
     const s3 = branchPr(trusted, REPO, `${STAMP}-s3`, { [`e2e/${STAMP}/s3.txt`]: "3\n" }, { base: `${STAMP}-s2` });
     let d = await call("github.pr", { ...W, number: s2 });
     check(d.stack?.entries.map((e: any) => e.number).join() === [s1, s2, s3].join(), `the stack: ${JSON.stringify(d.stack?.entries.map((e: any) => e.number))}`);
-    const list = await call("github.prs", { ...W, query: "is:open" });
-    check(list.items.find((p: any) => p.number === s3)?.stack?.position === 3, "the list marks 3 of 3");
+    // GitHub's search catches up with new pull requests after a few seconds.
+    await until("the list marks 3 of 3", async () => (await call("github.prs", { ...W, query: "is:open" })).items.find((p: any) => p.number === s3)?.stack?.position === 3, 60_000, 3000);
     // The bottom, with Delete branch: the next one is moved onto main, not closed.
     d = await call("github.pr", { ...W, number: s1 });
     await call("github.prAction", { ...W, number: s1, action: { kind: "merge", method: "squash", head: d.head.sha, deleteBranch: true } });

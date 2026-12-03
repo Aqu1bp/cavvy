@@ -52,6 +52,11 @@ export class GhAuth {
                     queueMicrotask(() => flow.act({ action: "start" }));
                     return;
                 }
+                // The code ran out: this sign-in is over, and the next Sign in starts a new one.
+                if (v.expired) {
+                    stop.abort();
+                    return;
+                }
                 if (v.step === "code" && v.code) once({ signedIn: false, code: v.code, ...(v.url ? { url: v.url } : {}) });
                 else if (v.step === "browser" && v.url && !v.busy) once({ signedIn: false, url: v.url });
                 else if ((v.ended && v.error) || v.step === "command") {

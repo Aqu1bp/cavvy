@@ -80,7 +80,7 @@ function setup() {
 }
 
 /** gh, faked: PR_FILES answers with the head and base; REST pulls/files with GitHub's copy; the detail as `state`. */
-function fakeGh(s: { head: string; base: string }, o: { state?: string } = {}) {
+function fakeGh(s: { head: string; base: string }, o: { state?: string; now?: string } = {}) {
     const calls: string[][] = [];
     const run = async (_cwd: string, args: string[], _signal?: AbortSignal, stdin?: string) => {
         calls.push(args);
@@ -89,6 +89,7 @@ function fakeGh(s: { head: string; base: string }, o: { state?: string } = {}) {
         if (q.includes("files(first: 100")) {
             return { code: 0, err: "", out: JSON.stringify({ data: { rateLimit: { remaining: 4000 }, repository: { pullRequest: { headRefOid: s.head, baseRefOid: s.base, baseRefName: "main", changedFiles: 3, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "a.txt", viewerViewedState: "VIEWED" }, { path: "b.txt", viewerViewedState: "DISMISSED" }, { path: "gone.txt", viewerViewedState: "UNVIEWED" }] } } } } }) };
         }
+        if (q.includes("{ headRefOid baseRefOid } }")) return { code: 0, err: "", out: JSON.stringify({ data: { repository: { pullRequest: { headRefOid: o.now ?? s.head, baseRefOid: s.base } } } }) };
         if (args.includes(`repos/${REPO}/pulls/5/files?per_page=100&page=1`)) {
             return { code: 0, err: "", out: JSON.stringify([
                 { filename: "a.txt", status: "modified", additions: 1, deletions: 1, patch: "@@ -12,7 +12,7 @@ line 11\n line 12\n line 13\n line 14\n-line 15\n+line 15 changed\n line 16\n line 17\n line 18" },
@@ -178,6 +179,28 @@ test("untrusted, shallow, partial: GitHub's copy, and why", async () => {
         // Nothing fetched into it.
         expect(git(cwd, "for-each-ref", "refs/cavvy/")).toBe("");
     }
+});
+
+test("GitHub's copy is refused when the pull request moved while it was read", async () => {
+    const s = setup();
+    const cwd = s.clone("untrusted");
+    const e = await githubApi({ gh: fakeGh(s, { now: "9".repeat(40) }).run }).prDiff({ cwd, repo: REPO }, 5, { head: s.head }).catch((x) => x);
+    expect(e.code).toBe("stale");
+});
+
+test("a symbolic ref under refs/cavvy is removed, not written through", async () => {
+    const s = setup();
+    const cwd = s.clone("project");
+    trustFolder(cwd);
+    git(cwd, "symbolic-ref", "refs/cavvy/pr/5/head", "refs/heads/main");
+    const main = git(cwd, "rev-parse", "refs/heads/main");
+    await githubApi({ gh: fakeGh(s).run }).prDiff({ cwd, repo: REPO }, 5, { head: s.head });
+    expect(git(cwd, "rev-parse", "refs/heads/main")).toBe(main);
+    expect(git(cwd, "rev-parse", "refs/cavvy/pr/5/head")).toBe(s.head);
+    git(cwd, "symbolic-ref", "refs/cavvy/pr/5/base", "refs/heads/main");
+    await githubApi({ gh: fakeGh(s, { state: "MERGED" }).run }).pr({ cwd, repo: REPO }, 5);
+    for (let i = 0; i < 50 && git(cwd, "for-each-ref", "refs/cavvy/"); i++) await Bun.sleep(20);
+    expect(git(cwd, "rev-parse", "--verify", "-q", "refs/heads/main")).toBe(main);
 });
 
 test("a fetch that fails: GitHub's copy, with Git's reason", async () => {

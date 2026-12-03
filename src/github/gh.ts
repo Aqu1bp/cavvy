@@ -132,7 +132,7 @@ export function rateOf(v: any): GhRate | undefined {
 
 export interface GhClient {
     /** One GraphQL request: its `data`. Throws a GhError; partial data with errors only under `tolerate` paths is kept. */
-    graphql<T = any>(query: string, variables: Record<string, unknown>, o?: { signal?: AbortSignal; notFound?: string; tolerate?: (path: string) => boolean }): Promise<T>;
+    graphql<T = any>(query: string, variables: Record<string, unknown>, o?: { signal?: AbortSignal; notFound?: string; tolerate?: (path: string, type: string) => boolean }): Promise<T>;
     /** One REST request (gh api): its parsed JSON, or the text with `raw`. */
     rest<T = any>(method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", path: string, o?: { body?: unknown; signal?: AbortSignal; raw?: boolean; accept?: string; notFound?: string }): Promise<T>;
     /** The last rate limit any request read. */
@@ -173,7 +173,7 @@ export function ghClient(run: GhRun, cwd: string, onRate?: (r: GhRate) => void):
             }
             const errors: any[] = Array.isArray(body?.errors) ? body.errors : [];
             noteRate(rateOf(body?.data?.rateLimit));
-            if (body?.data && (!errors.length || errors.every((x) => o.tolerate?.(Array.isArray(x?.path) ? x.path.join(".") : "") === true))) return body.data;
+            if (body?.data && (!errors.length || errors.every((x) => o.tolerate?.(Array.isArray(x?.path) ? x.path.join(".") : "", String(x?.type ?? "")) === true))) return body.data;
             if (errors.length) {
                 const text = errors.map((x) => String(x?.message ?? "")).join("; ");
                 throw await withRetry(classify(text, { notFound: o.notFound, types: errors.map((x) => String(x?.type ?? "")) }), o.signal);

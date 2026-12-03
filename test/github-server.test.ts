@@ -204,6 +204,9 @@ test("the light read's signature moves with what the window shows", () => {
     const s = probeSignature(base);
     expect(probeSignature({ ...base, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } })).not.toBe(s);
     expect(probeSignature({ ...base, updatedAt: "u" })).not.toBe(s);
+    // One check finishing while the rollup stays pending.
+    const counts = (pending: number) => ({ ...base, commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING", contexts: { checkRunCountsByState: [{ state: "PENDING", count: pending }, { state: "SUCCESS", count: 3 - pending }] } } } }] } });
+    expect(probeSignature(counts(2))).not.toBe(probeSignature(counts(3)));
     expect(probeSignature({ ...base })).toBe(s);
 });
 

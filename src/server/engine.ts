@@ -737,6 +737,7 @@ export class Engine {
             auth: new GhAuth({ host: () => localSignInHost({ away: this.away }) }),
             guide: githubGuideRpc(this.guideHost(api, ghError, costOf)),
             folder: (v) => this.gitFolder(v),
+            connected: (client) => this.clients.has(client as EngineClient),
             gitAction: (cwd, work) => this.gitAction(cwd, false, work),
             askedGuide: (client, repo, n) => {
                 const k = key(repo, n);
@@ -4659,6 +4660,8 @@ export class Engine {
         // GitHub pull requests and issues: src/server/github-rpc.ts.
         if (method.startsWith("github.")) {
             const [host, { githubRpc }] = await Promise.all([this.github(), import("./github-rpc")]);
+            // Loaded the first time: the server may have begun stopping meanwhile.
+            if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
             return githubRpc(host, client, method, p);
         }
         switch (method) {

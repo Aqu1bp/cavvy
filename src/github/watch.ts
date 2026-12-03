@@ -146,6 +146,8 @@ export function probeSignature(pr: any): string {
         pr.state,
         pr.mergeStateStatus,
         pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null,
+        // Each check's move (one of three finishing), while the whole stays pending.
+        pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts ?? null,
         pr.comments?.totalCount,
         pr.reviewThreads?.totalCount,
         pr.reviews?.totalCount,

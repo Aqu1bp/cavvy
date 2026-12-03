@@ -29,8 +29,9 @@ interface Call {
  * A gh that answers by what's asked: `ids` for PR_IDS (the pull request's head, pending review, auto-delete),
  * mutations by name (`mutations`), REST by path (`rest`), and the detail from a recorded answer.
  */
-function fake(o: { head?: string; pending?: { id: string; sha?: string }; autoDelete?: boolean; fork?: boolean; based?: string[]; mutations?: Record<string, (input: any) => unknown>; rest?: Record<string, (body: any, args: string[]) => { code: number; out: string; err?: string }> } = {}) {
+function fake(o: { head?: string; pending?: { id: string; sha?: string }; autoDelete?: boolean; fork?: boolean; based?: string[]; stillBased?: boolean; mutations?: Record<string, (input: any) => unknown>; rest?: Record<string, (body: any, args: string[]) => { code: number; out: string; err?: string }> } = {}) {
     const calls: Call[] = [];
+    let basedAsked = 0;
     const run = async (_cwd: string, args: string[], _signal?: AbortSignal, stdin?: string) => {
         const body = stdin ? JSON.parse(stdin) : undefined;
         const q: string = body?.query ?? "";
@@ -50,7 +51,11 @@ function fake(o: { head?: string; pending?: { id: string; sha?: string }; autoDe
         if (q.includes("deleteBranchOnMerge pullRequest(number")) {
             return ok({ repository: { deleteBranchOnMerge: o.autoDelete === true, pullRequest: { id: "PR_1", headRefOid: o.head ?? HEAD, headRefName: "feature", headRef: { id: "REF_1" }, baseRefName: "main", isCrossRepository: o.fork === true, pending: { nodes: o.pending ? [{ id: o.pending.id, commit: { oid: o.pending.sha ?? HEAD } }] : [] } } } });
         }
-        if (q.includes("pullRequests(baseRefName: $branch")) return ok({ repository: { pullRequests: { nodes: (o.based ?? []).map((id, i) => ({ id, number: 100 + i })) } } });
+        if (q.includes("pullRequests(baseRefName: $branch")) {
+            // Moved off the branch by the first round, unless one stays on it.
+            const now = basedAsked++ === 0 || o.stillBased ? (o.based ?? []) : [];
+            return ok({ repository: { pullRequests: { nodes: now.map((id, i) => ({ id, number: 100 + i })) } } });
+        }
         if (q.includes("issue(number: $number) { id }")) return ok({ repository: { issue: { id: `I_${body.variables.number}` } } });
         if (q.includes("  viewer { login }") && q.includes("pullRequest(number: $number)")) return { code: 0, err: "", out: JSON.stringify(detailFixture()) };
         if (q.includes("pullRequests(states: OPEN")) return ok({ repository: { pullRequests: { nodes: [] } } });
@@ -76,6 +81,12 @@ test("a draft: refused for lines of an older version; a pending review started o
     f = fake({ pending: { id: "PRR_have" }, mutations: { addPullRequestReviewThread: () => ({ thread: { id: "PRRT_2" } }) } });
     await f.api.prAction(T, 1, { kind: "draft", path: "a.ts", subject: "file", body: "file", head: HEAD });
     expect(f.mutations()).toEqual([["addPullRequestReviewThread", { pullRequestReviewId: "PRR_have", path: "a.ts", body: "file", subjectType: "FILE" }]]);
+
+    // Pushed to between the check and the comment: GitHub put it on the newer head; it's taken back.
+    f = fake({ pending: { id: "PRR_have" }, mutations: { addPullRequestReviewThread: () => ({ thread: { id: "T", comments: { nodes: [{ id: "PRRC_9", commit: { oid: "d".repeat(40) } }] } } }) } });
+    e = await f.api.prAction(T, 1, { kind: "draft", path: "a.ts", subject: "line", line: 3, body: "x", head: HEAD }).catch((x) => x);
+    expect(e.code).toBe("stale");
+    expect(f.mutations().map((m) => m[0])).toEqual(["addPullRequestReviewThread", "deletePullRequestReviewComment"]);
 
     // GitHub answers no thread for a line outside its hunks.
     f = fake({ pending: { id: "PRR_have" }, mutations: { addPullRequestReviewThread: () => ({ thread: null }) } });
@@ -134,6 +145,10 @@ test("merging: refused for a moved head; Delete branch moves the stacked ones on
         ["updatePullRequest", { pullRequestId: "PR_above", baseRefName: "main" }],
         ["deleteRef", { refId: "REF_1" }],
     ]);
+    // One still on the branch after moving them (opened meanwhile): the branch stays, or GitHub would close it.
+    f = fake({ based: ["PR_above"], stillBased: true });
+    await f.api.prAction(T, 1, { kind: "merge", method: "squash", head: HEAD, deleteBranch: true });
+    expect(f.mutations().map((m) => m[0])).toEqual(["mergePullRequest", "updatePullRequest"]);
     // The repository deletes it itself (and moves the others); a fork's isn't ours to delete.
     for (const o of [{ autoDelete: true }, { fork: true }]) {
         f = fake(o);

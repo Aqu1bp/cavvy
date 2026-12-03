@@ -10,8 +10,9 @@ import { gitRangeChanges, replyLines } from "../server/git-changes";
 import { gitReason } from "../server/git-sync";
 import type { DiffHunk, DiffLine, GitChangesInfo, GitFileDiff } from "../server/protocol";
 import { redact } from "../util/redact";
+import { RpcError } from "../server/rpc-error";
 import { ghError, isGhError, type GhClient } from "./gh";
-import { PR_FILES } from "./queries";
+import { PR_FILES, PR_HEAD } from "./queries";
 import type { GhDiffOptions, GhPrDiff, GhPrFile, GhTarget, GhViewedState } from "./types";
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -92,6 +93,8 @@ export async function fetchPr(t: GhTarget, way: { remote: string; url: string },
         [want.base, `refs/cavvy/pr/${number}/base`],
         ...(want.extra ? ([[want.extra, `refs/cavvy/pr/${number}/since`]] as [string, string][]) : []),
     ];
+    // A repository can hold anything under refs/cavvy: one that's a symbolic ref is removed, never written through.
+    for (const [, ref] of refs) await runGit(t.cwd, ["update-ref", "--no-deref", "-d", ref], false, t.signal);
     const missing: [string, string][] = [];
     for (const [sha, ref] of refs) {
         if (await hasCommit(t.cwd, sha, t.signal)) {
@@ -113,7 +116,7 @@ export async function fetchPr(t: GhTarget, way: { remote: string; url: string },
 export async function dropPrRefs(cwd: string, numbers: number[]): Promise<void> {
     const listed = (await git(cwd, ["for-each-ref", "--format=%(refname)", "refs/cavvy/pr/"])) ?? "";
     const gone = listed.split("\n").filter((ref) => numbers.includes(Number(/^refs\/cavvy\/pr\/(\d+)\//.exec(ref)?.[1])));
-    for (const ref of gone) await runGit(cwd, ["update-ref", "-d", ref], false);
+    for (const ref of gone) await runGit(cwd, ["update-ref", "--no-deref", "-d", ref], false);
 }
 
 /** The pull requests Cavvy keeps refs for in this folder. */
@@ -140,7 +143,7 @@ export async function prDiff(gh: GhClient, t: GhTarget, number: number, o: GhDif
         try {
             return await localDiff(t, number, o, info, way);
         } catch (e) {
-            if (isGhError(e)) throw e;
+            if (isGhError(e) && !(e instanceof RpcError)) throw e;
             why = "fetch_failed";
             note = cleanGitText(e instanceof Error ? e.message : String(e), 300);
         }
@@ -165,16 +168,8 @@ function cut(files: GitFileDiff[], o: GhDiffOptions): GitFileDiff[] {
 async function localDiff(t: GhTarget, number: number, o: GhDiffOptions, info: PrFilesInfo, way: { remote: string; url: string }): Promise<GhPrDiff> {
     const range = o.range ?? { kind: "all" };
     const since = range.kind === "since" ? range.sha : undefined;
-    try {
-        await fetchPr(t, way, number, { head: o.head, base: info.base, extra: since });
-    } catch (e) {
-        // The head the window has is gone (a force push GitHub has let go of): what it shows is out of date.
-        if (o.head !== info.head && !(await hasCommit(t.cwd, o.head, t.signal))) throw ghError("stale", "New commits arrived. Show changes to see them.");
-        if (since && !(await hasCommit(t.cwd, since, t.signal))) {
-            if (await hasCommit(t.cwd, o.head, t.signal)) throw ghError("not_found", "That version is gone.");
-        }
-        throw e;
-    }
+    // A fetch that fails goes to GitHub's copy (prDiff), which says when a version is gone.
+    await fetchPr(t, way, number, { head: o.head, base: info.base, extra: since });
     let from: string;
     let rewritten = false;
     let base: string;
@@ -257,7 +252,7 @@ export function githubFileOf(f: any): GitFileDiff {
 
 async function githubDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOptions, info: PrFilesInfo, why: GhPrDiff["why"], note: string | undefined, cache?: DiffCache): Promise<GhPrDiff> {
     const range = o.range ?? { kind: "all" };
-    const key = `${t.repo}#${number}@${o.head}:${JSON.stringify(range)}`;
+    const key = `${t.repo}#${number}@${o.head}..${info.base}:${JSON.stringify(range)}`;
     let got = cache?.get(key);
     if (!got) {
         const files: GitFileDiff[] = [];
@@ -270,6 +265,10 @@ async function githubDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOp
                 if (list.length < 100) break;
             }
             more = Math.max(0, info.changedFiles - files.length);
+            // The list is of the pull request as it is now: refused if that isn't the head and base asked about.
+            const [owner, name] = t.repo.split("/");
+            const now = (await gh.graphql(PR_HEAD, { owner, name, number }, { signal: t.signal }))?.repository?.pullRequest;
+            if (now?.headRefOid !== o.head || now?.baseRefOid !== info.base) throw ghError("stale", "New commits arrived. Show changes to see them.");
         } else {
             const path = range.kind === "commit" ? `repos/${t.repo}/commits/${range.sha}` : `repos/${t.repo}/compare/${range.sha}...${o.head}`;
             let v: any;
@@ -279,6 +278,8 @@ async function githubDiff(gh: GhClient, t: GhTarget, number: number, o: GhDiffOp
                 if (isGhError(e) && e.code === "not_found") throw ghError("not_found", range.kind === "since" ? "That version is gone." : "That commit isn't in this pull request.");
                 throw e;
             }
+            // After a force push GitHub compares from where the two versions meet, not the two directly: it can't show this.
+            if (range.kind === "since" && v?.status === "diverged") throw ghError("not_allowed", "GitHub's copy can't compare versions from before a force push.");
             files.push(...(Array.isArray(v?.files) ? v.files : []).map(githubFileOf));
         }
         got = { files, more };
