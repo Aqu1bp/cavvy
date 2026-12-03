@@ -41,6 +41,10 @@ export interface ElectronBridge {
     onQuitAsk?(fn: (q: QuitAsk | { id: number; end: true }) => void): () => void;
     /** The page has the question ("asked", at once), then its answer, or "unable": it couldn't put it up. */
     quitReply?(id: number, answer: "asked" | "quit" | "cancel" | "unable"): void;
+    /** Something went wrong in the window's code: the app keeps it (src/util/problems.ts). */
+    problem?(p: { message: string; session?: string }): void;
+    /** The window tells the app of what nothing caught from now on (lib/problems.ts). */
+    problemsWatched?(): void;
     browserShown(keys: string[]): void;
     /** A tab's webview has this size now: its page's real viewport. */
     browserSized(key: string, size: { width: number; height: number; scale: number }): void;
