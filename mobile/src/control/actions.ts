@@ -178,23 +178,13 @@ export function accountDetail(a: AccountInfo): string {
  * it can't be undone; the branch stays). Anything else is archived at once, with Undo.
  */
 /** `leave`: closes the sheet (or screen) it's from once it's going; the question, if any, is asked over it first. */
-/** Why a worktree stays when its session is archived, in a few words (the machine's `code`; its `reason` says more). */
-const KEPT: Record<string, string> = {
-    running: "Worktree kept: still working",
-    open_elsewhere: "Worktree kept: open elsewhere",
-    shared: "Worktree kept: another session uses it",
-    locked: "Worktree kept: it's locked",
-    // Commits no remote has, or no remote at all.
-    unpushed: "Worktree kept: not on a remote",
-};
-
 export async function archiveSession(m: Machine, id: string, title?: string, leave?: () => void) {
     const offer = await m.call("session.archiveOffer", { id }).catch(() => undefined);
     const w = offer?.worktree;
     if (!w || !offer.removable) {
         leave?.();
-        // Why it stays, when the machine says (the desktop's dialog says it too): open in a window elsewhere, say.
-        return archived(m, id, !w ? "Archived" : `Archived. ${KEPT[offer.code ?? ""] ?? "Its worktree stays"}`);
+        // Why it stays, in the machine's own words, as the desktop's dialog says it: open in a window elsewhere, say.
+        return archived(m, id, !w ? "Archived" : keptLine(offer.reason));
     }
     const name = w.branch ?? w.path.slice(w.path.lastIndexOf("/") + 1);
     Alert.alert("Remove its worktree too?", `${title ? `“${title}” works in ${name}. ` : ""}The branch stays.`, [
@@ -203,6 +193,9 @@ export async function archiveSession(m: Machine, id: string, title?: string, lea
         { text: "Archive only", onPress: () => (leave?.(), void archived(m, id, "Archived")) },
     ]);
 }
+
+/** The toast for an archive whose worktree stays: the machine's reason, else that it stays. */
+export const keptLine = (reason: string | undefined) => (reason ? `Archived. ${reason}` : "Archived. Its worktree stays");
 
 async function archived(m: Machine, id: string, said: string, removeWorktree = false, deleteIgnored?: string) {
     try {

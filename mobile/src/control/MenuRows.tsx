@@ -22,9 +22,9 @@ export function ControlRows({ s, view, title, open }: { s: OpenSession; view: Se
     }, [s.machine, provider]);
     if (!view || !state) return null;
     const anchor = latestForkAnchor(view.turns);
-    const rewindable = !!view.earlier || view.turns.some((t) => t.prompt?.index != null && !t.archived);
-    // Nothing to compact before a reply, nor while one is coming.
-    const compactable = !isBusy(state) && view.turns.some((t) => t.prompt && t.status !== "running");
+    // Rewind and Compact are listed as the desktop lists them: the session's state doesn't say whether either can be
+    // done, and the machine says why not when it can't ("Nothing to compact yet", the rewind sheet's own note). Compact
+    // waits for a reply under way, as the desktop's does; an idle compaction gives way to it.
     const current = accountOf(state, provider);
     const name = state.model?.providerName ?? "agent";
     const icon = (I: typeof GitFork) => <I size={20} color={p.fg2} />;
@@ -35,8 +35,8 @@ export function ControlRows({ s, view, title, open }: { s: OpenSession; view: Se
     return (
         <>
             {anchor ? <Choice label="Fork" detail="From the latest response" icon={icon(GitFork)} onPress={() => close(() => void fork(s, anchor))} /> : null}
-            {rewindable ? <Choice label="Rewind…" icon={icon(History)} onPress={() => open("/rewind")} /> : null}
-            {compactable ? <Choice label="Compact conversation" icon={icon(Shrink)} onPress={() => close(() => compact(s))} /> : null}
+            <Choice label="Rewind…" icon={icon(History)} onPress={() => open("/rewind")} />
+            <Choice label="Compact conversation" icon={icon(Shrink)} disabled={isBusy(state)} onPress={() => close(() => compact(s))} />
             {view.turns.length ? <Choice label="Share as Markdown" icon={icon(Share)} onPress={() => close(() => void shareMarkdown(s, title))} /> : null}
             {switchable(list, state, provider) ? (
                 <Choice label="Account" detail={list.find((a) => a.id === current)?.name ?? "Removed account"} icon={icon(UserRound)} onPress={() => open("/account")} />
