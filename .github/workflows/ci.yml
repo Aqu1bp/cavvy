@@ -175,16 +175,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+        # As long as that job is queued or running: when every runner is busy, it can start after this one.
         run: |
-          for _ in $(seq 60); do
+          while true; do
             if gh run download "$GITHUB_RUN_ID" -n test-timings -D "$RUNNER_TEMP/timings" 2>/dev/null; then
               cp "$RUNNER_TEMP/timings/timings.json" test/timings.json
               exit 0
             fi
+            if [ -n "${ended:-}" ]; then
+              echo "::error::The Typecheck job ended without publishing this run's test times."
+              exit 1
+            fi
+            # One more try after it has ended: it may have published just before.
+            status=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.name == "Typecheck and GUI build") | .status' || true)
+            [ "$status" = completed ] && ended=1
             sleep 5
           done
-          echo "::error::The Typecheck job didn't publish this run's test times within 5 minutes."
-          exit 1
       - name: Run this shard's test files
         run: bun scripts/test-shard.ts ${{ matrix.shard }} ${{ strategy.job-total }} --reporter=junit --reporter-outfile=junit-${{ matrix.shard }}.xml
       # Feeds `bun scripts/test-shard.ts --timings`, which rebalances the shards.
