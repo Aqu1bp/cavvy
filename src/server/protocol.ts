@@ -22,6 +22,47 @@ import type { Scheme as ThemeScheme, ThemeEntry } from "../themes/format";
 export const PROTOCOL_VERSION = 1;
 
 /**
+ * Additions a client checks for in `hello` (HelloResult.features) before using them: a server that doesn't list one
+ * refuses it or ignores it. A Mac and its servers can run different versions.
+ * - "session.create.intent": session.create takes `worktree: "auto"`, `effort`, and a first message (`text`, `images`,
+ *   `literal`). See SessionCreateParams.
+ */
+export const SERVER_FEATURES = ["session.create.intent"] as const;
+export type ServerFeature = (typeof SERVER_FEATURES)[number];
+
+/** A new session (session.create). */
+export interface SessionCreateParams {
+    cwd: string;
+    /** "provider:model". */
+    model?: string;
+    mode?: PermissionModeId;
+    /**
+     * `{ about }`: in a worktree of its own, on no branch (its agent makes one), named from `about` (its first message),
+     * where the folder is in a Git repository; outside one, in the folder itself. A repository without a commit yet, or
+     * Git failing to make it: refused (worktree_failed). An older server ignores it. See ProjectInfo.ownWorktree.
+     * "auto" (feature "session.create.intent"): as the app's Home does by default, its own worktree, named from `text`,
+     * where the folder is in a Git repository that has a commit; else the folder itself. Git failing to make it:
+     * worktree_failed. An older server refuses it ("worktree must be an object").
+     */
+    worktree?: { about: string } | "auto";
+    /**
+     * (feature "session.create.intent") Its effort, checked against its model (`model`, else the one a new session there
+     * starts on) before anything is made: effort_unavailable, or model_unavailable for a `model` this machine lacks.
+     */
+    effort?: EffortLevel;
+    /**
+     * (feature "session.create.intent") Its first message, sent as session.send sends one. A /command no one has is
+     * refused before anything is made (unknown_command, "Unknown command /<name>"), as commands.list refuses it;
+     * `literal` sends it as a message. Refused once made (a session.send error), the session is discarded, its
+     * worktree too, and the error is the reply. The snapshot returned has the message in it.
+     */
+    text?: string;
+    /** With `text` (or alone): images, as session.send takes them. */
+    images?: { mediaType: string; data: string }[];
+    literal?: boolean;
+}
+
+/**
  * What a message can carry besides images. The composer refuses a file over
  * these before sending; the server checks every one again. The total keeps a
  * message's base64 (4/3 of the bytes, about 27 MB) well inside the
@@ -2642,6 +2683,8 @@ export interface ThemeReport {
 export interface HelloResult {
     version: string;
     protocol: number;
+    /** What this server takes that an older one at the same `protocol` doesn't (SERVER_FEATURES). None: an older server. */
+    features?: ServerFeature[];
     home: string;
     platform: string;
     homeDir: string;
@@ -2866,11 +2909,8 @@ export interface Methods {
     "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
-    /**
-     * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
-     * a Git repository; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
-     */
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
+    /** See SessionCreateParams. */
+    "session.create": { params: SessionCreateParams; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */
