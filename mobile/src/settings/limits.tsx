@@ -15,14 +15,13 @@ import { keep, keptValue, useOpen, useProviders } from "./data";
 import { Bar } from "./kit";
 import { machinePlans, wireLimits, withLimit } from "./plan-limits";
 
-export function MachineLimits({ m }: { m: Machine }) {
-    const p = usePalette();
-    const open = useOpen(m);
-    const now = useNow(60_000);
-    const key = `${m.id}|limits`;
+/** A machine's plan limits, as it last reported them (kept a while), followed as it reports more. */
+export function usePlanLimits(m: Machine | undefined): PlanLimits[] | undefined {
+    const key = `${m?.id}|limits`;
     const [plans, setPlans] = useState<PlanLimits[] | undefined>(() => keptValue(key));
-    const providers = useProviders(m).data;
     useEffect(() => {
+        if (!m) return;
+        setPlans(keptValue(key));
         const got = (list: PlanLimits[]) => {
             const read = wireLimits(list);
             keep(key, read);
@@ -42,6 +41,15 @@ export function MachineLimits({ m }: { m: Machine }) {
             offEv();
         };
     }, [m, key]);
+    return plans;
+}
+
+export function MachineLimits({ m }: { m: Machine }) {
+    const p = usePalette();
+    const open = useOpen(m);
+    const now = useNow(60_000);
+    const plans = usePlanLimits(m);
+    const providers = useProviders(m).data;
     const shown = machinePlans(plans ?? [], providers ?? [], now);
     if (!shown.length) return null;
     return (

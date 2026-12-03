@@ -33,6 +33,10 @@ import { Tap } from "../ui/Tap";
 import { hairline, radius, usePalette } from "../ui/theme";
 import { ArrowUp, Check, ChevronRight, Columns2, Folder, FolderSearch, Laptop, Plus, Server } from "../ui/icons";
 import { markShown } from "../ui/perf";
+import { usePlanLimits } from "../settings/limits";
+import { useProviders } from "../settings/data";
+import { accountFor, homePill, limitModel, meterFor } from "../composer/limit-words";
+import { useNow } from "../ui/useNow";
 import { useToastFloor } from "../ui/Toast";
 
 const NOT_YET = new Store<MachineStatus>({ phase: "connecting", attempt: 0 });
@@ -87,6 +91,12 @@ export default function NewSession() {
     }, [machine]);
 
     const chosenModel = d.model ?? findModel(list, machineSettings?.model);
+    // The chosen model's plan, near or at its limit: said before the session starts, as the desktop's Home does.
+    const limits = usePlanLimits(machine);
+    const providers = useProviders(machine).data;
+    const now = useNow(60_000);
+    const account = chosenModel ? accountFor(chosenModel.provider, providers) : undefined;
+    const pill = chosenModel && account ? homePill(meterFor(limits, chosenModel.provider, account, now), limitModel(chosenModel, account), providers?.find((x) => x.id === chosenModel.provider), account) : undefined;
     const chosenMode = d.mode ?? machineSettings?.defaultMode ?? "default";
     const project = d.projects?.find((x) => x.path === d.cwd);
     const folderName = d.cwd ? (project?.name ?? d.cwd.split("/").filter(Boolean).pop() ?? d.cwd) : undefined;
@@ -239,6 +249,11 @@ export default function NewSession() {
                                         onPress={() => router.push({ pathname: "/model", params: { draft: "1" } })}
                                     />
                                     <ModeChip mode={chosenMode} onPress={() => router.push({ pathname: "/pick", params: { kind: "mode", draft: "1" } })} />
+                                    {pill ? (
+                                        <T v="meta" weight="500" tone={pill.tone} numberOfLines={1} accessibilityRole="text" accessibilityLabel={pill.label} style={{ flexShrink: 1, marginLeft: "auto", paddingRight: 6, fontVariant: ["tabular-nums"] }}>
+                                            {pill.text}
+                                        </T>
+                                    ) : null}
                                 </View>
                             </Glass>
                             <Button kind="ink" size="lg" haptic label="Start session" icon={<ArrowUp size={19} color={can ? p.inkFg : p.fg3} strokeWidth={2.5} />} busy={starting} disabled={!can} onPress={() => void start()} style={{ marginHorizontal: 2, marginBottom: 6, borderRadius: 18 }} />

@@ -25,6 +25,27 @@ import { Tap } from "../ui/Tap";
 import { hairline, radius, usePalette } from "../ui/theme";
 import { markShown } from "../ui/perf";
 import { Check, Search, Star, X, Zap } from "../ui/icons";
+import type { Machine } from "../state/machine";
+import { usePlanLimits } from "../settings/limits";
+import { useProviders } from "../settings/data";
+import { useNow } from "../ui/useNow";
+import { accountBadge, accountFor, limitModel, meterFor, modelStop } from "../composer/limit-words";
+import type { Meter } from "../../../gui/src/lib/limits";
+
+/** Each provider's plan on the machine, as the sheet marks it: its account's meter, and the model its CLI served. */
+interface Plans {
+    meter: (provider: string) => Meter | undefined;
+    account: (provider: string) => string;
+    served?: (m: ModelSummary) => string | undefined;
+}
+
+function usePlans(m: Machine | undefined, own?: Record<string, string>, served?: (m: ModelSummary) => string | undefined): Plans {
+    const limits = usePlanLimits(m);
+    const providers = useProviders(m).data;
+    const now = useNow(60_000);
+    const account = (provider: string) => accountFor(provider, providers, own);
+    return { meter: (provider) => meterFor(limits, provider, account(provider), now), account, served };
+}
 
 export default function ModelSheet() {
     const { key: raw, draft: forDraft } = useLocalSearchParams<{
@@ -51,8 +72,10 @@ function DraftModels() {
     // Nothing to list: no machine, or one that isn't connected (a list it gave before still shows).
     const unavailable = list ? undefined : !machine ? "No machine to choose from." : phase !== "open" ? `${machine.name} isn't connected.` : undefined;
     const current = d.model ?? list?.flatMap((g) => g.models).find((m) => m.ref === currentRef);
+    const plans = usePlans(machine);
     return (
         <Picker
+            plans={plans}
             list={list}
             unavailable={unavailable}
             current={current}
@@ -74,6 +97,8 @@ function SessionModels({ sessionKey: key }: { sessionKey: string }) {
     const [effort, setEffort] = useState<EffortLevel | undefined>();
     const [picked, setPicked] = useState<ModelSummary | undefined>();
     useEffect(() => markShown("model sheet"), []);
+    // The session's own account, and the model its CLI served for the one in use.
+    const plans = usePlans(s?.machine, view?.state.accounts, (m) => (m.ref === view?.state.model?.ref ? view?.state.servedModel : undefined));
     useEffect(() => {
         if (!s) return;
         s.machine
@@ -90,6 +115,7 @@ function SessionModels({ sessionKey: key }: { sessionKey: string }) {
     const waiting = current !== view.state.model;
     return (
         <Picker
+            plans={plans}
             list={list}
             unavailable={phase !== "open" ? `${s.machine.name} isn't connected.` : undefined}
             current={current}
@@ -131,6 +157,7 @@ const IDLE = new Store<MachineStatus>({ phase: "off", attempt: 0 });
 const takes = (m: ModelSummary | undefined, e: EffortLevel | undefined) => !!e && takesEffort(m) && effortLevels(m).some((l) => l.id === e);
 
 function Picker(props: {
+    plans: Plans;
     list: ProviderModels[] | undefined;
     /** Why there's no list (rather than one on its way). */
     unavailable?: string;
@@ -167,20 +194,24 @@ function Picker(props: {
     const row = (m: ModelSummary, where: string, mixed: boolean) => {
         const on = currentRef === m.ref;
         const starred = favs.includes(m.ref);
+        // What stops it: marked as an account at its limit is (the desktop's "limit" tag).
+        const stop = modelStop(props.plans.meter(m.provider), limitModel(m, props.plans.account(m.provider), props.plans.served?.(m)), mixed);
         return (
             <View key={`${where}:${m.ref}`} style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 8, marginBottom: 2, borderRadius: radius.row, backgroundColor: on ? p.accentSoft : undefined }}>
                 <Tap
                     feedback={on ? "dim" : "fill"}
                     accessibilityRole="button"
-                    accessibilityLabel={mixed ? `${shortModel(m)}, ${providerName(m.provider)}` : shortModel(m)}
+                    accessibilityLabel={[shortModel(m), mixed ? providerName(m.provider) : undefined, stop].filter(Boolean).join(", ")}
                     accessibilityState={{ selected: on }}
                     onPress={() => pick(m)}
                     style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 7, minHeight: 52, paddingLeft: 12, paddingRight: 4, borderRadius: radius.row }}
                 >
                     {mixed ? <ProviderIcon id={m.provider} name={providerName(m.provider)} size={15} /> : null}
-                    <T v="row" weight="500" numberOfLines={1} style={{ flex: 1, fontSize: 16.5 }}>
+                    <T v="row" weight="500" numberOfLines={1} style={{ flexShrink: 1, fontSize: 16.5 }}>
                         {shortModel(m)}
                     </T>
+                    {stop ? <Tag text="limit" tone="warn" label={stop} /> : null}
+                    <View style={{ flex: 1 }} />
                     {on ? <Check size={18} color={p.accentText} strokeWidth={2.5} /> : null}
                 </Tap>
                 <Tap accessibilityRole="button" accessibilityLabel={starred ? `Remove ${shortModel(m)} from Favorites` : `Add ${shortModel(m)} to Favorites`} accessibilityState={{ selected: starred }} onPress={() => toggleFavorite(m.ref)} style={{ width: 48, height: 52, alignItems: "center", justifyContent: "center", borderRadius: radius.row }}>
@@ -189,14 +220,19 @@ function Picker(props: {
             </View>
         );
     };
-    const heading = (key: string, icon: React.ReactNode, label: string, first: boolean) => (
-        <View key={key} accessibilityRole="header" style={{ flexDirection: "row", alignItems: "center", gap: 7, marginHorizontal: 20, marginTop: first ? 4 : 14, marginBottom: 4 }}>
-            {icon}
-            <T v="label" tone="fg3">
-                {label}
-            </T>
-        </View>
-    );
+    const heading = (key: string, icon: React.ReactNode, label: string, first: boolean, provider?: string) => {
+        // Its account near or at its plan's limit: "94%", or "limit".
+        const badge = provider ? accountBadge(props.plans.meter(provider)) : undefined;
+        return (
+            <View key={key} accessible accessibilityRole="header" accessibilityLabel={badge ? `${label}, ${badge.reached ? "limit reached" : `${badge.text} of its plan used`}` : label} style={{ flexDirection: "row", alignItems: "center", gap: 7, marginHorizontal: 20, marginTop: first ? 4 : 14, marginBottom: 4 }}>
+                {icon}
+                <T v="label" tone="fg3">
+                    {label}
+                </T>
+                {badge ? <Tag text={badge.text} tone={badge.reached ? "danger" : "warn"} /> : null}
+            </View>
+        );
+    };
 
     let body: React.ReactNode;
     const note = (text: string) => (
@@ -217,7 +253,7 @@ function Picker(props: {
             <>
                 {starred.length ? heading("h:fav", <Star size={14} color={p.fg3} fill={p.fg3} strokeWidth={2} />, "Favorites", true) : null}
                 {starred.map((m) => row(m, FAVORITES, true))}
-                {ordered.map((g, i) => [heading(`h:${g.provider}`, <ProviderIcon id={g.provider} name={g.providerName} size={15} />, g.providerName, !starred.length && i === 0), ...g.models.map((m) => row(m, g.provider, false))])}
+                {ordered.map((g, i) => [heading(`h:${g.provider}`, <ProviderIcon id={g.provider} name={g.providerName} size={15} />, g.providerName, !starred.length && i === 0, g.provider), ...g.models.map((m) => row(m, g.provider, false))])}
             </>
         );
     }
@@ -314,5 +350,17 @@ function Picker(props: {
             </ScrollView>
             {footer}
         </>
+    );
+}
+
+/** A small word in a soft fill: a limit near or reached. */
+function Tag({ text, tone, label }: { text: string; tone: "warn" | "danger"; label?: string }) {
+    const p = usePalette();
+    return (
+        <View accessibilityLabel={label} style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: 7, backgroundColor: tone === "danger" ? p.dangerBg : p.warnBg }}>
+            <T weight="600" style={{ fontSize: 11.5, lineHeight: 16, color: tone === "danger" ? p.danger : p.warn, fontVariant: ["tabular-nums"] }}>
+                {text}
+            </T>
+        </View>
     );
 }
