@@ -7,14 +7,14 @@
 
 import { effortOf, takesEffort, type Effort } from "../../../gui/src/lib/effort";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, codegenNativeCommands, Image, Text, View } from "react-native";
+import { ActionSheetIOS, ActivityIndicator, Alert, codegenNativeCommands, Image, Platform, Text, View } from "react-native";
 import { TextInput } from "../ui/Input";
 import Animated, { Easing, LinearTransition, ZoomIn } from "react-native-reanimated";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { MODE_LABELS, type FollowUpMode, type PermissionModeId, type SessionState, type WireFile } from "@shared/protocol";
 import { slashName } from "../../../gui/src/lib/commands";
-import { followUpFor, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
+import { followUpFor, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { canStop } from "../../../gui/src/lib/session-status";
 import { say, settings, type OpenSession } from "../state/app";
 import { RpcError } from "../state/machine";
@@ -86,16 +86,35 @@ export function ModelButton({ label, provider, effort, onPress }: { label: strin
 }
 
 /** The round button at the end of the message box: send (or steer, queue), or stop. */
-export function SendButton({ kind, on, busy, label, onPress }: { kind: "send" | "steer" | "queue" | "stop"; on: boolean; busy?: boolean; label: string; onPress: () => void }) {
+export function SendButton({
+    kind,
+    on,
+    busy,
+    label,
+    onPress,
+    other,
+}: {
+    kind: "send" | "steer" | "queue" | "stop";
+    on: boolean;
+    busy?: boolean;
+    label: string;
+    onPress: () => void;
+    /** Held (or VoiceOver's action): the other way, for this message. */
+    other?: { label: string; run: () => void };
+}) {
     const p = usePalette();
     const fg = on ? p.inkFg : p.fg4;
     return (
         <Tap
             accessibilityRole="button"
             accessibilityLabel={label}
+            accessibilityActions={other && on ? [{ name: "other", label: other.label }] : undefined}
+            onAccessibilityAction={(e) => e.nativeEvent.actionName === "other" && other?.run()}
             haptic
             disabled={!on}
             onPress={onPress}
+            delayLongPress={350}
+            onLongPress={other && on ? other.run : undefined}
             style={{ width: SEND, height: SEND, borderRadius: SEND / 2, backgroundColor: on ? p.ink : p.fill2, alignItems: "center", justifyContent: "center" }}
         >
             <Animated.View key={busy ? "busy" : kind} entering={ZoomIn.duration(160)}>
@@ -114,6 +133,9 @@ export function SendButton({ kind, on, busy, label, onPress }: { kind: "send" | 
         </Tap>
     );
 }
+
+/** The send button's words while a turn runs, each way. */
+const FOLLOW_LABEL: Record<FollowUpMode, string> = { steer: "Steer the current turn", queue: "Queue for after this turn" };
 
 /** How the message box eases as it grows a line. */
 const ease = LinearTransition.duration(200).easing(Easing.out(Easing.cubic));
@@ -238,7 +260,8 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
     const busy = state.busy;
     const stoppable = canStop(state);
     const has = typed || images.length > 0 || files.length > 0;
-    const mode = followUpFor(follow, false, state.model?.steers !== false);
+    const steers = state.model?.steers !== false;
+    const mode = followUpFor(follow, false, steers);
 
     // A message being written holds off the machine's compacting while idle, as a window's does: told when that
     // changes, not at each key.
@@ -292,7 +315,8 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
         say(e.message || "Couldn't send", "error");
     };
 
-    const send = () => {
+    /** `opposite`: the other way from the setting (steer when it queues, queue when it steers), for this message. */
+    const send = (opposite = false) => {
         const message = text.current;
         if (!(message.trim() || images.length || files.length) || sending) return;
         // What the desktop does in its own window (the model, the mode, MCP servers…) is the phone's to do: nothing goes.
@@ -302,7 +326,7 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
         }
         const atts = images;
         const brought = files;
-        const steer = busy ? mode : undefined;
+        const steer = busy ? followUpFor(follow, opposite, steers) : undefined;
         // A command or a shell line doesn't show as a turn of its own at once: the conversation shows what comes of it.
         const plain = !/^\s*[/!]/.test(message);
         // The box empties in the tap's own frame; the message shows in the conversation and goes to the machine in the
@@ -358,6 +382,13 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
         setImages((now) => [...now, ...r.assets.filter((a) => a.base64).map((a) => ({ uri: a.uri, mediaType: a.mimeType ?? "image/jpeg", data: a.base64! }))].slice(0, 4));
     };
 
+    /** The send button held while a turn runs: the other way offered, for this message only. */
+    const sendOther = () => {
+        const other = FOLLOW_LABEL[otherFollowUp(mode)];
+        if (Platform.OS === "ios") ActionSheetIOS.showActionSheetWithOptions({ options: [other, "Cancel"], cancelButtonIndex: 1 }, (i) => i === 0 && send(true));
+        else Alert.alert(other, undefined, [{ text: "Cancel", style: "cancel" }, { text: other, onPress: () => send(true) }]);
+    };
+
     const showStop = stoppable && !has;
     const modelLabel = shortModel(state.model);
     const action = showStop ? (
@@ -366,8 +397,9 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
         <SendButton
             kind={busy ? (mode === "steer" ? "steer" : "queue") : "send"}
             on={has && !sending && s.machine.open}
-            label={busy ? (mode === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
-            onPress={send}
+            label={busy ? FOLLOW_LABEL[mode] : "Send"}
+            onPress={() => send()}
+            other={busy && steers ? { label: FOLLOW_LABEL[otherFollowUp(mode)], run: sendOther } : undefined}
         />
     );
     const plus = (
