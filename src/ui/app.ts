@@ -2,6 +2,7 @@
 // permission prompts, and wiring between the agent and the screen.
 
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
+import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
 import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, type Wake } from "../agent/wakes";
@@ -17,7 +18,7 @@ import { CHORD_TIMEOUT_MS, strokeId, type Keymap } from "../keybindings/core";
 import { TuiKeybindings, tuiStroke } from "../keybindings/tui";
 import { bold, dim, italic, strike, stripAnsi, theme, truncate, width, wrapLine, termCols, termRows, padEnd, sanitizeLine } from "./ansi";
 import { inline, MarkdownStream, renderMarkdown } from "./markdown";
-import { SelectDialog, InputDialog, MessageDialog, type Dialog } from "./dialogs";
+import { SelectDialog, InputDialog, MessageDialog, frameInner, type Dialog } from "./dialogs";
 import type { Ask as WorktreeAsk } from "./worktree";
 import { BULLET, SPINNER_FRAMES, SPINNER_VERBS, formatDuration, renderDiagnostics, renderDiff, renderFilePreview, resultLines, toolLine, type SelectItem } from "./components";
 import { FileIndex, expandMentions } from "./mentions";
@@ -1803,7 +1804,8 @@ export class App {
         type Choice = "yes" | "session" | "always" | "session-edits" | "no";
         const items: SelectItem<Choice>[] = [{ label: "Yes", value: "yes" }];
         if (decision.grant) items.push({ label: `Yes, and allow ${bold(decision.grant.label)} for the session`, value: "session" });
-        const suggestions = decision.suggestions ?? [];
+        // What auto mode asks about every time (a push, merging, a public repository's text) offers no rule kept for good, as in the app.
+        const suggestions = decision.everyTime ? [] : (decision.suggestions ?? []);
         // Where a generated summary can't be checked against the command, more of the command shows.
         let hiddenNote = "";
 
@@ -1859,13 +1861,21 @@ export class App {
             if (req.preview?.summary && tool.name !== "BrowserNavigate") header.push(theme.muted(req.preview.summary));
             if (req.preview?.body) header.push("", ...req.preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
             if (suggestions.length) items.push({ label: tool.name === "BrowserNavigate" ? `Yes, and don't ask again for ${bold(suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
-        } else if (GIT_TOOL_HEADINGS[tool.name]) {
-            title = GIT_TOOL_HEADINGS[tool.name]!;
+        } else if (GIT_TOOL_HEADINGS[tool.name] || GITHUB_TOOL_HEADINGS[tool.name]) {
+            title = GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]!;
             if (req.preview?.summary) header.push(theme.muted(req.preview.summary));
-            const body = (req.preview?.body ?? "").split("\n");
-            if (req.preview?.body) header.push("", ...body.slice(0, 16).map((l) => "  " + l));
-            if (body.length > 16) header.push(theme.subtle(`  … +${body.length - 16} lines`));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
+            const github = Boolean(GITHUB_TOOL_HEADINGS[tool.name]);
+            // What goes to GitHub is shown whole, wrapped: it's what the user approves.
+            const body = (req.preview?.body ?? "").split("\n").flatMap((l) => (github ? wrapLine(l, cols - 8) : [l]));
+            // The rest of the screen holds the heading, the reason and the choices.
+            const room = github ? Math.max(0, termRows() - 16) : 16;
+            if (req.preview?.body) header.push("", ...body.slice(0, room).map((l) => "  " + l));
+            if (body.length > room) header.push(theme.subtle(`  … +${body.length - room} lines`));
+            // Text too long to show here can't be approved here: only what was seen can be.
+            if (github && body.length > room) {
+                header.push("", theme.warning("Too long to show in full here: approve it in the Cavvy app, or ask for a shorter one."));
+                items.length = 0;
+            } else if (suggestions.length) items.push({ label: tool.name === "ReviewPullRequest" ? `Yes, and don't ask again for comment reviews in ${bold(projectName)}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
         } else if (tool.category === "mcp") {
             title = "MCP tool";
             header.push(bold(req.title));
@@ -1882,6 +1892,12 @@ export class App {
         // What it does in a line, above the command, marked as the model's.
         if (req.summary) header.unshift(theme.muted("AI summary: ") + bold(req.summary) + (hiddenNote ? theme.warning(hiddenNote) : ""), "");
         header.push("", "Do you want to proceed?");
+        // What goes to GitHub is approved only as seen: a prompt taller than the screen (which cuts its top) can't be.
+        const tall = () => header.flatMap((h) => wrapLine(h, frameInner(cols))).length + items.length + 5 > termRows() - 1;
+        if (GITHUB_TOOL_HEADINGS[tool.name] && items.length && tall()) {
+            items.length = 0;
+            header.push("", theme.warning("Too long to show in full here: approve it in the Cavvy app, or ask for a shorter one."));
+        }
         items.push({ label: `No, and tell ${APP_TITLE} what to do differently ${theme.muted("(esc)")}`, value: "no" });
         // Its sub-agent was stopped while this was put together.
         if (req.signal?.aborted) return { allow: false };

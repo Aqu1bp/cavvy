@@ -187,6 +187,24 @@ const THEME_WORDS: [verb: string, running: string][] = [
     ["Show theme", "Showing theme"],
 ];
 
+/** The GitHub tools (src/tools/github-tools.ts): "what it did|what it's doing". Kept short: these load with the window. */
+const GITHUB: Record<string, string> = {
+    GetPullRequest: "Read|Reading",
+    GetIssue: "Read|Reading",
+    ListPullRequests: "Search pull requests|Searching pull requests",
+    ListIssues: "Search issues|Searching issues",
+    ReadCheckLog: "Read check log|Reading check log",
+    CommentOnPullRequest: "Comment on|Commenting on",
+    CommentOnIssue: "Comment on|Commenting on",
+    ReviewPullRequest: "Review|Reviewing",
+    UpdatePullRequest: "Update|Updating",
+    UpdateIssue: "Update|Updating",
+    RequestReviewers: "Request reviewers on|Requesting reviewers on",
+    ResolveReviewThread: "Resolve a thread on|Resolving a thread on",
+    MergePullRequest: "Merge|Merging",
+    CreateIssue: "Open issue|Opening issue",
+};
+
 const CAVVY: Record<string, [verb: string, running: string, arg?: string]> = {
     ServerKey: ["Prepare server", "Preparing server", "name"],
     ServerAdd: ["Add server", "Adding server", "name"],
@@ -217,6 +235,13 @@ function ownWords(t: ToolBlock): Words | undefined {
     // To what, by its name ("GitHub", not the "gh" the agent passes).
     if (cavvy && kind === "RequestSignIn" && s("target")) return { verb: "Ask to sign in to", running: "Checking the sign-in to", arg: SIGN_IN_NAMES[s("target")!.toLowerCase()] ?? s("target") };
     if (cavvy) return { verb: cavvy[0], running: cavvy[1], arg: cavvy[2] ? s(cavvy[2])?.split("\n")[0] : undefined };
+    const gh = !t.agent && GITHUB[kind]?.split("|");
+    if (gh) {
+        const ref = i.pr ?? i.issue;
+        // Auto-merge turned on or off isn't a merge.
+        const auto = kind[0] == "M" && i.auto != null && `urn ${i.auto ? "on" : "off"} auto-merge for`;
+        return { verb: auto ? `T${auto}` : i.event == "approve" ? "Approve" : gh[0]!, running: auto ? `Turning${auto.slice(3)}` : gh[1]!, arg: ref != null && ref !== "" ? `#${String(ref).replace(/^.*\/(?:pull|issues)\/(\d+).*|^#/, "$1")}` : s("query") ?? s("check") ?? s("title")?.split("\n")[0] };
+    }
     // One with words under its own name (WatchPullRequest), called through Cavvy's server.
     if (kind !== t.name && VERBS[kind]) return { verb: VERBS[kind]!, running: RUNNING[kind] ?? VERBS[kind]!, arg: splitTitle(t.title).arg };
     switch (kind) {
