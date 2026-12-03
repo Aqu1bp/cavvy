@@ -128,14 +128,16 @@ function spanAt(t: GhThread, own: readonly string[], lines: readonly DiffLine[],
 
 /**
  * Where a thread sits among the lines of an earlier version than it's numbered for (new commits not shown yet): at
- * its number where its lines still read as its own; at the number it was written on (a draft, written on this
- * version); else where its lines are found reading the same, once and in a row (GitHub moved it with them: lines
+ * its number where its lines still read as its own, or at the number it was written on (first, for a draft of yours,
+ * which was written on this version); else where its lines are found reading the same, once and in a row (GitHub moved it with them: lines
  * went in above); else nowhere here, and it's shown apart until its own version is on screen.
  */
 export function placeOlder(t: GhThread, lines: readonly DiffLine[]): { lo: number; hi: number } | undefined {
     const own = threadText(t);
     if (!own.length || (t.startSide !== undefined && t.startSide !== t.side)) return undefined;
-    const numbered = spanAt(t, own, lines, t.line) ?? spanAt(t, own, lines, t.originalLine);
+    // A draft of yours was written on the version on screen: the number it was written on is its line here, before
+    // the one GitHub gives it on the newest (which may name another line reading the same here). Others, the reverse.
+    const numbered = isDraft(t) ? (spanAt(t, own, lines, t.originalLine) ?? spanAt(t, own, lines, t.line)) : (spanAt(t, own, lines, t.line) ?? spanAt(t, own, lines, t.originalLine));
     if (numbered) return numbered;
     // By what they say: the lines of its side, one after another by their numbers (not across a gap between hunks).
     const n = (l: DiffLine) => (t.side === "old" ? l.a : l.b);

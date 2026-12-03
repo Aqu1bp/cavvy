@@ -286,10 +286,13 @@ export function Files(p: {
             setMade(0);
         }),
     );
+    /** Counts the folds and unfolds done by hand (a file's header). */
+    let byHand = 0;
     const mark = (f: GhPrFile, viewed: boolean) => {
         const was = viewedOf(f);
         const k = fileKey(f);
         const folded = closed().has(k);
+        const hand = byHand;
         setMarks((m) => ({ ...m, [f.path]: viewed ? "viewed" : "unviewed" }));
         // Viewed folds it away; not viewed after all, it's open again.
         setFold([k], viewed);
@@ -298,7 +301,7 @@ export function Files(p: {
             (e) => {
                 setMarks((m) => ({ ...m, [f.path]: was }));
                 // Refused: folded or open as it was, unless it was folded or opened by hand meanwhile.
-                if (closed().has(k) === viewed) setFold([k], folded);
+                if (hand === byHand) setFold([k], folded);
                 toast(failureOf(e).message, "error");
             },
         );
@@ -438,8 +441,8 @@ export function Files(p: {
     /** Threads the viewer couldn't place among that earlier version's lines (commentsFor's `place` says, as it draws). */
     const [lost, setLost] = createSignal<ReadonlySet<string>>(new Set());
     const lose = (id: string, is: boolean) => {
-        if (untrack(lost).has(id) === is) return;
-        // After the viewer's own pass over its comments, which is where this is told from.
+        // After the viewer's own pass over its comments, which is where this is told from (and after another
+        // diff's reset below: each pass says again what it couldn't place).
         queueMicrotask(() => setLost((s) => (s.has(id) === is ? s : new Set(is ? [...s, id] : [...s].filter((x) => x !== id)))));
     };
     createEffect(on(() => got.latest?.of, () => setLost(new Set<string>()), { defer: true }));
@@ -686,7 +689,7 @@ export function Files(p: {
                 ownLinesOnly
                 count={counts().get(path)}
                 flash={flash()?.k === k ? flash()!.n : 0}
-                onToggle={(all) => setFold(all ? keys() : [k], !closed().has(k))}
+                onToggle={(all) => (byHand++, setFold(all ? keys() : [k], !closed().has(k)))}
                 onCopy={() => void copyText(path).then((ok) => ok && toast("Path copied", "success"))}
                 full={(x) => fetchOne(x as GhPrFile, false)}
                 whole={diff()?.source === "local" ? (x) => fetchOne(x as GhPrFile, true) : undefined}

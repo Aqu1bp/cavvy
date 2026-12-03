@@ -256,6 +256,8 @@ describe("review threads on a diff's lines", () => {
         // …unless it's still at the number it was written on (a draft, written on this version).
         expect(placeOlder(thread("1", { line: 9, originalLine: 7, diffHunk: "@@ -1 +9 @@\n+}" }), twice)).toEqual({ lo: 2, hi: 2 });
         expect(placeOlder(thread("1", { outdated: true, line: undefined, originalLine: 5, diffHunk: "@@ -1 +5 @@\n+}" }), twice)).toEqual({ lo: 0, hi: 0 });
+        // A draft of yours is where it was written (5), though GitHub's number for the newest version (7) names another brace here.
+        expect(placeOlder(thread("1", { line: 7, originalLine: 5, diffHunk: "@@ -1 +5 @@\n+}", comments: [{ id: "c", pending: true }] as GhThread["comments"] }), twice)).toEqual({ lo: 0, hi: 0 });
         // Two lines found only across a gap between hunks (6 isn't shown) aren't its span.
         const gap: DiffLine[] = [{ t: "add", text: "p", b: 5 }, { t: "add", text: "q", b: 7 }];
         expect(placeOlder(thread("1", { line: 20, startLine: 19, diffHunk: "@@ -1 +19,2 @@\n+p\n+q" }), gap)).toBeUndefined();
