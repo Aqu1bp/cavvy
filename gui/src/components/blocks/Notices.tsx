@@ -270,8 +270,9 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     const [switching, setSwitching] = createSignal(false);
     const [toggling, setToggling] = createSignal(false);
     const current = () => p.state && (p.state.accounts?.[p.provider] ?? "default") === p.accountId && p.state.model?.provider === p.provider;
-    const live = () => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now());
-    // Asked when the card is drawn (as the plan meter asks once a limit is reached): only a signed-in account helps.
+    // A memo: it reads the clock, and what follows should run when its answer changes, not at each tick.
+    const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));
+    // Asked each time the card has something to offer (as the plan meter asks once a limit is reached): only a signed-in account helps.
     createEffect(
         on(live, (on) => {
             if (!on) return;
