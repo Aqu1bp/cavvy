@@ -9,6 +9,7 @@ import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, Externa
 import { stoppedTasksTip, switchMeaning, switchWord, type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
 import { codeRuns, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../lib/notices";
 import { limitAlternatives, until } from "../../lib/limits";
+import { busyNotIdle } from "../../lib/session-status";
 import { now } from "../../lib/clock";
 import { copyText, openExternal } from "../../lib/platform";
 import { app, handleFor, reportError, rpc, toast } from "../../state/app";
@@ -315,7 +316,7 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
             <div class="errcard-actions" data-find-skip>
                 <For each={others()}>
                     {(a) => (
-                        <button class="btn btn-sm btn-primary" disabled={(p.state?.busy && !p.state.activity?.idle) || switching()} title="Starts a new CLI thread with this conversation; send your message again" onClick={() => void switchTo(a.id)}>
+                        <button class="btn btn-sm btn-primary" disabled={busyNotIdle(p.state) || switching()} title="Starts a new CLI thread with this conversation; send your message again" onClick={() => void switchTo(a.id)}>
                             Use {a.name} account
                         </button>
                     )}

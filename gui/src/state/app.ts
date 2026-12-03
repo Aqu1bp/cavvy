@@ -8,6 +8,7 @@ import { planLimitKey, RELAYED_SESSION_METHODS, type PlanLimits } from "@shared/
 import type { AgentRun, AgentsMore, AppUpdateInfo, GuiSettings, HelloResult, PermissionModeId, ProjectInfo, ProviderInfo, ProviderModels, ServerEvent, SessionOp, SessionResumed, SessionSnapshot, SessionSummary, WireFile } from "@shared/protocol";
 import { applyOp, fromWireLimits, fromWireState, type SessionView } from "@shared/timeline";
 import { servedKey } from "../lib/limits";
+import { stoppedUnread } from "../lib/session-status";
 import { Rpc, RpcError, type ConnectionState } from "../lib/rpc";
 import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
 import { canReveal, credentials, focused, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
@@ -729,21 +730,9 @@ export function markSeenAll(list: SessionSummary[], unlisted: string[] = []) {
     saveSeen();
 }
 
-/**
- * Sessions the list had working that come back stopped (the server was stopped or died while they worked, and was
- * started again): news, as a turn that ended while you were elsewhere is, even when nothing was written since you
- * last looked (the row says "Stopped").
- */
+/** Sessions a restart stopped mid-work, back unread (lib/session-status.ts stoppedUnread). */
 function noteStopped(next: readonly SessionSummary[]) {
-    let was: Map<string, SessionSummary> | undefined;
-    for (const s of next) {
-        if (!s.stopped || s.status !== "idle" || s.id === app.activeId) continue;
-        was ??= new Map(app.sessions.map((x) => [x.id, x]));
-        const before = was.get(s.id);
-        if (before?.status !== "running" && before?.status !== "waiting") continue;
-        const seen = app.seen[s.id];
-        if (seen === undefined || s.updatedAt <= seen + 1500) markSeen(s.id, s.updatedAt - 1501);
-    }
+    for (const [id, at] of stoppedUnread(next, () => app.sessions, (id) => app.seen[id], app.activeId)) markSeen(id, at);
 }
 
 export function isUnread(s: SessionSummary): boolean {

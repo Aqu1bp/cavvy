@@ -5,6 +5,7 @@ import type { RewindPlanInfo, RewindTargetInfo } from "@shared/protocol";
 import { app, connFor, handleFor, reportError, rpc, toast } from "../state/app";
 import { rewindOpen, rewindTarget, setRewindOpen } from "../state/ui";
 import { plural } from "../lib/format";
+import { busyNotIdle } from "../lib/session-status";
 import { rewindTimes } from "../lib/rewind-times";
 import { refreshGitChanges } from "../state/changes";
 import { undoRestore } from "../state/actions";
@@ -50,7 +51,7 @@ export function RewindDialog() {
         if (rewindOpen() && conn() !== "open") setRewindOpen(false);
     });
     // An idle compaction stops for a rewind.
-    const busySession = () => Boolean(handleFor(id())?.view.state.busy && !handleFor(id())?.view.state.activity?.idle);
+    const busySession = () => busyNotIdle(handleFor(id())?.view.state);
     // Read once the dialog has its session, and again when a response that ran as it opened ends: what can be rewound
     // to, and each one's plan, are only known then.
     const readFor = createMemo(() => (conn() === "open" && rewindOpen() && !busySession() ? id() : undefined));
