@@ -126,6 +126,7 @@ test("the app's first listing of the accounts, after the card is drawn, isn't as
     const m = mount({ resetsAt: NOW + HOUR }, [slow.promise, [...ACCOUNTS, account("home", "Home")]], null);
     try {
         await settle();
+        expect(m.asks).toHaveLength(1);
         // The window has just loaded: the card is drawn before the app has its providers.
         m.setListed(ACCOUNTS);
         await m.tick(2);
