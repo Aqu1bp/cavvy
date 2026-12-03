@@ -484,7 +484,7 @@ export function Files(p: {
             // Of the version its card is of (the diff as drawn), not one still being read.
             const r = await prDiff(view.number, { head: drawnHead(), range: range(), path: f.path, ...(full ? { full: true } : {}), ...(prefs.reviewIgnoreWhitespace ? { ignoreWhitespace: true } : {}) });
             const one = r.files[0];
-            return { file: one && !one.deferred ? one : undefined, error: one ? "Couldn't load this diff." : "No longer changed. Refresh." };
+            return { file: one && !one.deferred ? one : undefined, error: one ? "Couldn't load this diff." : "No longer changed. Read the diff again." };
         } catch (e) {
             return { error: failureOf(e).message };
         }

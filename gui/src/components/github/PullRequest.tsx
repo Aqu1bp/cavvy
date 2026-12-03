@@ -7,13 +7,12 @@ import type { GhGuideSpot, GhPrAction, GhPrDetail, GhStack, GitPrWorktree } from
 import { Dialog } from "../ui/Dialog";
 import { Menu } from "../ui/Menu";
 import { Spinner } from "../ui/bits";
-import { RpcError } from "../../lib/rpc";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { checkCounts, checksLine, PR_STATE, PR_TONE } from "../../lib/github-format";
 import { activate, app, handleFor, toast } from "../../state/app";
 import { requestComposerFocus, uncover } from "../../state/ui";
-import { askTrust, demo, failureOf, folderLink, gh, keyOf, loadPr, onFolderMachine, prAction, prOf, readOnly, seeHead, watch, type Failure } from "../../state/github";
+import { askTrust, demo, failureOf, folderLink, gh, keyOf, loadPr, onFolderMachine, prAction, prOf, rateLow, readOnly, seeHead, watch, type Failure } from "../../state/github";
 import { folderAt, openPrSession } from "../GitBranches";
 import type { RemoveWorktreeRequest } from "../WorktreeDialogs";
 import { Refused, Writer } from "./bits";
@@ -92,7 +91,7 @@ function BaseDialog(p: { base: string; onClose: () => void; onSave: (base: strin
         <Dialog
             open
             onClose={() => !busy() && p.onClose()}
-            title="Edit base"
+            title="Change the base branch?"
             width={400}
             footer={
                 <>
@@ -214,14 +213,15 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
             }
         } catch (e) {
             // The folder has project configuration of its own: trusted first, then again.
-            if (e instanceof RpcError && e.code === "needs_trust" && e.folder && !trust) askTrust(e.folder, () => void workOn(more, e.folder));
-            else toast(failureOf(e).message, "error");
+            const f = failureOf(e);
+            if (f.code === "needs_trust" && f.folder && !trust) askTrust(f.folder, () => void workOn(more, f.folder));
+            else toast(f.message, "error");
         } finally {
             setWorking(false);
         }
     };
 
-    const merged = async () => {
+    const merged = async (branchKept: boolean) => {
         const n = pr().number;
         const branch = pr().head.ref;
         let action: { label: string; run: () => void } | undefined;
@@ -234,7 +234,7 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
         } catch {
             // No worktrees listed: the toast says it merged, without the offer.
         }
-        toast(`Merged #${n}`, "success", action);
+        toast(branchKept ? `Merged #${n} · branch kept` : `Merged #${n}`, "success", action);
     };
 
     // Its repository, for good: something done later than it was offered (an Undo) is still done to this one.
@@ -267,7 +267,7 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
     createEffect(() => {
         // Each read, the same answer or not, is looked at.
         void pr().fetchedAt;
-        if (!pr().merge.blockers.includes("checking") || checks >= 3) return;
+        if (!pr().merge.blockers.includes("checking") || checks >= 3 || rateLow()) return;
         const t = setTimeout(() => (checks++, void loadPr(p.number)), 2500 * (checks + 1));
         onCleanup(() => clearTimeout(t));
     });
@@ -498,7 +498,7 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
                                 <Show when={!may() && !readOnly() && pr().viewer.cannotUpdate?.length}>
                                     <p class="gh-side-none selectable">{pr().viewer.cannotUpdate![0]}</p>
                                 </Show>
-                                <MergeBox onMerged={() => void merged()} />
+                                <MergeBox onMerged={(kept) => void merged(kept)} />
                             </aside>
                         </div>
                     </Match>

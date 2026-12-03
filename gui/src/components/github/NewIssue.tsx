@@ -1,22 +1,44 @@
 // New issue. With the repository's templates it first asks which: each by its name and what it's for, a blank issue
 // when the repository allows one, and the repository's own links. A Markdown template fills the description; a form
 // shows its fields and becomes the description as GitHub writes a form's answers. If GitHub refuses, what was
-// written stays, with its reason.
+// written stays, with its reason. What's being written is kept while the window is open: leaving the form (Esc, a
+// row of the list) doesn't lose it, and Cancel, which drops it, offers Undo.
 
-import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createResource, createSignal, For, Match, on, Show, Switch } from "solid-js";
 import { createStore } from "solid-js/store";
 import { ArrowLeft, Check, ExternalLink, FileText } from "lucide-solid";
-import type { GhActor, GhIssueFormField, GhIssueTemplate, GhLabel, GhMilestone } from "@shared/protocol";
+import type { GhActor, GhIssueFormField, GhIssueTemplate, GhLabel, GhMilestone, GhPermission, GhRepoRef } from "@shared/protocol";
 import { Select } from "../ui/Select";
 import { Spinner } from "../ui/bits";
 import { openExternal } from "../../lib/platform";
 import { fieldKey, formBody, formMissing, formStart, type FormAnswers } from "../../lib/github-format";
-import { createIssue, failureOf, gh, issueTemplates, milestones as listMilestones } from "../../state/github";
+import { toast } from "../../state/app";
+import { createIssue, draftText, failureOf, gh, issueTemplates, milestones as listMilestones, repoRef } from "../../state/github";
 import { Body, Refused } from "./bits";
 import { back, go } from "./nav";
 import { Assignees, Labels, Milestone } from "./Side";
 
 type Chosen = { template?: GhIssueTemplate };
+
+/** An issue being written. */
+interface Written {
+    title: string;
+    body: string;
+    answers: FormAnswers;
+    labels: GhLabel[];
+    assignees: GhActor[];
+    milestone?: GhMilestone;
+}
+/** Where the repository's unfinished issue is kept: which template it's from, and (by template) what's written. */
+const fromKey = (repo: string) => `new-issue:${repo}`;
+const writtenKey = (repo: string, t: GhIssueTemplate | undefined) => `${fromKey(repo)}:${t ? `t:${t.name}` : "blank"}`;
+function writtenAt(key: string): Written | undefined {
+    try {
+        return JSON.parse(draftText.get(key)) as Written;
+    } catch {
+        return undefined;
+    }
+}
 
 function Field(p: { field: GhIssueFormField; value: FormAnswers[string] | undefined; set: (v: FormAnswers[string]) => void; disabled: boolean }) {
     const f = p.field;
@@ -117,12 +139,42 @@ function Field(p: { field: GhIssueFormField; value: FormAnswers[string] | undefi
 /** The issue being written, from a template or blank. */
 function Form(p: { template?: GhIssueTemplate; canPick: boolean; onBack?: () => void }) {
     const t = p.template;
-    const [title, setTitle] = createSignal(t?.title ?? "");
-    const [body, setBody] = createSignal(t?.kind === "markdown" ? (t.body ?? "") : "");
-    const [answers, setAnswers] = createStore<FormAnswers>(t?.kind === "form" ? formStart(t.fields ?? []) : {});
-    const [labels, setLabels] = createSignal<GhLabel[]>((t?.labels ?? []).map((name) => ({ name, color: "" })));
-    const [assignees, setAssignees] = createSignal<GhActor[]>((t?.assignees ?? []).map((login) => ({ login, kind: "user" as const })));
-    const [milestone, setMilestone] = createSignal<GhMilestone>();
+    const repo = gh.repo!;
+    const key = writtenKey(repo, t);
+    /** As the template starts it: only what differs from this is worth keeping. */
+    const start: Written = {
+        title: t?.title ?? "",
+        body: t?.kind === "markdown" ? (t.body ?? "") : "",
+        answers: t?.kind === "form" ? formStart(t.fields ?? []) : {},
+        labels: (t?.labels ?? []).map((name) => ({ name, color: "" })),
+        assignees: (t?.assignees ?? []).map((login) => ({ login, kind: "user" as const })),
+    };
+    const blank = JSON.stringify(start);
+    const was = writtenAt(key) ?? start;
+    const [title, setTitle] = createSignal(was.title);
+    const [body, setBody] = createSignal(was.body);
+    const [answers, setAnswers] = createStore<FormAnswers>({ ...start.answers, ...was.answers });
+    const [labels, setLabels] = createSignal<GhLabel[]>(was.labels);
+    const [assignees, setAssignees] = createSignal<GhActor[]>(was.assignees);
+    const [milestone, setMilestone] = createSignal<GhMilestone | undefined>(was.milestone);
+    const written = () => JSON.stringify({ title: title(), body: body(), answers, labels: labels(), assignees: assignees(), milestone: milestone() } satisfies Written);
+    const keep = (text: string) => {
+        draftText.set(key, text);
+        // Which template it's from, so New issue opens on it again.
+        if (text) draftText.set(fromKey(repo), key);
+        else if (draftText.get(fromKey(repo)) === key) draftText.set(fromKey(repo), "");
+    };
+    createEffect(() => {
+        const now = written();
+        keep(now === blank ? "" : now);
+    });
+    /** Cancel: what's written goes, and can be had back. */
+    const cancel = () => {
+        const text = draftText.get(key);
+        keep("");
+        back();
+        if (text) toast("Issue discarded", "info", { label: "Undo", run: () => (keep(text), go({ kind: "issue", create: true })) });
+    };
     const [busy, setBusy] = createSignal(false);
     const [failure, setFailure] = createSignal<string>();
     const fields = () => (t?.kind === "form" ? (t.fields ?? []) : []);
@@ -141,6 +193,7 @@ function Form(p: { template?: GhIssueTemplate; canPick: boolean; onBack?: () => 
                 ...(assignees().length ? { assignees: assignees().map((a) => a.login) } : {}),
                 ...(milestone() ? { milestone: milestone()!.number } : {}),
             });
+            keep("");
             go({ kind: "issue", number: made.number });
         } catch (e) {
             setFailure(failureOf(e).message);
@@ -181,7 +234,7 @@ function Form(p: { template?: GhIssueTemplate; canPick: boolean; onBack?: () => 
                     <Refused message={failure()} />
                     <div class="gh-new-foot">
                         <span class="grow" />
-                        <button type="button" class="btn" disabled={busy()} onClick={back}>
+                        <button type="button" class="btn" disabled={busy()} onClick={cancel}>
                             Cancel
                         </button>
                         <button type="submit" class="btn btn-primary" disabled={busy()} aria-busy={busy()}>
@@ -220,11 +273,25 @@ export function NewIssue() {
         },
     );
     const [chosen, setChosen] = createSignal<Chosen>();
+    // One being written here already: straight to it, on the template it's from.
+    createEffect(
+        on(forms, (f) => {
+            const from = gh.repo && draftText.get(fromKey(gh.repo));
+            if (!f?.forms || !from || chosen()) return;
+            if (from === writtenKey(gh.repo!, undefined)) return void setChosen({});
+            const template = f.forms.templates.find((t) => writtenKey(gh.repo!, t) === from);
+            if (template) setChosen({ template });
+        }),
+    );
     const offered = () => forms()?.forms;
     /** Something to choose between: templates, or the repository's links. */
     const asks = () => Boolean(offered() && (offered()!.templates.length || offered()!.links.length));
     /** Labels, assignees and the milestone are for those who may set them: GitHub drops them from anyone else's issue. */
-    const canPick = () => gh.ctx?.permission !== "read" && gh.ctx?.permission !== "none";
+    // On the repository picked, which isn't always the folder's first (a fork's parent).
+    const canPick = () => {
+        const may = (repoRef() as (GhRepoRef & { permission?: GhPermission }) | undefined)?.permission ?? gh.ctx?.permission;
+        return may !== "read" && may !== "none";
+    };
     return (
         <Show when={forms()} fallback={<div class="blank gh-detail-blank"><Spinner size={16} class="blank-spinner" /></div>}>
             {/* The templates couldn't be read: said, not passed over for a blank issue the repository may not take. */}

@@ -75,6 +75,8 @@ export interface ListState {
     paging?: boolean;
     /** The search itself was refused: GitHub's reason, under the box; the rows stay as they were. */
     error?: Failure;
+    /** The last read failed for another reason (offline, the limit): with nothing read yet, said in the rows' place. */
+    failed?: Failure;
 }
 
 export interface PrState {
@@ -100,6 +102,8 @@ interface Store {
     ctxLoading: boolean;
     /** What stops the whole page (gh missing, signed out, not a repository…). */
     block?: Failure;
+    /** Why the folder's repositories couldn't be read, when it's none of those (offline, the limit, not found): said in the page's place. */
+    ctxError?: Failure;
     /** The repository shown: one of ctx.repos. */
     repo?: string;
     views: GhSavedView[];
@@ -109,7 +113,7 @@ interface Store {
     prs: Record<string, PrState>;
     issues: Record<string, IssueState>;
     rate?: GhRate;
-    /** GitHub couldn't be reached on the last read: when. What's on screen stays. */
+    /** GitHub couldn't be reached on the last read: when it last answered (0: it hasn't yet). What's on screen stays. */
     offline?: number;
     signIn?: GhSignIn & { pending?: boolean; error?: string };
 }
@@ -148,6 +152,8 @@ export const folderLink = (): Rpc => (gh.where ? link(gh.where) : rpc);
 /** Something else is on the page now: an answer for what was there is dropped. */
 class Gone extends Error {}
 let epoch = 0;
+/** When GitHub last answered for this folder. */
+let answered = 0;
 
 async function raw<M extends GhMethod>(w: Where, method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
     if (demo) return (await demoLink()).call(method, params) as Promise<ResultOf<M>>;
@@ -168,6 +174,7 @@ async function call<M extends GhMethod>(method: M, params: Omit<ParamsOf<M>, "cw
         const r = await raw(w, method, { cwd: w.cwd, ...(w.sessionId ? { sessionId: w.sessionId } : {}), ...params } as unknown as ParamsOf<M>);
         if (at !== epoch) throw new Gone();
         const rate = (r as { rate?: GhRate } | null)?.rate;
+        answered = Date.now();
         batch(() => {
             if (rate) setGh("rate", rate);
             if (gh.offline !== undefined) setGh("offline", undefined);
@@ -178,7 +185,7 @@ async function call<M extends GhMethod>(method: M, params: Omit<ParamsOf<M>, "cw
         if (at !== epoch) throw new Gone();
         const f = failureOf(e);
         if (f.code && BLOCKING.has(f.code)) setGh("block", f);
-        else if (f.code === "network" || f.code === "disconnected") setGh("offline", Date.now());
+        else if (f.code === "network" || f.code === "disconnected") setGh("offline", answered);
         else if (f.code === "rate_limited") setGh("rate", { remaining: 0, resetAt: f.retryAt ?? gh.rate?.resetAt });
         throw f;
     }
@@ -209,6 +216,7 @@ export function enter(w: Where, repo?: string) {
     }
     wanted = repo;
     epoch++;
+    answered = 0;
     // What was being read was the last folder's: its answers are dropped, and nothing here waits on them.
     reading.clear();
     offEvents?.();
@@ -238,7 +246,7 @@ export function leave() {
 const among = (ctx: GhContext, repo: string | undefined) => (repo ? ctx.repos.find((r) => r.repo.toLowerCase() === repo.toLowerCase())?.repo : undefined);
 
 export async function loadContext(repo?: string) {
-    setGh({ ctxLoading: true, block: undefined });
+    setGh({ ctxLoading: true, block: undefined, ctxError: undefined });
     try {
         const ctx = await call("github.context", {});
         batch(() => {
@@ -246,6 +254,10 @@ export async function loadContext(repo?: string) {
             setGh("repo", among(ctx, wanted ?? repo) ?? among(ctx, gh.repo) ?? ctx.repo);
         });
         wanted = undefined;
+    } catch (e) {
+        // The page's own failures have their screens (gh.block); any other is said where the lists would be.
+        if (!(e instanceof Gone) && !gh.block) setGh("ctxError", failureOf(e));
+        throw e;
     } finally {
         setGh("ctxLoading", false);
     }
@@ -268,15 +280,16 @@ function heard(e: ServerEvent) {
         if (e.cwd !== gh.where?.cwd) return;
         putPr(e.detail);
     } else if (e.type === "github.guide") {
-        if (e.cwd !== gh.where?.cwd) return;
+        // By its repository and number, whichever folder asked for it: another worktree's window shows the same guide.
         const key = keyOf(e.repo, e.number);
+        if (!gh.prs[key]) return;
         // One for a head the window isn't on (asked for before new commits were shown), or written against another
         // base, says nothing of this one: the merge bases decide when both are known, else the base branches.
         const detail = gh.prs[key]?.detail;
         if (detail && e.head !== detail.head.sha) return;
         const mine = guideBase(e.number);
         if (e.mergeBase && mine.mergeBase ? e.mergeBase !== mine.mergeBase : e.baseRef && mine.baseRef ? e.baseRef !== mine.baseRef : false) return;
-        setGh("prs", key, (s) => ({ ...(s ?? { loading: false }), guide: e.state }));
+        setGh("prs", key, "guide", e.state);
     } else if (e.type === "github.auth") {
         if (e.cwd !== gh.where?.cwd) return;
         if (e.signedIn) {
@@ -358,14 +371,17 @@ export async function loadList(kind: Kind, query: string, o: { more?: boolean; v
                 loading: false,
                 paging: false,
                 error: undefined,
+                failed: undefined,
             }));
             if (o.viewId) setGh("counts", o.viewId, page.total);
         });
     } catch (e) {
         if (e instanceof Gone) return;
         const f = failureOf(e);
-        // A search GitHub can't read is the box's to say; anything else is the page's (offline, the limit).
-        setGh("lists", key, (s) => ({ ...(s ?? { query: q, items: [] }), loading: false, paging: false, error: f.code === "invalid" || f.code === "gh" ? f : s?.error }));
+        // A search GitHub can't read is the box's to say; anything else is the page's (offline, the limit), and the
+        // rows' own while there are none to show.
+        const search = f.code === "invalid" || f.code === "gh";
+        setGh("lists", key, (s) => ({ ...(s ?? { query: q, items: [] }), loading: false, paging: false, error: search ? f : s?.error, failed: search ? undefined : f }));
     }
 }
 
@@ -480,7 +496,16 @@ function rewatch() {
  * `repo`: the repository it's in, for what's done later than it was offered (an Undo): the page may be on another by then.
  */
 export async function prAction(n: number, action: GhPrAction, repo = gh.repo!): Promise<GhPrDetail> {
-    const detail = await call("github.prAction", { repo, number: n, action });
+    let detail: GhPrDetail;
+    try {
+        detail = await call("github.prAction", { repo, number: n, action });
+    } catch (e) {
+        // Refused for what the window didn't know (a review begun elsewhere, new commits): read again, so what's
+        // offered next is what GitHub takes.
+        const code = (e as Failure).code;
+        if ((code === "conflict" || code === "stale") && repo === gh.repo) quiet(loadPr(n));
+        throw e;
+    }
     putPr(detail);
     if (LISTED.has(action.kind)) touchLists();
     return detail;

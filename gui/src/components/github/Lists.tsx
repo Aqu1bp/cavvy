@@ -8,7 +8,7 @@ import type { GhIssueSummary, GhPrSummary, GhSavedView } from "@shared/protocol"
 import { Menu } from "../ui/Menu";
 import { Spinner } from "../ui/bits";
 import { ago } from "../../lib/format";
-import { countLine, moveRow, repoQuery, REVIEW } from "../../lib/github-format";
+import { countLine, failureLine, moveRow, repoQuery, REVIEW } from "../../lib/github-format";
 import { toast } from "../../state/app";
 import { deleteView, failureOf, gh, hiddenViews, listOf, listsStale, loadCount, loadList, newViewId, rateLow, repoRef, saveView, viewsFor, type Kind, type ListState } from "../../state/github";
 import { Label } from "./bits";
@@ -372,7 +372,16 @@ export function Lists(p: { kind: Kind; open?: number }) {
                 <Show when={p.kind === "pr"} fallback={<For each={rows() as GhIssueSummary[]}>{(i) => <IssueRow issue={i} on={p.open === i.number} />}</For>}>
                     <For each={rows() as GhPrSummary[]}>{(pr) => <PrRow pr={pr} on={p.open === pr.number} defaultBranch={repoRef()?.defaultBranch} />}</For>
                 </Show>
-                <Show when={list() && !list()!.loading && !rows().length && !list()!.error}>
+                {/* Not read (offline, the limit): that's said, not "none". */}
+                <Show when={list()?.failed && !list()!.loading && !rows().length && list()!.fetchedAt === undefined}>
+                    <div class="blank selectable" role="alert">
+                        <p class="blank-title">{failureLine(list()!.failed!)}</p>
+                        <button class="btn btn-sm" onClick={read}>
+                            Try again
+                        </button>
+                    </div>
+                </Show>
+                <Show when={list()?.fetchedAt !== undefined && !list()!.loading && !rows().length && !list()!.error}>
                     <div class="blank selectable">
                         <p class="blank-title">{p.kind === "pr" ? "No pull requests" : "No issues"}</p>
                         <Show when={query()}>
