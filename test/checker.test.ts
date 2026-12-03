@@ -1583,6 +1583,14 @@ describe("GitHub tools (docs/pull-requests.md, Agent tools)", () => {
         expect(ghMergesOrReviews("gh api repos/me/app/pulls/12/merge")).toBeUndefined();
         expect(ghMergesOrReviews("gh api --method PUT repos/me/app/pulls/12/merge")).toBeTruthy();
         expect(ghMergesOrReviews("gh api -XPUT repos/me/app/pulls/12/merge")).toBeTruthy();
+        // pflag's booleans: a false value isn't a verdict, and the last of a flag counts.
+        for (const cmd of ["gh pr review 12 --approve=0", "gh pr review 12 -a=false", "gh pr review 12 --approve --approve=false", "gh pr review 12 -r=f"]) expect([cmd, ghMergesOrReviews(cmd)]).toEqual([cmd, undefined]);
+        for (const cmd of ["gh pr review 12 --approve=false --approve", "gh pr review 12 -a=true", "gh pr review 12 --request-changes=1"]) expect([cmd, Boolean(ghMergesOrReviews(cmd))]).toEqual([cmd, true]);
+        // The last method counts, in any spelling.
+        expect(ghMergesOrReviews("gh api -X=PUT repos/me/app/pulls/12/merge")).toBeTruthy();
+        expect(ghMergesOrReviews("gh api -X GET -X PUT repos/me/app/pulls/12/merge")).toBeTruthy();
+        expect(ghMergesOrReviews("gh api -X PUT -X GET repos/me/app/pulls/12/merge")).toBeUndefined();
+        expect(ghMergesOrReviews("gh api --method=put repos/me/app/pulls/12/merge")).toBeTruthy();
     });
 
     test("settings whose rules' origin is unknown allow no merge; copies of loaded settings keep it", async () => {

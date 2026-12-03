@@ -2558,38 +2558,63 @@ export function ghMergesOrReviews(cmd: string, cwd?: string): string | undefined
     return undefined;
 }
 
-/** `gh pr review`'s options (after the subcommand): whether they approve or request changes. Values are skipped; short flags may be clustered (-ab x). */
+/** A boolean flag's value as pflag reads it (-a, -a=false, --approve=0): undefined for one it wouldn't take. */
+function flagValue(value: string | undefined): boolean | undefined {
+    if (value === undefined) return true;
+    const v = value.toLowerCase();
+    if (["1", "t", "true"].includes(v)) return true;
+    if (["0", "f", "false"].includes(v)) return false;
+    return undefined;
+}
+
+/**
+ * `gh pr review`'s options (after the subcommand): whether, read as pflag reads them, they approve or request changes.
+ * Values are skipped; short flags may be clustered (-ab x) or given a value (-a=false); the last of each counts.
+ */
 function reviewVerdict(args: string[]): boolean {
     const takesValue = new Set(["b", "F", "R"]);
+    const verdict: Record<string, boolean> = {};
     for (let i = 0; i < args.length; i++) {
         const w = args[i]!;
-        if (w === "--") return false;
+        if (w === "--") break;
         if (w.startsWith("--")) {
-            const [name, value] = w.slice(2).split("=", 2) as [string, string | undefined];
-            if ((name === "approve" || name === "request-changes") && value !== "false") return true;
-            if (["body", "body-file", "repo"].includes(name) && value === undefined) i++;
+            const eq = w.indexOf("=");
+            const name = eq < 0 ? w.slice(2) : w.slice(2, eq);
+            const value = eq < 0 ? undefined : w.slice(eq + 1);
+            if (name === "approve" || name === "request-changes") verdict[name] = flagValue(value) ?? true;
+            else if (["body", "body-file", "repo"].includes(name) && value === undefined) i++;
             continue;
         }
         if (!w.startsWith("-") || w === "-") continue;
-        for (const [j, c] of [...w.slice(1)].entries()) {
-            if (c === "a" || c === "r") return true;
+        const letters = w.slice(1);
+        for (let j = 0; j < letters.length; j++) {
+            const c = letters[j]!;
+            // `-a=false`: the rest of the word is this flag's value.
+            if ((c === "a" || c === "r") && letters[j + 1] === "=") {
+                verdict[c] = flagValue(letters.slice(j + 2)) ?? true;
+                break;
+            }
+            if (c === "a" || c === "r") verdict[c] = true;
             // The rest of the word, or the next one, is its value.
             if (takesValue.has(c)) {
-                if (j === w.length - 2) i++;
+                if (j === letters.length - 1) i++;
                 break;
             }
         }
     }
-    return false;
+    return Object.values(verdict).some(Boolean);
 }
 
-/** The HTTP method a `gh api` call uses: -X/--method, else POST when it sends fields, else GET. */
+/** The HTTP method a `gh api` call uses: the last -X/--method (-XPUT, -X=PUT, --method=PUT, -X PUT), else POST when it sends fields, else GET. */
 function apiMethod(words: string[]): string {
+    let method: string | undefined;
     for (let i = 0; i < words.length; i++) {
-        const w = words[i]!;
-        const m = /^(?:-X|--method=?)(.*)$/.exec(w);
-        if (m) return (m[1] || words[i + 1] || "").toUpperCase();
+        const m = /^(?:-X|--method)(?:=?)(.*)$/.exec(words[i]!);
+        if (!m) continue;
+        const inline = words[i]!.startsWith("--method") ? words[i]!.slice("--method".length).replace(/^=/, "") : words[i]!.slice(2).replace(/^=/, "");
+        method = (inline || words[++i] || "").toUpperCase();
     }
+    if (method) return method;
     return words.some((w) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(w) || /^-[fF].+/.test(w)) ? "POST" : "GET";
 }
 

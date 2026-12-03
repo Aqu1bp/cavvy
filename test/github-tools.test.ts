@@ -439,6 +439,38 @@ describe("other people's words, fenced and shown (review of #466)", () => {
 });
 
 describe("only in a folder on GitHub (review of #466)", () => {
+    test("a remote's URL counts as git reads it: in a remote section, an inline comment after it", async () => {
+        const { hasGithubRemote } = await import("../src/util/git");
+        const repo = (config: string) => {
+            const d = realpathSync(tempDir("gh-remote-"));
+            Bun.spawnSync(["git", "init", "-q", d]);
+            appendFileSync(join(d, ".git", "config"), config);
+            return d;
+        };
+        expect(hasGithubRemote(repo('[remote "origin"]\n\turl = https://github.com/me/app.git # the main one\n'))).toBe(true);
+        expect(hasGithubRemote(repo('[remote "origin"]\n\turl = git@github.com:me/app.git\n'))).toBe(true);
+        // Not outside a remote section, nor another host, nor only a push URL.
+        expect(hasGithubRemote(repo('[url "https://github.com/me/app.git"]\n\tinsteadOf = x\n'))).toBe(false);
+        expect(hasGithubRemote(repo('[remote "origin"]\n\turl = https://gitlab.com/me/app.git\n\tpushurl = https://github.com/me/app.git\n'))).toBe(false);
+    });
+
+    test("the note goes as the tools do: an earlier version's frozen line is taken out where they don't, and nothing doubles", () => {
+        const { GITHUB_PROMPT } = require("../src/agent/system-prompt") as typeof import("../src/agent/system-prompt");
+        const line = GITHUB_PROMPT.slice(GITHUB_PROMPT.indexOf("\n") + 1);
+        const plain = realpathSync(tempDir("gh-tools-plain-"));
+        const make = (cwd: string, system: string, append?: string) => {
+            const session = Session.create(cwd, { persist: false, system });
+            return new Agent({ session, model: { provider: "test", id: "test" } as any, client: {} as any, settings: () => ({}) as any, checker: new PermissionChecker(() => ({}), cwd), tools: BUILTIN_TOOLS, mode: { get: () => "default", set() {} }, toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() } as any, host: { emit() {}, ui: {} } as any, ...(append ? { appendSystemPrompt: append } : {}) });
+        };
+        const frozen = `# Git\n- Commit.\n${line}\n- Never force.`;
+        expect(make(plain, frozen).systemPrompt()).toBe("# Git\n- Commit.\n- Never force.");
+        const here = make(ws, frozen).systemPrompt();
+        expect(here.split("with the GitHub tools").length).toBe(2);
+        // A prompt frozen with --append-system-prompt already at its end gets it once.
+        const appended = make(ws, "core\n\nEXTRA", "EXTRA").systemPrompt();
+        expect(appended.split("EXTRA").length).toBe(2);
+        expect(appended).toContain(GITHUB_PROMPT);
+    });
     test("elsewhere no GitHub tool goes with a request, nor its line in the system prompt, nor its MCP tools", async () => {
         const plain = realpathSync(tempDir("gh-tools-plain-"));
         const sent: string[][] = [];
@@ -464,6 +496,20 @@ describe("only in a folder on GitHub (review of #466)", () => {
             expect(((a as any).serverTools as { name: string }[]).some((t) => t.name === "merge_pull_request"), cwd).toBe(github);
             expect(a.systemPrompt().includes("with the GitHub tools"), cwd).toBe(github);
         }
+    });
+});
+
+describe("hooks (review of #466)", () => {
+    test("a hook's allow doesn't stand in for the user where Auto asks every time; its deny still holds", async () => {
+        const allow = `echo '${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } })}'`;
+        for (const path of PATHS) {
+            const m = makeAgent({ mode: "auto", settings: { hooks: { PreToolUse: [{ matcher: "MergePullRequest", command: allow }] } } });
+            expect((await via(m, path, "MergePullRequest", MERGE)).isError, path).toBe(false);
+            expect(m.asked.map((a) => a.tool.name), path).toEqual(["MergePullRequest"]);
+        }
+        const deny = `echo '${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "not today" } })}'`;
+        const d = makeAgent({ mode: "auto", settings: { hooks: { PreToolUse: [{ matcher: "MergePullRequest", command: deny }] } } });
+        expect((await d.call("MergePullRequest", MERGE)).content).toContain("not today");
     });
 });
 

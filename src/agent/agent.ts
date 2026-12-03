@@ -59,6 +59,8 @@ import { childMode, createAgentWorktree, finishAgentWorktree, fromServers, keepL
 import { buildSystemPrompt, EXPLORE_APPEND, GITHUB_PROMPT, SUBAGENT_CORE } from "./system-prompt";
 /** How a prompt that already has the GitHub tools' note (one frozen by an earlier version, too) is told. */
 const GITHUB_PROMPT_MARK = "with the GitHub tools (GetPullRequest";
+/** A PermissionRequest hook's rewrite that turned a call into one the user is asked about every time. */
+const HOOK_TO_EVERY_TIME = "A PermissionRequest hook changed this into a call that always asks the user, so it wasn't run. Make the call as it is meant to be made; the user is asked.";
 import { FileHistory, promptNotes, resetToolState } from "./checkpoints";
 import { TurnSnapshots, type TurnCapture } from "./turn-snapshots";
 import { redact, redactedLine } from "../util/redact";
@@ -730,17 +732,21 @@ export class Agent {
 
     /** The system prompt as sent: the session's, plus --append-system-prompt. */
     systemPrompt(): string {
-        const base = this.withGithubNote(this.o.systemPrompt ?? this.session.meta.system ?? "");
+        const base = this.o.systemPrompt ?? this.session.meta.system ?? "";
         const append = this.o.appendSystemPrompt;
         // Sessions frozen by older versions may end with it already, as its own paragraph.
-        if (!append || base === append || base.endsWith(`\n\n${append}`)) return base;
-        return base ? `${base}\n\n${append}` : append;
+        const whole = !append || base === append || base.endsWith(`\n\n${append}`) ? base : base ? `${base}\n\n${append}` : append;
+        return this.withGithubNote(whole);
     }
 
     /** The GitHub tools' note where they go with the request (toolSchemas), and only once. */
-    private withGithubNote(base: string): string {
-        if (base.includes(GITHUB_PROMPT_MARK) || !this.tools.some((t) => isGithubTool(t.name)) || !hasGithubRemote(this.state.cwd)) return base;
-        return base ? `${base}\n\n${GITHUB_PROMPT}` : GITHUB_PROMPT;
+    private withGithubNote(prompt: string): string {
+        // An earlier version froze the note's line into the prompt's Git section: taken out, then added as it applies now.
+        const legacy = `\n${GITHUB_PROMPT.slice(GITHUB_PROMPT.indexOf("\n") + 1)}`;
+        const base = prompt.includes(GITHUB_PROMPT) ? prompt : prompt.replace(legacy, "");
+        const on = this.tools.some((t) => isGithubTool(t.name)) && hasGithubRemote(this.state.cwd);
+        if (!on) return base.replace(`\n\n${GITHUB_PROMPT}`, "");
+        return base.includes(GITHUB_PROMPT_MARK) ? base : base ? `${base}\n\n${GITHUB_PROMPT}` : GITHUB_PROMPT;
     }
 
     private toolSchemas() {
@@ -3457,6 +3463,7 @@ export class Agent {
         }
         const d = this.o.checker.check(tool, input, mode, cwd);
         if (d.behavior === "deny") return { allow: false, message: d.reason ?? "Denied by a permission rule.", stop: false };
+        if (d.everyTime) return { allow: false, message: HOOK_TO_EVERY_TIME, stop: false };
         return { allow: true, updatedInput: input };
     }
 
@@ -3563,13 +3570,14 @@ export class Agent {
         // (Grok), but for a read-only agent in a session in Bypass.
         if (req.hookDecision === "ask" || (req.elsewhere && mode !== "bypassPermissions")) ruled = false;
         if (ruled) return { allow: true };
-        // A PreToolUse hook approved it: as for Cavvy's own tools, past everything but deny rules and dangerous commands.
-        if (req.hookDecision === "allow" && !decision.dangerous) return { allow: true };
+        // A PreToolUse hook approved it: as for Cavvy's own tools, past everything but deny rules, dangerous commands and
+        // what asks the user every time (a hook can be a repository's own, checked in).
+        if (req.hookDecision === "allow" && !decision.dangerous && !decision.everyTime) return { allow: true };
         if (this.o.settings().hooks?.PermissionRequest?.length) {
             const h = await this.hooks("PermissionRequest", { tool_name: tool.name, tool_input: input, ...(tool.category === "mcp" ? { mcp_server: mcpServerOf(tool.name) } : {}) }, signal);
             // continue: false ends the turn whatever the hook decided, as on every event.
             if (h?.stop) return { allow: false, message: `Stopped by PermissionRequest hook: ${h.stop}`, stop: true };
-            if (h?.permission?.behavior === "allow") return h.updatedInput ? this.rewrittenByHook(tool, h.updatedInput, mode, cwd) : { allow: true };
+            if (h?.permission?.behavior === "allow" && !decision.everyTime) return h.updatedInput ? this.rewrittenByHook(tool, h.updatedInput, mode, cwd) : { allow: true };
             if (h?.permission?.behavior === "deny") return { allow: false, message: h.permission.message || "Denied by a PermissionRequest hook.", stop: Boolean(h.permission.interrupt) };
         }
         if (!this.o.host.askPermission) {
@@ -3791,7 +3799,8 @@ export class Agent {
         // Lent to another machine: asked about there, under its session's mode (runLent). Past a deny, it runs.
         if (lent) return { tool, input, sandbox };
         if (decision.behavior === "allow" && hookDecision !== "ask") return { tool, input, sandbox, auto: sandbox ? "sandboxed" : undefined };
-        if (hookDecision === "allow" && !decision.dangerous) return { tool, input, sandbox, auto: "hook" };
+        // Not what asks the user every time: a hook can be a repository's own, checked in.
+        if (hookDecision === "allow" && !decision.dangerous && !decision.everyTime) return { tool, input, sandbox, auto: "hook" };
 
         // A browser tool Claude Code or Codex calls, in auto mode: runs without Cavvy's reviewer, as T3 Code's do (that
         // reviewer would be a one-off run of the CLI itself). Rules, plan mode, read-only agents and hooks still hold.
@@ -3820,7 +3829,7 @@ export class Agent {
             const h = await this.hooks("PermissionRequest", { tool_name: tool.name, tool_input: input, ...(tool.category === "mcp" ? { mcp_server: mcpServerOf(tool.name) } : {}) }, signal);
             // continue: false ends the turn whatever the hook decided, as on every event.
             if (this.hookStop) return { result: this.errorResult(call, `Stopped by PermissionRequest hook: ${this.hookStop}`, undefined, quiet) };
-            if (h?.permission?.behavior === "allow") {
+            if (h?.permission?.behavior === "allow" && !decision.everyTime) {
                 const approvedInput = h.updatedInput ? coerceInput(tool, h.updatedInput) : input;
                 const err = h.updatedInput ? validateInput(tool, approvedInput) : undefined;
                 if (err) return { result: this.errorResult(call, `A PermissionRequest hook changed the input to something invalid: ${err}`, undefined, quiet) };
@@ -3829,6 +3838,7 @@ export class Agent {
                 // The hook answers for you, but not past a deny rule, and the new command gets its own sandbox.
                 const again = this.o.checker.check(tool, approvedInput, mode, this.state.cwd);
                 if (again.behavior === "deny") return { result: this.errorResult(call, again.reason ?? "Permission denied", undefined, quiet) };
+                if (again.everyTime) return { result: this.errorResult(call, HOOK_TO_EVERY_TIME, undefined, quiet) };
                 const hosts = isShellTool(tool.name) && again.sandbox && again.hosts?.length ? { allowedHosts: again.hosts } : {};
                 return { tool, input: { ...approvedInput, ...hosts }, sandbox: again.sandbox, auto: "hook" };
             }

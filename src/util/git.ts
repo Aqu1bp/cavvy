@@ -247,8 +247,9 @@ function configHasGithub(text: string): boolean {
     for (const line of text.split(/\r?\n/)) {
         const section = /^\s*\[([^\]]*)\]/.exec(line);
         if (section) remote = /^remote\s+"[^"]*"$/i.test(section[1]!.trim());
-        const url = remote && /^\s*url\s*=\s*"?([^"\s]+)"?\s*$/i.exec(line);
-        if (url && GITHUB_URL.test(url[1]!)) return true;
+        // A value as git reads it: quoted, or up to an inline comment (# or ;).
+        const url = remote && /^\s*url\s*=\s*(?:"([^"]*)"|([^\s#;]+))\s*(?:[#;].*)?$/i.exec(line);
+        if (url && GITHUB_URL.test(url[1] ?? url[2]!)) return true;
     }
     return false;
 }
