@@ -385,7 +385,13 @@ export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAc
             return;
         }
         case "lineComment": {
-            // GitHub has no single line comment beside a pending review: a review of one, started, filled and submitted.
+            // A line comment goes out in one request, a review of one: nothing in between can join it (a reply into
+            // "the review in progress"), and GitHub places its lines on `head`, the version they were numbered from.
+            if (a.subject !== "file") {
+                await submitWholeReview(gh, t, number, { event: "comment", head: a.head, comments: [{ path: a.path, line: a.line!, side: a.side, startLine: a.startLine, startSide: a.startSide, body: a.body }] });
+                return;
+            }
+            // GitHub takes no file comment in one request: a review of one, started, filled and submitted.
             const head = requireHead(a.head);
             const ids = await prIds(gh, t, number);
             if (ids.pending) throw pendingHolds();
@@ -553,8 +559,9 @@ export async function submitWholeReview(gh: GhClient, t: GhTarget, number: numbe
         return thread;
     });
     const ids = await prIds(gh, t, number);
-    if (ids.head !== head) throw ghError("stale", "New commits arrived. Review the latest version.");
+    // A review of the user's in progress blocks it whatever the head: that's what they need to deal with first.
     if (ids.pending) throw pendingHolds();
+    if (ids.head !== head) throw ghError("stale", "New commits arrived. Review the latest version.");
     await mutate(gh, t, "addPullRequestReview", { pullRequestId: ids.id, commitOID: head, event, ...(r.body ? { body: outText(r.body, "The summary") } : {}), ...(threads.length ? { threads } : {}) });
 }
 
