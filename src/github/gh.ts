@@ -162,20 +162,6 @@ export function ghClient(run: GhRun, cwd: string, onRate?: (r: GhRate) => void):
         last = r;
         onRate?.(r);
     };
-    const withRetry = async (e: GhError, signal?: AbortSignal): Promise<GhError> => {
-        if (e.code !== "rate_limited" || e.retryAt) return e;
-        // When it refills: REST's rate_limit doesn't count against it.
-        try {
-            const r = await run(cwd, ["api", "rate_limit"], signal);
-            const v = JSON.parse(r.out);
-            const reset = [v?.resources?.graphql, v?.resources?.core].filter((x) => x?.remaining === 0).map((x) => Number(x.reset) * 1000)[0];
-            if (reset) e.retryAt = reset;
-        } catch {
-            // unknown: the window says "later"
-        }
-        e.retryAt ??= Date.now() + 60_000;
-        return e;
-    };
     /** One call, held to its limit; a read that runs out is asked once more. */
     const timed = async (args: string[], read: boolean, signal: AbortSignal | undefined, stdin?: string): Promise<GhResult> => {
         const limits = read ? [ghTiming.readMs, 2 * ghTiming.readMs] : [ghTiming.commandMs];
@@ -192,10 +178,24 @@ export function ghClient(run: GhRun, cwd: string, onRate?: (r: GhRate) => void):
             }
         }
     };
+    const withRetry = async (e: GhError, signal?: AbortSignal): Promise<GhError> => {
+        if (e.code !== "rate_limited" || e.retryAt) return e;
+        // When it refills: REST's rate_limit doesn't count against it.
+        try {
+            const r = await timed(["api", "rate_limit"], true, signal);
+            const v = JSON.parse(r.out);
+            const reset = [v?.resources?.graphql, v?.resources?.core].filter((x) => x?.remaining === 0).map((x) => Number(x.reset) * 1000)[0];
+            if (reset) e.retryAt = reset;
+        } catch {
+            // unknown: the window says "later"
+        }
+        e.retryAt ??= Date.now() + 60_000;
+        return e;
+    };
     return {
         rate: () => last,
         async graphql(query, variables, o = {}) {
-            const r = await timed(["api", "graphql", "--input", "-"], !/^\s*mutation\b/.test(query), o.signal, JSON.stringify({ query, variables }));
+            const r = await timed(["api", "graphql", "--input", "-"], /^\s*(?:query\b|\{)/.test(query), o.signal, JSON.stringify({ query, variables }));
             let body: any;
             try {
                 body = r.out.trim() ? JSON.parse(r.out) : undefined;
