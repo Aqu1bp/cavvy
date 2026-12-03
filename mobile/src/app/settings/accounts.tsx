@@ -18,6 +18,9 @@ import { ProviderIcon } from "../../ui/ProviderIcon";
 import { usePalette } from "../../ui/theme";
 import { Check } from "../../ui/icons";
 
+/** Long enough to read a sentence. */
+const WARN_MS = 8000;
+
 export default function Accounts() {
     const { id, provider } = useLocalSearchParams<{ id: string; provider: string }>();
     const m = useMachine(id);
@@ -68,8 +71,10 @@ function CliPlan({ m, pr, away }: { m: Machine; pr: ProviderInfo; away?: string 
         setBusy("connect");
         setFailure(undefined);
         try {
-            await m.call("providers.connectCli", { provider: pr.id });
-            say(`Using your ${cli.plan}`);
+            const r = await m.call("providers.connectCli", { provider: pr.id });
+            // Signed in with an API key: what it costs goes to that key, so that's said instead, for longer.
+            if (r.warning) say(r.warning, "info", undefined, WARN_MS);
+            else say(`Using your ${cli.plan}`);
             await providersChanged(m);
         } catch (e) {
             setFailure(errorText(e));
@@ -85,7 +90,8 @@ function CliPlan({ m, pr, away }: { m: Machine; pr: ProviderInfo; away?: string 
             say(`Turned off ${pr.name}`, "info", {
                 label: "Undo",
                 run: async () => {
-                    await m.call("providers.connectCli", { provider: pr.id });
+                    const r = await m.call("providers.connectCli", { provider: pr.id });
+                    if (r.warning) say(r.warning, "info", undefined, WARN_MS);
                     await providersChanged(m);
                 },
             });
