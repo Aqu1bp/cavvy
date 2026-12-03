@@ -642,6 +642,7 @@ export class Agent {
             if (this.turnSnapshots && anothers) this.turnSnapshots.anothers = anothers;
             const madeSince = o.host.madeSince?.bind(o.host);
             if (this.turnSnapshots && madeSince) this.turnSnapshots.madeSince = madeSince;
+            if (this.turnSnapshots) this.turnSnapshots.backgroundSince = (since) => (this.state.background ?? new SessionBackground()).ranAfter(since, { delegated: this.delegatedTasks, shells: this.state.shells });
             // Language servers start on the first edit they handle and outlive this Agent (a model switch makes a new one).
             const root = this.state.projectRoot;
             this.state.lsp ??= new LspManager({ root, settings: o.settings, trusted: () => userTrusts(root) });
