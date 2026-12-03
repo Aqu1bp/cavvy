@@ -105,6 +105,9 @@ test("a line comment now: one request, a review of one, so nothing can join it; 
     const e = await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "line", line: 2, body: "now", head: HEAD }).catch((x) => x);
     expect(e.code).toBe("conflict");
     expect(f.mutations()).toEqual([]);
+    // Beside a pending review on a moved head too: the review in progress is what's in the way.
+    f = fake({ pending: { id: "PRR_have" }, head: "c".repeat(40) });
+    expect((await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "line", line: 2, body: "now", head: HEAD }).catch((x) => x)).code).toBe("conflict");
     f = fake({ head: "c".repeat(40) });
     expect((await f.api.prAction(T, 1, { kind: "lineComment", path: "a.ts", subject: "line", line: 2, body: "now", head: HEAD }).catch((x) => x)).code).toBe("stale");
     expect(f.mutations()).toEqual([]);
