@@ -176,9 +176,8 @@ async function call<M extends GhMethod>(method: M, params: Omit<ParamsOf<M>, "cw
         const r = await raw(w, method, { cwd: w.cwd, ...(w.sessionId ? { sessionId: w.sessionId } : {}), ...params } as unknown as ParamsOf<M>);
         if (at !== epoch) throw new Gone();
         const rate = (r as { rate?: GhRate } | null)?.rate;
-        // An answer of this computer's own says nothing of GitHub: a view, a guide already written, one file's diff
-        // by Git (the whole diff asks GitHub for its files first).
-        const reached = !LOCAL.has(method) && !(method === "github.prDiff" && (r as GhPrDiff).source === "local" && (params as { path?: string }).path !== undefined);
+        // An answer of this computer's own (a view, a guide already written) says nothing of GitHub.
+        const reached = !LOCAL.has(method);
         if (reached) answered = Date.now();
         batch(() => {
             if (rate) setGh("rate", rate);
