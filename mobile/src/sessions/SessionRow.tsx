@@ -12,9 +12,8 @@ import { router } from "expo-router";
 import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import type { Interaction } from "@shared/protocol";
 import { approvalQuestion } from "../../../gui/src/lib/approval";
-import { ago } from "../../../gui/src/lib/format";
 import { sessionStatus } from "../../../gui/src/lib/session-status";
-import { said } from "./said";
+import { meta, said } from "./said";
 import { firstAsk, machineById, openSession, peekSession, type LiveSession, type Row } from "../state/app";
 import { Spinner } from "../transcript/Spinner";
 import { ProviderIcon } from "../ui/ProviderIcon";
@@ -118,7 +117,7 @@ export const SessionRow = memo(function SessionRow({ row, unread, first }: { row
     const m = machineById(row.machineId);
     const title = row.title || "Untitled";
     const status = useStore(clock, (now) => said(row, unread, now));
-    const age = useStore(clock, (now) => ago(row.updatedAt, now));
+    const age = useStore(clock, (now) => meta(row, unread, now));
     // By the minute: what the state's word shows ("Working 5m").
     const minute = useStore(clock, (now) => Math.floor(now / 60_000) * 60_000);
     const where = [row.projectName, m?.kind === "server" ? m.name : undefined].filter(Boolean).join(" · ");
@@ -195,7 +194,8 @@ export const SessionRow = memo(function SessionRow({ row, unread, first }: { row
                             {/* Pinned: why it sits near the top. */}
                             {row.pinned ? <Pin size={13} color={p.fg4} strokeWidth={2} /> : null}
                             <View style={{ marginLeft: "auto", paddingLeft: 6, flexDirection: "row", alignItems: "center", gap: 6 }}>
-                                {unread ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: p.accent }} /> : null}
+                                {/* Finished since you last looked, or woke from a snooze and not opened since: the desktop's dot. */}
+                                {unread || (row.woke && row.status !== "waiting") ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: p.accent }} /> : null}
                                 {row.status === "running" ? null : (
                                     <T v="meta" tone="fg3" style={{ fontVariant: ["tabular-nums"] }}>
                                         {age}

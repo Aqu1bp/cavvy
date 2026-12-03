@@ -83,6 +83,7 @@ export default function Root() {
                         <Stack.Screen name="plan" options={{ ...sheet, sheetAllowedDetents: [0.7, 1] }} />
                         <Stack.Screen name="plan-form" options={sheet} />
                         <Stack.Screen name="goal" options={sheet} />
+                        <Stack.Screen name="snooze" options={sheet} />
                         <Stack.Screen name="schedules" options={{ ...sheet, sheetAllowedDetents: [0.5, 1] }} />
                         <Stack.Screen name="loop" options={sheet} />
                         <Stack.Screen name="changes" />

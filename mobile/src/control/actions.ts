@@ -6,7 +6,7 @@ import { Alert, Share } from "react-native";
 import { router } from "expo-router";
 import type { AccountInfo, SessionState, Turn } from "@shared/protocol";
 import { forkAnchor } from "../../../gui/src/lib/fork";
-import { plural } from "../../../gui/src/lib/format";
+import { plural, wakeTime } from "../../../gui/src/lib/format";
 import { openSession, say, seedSession, toast, type OpenSession } from "../state/app";
 import type { Machine } from "../state/machine";
 import { Store, useStore } from "../state/store";
@@ -229,4 +229,26 @@ export async function settleSession(m: Machine, id: string, settled: boolean) {
         return;
     }
     if (settled) say("Settled", "info", { label: "Undo", run: async () => void (await m.call("session.settle", { id, settled: false })) });
+}
+
+/**
+ * Out of the list until `at`, as the desktop's Snooze: the machine wakes it then, or sooner if it needs you. Undo puts
+ * back what it was before (awake, or snoozed until another time that's still to come).
+ */
+export async function snoozeSession(m: Machine, id: string, at: number, before?: number) {
+    try {
+        await m.call("session.snooze", { id, until: at });
+    } catch (e) {
+        say(errText(e, "Couldn't snooze"), "error");
+        return;
+    }
+    say(`Snoozed until ${wakeTime(at, Date.now(), true)}`, "info", {
+        label: "Undo",
+        run: async () => void (await m.call("session.snooze", { id, until: before !== undefined && before > Date.now() ? before : null })),
+    });
+}
+
+/** Back in the list now. */
+export async function wakeSession(m: Machine, id: string) {
+    await m.call("session.snooze", { id, until: null }).catch((e) => say(errText(e, "Couldn't wake it"), "error"));
 }

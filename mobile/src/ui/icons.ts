@@ -1,5 +1,7 @@
 // The icons the desktop uses (lucide), drawn natively.
 export {
+    AlarmClock,
+    AlarmClockOff,
     LogIn,
     ShieldAlert,
     ArrowUp,

@@ -14,8 +14,10 @@ import { Choice } from "../ui/Choice";
 import { markShown } from "../ui/perf";
 import { SheetScroll } from "../ui/Sheet";
 import { hairline, usePalette } from "../ui/theme";
-import { Archive, CircleCheck, PenLine, Pin, Trash2 } from "../ui/icons";
-import { archiveSession, settleSession } from "../control/actions";
+import { AlarmClock, AlarmClockOff, Archive, CircleCheck, PenLine, Pin, Trash2 } from "../ui/icons";
+import { archiveSession, settleSession, wakeSession } from "../control/actions";
+import { isSnoozed } from "../../../gui/src/lib/session-order";
+import { wakeTime } from "../../../gui/src/lib/format";
 import { ControlRows } from "../control/MenuRows";
 import { openFromMenu } from "../sessions/menu-open";
 import { WorkChoices } from "../work/MenuRows";
@@ -91,6 +93,19 @@ function MenuFor({ sessionKey, s }: { sessionKey: string; s: NonNullable<ReturnT
                     }}
                 />
             ) : null}
+            {/* As the desktop's row menu: Wake now while it's snoozed; Snooze, but not while it waits on you. */}
+            {!archived && row && isSnoozed(row) ? (
+                <Choice
+                    label="Wake now"
+                    detail={`Wakes ${wakeTime(row.snoozedUntil!, Date.now(), true)}`}
+                    icon={<AlarmClockOff size={20} color={p.fg2} />}
+                    onPress={() => {
+                        router.back();
+                        void wakeSession(s.machine, s.id);
+                    }}
+                />
+            ) : null}
+            {!archived && row && row.status !== "waiting" ? <Choice label="Snooze…" icon={<AlarmClock size={20} color={p.fg2} />} onPress={() => openFromMenu("/snooze", sessionKey)} /> : null}
             {!archived && row?.status !== "waiting" ? (
                 <Choice
                     label="Archive"
