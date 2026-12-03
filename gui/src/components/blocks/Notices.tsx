@@ -272,9 +272,20 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     const current = () => p.state && (p.state.accounts?.[p.provider] ?? "default") === p.accountId && p.state.model?.provider === p.provider;
     // A memo: it reads the clock, and what follows should run when its answer changes, not at each tick.
     const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));
-    // Asked each time the card has something to offer (as the plan meter asks once a limit is reached): only a signed-in account helps.
+    // How often the CLI's accounts, as the app lists them, have changed: one added or signed in while the card is up
+    // (Settings) is offered too. Their first listing isn't a change (the card has asked by then).
+    let known: string | undefined;
+    const news = createMemo((n: number) => {
+        const all = app.providers.find((x) => x.id === p.provider)?.agentCli?.accounts;
+        const key = all && JSON.stringify(all.map((a) => [a.id, a.name, a.signedIn]));
+        const changed = known !== undefined && key !== undefined && key !== known;
+        known = key ?? known;
+        return changed ? n + 1 : n;
+    }, 0);
+    // Asked each time the card has something to offer, and when those accounts change (as the plan meter asks once a
+    // limit is reached): only a signed-in account helps.
     createEffect(
-        on(live, (on) => {
+        on(() => live() && news() + 1, (on) => {
             if (!on) return;
             let active = true;
             void rpc

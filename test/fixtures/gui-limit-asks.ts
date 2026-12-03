@@ -14,13 +14,15 @@ const ACCOUNTS = [account("default", "Default"), account("work", "Work")];
 const settle = async () => { for (let i = 0; i < 6; i++) await Bun.sleep(0); };
 
 /** The card of a Codex limit on the default account, an hour from its reset. `replies`: what each accounts.list answers, in turn (the last one from then on); a promise answers when it's settled. */
-function mount(card: { resetsAt?: number } = { resetsAt: NOW + HOUR }, replies: unknown[] = [ACCOUNTS]) {
+function mount(card: { resetsAt?: number } = { resetsAt: NOW + HOUR }, replies: unknown[] = [ACCOUNTS], listedAtFirst: unknown[] | undefined = ACCOUNTS) {
     const asks: unknown[] = [];
     const [now, setNow] = solid.createSignal(NOW);
     const [on, setOn] = solid.createSignal("default");
     const [latest, setLatest] = solid.createSignal(true);
+    // The app's own list of the CLI's accounts (state/app.ts app.providers), as Settings changes it.
+    const [listed, setListed] = solid.createSignal<unknown[] | undefined>(listedAtFirst);
     const LimitActions = component(source, "LimitActions", {
-        now, limitAlternatives, app: { providers: [] }, reportError(e: unknown) { throw e; }, toast() {},
+        now, limitAlternatives, app: { get providers() { return [{ id: "codex", agentCli: { accounts: listed() } }]; } }, reportError(e: unknown) { throw e; }, toast() {},
         rpc: { call: async (method: string, params: unknown) => (method === "accounts.list" ? (asks.push(params), replies[Math.min(asks.length, replies.length) - 1]) : null) },
     });
     const root = node("root");
@@ -33,7 +35,7 @@ function mount(card: { resetsAt?: number } = { resetsAt: NOW + HOUR }, replies: 
     const offers = () => all(root).filter((n) => n.tag === "button").map((n) => text(n).trim());
     /** The shared clock's ticks (lib/clock.ts): one a second, `seconds` of them. */
     const tick = async (seconds: number) => { for (let i = 0; i < seconds; i++) { setNow((t: number) => t + 1000); await settle(); } };
-    return { asks, offers, tick, setNow, setOn, setLatest, dispose };
+    return { asks, offers, tick, setNow, setOn, setLatest, setListed, dispose };
 }
 
 test("the card asks once when it's drawn, not again on each tick of the clock", async () => {
@@ -84,6 +86,53 @@ test("it asks again each time it has something to offer again, and offers what t
         await m.tick(2);
         expect(m.asks).toHaveLength(3);
         expect(m.offers()).toEqual(["Continue after the limit resets"]);
+    } finally { m.dispose(); }
+});
+
+test("an account added or signed in while the card is up is asked about once, and offered", async () => {
+    const home = account("home", "Home", false);
+    const m = mount({ resetsAt: NOW + HOUR }, [ACCOUNTS, [...ACCOUNTS, home], [...ACCOUNTS, { ...home, signedIn: true }]]);
+    try {
+        await m.tick(2);
+        // Added in Settings, not signed in yet: asked, nothing more to offer.
+        m.setListed([...ACCOUNTS, home]);
+        await m.tick(2);
+        expect(m.asks).toHaveLength(2);
+        expect(m.offers()).toEqual(["Use Work account", "Continue after the limit resets"]);
+        // Its sign-in ends.
+        m.setListed([...ACCOUNTS, { ...home, signedIn: true }]);
+        await m.tick(2);
+        expect(m.asks).toHaveLength(3);
+        expect(m.offers()).toEqual(["Use Work account", "Use Home account", "Continue after the limit resets"]);
+        // The same list again (the app asked for it again): nothing changed, nothing asked.
+        m.setListed([...ACCOUNTS, { ...home, signedIn: true }]);
+        await m.tick(2);
+        expect(m.asks).toHaveLength(3);
+        // On a card with nothing to offer, a change asks nothing.
+        m.setLatest(false);
+        m.setListed(ACCOUNTS);
+        await m.tick(2);
+        expect(m.asks).toHaveLength(3);
+    } finally { m.dispose(); }
+});
+
+test("the app's first listing of the accounts, after the card is drawn, isn't asked about", async () => {
+    const slow = Promise.withResolvers<unknown>();
+    const m = mount({ resetsAt: NOW + HOUR }, [slow.promise, [...ACCOUNTS, account("home", "Home")]], undefined);
+    try {
+        await settle();
+        // The window has just loaded: the card is drawn before the app has its providers.
+        m.setListed(ACCOUNTS);
+        await m.tick(2);
+        slow.resolve(ACCOUNTS);
+        await settle();
+        expect(m.asks).toHaveLength(1);
+        expect(m.offers()).toEqual(["Use Work account", "Continue after the limit resets"]);
+        // A change after that is one.
+        m.setListed([...ACCOUNTS, account("home", "Home")]);
+        await m.tick(2);
+        expect(m.asks).toHaveLength(2);
+        expect(m.offers()).toEqual(["Use Work account", "Use Home account", "Continue after the limit resets"]);
     } finally { m.dispose(); }
 });
 
