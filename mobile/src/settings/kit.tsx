@@ -7,7 +7,8 @@
 // to in grey at their right, and a chevron where they lead somewhere.
 
 import { Children, createContext, Fragment, isValidElement, useContext, type ReactNode } from "react";
-import { ActivityIndicator, ScrollView, Switch, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle } from "react-native";
+import { ActivityIndicator, ScrollView, Switch, View, type StyleProp, type TextInputProps, type ViewStyle } from "react-native";
+import { TextInput } from "../ui/Input";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";

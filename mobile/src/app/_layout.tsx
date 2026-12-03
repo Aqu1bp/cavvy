@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
-import { Appearance } from "react-native";
+import { Appearance, View } from "react-native";
+import { useFonts } from "expo-font";
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from "expo-router";
 import * as SystemUI from "expo-system-ui";
 import { StatusBar } from "expo-status-bar";
@@ -9,7 +10,7 @@ import { startAll } from "../state/registry";
 // The look picked in Settings (light, dark or the system's), before anything draws.
 import "../state/appearance";
 import { Toast } from "../ui/Toast";
-import { palettes, usePalette } from "../ui/theme";
+import { FONTS, palettes, radius, usePalette } from "../ui/theme";
 
 startAll();
 // What's behind the screens (the window): seen at their rounded corners while one slides over another, and round a
@@ -18,6 +19,8 @@ void SystemUI.setBackgroundColorAsync(palettes[Appearance.getColorScheme() === "
 
 export default function Root() {
     const p = usePalette();
+    // Geist and Geist Mono, a file per weight. Nothing draws in a stand-in face first: the page's tone waits for them.
+    const [fonts, fontsFailed] = useFonts(FONTS);
     useEffect(() => {
         void SystemUI.setBackgroundColorAsync(p.base).catch(() => undefined);
     }, [p.base]);
@@ -40,9 +43,10 @@ export default function Root() {
         presentation: "formSheet" as const,
         sheetAllowedDetents: "fitToContents" as const,
         sheetGrabberVisible: true,
-        sheetCornerRadius: 28,
+        sheetCornerRadius: radius.sheet,
         contentStyle: { backgroundColor: p.sheet },
     };
+    if (!fonts && !fontsFailed) return <View style={{ flex: 1, backgroundColor: p.base }} />;
     return (
         <GestureHandlerRootView style={{ flex: 1, backgroundColor: p.base }}>
             <KeyboardProvider>

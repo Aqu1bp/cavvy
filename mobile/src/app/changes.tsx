@@ -8,7 +8,8 @@
 // against its base, as the desktop does.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, AppState, Linking, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, Linking, ScrollView, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";

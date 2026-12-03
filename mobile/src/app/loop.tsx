@@ -3,7 +3,8 @@
 // (src/agent/schedule.ts); the conversation says it started.
 
 import { useEffect, useRef, useState } from "react";
-import { TextInput, View } from "react-native";
+import { View } from "react-native";
+import { TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { openSession, say } from "../state/app";

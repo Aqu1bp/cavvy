@@ -5,7 +5,8 @@
 
 import { effortOf, takesEffort } from "../../../gui/src/lib/effort";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import { router, useLocalSearchParams, useNavigation } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";

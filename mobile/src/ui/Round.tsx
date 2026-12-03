@@ -1,40 +1,42 @@
-// What floats over a screen at the top and the bottom: a round button (back,
-// search, the session's menu), and a capsule that holds a few related ones side
-// by side (the list's archive and filter). The system's glass where the phone
-// has it (iOS 26 and later), so they sit over what scrolls under them as the
-// system's own buttons do; elsewhere solid, a step off the page, with a hairline
-// and a soft shadow.
+// Icon buttons. In a bar (back, a session's menu) one is flat: a 44-point
+// square of touch with soft corners that fills quietly while pressed. `ink`
+// fills it round with ink, for the one thing to do. `float` sits it over what
+// scrolls under it (Latest, an image's Close): a round card with a hairline and
+// a soft shadow.
 
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
-import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
 import { lift } from "./Glass";
 import { Tap, type TapProps } from "./Tap";
 import { hairline, usePalette } from "./theme";
 
-export const ROUND = 46;
+export const ROUND = 44;
 
-/** The system's glass is there (asked once: it doesn't change while the app runs). */
-export const GLASS = isLiquidGlassAvailable();
+/** Kept for the screens that asked: nothing in this look is glass. */
+export const GLASS = false;
 
-/** Glass, or the solid stand-in, filling what it's put in (first child of a floating control). */
+/** The solid surface of what floats, filling what it's put in (first child of a floating control). */
 export function Pane({ radius }: { radius: number }) {
     const p = usePalette();
-    return GLASS ? (
-        <GlassView pointerEvents="none" glassEffectStyle="regular" style={[StyleSheet.absoluteFill, { borderRadius: radius }]} />
-    ) : (
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: radius, backgroundColor: p.ctl, borderWidth: hairline, borderColor: p.ctlStroke }]} />
-    );
+    return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: radius, backgroundColor: p.ctl, borderWidth: hairline, borderColor: p.cardStroke }]} />;
 }
 
-export function Round({ ink, badge, children, style, size = ROUND, ...rest }: TapProps & { ink?: boolean; badge?: string; size?: number; children: React.ReactNode }) {
+export function Round({ ink, float, badge, children, style, size = ROUND, ...rest }: TapProps & { ink?: boolean; float?: boolean; badge?: string; size?: number; children: React.ReactNode }) {
     const p = usePalette();
+    if (ink || float) {
+        return (
+            <Tap
+                accessibilityRole="button"
+                {...rest}
+                style={[{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }, ink ? { backgroundColor: p.ink } : lift(p, 6), style]}
+            >
+                {ink ? null : <Pane radius={size / 2} />}
+                {children}
+                {badge ? <Dot color={badge} /> : null}
+            </Tap>
+        );
+    }
     return (
-        <Tap
-            accessibilityRole="button"
-            {...rest}
-            style={[{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }, ink ? { backgroundColor: p.ink } : null, ink || !GLASS ? lift(p, 2) : null, style]}
-        >
-            {ink ? null : <Pane radius={size / 2} />}
+        <Tap accessibilityRole="button" feedback="fill" {...rest} style={[{ width: size, height: size, borderRadius: 14, alignItems: "center", justifyContent: "center" }, style]}>
             {children}
             {badge ? <Dot color={badge} /> : null}
         </Tap>
@@ -43,24 +45,18 @@ export function Round({ ink, badge, children, style, size = ROUND, ...rest }: Ta
 
 function Dot({ color }: { color: string }) {
     const p = usePalette();
-    return <View style={{ position: "absolute", top: 7, right: 7, width: 10, height: 10, borderRadius: 5, backgroundColor: color, borderWidth: 2, borderColor: GLASS ? p.base : p.ctl }} />;
+    return <View style={{ position: "absolute", top: 8, right: 8, width: 9, height: 9, borderRadius: 4.5, backgroundColor: color, borderWidth: 1.5, borderColor: p.base }} />;
 }
 
-/** A few round buttons that belong together, in one pill. */
+/** A few icon buttons that belong together, in one row. */
 export function Capsule({ children, style }: { children: React.ReactNode; style?: StyleProp<ViewStyle> }) {
-    const p = usePalette();
-    return (
-        <View style={[{ height: ROUND, borderRadius: ROUND / 2, flexDirection: "row", alignItems: "center", paddingHorizontal: 4 }, GLASS ? null : lift(p, 2), style]}>
-            <Pane radius={ROUND / 2} />
-            {children}
-        </View>
-    );
+    return <View style={[{ height: ROUND, flexDirection: "row", alignItems: "center" }, style]}>{children}</View>;
 }
 
 /** One of a capsule's buttons. */
 export function CapsuleButton({ badge, children, ...rest }: TapProps & { badge?: string; children: React.ReactNode }) {
     return (
-        <Tap accessibilityRole="button" {...rest} style={{ width: ROUND, height: ROUND - 2, alignItems: "center", justifyContent: "center" }}>
+        <Tap accessibilityRole="button" feedback="fill" {...rest} style={{ width: ROUND, height: ROUND, borderRadius: 14, alignItems: "center", justifyContent: "center" }}>
             {children}
             {badge ? <Dot color={badge} /> : null}
         </Tap>

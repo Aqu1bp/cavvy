@@ -5,7 +5,8 @@
 // been sent it yet, then scrolled to, the words marked in it.
 
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { ActivityIndicator, TextInput, View, type FlatList } from "react-native";
+import { ActivityIndicator, View, type FlatList } from "react-native";
+import { TextInput } from "../ui/Input";
 import { foldCase, type SessionFindMatch, type Turn } from "@shared/protocol";
 import { say, type OpenSession } from "../state/app";
 import { useStore } from "../state/store";

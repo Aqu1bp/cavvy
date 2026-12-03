@@ -7,7 +7,8 @@
 // says when it refuses stays on the sheet to read.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Linking, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Linking, ScrollView, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";

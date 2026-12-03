@@ -1,41 +1,44 @@
-// Buttons, as pills. Each kind looks like what it does: ink is the one thing to
-// do here, plain (white, outlined) is the other way, danger takes something away.
+// Buttons. Each kind looks like what it does: ink is the one thing to do here,
+// plain (a quiet fill) is the other way, danger takes something away, quiet is
+// a word on its own.
 
 import { ActivityIndicator, View, type StyleProp, type ViewStyle } from "react-native";
 import { Inline, plain } from "./Inline";
 import { T } from "./Text";
 import { Tap, type TapProps } from "./Tap";
-import { hairline, usePalette } from "./theme";
+import { usePalette } from "./theme";
 
 export interface ButtonProps extends TapProps {
     label: string;
     kind?: "ink" | "plain" | "danger" | "quiet";
     icon?: React.ReactNode;
     busy?: boolean;
-    size?: "md" | "lg";
+    size?: "sm" | "md" | "lg";
     style?: StyleProp<ViewStyle>;
 }
 
+const SIZES = {
+    sm: { height: 38, radius: 11, pad: 13, font: 14.5, gap: 6 },
+    md: { height: 48, radius: 14, pad: 18, font: 16, gap: 8 },
+    lg: { height: 56, radius: 18, pad: 20, font: 17, gap: 8 },
+} as const;
+
 export function Button({ label, kind = "plain", icon, busy, size = "md", style, disabled, ...rest }: ButtonProps) {
     const p = usePalette();
-    const h = size === "lg" ? 50 : 44;
-    const bg = kind === "ink" ? p.ink : kind === "danger" ? p.dangerBg : kind === "quiet" ? "transparent" : p.card;
-    const fg = kind === "ink" ? "inkFg" : kind === "danger" ? "danger" : "fg";
+    const s = SIZES[size];
+    const off = disabled && !busy;
+    const bg = kind === "ink" ? (off ? p.fill2 : p.ink) : kind === "quiet" ? "transparent" : p.sheet2;
+    const fg = off ? p.fg3 : kind === "ink" ? p.inkFg : kind === "danger" ? p.danger : kind === "quiet" ? p.accentText : p.fg;
     return (
         <Tap
             accessibilityRole="button"
             accessibilityLabel={plain(label)}
             disabled={disabled || busy}
             {...rest}
-            style={[
-                { height: h, paddingHorizontal: 18, borderRadius: h / 2, backgroundColor: bg, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 8 },
-                kind === "plain" && { borderWidth: hairline, borderColor: p.lineStrong },
-                (disabled || busy) && { opacity: 0.45 },
-                style,
-            ]}
+            style={[{ height: s.height, paddingHorizontal: s.pad, borderRadius: s.radius, backgroundColor: bg, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: s.gap }, style]}
         >
-            {busy ? <ActivityIndicator size="small" color={kind === "ink" ? p.inkFg : p.fg2} /> : icon ? <View>{icon}</View> : null}
-            <T v="row" tone={fg} weight="500" numberOfLines={1} style={{ flexShrink: 1, fontSize: 16 }}>
+            {busy ? <ActivityIndicator size="small" color={fg} /> : icon ? <View style={off ? { opacity: 0.5 } : undefined}>{icon}</View> : null}
+            <T weight="600" numberOfLines={1} style={{ flexShrink: 1, fontSize: s.font, lineHeight: Math.round(s.font * 1.3), letterSpacing: -0.08, color: fg }}>
                 <Inline text={label} />
             </T>
         </Tap>

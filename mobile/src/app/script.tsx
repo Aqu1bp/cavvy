@@ -3,7 +3,8 @@
 // what it says is wrong shows over the button.
 
 import { useEffect, useRef, useState } from "react";
-import { Switch, TextInput, View } from "react-native";
+import { Switch, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SCRIPT_ICONS, SCRIPT_LIMITS, type ScriptIcon } from "@shared/protocol";

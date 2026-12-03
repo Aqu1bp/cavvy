@@ -5,7 +5,8 @@
 // back, forward, reload; at the top right, the tabs.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, PixelRatio, Pressable, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, PixelRatio, Pressable, ScrollView, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import { useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardStickyView, useKeyboardState } from "react-native-keyboard-controller";

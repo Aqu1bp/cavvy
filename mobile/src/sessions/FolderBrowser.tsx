@@ -1,7 +1,8 @@
 // Another folder on the machine: its folders, one level at a time, from home.
 
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, TextInput, View } from "react-native";
+import { ActivityIndicator, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import { tildify } from "../../../gui/src/lib/format";
 import type { Machine } from "../state/machine";
 import { Button } from "../ui/Button";

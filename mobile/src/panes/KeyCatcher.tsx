@@ -3,7 +3,7 @@
 // what's typed is what goes.
 
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { TextInput } from "react-native";
+import { TextInput } from "../ui/Input";
 import { usePalette } from "../ui/theme";
 import { heldBefore, plainText, typedSince } from "./typing";
 

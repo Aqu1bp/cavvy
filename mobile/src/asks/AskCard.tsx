@@ -3,7 +3,8 @@
 // are the desktop's (gui/src/lib/approval.ts); the buttons sit at the bottom.
 
 import { useState } from "react";
-import { ScrollView, TextInput, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import * as Haptics from "expo-haptics";
 import type { Interaction, InteractionResponse, PermissionInteraction, PlanInteraction, QuestionInteraction } from "@shared/protocol";
 import { approvalChoices, approvalQuestion } from "../../../gui/src/lib/approval";

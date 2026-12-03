@@ -4,7 +4,8 @@
 // phone there's no project in view: what's on or off is the user's own setting.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, ScrollView, Switch, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, ScrollView, Switch, View } from "react-native";
+import { TextInput } from "../../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import * as Haptics from "expo-haptics";
 import type { PluginInfo, PluginMarketplaceInfo, PluginsInfo } from "@shared/protocol";

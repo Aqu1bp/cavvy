@@ -4,7 +4,8 @@
 // sheet open, its effort next to set; × closes it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, ScrollView, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams } from "expo-router";
 import * as Haptics from "expo-haptics";

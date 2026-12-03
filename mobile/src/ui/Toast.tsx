@@ -1,20 +1,21 @@
-// A word for a moment: "Couldn't send". Under eight words, with at most one
-// thing to do about it (Undo), which keeps it up while it runs. It sits just
+// A word for a moment, on ink: "Couldn't send". Under eight words, with at most
+// one thing to do about it (Undo), which keeps it up while it runs. It sits just
 // above what floats at the bottom of the screen in front (the composer, the
 // search bar), under the thumb that just acted, and rides up with the keyboard.
 
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator } from "react-native";
+import { ActivityIndicator, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { say, toast, type Toast as Said } from "../state/app";
 import { Store, useStore } from "../state/store";
-import { Glass } from "./Glass";
+import { lift } from "./Glass";
 import { T } from "./Text";
 import { Tap } from "./Tap";
-import { usePalette } from "./theme";
+import { palettes, usePalette } from "./theme";
+import { AlertCircle } from "./icons";
 
 /** How far up from the screen's bottom edge the screen in front has things floating (safe area included). */
 const floor = new Store(0);
@@ -43,6 +44,8 @@ export function Toast() {
         return () => clearTimeout(timer);
     }, [t]);
     if (!shown) return null;
+    // On ink, the other look's danger is the one that reads.
+    const onInkDanger = palettes[p.scheme === "dark" ? "light" : "dark"].danger;
     const act = async () => {
         const a = shown.action;
         if (!a || running) return;
@@ -57,24 +60,25 @@ export function Toast() {
         }
     };
     return (
-        <KeyboardStickyView pointerEvents="box-none" offset={{ opened: insets.bottom - 6 }} style={{ position: "absolute", left: 0, right: 0, bottom: Math.max(above, insets.bottom) + 8, alignItems: "center" }}>
+        <KeyboardStickyView pointerEvents="box-none" offset={{ opened: insets.bottom - 6 }} style={{ position: "absolute", left: 16, right: 16, bottom: Math.max(above, insets.bottom) + 12, alignItems: "center" }}>
             <Animated.View key={shown.at} entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(160)}>
-                <Glass radius={22} strong style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44, paddingLeft: 18, paddingRight: shown.action ? 6 : 16, paddingVertical: shown.action ? 4 : 10, maxWidth: 340 }}>
-                    <T v="small" tone={shown.tone === "error" ? "danger" : "fg"} weight="500" numberOfLines={2} style={{ flexShrink: 1 }}>
+                <View style={[{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 46, paddingLeft: 16, paddingRight: shown.action ? 6 : 16, paddingVertical: 6, borderRadius: 15, backgroundColor: p.ink }, lift(p)]}>
+                    {shown.tone === "error" ? <AlertCircle size={17} color={onInkDanger} strokeWidth={2.2} /> : null}
+                    <T weight="500" numberOfLines={2} style={{ flexShrink: 1, fontSize: 15, lineHeight: 20, color: p.inkFg }}>
                         {shown.text}
                     </T>
                     {shown.action ? (
-                        <Tap accessibilityRole="button" accessibilityLabel={shown.action.label} haptic onPress={() => void act()} style={{ minWidth: 64, height: 36, paddingHorizontal: 12, borderRadius: 10, alignItems: "center", justifyContent: "center" }}>
+                        <Tap accessibilityRole="button" accessibilityLabel={shown.action.label} haptic onPress={() => void act()} style={{ minWidth: 56, height: 36, paddingHorizontal: 12, borderRadius: 10, alignItems: "center", justifyContent: "center" }}>
                             {running ? (
-                                <ActivityIndicator size="small" color={p.accent} />
+                                <ActivityIndicator size="small" color={p.onInkAccent} />
                             ) : (
-                                <T v="small" weight="600" style={{ color: p.accent }}>
+                                <T weight="600" style={{ fontSize: 15, lineHeight: 20, color: p.onInkAccent }}>
                                     {shown.action.label}
                                 </T>
                             )}
                         </Tap>
                     ) : null}
-                </Glass>
+                </View>
             </Animated.View>
         </KeyboardStickyView>
     );

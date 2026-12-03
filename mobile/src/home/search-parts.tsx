@@ -2,7 +2,8 @@
 // field at the bottom, the results' headings, and the line under them.
 
 import { useRef, useState } from "react";
-import { TextInput, View } from "react-native";
+import { View } from "react-native";
+import { TextInput } from "../ui/Input";
 import type { Row } from "../state/app";
 import type { Hit, useMessageSearch } from "../sessions/search";
 import { lift } from "../ui/Glass";

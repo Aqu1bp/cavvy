@@ -8,7 +8,8 @@
 
 import { effortOf, takesEffort, type Effort } from "../../../gui/src/lib/effort";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, codegenNativeCommands, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, codegenNativeCommands, Text, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import Animated, { Easing, FadeIn, LinearTransition, ZoomIn } from "react-native-reanimated";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";

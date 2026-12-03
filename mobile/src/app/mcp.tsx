@@ -7,7 +7,8 @@
 // as the Mac hands it to a server for a session there.
 
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Linking, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, Linking, ScrollView, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import { useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { McpListInfo, McpServerInfo, McpStatus } from "@shared/protocol";

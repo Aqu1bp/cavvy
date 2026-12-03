@@ -7,7 +7,8 @@
 // browser can't reach that machine. The card says to finish on the Mac, where Cavvy can.
 
 import { useRef, useState } from "react";
-import { ActivityIndicator, Linking, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Linking, ScrollView, View } from "react-native";
+import { TextInput } from "../ui/Input";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import type { Interaction, SignInAction, SignInInteraction } from "@shared/protocol";

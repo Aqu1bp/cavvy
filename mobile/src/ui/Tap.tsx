@@ -36,7 +36,7 @@ export function Tap({ style, pressedStyle, haptic, feedback = "dim", onPressIn, 
                       }
                     : undefined
             }
-            style={({ pressed }) => [style, pressed && (feedback === "fill" ? { backgroundColor: p.press } : { opacity: 0.55 }), pressed && pressedStyle]}
+            style={({ pressed }) => [style, pressed && (feedback === "fill" ? { backgroundColor: p.press } : { opacity: 0.6 }), pressed && pressedStyle]}
         />
     );
 }
