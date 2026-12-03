@@ -246,6 +246,30 @@ describe("restoring files on rewind", () => {
         expect((await again.changes({ scope: "turn", turnId: 3 })).files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
     });
 
+    test("a turn that begins where the one before ended, whose change since its prompt couldn't be read: its end is whole all the same, and the rewind's list counts all of its change", async () => {
+        const { cwd, snapshots } = setup();
+        snapshots.backgroundSince = () => true;
+        await snapshots.begin(1, "start a sub-agent");
+        await snapshots.end();
+        write(cwd, "late.txt", "the sub-agent's\n");
+        await snapshots.begin(2, "its report");
+        write(cwd, "src/b.txt", "b\nturn 2\n");
+        // (The count is the one comparison from another start than the turn's.)
+        const s = snapshots as unknown as { compare: (t: { start: { tree?: string } }, ...a: unknown[]) => Promise<unknown> };
+        const compare = s.compare.bind(snapshots);
+        let first: string | undefined, failed = 0;
+        s.compare = (t, ...a) => ((first ??= t.start.tree) !== t.start.tree ? (failed++, Promise.reject(new Error("gone"))) : compare(t, ...a));
+        await snapshots.end();
+        s.compare = compare;
+        expect([failed, !!snapshots.turn(2)?.end?.incomplete, snapshots.turn(2)?.end?.notes]).toEqual([1, false, []]);
+        expect(changedBy(snapshots, new FileHistory(snapshots.dir), 2)).toEqual({ tracked: true, whole: true, files: 2 });
+        // And the next turn still begins where this one ended.
+        write(cwd, "late2.txt", "the sub-agent's\n");
+        await snapshots.begin(3, "next");
+        await snapshots.end();
+        expect((await snapshots.changes({ scope: "turn", turnId: 3 })).files.map((f) => f.path)).toEqual(["late2.txt"]);
+    });
+
     test("a restore from Cavvy's own copies, where the files as they are now couldn't be read: the turn after it still begins from the folder as it is", async () => {
         const s = setup();
         const { cwd } = s;

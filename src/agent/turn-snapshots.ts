@@ -2127,6 +2127,13 @@ export class TurnSnapshots {
                 if (next === this.active && (next.mergeAtStart || next.rebaseAtStart || next.stuckAtStart)) this.persist(next);
             }
         }
+        // Since its prompt found the folder, where its start is the turn before's end: what a rewind's list counts.
+        // Last: its end and what the next turn is owed don't wait for this. Not read: that list counts its whole change.
+        if (this.stopped || !turn.prompted || !turn.changed || turn.end?.incomplete) return;
+        const since = await this.compare({ ...turn, start: this.restorePoint(turn) }, Date.now() + 2000).catch(() => undefined);
+        if (!since || this.stopped) return;
+        turn.prompted.changed = since.map((c) => c.path);
+        this.persist(turn);
     }
 
     private async recordEnd(turn: SnapshotTurn) {
@@ -2138,8 +2145,6 @@ export class TurnSnapshots {
         try {
             changes = await this.compare(turn, Date.now() + 2000, trees);
             turn.changed = changes.map((c) => c.path);
-            // Since its prompt found the folder, where its start is the turn before's end: what a rewind's list counts.
-            if (turn.prompted) turn.prompted.changed = (await this.compare({ ...turn, start: this.restorePoint(turn) }, Date.now() + 2000)).map((c) => c.path);
         } catch {
             captured.incomplete = true;
             captured.notes.push("The snapshot comparison is unavailable; some objects may be missing.");
