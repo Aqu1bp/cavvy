@@ -88,22 +88,19 @@ export function killGitGroups() {
  * reached a listener when the last listener comes off, so taking them off as the last call ends could lose a stop.
  * They don't keep the process alive, and with no one else listening they end it as it would have ended without them.
  */
-let handling = false;
+let listening = false;
 const onSigint = () => onSignal("SIGINT");
 const onSigterm = () => onSignal("SIGTERM");
 function onSignal(sig: NodeJS.Signals) {
     killGitGroups();
     if (process.listenerCount(sig) > 1) return;
     // No one else handles it: it ends the process, as it would have without this handler.
-    process.off("exit", killGitGroups);
-    process.off("SIGINT", onSigint);
-    process.off("SIGTERM", onSigterm);
-    handling = false;
+    process.off(sig, sig === "SIGINT" ? onSigint : onSigterm);
     process.kill(process.pid, sig);
 }
 function track(pgid: number) {
-    if (!handling) {
-        handling = true;
+    if (!listening) {
+        listening = true;
         process.on("exit", killGitGroups);
         process.on("SIGINT", onSigint);
         process.on("SIGTERM", onSigterm);
