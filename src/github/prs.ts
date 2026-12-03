@@ -26,7 +26,7 @@ import {
     TEAMS,
 } from "./queries";
 import { scopedQuery } from "./search";
-import type { GhActor, GhCheckLog, GhLabel, GhListOptions, GhMilestone, GhPrAction, GhPrCommit, GhPrDetail, GhPrListPage, GhTarget, GhViewedState } from "./types";
+import type { GhNewReview, GhActor, GhCheckLog, GhLabel, GhListOptions, GhMilestone, GhPrAction, GhPrCommit, GhPrDetail, GhPrListPage, GhTarget, GhViewedState } from "./types";
 
 /** Pages read past the first, of timeline items, threads and checks: 500 of each at most, as pr-watch reads. */
 const MORE_PAGES = 4;
@@ -520,6 +520,30 @@ export async function prAct(gh: GhClient, t: GhTarget, number: number, a: GhPrAc
         default:
             throw ghError("invalid", "That isn't an action.");
     }
+}
+
+/** A whole review in one request (GitHubApi.submitReview). */
+export async function submitWholeReview(gh: GhClient, t: GhTarget, number: number, r: GhNewReview): Promise<void> {
+    if (!r || typeof r !== "object") throw ghError("invalid", "That isn't a review.");
+    const event = { comment: "COMMENT", approve: "APPROVE", request_changes: "REQUEST_CHANGES" }[r.event];
+    if (!event) throw ghError("invalid", "That isn't a review.");
+    const head = requireHead(r.head);
+    const comments = r.comments ?? [];
+    if (!Array.isArray(comments) || comments.length > 100) throw ghError("invalid", "A review takes up to 100 comments.");
+    const threads = comments.map((c) => {
+        if (!c || typeof c.path !== "string" || !c.path) throw ghError("invalid", "A comment's file is missing.");
+        if (!Number.isSafeInteger(c.line) || c.line < 1) throw ghError("invalid", "A comment's line is missing.");
+        const thread: Record<string, unknown> = { path: c.path, line: c.line, side: SIDE(c.side), body: outText(c.body, "A comment") };
+        if (c.startLine !== undefined && c.startLine !== c.line) {
+            if (!Number.isSafeInteger(c.startLine) || c.startLine < 1 || c.startLine > c.line) throw ghError("invalid", "That isn't a range of lines.");
+            Object.assign(thread, { startLine: c.startLine, startSide: SIDE(c.startSide ?? c.side) });
+        }
+        return thread;
+    });
+    const ids = await prIds(gh, t, number);
+    if (ids.head !== head) throw ghError("stale", "New commits arrived. Review the latest version.");
+    if (ids.pending) throw pendingHolds();
+    await mutate(gh, t, "addPullRequestReview", { pullRequestId: ids.id, commitOID: head, event, ...(r.body ? { body: outText(r.body, "The summary") } : {}), ...(threads.length ? { threads } : {}) });
 }
 
 export async function setViewed(gh: GhClient, t: GhTarget, number: number, path: string, viewed: boolean): Promise<GhViewedState> {

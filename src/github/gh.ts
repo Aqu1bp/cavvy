@@ -101,6 +101,7 @@ export function classify(text: string, o: { notFound?: string; types?: string[] 
     if (types.includes("NOT_FOUND") || /Could not resolve to an? (PullRequest|Repository|Issue|Node|User|Label)|HTTP 404|Not Found/i.test(t)) return ghError("not_found", o.notFound ?? "Not found, or this account can't see it.");
     if (NETWORK.test(t)) return ghError("network", "Couldn't reach GitHub.");
     if (/head (?:branch )?was modified|Head sha .* (?:wasn't|was not)|expected head|expectedHeadOid|is not the current head/i.test(t)) return ghError("stale", "New commits arrived. Review them before merging.");
+    if (/(?:Line|Path|Start line) could not be resolved/i.test(t)) return ghError("invalid", "GitHub takes comments only on lines in its diff.");
     if (/one pending review/i.test(t)) return ghError("conflict", "You have a review in progress. Add this to it, or submit it first.");
     if (/merge conflict|not mergeable|conflicts? with the base|merge commit cannot be cleanly created/i.test(t)) return ghError("conflict", reason(t) || "It conflicts with its base.");
     if (/not allowed|isn't allowed|is not enabled|not enabled for this repository|Auto merge is not allowed|protected branch|disabled for this repository/i.test(t)) {

@@ -5,7 +5,7 @@ import { ghClient, isGhError, runGhAway, type GhClient, type GhRun } from "./gh"
 import { readContext, readPrForBranch } from "./context";
 import { dropPrRefs, prDiff, prFilesInfo, prRefNumbers, type PrFilesInfo } from "./diff";
 import { createIssue, issueAct, issueTemplates, listIssues, readIssue } from "./issues";
-import { candidates, listPrs, OpenBranches, prAct, readCheckLog, readPr, readPrCommits, repoLabels, repoMilestones, setViewed } from "./prs";
+import { candidates, listPrs, OpenBranches, prAct, readCheckLog, readPr, readPrCommits, repoLabels, repoMilestones, setViewed, submitWholeReview } from "./prs";
 import { PR_PROBE } from "./queries";
 import { probeSignature, type PrProbe } from "./watch";
 import type { GhError, GhPrDetail, GhRate, GhTarget, GitHubApi } from "./types";
@@ -127,6 +127,12 @@ export function githubApi(deps: GitHubApiDeps = {}): GitHubServerApi {
             checkTarget(t);
             checkNumber(number);
             await prAct(client(t.cwd), t, number, action, { branches, log: deps.log });
+            return read(t, number);
+        },
+        async submitReview(t, number, review) {
+            checkTarget(t);
+            checkNumber(number);
+            await submitWholeReview(client(t.cwd), t, number, review);
             return read(t, number);
         },
         async setViewed(t, number, path, viewed) {

@@ -274,3 +274,20 @@ test("the folder's repositories: upstream first, one that can't be seen left out
     ]);
     expect(ctx).toMatchObject({ repo: "octo/sandbox", viewer: "me", permission: "read", rate: { remaining: 10 } });
 });
+
+test("a whole review in one request: its verdict and line comments; refused beside a pending review or for a moved head", async () => {
+    let f = fake();
+    await f.api.submitReview(T, 1, { event: "request_changes", body: "See inline.", head: HEAD, comments: [{ path: "a.ts", line: 4, body: "one" }, { path: "a.ts", startLine: 8, line: 9, side: "old", body: "range" }] });
+    expect(f.mutations()).toEqual([
+        ["addPullRequestReview", { pullRequestId: "PR_1", commitOID: HEAD, event: "REQUEST_CHANGES", body: "See inline.", threads: [{ path: "a.ts", line: 4, side: "RIGHT", body: "one" }, { path: "a.ts", line: 9, side: "LEFT", body: "range", startLine: 8, startSide: "LEFT" }] }],
+    ]);
+    f = fake({ pending: { id: "PRR_user" } });
+    expect((await f.api.submitReview(T, 1, { event: "comment", head: HEAD, comments: [{ path: "a.ts", line: 1, body: "x" }] }).catch((x) => x)).code).toBe("conflict");
+    f = fake({ head: "c".repeat(40) });
+    expect((await f.api.submitReview(T, 1, { event: "approve", head: HEAD }).catch((x) => x)).code).toBe("stale");
+    expect(f.mutations()).toEqual([]);
+    // GitHub refuses the whole review for one line outside its diff.
+    f = fake({ mutations: { addPullRequestReview: () => ({ code: 1, err: "", out: JSON.stringify({ data: { addPullRequestReview: null }, errors: [{ type: "UNPROCESSABLE", message: "Line could not be resolved" }] }) }) } });
+    expect(await f.api.submitReview(T, 1, { event: "comment", head: HEAD, comments: [{ path: "a.ts", line: 50, body: "x" }] }).catch((x) => x)).toMatchObject({ code: "invalid", message: "GitHub takes comments only on lines in its diff." });
+    expect((await f.api.submitReview(T, 1, { event: "comment", head: HEAD, comments: [{ path: "a.ts", line: 0, body: "x" }] }).catch((x) => x)).code).toBe("invalid");
+});

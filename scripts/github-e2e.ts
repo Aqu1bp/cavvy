@@ -3,6 +3,10 @@
 // clones of a throwaway repository. Every action is done and read back.
 //
 //   bun scripts/github-e2e.ts --repo <owner/name> [--public <owner/name>] [--only <step,…>] [--keep]
+//                             [--port <n> --token <t>]
+//
+// `--port`, `--token`: a Cavvy server already running (a built app's: `CAVVY_GUI_TOKEN=<t> <Cavvy.app>/Contents/
+// MacOS/cavvy serve --port <n>`, with a CAVVY_HOME of its own) instead of one started here.
 //
 // It pushes branches named e2e-<stamp>-…, opens pull requests and issues, merges, closes and labels them: only ever
 // run it on a repository made for it. `--public`: a second one with auto-merge allowed and main protected by a
@@ -22,6 +26,8 @@ const REPO = arg("repo");
 const PUBLIC = arg("public");
 const ONLY = arg("only")?.split(",");
 const KEEP = process.argv.includes("--keep");
+const PORT = arg("port");
+const TOKEN = arg("token") ?? "e2e-token-0123456789abcdef";
 if (!REPO || !/^[\w.-]+\/[\w.-]+$/.test(REPO)) {
     console.error("Usage: bun scripts/github-e2e.ts --repo <owner/name> [--public <owner/name>] [--only <step,…>] [--keep]");
     process.exit(2);
@@ -34,7 +40,9 @@ const STAMP = `e2e-${Date.now().toString(36)}`;
 
 const { startServer } = await import("../src/server/server");
 const { prWatchTiming } = await import("../src/github/watch");
-prWatchTiming.everyMs = 4000;
+// Started here, its watch reads every few seconds; another server's reads each minute.
+if (!PORT) prWatchTiming.everyMs = 4000;
+const WATCH_MS = PORT ? 150_000 : 40_000;
 
 // ---------------------------------------------------------------------------
 // Shell helpers: gh and git as the user runs them, for setting things up and checking from outside Cavvy.
@@ -94,11 +102,11 @@ const status = (repo: string, sha: string, context: string, state: string) => gh
 // ---------------------------------------------------------------------------
 // The window: a WebSocket to the server, as the GUI's.
 
-const server = await startServer({ token: "e2e-token-0123456789abcdef" });
+const server = PORT ? undefined : await startServer({ token: TOKEN });
 const events: any[] = [];
 const replies = new Map<number, (m: any) => void>();
 let seq = 0;
-const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: ["cavvy.v1", "auth.e2e-token-0123456789abcdef"] } as any);
+const ws = new WebSocket(`ws://127.0.0.1:${PORT ?? server!.port}/ws`, { protocols: ["cavvy.v1", `auth.${TOKEN}`] } as any);
 ws.onmessage = (m) => {
     const msg = JSON.parse(String(m.data));
     if ("event" in msg) events.push(msg.event);
@@ -379,6 +387,28 @@ await step("review: resolve and unresolve a thread", async () => {
     check(!d.threads.find((t: any) => t.id === thread.id).resolved, "unresolved");
 });
 
+await step("an agent's whole review in one request (GitHubApi.submitReview)", async () => {
+    const { githubApi } = await import("../src/github/api");
+    const api = githubApi();
+    const t = { cwd: trusted, repo: REPO };
+    let d = await api.submitReview(t, PA, { event: "comment", body: `Whole review (${STAMP}).`, head, comments: [{ path, line: 10, body: "Whole: line 10." }, { path, startLine: 148, line: 150, body: "Whole: range." }] });
+    const review = d.timeline.filter((i: any) => i.kind === "review").pop() as any;
+    check(review?.body.startsWith("Whole review") && review.threads.length === 2, `one review with its 2 comments, got ${review?.threads.length}`);
+    // A line outside the diff refuses all of it: no review lands.
+    const before = d.timeline.filter((i: any) => i.kind === "review").length;
+    const e = await api.submitReview(t, PA, { event: "comment", body: "Partly outside.", head, comments: [{ path, line: 10, body: "in" }, { path, line: 80, body: "out" }] }).catch((x: any) => x);
+    check(e.code === "invalid", `refused: ${e.code}`);
+    d = await api.pr(t, PA);
+    check(d.timeline.filter((i: any) => i.kind === "review").length === before, "nothing of it landed");
+    // Beside a review the user has pending: refused, and the user's review is left as it was.
+    await call("github.prAction", { ...W, number: PA, action: { kind: "draft", path, subject: "line", line: 150, side: "new", body: "The user's draft.", head } });
+    const c = await api.submitReview(t, PA, { event: "comment", head, comments: [{ path, line: 10, body: "agent" }] }).catch((x: any) => x);
+    check(c.code === "conflict", `beside a pending review: ${c.code}`);
+    d = await call("github.prAction", { ...W, number: PA, action: { kind: "discardReview" } });
+    check(!d.pendingReview, "the user's draft discarded by the user");
+    return e.message;
+});
+
 await step("reviewers, assignees, candidates", async () => {
     const ctx = await call("github.context", { cwd: trusted });
     const people = await call("github.candidates", { ...W, kind: "assignees", query: "" });
@@ -476,9 +506,9 @@ await step("checks: statuses show, failing first; logs and re-runs only for Acti
 await step("watch: a change on GitHub reaches the window, a reply in a thread too", async () => {
     events.length = 0;
     await call("github.prWatch", { ...W, number: PA, on: true });
-    await sleep(prWatchTiming.everyMs + 1500);
+    await sleep(PORT ? 5000 : prWatchTiming.everyMs + 1500);
     gh("pr", "comment", String(PA), "-R", REPO, "-b", "From outside Cavvy.");
-    const ev = await until("a github.pr event", () => events.find((e) => e.type === "github.pr" && e.number === PA && e.detail.timeline.some((i: any) => i.body === "From outside Cavvy.")), 40_000, 1000);
+    const ev = await until("a github.pr event", () => events.find((e) => e.type === "github.pr" && e.number === PA && e.detail.timeline.some((i: any) => i.body === "From outside Cavvy.")), WATCH_MS, 1000);
     check(ev.cwd === trusted, "the window's folder");
     const d = await call("github.pr", { ...W, number: PA });
     const thread = d.threads[0];
@@ -486,7 +516,7 @@ await step("watch: a change on GitHub reaches the window, a reply in a thread to
     const [owner, name] = REPO.split("/");
     void owner, name;
     gh("api", "graphql", "-f", `query=mutation{addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:"${thread.id}",body:"Reply from outside."}){comment{id}}}`);
-    const reply = await until("a github.pr event for the reply", () => events.find((e) => e.type === "github.pr" && e.detail.threads.some((t: any) => t.comments.some((c: any) => c.body === "Reply from outside."))), 40_000, 1000).catch(() => undefined);
+    const reply = await until("a github.pr event for the reply", () => events.find((e) => e.type === "github.pr" && e.detail.threads.some((t: any) => t.comments.some((c: any) => c.body === "Reply from outside."))), WATCH_MS, 1000).catch(() => undefined);
     await call("github.prWatch", { ...W, number: PA, on: false });
     const note = reply ? "a reply in a thread is seen" : "a reply in a thread is NOT seen by the light read";
     notes.push(note);
@@ -721,7 +751,7 @@ for (const n of issuesMade) {
     }
 }
 ws.close();
-await server.stop();
+await server?.stop();
 if (!KEEP) rmSync(scratch, { recursive: true, force: true });
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length} of ${results.length} steps passed.${notes.length ? `\nFound: ${notes.join("; ")}` : ""}`);
