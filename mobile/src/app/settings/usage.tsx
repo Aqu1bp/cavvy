@@ -13,6 +13,7 @@ import { scopedSummary } from "../../../../gui/src/lib/rail-plans";
 import { byAccount, niceTop, pct, periodName, processed, share, sourceOf, SOURCES } from "../../../../gui/src/lib/usage";
 import { emptyText, liftsAt, rangeLabel, usd, windowCaption } from "../../../../gui/src/lib/usage-limits";
 import type { Machine } from "../../state/machine";
+import { wireLimits, withLimit } from "../../settings/plan-limits";
 import { errorText, keep, keptValue, useAway, useMachine, useOpen, useProviders } from "../../settings/data";
 import { Bar, Group, Heading, Note, Page, Quiet, Row, Tabs } from "../../settings/kit";
 import { markShown } from "../../ui/perf";
@@ -99,28 +100,35 @@ function Limits({ m, refresh }: { m: Machine; refresh: number }) {
     const providers = useProviders(m).data;
     const got = useCallback(
         (list: PlanLimits[]) => {
-            keep(key, list);
-            setPlans(list);
+            const read = wireLimits(list);
+            keep(key, read);
+            setPlans(read);
         },
         [key],
     );
+    // Refresh asks even for what was just reported, once; opening the page doesn't.
+    const shownAt = useRef(refresh);
     // Where the plans stand now: the CLIs are asked (the machine skips what was just reported), then shown; newer reports come as they're made.
     useEffect(() => {
-        const ask = () =>
-            m
-                .call("limits.refresh", {})
+        let force = refresh !== shownAt.current;
+        shownAt.current = refresh;
+        const ask = () => {
+            const asked = force ? { force } : {};
+            force = false;
+            return m
+                .call("limits.refresh", asked)
                 .catch(() => undefined)
                 .then(() => m.call("limits.get", {}))
                 .then(got, (e) => setError(errorText(e)));
+        };
         const off = m.onOpen(() => {
             m.call("limits.get", {}).then(got, () => undefined);
             void ask();
         });
         const offEv = m.on((ev) => {
             if (ev.type !== "limits") return;
-            const k = planLimitKey(ev.limits.provider, ev.limits.accountId);
             setPlans((all) => {
-                const next = [...(all ?? []).filter((x) => planLimitKey(x.provider, x.accountId) !== k), ev.limits];
+                const next = withLimit(all, ev.limits);
                 keep(key, next);
                 return next;
             });
@@ -202,14 +210,14 @@ function Summary({ m, days, metric, refresh, onLonger }: { m: Machine; days: Usa
             const mine = ++seq.current;
             setLoading(true);
             setError(undefined);
-            m.call("usage.summary", { days, first: true }, 60_000)
+            m.call("usage.summary", { days, first: true, brief: true }, 60_000)
                 .then(async (r) => {
                     if (mine !== seq.current) return;
                     setData(r);
                     keep(key, r);
                     // This machine's own so far: its servers' are added when they've answered.
                     if (r.waiting?.length) {
-                        const all = await m.call("usage.summary", { days, rest: true }, 60_000).catch(() => ({ ...r, waiting: undefined, uncounted: [...(r.uncounted ?? []), ...r.waiting!] }));
+                        const all = await m.call("usage.summary", { days, rest: true, brief: true }, 60_000).catch(() => ({ ...r, waiting: undefined, uncounted: [...(r.uncounted ?? []), ...r.waiting!] }));
                         if (mine !== seq.current) return;
                         setData(all);
                         keep(key, all);
