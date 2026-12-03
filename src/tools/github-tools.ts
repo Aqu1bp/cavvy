@@ -488,8 +488,9 @@ async function preview(name: GithubToolName, i: Input, ctx: ToolContext): Promis
             lines.push("", quoted(String(i.body)));
             break;
     }
-    // Said where it publishes text: a merge or a label on a public repository puts out no words of its own.
-    if (githubCallMatches(spec.autoAsks?.public, i) && !w.private) lines.unshift("Public repository: anyone can read this.");
+    // Said where the call puts out words (a comment, a description, a verdict, a commit message), not for a label or a reviewer.
+    const words = ["body", "title", "subject", "comments", "event"].some((k) => i[k] !== undefined);
+    if (spec.writes && words && !w.private) lines.unshift("Public repository: anyone can read this.");
     return { summary, body: lines.join("\n").trim() || undefined };
 }
 
@@ -644,12 +645,15 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
                     if (failed(r)) return fail(`Couldn't reply on ${at}: ${r.failed}`);
                     return out(i.review ? `Added the reply to your pending review on ${at}: the user submits it.` : `Replied in the thread on ${at}: ${pr.url}`, i.review ? "Added to review" : "Replied");
                 }
-                // One line comment, posted at once. GitHub takes new line comments only into a review in progress.
+                // One line comment, posted at once: a review of just it, sent whole in one request (the lineComment action takes
+                // three, between which another call's reply meant to stay pending could join it). GitHub takes new line
+                // comments only into a review in progress.
                 const pending = `The user has a review in progress on ${at}, and GitHub takes new line comments only into it. Nothing was done: ask the user to submit or discard their review first.`;
                 if (pr.pendingReview) return fail(pending);
                 const side = i.side as "old" | "new" | undefined;
                 const start = typeof i.startLine === "number" && i.startLine !== i.line ? { startLine: i.startLine, ...(side ? { startSide: side } : {}) } : {};
-                const r = await prAct(ctx, w, { kind: "lineComment", path: String(i.path), subject: "line", line: i.line as number, ...(side ? { side } : {}), ...start, body, head: shownFor.get(i)?.head ?? pr.head.sha });
+                const comment = { path: String(i.path), line: i.line as number, ...(side ? { side } : {}), ...start, body };
+                const r = await withSignIn(ctx, () => api.submitReview(t, pr.number, { event: "comment", head: shownFor.get(i)?.head ?? pr.head.sha, comments: [comment] }));
                 if (failed(r)) return fail(r.code === "conflict" ? pending : r.code === "stale" ? movedSince(pr) : `Couldn't comment on ${at}: ${r.failed}`);
                 return out(`Commented on ${one(String(i.path), 200)}:${i.line} in ${at}: ${pr.url}`, "Commented");
             }
@@ -704,7 +708,8 @@ async function run(name: GithubToolName, i: Input, ctx: ToolContext): Promise<To
             if (failed(r)) return fail(`Couldn't change the reviewers of ${at}: ${r.failed}`);
             const asked = r.reviewers.filter((x) => x.requested).map((x) => x.actor.login);
             // GitHub drops a request it can't make (someone who can't see the repository) without saying so.
-            const dropped = ((i.add as string[] | undefined) ?? []).filter((l) => !asked.some((x) => x.toLowerCase() === l.toLowerCase()));
+            const same = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
+            const dropped = ((i.add as string[] | undefined) ?? []).filter((l) => !asked.some(same(l)) && !((i.remove as string[] | undefined) ?? []).some(same(l)));
             return out(`Reviewers of ${at} now requested: ${asked.join(", ") || "nobody"}.${dropped.length ? ` GitHub didn't add: ${dropped.join(", ")}.` : ""}`, "Reviewers changed");
         }
         case "ResolveReviewThread": {

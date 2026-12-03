@@ -386,7 +386,7 @@ describe("writing, by mode", () => {
         expect(review.preview.body).toContain("This name");
         expect(merge.preview.body).toContain("Merge now: merge, then delete the branch");
         expect(merge.preview.body).toContain(`Head feature at ${"a".repeat(10)} into main`);
-        // A merge publishes no text: the public line is for what does.
+        // A merge with no message of its own puts out no words: the public line is for what does.
         expect(merge.preview.body).not.toContain("Public repository");
     });
 });
@@ -563,21 +563,34 @@ describe("what goes out and what's refused", () => {
     test("a line comment goes on its own, at once, on the head shown", async () => {
         const m = makeAgent({ mode: "bypassPermissions" });
         await m.call("CommentOnPullRequest", { pr: 12, path: "src/a.ts", line: 3, startLine: 2, body: "These two" });
-        expect(fake.writes.map((w) => w.action)).toEqual([{ kind: "lineComment", path: "src/a.ts", subject: "line", line: 3, startLine: 2, body: "These two", head: "a".repeat(40) }]);
+        // A review of just it, in one request: nothing else pending can go out with it.
+        expect(fake.writes.map((w) => w.action)).toEqual([{ kind: "review", event: "comment", head: "a".repeat(40), comments: [{ path: "src/a.ts", line: 3, startLine: 2, body: "These two" }] }]);
     });
 
-    test("a review the user started after the check: GitHub's refusal is said plainly, for reviews, line comments and replies", async () => {
-        // The user starts one on github.com while the prompt is open.
-        const m = makeAgent({ ask: () => ((fake.pr = prDetail({ pendingReview: { id: "PRR_1", comments: 1 } })), { allow: true }) });
-        const review = await m.call("ReviewPullRequest", APPROVE);
-        expect(review.content).toContain("The user has a review in progress on me/app#12");
+    test("a review the user started in the meantime: GitHub's refusal is said plainly, for reviews, line comments and replies", async () => {
+        const m = makeAgent({ mode: "bypassPermissions" });
+        // The user starts one on github.com after the pull request was read: GitHub refuses the write itself.
+        const startsOne = () => {
+            const read = fake.api.pr;
+            fake.api.pr = async (t, n) => {
+                const pr = await read(t, n);
+                fake.pr = prDetail({ pendingReview: { id: "PRR_1", comments: 1 } });
+                fake.api.pr = read;
+                return pr;
+            };
+        };
+        startsOne();
+        expect((await m.call("ReviewPullRequest", APPROVE)).content).toContain("The user has a review in progress on me/app#12");
         fake.pr = prDetail();
-        const line = await m.call("CommentOnPullRequest", { pr: 12, path: "src/a.ts", line: 2, body: "x" });
-        expect(line.content).toContain("GitHub takes new line comments only into it");
+        startsOne();
+        expect((await m.call("CommentOnPullRequest", { pr: 12, path: "src/a.ts", line: 2, body: "x" })).content).toContain("The user has a review in progress on me/app#12");
         fake.pr = prDetail();
+        startsOne();
         const reply = await m.call("CommentOnPullRequest", { pr: 12, replyTo: "T1", body: "x" });
         expect(reply.content).toContain("GitHub would put this reply into it");
         expect(reply.content).toContain("pass review: true");
+        // Each tried once, and GitHub refused each.
+        expect(fake.writes.map((w) => w.action.kind)).toEqual(["review", "review", "reply"]);
         // Into the review is what it's for: that goes.
         expect((await m.call("CommentOnPullRequest", { pr: 12, replyTo: "T1", body: "x", review: true })).isError).toBeFalsy();
     });
@@ -585,6 +598,7 @@ describe("what goes out and what's refused", () => {
     test("a reviewer GitHub didn't add is named", async () => {
         const m = makeAgent({ mode: "bypassPermissions" });
         expect((await m.call("RequestReviewers", { pr: 12, add: ["octocat"] })).content).toContain("GitHub didn't add: octocat.");
+        expect((await m.call("RequestReviewers", { pr: 12, add: ["bob"], remove: ["bob"] })).content).not.toContain("didn't add");
     });
 
     test("bad input is refused before anything is asked", async () => {
