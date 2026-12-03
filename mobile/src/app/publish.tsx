@@ -111,7 +111,7 @@ function Publish({ s }: { s: OpenSession }) {
     const open = info?.pr && (info.pr.state === "open" || info.pr.state === "draft") ? info.pr : undefined;
     /** A pull request to open: GitHub's CLI signed in, and none open for the branch yet (pushing updates that one). */
     const form = !!info?.gh && !open;
-    const ready = !!info && connected && !busy && !blocked && (!(info.protected || info.defaultUnknown) || confirmed);
+    const ready = !!info && connected && !busy && !blocked && (!info.protected || confirmed);
 
     const publish = async (action: "push" | "pr") => {
         const i = info;
@@ -193,12 +193,12 @@ function Publish({ s }: { s: OpenSession }) {
                         {info.ahead ?? "Unknown"} ahead · {info.behind ?? "Unknown"} behind
                     </T>
                 </View>
-                {info.protected || info.defaultUnknown ? (
+                {info.protected ? (
                     <Check
                         on={confirmed}
                         disabled={!!busy}
                         tone="warn"
-                        label={`I confirm pushing to this protected branch${info.defaultUnknown ? " (remote default is unknown)" : ""}.`}
+                        label="Push to this protected branch"
                         onPress={() => setConfirmed((c) => !c)}
                     />
                 ) : null}
