@@ -5,12 +5,14 @@ import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as usage from "../gui/src/lib/usage";
-import * as limits from "../gui/src/lib/limits";
 import * as usageLimits from "../gui/src/lib/usage-limits";
-import { scopedSummary, windowRow } from "../gui/src/lib/rail-plans";
-import { plural, tokens } from "../gui/src/lib/format";
+import * as limits from "../gui/src/lib/limits";
+import { tokens } from "../gui/src/lib/format";
 import { planLimitKey } from "../src/server/protocol";
 import type { UsageSummary, UsageTotals } from "../src/server/protocol";
+import { libImports } from "./helpers/gui-imports";
+// What UsageView.tsx imports from gui/src/lib, by the names it uses; the clock and the window's machine are the fixture's.
+const libs = await libImports(new URL("../gui/src/components/UsageView.tsx", import.meta.url), ["../lib/clock", "../lib/platform"]);
 const zero = (): UsageTotals => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0, planEquivalent: 0, unknown: false, costByType: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, unallocated: 0 }, cacheSavings: 0 });
 function summary(): UsageSummary {
     const total = { ...zero(), inputTokens: 100, outputTokens: 20, cacheReadTokens: 300, cacheWriteTokens: 10, cost: 2, planEquivalent: 2, costByType: { input: 1, cacheRead: .2, cacheWrite: .3, output: .5, unallocated: 0 }, cacheSavings: 1 };
@@ -18,7 +20,7 @@ function summary(): UsageSummary {
         sources: [{ ...total, source: "claude-code", label: "Claude Code plan", sessions: 1 }, { ...zero(), source: "codex", label: "Codex plan", sessions: 0 }, { ...zero(), source: "api", label: "API providers", sessions: 0 }],
         series: [{ ...total, at: 1_800_000_000_000, sessions: 1, sources: { "claude-code": total, codex: zero(), api: zero() } }], interval: "day", accounts: [], buckets: [], limits: [], sessions: 1, approxDated: 0 };
 }
-function mount(call = async (_method: string, _params: any): Promise<UsageSummary> => summary(), limitReports: any = {}, providers: any[] = [], noModel = false) {
+function mount(call = async (_method: string, _params: any): Promise<UsageSummary> => summary(), limitReports: any = {}, providers: any[] = [], noModel = false, windowMachine?: string) {
     const requests: any[] = []; const tabs: string[] = []; let limitRefreshes = 0; let limitChecks = 0;
     const renderer = {
         ...solid, effect: solid.createRenderEffect, memo: solid.createMemo,
@@ -33,8 +35,8 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
     const source = readFileSync(new URL("../gui/src/components/UsageView.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
     const compiled = transformSync(source, { filename: "UsageView.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
-    const scope = { renderer, ...solid, ...usage, ...limits, ...usageLimits, scopedSummary, windowRow, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
-        app: { limits: limitReports, providers }, windowMachine: undefined, refreshLimits: async () => { limitRefreshes++; }, checkLimits: async () => { limitChecks++; },
+    const scope = { renderer, ...solid, ...libs, planLimitKey, now: () => 1_800_000_000_000,
+        app: { limits: limitReports, providers }, windowMachine, refreshLimits: async () => { limitRefreshes++; }, checkLimits: async () => { limitChecks++; },
         noModel: () => noModel, setSettingsTab: (t: string) => void tabs.push(t),
         rpc: { call: (method: string, params: any) => { requests.push({ method, params }); return call(method, params); } },
         RotateCw: () => null, Info: () => null, KeyRound: () => null, Spinner: () => null, ProviderIcon: () => null, Hourglass: () => null,
@@ -58,6 +60,10 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
         button: (label: string) => nodes().find(n => n.tag === "button" && n.props["aria-label"] === label).props,
         buttonText: (text: string) => nodes().find(n => n.tag === "button" && walk(n.children).join("") === text).props,
         cls: (c: string) => nodes().filter(n => typeof n === "object" && String(n.props?.class ?? "").split(/\s+/).includes(c)),
+        /** A node's own text, run together as the page shows it. */
+        inner: (n: any) => walk(n?.children).filter(x => typeof x !== "object").join(""),
+        /** The nodes under `n` with class `c`. */
+        within: (n: any, c: string) => walk(n?.children).filter(x => typeof x === "object" && String(x.props?.class ?? "").split(/\s+/).includes(c)),
         get limitRefreshes() { return limitRefreshes; }, get limitChecks() { return limitChecks; } };
 }
 const tick = () => Bun.sleep(0);
@@ -363,5 +369,136 @@ test("partial summary waiting on remote servers is not cached as complete across
         f.remount();
         expect(f.text()).toContain("$7.00");
         expect(f.text()).not.toContain("Loading usage…");
+    } finally { f.dispose(); }
+});
+
+// Pinned before the Usage page's rules moved to gui/src/lib/usage-view.ts: what the page shows, exactly. (This
+// fixture's renderer puts a node's own text before what's inserted into it: ", ~$2.00+ at API prices1 session".)
+const NOW = 1_800_000_000_000;
+
+test("pinned: cost figures, the unpriced models (not the unlisted), and the footnote", async () => {
+    const s = summary();
+    s.totals = { ...s.totals, unknown: true, estimated: true };
+    s.sources[0] = { ...s.sources[0]!, unknown: true, estimated: true };
+    const row = (model: string, cost: number, more: object = {}) => ({ ...s.rows[0]!, model, cost, ...more });
+    s.rows = [row("claude-opus-5-5", 1.5), row("mystery-1", 0, { unknown: true }), row("codex-auto-review", 0, { unknown: true, unlisted: true }), row("half-priced", 0.5, { unknown: true, estimated: true })];
+    s.approxDated = 2; s.approxPriced = 1;
+    const f = mount(async () => s);
+    try {
+        await tick();
+        expect(f.inner(f.cls("usage-figure")[0])).toBe("~$2.00+");
+        expect(f.inner(f.cls("set-sub")[0])).toBe("At API prices. In the last 7 days, across 1 session. No price is known for mystery-1, half-priced, so their usage isn't in the cost.");
+        expect(f.within(f.cls("usage-legend")[0], "num").map(f.inner)).toEqual(["~$2.00+", "100%"]);
+        expect(f.inner(f.cls("usage-saved")[0])).toBe("Saved by caching$1.00+");
+        expect(f.inner(f.cls("usage-foot")[0])).toBe("Costs are at API list prices, not what a plan bills. Costs leave out unpriced usage; the Tokens view includes it. ~ marks a guessed price. Times are approximate for 2 older records. 1 record may be unpriced.");
+        // The table, largest first: a figure for the priced, "No price" (dimmed) for the rest.
+        expect(f.nodes().filter(n => n.tag === "tr" && n.props["data-src"]).map(r => f.inner(r))).toEqual([
+            "claude-opus-5-5, Claude Codeplan1430$1.5075%", "half-priced, Claude Codeplan1430~$0.50+25%", "mystery-1, Claude Codeplan1430No price0%", "codex-auto-review, Claude Codeplan1430No price0%",
+        ]);
+        expect(f.nodes().filter(n => n.tag === "td" && /No price/.test(f.inner(n))).map(n => n.props.class)).toEqual(["r num dim", "r num dim"]);
+        f.segment("Usage view").onChange("tokens"); await tick();
+        expect(f.within(f.cls("usage-legend")[0], "usage-legend-more").map(f.inner)).toEqual([", ~$2.00+ at API prices1 session"]);
+    } finally { f.dispose(); }
+    // A single estimated figure, nothing unpriced: "~", no "+", and only the first footnote and the "~" one.
+    const t = summary(); t.totals = { ...t.totals, estimated: true };
+    const g = mount(async () => t);
+    try {
+        await tick();
+        expect(g.inner(g.cls("usage-figure")[0])).toBe("~$2.00");
+        expect(g.inner(g.cls("usage-foot")[0])).toBe("Costs are at API list prices, not what a plan bills. ~ marks a guessed price.");
+        expect(g.inner(g.cls("set-sub")[0])).toBe("At API prices. In the last 7 days, across 1 session.");
+    } finally { g.dispose(); }
+    // Nothing priced: one model unpriced, one unlisted; only the first is named.
+    const n = summary(); n.totals = { ...n.totals, cost: 0, unknown: true }; n.rows = [{ ...n.rows[0]!, model: "mystery-1", cost: 0, unknown: true }, { ...n.rows[0]!, model: "codex-auto-review", cost: 0, unknown: true, unlisted: true }];
+    const h = mount(async () => n);
+    try {
+        await tick();
+        expect(h.inner(h.cls("usage-blank")[0])).toBe("No cost to showNo price is known for .mystery-1");
+        h.segment("Usage view").onChange("tokens"); await tick();
+        expect(h.inner(h.cls("set-sub")[0])).toBe("In the last 7 days, across 1 session.");
+        expect(h.inner(h.cls("usage-figure")[0])).toBe("430 tokens");
+    } finally { h.dispose(); }
+});
+
+test("pinned: accounts are named and described by source, and the section shows for two of a CLI or another machine's", async () => {
+    const s = summary();
+    const row = (source: any, provider: string, providerName: string, accountId: string, cost: number) => ({ ...s.rows[0]!, source, provider, providerName, accountId, cost, plan: source !== "api" });
+    s.accounts = [
+        row("claude-code", "claude-code", "Claude Code", "default", 0.9), row("claude-code", "claude-code", "Claude Code", "abc123", 0.2), row("claude-code", "claude-code", "Claude Code", "named", 0.5),
+        row("codex", "codex", "Codex", "me@box", 0.3), row("api", "openrouter", "OpenRouter", "default", 0.1), row("plans", "grok", "Grok", "default", 0.05),
+    ];
+    s.names = { "claude-code:named": "Laptop" };
+    const providers = [{ id: "claude-code", name: "Claude Code", agentCli: { accounts: [{ id: "default", plan: "max" }, { id: "named", name: "Other", plan: "pro" }] } }, { id: "codex", name: "Codex", agentCli: { accounts: [] } }];
+    const reports = {
+        [planLimitKey("claude-code", "default")]: { provider: "claude-code", accountId: "default", at: NOW, windows: [{ id: "week", label: "Weekly", usedPercent: 31, resetsAt: NOW + 86_400_000 }] },
+        [planLimitKey("claude-code", "named")]: { provider: "claude-code", accountId: "named", at: NOW - 7_200_000, windows: [{ id: "week", label: "Weekly", usedPercent: 80, resetsAt: NOW - 3_600_000 }] },
+    };
+    const rows = (f: ReturnType<typeof mount>) => f.cls("usage-account").map((n) => [f.inner(f.within(n, "row-title")[0]), f.within(n, "row-sub").map(f.inner).join("")]);
+    const f = mount(async () => s, reports, providers);
+    try {
+        await tick();
+        expect(rows(f)).toEqual([
+            ["Default", "Claude Code Max, weekly limit 31% used"], ["Laptop", `Claude Code Pro, weekly limit reset ${limits.resetLabel(NOW - 3_600_000, NOW)}`], ["abc123", "Claude Code"],
+            ["me@box", "Codex"], ["Grok", "Plan"], ["OpenRouter", "API key"],
+        ]);
+        expect(f.cls("limit-asof").map(f.inner)).toEqual(["3 accounts", "1 account", "1 plan", "1 key"]);
+        // The legend links to the accounts only for a CLI with more than one.
+        expect(f.within(f.cls("usage-legend")[0], "link-btn").map(f.inner)).toEqual([" accounts3"]);
+    } finally { f.dispose(); }
+    // In a window on a server, this computer's accounts say nothing of plans or limits; a key and a plan still say what they are.
+    const g = mount(async () => s, reports, providers, false, "box");
+    try {
+        await tick();
+        expect(rows(g)).toEqual([["Default", ""], ["Laptop", ""], ["abc123", ""], ["me@box", ""], ["Grok", "Plan"], ["OpenRouter", "API key"]]);
+    } finally { g.dispose(); }
+    // One account of each CLI, none another machine's: no section, however many keys and plans.
+    const one = summary(); one.accounts = [row("claude-code", "claude-code", "Claude Code", "default", 1), row("api", "openrouter", "OpenRouter", "default", 1), row("api", "openai", "OpenAI", "default", 1), row("plans", "grok", "Grok", "default", 1), row("plans", "agy", "Antigravity", "default", 1)];
+    const h = mount(async () => one, {}, providers);
+    try {
+        await tick();
+        expect(h.text()).not.toContain("By account");
+    } finally { h.dispose(); }
+});
+
+test("pinned: limit rows: groups, the percent column, resets, and the bar", async () => {
+    const empty = summary(); empty.rows = []; empty.sessions = 0;
+    const models = ["m"];
+    const reports = {
+        codex: { provider: "codex", at: NOW - 7_200_000, windows: [
+            { id: "five", label: "5-hour", usedPercent: 40, resetsAt: NOW + 3 * 86_400_000 },
+            { id: "week", label: "Weekly", reached: true, resetsAt: NOW + 2 * 86_400_000 },
+            { id: "month", label: "Monthly" },
+            { id: "day", label: "Daily", usedPercent: 80, resetsAt: NOW - 3_600_000 },
+        ] },
+        agy: { provider: "agy", at: NOW, windows: [
+            { id: "g5", label: "Gemini 5-hour", usedPercent: 10, scope: "Gemini", models },
+            { id: "gw", label: "Gemini weekly", usedPercent: 20, scope: "Gemini", models },
+            { id: "c5", label: "Claude 5-hour", usedPercent: 30, scope: "Claude", models },
+        ] },
+    };
+    const f = mount(async () => empty, reports, []);
+    try {
+        await tick();
+        f.segment("Usage view").onChange("limits"); await tick();
+        // A window's reset as meterOf words it (with the time and how long once it's reached), as a row has room for it.
+        const brief = (ms: number, reached = false) => limits.resetsBrief(limits.resetLabel(ms, NOW, reached));
+        // Each card's groups and rows in order: label | percent | reset | the meter's value and text | the bar's width.
+        const rows = f.cls("limit-card").map((card) => f.within(card, "limit-group").concat(f.within(card, "limit-row")).sort((a, b) => f.nodes().indexOf(a) - f.nodes().indexOf(b)).map((r) => {
+            if (r.props.class === "limit-group") return `# ${f.inner(r)}`;
+            const bar = f.within(r, "bar")[0];
+            const fill = bar.children.find((c: any) => c?.tag === "i");
+            return [f.inner(f.within(r, "limit-label")[0]), f.inner(f.within(r, "limit-pct")[0]), f.inner(f.within(r, "limit-reset")[0]), bar.props["aria-valuenow"] ?? "", bar.props["aria-valuetext"] ?? "", fill.props.style.width].join(" | ");
+        }));
+        expect(rows).toEqual([
+            [
+                `5-hour | 40% | Resets ${brief(NOW + 3 * 86_400_000)} | 40 |  | 40%`,
+                `Weekly | Full | Resets ${brief(NOW + 2 * 86_400_000, true)} | 100 |  | 100%`,
+                "Monthly | — |  | 0 |  | 0%",
+                `Daily |  | Reset ${limits.resetLabel(NOW - 3_600_000, NOW)} |  | Reset ${limits.resetLabel(NOW - 3_600_000, NOW)} | 0%`,
+            ],
+            ["# Gemini", "5-hour | 10% |  | 10 |  | 10%", "Weekly | 20% |  | 20 |  | 20%", "# Claude", "5-hour | 30% |  | 30 |  | 30%"],
+        ]);
+        // A reached window resets "Wed 5:32 PM, in 1d 17h": the row leaves out how long.
+        expect(limits.resetLabel(NOW + 2 * 86_400_000, NOW, true)).toContain(", in ");
     } finally { f.dispose(); }
 });

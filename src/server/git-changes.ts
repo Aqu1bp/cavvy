@@ -188,6 +188,16 @@ export async function defaultBase(root: string): Promise<{ name: string; ref: st
     return refs.default ? { name: refs.default, ref: refs.full.get(refs.default)! } : undefined;
 }
 
+/**
+ * Where HEAD is, for a commit: on no branch (`detached`), or on the main branch (`onDefault`): `main` (listRefs'
+ * default, its remote's name without `origin/`), else, with none, a branch named main or master.
+ */
+export function headPlace(branch: string | undefined, main: string | undefined): { onDefault: boolean; detached: boolean } {
+    if (!branch) return { onDefault: false, detached: true };
+    const name = main?.replace(/^origin\//, "") ?? (["main", "master"].includes(branch) ? branch : undefined);
+    return { onDefault: branch === name, detached: false };
+}
+
 async function listRefs(root: string, deadline: number): Promise<Refs> {
     const [list, originHead] = await Promise.all([
         git(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname) %(symref)", "refs/heads", "refs/remotes"], { maxBytes: 4 * 1024 * 1024, deadline }),
@@ -1278,7 +1288,7 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
         added,
         removed,
         tracked: true,
-        head: { branch: branchName, sha: headSha },
+        head: { branch: branchName, sha: headSha, ...headPlace(branchName, refs.default) },
         base,
         bases: [...refs.full.keys()].slice(0, MAX_BASES),
         defaultBase: refs.default,

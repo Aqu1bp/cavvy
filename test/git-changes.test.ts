@@ -762,6 +762,49 @@ describe("branch scope", () => {
     });
 });
 
+describe("where HEAD is, for a commit", () => {
+    /** The commit dialog's own rule (gui CommitDialog's warning), on what it reads: the server's fields must agree. */
+    const dialog = (r: { head?: { branch?: string }; defaultBase?: string }) => {
+        const main = r.defaultBase?.replace(/^origin\//, "") ?? (["main", "master"].includes(r.head?.branch ?? "") ? r.head?.branch : undefined);
+        return !r.head?.branch ? "detached" : r.head.branch === main ? "default" : "other";
+    };
+    const server = (r: { head?: { onDefault?: boolean; detached?: boolean } }) => (r.head?.detached ? "detached" : r.head?.onDefault ? "default" : "other");
+    const cases: [string, () => string, string][] = [
+        ["main, no remote", () => repo({ "a.txt": "a\n" }), "default"],
+        ["a feature branch", () => { const d = repo(); git(d, "switch", "-q", "-c", "feat/x"); return d; }, "other"],
+        ["master", () => { const d = repo(); git(d, "branch", "-q", "-m", "master"); return d; }, "default"],
+        ["a detached HEAD", () => { const d = repo(); git(d, "switch", "-q", "--detach"); return d; }, "detached"],
+        ["the remote's default, develop", () => { const d = repo(); git(d, "switch", "-q", "-c", "develop"); git(d, "update-ref", "refs/remotes/origin/develop", "develop"); git(d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"); return d; }, "default"],
+        ["main, where the remote's default is develop", () => { const d = repo(); git(d, "update-ref", "refs/remotes/origin/develop", "main"); git(d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"); return d; }, "other"],
+        ["main, where the remote's default is origin/main", () => { const d = repo(); git(d, "update-ref", "refs/remotes/origin/main", "main"); git(d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"); return d; }, "default"],
+        ["trunk, with no main or master", () => { const d = repo(); git(d, "branch", "-q", "-m", "trunk"); return d; }, "other"],
+        ["main with no commits yet", () => { const d = join(realpathSync(iso.home), `repo-${n++}`); mkdirSync(d); git(d, "init", "-q", "-b", "main"); write(d, "new.txt", "n\n"); return d; }, "default"],
+    ];
+    for (const [name, make, want] of cases) {
+        test(`${name}: ${want}, as the commit dialog says`, async () => {
+            const r = await gitChanges(make(), { scope: "uncommitted" });
+            if (name.includes("origin/main")) expect(r.defaultBase).toBe("origin/main");
+            expect(typeof r.head?.onDefault).toBe("boolean");
+            expect(typeof r.head?.detached).toBe("boolean");
+            expect(server(r)).toBe(want);
+            expect(dialog(r)).toBe(want);
+        });
+    }
+
+    test("the branch scope says it too; a commit's own changes don't", async () => {
+        const dir = repo({ "a.txt": "a\n" });
+        git(dir, "switch", "-q", "-c", "feat/y");
+        write(dir, "b.txt", "b\n");
+        git(dir, "add", "-A");
+        git(dir, "commit", "-q", "-m", "b");
+        expect((await gitChanges(dir, { scope: "branch" })).head).toMatchObject({ branch: "feat/y", onDefault: false, detached: false });
+        const sha = git(dir, "rev-parse", "HEAD").trim();
+        const c = await gitChanges(dir, { scope: "commit", commit: sha });
+        expect(c.head?.onDefault).toBeUndefined();
+        expect(c.head?.detached).toBeUndefined();
+    });
+});
+
 describe("trusting the index's stat data", () => {
     const S = 1_000_000_000n;
     const entry = { ctime: [100n, 5n] as [bigint, bigint], mtime: [100n, 5n] as [bigint, bigint], ino: 7n, uid: 1n, gid: 1n, size: 10n };

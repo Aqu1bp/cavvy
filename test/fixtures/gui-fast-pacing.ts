@@ -9,6 +9,7 @@ import { createReveal, LAG_MS, revealing } from "../../gui/src/lib/reveal";
 import { linesOf } from "../../gui/src/lib/code-metrics";
 import { STEP_MS } from "../../gui/src/lib/stream-clock";
 import { growing } from "../../gui/src/lib/stream-dom";
+import { codeLabel } from "../../gui/src/lib/code-label";
 import { withinBudget } from "../helpers/perf-budget";
 
 const source = (file: string) => readFileSync(new URL(`../../gui/src/components/${file}.tsx`, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
@@ -152,7 +153,7 @@ test("a code block being written goes to the highlighter a line at a time, each 
     const ended: number[] = [];
     let writings = 0;
     const CodeBlock = component(source("blocks/CodeBlock"), "CodeBlock", {
-        RenderBoundary: (p: { children: unknown }) => p.children, CopyButton: () => node("copy"), trailBlock() {}, linesOf,
+        RenderBoundary: (p: { children: unknown }) => p.children, CopyButton: () => node("copy"), trailBlock() {}, linesOf, codeLabel,
         growing: () => (html: string) => shown.push(html),
         newWriting: () => ++writings, endWriting: (writing: number) => ended.push(writing),
         highlightMore: async (writing: number, lines: string) => { sent.push({ writing, lines }); return `[${lines}]`; },

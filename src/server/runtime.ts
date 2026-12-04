@@ -38,7 +38,7 @@ import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt } from "../commands/index";
 import { expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
 import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
-import { MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
+import { MODE_INFO, modeAllowed, PERMISSION_MODES, PLAN_APPROVAL, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
@@ -432,9 +432,6 @@ function isCommand(q: Queued): boolean {
 function reportsAgent(name: string, isError: boolean | undefined): boolean {
     return name === "Task" || (name === "Skill" && !isError);
 }
-
-/** The slash commands the server runs itself (the GUI runs the others). */
-const SERVER_COMMANDS = new Set(["compact", "init", "review", "loop", "schedules", "goal", "trust", "btw"]);
 
 /** A session title as it's stored: one line, 120 characters at most ("" if there's nothing left). */
 export function cleanTitle(title: string): string {
@@ -4394,7 +4391,7 @@ export class Runtime {
         // Kept in the session file, so it can still be saved or taken to a worktree once the card is gone.
         const stored = this.session.addPlan(toolId ?? id, plan);
         this.setState({ plan: this.planRef(stored) });
-        const r = await this.interact({ kind: "plan", id, toolId, plan: stored.text });
+        const r = await this.interact({ kind: "plan", id, toolId, plan: stored.text, modes: [...PLAN_APPROVAL.modes], primary: PLAN_APPROVAL.primary });
         if (toolId) this.patchBlock(toolId, { status: "running" });
         if (this.handoffs.delete(id)) {
             // Stop the source turn for every backend, and return queued input to the
@@ -4852,18 +4849,10 @@ export class Runtime {
         if (pdf && this.model && !readsPdf(this.model)) throw new RpcError(`${this.model.name ?? this.model.id} can't read PDFs. Remove ${pdf.name}, or switch to a model that can.`, "pdf_unsupported");
     }
 
-    /** The /name a message starts with when it names no command this server or the project has. */
+    /** The /name a message starts with when nobody would run it here: not the server, nor the session's agent CLI (commandRunner). */
     unknownCommand(text: string): string | undefined {
         const c = slashCommand(text);
-        if (!c || SERVER_COMMANDS.has(c.name) || this.ws.commands.some((x) => x.name === c.name) || pluginCommandFor(this.ws.commands, c.name) || this.ws.freshSkills().some((s) => s.userInvocable && s.name === c.name)) return undefined;
-        // An MCP server's prompt.
-        if (c.name.startsWith("mcp__") && this.ws.mcp.promptCommands().some((p) => p.command === c.name)) return undefined;
-        // One the session's agent CLI runs itself (Claude Code's /code-review, a skill).
-        const provider = this.agent?.model.provider;
-        const commands = this.engine.cliCommands(provider, this.ws.cwd);
-        // Until this workspace has reported its skills, let Claude Code resolve them.
-        if ((baseCli(provider) === "claude-code" && commands === undefined) || commands?.has(c.name)) return undefined;
-        return c.name;
+        return c && !this.engine.commandRunner(this.ws, this.agent?.model.provider, c.name) ? c.name : undefined;
     }
 
     /** /trust: the folder trusted by the user (saved), not for this session only; that turns on what needs it (diagnostics after edits). */
