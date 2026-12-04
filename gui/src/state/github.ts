@@ -573,6 +573,8 @@ export interface DiffAsk {
     full?: boolean;
     lines?: number;
     ignoreWhitespace?: boolean;
+    /** Each file's diff whole (GhDiffOptions.whole). */
+    whole?: boolean;
 }
 export async function prDiff(n: number, o: DiffAsk): Promise<GhPrDiff> {
     return call("github.prDiff", { ...repoParam(), number: n, ...o });

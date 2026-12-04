@@ -72,6 +72,11 @@ export function Guide(p: {
     // back from Settings.
     createEffect(on([() => app.models.map((g) => g.models.length).join(), settingsTab], () => state()?.error?.code === "no_model" && !settingsTab() && void loadGuide(view.number), { defer: true }));
     const guide = () => state()?.guide;
+    /** The files of Everything else that were read in part: counted there, beside the ones that say so (a stop's say so on the stop). */
+    const partlyRest = createMemo(() => {
+        const partly = new Set(guide()?.partly);
+        return new Set(guide()?.rest.filter((path) => partly.has(path)));
+    });
     const writing = () => state()?.status === "writing";
     /** The stops on screen: the guide's, or those written so far. */
     const stops = createMemo<readonly GhGuideStop[]>(() => (writing() || (state()?.status === "failed" && !guide()) ? (state()?.partial ?? []) : (guide()?.stops ?? state()?.partial ?? [])));
@@ -184,14 +189,14 @@ export function Guide(p: {
                     <For each={stops()}>{(s, i) => <Stop stop={s} n={i() + 1} on={p.at === i()} onPick={() => p.onPick(i())} onOpen={(spot) => p.onOpen(i(), spot)} />}</For>
                 </ol>
             </Show>
-            <Show when={guide() && !writing() && (guide()!.rest.length || guide()!.unread || guide()!.partly?.length)}>
+            <Show when={guide() && !writing() && (guide()!.rest.length || guide()!.unread)}>
                 <section class="gh-guide-rest" aria-label="Everything else">
                     <h4>Everything else</h4>
                     <Show when={guide()!.unread}>
                         <p class="gh-guide-unread">Not read: {plural(guide()!.unread!, "file")}</p>
                     </Show>
-                    <Show when={guide()!.partly?.length}>
-                        <p class="gh-guide-unread">Partly read: {plural(guide()!.partly!.length, "file")}</p>
+                    <Show when={partlyRest().size}>
+                        <p class="gh-guide-unread">Partly read: {plural(partlyRest().size, "file")}</p>
                     </Show>
                     <div class="gh-stop-spots">
                         <For each={guide()!.rest}>
@@ -203,7 +208,7 @@ export function Guide(p: {
                                         </Show>
                                         <span class="path-base">{nameOf(path)}</span>
                                     </span>
-                                    <Show when={guide()!.partly?.includes(path)}>
+                                    <Show when={partlyRest().has(path)}>
                                         <span class="tag">Partly read</span>
                                     </Show>
                                     <Show when={state()?.stale?.files.includes(path)}>

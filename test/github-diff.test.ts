@@ -26,7 +26,7 @@ afterAll(() => {
 });
 
 const { githubApi } = await import("../src/github/api");
-const { parsePatch, githubFileOf } = await import("../src/github/diff");
+const { parsePatch, githubFileOf, fileLines } = await import("../src/github/diff");
 const { trustFolder } = await import("../src/config/trust");
 
 const URL_ = "https://github.com/example/project.git";
@@ -39,7 +39,7 @@ function git(cwd: string, ...args: string[]) {
 
 let n = 0;
 /** A bare remote with main and pull request #5's branch, and a clone whose origin is its github.com URL. */
-function setup() {
+function setup(more?: (seed: string) => void) {
     const root = join(realpathSync(iso.home), `diff-${n++}`);
     mkdirSync(root);
     const remote = join(root, "remote.git");
@@ -54,6 +54,7 @@ function setup() {
     git(seed, "switch", "-q", "-c", "feature");
     writeFileSync(join(seed, "a.txt"), Array.from({ length: 30 }, (_, i) => (i === 14 ? "line 15 changed" : `line ${i + 1}`)).join("\n") + "\n");
     writeFileSync(join(seed, "b.txt"), "new\n");
+    more?.(seed);
     git(seed, "rm", "-q", "gone.txt");
     git(seed, "add", "-A");
     git(seed, "commit", "-qm", "feature: one");
@@ -141,6 +142,51 @@ test("a trusted folder: fetched into Cavvy's refs, read with Git from the merge 
     const since = await api.prDiff({ cwd, repo: REPO }, 5, { head: s.head, range: { kind: "since", sha: s.first } });
     expect(since.files.map((f) => [f.path, f.added, f.removed])).toEqual([["b.txt", 1, 1]]);
     expect(since.rewritten).toBeUndefined();
+});
+
+test("a file's diff stops at the review pane's lines, unless Files asks for the whole of it", async () => {
+    const s = setup((seed) => {
+        writeFileSync(join(seed, "long.txt"), Array.from({ length: 2400 }, (_, i) => `long ${i + 1}`).join("\n") + "\n");
+        writeFileSync(join(seed, "z.txt"), "z\n");
+    });
+    const cwd = s.clone("project");
+    trustFolder(cwd);
+    const api = githubApi({ gh: fakeGh(s).run });
+    const t = { cwd, repo: REPO };
+    const long = (d: Awaited<ReturnType<typeof api.prDiff>>) => d.files.find((f) => f.path === "long.txt")!;
+    const lines = (f: { hunks: { lines: unknown[] }[] }) => f.hunks.reduce((n, h) => n + h.lines.length, 0);
+    // As it was, and as the guide and the agent's tools still get it: 1,500 lines, and it says the rest is left out.
+    const cutShort = long(await api.prDiff(t, 5, { head: s.head }));
+    expect([lines(cutShort), cutShort.truncated, cutShort.added]).toEqual([1500, true, 2400]);
+    expect(long(await api.prDiff(t, 5, { head: s.head, path: "long.txt" })).truncated).toBe(true);
+    // Asked for whole, by itself: every line, to the last.
+    const whole = long(await api.prDiff(t, 5, { head: s.head, path: "long.txt", whole: true }));
+    expect([lines(whole), whole.truncated, whole.deferred]).toEqual([2400, undefined, undefined]);
+    expect(whole.hunks[0]!.lines.at(-1)).toMatchObject({ t: "add", text: "long 2400", b: 2400 });
+    // In a list with room for it: whole there too, and the file after it with it.
+    const roomy = await api.prDiff(t, 5, { head: s.head, lines: 2500, whole: true });
+    expect([lines(long(roomy)), long(roomy).truncated, long(roomy).deferred]).toEqual([2400, undefined, undefined]);
+    expect(roomy.files.find((f) => f.path === "z.txt")!.hunks).toHaveLength(1);
+    // In a list without room: left for its own request (no lines, and not said to be cut), with the files after it.
+    const tight = await api.prDiff(t, 5, { head: s.head, lines: 1000, whole: true });
+    expect([lines(long(tight)), long(tight).truncated, long(tight).deferred, long(tight).added]).toEqual([0, undefined, true, 2400]);
+    expect(tight.files.find((f) => f.path === "z.txt")!.deferred).toBe(true);
+    expect(tight.files.find((f) => f.path === "a.txt")!.hunks).toHaveLength(1);
+    // A list of names only (no room for any line): every file left for its own request, none said to be cut.
+    const names = await api.prDiff(t, 5, { head: s.head, lines: 0, whole: true });
+    expect(names.files.filter((f) => f.added + f.removed > 0).map((f) => [f.hunks.length, f.deferred, f.truncated])).toEqual(names.files.filter((f) => f.added + f.removed > 0).map(() => [0, true, undefined]));
+    expect(long(names).added).toBe(2400);
+    // The same list not asked whole: unchanged.
+    expect(long(await api.prDiff(t, 5, { head: s.head, lines: 2500 })).truncated).toBe(true);
+});
+
+test("how much of a file's diff is made: all of it by itself; in a list, a line past the list's budget", () => {
+    expect(fileLines({})).toBeUndefined();
+    expect(fileLines({ lines: 2500, path: "a.txt" })).toBeUndefined();
+    expect(fileLines({ whole: true, path: "a.txt", lines: 2500 })).toBe(Number.MAX_SAFE_INTEGER);
+    expect(fileLines({ whole: true })).toBe(Number.MAX_SAFE_INTEGER);
+    expect(fileLines({ whole: true, lines: 2500 })).toBe(2501);
+    expect(fileLines({ whole: true, lines: 0 })).toBe(1);
 });
 
 test("since a head the history no longer has: the two compared directly", async () => {

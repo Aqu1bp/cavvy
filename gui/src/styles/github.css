@@ -217,6 +217,7 @@
 }
 
 .gh-detail {
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -227,6 +228,22 @@
 
 .gh-detail-blank {
     flex: 1;
+}
+
+/* The pull request or issue drawn. Under Open pull request… it keeps its place and size, unseen, so it's as it was
+   when the box closes. */
+.gh-under {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+.gh-under[inert] {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
 }
 
 .gh-back {

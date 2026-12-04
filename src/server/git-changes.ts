@@ -1425,6 +1425,7 @@ const MAX_RANGE_FILES = 3000;
  * The changes between two commits of the repository at `cwd` (a pull request's, from its merge base to its head),
  * read from git's objects alone, as a commit's view is: no working file, no program of the repository's. Paths are
  * the repository's own, from its top. `path`: that one file, with all its hunks (`full`: every line as context).
+ * `maxLines`: how much of one file's diff is sent (a pull request's Files asks for all of it).
  */
 export async function gitRangeChanges(
     cwd: string,
@@ -1440,7 +1441,7 @@ export async function gitRangeChanges(
     if (typeof found !== "string") throw new RpcError(found.reason ?? "This folder isn't a Git repository.", "not_git");
     const format = await git(found, ["rev-parse", "--show-object-format"], { deadline });
     const algo: Algo = format.code === 0 && trimNl(format.out) === "sha256" ? "sha256" : "sha1";
-    const diff = { ignoreWhitespace: how.ignoreWhitespace || undefined, full: (how.full && req.path !== undefined) || undefined };
+    const diff = { ignoreWhitespace: how.ignoreWhitespace || undefined, full: (how.full && req.path !== undefined) || undefined, maxLines: how.maxLines };
     return treeChanges(found, algo, req.from, req.to, { want: req.path, shown: (rel) => rel, maxFiles: MAX_RANGE_FILES, deadline, inTime, counts: true }, diff);
 }
 
@@ -1570,13 +1571,15 @@ export interface RenderContext {
 export interface DiffOptions {
     ignoreWhitespace?: boolean;
     full?: boolean;
+    /** At most this many lines of one file's hunks (the rest left out, the file `truncated`); unset, the review pane's own (diffs.ts). */
+    maxLines?: number;
 }
 /** Lines of a file sent whole (DiffOptions.full): the context the review pane shows between and around hunks. */
 const FULL_LINES = 20_000;
 
 export async function render(listed: Change[], { root, wt, shown, single, deadline, eolOf, indexOid, indexEols = new Map<string, boolean>(), readBlobs, diff = {} }: RenderContext): Promise<GitFileDiff[]> {
     const full = diff.full && single;
-    const how = { ignoreWhitespace: diff.ignoreWhitespace, ...(full ? { context: Number.MAX_SAFE_INTEGER, maxLines: FULL_LINES } : {}) };
+    const how = { ignoreWhitespace: diff.ignoreWhitespace, ...(diff.maxLines !== undefined ? { maxLines: diff.maxLines } : {}), ...(full ? { context: Number.MAX_SAFE_INTEGER, maxLines: FULL_LINES } : {}) };
     const wanted = new Map<string, number>();
     const readable = (e?: Entry): e is Entry => !!e && (isFileMode(e.mode) || e.mode === SYMLINK) && (e.size ?? 0) <= MAX_DIFF_INPUT;
     for (const c of listed) {

@@ -19,7 +19,7 @@ import { Refused } from "./bits";
 import { Issue } from "./Issue";
 import { pageKeys } from "./keys";
 import { Lists } from "./Lists";
-import { arrive, back, close, go, left, place } from "./nav";
+import { arrive, back, beneath, close, go, left, place } from "./nav";
 import { NewIssue } from "./NewIssue";
 import { PickNumber, type PickItem } from "./PickNumber";
 import { PullRequest, StateIcon } from "./PullRequest";
@@ -182,6 +182,11 @@ function Page(p: { rail: () => JSX.Element }) {
         close();
     });
     const kind = () => at().kind;
+    /** The one drawn: under Open pull request…, the one it was asked for over. */
+    const shown = () => beneath() ?? at();
+    /** What had the focus in it last: it has it again when the box over it closes. */
+    let focused: HTMLElement | undefined;
+    createEffect(on(() => Boolean(at().ask), (asking, was) => void (was && !asking && focused?.isConnected && focused.focus({ preventScroll: true })), { defer: true }));
     const one = () => at().number !== undefined || Boolean(at().create) || Boolean(at().ask);
     const issuesOff = () => kind() === "issue" && repoRef() !== undefined && !repoRef()!.hasIssues;
 
@@ -208,8 +213,10 @@ function Page(p: { rail: () => JSX.Element }) {
             if (e.defaultPrevented || under() || document.querySelector(".popover")) return;
             const typing = (e.target as HTMLElement | null)?.matches?.("input, textarea, select, [contenteditable]");
             const mod = e.metaKey || e.ctrlKey;
+            // (Under Open pull request…, what's kept there isn't on screen: its keys aren't the page's until it's back.)
+            const asking = Boolean(at().ask);
             if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
-                if (pageKeys.find?.()) (e.preventDefault(), e.stopImmediatePropagation());
+                if (!asking && pageKeys.find?.()) (e.preventDefault(), e.stopImmediatePropagation());
                 return;
             }
             if (mod || e.altKey) return;
@@ -221,7 +228,7 @@ function Page(p: { rail: () => JSX.Element }) {
                 return;
             }
             // The single keys act only while no text field has the focus: typing a comment never triggers them.
-            if (typing || e.shiftKey) return;
+            if (typing || e.shiftKey || asking) return;
             // ↓ with nothing in focus goes into the list.
             if (e.key === "ArrowDown" && !mod && !e.altKey && (document.activeElement === document.body || !document.activeElement)) {
                 const row = document.querySelector<HTMLElement>(".gh-page[data-one=\"off\"] .gh-rows .gh-row") ?? document.querySelector<HTMLElement>(".gh-list:not([hidden]) .gh-rows .gh-row");
@@ -366,20 +373,23 @@ function Page(p: { rail: () => JSX.Element }) {
                             <Show when={gh.repo} keyed>
                                 <Lists kind={kind()} open={at().number} />
                                 <div class="gh-detail">
-                                    <Switch fallback={<div class="blank gh-detail-blank"><p class="blank-title">{kind() === "pr" ? "Pick a pull request" : "Pick an issue"}</p></div>}>
-                                        <Match when={at().ask}>
-                                            <OpenPicker />
-                                        </Match>
-                                        <Match when={at().create && !readOnly()}>
-                                            <NewIssue />
-                                        </Match>
-                                        <Match when={kind() === "pr" && at().number} keyed>
-                                            {(n) => <PullRequest number={n} tab={at().tab ?? "conversation"} />}
-                                        </Match>
-                                        <Match when={kind() === "issue" && at().number} keyed>
-                                            {(n) => <Issue number={n} />}
-                                        </Match>
-                                    </Switch>
+                                    <Show when={at().ask}>
+                                        <OpenPicker />
+                                    </Show>
+                                    {/* What Open pull request… was asked for over stays under it, as it is: Esc comes back to it. */}
+                                    <div class="gh-under" inert={at().ask || undefined} aria-hidden={at().ask ? "true" : undefined} onFocusIn={(e) => (focused = e.target as HTMLElement)}>
+                                        <Switch fallback={<Show when={!at().ask}><div class="blank gh-detail-blank"><p class="blank-title">{kind() === "pr" ? "Pick a pull request" : "Pick an issue"}</p></div></Show>}>
+                                            <Match when={shown().create && !readOnly()}>
+                                                <NewIssue />
+                                            </Match>
+                                            <Match when={shown().kind === "pr" && shown().number} keyed>
+                                                {(n) => <PullRequest number={n} tab={shown().tab ?? "conversation"} />}
+                                            </Match>
+                                            <Match when={shown().kind === "issue" && shown().number} keyed>
+                                                {(n) => <Issue number={n} />}
+                                            </Match>
+                                        </Switch>
+                                    </div>
                                 </div>
                             </Show>
                         </Show>

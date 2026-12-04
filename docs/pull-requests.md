@@ -63,7 +63,7 @@ Lists are read when the page opens, when you pick a view or search, when you com
 
 **Open pull request…** and an issue's **Close as duplicate…** don't ask for a number: they list the repository's open pull requests (or issues), newest updated first, each with its title, number, author and state. 20 rows, and 20 more as you scroll to the end.
 
-- Typing narrows the list by title (every word, any part of it) or by number. ↑ ↓ move, Enter or a click picks, Esc closes. From **Open pull request…**, Esc goes back to where it was opened: the pull request or issue on screen, the list, or out of the page when the page wasn't open.
+- Typing narrows the list by title (every word, any part of it) or by number. ↑ ↓ move, Enter or a click picks, Esc closes. From **Open pull request…**, Esc goes back to where it was opened: the pull request or issue on screen, as it was (its tab, where it was scrolled to, the stop it was on, what was being written), the list, or out of the page when the page wasn't open.
 - `#123`, `123` or a github.com link to one is offered by itself, first, as **Open #123** (**Close as duplicate of #123**): this is how a closed one is picked. From **Open pull request…** a number that's an issue opens the issue.
 - A link to another repository: **That isn't in owner/name.** A link to something else: **That link isn't a pull request or an issue.**
 - Nothing open: **No open pull requests**. Nothing matches: **No open pull requests match**. Not read: GitHub's reason in the list's place, with **Try again**; a number or a link can still be picked.
@@ -104,7 +104,7 @@ The changes as Changes draws them (the same diff, unified or split, whitespace s
 - A **Viewed** box in each file's header. Ticking it folds the file. It's GitHub's own record, the one github.com shows, for you only: tick it here and it's ticked there. A file that changed since you viewed it shows **Changed since viewed**, unfolded, unticked.
 - Which changes, in a menu: **All changes**; **Since your review** (from the head you last reviewed to now, when you've reviewed); or one commit (the pull request's commits, newest first). After a force push the version you reviewed may not be in the new history: **Since your review** then compares the two versions directly and says **History rewritten since your review**; when GitHub no longer has that version, the item is greyed with **That version is gone**.
 
-The diff is read with Git in the folder, after fetching the pull request's head and base from the remote: no file limit, hidden lines, and the same whitespace view. Fetching follows **Fetch**'s rules ([git.md](git.md#branches-fetch-pull-and-switch)) and its safeguards (no hooks, tags or submodules, Git run outside the work tree, the remote's URL checked); a fork's pull request comes as `refs/pull/<n>/head`, as **Work on a pull request…** fetches it. What's fetched goes into Cavvy's own refs, `refs/cavvy/pr/<n>/head` and `refs/cavvy/pr/<n>/base`, so other sessions' fetches in the folder can't move it and `git gc` keeps it while it's needed; they're deleted once the pull request is seen merged or closed, and when the page next opens for any that aren't open any more. Nothing else changes: no branch, no remote-tracking branch, no file. The diff is read as Changes reads diffs, with its guards (no external diff programs, no textconv, filters as Changes handles them).
+The diff is read with Git in the folder, after fetching the pull request's head and base from the remote: no file limit, each file's diff whole however long (Changes stops a file at 1,500 lines; here a thread or a guide's stop can be anywhere in it), hidden lines, and the same whitespace view. Fetching follows **Fetch**'s rules ([git.md](git.md#branches-fetch-pull-and-switch)) and its safeguards (no hooks, tags or submodules, Git run outside the work tree, the remote's URL checked); a fork's pull request comes as `refs/pull/<n>/head`, as **Work on a pull request…** fetches it. What's fetched goes into Cavvy's own refs, `refs/cavvy/pr/<n>/head` and `refs/cavvy/pr/<n>/base`, so other sessions' fetches in the folder can't move it and `git gc` keeps it while it's needed; they're deleted once the pull request is seen merged or closed, and when the page next opens for any that aren't open any more. Nothing else changes: no branch, no remote-tracking branch, no file. The diff is read as Changes reads diffs, with its guards (no external diff programs, no textconv, filters as Changes handles them).
 
 GitHub's copy is used instead, and the file list says why, when:
 
@@ -199,7 +199,7 @@ It's written only when you ask: **Write a guide**, its tooltip naming the model.
 | The model failed or timed out | **Couldn't write the guide.** and **Try again**; the stops written so far stay, marked as unfinished |
 | You pressed Stop | The stops so far, **Unfinished**, and **Write again** |
 | The diff is larger than the model is shown | The guide covers what it read, and **Everything else** begins with **Not read: 140 files** |
-| The model was shown only the first changes of some files (each file gets a share of what it's shown) | Those files say **Partly read**, on a stop and in **Everything else**, which counts them: **Partly read: 12 files** |
+| The model was shown only the first changes of some files (each file gets a share of what it's shown) | Those files say **Partly read**, on a stop and in **Everything else**, which counts its own: **Partly read: 12 files** |
 | A model's stop names lines that aren't in the diff | The stop points at the file only |
 
 ### When the pull request changes while you look
@@ -379,7 +379,7 @@ Methods (each takes the folder, an optional session id to route it to the sessio
 | `github.prs`, `github.issues` | A page of a list (`limit`; 0 for the count only) |
 | `github.pr`, `github.issue` | One |
 | `github.prCommits` | Its commits, for the commit menu |
-| `github.prDiff` | The diff, by head and range, a file at a time when asked (`lines`, `path`, `full`, as `session.gitChanges`) |
+| `github.prDiff` | The diff, by head and range, a file at a time when asked (`lines`, `path`, `full`, as `session.gitChanges`); `whole`, each file's diff to its last line, as Files asks for it (unset, a file stops at 1,500 lines, as the guide and the agent's tools read it) |
 | `github.prWatch` | On while a window shows it; `github.pr` events then |
 | `github.prAction`, `github.issueAction` | Everything that changes one (`GhPrAction`, `GhIssueAction`); answers with it as it is after |
 | `github.prViewed` | GitHub's viewed state of a file |
