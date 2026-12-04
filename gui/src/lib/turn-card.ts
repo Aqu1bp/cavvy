@@ -158,8 +158,8 @@ export interface TurnCard {
     rows: PlaceRow[];
     /** The "files" card's title. */
     title: string;
-    /** The card's head, whichever part it is: its title, and the "+a −d" beside it (none: no counts to show). */
-    head: { title: string; stat?: { added?: number; removed?: number } };
+    /** The card's head, whichever part it is: its title, and the "+a −d" beside it (none: no counts to show). None for a card that's only its notes. */
+    head?: { title: string; stat?: { added?: number; removed?: number } };
     setAside?: string;
     shared?: string;
     incomplete?: { text: string; detail: string };
@@ -179,13 +179,15 @@ export function turnCard(o: { turn: Turn; cwd: string; answer?: TurnAnswer; home
     const title = filesTitle(snapshot, files, own);
     const total = filesTotal(files);
     const head: TurnCard["head"] =
-        part === "worktree"
-            ? { title: worktreeTitle(places[0]!), stat: places[0]!.files !== undefined ? places[0] : undefined }
-            : part === "places"
-              ? { title: `Changes in ${rows.length} places`, stat: placesTotal(rows) }
-              : part === "none"
-                ? { title: "No changed files" }
-                : { title, stat: files.length ? total : undefined };
+        part === undefined
+            ? undefined
+            : part === "worktree"
+              ? { title: worktreeTitle(places[0]!), stat: places[0]!.files !== undefined ? places[0] : undefined }
+              : part === "places"
+                ? { title: `Changes in ${rows.length} places`, stat: placesTotal(rows) }
+                : part === "none"
+                  ? { title: "No changed files" }
+                  : { title, stat: files.length ? total : undefined };
     return {
         shown: cardShown(files, places, incomplete, setAside),
         part,
