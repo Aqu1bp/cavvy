@@ -346,7 +346,7 @@ function General() {
                     <Row title="Simulator" desc="Agents can use iOS simulators">
                         <Toggle label="Simulator" checked={s().simulator !== false} onChange={(v) => void update({ simulator: v }).then(() => (app.activeId ? loadSimulatorState(app.activeId) : undefined)).catch(() => undefined)} />
                     </Row>
-                    <Row title="Mac apps" desc="Let agents use apps on this Mac. They ask you for each app.">
+                    <Row title="Mac apps" desc="Agents can use apps on this Mac">
                         <Toggle label="Mac apps" checked={s().desktop === true} onChange={(v) => void update({ desktop: v })} />
                     </Row>
                 </Show>

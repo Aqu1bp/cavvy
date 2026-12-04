@@ -788,14 +788,14 @@ describe("Claude Code", () => {
         ]);
     });
 
-    test("Cavvy's MCP server offers them to Claude Code with the setting on; to Codex only in place of its own computer use, and not with it off", async () => {
+    test("Cavvy's MCP server offers them to every CLI with the setting on; to Codex only in place of its own computer use, and not with it off", async () => {
         // As on a Mac, wherever the test runs (CI runs on Linux, where the tools are never offered).
         const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
         Object.defineProperty(process, "platform", { value: "darwin" });
         afterEach(() => Object.defineProperty(process, "platform", platform));
         const served = async (provider: string, settings: object) => ((await makeAgent(settings, "default", provider)).agent as any).orchestrator()?.tools ?? [];
         const names = ["desktop_control", "desktop_snapshot", "desktop_act", "desktop_screenshot"];
-        expect(await served("claude-code", on)).toEqual(expect.arrayContaining(names));
+        for (const cli of ["claude-code", "opencode", "grok", "antigravity"]) expect(await served(cli, on), cli).toEqual(expect.arrayContaining(names));
         // Codex where the ChatGPT app's computer use isn't installed (as in tests): Cavvy's in its place.
         expect(await served("codex", on)).toEqual(expect.arrayContaining(names));
         // Where it is: its own, never both.
@@ -805,6 +805,7 @@ describe("Claude Code", () => {
         afterEach(() => setComputerUseServiceApp(undefined));
         for (const [provider, settings] of [
             ["claude-code", {}],
+            ["opencode", {}],
             ["codex", on],
             ["codex", {}],
         ] as const) {
