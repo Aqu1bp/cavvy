@@ -103,7 +103,9 @@ describe("searches", () => {
 
         test("the issue being closed is never offered, by its row, its number or its link", () => {
             expect(numbers(pickList({ text: "", repo: "acme/platform", read, not: 13 }).rows)).toEqual([131, 128, 7]);
-            expect(pickList({ text: "13", repo: "acme/platform", read, not: 13 })).toEqual({ rows: [read[0]!, read[3]!] });
+            // Its own number offers nothing: Enter never closes it against a row that only starts the same (#131).
+            expect(pickList({ text: "13", repo: "acme/platform", read, not: 13 })).toEqual({ rows: [], note: "itself" });
+            expect(numbers(pickList({ text: "1", repo: "acme/platform", read, not: 13 }).rows)).toEqual([131, 128, 7]);
             expect(pickList({ text: "#128", repo: "acme/platform", read, not: 128 })).toEqual({ rows: [], note: "itself" });
             expect(pickList({ text: "https://github.com/acme/platform/issues/45", repo: "acme/platform", read, not: 45 })).toEqual({ rows: [], note: "itself" });
             expect(numbers(pickList({ text: "sidebar", repo: "acme/platform", read, found: [row(4, "Sidebar four"), row(5, "Sidebar five")], not: 4 }).rows)).toEqual([131, 13, 5]);

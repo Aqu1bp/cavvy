@@ -95,7 +95,6 @@ export function PickNumber(p: PickNumberProps) {
             const items = was?.of === q ? [...was.items, ...page.items.filter((x) => !was.items.some((y) => y.number === x.number))] : page.items;
             setFound({ of: q, items, ...(page.after ? { after: page.after } : {}) });
             setKnown((m) => new Map([...m, ...page.items.map((x) => [x.number, x] as const)]));
-            if (after) setShown((n) => n + PICK_STEP);
         } catch (e) {
             if (mine === asked) setRefused({ of: q, failure: failureOf(e) });
         } finally {
@@ -132,7 +131,7 @@ export function PickNumber(p: PickNumberProps) {
         const q = query();
         // GitHub's answer for what's typed now, and what it found before that still matches, newest updated first.
         const answer = f && f.of === q ? f.items : [];
-        const more = q === undefined ? undefined : [...answer, ...pickMatches([...known().values()], p.text()).filter((x) => !answer.some((y) => y.number === x.number))].sort((a, b) => b.updatedAt - a.updatedAt);
+        const more = p.text().trim() ? [...answer, ...pickMatches([...known().values()], p.text()).filter((x) => !answer.some((y) => y.number === x.number))].sort((a, b) => b.updatedAt - a.updatedAt) : undefined;
         return pickList<PickItem>({ text: p.text(), repo, read: base()?.items ?? [], found: more, not: p.not });
     });
     /** How many rows are drawn: 20, and 20 more each time the end nears. */
@@ -142,19 +141,33 @@ export function PickNumber(p: PickNumberProps) {
     /** The numbers that can be picked, in order: the one typed, then the rows. */
     const numbers = createMemo(() => [...(list().direct !== undefined ? [list().direct!] : []), ...rows().map((r) => r.number)]);
 
-    const more = () => {
-        if (shown() < list().rows.length) return void setShown((n) => n + PICK_STEP);
+    /** The next page there is to read for what's on screen: of GitHub's search, or (with nothing typed) of the open ones. */
+    const next = (): "found" | "read" | undefined => {
         const q = query();
-        const f = found();
-        if (q !== undefined) {
-            if (f?.of === q && f.after && !seeking()) void seek(q, f.after);
-        } else if (!p.text().trim() && base()?.after && !base()!.loading && !base()!.paging) void loadList(p.kind, OPEN, { more: true }).then(() => setShown((n) => n + PICK_STEP));
+        if (q !== undefined) return found()?.of === q && found()!.after ? "found" : undefined;
+        return !p.text().trim() && base()?.after ? "read" : undefined;
     };
-    const hasMore = () => shown() < list().rows.length || (query() !== undefined ? Boolean(found()?.of === query() && found()!.after) : !p.text().trim() && Boolean(base()?.after));
+    const more = () => {
+        const have = list().rows.length;
+        if (shown() < have) return void setShown((n) => n + PICK_STEP);
+        // At the end of what's read. A read that failed isn't tried again by itself: Try again does that.
+        const from = next();
+        if (!from || baseFailure() || refusedNow() || seeking() || base()?.loading || base()?.paging) return;
+        // The page's rows show as they come.
+        setShown(have + PICK_STEP);
+        if (from === "found") void seek(query()!, found()!.after);
+        else void loadList(p.kind, OPEN, { more: true });
+    };
 
     // ---- The row the keys are on
     const [sel, setSel] = createSignal<number>();
-    createEffect(on(() => p.text(), () => setSel(undefined), { defer: true }));
+    createEffect(on(() => p.text(), () => (setSel(undefined), rowsEl?.scrollTo(0, 0)), { defer: true }));
+    /** Whether a row is in sight, all of it: the list may have been scrolled away from the one the keys are on. */
+    const inSight = (n: number) => {
+        const row = document.getElementById(optionId(n))?.getBoundingClientRect();
+        const box = rowsEl?.getBoundingClientRect();
+        return !row || !box || (row.top >= box.top - 1 && row.bottom <= box.bottom + 1);
+    };
     const at = () => Math.max(0, numbers().indexOf(sel() ?? NaN));
     const current = () => numbers()[at()];
     const optionId = (n: number) => `${id}-${n}`;
@@ -183,8 +196,11 @@ export function PickNumber(p: PickNumberProps) {
         } else if (e.key === "Enter") {
             e.preventDefault();
             const n = current();
-            if (n !== undefined) choose(n);
-            else if (p.setWaiting && p.text().trim() && !settled()) p.setWaiting(true);
+            // Enter picks a row that's in sight: one scrolled away from is shown first.
+            if (n === undefined) {
+                if (p.setWaiting && p.text().trim() && !settled()) p.setWaiting(true);
+            } else if (inSight(n)) choose(n);
+            else document.getElementById(optionId(n))?.scrollIntoView({ block: "nearest" });
         } else if (e.key === "Escape" && p.onEscape) {
             e.preventDefault();
             e.stopPropagation();
@@ -208,7 +224,7 @@ export function PickNumber(p: PickNumberProps) {
         // Looked at again whenever the rows change: more may be wanted still, with the end already in view.
         createEffect(() => {
             numbers();
-            hasMore();
+            next();
             if (!moreEl) return;
             io.unobserve(moreEl);
             io.observe(moreEl);

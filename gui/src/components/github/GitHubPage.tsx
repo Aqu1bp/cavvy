@@ -126,7 +126,7 @@ function OpenPicker() {
                 kind="pr"
                 label="Open pull request"
                 text={text}
-                setText={(t) => (setText(t), setWaiting(false))}
+                setText={(t) => (setWaiting(false), setText(t))}
                 waiting={waiting}
                 setWaiting={setWaiting}
                 byNumber={(n) => `Open #${n}`}

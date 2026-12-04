@@ -387,7 +387,8 @@ export function pickList<T extends { number: number; title: string }>(o: { text:
     const seen = new Set(matches.map((r) => r.number));
     const rows = [...matches, ...(link ? [] : (o.found ?? []).filter((r) => !seen.has(r.number)))].filter((r) => r.number !== o.not);
     if (n === undefined) return { rows };
-    if (n === o.not) return rows.length ? { rows } : { rows, note: "itself" };
+    // Its own number, typed in full: nothing to pick, rather than whichever other row happens to match it.
+    if (n === o.not) return { rows: [], note: "itself" };
     const exact = rows.find((r) => r.number === n) ?? o.read.find((r) => r.number === n);
     return exact ? { rows: [exact, ...rows.filter((r) => r !== exact)] } : { direct: n, rows };
 }

@@ -68,7 +68,7 @@ Lists are read when the page opens, when you pick a view or search, when you com
 - A link to another repository: **That isn't in owner/name.** A link to something else: **That link isn't a pull request or an issue.**
 - Nothing open: **No open pull requests**. Nothing matches: **No open pull requests match**. Not read: GitHub's reason in the list's place, with **Try again**; a number or a link can still be picked.
 - **Close as duplicate…** leaves out the issue being closed (its own number: **That's this issue.**), and picking closes it at once: **Closed #45** with **Undo**.
-- **Open pull request…** is there to type in from the page's first frame, before the repository is read. What's typed meanwhile is kept, and Enter pressed before there's anything to pick opens the first match once there is. **Close as duplicate…** only picks a row that's on screen.
+- **Open pull request…** is there to type in from the page's first frame, before the repository is read. What's typed meanwhile is kept, and Enter pressed after it, before there's anything to pick, opens the first match once there is. Otherwise Enter picks the marked row, and only while it's in sight: **Close as duplicate…** never closes against a row you haven't seen.
 
 It reads the page's own **All open** list, once as it opens (what was read before shows meanwhile). GitHub is searched as you type only when the repository has more open ones than were read (over 50): the words typed, in open titles, a quarter of a second after typing rests, a point each. GitHub matches whole words, so one of those is found once its word is typed in full; found, it stays as the rows read do.
 
