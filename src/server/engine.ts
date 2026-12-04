@@ -75,6 +75,8 @@ import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensIns
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
 import { maskKey, redact, redactPrefix } from "../util/redact";
+import { errorProblem, type Problem } from "../util/problems";
+import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
@@ -196,6 +198,8 @@ export interface EngineOptions {
     terminalGraceMs?: number;
     /** The server's log (stderr), for details the GUI isn't shown. */
     log?: (message: string) => void;
+    /** Something of Cavvy's own went wrong: kept in the problems log (src/util/problems.ts). */
+    problem?: (problem: Problem) => void;
     /** Where to look for editors (tests point it at fake launchers). */
     editorEnv?: () => DetectEnv;
     /** Starts an editor (tests record the argv instead). */
@@ -314,6 +318,8 @@ export interface EngineClient {
     lentShown?: Set<string>;
     /** It shows the other machines' sessions (servers.overview): it's told how they change, and what they have to say. */
     watching?: boolean;
+    /** A phone's connection (src/server/phone-link.ts): which phone. */
+    phone?: string;
     /** Its window is on another machine, across a network (HelloResult.far). */
     far?: boolean;
 }
@@ -713,6 +719,12 @@ export class Engine {
         this.o.log?.(redact(msg));
     }
 
+    /** Something that failed and that nobody is shown: said in the log, and kept as a problem with where `e` was thrown. */
+    failed(msg: string, e?: unknown) {
+        this.log(msg);
+        this.o.problem?.({ message: msg, stack: e instanceof Error ? errorProblem(e).stack : undefined });
+    }
+
     async start() {
         void this.firstListings();
         this.loadLimits();
@@ -759,7 +771,7 @@ export class Engine {
             } catch (err) {
                 const gone = err instanceof RpcError && err.code === "not_found";
                 if (gone) noteScheduleIndex(id, e.cwd, false);
-                this.log(`Schedules: couldn't reopen session ${id}: ${(err as Error).message}`);
+                this.failed(`Schedules: couldn't reopen session ${id}: ${(err as Error).message}`, err);
             }
         }
     }
@@ -830,7 +842,7 @@ export class Engine {
                 this.unloadLater(id);
             } catch (err) {
                 this.working.ended(id);
-                this.log(`Couldn't carry session ${id} on after the restart: ${(err as Error).message}`);
+                this.failed(`Couldn't carry session ${id} on after the restart: ${(err as Error).message}`, err);
             }
             await new Promise((r) => setTimeout(r, 250));
         }
@@ -949,8 +961,9 @@ export class Engine {
      * This machine's windows: the ones that show a theme. A window on a server is one too, by its own connection here
      * (gui/src/lib/machines.ts home): it shows this machine's themes, whichever machine its sessions are on.
      */
+    /** Windows that show themes: not a phone, which keeps a window key for its terminals but draws no theme. */
     private themeWindowClients() {
-        return [...this.clients].filter((c) => c.window !== undefined);
+        return [...this.clients].filter((c) => c.window !== undefined && c.phone === undefined);
     }
 
     themeWindows(): number {
@@ -1346,7 +1359,7 @@ export class Engine {
     private checkTrust(p: string): string[] {
         const found = projectConfigSummary(p);
         if (!isTrusted(p) && found.length && !this.declined.has(p)) {
-            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
+            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust", p);
         }
         return found;
     }
@@ -1543,12 +1556,13 @@ export class Engine {
         // On the user's own computer, for its windows: the servers it's connected to are searched at the same time.
         // For a window that's on one of them (`others`, its name): the rest of them, that one searching itself.
         // Asked once for a search: the window asking for the rest of it (`rest`, after an answer the servers' weren't
-        // in yet) waits on the same asking. Any other asking is a search of its own.
+        // in yet) waits on the same asking. Any other asking is a search of its own. Not for a phone: it reaches the
+        // servers itself and asks each of them.
         const key = JSON.stringify([query, most, archived, others]);
         let far = rest ? this.farSearches.get(client) : undefined;
         const again = far?.key === key;
         if (!far || !again) {
-            far = { key, there: !this.o.away && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
+            far = { key, there: !this.o.away && client.phone === undefined && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
             this.farSearches.set(client, far);
         }
         const arch = new Set(readStore().archived ?? []);
@@ -2804,7 +2818,7 @@ export class Engine {
      * card's Open finds it after it's closed or Cavvy restarts.
      */
     private keepRefusedPrompt(rt: Runtime, prompt: string) {
-        if (!rt.session.keepFile()) this.o.log?.(`suggested task ${rt.id}: couldn't keep its session on disk`);
+        if (!rt.session.keepFile()) this.failed(`suggested task ${rt.id}: couldn't keep its session on disk`);
         // Kept as a transcript keeps what's said: redacted.
         const text = redact(prompt);
         updateStore((s) => {
@@ -3002,7 +3016,7 @@ export class Engine {
             try {
                 removeUnsavedSession(dirname(next.session.path), next.id);
             } catch (err) {
-                this.o.log?.(`suggested task ${next.id}: ${redact((err as Error).message)}`);
+                this.failed(`suggested task ${next.id}: ${(err as Error).message}`, err);
             }
             this.refusedTasks.delete(next.id);
             this.decidingTasks.delete(next.id);
@@ -3085,7 +3099,7 @@ export class Engine {
                 clearTimeout(timer);
                 if (late) waiting = false;
             }
-            void turn.catch((e) => this.o.log?.(`suggested task ${next.id}: ${redact((e as Error).message)}`));
+            void turn.catch((e) => this.failed(`suggested task ${next.id}: ${(e as Error).message}`, e));
             // That run's end, not what was queued behind it.
             // Ended without ran saying so (the run threw after the refusal): kept, as one used meanwhile is.
             if (blocked !== undefined) discard = await Promise.race([ended, turn.then(() => false, () => false)]);
@@ -3243,10 +3257,10 @@ export class Engine {
         if (!found) return { removable: false };
         const worktree = { path: found.worktree.path, branch: found.worktree.branch, main: found.main };
         const kept = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: false });
-        if (kept) return { worktree, removable: false, reason: kept.reason };
+        if (kept) return { worktree, removable: false, reason: kept.reason, code: kept.code };
         if (await this.unusedWorktree(id, cwd, found).catch(() => undefined)) return { worktree, removable: true, unused: true };
         const keep = await this.unpushedKeep(cwd, found.worktree);
-        return keep ? { worktree, removable: false, reason: keep.reason } : { worktree, removable: true };
+        return keep ? { worktree, removable: false, reason: keep.reason, code: keep.code } : { worktree, removable: true };
     }
 
     /**
@@ -3407,7 +3421,7 @@ export class Engine {
         try {
             savePlanLimits([...this.limits.values()], [...this.served.values()]);
         } catch (e) {
-            this.log(`Couldn't save plan limits: ${(e as Error).message}`);
+            this.failed(`Couldn't save plan limits: ${(e as Error).message}`, e);
         }
     }
 
@@ -3548,6 +3562,8 @@ export class Engine {
         if (this.limitWhy.get(key) === why) return;
         this.limitWhy.set(key, why);
         this.log(`Plan limits of ${limitAccountLabel(provider, accountId)} weren't read: ${why.slice(0, 200)}`);
+        // Kept without which account: its name is the user's own word for it.
+        this.o.problem?.({ message: `Plan limits of ${providerLabel(provider)} weren't read: ${why.slice(0, 200)}` });
     }
 
     private hasAccount(provider: string, accountId: string): boolean {
@@ -4069,6 +4085,13 @@ export class Engine {
     }
 
     private serverLinks?: import("../servers/manager").ServerLinks;
+    /** Phones, on the user's own computer (src/server/phone-link.ts): set by the server that listens for them. */
+    phones?: import("./phone-link").PhoneHub;
+
+    private phoneHub(): import("./phone-link").PhoneHub {
+        if (!this.phones) throw new RpcError("Phones pair with Cavvy on your own computer.", "unsupported");
+        return this.phones;
+    }
     /** The window a server's progress is told to: the one that last asked for something slow of it. */
     private serverAskers = new Map<string, EngineClient>();
 
@@ -4147,6 +4170,7 @@ export class Engine {
     private async serversChanged() {
         const count = await import("../servers/store").then((m) => m.listServers().length, () => 0);
         for (const c of this.clients) if (!c.machine) c.send({ type: "servers.changed", count });
+        this.phones?.serversChanged();
     }
 
     /** The window that says what another machine's session has to tell: one on this computer if there is one, else the first that shows them. */
@@ -4193,7 +4217,7 @@ export class Engine {
             if (reset.length) this.reloadSettings();
             return reset;
         } catch (e) {
-            this.o.log?.(`settings: couldn't reset models of a removed provider: ${(e as Error).message}`);
+            this.failed(`settings: couldn't reset models of a removed provider: ${(e as Error).message}`, e);
             return [];
         }
     }
@@ -4467,7 +4491,7 @@ export class Engine {
                 // It runs whole turns only (an ACP agent, Antigravity).
                 if (e instanceof WholeTurnsOnly) throw new RpcError(`${providerLabel(model.provider)} can't suggest branch names. Choose ${set === model ? "another" : "a"} small model in Settings.`, "no_model");
                 // The provider's own words (a timeout's "aborted") go to the log, as a session's drafts do (runtime.ts).
-                this.log(`Suggest a branch name: ${(e as Error)?.message ?? e}`);
+                this.failed(`Suggest a branch name: ${(e as Error)?.message ?? e}`, e);
                 throw new RpcError(DRAFT_FAILED["suggest branch names"], "draft_failed");
             });
         const branch = branchName(textOf(res), worktreeSettings(settings).branchPrefix);
@@ -5659,6 +5683,21 @@ export class Engine {
                 call.done({ content: typeof p.text === "string" ? p.text : "", ...(p.isError === true ? { isError: true } : {}), ...(images.length ? { images } : {}) });
                 return null;
             }
+            case "phones.pair":
+                try {
+                    return await this.phoneHub().pair();
+                } catch (e) {
+                    if (e instanceof RpcError) throw e;
+                    throw new RpcError((e as Error).message, "failed");
+                }
+            case "phones.list":
+                return this.phoneHub().list();
+            case "phones.remove":
+                this.phoneHub().remove(str(p.id, "id"));
+                return null;
+            case "phone.servers":
+                if (!client.phone) throw new RpcError("Only a phone asks this.", "unsupported");
+                return await this.phoneHub().servers(client.phone);
             case "servers.list":
                 return { servers: (await this.servers(client)).list() };
             case "servers.relay": {
@@ -5683,7 +5722,10 @@ export class Engine {
                 const name = str(p.name, "name");
                 const draft = { name, destination: str(p.destination, "destination"), ...(typeof p.port === "number" ? { port: p.port } : {}), ...(typeof p.identityFile === "string" && p.identityFile ? { identityFile: p.identityFile } : {}), ...(typeof p.sync === "boolean" ? { sync: p.sync } : {}) };
                 const trust = fingerprints(p.trust);
-                return await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                const added = await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                // Each paired phone gets its key there too.
+                if (added.status === "added") this.phones?.serverAdded(added.name);
+                return added;
             }
             case "servers.copy":
                 return await (await this.servers(client, str(p.name, "name"))).copy(str(p.name, "name"));
@@ -5720,12 +5762,16 @@ export class Engine {
                 return null;
             case "servers.remove": {
                 const name = str(p.name, "name");
+                const entry = (await import("../servers/store")).getServer(name);
                 const out = await (await this.servers(client)).remove(name);
                 this.dropGuests(name);
+                // The phones' keys go from it too: they were put there for reaching it from here.
+                if (entry) this.phones?.serverRemoved(entry);
                 return out;
             }
             case "servers.restore":
                 (await this.servers(client)).restore(str(p.name, "name"));
+                this.phones?.serverAdded(str(p.name, "name"));
                 return null;
             case "mcp.callback": {
                 // Whole or not at all: a cut one would be another answer.
@@ -6047,6 +6093,9 @@ export class Engine {
                 return await this.updates.check({ maxAgeMs: num(p.maxAgeMs, 0) });
             case "app.update.start":
                 return await this.updates.update();
+            case "problem.report":
+                this.o.problem?.({ source: "window", message: whole(redact(str(p.message, "message")), 16_000), stack: typeof p.stack === "string" ? whole(redact(p.stack), 16_000) : undefined, session: typeof p.session === "string" ? p.session.slice(0, 200) : undefined });
+                return null;
             default:
                 throw new RpcError(`Unknown method ${String(method)}`, "unknown_method");
         }

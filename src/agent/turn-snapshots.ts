@@ -31,6 +31,8 @@ import { pairRenames } from "./renames";
 
 /** Paths a turn reached that are kept (TurnSnapshots.reach): past this many, the rest go unseen. */
 const MAX_REACHED = 20_000;
+/** A turn's edited files not in its list, looked up in its trees (readAll): past this many, whether it read them isn't said. */
+const EDITS_LOOKED_UP = 200;
 /** Files looked up at once: about as cheap as it gets, and not so many that one wait holds up the deadline. */
 const STAT_BATCH = 64;
 /** Files read at once for a capture: much faster than one by one, and little to hold in memory. */
@@ -82,6 +84,8 @@ export interface TurnCapture {
     ownEdits?: string[];
     /** Not saved: the files (repository-relative) other sessions' edits wrote in the folder while it ran, until finish() records them. */
     notOurs?: string[];
+    /** Not saved: at a turn's end, the files (repository-relative) its edits wrote in the folder, until recordEnd() checks them (editsSeen). */
+    edited?: string[];
 }
 
 export interface SnapshotTurn {
@@ -140,6 +144,11 @@ export interface SnapshotTurn {
     putBackAfter?: true;
     /** What it changed on its own, kept once worked out (TurnOwn): its card, its Turn N, and its part of the session's view. */
     own?: TurnOwn;
+    /**
+     * Every file its edits wrote in the folder is one its snapshot reads (GitChangesInfo.editsSeen): what they did is
+     * in its answer, and an answer with no files means they left nothing changed (an edit and its undo).
+     */
+    editsSeen?: true;
 }
 
 /** A file's version as a kept answer names it: [mode, blob]. */
@@ -992,6 +1001,7 @@ export class TurnSnapshots {
                 if (r.stuck !== undefined && !validStuck(r.stuck)) delete r.stuck;
                 if (r.stuckAtStart !== undefined && !(validStuck(r.stuckAtStart) && Number.isSafeInteger(r.stuckAtStart.turn))) delete r.stuckAtStart;
                 if (r.putBackAfter !== undefined && r.putBackAfter !== true) delete r.putBackAfter;
+                if (r.editsSeen !== undefined && r.editsSeen !== true) delete r.editsSeen;
                 if (r.prompted !== undefined && !(r.start.tree && this.validCapture({ ...r.start, ...r.prompted }))) delete r.prompted;
                 if (r.prompted?.changed !== undefined && !(Array.isArray(r.prompted.changed) && r.prompted.changed.every((f: unknown) => typeof f === "string" && safePath(f)))) delete r.prompted.changed;
                 // An answer that can't be read is worked out again (and kept again).
@@ -1940,6 +1950,7 @@ export class TurnSnapshots {
         delete captured.alsoHere;
         delete captured.ownEdits;
         delete captured.notOurs;
+        delete captured.edited;
         this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt, start: captured, ...(prompted ? { prompted } : {}), ...stopsCarried(closing ?? before, under, rebasing, unmerged, !!prompted) };
         if (unrecorded && unrecorded !== closing) this.owed.set(unrecorded.id, { to: id, under, rebasing, unmerged, asLeft: !!prompted });
         this.persist(this.active);
@@ -2044,6 +2055,7 @@ export class TurnSnapshots {
         delete out.alsoHere;
         delete out.ownEdits;
         delete out.notOurs;
+        delete out.edited;
         return out;
     }
 
@@ -2149,6 +2161,7 @@ export class TurnSnapshots {
             captured.incomplete = true;
             captured.notes.push("The snapshot comparison is unavailable; some objects may be missing.");
         }
+        if (captured.edited?.length && turn.changed && (await this.readAll(turn, captured.edited, Date.now() + 2000).catch(() => false))) turn.editsSeen = true;
         if (changes?.length) {
             try {
                 await this.keep(changes, turn.start.root ?? this.root ?? this.cwd, Date.now() + END_BUDGET_MS, [...trees, turn.start.tree, turn.end?.tree].filter((t): t is string => !!t));
@@ -2212,10 +2225,32 @@ export class TurnSnapshots {
         delete captured.alsoHere;
         delete captured.ownEdits;
         delete captured.notOurs;
+        delete captured.edited;
         // What it changed on its own, worked out now and kept with it (TurnOwn): while its reflog says where HEAD went
         // and the repository has the commits. Where that can't be done now, it is when the turn is first shown.
         if (!this.stopped && turn.start.tree && captured.tree) await this.workOut(turn, Date.now() + END_BUDGET_MS, true).catch(() => undefined);
         if (!this.stopped) this.persist(turn);
+    }
+
+    /**
+     * Whether the turn's snapshot read every one of `edited` (repository-relative): each is one it lists, or one its
+     * start or its end has (it was there to be read). One neither has was made and removed during the turn: read had
+     * it been there, unless Git ignores it, or a capture left something out (it's in neither tree either).
+     */
+    private async readAll(turn: SnapshotTurn, edited: string[], deadline: number): Promise<boolean> {
+        const listed = new Set(turn.changed);
+        let rest = [...new Set(edited)].filter((p) => !listed.has(p));
+        if (!rest.length) return true;
+        if (rest.length > EDITS_LOOKED_UP || !rest.every(safePath) || !turn.end?.tree || !turn.start.tree) return false;
+        for (const side of turn.start.tree === turn.end.tree ? [turn.start] : [turn.start, turn.end]) {
+            const found = await this.entriesIn(side, rest);
+            rest = rest.filter((p) => !found.get(p));
+            if (!rest.length) return true;
+        }
+        if (turn.start.incomplete || turn.end.incomplete) return false;
+        const ignored = await git(turn.end.root ?? this.root ?? this.cwd, ["check-ignore", "-z", "--stdin"], { input: rest.join("\0") + "\0", deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } });
+        // 1: none of them is ignored.
+        return ignored.code === 1 && !ignored.cut && !ignored.out.length;
     }
 
     /**
@@ -2355,6 +2390,16 @@ export class TurnSnapshots {
             } catch {
                 // Not known: nothing said.
             }
+        }
+        // The files its edits wrote in the folder (not another worktree's), for whether its snapshot read them all
+        // (editsSeen). Not where some of what it reached went unkept: which those were isn't known.
+        if (captured?.root && reached.files.size && reachSize(reached) < MAX_REACHED) {
+            const root = captured.root;
+            const holder = holderOf([root, ...this.worktrees.filter((w) => w.path !== root).map((w) => w.path)]);
+            captured.edited = [...reached.files].flatMap((p) => {
+                const h = holder(p);
+                return h?.folder === root ? [h.rel] : [];
+            });
         }
         if (!captured?.root || this.stopped) return captured;
         // Record this folder's HEAD reflog offset at every capture (0 git spawns): gives exact turn boundaries.
@@ -4787,6 +4832,7 @@ export class TurnSnapshots {
         out.incomplete = turn.start.incomplete || !turn.end || turn.end.incomplete || !!this.failure;
         if (turn.places?.length) out.places = turn.places;
         if (turn.others?.length) out.others = turn.others;
+        if (turn.editsSeen) out.editsSeen = true;
         out.notes!.push(...turn.start.notes, ...(turn.end?.notes ?? []), ...(this.failure ? [this.failure] : []));
         const omissions = Object.entries({ ...turn.start.skipped, ...turn.end?.skipped });
         for (const [path, reason] of omissions.slice(0, 20)) out.notes!.push(`Not captured: ${path}: ${reason}`);

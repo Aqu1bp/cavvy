@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
-import { dirname, join } from "path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
+import { basename, dirname, join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
@@ -298,6 +298,106 @@ describe("folder trust", () => {
         expect(r.before).toEqual({ home: false, elsewhere: false });
         expect(r.afterHome).toEqual({ home: true, homeChild: true, elsewhere: false, file: null });
         expect(r.afterRoot).toEqual({ elsewhere: true, file: null });
+    });
+
+    // The same folder with its last name's letters in the other case: one the disk takes for it where it ignores case.
+    const recased = (dir: string) => join(dirname(dir), basename(dir).toUpperCase());
+    const ignoresCase = (() => {
+        const dir = project();
+        return existsSync(recased(dir));
+    })();
+
+    test.skipIf(!ignoresCase)("trust reaches subfolders spelled with the disk's letters when it was given in others", () => {
+        const dir = project();
+        const lower = recased(dir);
+        mkdirSync(join(dir, ".claude", "worktrees", "x"), { recursive: true });
+        trust.trustFolder(lower);
+        expect(trust.trustedByUser(join(dir, ".claude", "worktrees", "x"))).toBe(true);
+        expect(trust.isTrusted(join(lower, "src"))).toBe(true);
+        expect(trust.isTrusted(`${lower}-sibling`)).toBe(false);
+        trust.forgetTrustInside(dir);
+        expect(trust.trustedByUser(dir)).toBe(false);
+    });
+
+    test.skipIf(!ignoresCase)("a folder saved before in another spelling still covers its subfolders", () => {
+        const dir = project();
+        const other = recased(dir);
+        write(trustFile(), { dirs: [other] });
+        expect(trust.trustedByUser(join(dir, "wt"))).toBe(true);
+        // And is forgotten by the disk's spelling.
+        trust.forgetTrustInside(dir);
+        expect(read(trustFile()).dirs).toEqual([]);
+    });
+
+    test.skipIf(!ignoresCase)("a removed folder's trust is forgotten however it was spelled: a new one there isn't trusted", () => {
+        // The long s is an s where the disk ignores case.
+        for (const other of ["WT-s", "wt-ſ"]) {
+            const wt = join(project(), "wt-s");
+            mkdirSync(wt);
+            trust.trustFolder(join(dirname(wt), other));
+            expect(trust.trustedByUser(wt)).toBe(true);
+            rmSync(wt, { recursive: true });
+            trust.forgetTrustInside(wt);
+            mkdirSync(wt);
+            expect(trust.trustedByUser(wt)).toBe(false);
+        }
+    });
+
+    test.skipIf(!ignoresCase)("trust from around a folder whose trust is its own doesn't reach in, however either is spelled", () => {
+        const parent = project();
+        const pr = join(parent, ".claude", "worktrees", "pr");
+        mkdirSync(pr, { recursive: true });
+        trust.trustFolder(recased(parent));
+        trust.trustOwnOnly(pr);
+        const prOther = join(parent, ".claude", "worktrees", "PR");
+        for (const p of [pr, prOther, join(recased(parent), ".claude", "worktrees", "Pr", "src")]) {
+            expect(trust.trustedByUser(p)).toBe(false);
+            expect(trust.othersCode(p)).toBe(true);
+            expect(trust.isTrusted(p)).toBe(false);
+        }
+        // A folder in it whose name folds to "..".
+        mkdirSync(join(pr, "．．", "x"), { recursive: true });
+        expect(trust.trustedByUser(join(pr, "．．", "x"))).toBe(false);
+        expect(trust.trustIsOwn(prOther)).toBe(true);
+        // The user's own trust in it, in yet another spelling, does.
+        trust.trustFolder(prOther);
+        expect(trust.trustedByUser(pr)).toBe(true);
+        trust.forgetTrustInside(prOther);
+        expect(read(trustFile()).own ?? []).not.toContain(realpathSync.native(pr));
+        trust.forgetTrustInside(parent);
+    });
+
+    test("trust in a folder reaches it through a link, and doesn't leave it through one", () => {
+        // As the disk has it: the temporary folder is itself reached through a link on macOS (/var).
+        const real = realpathSync(project());
+        mkdirSync(join(real, "src"));
+        const link = join(ROOT, `link${++n}`);
+        symlinkSync(real, link);
+        trust.trustFolder(real);
+        // A link to a trusted folder: its subfolders are the trusted folder's.
+        expect(trust.trustedByUser(join(link, "src"))).toBe(true);
+        // A link inside a trusted folder to one that isn't.
+        const elsewhere = project();
+        symlinkSync(elsewhere, join(real, "out"));
+        expect(trust.trustedByUser(join(real, "out"))).toBe(false);
+        expect(trust.trustedByUser(join(real, "out", "deep"))).toBe(false);
+        trust.forgetTrustInside(real);
+        expect(trust.trustedByUser(join(link, "src"))).toBe(false);
+    });
+
+    test("trust in a link covers what's reached through it, not the rest of where it leads", () => {
+        const parent = project();
+        mkdirSync(join(parent, "sub"));
+        mkdirSync(join(parent, "other"));
+        // A link to the folder it's in: trusted by that name, it still isn't the whole folder.
+        symlinkSync(".", join(parent, "up"));
+        trust.trustFolder(join(parent, "up"));
+        expect(read(trustFile()).dirs).toContain(join(parent, "up"));
+        expect(trust.trustedByUser(join(parent, "up", "sub"))).toBe(true);
+        expect(trust.trustedByUser(parent)).toBe(false);
+        expect(trust.trustedByUser(realpathSync(parent))).toBe(false);
+        expect(trust.trustedByUser(join(parent, "other"))).toBe(false);
+        trust.forgetTrustInside(parent);
     });
 
     test("a repository's skills are configuration trust would unlock, with any model", () => {

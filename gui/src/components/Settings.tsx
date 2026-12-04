@@ -3,7 +3,7 @@
 // when it's been changed.
 
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
-import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, X } from "lucide-solid";
+import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
 import { MODE_LABELS, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
@@ -16,6 +16,8 @@ import { themeTraits } from "../state/theme-traits";
 /** Settings → Appearance → Theme: loaded when Appearance first opens. */
 const ThemeGallery = lazy(() => import("./ThemeGallery").then((m) => ({ default: m.ThemeGallery })));
 const SubscriptionGrid = lazy(() => import("./SubscriptionGrid"));
+/** Settings → Phone: loaded when it first opens. */
+const PhoneSettings = lazy(() => import("./PhoneSettings").then((m) => ({ default: m.PhoneSettings })));
 import { setSettingsTab, settingsTab, type SettingsTab } from "../state/ui";
 import { loadSimulatorState } from "../state/simulator";
 import { canReveal, copyText, isDesktop, machine, mod, openExternal, os, revealPath } from "../lib/platform";
@@ -31,7 +33,8 @@ import { createUpdateAction } from "./UpdateAction";
 import { MessageText } from "./ErrorCards";
 import { commandIn } from "../lib/error-text";
 import { ModeIcon, MODES } from "./ModePicker";
-import { EffortSlider, modelName, refLabel } from "./ModelPicker";
+import { EffortSlider, refLabel } from "./ModelPicker";
+import { modelName } from "../lib/model-label";
 import { effortLevels, effortOf } from "../lib/effort";
 import { SidebarFrame } from "./Sidebar";
 import { NeedsYou } from "./Header";
@@ -48,6 +51,8 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "plugins", label: "Plugins", icon: Puzzle },
     { id: "usage", label: "Usage", icon: ChartNoAxesColumn },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
+    // Phones pair with the user's own computer: a window on a server has none to show.
+    ...(machine ? [] : [{ id: "phone" as const, label: "Phone", icon: Smartphone }]),
     { id: "about", label: "About", icon: Info },
 ];
 
@@ -85,7 +90,7 @@ export function SettingsNav() {
 }
 
 /** One setting (the design's .set-item): what it is, a few words on it, Reset while it differs from the default, then its control. */
-function Row(p: { title: JSX.Element; desc?: JSX.Element; children?: JSX.Element; reset?: () => void; changed?: boolean; class?: string; hint?: string; danger?: boolean; tone?: "red"; stack?: boolean }) {
+export function Row(p: { title: JSX.Element; desc?: JSX.Element; children?: JSX.Element; reset?: () => void; changed?: boolean; class?: string; hint?: string; danger?: boolean; tone?: "red"; stack?: boolean }) {
     return (
         <div class={`set-item ${p.stack ? "set-item-stack" : ""} ${p.class ?? ""}`} data-danger={p.danger || undefined} title={p.hint}>
             <div class="set-item-text">
@@ -110,7 +115,7 @@ function Row(p: { title: JSX.Element; desc?: JSX.Element; children?: JSX.Element
  * A titled block (the design's .set-section): its heading, and a line under it, on the left; its settings beside it,
  * in a card unless `bare` (the page's own pieces: a paste box, a list of keys).
  */
-function Section(p: { title?: JSX.Element; caption?: JSX.Element; children: JSX.Element; class?: string; bare?: boolean; before?: JSX.Element }) {
+export function Section(p: { title?: JSX.Element; caption?: JSX.Element; children: JSX.Element; class?: string; bare?: boolean; before?: JSX.Element }) {
     return (
         <section class="set-section">
             <header class="set-section-head">
@@ -1265,6 +1270,11 @@ export function SettingsPage() {
                         </Match>
                         <Match when={tab() === "shortcuts"}>
                             <Shortcuts />
+                        </Match>
+                        <Match when={tab() === "phone" && !machine}>
+                            <Suspense>
+                                <PhoneSettings />
+                            </Suspense>
                         </Match>
                         <Match when={tab() === "about"}>
                             <About />
