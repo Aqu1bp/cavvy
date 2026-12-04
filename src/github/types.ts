@@ -774,7 +774,7 @@ export interface GhDiffOptions {
     /**
      * Each file's diff whole, however long (Files draws it a part at a time, and asks before drawing a very large
      * one). Unset, a file's diff stops at the review pane's lines and says `truncated`. Git's diff only: GitHub's
-     * copy sends what GitHub does.
+     * copy sends what GitHub does. With `full`, the file's lines as context still stop at that request's own 20,000.
      */
     whole?: boolean;
 }

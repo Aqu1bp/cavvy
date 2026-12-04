@@ -172,6 +172,10 @@ test("a file's diff stops at the review pane's lines, unless Files asks for the 
     expect([lines(long(tight)), long(tight).truncated, long(tight).deferred, long(tight).added]).toEqual([0, undefined, true, 2400]);
     expect(tight.files.find((f) => f.path === "z.txt")!.deferred).toBe(true);
     expect(tight.files.find((f) => f.path === "a.txt")!.hunks).toHaveLength(1);
+    // A list of names only (no room for any line): every file left for its own request, none said to be cut.
+    const names = await api.prDiff(t, 5, { head: s.head, lines: 0, whole: true });
+    expect(names.files.filter((f) => f.added + f.removed > 0).map((f) => [f.hunks.length, f.deferred, f.truncated])).toEqual(names.files.filter((f) => f.added + f.removed > 0).map(() => [0, true, undefined]));
+    expect(long(names).added).toBe(2400);
     // The same list not asked whole: unchanged.
     expect(long(await api.prDiff(t, 5, { head: s.head, lines: 2500 })).truncated).toBe(true);
 });

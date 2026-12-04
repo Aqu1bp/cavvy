@@ -26,7 +26,7 @@ const [kept, setKept] = createSignal<Place>();
  * The pull request, issue or New issue that Open pull request… was asked for over, in the same folder: it stays as it
  * is under the box (its tab, where it's scrolled to, what's being written in it), for Esc to come back to.
  */
-export const under = () => (at()?.ask ? kept() : undefined);
+export const beneath = () => (at()?.ask ? kept() : undefined);
 
 /**
  * What was asked for, as a place. The folder: the one named; else the one the page is on already; else the
