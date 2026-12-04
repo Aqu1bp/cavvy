@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { problemsToServer } from "../gui/src/lib/problems";
 import { offStep, onStep } from "../gui/src/lib/stream-clock";
 
 test("a step whose callback throws still runs the others, and the clock keeps stepping", () => {
@@ -43,6 +44,9 @@ test("a step whose callback throws still runs the others, and the clock keeps st
         Object.assign(globalThis, { requestAnimationFrame: real.raf, cancelAnimationFrame: real.caf, setTimeout: real.timeout, clearTimeout: real.clear });
         performance.now = real.now;
         console.error = real.error;
+        // The broken step was kept as a problem, waiting for a server to be told (lib/problems.ts): it's this test's,
+        // not for the next file in the process that opens a connection to send.
+        problemsToServer(() => true);
     }
     // About one step every 50 ms, the first one included.
     expect(steps).toBeGreaterThanOrEqual(4);

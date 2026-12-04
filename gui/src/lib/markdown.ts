@@ -32,7 +32,8 @@ export function escapeHtml(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-function safeHref(href: string): string | undefined {
+/** A link target that may be opened outside the app: http(s) or mailto. */
+export function safeHref(href: string): string | undefined {
     const h = href.trim();
     if (/^(https?:\/\/|mailto:)/i.test(h)) return h;
     return undefined;
@@ -141,7 +142,7 @@ function esc(s: string): string {
 }
 
 /** A markdown link's target as a path: relative, absolute, or file://. */
-function hrefPath(href: string): PathRef | undefined {
+export function hrefPath(href: string): PathRef | undefined {
     const h = href.trim();
     if (!h || h.startsWith("#") || h.startsWith("//")) return undefined;
     try {

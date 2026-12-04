@@ -1,0 +1,41 @@
+/* Settings → Phone (components/PhoneSettings.tsx). The code is drawn black on white whatever the theme: what a
+   phone's camera reads best. */
+.ph-pair {
+    align-items: center;
+    gap: calc(20 * var(--sp));
+    padding-top: calc(14 * var(--sp));
+    padding-bottom: calc(14 * var(--sp));
+}
+
+.ph-code {
+    flex: none;
+    width: calc(176 * var(--sp));
+    height: calc(176 * var(--sp));
+    border-radius: var(--r-well);
+    overflow: hidden;
+    box-shadow: inset 0 0 0 0.5px var(--line);
+    transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.ph-code svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.ph-code.expired {
+    opacity: 0.18;
+}
+
+.ph-side {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: calc(10 * var(--sp));
+}
+
+.ph-actions {
+    display: flex;
+    gap: calc(8 * var(--sp));
+}
