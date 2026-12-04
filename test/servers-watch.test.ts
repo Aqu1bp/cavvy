@@ -596,3 +596,9 @@ test("a session at work when its server went away is said to be away: being reac
     await until("back", () => watch.overview().state === "connected", 15_000);
     expect(away()).toEqual({ busy: ["idle", undefined], asks: ["idle", undefined], quiet: ["idle", undefined] });
 });
+
+test("a server doesn't get to say its own sessions are away: only what's kept here does", () => {
+    expect(heardSession({ id: "s1", status: "idle", away: "offline" })).not.toHaveProperty("away");
+    expect(heardSession({ id: "s1", status: "idle", away: "offline" }, true)!.away).toBe("offline");
+    expect(heardSession({ id: "s1", status: "idle", away: "anything" }, true)).not.toHaveProperty("away");
+});

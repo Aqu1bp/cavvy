@@ -872,5 +872,16 @@ test("a row whose machine can't be heard from says so, not what it last did; one
         expect(row("3").props["data-status"]).not.toBe("away");
         f.setConn("open");
         expect(row("2").props["data-status"]).toBe("working");
+        // One that waits on the user, pinned in Needs you: it says it's away, not what it asked.
+        f.update("3", { status: "waiting", waitingKind: "permission" });
+        f.setConn("reconnecting");
+        expect(text(pinnedRows(f)[0])).toContain("Reconnecting");
+        expect(pinnedRows(f)[0].props["data-status"]).toBe("away");
+        f.setConn("open");
+        expect(text(pinnedRows(f)[0])).not.toContain("Reconnecting");
+        // Tasks it suggested don't take the place of saying it's away.
+        f.update("1", { status: "idle", away: "offline", suggested: 1 });
+        expect(text(row("1"))).toContain("Offline");
+        expect(text(row("1"))).not.toContain("suggested");
     } finally { f.dispose(); }
 });

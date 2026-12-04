@@ -140,7 +140,7 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
  * A session as a server described it, taken apart and put together again: only what the list shows, in the shapes
  * and sizes it expects. Undefined for what isn't one. What a server sends is never passed on as it came.
  */
-export function heardSession(v: unknown): SessionSummary | undefined {
+export function heardSession(v: unknown, kept = false): SessionSummary | undefined {
     const s = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
     if (typeof s.id !== "string" || !/^[\w.-]{1,120}$/.test(s.id)) return undefined;
     const status = s.status === "running" || s.status === "waiting" || s.status === "error" ? s.status : "idle";
@@ -159,8 +159,8 @@ export function heardSession(v: unknown): SessionSummary | undefined {
         live: s.live === true,
         ...(typeof s.snoozedUntil === "number" && Number.isFinite(s.snoozedUntil) ? { snoozedUntil: s.snoozedUntil } : {}),
         ...(s.woke === true ? { woke: true as const } : {}),
-        // As kept here (MachineWatch.resting), read back.
-        ...(s.away === "reconnecting" || s.away === "offline" ? { away: s.away } : {}),
+        // As kept here (MachineWatch.resting), read back: not a server's to say.
+        ...(kept && (s.away === "reconnecting" || s.away === "offline") ? { away: s.away } : {}),
         ...(s.neverSettle === true ? { neverSettle: true as const } : {}),
         ...(typeof s.model === "string" && s.model ? { model: cut(s.model, 100) } : {}),
         ...(status === "waiting" && (s.waitingKind === "permission" || s.waitingKind === "question" || s.waitingKind === "plan" || s.waitingKind === "secret" || s.waitingKind === "signin" || s.waitingKind === "confirm") ? { waitingKind: s.waitingKind } : {}),
@@ -240,7 +240,7 @@ export class MachineWatch {
         if (this.o.kept && !this.sessions.size) {
             const rows = this.o.kept.read();
             for (const v of Array.isArray(rows) ? rows.slice(0, 2 * HEARD) : []) {
-                const s = heardSession(v);
+                const s = heardSession(v, true);
                 if (s) this.sessions.set(s.id, this.resting(s));
             }
         }

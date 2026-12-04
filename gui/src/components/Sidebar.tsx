@@ -221,8 +221,8 @@ function RowMeta(p: { s: SessionSummary; unread: boolean }) {
         off() ? AWAY_WORDS[off()!] : p.s.making ? "Forking" : p.s.status === "running" ? sessionStatus(p.s, now())?.text : p.s.status === "error" ? "Stopped" : p.s.status !== "waiting" && p.unread ? (p.s.stopped ? "Stopped" : "Done") : p.s.woke ? "Woke" : undefined,
     );
     const tone = () => (off() ? undefined : p.s.making || p.s.status === "running" ? "working" : p.s.status === "error" ? "failed" : p.s.status === "waiting" ? "needs" : word() && word() !== "Stopped" ? "done" : undefined);
-    // Tasks it suggested wait for an answer whatever else it's doing: said in the word's place.
-    const suggested = () => suggestedLabel(p.s);
+    // Tasks it suggested wait for an answer whatever else it's doing: said in the word's place (unless it's away).
+    const suggested = () => (off() ? undefined : suggestedLabel(p.s));
     return (
         <span class="srow-meta" data-tone={suggested() ? "suggest" : tone()}>
             <Show when={p.s.pinned}><Pin size={11} class="srow-pin" /></Show>
@@ -296,7 +296,7 @@ function SessionRow(p: { s: SessionSummary; kind: RowKind; hold: (id: string, he
     const snoozed = () => isSnoozed(p.s);
     const title = () => (p.s.run ? (p.kind === "card" ? runModelName(p.s.run) : `${runModelName(p.s.run)} · ${p.s.title}`) : p.s.title);
     // What it waits for; one on a server says which first, as its row in the list does.
-    const ask = () => (p.s.machine ? `${machineLabel(p.s.machine)} · ` : "") + needsRowLine(p.s);
+    const ask = () => (p.s.machine ? `${machineLabel(p.s.machine)} · ` : "") + (away(p.s) ? AWAY_WORDS[away(p.s)!] : needsRowLine(p.s));
     // Where it is, for the tooltip: its server, its project, and its branch when it isn't the usual one.
     const where = () => [p.s.machine && machineLabel(p.s.machine), p.s.projectName, usualBranch(branchOf(p.s)) ? undefined : branchOf(p.s)].filter(Boolean).join(" · ");
     const provider = () => modelOf(p.s)?.split(":")[0];
