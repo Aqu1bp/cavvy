@@ -9,7 +9,7 @@ import type { GitBranchEntry, GitBranchList, GitPrListInfo, GitPrWorktree, GitSy
 import { workingBranch } from "../lib/working-in";
 import { RpcError } from "../lib/rpc";
 import type { SessionHandle } from "../state/app";
-import { activate, app, connFor, createSession, handleFor, homeAt, homeKey, homeOn, linkedMachine, machineFor, machineOf, requestTrust, rpc, setApp, setHomeDirect, toast, type HomeAt } from "../state/app";
+import { activate, app, connFor, createSession, handleFor, homeAt, homeKey, homeOn, linkedMachine, machineFor, machineOf, reportError, requestTrust, rpc, setApp, setHomeDirect, toast, type HomeAt } from "../state/app";
 import { newSession, openProject } from "../state/actions";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/changes";
 import { withShortcut } from "../state/keybindings";
@@ -372,16 +372,20 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
 }
 
 /** A new session in the pull request's worktree, its composer holding the pull request to work on. */
-/** `more`: what else its composer starts with, after the pull request's line (someone's review thread, a failing check's log). */
-export async function openPrSession(made: GitPrWorktree, at: HomeAt, more = ""): Promise<void> {
+/**
+ * `more`: what else its composer starts with, after the pull request's line (someone's review thread, a failing
+ * check's log). `opened`: once the session is open (not when the trust prompt for it is dismissed).
+ */
+export async function openPrSession(made: GitPrWorktree, at: HomeAt, more = "", opened?: () => void): Promise<void> {
     try {
         const h = await createSession(made.path, at);
         setApp("activeId", h.id);
         h.addDraft({ text: `Pull request #${made.pr.number}: ${made.pr.title}\n${made.pr.url}\n\n${more}` });
+        opened?.();
         requestComposerFocus();
     } catch (e) {
         // The worktree has project configuration of its own: trusted first, then the session.
-        if (e instanceof RpcError && e.code === "needs_trust") return requestTrust(made.path, () => void openPrSession(made, at, more), undefined, undefined, at.there?.link ?? rpc, at.there?.on);
+        if (e instanceof RpcError && e.code === "needs_trust") return requestTrust(made.path, () => void openPrSession(made, at, more, opened).catch(reportError), undefined, undefined, at.there?.link ?? rpc, at.there?.on);
         throw e;
     }
 }

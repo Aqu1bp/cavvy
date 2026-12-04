@@ -720,11 +720,14 @@ export async function resolveNumber(n: number): Promise<Kind | undefined> {
 // ---------------------------------------------------------------------------
 // The folder's machine
 
-/** Asks to trust a folder on the page's machine (its own connection, not the window's), then goes on. */
-export function askTrust(path: string, then: () => void) {
+/**
+ * Asks to trust a folder on the page's machine (its own connection, not the window's), then goes on. `git`: why Git
+ * needs it (the refusal's message): only trusting it lets Git go on, so it isn't offered to ignore (as createIn asks).
+ */
+export function askTrust(path: string, then: () => void, git?: string) {
     const w = gh.where;
     const there = w?.sessionId ? linkedMachine(w.sessionId) : undefined;
-    requestTrust(path, then, undefined, undefined, there?.link ?? (w ? link(w) : rpc), there?.on ?? (w?.home ? homeOn() : undefined));
+    requestTrust(path, then, git ? "agent" : undefined, git, there?.link ?? (w ? link(w) : rpc), there?.on ?? (w?.home ? homeOn() : undefined));
 }
 
 /** A session on the page's machine: the same path on another machine is another folder. */

@@ -173,13 +173,12 @@ function Loaded(p: { issue: GhIssueDetail }) {
     };
 
     /** A session on the issue: a worktree on a new branch (one already on it is opened as it is), its message box naming the issue. */
-    const workOn = async (trust?: string) => {
+    const workOn = async (asked?: string) => {
         if (working()) return;
         setWorking(true);
         const w = gh.where!;
         try {
             const at = folderAt(w.sessionId);
-            if (trust) await at.link.call("projects.trust", { path: trust, trust: true });
             const made = demo ? { path: w.cwd, branch: "", issue: { number: n(), title: issue().title, url: issue().url } } : await issueWorktree(n());
             const there = made.reused ? app.sessions.filter((s) => s.cwd === made.path && !s.archived && onFolderMachine(s)).sort((a, b) => b.updatedAt - a.updatedAt)[0] : undefined;
             if (there) {
@@ -188,10 +187,11 @@ function Loaded(p: { issue: GhIssueDetail }) {
                 requestComposerFocus();
             } else await startIn(made, at, issue().author);
         } catch (e) {
-            // The repository's folder isn't trusted (Git runs its configured programs): trusted first, then again. (However the refusal
-            // came: the page's calls hand on a plain failure, the window's own an RpcError.)
+            // Git can't run in the folder it names until it's trusted: trusted (the prompt does it), then again; once a
+            // folder (refused again, it's said). (However the refusal came: the page's calls hand on a plain failure, the
+            // window's own an RpcError.)
             const f = failureOf(e);
-            if (f.code === "needs_trust" && f.folder && !trust) askTrust(f.folder, () => void workOn(f.folder));
+            if (f.code === "needs_trust" && f.folder && f.folder !== asked) askTrust(f.folder, () => void workOn(f.folder), f.message);
             else toast(f.message, "error");
         } finally {
             setWorking(false);
