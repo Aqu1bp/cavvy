@@ -1127,6 +1127,11 @@ export interface SessionSummary {
     stopped?: true;
     /** It woke from a snooze and hasn't been opened since. */
     woke?: true;
+    /**
+     * It was at work (or waiting on the user) when its machine was last heard from, and that machine can't be heard
+     * now: being reached again, or not. What it does meanwhile isn't known (`status` says idle).
+     */
+    away?: "reconnecting" | "offline";
     /** Never settled by itself (Settings → General, "Settle idle sessions after"). */
     neverSettle?: true;
     /** The model it last used ("provider:id"). */

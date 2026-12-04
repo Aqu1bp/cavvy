@@ -8,7 +8,7 @@ import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as order from "../gui/src/lib/session-order";
 import * as format from "../gui/src/lib/format";
 import { rowMenuKey } from "../gui/src/lib/menu";
-import { sessionStatus } from "../gui/src/lib/session-status";
+import { awayOf, sessionStatus } from "../gui/src/lib/session-status";
 import * as rail from "../gui/src/lib/rail";
 import * as railSelect from "../gui/src/lib/rail-select";
 import { updateView } from "../gui/src/lib/app-update";
@@ -76,10 +76,10 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
         presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled)
         .replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
-    const icons = Object.fromEntries(["Archive", "ArchiveRestore", "Check", "CheckCheck", "ChevronRight", "ChevronsDownUp", "ChevronsUpDown", "CircleAlert", "Download", "Folder", "FolderOpen", "FolderPlus", "Hand", "Layers", "ListFilter", "MessageSquareText", "MoreHorizontal", "PanelLeft", "PanelLeftClose", "Pencil", "Pin", "PinOff", "Plus", "Search", "Settings", "Square", "SquarePen", "Trash2", "Undo2", "X", "ProviderIcon", "Logo", "Spinner", "ModelStack"].map((name) => [name, () => null]));
+    const icons = Object.fromEntries(["Archive", "ArchiveRestore", "Check", "CheckCheck", "ChevronRight", "ChevronsDownUp", "ChevronsUpDown", "CircleAlert", "Download", "Folder", "FolderOpen", "FolderPlus", "Hand", "Layers", "ListFilter", "MessageSquareText", "MoreHorizontal", "PanelLeft", "PanelLeftClose", "Pencil", "Pin", "PinOff", "Plus", "Search", "Settings", "Square", "SquarePen", "Trash2", "Undo2", "Unplug", "X", "ProviderIcon", "Logo", "Spinner", "ModelStack"].map((name) => [name, () => null]));
     const extras: { ids: readonly string[]; plan?: railSelect.BulkPlan; clear?: () => void }[] = [];
     const RowExtras = Object.assign((p: (typeof extras)[number]) => (extras.push(p), null), { preload() {} });
-    const scope = { renderer, RowExtras, ...solid, ...order, ...format, ...rail, ...railSelect, ...icons, sessionStatus, rowMenuKey, updateView, modelName: (ref: string) => ref, runModelName: (r: { modelName: string }) => r.modelName, createUpdateAction: () => ({ request() {}, pending: () => false, Confirm: () => null }), app, prefs,
+    const scope = { renderer, RowExtras, ...solid, ...order, ...format, ...rail, ...railSelect, ...icons, awayOf, sessionStatus, rowMenuKey, updateView, modelName: (ref: string) => ref, runModelName: (r: { modelName: string }) => r.modelName, createUpdateAction: () => ({ request() {}, pending: () => false, Confirm: () => null }), app, prefs,
         railSelection, setRailSelection, actionOf: o.actionOf ?? (() => undefined),
         settleSessions: bulk.settle, archiveSessions: bulk.archive, deleteSessions: bulk.deleteSessions,
         // Count work against layout keys, rather than timing a machine-dependent render.
@@ -847,5 +847,30 @@ test("selection and folds: a Shift-click range skips a folded project's rows; fo
         expect(f.railSelection().ids).toEqual(order.filter((id) => Number(id) % 3 !== 1));
         heading(f, "/p/2").props.onClick();
         expect(f.railSelection().ids).toEqual(order.filter((id) => Number(id) % 3 === 0));
+    } finally { f.dispose(); }
+});
+
+test("a row whose machine can't be heard from says so, not what it last did; one that was idle stays as it was", () => {
+    const f = fixture(4);
+    const text = (n: any) => f.descendants(n).map((c) => c.text ?? (typeof c.content === "string" || typeof c.content === "number" ? c.content : "")).join("");
+    const row = (id: string) => f.nodes.findLast((n) => n.props.class?.startsWith?.("srow") && n.props["data-session-id"] === id);
+    try {
+        // A server's session, as this computer's Cavvy holds it while the server is being reached again, then not.
+        f.update("1", { machine: "box", away: "reconnecting" });
+        expect(row("1").props["data-status"]).toBe("away");
+        expect(text(row("1"))).toContain("Reconnecting");
+        f.update("1", { away: "offline" });
+        expect(text(row("1"))).toContain("Offline");
+        f.update("1", { away: undefined, status: "running" });
+        expect(row("1").props["data-status"]).toBe("working");
+        // The window's own, while the window's connection to its machine is down.
+        f.update("2", { status: "running" });
+        expect(row("2").props["data-status"]).toBe("working");
+        f.setConn("reconnecting");
+        expect(row("2").props["data-status"]).toBe("away");
+        expect(text(row("2"))).toContain("Reconnecting");
+        expect(row("3").props["data-status"]).not.toBe("away");
+        f.setConn("open");
+        expect(row("2").props["data-status"]).toBe("working");
     } finally { f.dispose(); }
 });

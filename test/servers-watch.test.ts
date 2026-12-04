@@ -554,3 +554,45 @@ test("a Cavvy from before sessions.lists is asked for each list, and every chang
     await until("both lists", () => watch.overview().sessions.some((s) => s.id === "old"));
     expect(watch.overview().sessions.find((s) => s.id === "began")?.status).toBe("running");
 });
+
+test("a session at work when its server went away is said to be away: being reached again, then not, and as it is once it's back", async () => {
+    const row = (id: string, o: object = {}) => ({ id, title: id, cwd: "/srv/app", projectName: "app", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, archived: false, settled: false, live: true, status: "idle", ...o });
+    let up = true;
+    let listing = [row("busy", { status: "running" }), row("asks", { status: "waiting", waitingKind: "permission" }), row("quiet")];
+    const sockets = new Set<{ close(): void }>();
+    const srv = Bun.serve({
+        port: 0,
+        fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
+        websocket: {
+            open: (ws) => void sockets.add(ws),
+            close: (ws) => void sockets.delete(ws),
+            message(ws, raw) {
+                const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") ws.send(JSON.stringify({ id: m.id, result: { sessions: listing, archived: [], seq: 0 } }));
+            },
+        },
+    });
+    let kept: unknown;
+    const watch = new MachineWatch("box", { reach: async () => (up ? { status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" } : ({ status: "failed", problem: { message: "no route" } } as never)), changed: () => {}, notice: () => {}, retryMs: [200], kept: { read: () => undefined, write: (s) => void (kept = s) } });
+    stops.push(() => (watch.stop(), void srv.stop(true)));
+    watch.start();
+    const away = () => Object.fromEntries(watch.overview().sessions.map((s) => [s.id, [s.status, s.away]]));
+    await until("the list", () => watch.overview().state === "connected");
+    expect(away()).toEqual({ busy: ["running", undefined], asks: ["waiting", undefined], quiet: ["idle", undefined] });
+    // The connection drops: being reached again.
+    up = false;
+    for (const ws of sockets) ws.close();
+    await until("reaching it again", () => watch.overview().state === "connecting");
+    expect(away()).toEqual({ busy: ["idle", "reconnecting"], asks: ["idle", "reconnecting"], quiet: ["idle", undefined] });
+    // It can't be reached.
+    await until("it can't be reached", () => watch.overview().state === "unreachable");
+    expect(away()).toEqual({ busy: ["idle", "offline"], asks: ["idle", "offline"], quiet: ["idle", undefined] });
+    // Written down as away, so the next launch says so too.
+    await until("written down", () => Array.isArray(kept) && (kept as { away?: string }[]).some((s) => s.away));
+    expect(Object.fromEntries((kept as { id: string; away?: string }[]).map((s) => [s.id, s.away]))).toEqual({ busy: "offline", asks: "offline", quiet: undefined });
+    // Back: as the server says now.
+    listing = [row("busy"), row("asks"), row("quiet")];
+    up = true;
+    await until("back", () => watch.overview().state === "connected", 15_000);
+    expect(away()).toEqual({ busy: ["idle", undefined], asks: ["idle", undefined], quiet: ["idle", undefined] });
+});

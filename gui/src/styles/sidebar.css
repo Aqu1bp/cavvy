@@ -564,7 +564,8 @@
     color: var(--red);
 }
 
-.status-icon[data-status="stopped"] {
+.status-icon[data-status="stopped"],
+.status-icon[data-status="away"] {
     color: var(--text-3);
 }
 

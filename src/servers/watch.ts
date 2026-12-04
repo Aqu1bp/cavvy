@@ -159,6 +159,8 @@ export function heardSession(v: unknown): SessionSummary | undefined {
         live: s.live === true,
         ...(typeof s.snoozedUntil === "number" && Number.isFinite(s.snoozedUntil) ? { snoozedUntil: s.snoozedUntil } : {}),
         ...(s.woke === true ? { woke: true as const } : {}),
+        // As kept here (MachineWatch.resting), read back.
+        ...(s.away === "reconnecting" || s.away === "offline" ? { away: s.away } : {}),
         ...(s.neverSettle === true ? { neverSettle: true as const } : {}),
         ...(typeof s.model === "string" && s.model ? { model: cut(s.model, 100) } : {}),
         ...(status === "waiting" && (s.waitingKind === "permission" || s.waitingKind === "question" || s.waitingKind === "plan" || s.waitingKind === "secret" || s.waitingKind === "signin" || s.waitingKind === "confirm") ? { waitingKind: s.waitingKind } : {}),
@@ -245,9 +247,15 @@ export class MachineWatch {
         void this.attempt(false);
     }
 
-    /** A session as kept: none at work (what it was doing isn't known until the server says). */
-    private resting(s: SessionSummary): SessionSummary {
-        return s.status === "idle" && !s.live ? s : { ...s, status: "idle", live: false, waitingKind: undefined, turnStartedAt: undefined };
+    /**
+     * A session as kept: none at work (what it was doing isn't known until the server says), and one that was, or
+     * waited on the user, `away`: the server is being reached again, or not.
+     */
+    private resting(s: SessionSummary, away: NonNullable<SessionSummary["away"]> = "offline"): SessionSummary {
+        const was = s.status === "running" || s.status === "waiting" || s.away !== undefined;
+        if (s.status === "idle" && !s.live && s.away === (was ? away : undefined)) return s;
+        const { away: _was, ...rest } = s;
+        return { ...rest, status: "idle", live: false, waitingKind: undefined, turnStartedAt: undefined, ...(was ? { away } : {}) };
     }
 
     /** Its sessions written down a moment after they change: one write for a burst of changes. */
@@ -407,8 +415,9 @@ export class MachineWatch {
         // With the changes made here that the server doesn't have yet.
         let s = heard;
         for (const c of this.pending) if (c.params.id === s.id) s = changed(s, c);
-        // While it isn't heard from, what it last said of a session at work would be a ring for news that isn't coming.
-        if (this.state !== "connected" && this.state !== "connecting") return this.resting(s);
+        // While it isn't heard from, what it last said of a session at work would be a ring for news that isn't coming:
+        // the row says it's away. Being reached again (or for the first time since this Cavvy started): "reconnecting".
+        if (this.state !== "connected") return this.resting(s, this.state === "connecting" ? "reconnecting" : "offline");
         // Waiting, though the server doesn't know it: it's this machine that asks.
         return this.asking.has(s.id) && s.status !== "waiting" ? { ...s, status: "waiting", waitingKind: "permission" } : s;
     }
