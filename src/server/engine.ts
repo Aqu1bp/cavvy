@@ -3241,7 +3241,11 @@ export class Engine {
             };
             // Its branch goes too, only while it's still where it started (deleteBranchAtBase): nothing on it to lose, pushed or not.
             const untouched = unused ? await this.unusedWorktree(id, cwd, found).catch(() => undefined) : undefined;
-            if (unused === "if" && !untouched) return done(false, "Its worktree may hold work, so it stays.", "not_unused");
+            if (unused === "if" && !untouched) {
+                // What keeps any worktree, said as such; else it may hold work.
+                const keep = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: false });
+                return keep ? done(false, keep.reason, keep.code) : done(false, "Its worktree may hold work, so it stays.", "not_unused");
+            }
             if (unused && !untouched) throw new RpcError("Something changed in this session's worktree.", "not_unused");
             // Removing it forgets that its trust is its own: kept with it, for when it's made again.
             const ownTrust = untouched && trustIsOwn(wt) ? { ownTrust: true as const } : {};
