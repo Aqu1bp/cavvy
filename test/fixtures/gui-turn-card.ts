@@ -15,7 +15,8 @@ let answer: CardCase["view"];
 const opened: string[] = [];
 const arg = (a: unknown) => (a === undefined ? "-" : String(a));
 const said = (what: string) => (...args: unknown[]) => void opened.push(`${what}(${args.map(arg).join(", ").replace(/(, -)+$/, "")})`);
-const fetchGitChanges = async (...args: unknown[]) => ({ turnId: args[4], ...answer });
+// No answer for the case: the call waits, as one still on its way does.
+const fetchGitChanges = (...args: unknown[]) => (answer ? Promise.resolve({ turnId: args[4], ...answer }) : new Promise(() => {}));
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
     RenderBoundary: boundary(), fetchGitChanges, plural, basename, tildify,
@@ -38,8 +39,9 @@ const stat = (n?: Node) => (n ? text(n) || undefined : undefined);
 function summary(root: Node): CardSummary {
     const card = one(root, "chg");
     if (!card) return undefined;
-    const head = one(card, "chg-head")!;
-    const s: NonNullable<CardSummary> = { title: text(one(head, "chg-title")!), review: !!button(head, "Review changes"), notes: by(card, "chg-note").map((n) => text(n) + (n.props.title ? ` (${n.props.title})` : "")) };
+    // A card of notes only has no head: its title is "".
+    const head = one(card, "chg-head") ?? node("x");
+    const s: NonNullable<CardSummary> = { title: text(one(head, "chg-title") ?? node("x")), review: !!button(head, "Review changes"), notes: by(card, "chg-note").map((n) => text(n) + (n.props.title ? ` (${n.props.title})` : "")) };
     const sub = by(head, "chg-sub").map(text);
     if (sub.length) s.sub = sub;
     const headStat = stat(all(head).find((n) => n.tag === "stat"));

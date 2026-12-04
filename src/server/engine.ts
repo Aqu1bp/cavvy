@@ -79,7 +79,7 @@ import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
-import { commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
+import { appOnly, claudeProjectCommands, commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -920,17 +920,20 @@ export class Engine {
     }
 
     /**
-     * What the agent CLI last listed for the folder; with none, what it listed for another worktree of the same
-     * repository (Home's folder, when its sessions each work in a worktree of their own).
+     * What the agent CLI last listed for the folder; with none and `others`, what it listed for another worktree of the
+     * same repository (Home's folder, when its sessions each work in a worktree of their own), less the apps' own
+     * names (one there is a command of that worktree's). `others` only to say whether anyone runs a command: how one
+     * runs goes by the folder's own list.
      */
-    cliCommands(provider: string | undefined, cwd: string): ReadonlySet<string> | undefined {
+    cliCommands(provider: string | undefined, cwd: string, others = false): ReadonlySet<string> | undefined {
         if (!provider) return undefined;
         const folder = realFolder(cwd);
         const own = this.cliCommandNames.get(`${provider}:${folder}`);
-        if (own) return own;
+        if (own || !others) return own;
         const repo = repositoryOf(folder);
         const sibling = repo && this.cliCommandsInRepo.get(`${provider}:${repo}`);
-        return sibling ? this.cliCommandNames.get(sibling) : undefined;
+        const listed = sibling ? this.cliCommandNames.get(sibling) : undefined;
+        return listed && new Set([...listed].filter((n) => !appOnly(n)));
     }
 
     /** What Claude Code listed predates a plugin change: it runs the plugins' commands now enabled too. */
@@ -954,7 +957,9 @@ export class Engine {
             commands: ws?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)),
             skills: ws?.freshSkills() ?? this.homeSkills(cwd),
             prompts: name.startsWith("mcp__") ? (ws?.mcp.promptCommands() ?? []).map((p) => p.command) : [],
-            cli: this.cliCommands(provider, cwd),
+            cli: this.cliCommands(provider, cwd, true),
+            // Its own, which another worktree's list may not have.
+            ...(baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? { local: claudeProjectCommands(realFolder(cwd)) } : {}),
         });
     }
 
@@ -1081,7 +1086,10 @@ export class Engine {
         const back = toWire(attachments);
         const ev: Extract<ServerEvent, { type: "draft" }> = { type: "draft", sessionId: rt.id, text, ...back, ...(after ? { after: true as const } : {}) };
         const open = [...this.clients].filter((c) => c.subs.has(rt.id));
-        const kept = keep && (text.trim() || back.images?.length || back.files?.length) && !open.some((c) => !keepsDrafts(c)) ? { ...ev, draftId: randomUUID() } : undefined;
+        // One over the limit by itself is only sent, as to a client that didn't ask: it would push out every other.
+        // A side chat being discarded, or gone: nothing of it is kept (a command of its can end after it's let go of).
+        const gone = this.discarding.has(rt.id) || (rt.side !== undefined && this.runtimes.get(rt.id) !== rt);
+        const kept = keep && !gone && (text.trim() || back.images?.length || back.files?.length) && !open.some((c) => !keepsDrafts(c)) && draftChars(ev) <= MAX_KEPT_DRAFT_CHARS ? { ...ev, draftId: randomUUID() } : undefined;
         for (const c of open) c.send(kept && keepsDrafts(c) ? kept : ev);
         if (!kept) return;
         this.keptDrafts.push(kept);
@@ -1095,6 +1103,8 @@ export class Engine {
      * saved: a restart loses them, as it loses what was queued.
      */
     private keptDrafts: (Extract<ServerEvent, { type: "draft" }> & { draftId: string })[] = [];
+    /** Side chats being discarded: what their stop hands back goes with them, never kept. */
+    private discarding = new Set<string>();
 
     private forgetKeptDrafts(id: string) {
         if (this.keptDrafts.some((d) => d.sessionId === id)) this.keptDrafts = this.keptDrafts.filter((d) => d.sessionId !== id);
@@ -2045,9 +2055,14 @@ export class Engine {
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
         for (const c of this.clients) if (c.subs.delete(rt.id)) c.send({ type: "sessions.remove", id: rt.id });
         this.forgetKeptDrafts(rt.id);
-        if (this.runtimes.get(rt.id) === rt) {
-            rt.interrupt();
-            await this.unload(rt);
+        this.discarding.add(rt.id);
+        try {
+            if (this.runtimes.get(rt.id) === rt) {
+                rt.interrupt();
+                await this.unload(rt);
+            }
+        } finally {
+            this.discarding.delete(rt.id);
         }
         keepSideChatLinks(sideChatDir(rt.id));
         rmSync(sideChatDir(rt.id), { recursive: true, force: true });
@@ -4712,7 +4727,9 @@ export class Engine {
         const name = provider ? (getProvider(provider)?.name ?? provider) : "";
         // All Codex reports are its skills (skills/list), for the $ menu too.
         const skill = baseCli(provider) === "codex";
-        const cli = [...(this.cliCommands(provider, cwd) ?? [])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
+        // Before Claude Code lists the folder's commands: another worktree's, and the folder's own (.claude/commands).
+        const local = baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? claudeProjectCommands(realFolder(cwd)) : [];
+        const cli = [...new Set([...(this.cliCommands(provider, cwd, true) ?? []), ...local])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
         return [...builtin, ...custom, ...skills, ...prompts, ...cli];
     }
 
@@ -5037,6 +5054,9 @@ export class Engine {
                 // back after a drop (since) is sent it in what it missed (resume), and would have it twice otherwise.
                 if (loaded) rt.flush();
                 this.watch(client, rt.id);
+                // Handed back while no window had it to take: once more, to one that keeps drafts, until one takes it.
+                // Now, as it's watched: one handed back while it loads comes after.
+                if (keepsDrafts(client)) for (const d of this.keptDrafts) if (d.sessionId === rt.id) client.send(d);
                 if (!loaded) {
                     let timer: ReturnType<typeof setTimeout> | undefined;
                     await Promise.race([rt.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
@@ -5050,8 +5070,6 @@ export class Engine {
                 // A refused first prompt kept for it goes back in its composer, in a window that wasn't sent it yet.
                 const kept = this.taskDraftFor(rt, client, Boolean(resumed));
                 if (kept !== undefined) client.send({ type: "draft", sessionId: rt.id, text: kept });
-                // Handed back while no window had it to take: once more, to one that keeps drafts, until one takes it.
-                if (keepsDrafts(client)) for (const d of this.keptDrafts) if (d.sessionId === rt.id) client.send(d);
                 if (resumed) return resumed;
                 // Its earlier turns waited for only when what's asked for reaches them (a first open builds them after).
                 const last = typeof p.last === "number" && Number.isInteger(p.last) && p.last >= 0 ? p.last : undefined;

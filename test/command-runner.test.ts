@@ -137,8 +137,12 @@ describe("commands only an app runs", () => {
         const engine = new Engine({ listModels });
         try {
             const c = client(engine);
-            // Before Claude Code has listed its commands for the folder: it resolves them itself.
+            // Before Claude Code has listed its commands for the folder: it resolves them itself, but for an app's
+            // own it hasn't.
             await expect(engine.handle(c, "commands.list", { cwd: dir, provider: "claude-code", command: "context" })).resolves.toBeArray();
+            const before = starts();
+            await expect(engine.handle(c, "session.create", { cwd: dir, model: "claude-code:default", text: "/settings" })).rejects.toMatchObject(unknown("settings"));
+            expect(starts()).toBe(before);
             const first = (await engine.handle(c, "session.create", { cwd: dir, model: "claude-code:default", text: "/context" })) as SessionSnapshot;
             expect(first.turns[0]!.prompt?.text).toBe("/context");
             const rt = engine.runtimes.get(first.state.id)!;
@@ -232,6 +236,38 @@ describe("worktrees of one repository", () => {
             await engine.stop();
         }
     }, 60_000);
+
+    test("one with Claude Code commands of its own (.claude/commands) has them beside another worktree's list, and how a command runs goes by its own", async () => {
+        const { main, worktree } = repo();
+        const engine = new Engine({ listModels });
+        try {
+            const c = client(engine);
+            engine.cliCommandsReported("claude-code", worktree, ["code-review"]);
+            mkdirSync(join(main, ".claude", "commands"), { recursive: true });
+            writeFileSync(join(main, ".claude", "commands", "ship.md"), "Ship it.\n");
+            const menu = (await engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })) as CommandInfo[];
+            expect(menu.map((x) => x.name)).toEqual(expect.arrayContaining(["ship", "code-review"]));
+            // A typo is still one there.
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "frobnicate" })).rejects.toMatchObject(unknown("frobnicate"));
+            // An app's name is the folder's command only where it has one: another worktree's /settings isn't this one's.
+            engine.cliCommandsReported("claude-code", worktree, ["code-review", "settings"]);
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "settings" })).rejects.toMatchObject(unknown("settings"));
+            writeFileSync(join(main, ".claude", "commands", "settings.md"), "Mine.\n");
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "settings" })).resolves.toBeArray();
+            // Before any list at all, too.
+            const fresh = repo();
+            mkdirSync(join(fresh.main, ".claude", "commands"), { recursive: true });
+            writeFileSync(join(fresh.main, ".claude", "commands", "settings.md"), "Mine.\n");
+            await expect(engine.handle(c, "commands.list", { cwd: fresh.main, provider: "claude-code", command: "settings" })).resolves.toBeArray();
+            await expect(engine.handle(c, "commands.list", { cwd: fresh.worktree, provider: "claude-code", command: "settings" })).rejects.toMatchObject(unknown("settings"));
+            rmSync(join(main, ".claude"), { recursive: true });
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })).rejects.toMatchObject(unknown("ship"));
+            // A session there runs commands by what its CLI lists there, none yet.
+            expect(engine.cliCommands("claude-code", main)).toBeUndefined();
+        } finally {
+            await engine.stop();
+        }
+    });
 
     test("a folder's own list comes first; the other way round too", async () => {
         const { main, worktree } = repo();

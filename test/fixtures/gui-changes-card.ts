@@ -21,6 +21,10 @@ let alsoHere: unknown[] | undefined;
 let setAside: string | undefined;
 let extraNotes: string[] | undefined;
 let fileList: unknown[] | undefined;
+/** The snapshot read every file the turn's edits wrote (GitChangesInfo.editsSeen). */
+let editsSeen: true | undefined;
+/** Holds the server's answers back until it settles. */
+let hold: Promise<void> | undefined;
 const [handleVersion, setHandleVersion] = solid.createSignal(0);
 const [handleEpoch, setHandleEpoch] = solid.createSignal<string | undefined>("e1");
 const [gitRefreshGen, setGitRefreshGen] = solid.createSignal(0);
@@ -30,8 +34,9 @@ const worktreeReviews: unknown[][] = [];
 const hunk = { header: "@@ -1,1 +1,1 @@", oldStart: 1, newStart: 4, lines: [{ kind: "add", text: "x", newLine: 4 }] };
 const fetchGitChanges = async (...args: unknown[]) => {
     calls.push(args);
+    await hold;
     if (fail) return { repo: true, turnId: args[4], error: "git failed", files: [] };
-    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: extraNotes ?? (incomplete ? ["Couldn't read the snapshot."] : []), setAside, more: 0, places, others: alsoHere, files: fileList ?? (ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : []) };
+    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: extraNotes ?? (incomplete ? ["Couldn't read the snapshot."] : []), setAside, more: 0, places, others: alsoHere, editsSeen, files: fileList ?? (ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : []) };
 };
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
@@ -203,6 +208,40 @@ test("a snapshot that found none of the turn's edits (Git ignores the file) show
     expect(button(card.root, "Review changes")).toBeUndefined();
     card.dispose();
     ownFiles = true;
+});
+
+// An agent edited a file and then put it back: the card said "1 changed file +2 −2" though the turn changed nothing.
+test("edits the snapshot read and found nothing of (an edit and its undo): no card", async () => {
+    calls.length = 0;
+    ownFiles = false;
+    editsSeen = true;
+    const edit = (id: string) => ({ t: "tool", id, status: "ok", diff: { path: "/p/src/a.ts", status: "modified", added: 1, removed: 1, hunks: [hunk] } });
+    const card = mount(53, "s1", { blocks: [edit("c1"), edit("c2")] });
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(text(card.root)).toBe("");
+    card.dispose();
+    editsSeen = undefined;
+    ownFiles = true;
+});
+
+// Drawn from the edits while the answer was on its way, an edit and its undo's card came and went.
+test("a turn's card waits for its snapshot's answer: no card before it, the answer's files after", async () => {
+    calls.length = 0;
+    let answer!: () => void;
+    hold = new Promise((r) => (answer = r));
+    const edit = { t: "tool", id: "c1", status: "ok", diff: { path: "/p/src/a.ts", status: "modified", added: 9, removed: 9, hunks: [hunk] } };
+    const card = mount(56, "s1", { blocks: [edit] });
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(text(card.root)).toBe("");
+    answer();
+    hold = undefined;
+    await settle();
+    expect(text(card.root)).toContain("1 changed file");
+    expect(text(card.root)).toContain("+3");
+    expect(text(card.root)).not.toContain("+9");
+    card.dispose();
 });
 
 // A Claude Code turn in Plan mode writes its plan under its own home and nothing in the project: the card listed the
