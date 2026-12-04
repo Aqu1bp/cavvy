@@ -1027,7 +1027,7 @@ export class Engine {
         const ev: Extract<ServerEvent, { type: "draft" }> = { type: "draft", sessionId: rt.id, text, ...back, ...(after ? { after: true as const } : {}) };
         const open = [...this.clients].filter((c) => c.subs.has(rt.id));
         // One over the limit by itself is only sent, as to a client that didn't ask: it would push out every other.
-        const kept = keep && (text.trim() || back.images?.length || back.files?.length) && !open.some((c) => !keepsDrafts(c)) && draftChars(ev) <= MAX_KEPT_DRAFT_CHARS ? { ...ev, draftId: randomUUID() } : undefined;
+        const kept = keep && !this.discarding.has(rt.id) && (text.trim() || back.images?.length || back.files?.length) && !open.some((c) => !keepsDrafts(c)) && draftChars(ev) <= MAX_KEPT_DRAFT_CHARS ? { ...ev, draftId: randomUUID() } : undefined;
         for (const c of open) c.send(kept && keepsDrafts(c) ? kept : ev);
         if (!kept) return;
         this.keptDrafts.push(kept);
@@ -1041,6 +1041,8 @@ export class Engine {
      * saved: a restart loses them, as it loses what was queued.
      */
     private keptDrafts: (Extract<ServerEvent, { type: "draft" }> & { draftId: string })[] = [];
+    /** Side chats being discarded: what their stop hands back goes with them, never kept. */
+    private discarding = new Set<string>();
 
     private forgetKeptDrafts(id: string) {
         if (this.keptDrafts.some((d) => d.sessionId === id)) this.keptDrafts = this.keptDrafts.filter((d) => d.sessionId !== id);
@@ -1938,12 +1940,16 @@ export class Engine {
         const parent = this.runtimes.get(rt.side.of);
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
         for (const c of this.clients) if (c.subs.delete(rt.id)) c.send({ type: "sessions.remove", id: rt.id });
-        if (this.runtimes.get(rt.id) === rt) {
-            rt.interrupt();
-            await this.unload(rt);
-        }
-        // After the stop: what it hands back goes with the chat too.
         this.forgetKeptDrafts(rt.id);
+        this.discarding.add(rt.id);
+        try {
+            if (this.runtimes.get(rt.id) === rt) {
+                rt.interrupt();
+                await this.unload(rt);
+            }
+        } finally {
+            this.discarding.delete(rt.id);
+        }
         keepSideChatLinks(sideChatDir(rt.id));
         rmSync(sideChatDir(rt.id), { recursive: true, force: true });
         // What was attached to its messages, saved in the project.
