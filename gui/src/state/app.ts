@@ -362,10 +362,11 @@ function tellShown() {
     const shown = id === undefined ? [] : [id, ...onScreen.beside().filter((x) => x !== id)];
     // One not linked yet is the window's only if it's on the window's machine.
     const on = (link: Rpc) => shown.find((x) => (away.get(x) ?? ((machineOf(x) ?? "") === (machine ?? "") ? rpc : undefined)) === link);
-    // And whether it can be read: not under Settings, its transcript in. Only then is it seen, for every window.
+    // And whether it can be read: not under Settings, its transcript in and on screen (not still opening). Only then
+    // is it seen, for every window.
     const tell = (link: Rpc) => {
         const id = on(link);
-        void link.call("session.shown", { id, ...(id ? { seen: !settingsTab() && handles.get(id)?.ready() === true } : {}) }).catch(() => undefined);
+        void link.call("session.shown", { id, ...(id ? { seen: !settingsTab() && app.opening?.id !== id && handles.get(id)?.ready() === true } : {}) }).catch(() => undefined);
     };
     if (app.conn === "open") tell(rpc);
     for (const link of new Set([...allLinks(), ...away.values()])) if (link.state === "open") tell(link);
@@ -2156,10 +2157,11 @@ export function start() {
     shownNow = () => (hidden() ? undefined : app.activeId);
     createRoot(() => createEffect(() => {
         const id = shownNow();
-        // Whether it can be read changes as Settings covers it and as its transcript comes.
+        // Whether each on screen can be read changes as Settings covers it and as its transcript comes and shows.
         settingsTab();
         handleVersion();
-        if (id) handles.get(id)?.ready();
+        void app.opening?.id;
+        if (id) for (const x of [id, ...onScreen.beside()]) handles.get(x)?.ready();
         onScreen.beside();
         // Each connection that's open hears it, the window's own or not (tellShown checks each). Only on these changes:
         // not each time a row it looks a machine up in changes.
