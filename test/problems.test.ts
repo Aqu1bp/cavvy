@@ -6,15 +6,21 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs
 import { homedir } from "os";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
+import { secretsSnapshot } from "./helpers/secrets";
 
 const iso = isolate();
+// What its tests register (a server's token, problemsReady's) goes with the file: bun runs the next one in this process.
+const restoreSecrets = await secretsSnapshot();
 const { errorProblem, formatProblems, groupProblems, parseProblems, ProblemLog, problemsFile, readProblems, sessionHash } = await import("../src/util/problems");
 const { scrub, whole } = await import("../src/util/scrub");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { startServer } = await import("../src/server/server");
 import type { ProblemEntry, Problem } from "../src/util/problems";
 
-afterAll(() => iso.cleanup());
+afterAll(() => {
+    restoreSecrets();
+    iso.cleanup();
+});
 
 const KEY = `sk-ant-api03-${"k".repeat(40)}`;
 const REPO = join(import.meta.dir, "..");
@@ -503,8 +509,6 @@ describe("the desktop app's own process", () => {
             expect(printed[0]).toBe("[cavvy] the server keeps stopping; not restarting it again");
         } finally {
             console.error = error;
-            // problemsReady keeps the token out of what's written for as long as the process runs: not the next file's.
-            unregisterSecret("f".repeat(64));
             if (was === undefined) delete process.env.CAVVY_HOME;
             else process.env.CAVVY_HOME = was;
         }
