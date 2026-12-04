@@ -5,7 +5,7 @@
 
 import type { SessionSummary, WorkingIn, WorktreeAgent } from "@shared/protocol";
 import { normalPath, worktreeOf } from "@shared/worktree-agents";
-import type { ReviewScope } from "../state/changes";
+import type { ReviewScope } from "./review-scope";
 import { plural } from "./format";
 
 export interface WorktreeWork {

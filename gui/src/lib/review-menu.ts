@@ -1,7 +1,7 @@
 // The diff reader's view menu (components/ReviewPane): what it offers and calls each view. Apart from
 // review-stack.ts, which the app loads at once: this comes with the reader.
 
-import type { ReviewScope } from "../state/changes";
+import type { ReviewScope } from "./review-scope";
 import { shownFor } from "./review-stack";
 import type { ReviewPlace } from "./worktree-work";
 
