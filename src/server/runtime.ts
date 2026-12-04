@@ -548,6 +548,8 @@ export function modelSummary(m: ModelInfo): ModelSummary {
 /** What a session made in a worktree of its own is told, with every model: the worktree starts on no branch. */
 export const OWN_WORKTREE_NOTE = "This session works in a git worktree made for it, which starts on no branch (a detached HEAD). Before your first commit, create a branch named for what the change does (`git switch -c <name>`), not after the worktree's folder (named from the first message), following the repository's conventions for branch names if it has any.";
 
+const BYPASS_OFF = "Bypass mode is off. Start the GUI with --dangerously-skip-permissions, or set permissions.allowBypass in your user settings, to enable it.";
+
 export class Runtime {
     readonly session: Session;
     /** The session's /goal (src/agent/goal.ts). */
@@ -2863,7 +2865,7 @@ export class Runtime {
     /** Returns false when the change was refused. */
     setMode(m: PermissionMode, opts: { fromAgent?: boolean } = {}): boolean {
         if (m === "bypassPermissions" && this.mode !== m && !this.bypassAllowed()) {
-            this.notice("Bypass mode is off. Start the GUI with --dangerously-skip-permissions, or set permissions.allowBypass in your user settings, to enable it.", "error");
+            this.notice(BYPASS_OFF, "error");
             return false;
         }
         const from = this.mode;
@@ -4400,6 +4402,12 @@ export class Runtime {
             return { approved: false, feedback: r?.kind === "plan" ? r.feedback : undefined, handoff: true };
         }
         if (r?.kind !== "plan") return { approved: false };
+        // Bypass where it's off: on in Manual, as setMode would refuse it. Checked here, before a backend passes the
+        // mode on to its CLI.
+        if (r.approved && r.mode === "bypassPermissions" && !this.bypassAllowed()) {
+            this.notice(BYPASS_OFF, "error");
+            return { approved: true, mode: "default", feedback: r.feedback };
+        }
         return { approved: r.approved, mode: r.mode, feedback: r.feedback };
     }
 
