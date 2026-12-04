@@ -285,11 +285,11 @@ function ownWords(t: ToolBlock): Words | undefined {
             return s("app") ? { verb: "Screenshot", running: "Taking a screenshot of", arg: s("app") } : { verb: "Screenshot the app", running: "Taking a screenshot" };
         case "DesktopAct": {
             const a = s("action") ?? "";
-            const words: Record<string, [string, string]> = { ...ACTS, right_click: ["Right-click", "Right-clicking"], drag: ["Drag", "Dragging"], type: ["Type", "Typing"], wait: ["Wait for", "Waiting for"], menu: !s("path")?.trim() ? ["List menus", "Listing menus"] : t.output !== undefined && !/^Chose /.test(t.output) ? ["Read menu", "Reading menu"] : ["Choose", "Choosing"] };
+            const words: Record<string, [string, string]> = { ...ACTS, right_click: ["Right-click", "Right-clicking"], drag: ["Drag", "Dragging"], type: ["Type", "Typing"], wait: ["Wait for", "Waiting for"], menu: s("path")?.trim() ? ["Read menu", "Reading menu"] : ["List menus", "Listing menus"], choose: ["Choose", "Choosing"] };
             const [verb, running] = words[a] ?? ["Act in an app", "Acting in an app"];
             const keys = a === "press" && s("key") ? macKeys(s("key")!, Array.isArray(i.modifiers) ? (i.modifiers as unknown[]).map(String) : []) : undefined;
             // What it pressed, typed or waited for; else what it clicked, once it says ('Clicked "Bold" [e12].').
-            const arg = keys ?? (a === "menu" ? s("path")?.trim() || undefined : a === "type" || a === "wait" ? s("text")?.split("\n")[0] : /^(?:Clicked|Double-clicked|Right-clicked) (.+?)(?: \[e\d+\])?\.$/.exec(t.output?.split("\n", 1)[0] ?? "")?.[1]);
+            const arg = keys ?? (a === "menu" || a === "choose" ? s("path")?.trim() || undefined : a === "type" || a === "wait" ? s("text")?.split("\n")[0] : /^(?:Clicked|Double-clicked|Right-clicked) (.+?)(?: \[e\d+\])?\.$/.exec(t.output?.split("\n", 1)[0] ?? "")?.[1]);
             return { verb, running, arg };
         }
         case "BrowserAct":

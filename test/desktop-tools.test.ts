@@ -362,16 +362,8 @@ describe("what reaches the Mac", () => {
         const r = await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s));
         expect(r.content).toStartWith("Clicked 20,20. The app didn't confirm it: it may be showing a dialog.");
         expect(helper.sent("click")).toHaveLength(1);
-        // (An answer is for one call: these stay for the listing and the pick.)
-        const print = (c: Record<string, unknown>): Reply => ((helper.answers.menu = print), c.pick ? { picked: "Print…", unsure: true } : { items: [] });
-        helper.answers.menu = print;
-        expect((await DesktopActTool.run({ action: "menu", path: "File > Print" }, ctxWith(s))).content).toStartWith("Chose File > Print…. The app didn't confirm it: it may be showing a dialog.");
-        // A menu where a command was expected: nothing was chosen, and it isn't said to have been.
-        const recent = (c: Record<string, unknown>): Reply => ((helper.answers.menu = recent), c.pick ? { items: [{ title: "a.txt" }], title: "Open Recent" } : { items: [] });
-        helper.answers.menu = recent;
-        const menu = await DesktopActTool.run({ action: "menu", path: "File > Open Recent" }, ctxWith(s));
-        expect(helper.sent("menu").at(-1)).toMatchObject({ pick: true });
-        expect(menu).toMatchObject({ isError: true, content: "Not done: File > Open Recent is a menu now, not a command. List it with action=menu." });
+        helper.answers.menu = { picked: "Print…", unsure: true };
+        expect((await DesktopActTool.run({ action: "choose", path: "File > Print" }, ctxWith(s))).content).toStartWith("Chose File > Print…. The app didn't confirm it: it may be showing a dialog.");
     });
 
     test("the user using the very app an action in the background is in stops it, and that's said", async () => {
@@ -421,19 +413,31 @@ describe("what reaches the Mac", () => {
         expect(await DesktopActTool.run({ action: "press", key: "Tab", app: "Calculator" }, ctxWith(s))).toMatchObject({ isError: true, content: "Calculator isn't an app you may use: ask with DesktopControl action=request_access app=Calculator." });
     });
 
-    test("a menu is listed without opening it; a command is chosen by its item, and the app comes back as it is after", async () => {
+    test("a menu is listed without opening it, which is a read; a command is chosen by its item, and the app comes back as it is after", async () => {
         const s = await granted("TextEdit");
         const all = await DesktopActTool.run({ action: "menu" }, ctxWith(s));
         expect(all.content).toBe("TextEdit's menus:\n- File >\n- Edit >");
         const file = await DesktopActTool.run({ action: "menu", path: "File" }, ctxWith(s));
         expect(file.content).toBe("File in TextEdit:\n- New  ⌘N\n- Export >\n- Revert (disabled)");
+        // Listing a command chooses nothing, and says how to.
+        expect((await DesktopActTool.run({ action: "menu", path: "File > New" }, ctxWith(s))).content).toBe("File > New is a command in TextEdit, not a menu: choose it with action=choose.");
         expect(helper.sent("menu").every((c) => c.pick === undefined)).toBe(true);
-        const chose = await DesktopActTool.run({ action: "menu", path: "File > New" }, ctxWith(s));
+        // Reading asks nothing; choosing asks as an action does.
+        const c = new PermissionChecker(() => ({}) as any, W);
+        expect(c.check(DesktopActTool, { action: "menu", path: "File" }, "default", W).behavior).toBe("allow");
+        expect(c.check(DesktopActTool, { action: "menu", path: "File" }, "plan", W).behavior).toBe("allow");
+        expect(c.check(DesktopActTool, { action: "choose", path: "File > New" }, "default", W).behavior).toBe("ask");
+        expect(c.check(DesktopActTool, { action: "choose", path: "File > New" }, "plan", W).behavior).toBe("deny");
+        const chose = await DesktopActTool.run({ action: "choose", path: "File > New" }, ctxWith(s));
         expect(chose.content).toStartWith("Chose File > New.\n\nApps you may use: TextEdit.");
         expect(helper.sent("menu").at(-1)).toMatchObject({ pid: 100, pids: [100], path: ["File", "New"], pick: true });
-        expect(await DesktopActTool.preview!({ action: "menu", path: "File > New" }, ctxWith(s))).toEqual({ summary: "Choose File > New in TextEdit" });
+        expect(await DesktopActTool.preview!({ action: "choose", path: "File > New" }, ctxWith(s))).toEqual({ summary: "Choose File > New in TextEdit" });
+        expect(DesktopActTool.validate!({ action: "choose" } as any, ctxWith(s))).toBe("choose needs path, like File > Save");
         helper.answers.menu = { error: "Not done: there's no Nope in File.", code: "menu" };
-        expect(await DesktopActTool.run({ action: "menu", path: "File > Nope" }, ctxWith(s))).toMatchObject({ isError: true, content: "Not done: there's no Nope in File." });
+        expect(await DesktopActTool.run({ action: "choose", path: "File > Nope" }, ctxWith(s))).toMatchObject({ isError: true, content: "Not done: there's no Nope in File." });
+        // A menu where a command was meant: nothing is chosen, and what it holds is said.
+        helper.answers.menu = { items: [{ title: "PDF" }, { title: "Word" }], title: "Export" };
+        expect(await DesktopActTool.run({ action: "choose", path: "File > Export" }, ctxWith(s))).toMatchObject({ isError: true, content: "Not done: File > Export is a menu, not a command. It has:\n- PDF\n- Word" });
     });
 
     test("Esc stops an action under way: the helper is told to stop", async () => {

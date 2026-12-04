@@ -14,7 +14,7 @@ import { imageMarkdown, saveScreenshot } from "./browser-tools";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
 const CONTROLS = ["list", "request_access", "open"] as const;
-const ACTIONS = ["click", "double_click", "right_click", "drag", "scroll", "type", "press", "menu", "wait"] as const;
+const ACTIONS = ["click", "double_click", "right_click", "drag", "scroll", "type", "press", "menu", "choose", "wait"] as const;
 const DIRECTIONS = ["up", "down", "left", "right"] as const;
 
 export function desktopOf(ctx: Pick<ToolContext, "state">): DesktopSession {
@@ -158,14 +158,15 @@ interface ActInput {
 export const DesktopActTool: Tool<ActInput> = {
     name: "DesktopAct",
     category: "execute",
-    readOnly: (i) => i.action === "wait",
+    readOnly: (i) => i.action === "wait" || i.action === "menu",
     description: `Acts in an app you may use, in the background: the app stays where it is, and the user keeps their pointer and keyboard. action:
 - click, double_click, right_click: at ref (from a snapshot; preferred) or at x and y in screen points.
 - drag: from ref or x,y to toX,toY.
 - scroll: direction (up, down, left, right) by amount lines (default 5), at ref or x,y (default: the window's middle).
 - type: text into ref (a field), or where the app's focus is; clear replaces what's in it; submit then presses Enter.
 - press: a key such as Enter, Tab, Escape, ArrowDown, or a combination like Meta+S.
-- menu: path "File > Export" lists that menu, or chooses the command it ends at; path "" lists the menus.
+- menu: lists what's in a menu, by path like "File > Export" (no path: the menus), without opening it.
+- choose: the menu command at path, like "File > Export > PDF". The surest way to use an app's commands.
 - wait: for text to show (timeoutMs, default 10000); with no text, for the app to be still.
 Returns the app once it's still, as a new outline. If an action changed nothing, repeat it with front true: the app comes to the front and the user's own pointer and keyboard are used, which interrupts them.`,
     parameters: {
@@ -184,7 +185,7 @@ Returns the app once it's still, as a new outline. If an action changed nothing,
             clear: { type: "boolean", description: "type: replace what's in the field" },
             key: { type: "string", description: "press: the key" },
             modifiers: { type: "array", items: { type: "string", enum: ["Control", "Shift", "Alt", "Meta"] }, description: "press: modifier keys held" },
-            path: { type: "string", description: "menu: the menu, then what's in it, like File > Save" },
+            path: { type: "string", description: "menu, choose: the menu, then what's in it, like File > Save" },
             timeoutMs: { type: "integer", description: "wait: how long to wait (at most 60000)" },
             app: { type: "string", description: "Which app you may use (default: the one you last read or used)" },
             front: { type: "boolean", description: "Bring the app to the front and use the real pointer and keyboard" },
@@ -192,7 +193,7 @@ Returns the app once it's still, as a new outline. If an action changed nothing,
         required: ["action"],
     },
     title: (i) =>
-        `DesktopAct(${i.action}${i.ref ? ` ${i.ref}` : typeof i.x === "number" && typeof i.y === "number" ? ` ${Math.round(i.x)},${Math.round(i.y)}` : ""}${i.direction ? ` ${i.direction}` : ""}${i.key ? ` ${i.key}` : ""}${i.action === "menu" && i.path ? ` ${short(i.path, 40)}` : ""}${i.action === "wait" && i.text ? ` ${short(i.text, 30)}` : ""})`,
+        `DesktopAct(${i.action}${i.ref ? ` ${i.ref}` : typeof i.x === "number" && typeof i.y === "number" ? ` ${Math.round(i.x)},${Math.round(i.y)}` : ""}${i.direction ? ` ${i.direction}` : ""}${i.key ? ` ${i.key}` : ""}${(i.action === "menu" || i.action === "choose") && i.path ? ` ${short(i.path, 40)}` : ""}${i.action === "wait" && i.text ? ` ${short(i.text, 30)}` : ""})`,
     enabled: ({ settings }) => desktopAvailable(settings),
     validate(input) {
         if (!ACTIONS.includes(input.action)) return `Unknown action "${String(input.action)}"`;
@@ -212,7 +213,9 @@ Returns the app once it's still, as a new outline. If an action changed nothing,
             case "press":
                 return typeof input.key === "string" && input.key ? undefined : "press needs a key";
             case "menu":
-                return input.path === undefined || typeof input.path === "string" ? undefined : "menu needs path, like File > Save";
+                return input.path === undefined || typeof input.path === "string" ? undefined : "menu takes path, like File > Export";
+            case "choose":
+                return typeof input.path === "string" && input.path.trim() ? undefined : "choose needs path, like File > Save";
             default:
                 return undefined;
         }
@@ -238,7 +241,9 @@ Returns the app once it's still, as a new outline. If an action changed nothing,
             case "drag":
                 return { summary: `Drag from${at} to ${Math.round(input.toX ?? 0)},${Math.round(input.toY ?? 0)}${where}` };
             case "menu":
-                return { summary: input.path?.trim() ? `Choose ${short(input.path, 80)}${where}` : `List the menus${where}` };
+                return { summary: input.path?.trim() ? `Read the menu ${short(input.path, 80)}${where}` : `List the menus${where}` };
+            case "choose":
+                return { summary: `Choose ${short(input.path ?? "", 80)}${where}` };
             case "wait":
                 return { summary: `Wait${where}` };
             default:
@@ -266,6 +271,8 @@ Returns the app once it's still, as a new outline. If an action changed nothing,
                     return done(await s.press(input.key!, input.modifiers ?? [], ctx.signal, where));
                 case "menu":
                     return done(await s.menu(input.path ?? "", ctx.signal, where));
+                case "choose":
+                    return done(await s.choose(input.path ?? "", ctx.signal, where));
                 case "wait":
                     return done(await s.waitFor(input.text, input.timeoutMs, ctx.signal, where));
             }
@@ -343,4 +350,4 @@ export function servedDesktopTool(server: string | undefined, toolName: unknown)
 
 export const DESKTOP_INSTRUCTIONS = `# Mac apps (cavvy)
 
-This is computer use on this Mac. When the user asks for computer use, or for something done in an app, use these tools, not another computer-use skill or app. desktop_control, desktop_snapshot, desktop_act and desktop_screenshot use apps on the user's Mac, each only once the user says so: ask with desktop_control action=request_access app=<name>, start it with action=open if it isn't running, and read it with desktop_snapshot: its refs (e12) name elements for desktop_act. You work in the background, with a pointer of your own: the app needn't be in front, and the user goes on using their Mac. Use an app's commands with desktop_act action=menu, and take a screenshot only when how it looks matters.`;
+This is computer use on this Mac. When the user asks for computer use, or for something done in an app, use these tools, not another computer-use skill or app. desktop_control, desktop_snapshot, desktop_act and desktop_screenshot use apps on the user's Mac, each only once the user says so: ask with desktop_control action=request_access app=<name>, start it with action=open if it isn't running, and read it with desktop_snapshot: its refs (e12) name elements for desktop_act. You work in the background, with a pointer of your own: the app needn't be in front, and the user goes on using their Mac. Use an app's commands with desktop_act action=choose path="File > Save" (action=menu lists a menu), and take a screenshot only when how it looks matters.`;

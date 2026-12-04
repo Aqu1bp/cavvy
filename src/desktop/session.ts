@@ -720,35 +720,39 @@ export class DesktopSession {
         }, { changes: true });
     }
 
+    /** A menu path as the agent writes it ("File > Export", "File → Export") in parts. */
+    private static parts(path: string): string[] {
+        return path.split(/\s*>\s*|\s*→\s*/).map((s) => s.trim()).filter(Boolean);
+    }
+
     /**
-     * A menu of the app's, by its path ("File > Export"): what's in it, or, when the path ends at a command, that
-     * command chosen. Nothing opens on the screen, so it works wherever the app is.
+     * What's in one of the app's menus, by its path ("File > Export"; none: the menus themselves). Nothing opens on
+     * the screen, so it works wherever the app is, and it changes nothing.
      */
     async menu(path: string, signal?: AbortSignal, where?: Where): Promise<string> {
-        const parts = path.split(/\s*>\s*|\s*→\s*/).map((s) => s.trim()).filter(Boolean);
+        const parts = DesktopSession.parts(path);
         return withHelper(async (h) => {
             stopped(signal);
             const r = await this.running(h);
             const app = this.pick(r, where?.app);
             const listed = await call(h, { op: "menu", pid: app.pid, pids: r.pids, path: parts });
-            const items = listed.items as { title: string; disabled?: boolean; checked?: boolean; shortcut?: string; menu?: boolean }[] | undefined;
-            // A menu (or nothing named): what's in it. A command: chosen, and the app after it.
-            if (!parts.length || (items?.length ?? 0) > 0) {
-                this.current = app.bundleId;
-                const lines = (items ?? []).map((i) => `- ${i.title}${i.menu ? " >" : ""}${i.checked ? " (checked)" : ""}${i.disabled ? " (disabled)" : ""}${i.shortcut ? `  ${i.shortcut}` : ""}`);
-                return `${parts.length ? `${parts.join(" > ")} in ${app.name}` : `${app.name}'s menus`}:\n${lines.join("\n") || "(empty)"}`;
-            }
-            return undefined;
-        }, this.asker).then(
-            (text) =>
-                text ??
-                this.act(signal, where, async (a) => {
-                    const r = await a.send({ op: "menu", pid: a.app.pid, path: parts, pick: true });
-                    // A menu after all (it gained items since it was listed): nothing was chosen.
-                    if (typeof r.picked !== "string") throw new DesktopError(`Not done: ${parts.join(" > ")} is a menu now, not a command. List it with action=menu.`);
-                    return `Chose ${parts.slice(0, -1).concat(r.picked).join(" > ")}.${r.unsure === true ? UNSURE : ""}`;
-                }),
-        );
+            this.current = app.bundleId;
+            const items = (listed.items as MenuItem[] | undefined) ?? [];
+            if (parts.length && !items.length) return `${parts.join(" > ")} is a command in ${app.name}, not a menu: choose it with action=choose.`;
+            return `${parts.length ? `${parts.join(" > ")} in ${app.name}` : `${app.name}'s menus`}:\n${menuLines(items) || "(empty)"}`;
+        }, this.asker);
+    }
+
+    /** Chooses a menu command by its path ("File > Export > PDF"), by its item: the menu doesn't open on the screen. */
+    async choose(path: string, signal?: AbortSignal, where?: Where): Promise<string> {
+        const parts = DesktopSession.parts(path);
+        if (!parts.length) throw new DesktopError("choose needs path, like File > Save.");
+        return this.act(signal, where, async (a) => {
+            const r = await a.send({ op: "menu", pid: a.app.pid, path: parts, pick: true });
+            // A menu, not a command: nothing was chosen, and what it holds is said.
+            if (typeof r.picked !== "string") throw new DesktopError(`Not done: ${parts.join(" > ")} is a menu, not a command. It has:\n${menuLines((r.items as MenuItem[] | undefined) ?? [])}`);
+            return `Chose ${parts.slice(0, -1).concat(r.picked).join(" > ")}.${r.unsure === true ? UNSURE : ""}`;
+        });
     }
 
     /** Waits for text to show in an app (or for it to be still), at most `timeoutMs`. */
@@ -791,6 +795,16 @@ export class DesktopSession {
         this.refs = new Map();
     }
 }
+
+interface MenuItem {
+    title: string;
+    disabled?: boolean;
+    checked?: boolean;
+    shortcut?: string;
+    menu?: boolean;
+}
+
+const menuLines = (items: MenuItem[]) => items.map((i) => `- ${i.title}${i.menu ? " >" : ""}${i.checked ? " (checked)" : ""}${i.disabled ? " (disabled)" : ""}${i.shortcut ? `  ${i.shortcut}` : ""}`).join("\n");
 
 /** A tree without what differs from read to read of the same app: each element's number, and the read's. */
 function stripRead(v: unknown): unknown {
