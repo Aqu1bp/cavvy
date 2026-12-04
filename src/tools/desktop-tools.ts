@@ -237,7 +237,7 @@ Returns the app once it's still, as a new outline. Where the app has several win
             case "scroll":
                 return { summary: `Scroll ${input.direction}${at}${where}` };
             case "drag":
-                return { summary: `Drag from${at} to ${Math.round(input.toX ?? 0)},${Math.round(input.toY ?? 0)}${where}` };
+                return { summary: `Drag from ${input.ref ? named(input.ref) : `${Math.round(input.x ?? 0)},${Math.round(input.y ?? 0)}`} to ${Math.round(input.toX ?? 0)},${Math.round(input.toY ?? 0)}${where}` };
             case "menu":
                 return { summary: input.path?.trim() ? `Read the menu ${short(input.path, 80)}${where}` : `List the menus${where}` };
             case "choose":

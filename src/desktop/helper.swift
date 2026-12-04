@@ -508,7 +508,18 @@ func read(_ app: AXUIElement, _ pid: pid_t, covered: Bool = false) -> (root: [St
         if let p = point(at(7)), let s = size(at(8)) { n["frame"] = [p.x, p.y, s.width, s.height].map { Double($0) } }
         if let enabled = at(9), CFGetTypeID(enabled) == CFBooleanGetTypeID(), !(enabled as! Bool) { n["disabled"] = true }
         if flag(at(10)) { n["selected"] = true }
-        if flag(at(11)) { n["focused"] = true }
+        if flag(at(11)) {
+            n["focused"] = true
+            // Where the caret is in the text that has the focus, and what's selected there: a key that only moves
+            // the caret or selects has then changed something (seen: Shift+End was said to have done nothing).
+            if TEXT_ROLES.contains(role), role != "AXSecureTextField", let r = attribute(e, kAXSelectedTextRangeAttribute), CFGetTypeID(r) == AXValueGetTypeID() {
+                var range = CFRange(location: 0, length: 0)
+                if AXValueGetValue(r as! AXValue, .cfRange, &range) {
+                    n["caret"] = [range.location, range.length]
+                    if range.length > 0, let chosen = text(attribute(e, kAXSelectedTextAttribute)), !chosen.isEmpty { n["chosen"] = chosen.count > 120 ? String(chosen.prefix(120)) + "…" : chosen }
+                }
+            }
+        }
         if flag(at(13)) { n["minimized"] = true }
         var kids = elements(at(12))
         // A closed menu's items are in the tree too: only an open one's are shown.
@@ -1395,14 +1406,15 @@ func backgroundClick(_ pid: pid_t, element e: AXUIElement?, at p: CGPoint?, butt
     if let e { try usable(e, pid) }
     func went(_ did: (how: String, sure: Bool)) -> [String: Any] { did.sure ? ["how": did.how] : ["how": did.how, "unsure": true] }
     // Accessibility first for an element: it needs no window in view.
+    // The pointer gets there first, as a hand's would.
+    if let e, let w = try? windowFor(pid, element: e, at: where_) { showPointer(at: where_, above: w.number, onScreen: w.onScreen, click: true, doing: "Clicking") }
     if let e, let did = use(e, button: button, count: count) {
-        if let w = try? windowFor(pid, element: e, at: where_) { showPointer(at: where_, above: w.number, onScreen: w.onScreen, click: true, doing: "Clicking") }
         noteWindow(pid, e)
         return went(did)
     }
     let w = try windowFor(pid, element: e, at: where_)
     let (under, own) = try checked(pid, w, where_)
-    showPointer(at: where_, above: w.number, onScreen: w.onScreen, click: true, doing: "Clicking")
+    if e == nil { showPointer(at: where_, above: w.number, onScreen: w.onScreen, click: true, doing: "Clicking") }
     try g.check()
     // Where mouse events can't go (this macOS takes none in the background, or they'd take the person's keyboard),
     // what's at the place is used as an element would be.
@@ -1857,11 +1869,19 @@ let POINTER_SIZE = CGSize(width: 150, height: 64)
 var pointerWindow: NSWindow?
 var pointerView: PointerView?
 var pointerPulse: Timer?
+/// Where the pointer's tip is (global, from the top left), the window it's on, and where it is in that window: it
+/// stays put in the window between actions, and moves with it.
+var pointerAt: CGPoint?
+var pointerOn = 0
+var pointerIn = CGPoint.zero
+var pointerGlide: Timer?
 var glowWindow: NSWindow?
 /// The app's window the glow is on, by number, and the timer that keeps the glow on it.
 var glowTarget = 0
 var glowFollow: Timer?
 var overlayHide: DispatchWorkItem?
+/// Counts each showing: a fade that ends after a newer showing began leaves the windows up.
+var overlayShown = 0
 
 /// A point in global coordinates from the top left (accessibility's, CGEvent's) as the window's frame in AppKit's.
 func pointerFrame(_ p: CGPoint) -> NSRect {
@@ -1891,11 +1911,30 @@ func overlay(_ frame: NSRect, _ view: NSView) -> NSWindow {
     return w
 }
 
-func hideOverlay() {
+/// Everything goes at once (the window has gone), or fades (the agent has stopped).
+func hideOverlay(fade: Bool = false) {
     glowFollow?.invalidate()
     glowFollow = nil
-    glowWindow?.orderOut(nil)
-    pointerWindow?.orderOut(nil)
+    pointerGlide?.invalidate()
+    pointerGlide = nil
+    let windows = [glowWindow, pointerWindow].compactMap { $0 }
+    func out() {
+        for w in windows { w.orderOut(nil); w.alphaValue = 1 }
+        pointerAt = nil
+    }
+    guard fade else { return out() }
+    let shown = overlayShown
+    NSAnimationContext.runAnimationGroup({ ctx in
+        ctx.duration = 0.35
+        for w in windows { w.animator().alphaValue = 0 }
+    }, completionHandler: { if overlayShown == shown { out() } })
+}
+
+/// Puts the pointer's tip at a point, and notes where that is in its window.
+func setPointer(_ p: CGPoint) {
+    pointerAt = p
+    pointerWindow?.setFrame(pointerFrame(p), display: true)
+    if let f = shownFrame(pointerOn) { pointerIn = CGPoint(x: p.x - f.minX, y: p.y - f.minY) }
 }
 
 /// The glow on a window of the app's, kept on it while it shows. On the main thread.
@@ -1906,10 +1945,24 @@ func glow(on number: Int) {
         let to = NSRect(x: f.minX, y: main - f.maxY, width: f.width, height: f.height)
         if g.frame != to { g.setFrame(to, display: true) }
         g.order(.above, relativeTo: number)
-        if let p = pointerWindow, p.isVisible { p.order(.above, relativeTo: g.windowNumber) }
+        if let p = pointerWindow, p.isVisible {
+            p.order(.above, relativeTo: g.windowNumber)
+            // The pointer keeps its place in the window as the window moves.
+            if pointerOn == number, pointerGlide == nil, let at = pointerAt {
+                let now = CGPoint(x: f.minX + pointerIn.x, y: f.minY + pointerIn.y)
+                if abs(now.x - at.x) > 0.5 || abs(now.y - at.y) > 0.5 {
+                    pointerAt = now
+                    p.setFrame(pointerFrame(now), display: true)
+                }
+            }
+        }
         return true
     }
     if glowWindow == nil { glowWindow = overlay(NSRect(x: 0, y: 0, width: 100, height: 100), GlowView()) }
+    if glowTarget != number {
+        glowFollow?.invalidate()
+        glowFollow = nil
+    }
     glowTarget = number
     guard place() else {
         glowWindow?.orderOut(nil)
@@ -1921,69 +1974,110 @@ func glow(on number: Int) {
     }
 }
 
-/// Everything goes a few seconds after the last action. On the main thread.
+/// It stays while the agent works (a model takes a few seconds between actions), and fades once it has stopped.
+let OVERLAY_STAYS: TimeInterval = 8
 func lingerOverlay() {
     overlayHide?.cancel()
-    let hide = DispatchWorkItem { hideOverlay() }
+    overlayShown += 1
+    for w in [glowWindow, pointerWindow] { w?.alphaValue = 1 }
+    let hide = DispatchWorkItem { hideOverlay(fade: true) }
     overlayHide = hide
-    DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: hide)
+    DispatchQueue.main.asyncAfter(deadline: .now() + OVERLAY_STAYS, execute: hide)
 }
 
 func overlayOff() -> Bool { ProcessInfo.processInfo.environment["CAVVY_DESKTOP_NO_POINTER"] == "1" }
 
-/// The glow alone, for an action with no place (a key, a menu command): on the agent's window, or the app's main one.
+/// An action with no place (a key, a menu command): the glow on the agent's window, or the app's main one, and the
+/// pointer left where it is there.
 func showWorking(_ pid: pid_t) {
     if overlayOff() { return }
     guard let number = agentWindow(pid)?.number ?? mainNumber(pid) else { return }
     DispatchQueue.main.sync {
-        pointerWindow?.orderOut(nil)
+        if pointerOn != number {
+            pointerWindow?.orderOut(nil)
+            pointerAt = nil
+        }
         glow(on: number)
         lingerOverlay()
     }
 }
 
-/// Shows the pointer at a point, just above the app's window, with what it's doing, and waits for it to get there.
-/// Not when that window isn't on the screen (another Space, minimized): there's nothing to point at.
+/// Moves the pointer to a point on a window of the app's as a hand would (along a slight curve, easing in and out,
+/// longer for further), with what it's doing beside it, and waits for it to get there. It comes in from the middle of
+/// the window when it wasn't showing. Not when that window isn't on the screen (another Space, minimized).
 func showPointer(at p: CGPoint, above window: Int, onScreen: Bool, click: Bool, doing: String) {
     if overlayOff() { return }
-    var moved = false
+    var wait = 0.0
     DispatchQueue.main.sync {
-        guard onScreen else {
+        guard onScreen, let frame = shownFrame(window) else {
             overlayHide?.cancel()
             hideOverlay()
             return
         }
-        let was = pointerWindow?.isVisible == true
         if pointerWindow == nil {
             let v = PointerView()
             pointerWindow = overlay(pointerFrame(p), v)
             pointerView = v
         }
         guard let w = pointerWindow else { return }
+        pointerGlide?.invalidate()
+        pointerGlide = nil
+        let fresh = !w.isVisible || pointerAt == nil
+        let from = fresh ? CGPoint(x: frame.midX, y: frame.midY) : pointerAt!
+        pointerOn = window
         pointerView?.doing = doing
         pointerView?.needsDisplay = true
-        if was {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.16
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                w.animator().setFrame(pointerFrame(p), display: true)
-            }
-            moved = true
-        } else {
-            w.setFrame(pointerFrame(p), display: true)
+        if fresh {
+            w.alphaValue = 0
+            setPointer(from)
         }
-        w.order(.above, relativeTo: window)
         glow(on: window)
-        if click { pulse() }
+        w.order(.above, relativeTo: glowWindow?.windowNumber ?? window)
         lingerOverlay()
+        if fresh {
+            w.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.15
+                w.animator().alphaValue = 1
+            }
+        }
+        let dx = p.x - from.x, dy = p.y - from.y
+        let far = (dx * dx + dy * dy).squareRoot()
+        guard far > 2 else {
+            setPointer(p)
+            if click { pulse() }
+            return
+        }
+        // A hand's path bows a little: the middle is pushed off the straight line, upwards on the screen.
+        let bow = min(60, far * 0.14) * (dx >= 0 ? -1 : 1)
+        let mid = CGPoint(x: from.x + dx / 2 - dy / far * bow, y: from.y + dy / 2 + dx / far * bow)
+        let lasts = min(0.5, 0.16 + Double(far) / 1600)
+        let began = Date()
+        pointerGlide = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { timer in
+            let t = min(1, Date().timeIntervalSince(began) / lasts)
+            let e = CGFloat(t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2)
+            let a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, c = e * e
+            setPointer(CGPoint(x: a * from.x + b * mid.x + c * p.x, y: a * from.y + b * mid.y + c * p.y))
+            if t >= 1 {
+                timer.invalidate()
+                if pointerGlide === timer { pointerGlide = nil }
+                if click { pulse() }
+            }
+        }
+        wait = lasts
     }
     // It's seen to arrive before the action lands.
-    usleep(moved ? 170_000 : 60_000)
+    usleep(useconds_t((wait + 0.05) * 1_000_000))
 }
 
 /// A drag's steps: the pointer follows, without the wait.
 func movePointer(to p: CGPoint) {
-    DispatchQueue.main.async { if pointerWindow?.isVisible == true { pointerWindow?.setFrame(pointerFrame(p), display: true) } }
+    DispatchQueue.main.async {
+        guard pointerWindow?.isVisible == true else { return }
+        pointerGlide?.invalidate()
+        pointerGlide = nil
+        setPointer(p)
+    }
 }
 
 /// A ring from the pointer's tip, once, for a click. On the main thread.

@@ -20,6 +20,9 @@ export interface DesktopNode {
     disabled?: boolean;
     selected?: boolean;
     focused?: boolean;
+    /** In the text that has the focus: where the caret is (start, length), and what's selected. */
+    caret?: number[];
+    chosen?: string;
     minimized?: boolean;
     /** On a window, where the app has others: the one the agent works in (the one it opened or last acted in). */
     mine?: boolean;
@@ -188,6 +191,7 @@ export function outlineApp(root: DesktopNode, pid: number, firstRef = 0): Deskto
             if (n.disabled) line += " (disabled)";
             if (n.selected && !TOGGLES.has(role)) line += " (selected)";
             if (n.focused) line += " (focused)";
+            if (n.chosen) line += ` selected=${quoted(clean(n.chosen))}`;
             if (shown && role !== "window" && role !== "sheet") line += ` [${ref(n, shown, role, name || value || role)}]`;
             if (!add(line)) return;
             texts.push(...[name, value || placeholder].filter(Boolean));

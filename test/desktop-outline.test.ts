@@ -79,6 +79,11 @@ describe("the outline", () => {
         expect(o.text).not.toContain("••••");
     });
 
+    test("the text that has the focus says what's selected in it", () => {
+        const tree: DesktopNode = { role: "AXApplication", title: "TextEdit", children: [{ role: "AXWindow", title: "Note", frame: [0, 0, 400, 300], children: [{ role: "AXTextArea", value: "Tea is old.\nGreen tea.", focused: true, caret: [0, 11], chosen: "Tea is old.", frame: [0, 40, 400, 200] }] }] };
+        expect(outlineApp(tree, 1).text).toContain('  - textarea value="Tea is old. Green tea." (focused) selected="Tea is old." [e1]');
+    });
+
     test("leaves out what's scrolled out of its window, scroll bars, columns and a minimized window's contents", () => {
         expect(o.text).not.toContain("Far below");
         expect(o.text).not.toContain("scrollbar");
