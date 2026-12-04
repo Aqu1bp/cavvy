@@ -453,7 +453,8 @@ func describe(_ pid: pid_t) -> [String: Any] {
     handleLock.lock()
     let asked = fullPages[pid] != nil
     handleLock.unlock()
-    if !asked, let control = tree.control, wakeWeb(app, pid, control) { tree = read(app, pid, covered: covered) }
+    // (A browser nothing has read yet shows no page at all: asked for whatever the first read met.)
+    if !asked, tree.control != nil || chromeKind(pid), wakeWeb(app, pid, tree.control) { tree = read(app, pid, covered: covered) }
     touchFullPages(pid)
     return tree.root
 }
@@ -598,7 +599,7 @@ var fullPages: [pid_t: Date] = [:]
 /// when the agent has left it alone for a while (restFullPages): the full version costs the browser work on every
 /// page, and changes how its windows animate for tools that move them. Never touched while VoiceOver is on: it's
 /// VoiceOver's.
-func wakeWeb(_ app: AXUIElement, _ pid: pid_t, _ control: AXUIElement) -> Bool {
+func wakeWeb(_ app: AXUIElement, _ pid: pid_t, _ control: AXUIElement?) -> Bool {
     if NSWorkspace.shared.isVoiceOverEnabled { return false }
     // Already told so by something else (another tool that reads the screen): theirs to leave on, and nothing to wait for.
     if flag(attribute(app, "AXEnhancedUserInterface")) { return false }
@@ -606,6 +607,11 @@ func wakeWeb(_ app: AXUIElement, _ pid: pid_t, _ control: AXUIElement) -> Bool {
     handleLock.lock()
     fullPages[pid] = Date()
     handleLock.unlock()
+    // No control met (the page wasn't there to read at all): the time it was measured to take.
+    guard let control else {
+        usleep(2_500_000)
+        return true
+    }
     for _ in 0..<30 {
         if actionsOf(control).contains(kAXPressAction as String) {
             // The rest of the page follows its first controls by a moment.
@@ -1588,7 +1594,8 @@ func backgroundClick(_ pid: pid_t, element e: AXUIElement?, at p: CGPoint?, butt
         if steal { throw Refusal(BUSY_CLICK, "busy") }
     }
     if let own { aim(pid, own) }
-    try mouse(under.map(pidOf) ?? e.map(pidOf) ?? pid, where_, in: w, button: button, count: count, g)
+    // An app that isn't the active one drops a click in its text (the caret stays put: measured in TextEdit).
+    try asIfActive(pid) { try mouse(under.map(pidOf) ?? e.map(pidOf) ?? pid, where_, in: w, button: button, count: count, g) }
     return ["how": "mouse"]
 }
 
@@ -1601,28 +1608,36 @@ func backgroundDrag(_ pid: pid_t, from: CGPoint, to: CGPoint, durationMs: Int, _
     for p in [from, to] { _ = try checked(pid, w, p) }
     showPointer(at: from, above: w.number, onScreen: w.onScreen, click: false)
     let (down, up, dragged, b) = mouseTypes("left")
-    post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: from, mouseButton: b), to: pid, in: w)
-    usleep(30_000)
-    post(CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: from, mouseButton: b), to: pid, in: w)
-    var dropped = false
-    defer {
-        if !dropped {
-            post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: from, mouseButton: b), to: pid, in: w)
-            post(CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: from, mouseButton: b), to: pid, in: w)
+    func send(_ type: CGEventType, _ p: CGPoint) {
+        let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: b)
+        if type != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+        post(e, to: pid, in: w)
+    }
+    // An app that isn't the active one drops a drag in its text (nothing is selected: measured in TextEdit).
+    try asIfActive(pid) {
+        send(.mouseMoved, from)
+        usleep(30_000)
+        send(down, from)
+        var dropped = false
+        defer {
+            if !dropped {
+                send(dragged, from)
+                send(up, from)
+            }
         }
+        let steps = max(4, durationMs / 16)
+        for i in 1..<steps {
+            let t = Double(i) / Double(steps)
+            let at = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+            send(dragged, at)
+            movePointer(to: at)
+            try pause(max(1, durationMs / steps), g)
+        }
+        try g.check()
+        send(dragged, to)
+        send(up, to)
+        dropped = true
     }
-    let steps = max(4, durationMs / 16)
-    for i in 1..<steps {
-        let t = Double(i) / Double(steps)
-        let at = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
-        post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: at, mouseButton: b), to: pid, in: w)
-        movePointer(to: at)
-        try pause(max(1, durationMs / steps), g)
-    }
-    try g.check()
-    post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: to, mouseButton: b), to: pid, in: w)
-    post(CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: to, mouseButton: b), to: pid, in: w)
-    dropped = true
 }
 
 /// Wheel events for the app's process, at a place in one of its windows.
@@ -1728,7 +1743,7 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
     // Chrome's engine). Text is still put in there by value, which needs no focus.
     let behind = e.map { behindPerson(pid, $0) } ?? false
     if let e, !behind { AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
-    guard let field = e ?? focusedElement(pid) else { throw Refusal("Not done: nothing in the app takes typing now. Name a field with ref.", "nofield") }
+    guard var field = e ?? focusedElement(pid) else { throw Refusal("Not done: nothing in the app takes typing now. Name a field with ref.", "nofield") }
     // With no field named, the text goes where the app's focus is: not when that's in another window than the agent's
     // (the person's own).
     if e == nil, let mine = agentWindow(pid), let w = windowOf(field), ordinary(w), !CFEqual(w, mine.element) { throw Refusal("Not done: the app's focus is in another window than yours. Name a field with ref.", "busy") }
@@ -1739,32 +1754,50 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
     noteWindow(pid, field)
     var how = "value"
     var sent = s.count
-    if !insert(field, s, clear: clear) {
+    var taken = insert(field, s, clear: clear)
+    if !taken, !s.isEmpty {
+        // A page may put another field in a field's place as it takes the focus, with its text carried over
+        // (Wikipedia's search box does: measured, the text then went in twice). What has the focus now is looked at
+        // before anything is typed.
+        for _ in 0..<6 {
+            if let now = focusedElement(pid), !CFEqual(now, field), TEXT_ROLES.contains(roleOf(now)), (text(attribute(now, kAXValueAttribute)) ?? "").contains(s) {
+                field = now
+                taken = true
+                break
+            }
+            usleep(50_000)
+        }
+    }
+    if !taken {
         how = "keys"
         sent = 0
         let target = pidOf(field)
         try keysAllowed(pid)
         try aimKeys(pid, at: field)
-        if clear {
-            refreshLayout()
-            if let a = keysOfLayout["a"]?.0 { keys(target, code: a, flags: .maskCommand) }
-            keys(target, code: 51, flags: [])
-        }
-        for ch in s {
-            do { try g.check() } catch let r as Refusal { throw sent > 0 ? Refusal(r.message, r.code + ":\(sent)") : r }
-            if ch == "\n" || ch == "\r\n" || ch == "\t" {
-                keys(target, code: ch == "\t" ? 48 : 36, flags: [])
-            } else {
-                let units = Array(String(ch).utf16)
-                for down in [true, false] {
-                    let ev = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-                    ev?.flags = []
-                    ev?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                    post(ev, to: target)
-                }
+        // An app that isn't the active one may drop keys for its page (an Electron app's editor did: measured in
+        // VS Code), and has Select All turned off.
+        try asIfActive(pid) {
+            if clear {
+                refreshLayout()
+                if let a = keysOfLayout["a"]?.0 { keys(target, code: a, flags: .maskCommand) }
+                keys(target, code: 51, flags: [])
             }
-            sent += 1
-            usleep(useconds_t(max(1, gapMs) * 1000))
+            for ch in s {
+                do { try g.check() } catch let r as Refusal { throw sent > 0 ? Refusal(r.message, r.code + ":\(sent)") : r }
+                if ch == "\n" || ch == "\r\n" || ch == "\t" {
+                    keys(target, code: ch == "\t" ? 48 : 36, flags: [])
+                } else {
+                    let units = Array(String(ch).utf16)
+                    for down in [true, false] {
+                        let ev = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+                        ev?.flags = []
+                        ev?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                        post(ev, to: target)
+                    }
+                }
+                sent += 1
+                usleep(useconds_t(max(1, gapMs) * 1000))
+            }
         }
     }
     if submit {
@@ -1781,7 +1814,7 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
             }
             AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             usleep(40_000)
-            keys(pidOf(field), code: 36, flags: [])
+            asIfActive(pid) { keys(pidOf(field), code: 36, flags: []) }
         }
     }
     return ["sent": sent, "how": how]
@@ -2445,10 +2478,9 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
             try backgroundScroll(target, at: p, dx: (int(cmd["dx"]) ?? 0), dy: (int(cmd["dy"]) ?? 0), bg)
             return ["how": "wheel"]
         case "press":
-            // A shortcut is a command: the app has to think its window is in front to take it.
-            let mods = cmd["modifiers"] as? [String] ?? []
-            if flags(mods).contains(.maskCommand) { return try asIfActive(target) { try backgroundPress(target, cmd["key"] as? String ?? "", modifiers: mods, bg) } }
-            return try backgroundPress(target, cmd["key"] as? String ?? "", modifiers: mods, bg)
+            // A shortcut is a command: the app has to think its window is in front to take it. A plain key too,
+            // where it's for a page (measured in VS Code's editor).
+            return try asIfActive(target) { try backgroundPress(target, cmd["key"] as? String ?? "", modifiers: cmd["modifiers"] as? [String] ?? [], bg) }
         case "type":
             return try backgroundType(target, element: try elementOf(cmd, target), cmd["text"] as? String ?? "", clear: cmd["clear"] as? Bool == true, submit: cmd["submit"] as? Bool == true, gapMs: (int(cmd["gapMs"]) ?? 8), bg)
         default:
