@@ -93,12 +93,12 @@ function Blocked() {
  * once it is, with what was typed meanwhile.
  */
 const [text, setText] = createSignal("");
+/** Enter came before the repository was known: it's opened once it is (by the box as drawn then). */
+const [waiting, setWaiting] = createSignal(false);
 
 /** Open pull request…: `#123` or a link to one in this repository. */
 function AskNumber() {
     const [failure, setFailure] = createSignal<string>();
-    /** Enter came before the folder's repository was known: opened once it is. */
-    const [waiting, setWaiting] = createSignal(false);
     const open = () => {
         if (!gh.repo) return void setWaiting(true);
         setWaiting(false);
@@ -109,7 +109,7 @@ function AskNumber() {
     };
     createEffect(() => waiting() && gh.repo && untrack(open));
     // Left without opening one: the next time starts empty. (Drawn again as the repository's lists come in, it doesn't.)
-    onCleanup(() => place()?.ask || setText(""));
+    onCleanup(() => place()?.ask || (setText(""), setWaiting(false)));
     return (
         <div class="blank gh-detail-blank">
             <form class="gh-ask" onSubmit={(e) => (e.preventDefault(), open())}>
