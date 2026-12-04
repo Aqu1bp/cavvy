@@ -23,6 +23,8 @@ export interface DesktopNode {
     minimized?: boolean;
     /** On a window, where the app has others: the one the agent works in (the one it opened or last acted in). */
     mine?: boolean;
+    /** On the agent's window, in a browser: wholly under another of the browser's windows, where it shows no page. */
+    covered?: boolean;
     children?: DesktopNode[];
 }
 
@@ -212,7 +214,7 @@ export function outlineApp(root: DesktopNode, pid: number, firstRef = 0): Deskto
             continue;
         }
         const where = f ? ` at ${Math.round(f[0])},${Math.round(f[1])}, ${Math.round(f[2])}×${Math.round(f[3])}` : "";
-        if (!add(`- ${roleOf(top)}${title ? ` ${quoted(title)}` : ""}${where}${top.focused ? " (focused)" : ""}${top.mine ? " (yours)" : ""}`)) break;
+        if (!add(`- ${roleOf(top)}${title ? ` ${quoted(title)}` : ""}${where}${top.focused ? " (focused)" : ""}${top.mine ? (top.covered ? " (yours; wholly behind the window the user is in, where this browser shows no page: wait until they've left the app)" : " (yours)") : ""}`)) break;
         for (const k of top.children ?? []) visit(k, 1, f);
     }
     const body = lines.length ? lines.join("\n") : "(no windows)";

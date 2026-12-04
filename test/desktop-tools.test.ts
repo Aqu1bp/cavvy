@@ -115,7 +115,7 @@ class FakeHelper implements DesktopHelperLike {
             case "press":
             case "scroll":
             case "drag":
-                return { how: c.front ? "front" : op === "click" ? (c.node !== undefined ? "press" : "mouse") : c.node !== undefined ? "element" : "events", human: this.human, used: this.used };
+                return { how: c.front ? "front" : op === "click" ? (c.node !== undefined ? "press" : "mouse") : op === "type" ? "value" : op === "press" ? "key" : op === "scroll" ? "wheel" : "mouse", human: this.human, used: this.used };
             case "screenshot":
                 if (!this.screen) throw new DesktopError("Screen Recording isn't on.", "screen");
                 return { png: Buffer.from("png").toString("base64"), x: 0, y: 0, width: 800, height: 600, human: this.human, used: this.used };
@@ -368,6 +368,24 @@ describe("what reaches the Mac", () => {
         const r = await DesktopActTool.run({ action: "click", ref }, ctxWith(s));
         expect(r.content).toContain("is there to type into (action=type with its ref). It wasn't given the focus: the user is in another window of this app.");
         expect(r.content).not.toContain("Nothing in the app changed");
+    });
+
+    test("only mouse events or keys that went nowhere open the front: text put in by value or a command chosen doesn't", async () => {
+        const s = new DesktopSession({ settleMs: 700 });
+        await s.grant("TextEdit");
+        const typed = await DesktopActTool.run({ action: "type", text: "" , clear: true }, ctxWith(s));
+        expect(typed.content).toContain("\nNothing in the app changed.\n\nApps");
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).isError).toBe(true);
+        helper.answers.press = { how: "menu", item: "Bold" };
+        expect((await DesktopActTool.run({ action: "press", key: "b", modifiers: ["Meta"] }, ctxWith(s))).content).toContain("\nNothing in the app changed.\n\nApps");
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).isError).toBe(true);
+        // A key that went nowhere does.
+        expect((await DesktopActTool.run({ action: "press", key: "Escape" }, ctxWith(s))).content).toContain("repeat the action with front true");
+        expect((await DesktopActTool.run({ action: "press", key: "Escape", front: true }, ctxWith(s))).isError).toBeFalsy();
+        // A place whose element was pressed (the user is in another window of the app) doesn't either.
+        helper.answers.click = { how: "press" };
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s))).content).toContain("\nNothing in the app changed.\n\nApps");
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).isError).toBe(true);
     });
 
     test("which window is the agent's isn't a change in the app", async () => {

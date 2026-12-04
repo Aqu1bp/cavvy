@@ -177,6 +177,9 @@ var usedAt: [pid_t: Date] = [:]
 /// another window of the same app.
 var usedIn: [Int: Int] = [:]
 var keysTo: [pid_t: Int] = [:]
+var mouseTo: [pid_t: Int] = [:]
+/// When they last pressed a shortcut (a key with Command) in an app: a window that opens there just after is theirs.
+var commandAt: [pid_t: Date] = [:]
 /// When they last clicked in an app (not typed): a window that comes forward there just after is their choice.
 var clickedAt: [pid_t: Date] = [:]
 /// Actions Cavvy stopped, by the token their commands carry (a session's turn).
@@ -192,39 +195,48 @@ func humans() -> Int {
 
 /// The person's use of what the agent works in, by app, counted up as it's asked for (it only grows).
 var tally: [pid_t: Int] = [:]
-/// What the counts were when an app's was last brought up to date.
-var tallied: [pid_t: (total: Int, window: Int, mouse: Int, keys: Int)] = [:]
+/// What the counts were when an app's was last brought up to date: its clicks and scrolls that count (`mouse`), and
+/// its keys.
+var tallied: [pid_t: (window: Int, mouse: Int, keys: Int)] = [:]
 
 /// The person's clicks, keys and scrolls into what the agent works in, in one app. Once the agent has a window there
-/// (the one it last acted in), that's their clicks and scrolls in that window and their keys while it's the app's main
-/// one: someone working in another window of the same app isn't in the agent's way. Before it has one, any use of
-/// the app.
+/// (the one it last acted in), that's everything but their clicks and scrolls in the app's other ordinary windows
+/// and their keys while another window is the app's main one: someone working in another window of the same app
+/// isn't in the agent's way, but the agent's window's sheets, menus and panels are part of it. Before the agent has a
+/// window, any use of the app.
 func usedByPerson(_ pid: pid_t) -> Int {
-    handleLock.lock()
-    let mine = aimedNumber[pid]
-    handleLock.unlock()
+    let mine = agentWindow(pid)?.number
     humanLock.lock()
-    let total = usedBy[pid] ?? 0
     let keys = keysTo[pid] ?? 0
-    let mouse = mine.map { usedIn[$0] ?? 0 } ?? 0
+    let all = mouseTo[pid] ?? 0
     let last = tallied[pid]
     humanLock.unlock()
+    var mouse = all
     var add = 0
     if let w = mine {
-        // A window the agent has just taken up counts from now.
-        if let l = last, l.window == w {
-            add = mouse - l.mouse
-            // Keys go to the main window: asked only when some were typed (an app that has stopped answering holds
-            // every reply up otherwise).
-            if keys != l.keys, mainNumber(pid) == w { add += keys - l.keys }
+        // Asked of the app only when something came in (an app that has stopped answering holds every reply up
+        // otherwise).
+        if last == nil || last!.window != w || all != last!.mouse || keys != last!.keys {
+            let others = ownWindows(pid).compactMap(windowNumber).filter { $0 != w }
+            humanLock.lock()
+            let elsewhere = others.reduce(0) { $0 + (usedIn[$1] ?? 0) }
+            humanLock.unlock()
+            mouse = all - elsewhere
+            // A window the agent has just taken up counts from now.
+            if let l = last, l.window == w {
+                add = mouse - l.mouse
+                if keys != l.keys, mainNumber(pid) == w { add += keys - l.keys }
+            }
+        } else {
+            mouse = last!.mouse
         }
     } else if let l = last, l.window == 0 {
-        add = total - l.total
+        add = (all - l.mouse) + (keys - l.keys)
     }
     humanLock.lock()
     defer { humanLock.unlock() }
     tally[pid, default: 0] += max(0, add)
-    tallied[pid] = (total, mine ?? 0, mouse, keys)
+    tallied[pid] = (mine ?? 0, mouse, keys)
     return tally[pid] ?? 0
 }
 
@@ -263,7 +275,9 @@ func watch() -> Bool {
                 usedAt[target] = Date()
                 if type == .keyDown {
                     keysTo[target, default: 0] += 1
+                    if event.flags.contains(.maskCommand) { commandAt[target] = Date() }
                 } else {
+                    mouseTo[target, default: 0] += 1
                     if type != .scrollWheel { clickedAt[target] = Date() }
                     let w = Int(event.getIntegerValueField(WINDOW_FIELD))
                     if w != 0 {
@@ -432,20 +446,21 @@ func describe(_ pid: pid_t) -> [String: Any] {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 2)
     wakeAccessibility(app, pid)
-    var tree = read(app, pid)
+    let covered = uncover(pid)
+    var tree = read(app, pid, covered: covered)
     // A page whose links can't be pressed is a browser's short version of it: the full one is asked for (once, while
     // the agent is in the app), and read.
     handleLock.lock()
     let asked = fullPages[pid] != nil
     handleLock.unlock()
-    if !asked, let control = tree.control, wakeWeb(app, pid, control) { tree = read(app, pid) }
+    if !asked, let control = tree.control, wakeWeb(app, pid, control) { tree = read(app, pid, covered: covered) }
     touchFullPages(pid)
     return tree.root
 }
 
 /// One read of an app (describe). `control`: a link or a button in a web page that has no press action, if the read
 /// met one.
-func read(_ app: AXUIElement, _ pid: pid_t) -> (root: [String: Any], control: AXUIElement?) {
+func read(_ app: AXUIElement, _ pid: pid_t, covered: Bool = false) -> (root: [String: Any], control: AXUIElement?) {
     var control: AXUIElement?
     var checked = 0
     var count = 0
@@ -523,9 +538,15 @@ func read(_ app: AXUIElement, _ pid: pid_t) -> (root: [String: Any], control: AX
     let SHARE = 150
     for (i, w) in wins.enumerated() {
         let after = wins.count - 1 - i
-        limit = max(count + 1, i == 0 ? NODES_MAX - min(NODES_MAX / 4, after * SHARE) : (after == 0 ? NODES_MAX : min(NODES_MAX - after * SHARE, count + max(SHARE, (NODES_MAX - count) / (after + 1)))))
+        // The first leaves a share for each of the others (a quarter of the read at most); each one after takes an
+        // even part of what's left.
+        limit = i == 0 ? NODES_MAX - min(NODES_MAX / 4, after * SHARE) : count + max(1, (NODES_MAX - count) / (after + 1))
+        if count >= NODES_MAX { full = true; break }
         guard var n = node(w, 1, menus: false) else { continue }
-        if let mine, CFEqual(w, mine.element), wins.count > 1 { n["mine"] = true }
+        if let mine, CFEqual(w, mine.element), wins.count > 1 {
+            n["mine"] = true
+            if covered { n["covered"] = true }
+        }
         kids.append(n)
     }
     root["children"] = kids
@@ -579,6 +600,8 @@ var fullPages: [pid_t: Date] = [:]
 /// VoiceOver's.
 func wakeWeb(_ app: AXUIElement, _ pid: pid_t, _ control: AXUIElement) -> Bool {
     if NSWorkspace.shared.isVoiceOverEnabled { return false }
+    // Already told so by something else (another tool that reads the screen): theirs to leave on, and nothing to wait for.
+    if flag(attribute(app, "AXEnhancedUserInterface")) { return false }
     AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
     handleLock.lock()
     fullPages[pid] = Date()
@@ -1107,6 +1130,62 @@ func perform(_ e: AXUIElement, _ action: String) -> Did {
     }
 }
 
+/// Whether an app is built on Chrome's engine (a browser of its kind, or an Electron app): its bundle carries the
+/// engine's own crash handler. Found once for each process.
+var chromeKinds: [pid_t: Bool] = [:]
+func chromeKind(_ pid: pid_t) -> Bool {
+    handleLock.lock()
+    let known = chromeKinds[pid]
+    handleLock.unlock()
+    if let known { return known }
+    var found = false
+    if let frameworks = NSRunningApplication(processIdentifier: pid)?.bundleURL?.appendingPathComponent("Contents/Frameworks"),
+       let names = try? FileManager.default.contentsOfDirectory(atPath: frameworks.path) {
+        for name in names where name.hasSuffix(".framework") && !found {
+            let base = frameworks.appendingPathComponent(name)
+            let versions = (try? FileManager.default.contentsOfDirectory(atPath: base.appendingPathComponent("Versions").path)) ?? []
+            found = (["Helpers"] + versions.map { "Versions/\($0)/Helpers" }).contains { FileManager.default.fileExists(atPath: base.appendingPathComponent($0).appendingPathComponent("chrome_crashpad_handler").path) }
+        }
+    }
+    handleLock.lock()
+    if chromeKinds.count > 64 { chromeKinds.removeAll() }
+    chromeKinds[pid] = found
+    handleLock.unlock()
+    return found
+}
+
+/// A browser of Chrome's kind shows no page in a window that lies wholly under another of its own windows: a page
+/// loaded there has nothing in it to read or press until some of the window shows (measured in Chrome's engine,
+/// 158; under another app's window it reads as usual). So the agent's window, in such a browser, is kept from lying
+/// wholly under one: behind the person's own app it's made the browser's front window; when the person is in the
+/// browser, in the window over it, it's moved so that a strip of it shows past theirs, where the screen has room.
+/// True when it's still wholly covered (their window fills the screen): the outline says so.
+func uncover(_ pid: pid_t) -> Bool {
+    guard chromeKind(pid), let mine = agentWindow(pid) else { return false }
+    let all = serverWindows(pid)
+    guard let i = all.firstIndex(where: { $0.number == mine.number }) else { return false }
+    let me = all[i]
+    let own = Set(ownWindows(pid).compactMap(windowNumber))
+    guard let over = all[..<i].first(where: { own.contains($0.number) && $0.onScreen && $0.frame.contains(me.frame) }) else { return false }
+    if focusedPid() != pid {
+        AXUIElementSetAttributeValue(mine.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+        usleep(400_000)
+        return false
+    }
+    // Past the right edge of theirs, else the left, else the bottom: wherever the screen goes on.
+    let strip: CGFloat = 36
+    guard let screen = NSScreen.screens.map(globalFrame).first(where: { $0.intersects(over.frame) }) else { return true }
+    var to: CGPoint?
+    if over.frame.maxX + strip <= screen.maxX { to = CGPoint(x: over.frame.maxX + strip - me.frame.width, y: me.frame.minY) }
+    else if over.frame.minX - strip >= screen.minX { to = CGPoint(x: over.frame.minX - strip, y: me.frame.minY) }
+    else if over.frame.maxY + strip <= screen.maxY { to = CGPoint(x: me.frame.minX, y: over.frame.maxY + strip - me.frame.height) }
+    guard var p = to, let v = AXValueCreate(.cgPoint, &p) else { return true }
+    AXUIElementSetAttributeValue(mine.element, kAXPositionAttribute as CFString, v)
+    usleep(400_000)
+    guard let now = frameOf(mine.element) else { return true }
+    return over.frame.contains(now)
+}
+
 /// What an action can leave behind, put right for a moment after it:
 /// - The app brings itself forward (a new window in Chrome does; so does Chrome starting). That isn't what the
 ///   background is for: the app the person was in is given the front back, unless they went to the other app
@@ -1124,16 +1203,18 @@ func tidyAfter(_ pid: pid_t, was: NSRunningApplication?, had: Set<Int>? = nil, m
         var adopted = had == nil
         while Date() < end {
             usleep(60_000)
+            // A click or a shortcut of the person's in the app meanwhile: a window that opens or comes forward there
+            // is their doing, and stays as they put it.
+            humanLock.lock()
+            let chose = (clickedAt[pid].map { $0 > since } ?? false) || (commandAt[pid].map { $0 > since } ?? false)
+            humanLock.unlock()
+            if chose && (theirsApp || !adopted) { return }
             if !adopted, let had, let fresh = ownWindows(pid).first(where: { w in windowNumber(w).map { !had.contains($0) } ?? false }) {
                 adopted = true
                 aim(pid, fresh)
             }
             if theirsApp {
                 guard let main, !roleOf(main).isEmpty, let cur = mainWindow(pid), !CFEqual(cur, main), let mine = agentWindow(pid), CFEqual(cur, mine.element) else { continue }
-                humanLock.lock()
-                let clicked = clickedAt[pid].map { $0 > since } ?? false
-                humanLock.unlock()
-                if clicked { return }
                 AXUIElementSetAttributeValue(main, kAXMainAttribute as CFString, kCFBooleanTrue)
                 // The app is already in front, so raising one of its windows changes nothing else.
                 AXUIElementPerformAction(main, kAXRaiseAction as CFString)
@@ -1164,17 +1245,23 @@ struct Win {
     let onScreen: Bool
 }
 
-/// An app's windows as the window server has them (its Open and Save panels' too), front to back, any Space.
+/// An app's windows as the window server has them (its Open and Save panels' too): those on the screen front to
+/// back, then the rest (another Space, or kept off the screen). The list of every window isn't in that order
+/// (measured), so the ones on the screen are asked for by themselves.
 func serverWindows(_ pid: pid_t) -> [Win] {
-    let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     let mine = owners(pid)
     var out: [Win] = []
-    for w in list {
-        guard let owner = w[kCGWindowOwnerPID as String] as? Int32, mine.contains(owner), let b = w[kCGWindowBounds as String] as? [String: Any], let n = w[kCGWindowNumber as String] as? Int else { continue }
-        let layer = w[kCGWindowLayer as String] as? Int ?? 0
-        let r = CGRect(x: b["X"] as? Double ?? 0, y: b["Y"] as? Double ?? 0, width: b["Width"] as? Double ?? 0, height: b["Height"] as? Double ?? 0)
-        guard layer >= 0, layer < 1000, r.width > 1, r.height > 1 else { continue }
-        out.append(Win(number: n, frame: r, onScreen: w[kCGWindowIsOnscreen as String] as? Bool == true))
+    var seen = Set<Int>()
+    for (option, onScreen) in [(CGWindowListOption.optionOnScreenOnly, true), (CGWindowListOption.optionAll, false)] {
+        let list = CGWindowListCopyWindowInfo([option, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in list {
+            guard let owner = w[kCGWindowOwnerPID as String] as? Int32, mine.contains(owner), let b = w[kCGWindowBounds as String] as? [String: Any], let n = w[kCGWindowNumber as String] as? Int, !seen.contains(n) else { continue }
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            let r = CGRect(x: b["X"] as? Double ?? 0, y: b["Y"] as? Double ?? 0, width: b["Width"] as? Double ?? 0, height: b["Height"] as? Double ?? 0)
+            guard layer >= 0, layer < 1000, r.width > 1, r.height > 1 else { continue }
+            seen.insert(n)
+            out.append(Win(number: n, frame: r, onScreen: onScreen))
+        }
     }
     return out
 }
@@ -1439,6 +1526,27 @@ func elementAt(_ w: AXUIElement, _ p: CGPoint) -> AXUIElement? {
     return best?.e
 }
 
+/// What's at a place in the window an action there goes to, checked: it must be the app's to use (not the Apple menu,
+/// Services or Cavvy's own page). The app's own answer is taken when that window is its front one there or the
+/// answer names no window (a menu's item), else what the window's own elements say. Returns it, and the window as an
+/// element when it's one of the app's ordinary ones.
+func checked(_ pid: pid_t, _ w: Win, _ p: CGPoint) throws -> (under: AXUIElement?, own: AXUIElement?) {
+    let own = ownWindows(pid).first(where: { windowNumber($0) == w.number })
+    var under: AXUIElement?
+    if windowAt(pid, p)?.number == w.number {
+        under = hit(pid, p).flatMap { h in
+            if pidOf(h) != pid { return h }
+            guard let n = windowOf(h).flatMap(windowNumber) else { return h }
+            return n == w.number ? h : nil
+        }
+    } else if let own {
+        under = elementAt(own, p)
+    }
+    if let under { try usable(under, pid) }
+    if let own, cavvyPage(text(attribute(own, kAXTitleAttribute))) { throw Refusal("Not done: that's Cavvy's own page.", "outside") }
+    return (under, own)
+}
+
 /// Whether mouse events for a window would take the person's keyboard: they're in the app, in another of its ordinary
 /// windows, and a click makes the window clicked the app's main one (measured in Chrome's engine: a press or a value
 /// through accessibility doesn't).
@@ -1466,29 +1574,20 @@ func backgroundClick(_ pid: pid_t, element e: AXUIElement?, at p: CGPoint?, butt
         return went(did)
     }
     let w = try windowFor(pid, element: e, at: where_)
-    let own = ownWindows(pid).first(where: { windowNumber($0) == w.number })
-    // What's there, in the window clicked: the app's own answer when that window is its front one there, else found
-    // by the window's own elements. It must be the app's to use.
-    var under: AXUIElement?
-    if windowAt(pid, where_)?.number == w.number {
-        under = hit(pid, where_).flatMap { h in pidOf(h) != pid || windowOf(h).flatMap(windowNumber) == w.number ? h : nil }
-    } else if let own {
-        under = elementAt(own, where_)
-    }
-    if let under { try usable(under, pid) }
-    if let own {
-        if cavvyPage(text(attribute(own, kAXTitleAttribute))) { throw Refusal("Not done: that's Cavvy's own page.", "outside") }
-        aim(pid, own)
-    }
+    let (under, own) = try checked(pid, w, where_)
     showPointer(at: where_, above: w.number, onScreen: w.onScreen, click: true)
     try g.check()
     // Where mouse events can't go (this macOS takes none in the background, or they'd take the person's keyboard),
     // what's at the place is used as an element would be.
     let steal = wouldSteal(pid, w)
     if steal || setWindowLocation == nil {
-        if let under, let did = use(under, button: button, count: count) { return went(did) }
+        if let under, let did = use(under, button: button, count: count) {
+            if let own { aim(pid, own) }
+            return went(did)
+        }
         if steal { throw Refusal(BUSY_CLICK, "busy") }
     }
+    if let own { aim(pid, own) }
     try mouse(under.map(pidOf) ?? e.map(pidOf) ?? pid, where_, in: w, button: button, count: count, g)
     return ["how": "mouse"]
 }
@@ -1499,7 +1598,7 @@ func backgroundDrag(_ pid: pid_t, from: CGPoint, to: CGPoint, durationMs: Int, _
     let w = try windowFor(pid, element: nil, at: from)
     guard w.frame.contains(to) else { throw Refusal("Not done: a drag in the background stays in one window, and \(Int(to.x)),\(Int(to.y)) is outside it.", "outside") }
     if wouldSteal(pid, w) { throw Refusal("Not done: the user is in another window of this app, and a drag here would bring this window over theirs. Try again when they've left the app.", "busy") }
-    for p in [from, to] { if let t = hit(pid, p), windowOf(t).flatMap(windowNumber) == w.number || pidOf(t) != pid { try usable(t, pid) } }
+    for p in [from, to] { _ = try checked(pid, w, p) }
     showPointer(at: from, above: w.number, onScreen: w.onScreen, click: false)
     let (down, up, dragged, b) = mouseTypes("left")
     post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: from, mouseButton: b), to: pid, in: w)
@@ -1531,7 +1630,7 @@ func backgroundScroll(_ pid: pid_t, at p: CGPoint, dx: Int, dy: Int, _ g: Guard)
     try g.check()
     try needBackgroundMouse()
     let w = try windowFor(pid, element: nil, at: p)
-    if let t = hit(pid, p), windowOf(t).flatMap(windowNumber) == w.number || pidOf(t) != pid { try usable(t, pid) }
+    _ = try checked(pid, w, p)
     showPointer(at: p, above: w.number, onScreen: w.onScreen, click: false)
     var left = (dx, dy)
     while left.0 != 0 || left.1 != 0 {
@@ -1630,6 +1729,9 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
     let behind = e.map { behindPerson(pid, $0) } ?? false
     if let e, !behind { AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
     guard let field = e ?? focusedElement(pid) else { throw Refusal("Not done: nothing in the app takes typing now. Name a field with ref.", "nofield") }
+    // With no field named, the text goes where the app's focus is: not when that's in another window than the agent's
+    // (the person's own).
+    if e == nil, let mine = agentWindow(pid), let w = windowOf(field), ordinary(w), !CFEqual(w, mine.element) { throw Refusal("Not done: the app's focus is in another window than yours. Name a field with ref.", "busy") }
     try usable(field, pid)
     let textual = TEXT_ROLES.contains(roleOf(field))
     // Select-all and delete anywhere else would empty something else (a list of messages).
@@ -2316,7 +2418,9 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
         touchFullPages(target)
         // Whatever the action makes the app do, it stays behind what the person is in, and a window it opens is the
         // agent's, not put over the one the person is in.
-        tidyAfter(target, was: NSWorkspace.shared.frontmostApplication, had: Set(ownWindows(target).compactMap(windowNumber)), main: mainWindow(target))
+        // (Only what can open a window is watched for one: a click, a key, a command chosen.)
+        let opens = op == "click" || op == "press" || (op == "menu" && cmd["pick"] as? Bool == true) || (op == "type" && cmd["submit"] as? Bool == true)
+        tidyAfter(target, was: NSWorkspace.shared.frontmostApplication, had: opens ? Set(ownWindows(target).compactMap(windowNumber)) : nil, main: opens ? mainWindow(target) : nil)
         let at: CGPoint? = num(cmd["x"]).flatMap { x in num(cmd["y"]).map { CGPoint(x: x, y: $0) } }
         switch op {
         case "click":
@@ -2385,8 +2489,9 @@ Thread.detachNewThread {
     humanLock.lock()
     closing = true
     humanLock.unlock()
-    ops.sync {}
+    // First: Cavvy waits only a moment for the helper to go.
     restFullPages(idle: 0)
+    ops.sync {}
     exit(0)
 }
 // Browsers the agent has left alone for two minutes go back to their short pages.

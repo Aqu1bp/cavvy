@@ -52,8 +52,10 @@ const UNCHANGED = "Nothing in the app changed. If it should have, repeat the act
 const unchangedPressed = (x: number, y: number) => `Nothing in the app changed. If it should have, click its place instead (x=${Math.round(x)}, y=${Math.round(y)}): a mouse click from your own pointer, still in the background.`;
 /** `front` asked for before the background's own mouse or keys went nowhere: it would take the person's pointer and keyboard for nothing. */
 const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard. It's only for a click by x and y, a drag, a scroll or keys that just changed nothing in the background: do that first.";
-/** The ways the helper uses an element through accessibility, without mouse events or keys. */
-const PRESSED = new Set(["press", "select", "open", "menu", "focus", "found"]);
+/** After anything else that left the app as it was (text put in a field, a command chosen): nothing more to try. */
+const UNCHANGED_PLAIN = "Nothing in the app changed.";
+/** The ways the helper acts with mouse events or keys of its own: what the front can do instead. */
+const EVENTS = new Set(["mouse", "wheel", "key", "keys"]);
 
 // ---------------------------------------------------------------------------
 // The helper, shared.
@@ -306,8 +308,8 @@ interface Acting {
     did: (pid: number) => void;
     /** The app as it was read right before the action (a ref's own look), to tell whether the action changed it. */
     was: (tree: unknown) => void;
-    /** How the helper did it ("press", "mouse", …), and where: what to say when nothing changed. */
-    went: (how: unknown, at?: { x: number; y: number }) => void;
+    /** How the helper did it ("press", "mouse", …), and for an element named by ref, where it is: what to say when nothing changed. */
+    went: (how: unknown, ref?: { x: number; y: number }) => void;
     /** Nothing was meant to change: no word about it. */
     quiet: () => void;
 }
@@ -572,6 +574,7 @@ export class DesktopSession {
             let pid: number | undefined;
             let before: string | undefined;
             let front = false;
+            let how = "";
             let pressed: { x: number; y: number } | undefined;
             try {
                 stopped(signal);
@@ -599,7 +602,10 @@ export class DesktopSession {
                     send,
                     did: (p) => (pid = p),
                     was: (tree) => (before = sameKeys(stripRead(tree ?? null))),
-                    went: (how, at) => (pressed = at && typeof how === "string" && PRESSED.has(how) ? at : undefined),
+                    went: (h, ref) => {
+                        how = typeof h === "string" ? h : "";
+                        pressed = ref && !EVENTS.has(how) ? ref : undefined;
+                    },
                     quiet: () => (before = undefined),
                 };
                 // The app before the action, where the action didn't read it itself (a ref's look): one read more.
@@ -634,11 +640,13 @@ export class DesktopSession {
             // doesn't go on as if it had.
             const same = !front && before !== undefined && read !== undefined && sameKeys(stripRead(read.reply.tree ?? null)) === before;
             const acted = read?.app.bundleId ?? this.current;
-            // Pressed by its ref, the next thing to try is a mouse click at its place, in the background still: only
-            // once the background's own mouse or keys went nowhere is the front allowed.
-            if (same && acted && !pressed) this.stuck.add(acted.toLowerCase());
+            // Only once the background's own mouse or keys went nowhere is the front allowed. An element pressed by its
+            // ref has a mouse click at its place to try first, in the background still; text put in by value or a
+            // command chosen has nothing the front would do differently.
+            const events = EVENTS.has(how);
+            if (same && acted && events) this.stuck.add(acted.toLowerCase());
             const screen = await this.look(h, undefined, read).catch((e) => `The app couldn't be read: ${(e as Error).message}`);
-            return `${done}${same ? `\n${pressed ? unchangedPressed(pressed.x, pressed.y) : UNCHANGED}` : ""}\n\n${screen}`;
+            return `${done}${same ? `\n${events ? UNCHANGED : pressed ? unchangedPressed(pressed.x, pressed.y) : UNCHANGED_PLAIN}` : ""}\n\n${screen}`;
         }, this.asker);
     }
 
@@ -683,7 +691,7 @@ export class DesktopSession {
             // there to type into, and nothing was meant to change.
             if (r.how === "found") {
                 a.quiet();
-                return `${p.name} is there to type into (action=type with its ref). It wasn't given the focus: the user is in another window of this app.`;
+                return `${target.ref !== undefined ? `${p.name} is` : `There's a field at ${p.name}`} there to type into (action=type with ${target.ref !== undefined ? "its" : "the field's"} ref). It wasn't given the focus: the user is in another window of this app.`;
             }
             a.went(r.how, target.ref !== undefined ? { x: p.x, y: p.y } : undefined);
             return `${o.button === "right" ? "Right-clicked" : o.count === 2 ? "Double-clicked" : "Clicked"} ${p.name}.${r.unsure === true ? UNSURE : ""}`;
@@ -693,7 +701,8 @@ export class DesktopSession {
     async drag(from: Target, to: { x: number; y: number }, durationMs = 300, signal?: AbortSignal, where?: Where): Promise<string> {
         return this.act(signal, where, async (a) => {
             const p = await this.at(a, from);
-            await a.send({ op: "drag", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, toX: to.x, toY: to.y, durationMs }, durationMs + 10_000);
+            const r = await a.send({ op: "drag", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, toX: to.x, toY: to.y, durationMs }, durationMs + 10_000);
+            a.went(r.how);
             return `Dragged from ${p.name} to ${Math.round(to.x)},${Math.round(to.y)}.`;
         }, { changes: from.ref === undefined });
     }
@@ -713,7 +722,8 @@ export class DesktopSession {
             // Wheel lines: positive moves the content down (shows what's above).
             const dy = direction === "up" ? lines : direction === "down" ? -lines : 0;
             const dx = direction === "left" ? lines : direction === "right" ? -lines : 0;
-            await a.send({ op: "scroll", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, dx, dy });
+            const r = await a.send({ op: "scroll", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, dx, dy });
+            a.went(r.how);
             return `Scrolled ${direction} ${lines} lines at ${p.name}.`;
         }, { changes: target.ref === undefined });
     }
@@ -743,7 +753,9 @@ export class DesktopSession {
                 if (text) await a.send({ op: "type", front: true, text }, 20_000 + text.length * 60);
                 if (o.submit) await a.send({ op: "press", front: true, key: "enter", modifiers: [] });
             } else {
-                await a.send({ op: "type", pid: p?.pid ?? a.app.pid, ...(p?.node !== undefined ? { node: p.node, gen: p.gen } : {}), text, clear: o.clear === true, submit: o.submit === true }, 20_000 + text.length * 60);
+                const r = await a.send({ op: "type", pid: p?.pid ?? a.app.pid, ...(p?.node !== undefined ? { node: p.node, gen: p.gen } : {}), text, clear: o.clear === true, submit: o.submit === true }, 20_000 + text.length * 60);
+                // Enter is a key, however the text went in.
+                a.went(o.submit ? "keys" : r.how);
             }
             const what = secure ? `${[...text].length} characters` : JSON.stringify(text.length > 200 ? `${text.slice(0, 200)}…` : text);
             return !text && o.clear ? `Cleared${into || " the field"}.` : `Typed ${what}${into}${o.submit ? " and pressed Enter" : ""}.`;
@@ -755,6 +767,7 @@ export class DesktopSession {
         if (typeof k === "string") throw new DesktopError(k);
         return this.act(signal, where, async (a) => {
             const r = await a.send({ op: "press", ...(a.front ? { front: true } : { pid: a.app.pid }), key: k.key, modifiers: k.modifiers });
+            a.went(r.how);
             const chose = r.how === "menu" && typeof r.item === "string" && r.item ? ` (${r.item})` : "";
             return `Pressed ${key}${modifiers.length ? ` with ${modifiers.join("+")}` : ""}${chose}.${r.unsure === true ? UNSURE : ""}`;
         }, { changes: true });
@@ -851,7 +864,7 @@ function stripRead(v: unknown): unknown {
     if (Array.isArray(v)) return v.map(stripRead);
     if (!v || typeof v !== "object") return v;
     const o: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v)) if (k !== "n" && k !== "gen" && k !== "mine") o[k] = stripRead(x);
+    for (const [k, x] of Object.entries(v)) if (k !== "n" && k !== "gen" && k !== "mine" && k !== "covered") o[k] = stripRead(x);
     return o;
 }
 
