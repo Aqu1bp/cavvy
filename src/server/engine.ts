@@ -346,6 +346,8 @@ interface GuiStore extends SnoozeStore, SettleStore {
     taskWorktrees?: { key: string; path: string; branch: string; commit: string; at: number }[];
     /** What sessions have suggested, by repository, newest sessions first: what the other sessions there are told (suggestionsKept). */
     suggested?: KnownSuggestion[];
+    /** When each session was last on a window's screen with something new to see (noteSeen): read and unread, for every window. */
+    seen?: Record<string, number>;
 }
 
 /** `restoredAt`: its Git entry's time once it's made again (putBackWorktree), till its session's opened. */
@@ -365,6 +367,9 @@ const MAX_TASK_WORKTREES = 50;
 const TASK_VERDICT_MARGIN_MS = 3_000;
 /** And at most: a hook with no timeout set has a longer default (60 s for a command). */
 const TASK_VERDICT_MAX_MS = 30_000;
+
+/** Sessions whose read state is kept (GuiStore.seen). */
+const MAX_SEEN = 2000;
 
 /** Runs remembered; an older run's sessions are listed on their own. */
 const MAX_RUNS = 50;
@@ -390,11 +395,11 @@ function waitingBySession(store: GuiStore): Map<string, number> {
 }
 
 /** The store's lists as sets, for asking about many sessions at once. */
-type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string>; /** Suggestions waiting for the user, by session (GuiStore.suggested): a row's count while its session isn't open. */ waiting: Map<string, number> };
+type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string>; /** Suggestions waiting for the user, by session (GuiStore.suggested): a row's count while its session isn't open. */ waiting: Map<string, number>; seen: Record<string, number> };
 let listsOf: { store: GuiStore; lists: StoreLists } | undefined;
 function storeLists(store: GuiStore): StoreLists {
     // The store read is frozen and kept until the file changes: so are these.
-    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []), waiting: waitingBySession(store) } };
+    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []), waiting: waitingBySession(store), seen: store.seen ?? {} } };
     return listsOf.lists;
 }
 
@@ -420,9 +425,10 @@ function updateStore(fn: (s: GuiStore) => void): boolean {
 }
 
 /** A row's snooze (snooze.ts): when it wakes, or that it woke and hasn't been opened since. */
-function snoozeOf(id: string, lists: StoreLists): Pick<SessionSummary, "snoozedUntil" | "woke" | "neverSettle"> {
+function snoozeOf(id: string, lists: StoreLists): Pick<SessionSummary, "snoozedUntil" | "woke" | "neverSettle" | "seenAt"> {
     const until = lists.snoozed[id]?.until;
-    return { ...(until !== undefined ? { snoozedUntil: until } : {}), ...(lists.woke.has(id) ? { woke: true as const } : {}), ...(lists.neverSettle.has(id) ? { neverSettle: true as const } : {}) };
+    const seen = lists.seen[id];
+    return { ...(until !== undefined ? { snoozedUntil: until } : {}), ...(lists.woke.has(id) ? { woke: true as const } : {}), ...(lists.neverSettle.has(id) ? { neverSettle: true as const } : {}), ...(typeof seen === "number" ? { seenAt: seen } : {}) };
 }
 
 /** How often a far-off wake is checked again: a laptop's sleep holds timers back (snooze.ts Alarm). */
@@ -1101,6 +1107,8 @@ export class Engine {
             const saved = s.runs?.flatMap((r) => r.sessions).find((m) => m.id === rt.id);
             if (saved) saved.outcome = outcome;
         });
+        // On a window's screen with something new to see (its turn ended, it asks): seen.
+        if ([...this.clients].some((c) => c.shown === rt.id)) this.noteSeen(rt, false);
         // Not again as it was last sent (a turn's end told twice: its status, then its notice).
         const session = this.summaryOf(rt);
         const said = JSON.stringify(session);
@@ -2398,6 +2406,7 @@ export class Engine {
             for (const key of STORE_FLAGS) if (s[key]) s[key] = s[key]!.filter((x) => x !== id);
             forget(s, id);
             forgetPlay(s, id);
+            if (s.seen?.[id] !== undefined) delete s.seen[id];
         });
         this.broadcast({ type: "sessions.remove", id });
         return trashed;
@@ -2428,6 +2437,27 @@ export class Engine {
         if (side) void this.discardSideChat(side);
         if (parent) this.dropClosedSideChat(id);
         this.upsertRow(id, { [key]: on });
+    }
+
+    /**
+     * A window shows the session: what it has to see is seen (SessionSummary.seenAt), for every window, unless it's at
+     * work (that's never unread, and its end is seen once it comes). Written only when there's something new since it
+     * was last seen. `tell`: its row is sent now (sessionChanged sends it itself).
+     */
+    private noteSeen(rt: Runtime, tell = true) {
+        if (rt.status === "running" || rt.side || rt.guest) return;
+        const summary = this.summaryOf(rt);
+        if (summary.seenAt !== undefined && summary.updatedAt <= summary.seenAt) return;
+        const at = Math.max(this.now(), summary.updatedAt);
+        const saved = updateStore((s) => {
+            const seen = { ...s.seen, [rt.id]: at };
+            // Only so many: the least lately seen go (their windows' own say, as before seenAt).
+            const ids = Object.keys(seen);
+            if (ids.length > MAX_SEEN) for (const old of ids.sort((x, y) => seen[x]! - seen[y]!).slice(0, ids.length - MAX_SEEN)) delete seen[old];
+            s.seen = seen;
+        });
+        if (!saved) return;
+        if (tell) this.sessionChanged(rt);
     }
 
     /** Every window hears how a session's row is now. */
@@ -4992,6 +5022,7 @@ export class Engine {
                     this.upsertRow(id);
                 }
                 const rt = client.shown ? this.runtimes.get(client.shown) : undefined;
+                if (rt) this.noteSeen(rt);
                 rt?.flush();
                 // On screen, it's likely to be sent to: its folder's first snapshot taken now, not as the prompt waits.
                 rt?.warmSnapshots();

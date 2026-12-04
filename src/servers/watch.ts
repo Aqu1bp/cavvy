@@ -165,6 +165,7 @@ export function heardSession(v: unknown, kept = false): SessionSummary | undefin
         ...(typeof s.model === "string" && s.model ? { model: cut(s.model, 100) } : {}),
         ...(status === "waiting" && (s.waitingKind === "permission" || s.waitingKind === "question" || s.waitingKind === "plan" || s.waitingKind === "secret" || s.waitingKind === "signin" || s.waitingKind === "confirm") ? { waitingKind: s.waitingKind } : {}),
         ...(typeof s.turnStartedAt === "number" && Number.isFinite(s.turnStartedAt) ? { turnStartedAt: s.turnStartedAt } : {}),
+        ...(typeof s.seenAt === "number" && Number.isFinite(s.seenAt) ? { seenAt: s.seenAt } : {}),
         // Suggested tasks waiting: no more than a session may hold.
         ...(Number.isInteger(s.suggested) && (s.suggested as number) > 0 ? { suggested: Math.min(s.suggested as number, SUGGEST_LIMITS.pending) } : {}),
     };

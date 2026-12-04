@@ -1132,6 +1132,8 @@ export interface SessionSummary {
      * now: being reached again, or not. What it does meanwhile isn't known (`status` says idle).
      */
     away?: "reconnecting" | "offline";
+    /** When a window last showed it with something new to see, by its machine's clock: before `updatedAt`, it's unread. */
+    seenAt?: number;
     /** Never settled by itself (Settings → General, "Settle idle sessions after"). */
     neverSettle?: true;
     /** The model it last used ("provider:id"). */

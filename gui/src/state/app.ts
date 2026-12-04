@@ -752,7 +752,8 @@ function noteStopped(next: readonly SessionSummary[]) {
 
 export function isUnread(s: SessionSummary): boolean {
     if (s.id === app.activeId || s.status === "running") return false;
-    const seen = app.seen[s.id];
+    // As its machine says (every window shows it the same), else as this window last saw it (a Cavvy before seenAt).
+    const seen = s.seenAt ?? app.seen[s.id];
     return seen !== undefined ? s.updatedAt > seen + 1500 : false;
 }
 

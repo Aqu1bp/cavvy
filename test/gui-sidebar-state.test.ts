@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
-import { app, refreshSessions, rpc, setApp, start, upsertsFirst } from "../gui/src/state/app";
+import { app, isUnread, refreshSessions, rpc, setApp, start, upsertsFirst } from "../gui/src/state/app";
 import { RpcError } from "../gui/src/lib/rpc";
 import type { ServerEvent, SessionSummary } from "../src/server/protocol";
 
@@ -191,4 +191,17 @@ test("from a Cavvy that doesn't number its changes, every change heard meanwhile
     setApp({ sessions: [s("a", { status: "running" })], seen: { a: 1 } });
     await refreshHearing([s("a", { status: "running", updatedAt: 5 })], [{ type: "sessions.upsert", session: s("a", { updatedAt: 6 }) }]);
     expect(status("a")).toBe("idle");
+});
+
+test("read or unread as the session's machine says, else as this window last saw it", () => {
+    setApp({ seen: { a: 100_000, b: 1_000 } });
+    // Seen on another window or device since this one looked: read here too.
+    expect(isUnread(s("b", { updatedAt: 50_000, seenAt: 60_000 }))).toBe(false);
+    // Looked at here, but the machine says there's something since: unread.
+    expect(isUnread(s("a", { updatedAt: 50_000, seenAt: 10_000 }))).toBe(true);
+    // A machine that doesn't say (a Cavvy before seenAt): this window's own.
+    expect(isUnread(s("a", { updatedAt: 50_000 }))).toBe(false);
+    expect(isUnread(s("b", { updatedAt: 50_000 }))).toBe(true);
+    // Working is never unread.
+    expect(isUnread(s("a", { status: "running", updatedAt: 50_000, seenAt: 10_000 }))).toBe(false);
 });
