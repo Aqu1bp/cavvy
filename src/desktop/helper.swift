@@ -1779,7 +1779,9 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
     // Chrome's engine). Text is still put in there by value, which needs no focus.
     let behind = e.map { behindPerson(pid, $0) } ?? false
     if let e, !behind { AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
-    guard var field = e ?? focusedElement(pid) else { throw Refusal("Not done: nothing in the app takes typing now. Name a field with ref.", "nofield") }
+    // An app on Chrome's engine says nothing has its focus while it isn't the active one (measured in VS Code): it's
+    // asked again as if it were.
+    guard var field = e ?? focusedElement(pid) ?? asIfActive(pid, { focusedElement(pid) }) else { throw Refusal("Not done: nothing in the app takes typing now. Name a field with ref.", "nofield") }
     // With no field named, the text goes where the app's focus is: not when that's in another window than the agent's
     // (the person's own).
     if e == nil, let mine = agentWindow(pid), let w = windowOf(field), ordinary(w), !CFEqual(w, mine.element) { throw Refusal("Not done: the app's focus is in another window than yours. Name a field with ref.", "busy") }
