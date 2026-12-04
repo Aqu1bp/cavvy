@@ -31,7 +31,7 @@ export interface GithubPlace {
     create?: boolean;
     /** "owner/name", when it isn't the one the folder opens on. */
     repo?: string;
-    /** Open pull request…: the box that takes #123 or a URL. */
+    /** Open pull request…: the picker, in the place of the one open. */
     ask?: boolean;
 }
 /** Where the page keeps its place for the tab (nav.ts writes it): a window loaded again mid-review comes back to it. */

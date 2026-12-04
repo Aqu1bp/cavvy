@@ -3,12 +3,12 @@
 
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { ArrowLeft, ChevronDown, CircleCheck, CircleDot, CircleSlash, ExternalLink, Lock, MoreHorizontal, Pencil } from "lucide-solid";
-import type { GhIssueAction, GhIssueDetail, GhIssueReason } from "@shared/protocol";
+import type { GhIssueAction, GhIssueDetail, GhIssueReason, GhIssueSummary } from "@shared/protocol";
 import { Dialog } from "../ui/Dialog";
 import { Menu } from "../ui/Menu";
 import { Spinner } from "../ui/bits";
 import { copyText, openExternal } from "../../lib/platform";
-import { issueState, issueTone, numberIn } from "../../lib/github-format";
+import { issueState, issueTone } from "../../lib/github-format";
 import { activate, app, createSession, setApp, toast } from "../../state/app";
 import { requestComposerFocus, uncover } from "../../state/ui";
 import { askTrust, demo, failureOf, gh, issueAction, issueOf, issueWorktree, keyOf, loadIssue, onFolderMachine, readOnly } from "../../state/github";
@@ -17,6 +17,7 @@ import { focusSoon, Refused, Writer } from "./bits";
 import { orToast, Timeline } from "./Conversation";
 import { pageKeys } from "./keys";
 import { back, openNumber } from "./nav";
+import { PickNumber } from "./PickNumber";
 import { Assignees, Labels, Linked, Milestone, SideBlock } from "./Side";
 
 export function IssueIcon(p: { state: "open" | "closed"; reason?: GhIssueReason; size?: number }) {
@@ -30,18 +31,17 @@ export function IssueIcon(p: { state: "open" | "closed"; reason?: GhIssueReason;
     );
 }
 
-/** Close as duplicate…: which issue it duplicates. */
-function DuplicateDialog(p: { repo: string; onClose: () => void; onPick: (n: number) => Promise<unknown> }) {
+/** Close as duplicate…: which issue it duplicates, picked from the open ones (or any, by its number or link). Picking closes. */
+function DuplicateDialog(p: { number: number; onClose: () => void; onPick: (n: number) => Promise<unknown> }) {
     const [text, setText] = createSignal("");
     const [busy, setBusy] = createSignal(false);
     const [failure, setFailure] = createSignal<string>();
-    const n = () => numberIn(text(), p.repo);
-    const close = async () => {
-        if (n() === undefined || busy()) return;
+    const close = async (n: number) => {
+        if (busy()) return;
         setBusy(true);
         setFailure(undefined);
         try {
-            await p.onPick(n()!);
+            await p.onPick(n);
             p.onClose();
         } catch (e) {
             setFailure(failureOf(e).message);
@@ -54,19 +54,25 @@ function DuplicateDialog(p: { repo: string; onClose: () => void; onPick: (n: num
             open
             onClose={() => !busy() && p.onClose()}
             title="Which issue does it duplicate?"
-            width={400}
+            width={480}
+            class="gh-pick-dialog"
             footer={
-                <>
-                    <button class="btn" disabled={busy()} onClick={() => p.onClose()}>
-                        Cancel
-                    </button>
-                    <button class="btn btn-primary" disabled={busy() || n() === undefined} onClick={() => void close()}>
-                        Close as duplicate
-                    </button>
-                </>
+                <button class="btn" disabled={busy()} onClick={() => p.onClose()}>
+                    Cancel
+                </button>
             }
         >
-            <input class="input" ref={focusSoon} value={text()} placeholder="#123 or a link" aria-label="The issue it duplicates" spellcheck={false} disabled={busy()} onInput={(e) => setText(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && void close()} />
+            <PickNumber
+                kind="issue"
+                label="The issue it duplicates"
+                text={text}
+                setText={(t) => (setText(t), setFailure(undefined))}
+                not={p.number}
+                byNumber={(n) => `Close as duplicate of #${n}`}
+                icon={(i) => <IssueIcon state={(i as GhIssueSummary).state} reason={(i as GhIssueSummary).reason} size={14} />}
+                onPick={(n) => void close(n)}
+                busy={busy()}
+            />
             <Refused message={failure()} />
         </Dialog>
     );
@@ -311,7 +317,7 @@ function Loaded(p: { issue: GhIssueDetail }) {
                 </aside>
             </div>
             <Show when={duplicate()}>
-                <DuplicateDialog repo={issue().repo} onClose={() => setDuplicate(false)} onPick={(of) => close("duplicate", of)} />
+                <DuplicateDialog number={number} onClose={() => setDuplicate(false)} onPick={(of) => close("duplicate", of)} />
             </Show>
         </div>
     );

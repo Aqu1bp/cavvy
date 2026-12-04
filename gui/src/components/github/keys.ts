@@ -15,6 +15,8 @@ export const pageKeys: {
     r?: () => void;
     /** Read the list again, whatever is open beside it. */
     list?: () => void;
+    /** Read again what Open pull request… lists. */
+    pick?: () => void;
     /** A pull request's tab, by its number (1 to 4). */
     tab?: (n: number) => void;
 } = {};

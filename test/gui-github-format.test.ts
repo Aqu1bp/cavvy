@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { DiffLine, GhIssueDetail, GhIssueFormField, GhPrDetail, GhThread } from "../src/github/types";
-import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, quoteCheck, quoteThread, repoOfUrl, repoQuery, settledIssue, settledPr, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
+import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, pickList, pickMatches, pickQuery, quoteCheck, quoteThread, repoOfUrl, repoQuery, settledIssue, settledPr, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
 import { findLines, inDiff, pickedOf, placeByLine, placedComments, placedId, placeOlder, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
 
 describe("an answer read right after a change, when GitHub hasn't caught up", () => {
@@ -50,6 +50,77 @@ describe("searches", () => {
         // A branch's pull request names its repository (a fork's, or its parent's): Review opens that one.
         expect(repoOfUrl("https://github.com/acme/platform/pull/128")).toBe("acme/platform");
         expect(repoOfUrl("https://example.com/acme/platform/pull/128")).toBeUndefined();
+    });
+
+    test("a link without https://, and no number 0", () => {
+        expect(numberIn("github.com/acme/platform/issues/45", "acme/platform")).toBe(45);
+        expect(numberIn("www.github.com/acme/platform/pull/128?w=1", "acme/platform")).toBe(128);
+        expect(numberIn("https://github.com/acme/platform/pull/128 and more", "acme/platform")).toBeUndefined();
+        expect(numberIn("#0", "acme/platform")).toBeUndefined();
+        expect(numberIn("0", "acme/platform")).toBeUndefined();
+    });
+
+    describe("picking one from a list", () => {
+        const row = (number: number, title: string) => ({ number, title });
+        const read = [row(131, "Fix the Sidebar flicker"), row(128, "Add retries to sync"), row(13, "Sidebar: keep the width"), row(7, "Release 1.13")];
+        const numbers = (rows: { number: number }[]) => rows.map((r) => r.number);
+
+        test("typing narrows by every word of the title, in any case and part of a word", () => {
+            expect(numbers(pickMatches(read, ""))).toEqual([131, 128, 13, 7]);
+            expect(numbers(pickMatches(read, "  sidebar "))).toEqual([131, 13]);
+            expect(numbers(pickMatches(read, "side fli"))).toEqual([131]);
+            expect(numbers(pickMatches(read, "nothing"))).toEqual([]);
+        });
+
+        test("digits narrow by the number's start, and by the title; #digits by the number alone", () => {
+            expect(numbers(pickMatches(read, "13"))).toEqual([131, 13, 7]);
+            expect(numbers(pickMatches(read, "#13"))).toEqual([131, 13]);
+            expect(numbers(pickMatches(read, "#9"))).toEqual([]);
+        });
+
+        test("a number typed comes first: its row when it's read, else by itself", () => {
+            expect(pickList({ text: "13", repo: "acme/platform", read })).toEqual({ rows: [read[2]!, read[0]!, read[3]!] });
+            expect(pickList({ text: "#128", repo: "acme/platform", read })).toEqual({ rows: [read[1]!] });
+            // Closed, or further down than was read: still there to pick.
+            expect(pickList({ text: "12", repo: "acme/platform", read })).toEqual({ direct: 12, rows: [read[1]!] });
+            expect(pickList({ text: "#999", repo: "acme/platform", read })).toEqual({ direct: 999, rows: [] });
+        });
+
+        test("a link picks its number alone; another repository's, or one to something else, says so", () => {
+            expect(pickList({ text: "https://github.com/acme/platform/pull/128/files", repo: "acme/platform", read })).toEqual({ rows: [read[1]!] });
+            expect(pickList({ text: "https://github.com/acme/platform/issues/45", repo: "acme/platform", read })).toEqual({ direct: 45, rows: [] });
+            expect(pickList({ text: "https://github.com/evil/platform/pull/128", repo: "acme/platform", read })).toEqual({ rows: [], note: "elsewhere" });
+            expect(pickList({ text: "https://github.com/acme/platform/tree/main", repo: "acme/platform", read })).toEqual({ rows: [], note: "link" });
+            expect(pickList({ text: "https://example.com/128", repo: "acme/platform", read })).toEqual({ rows: [], note: "link" });
+        });
+
+        test("what GitHub's search found follows what was read, once each", () => {
+            const found = [row(13, "Sidebar: keep the width"), row(4, "Sidebar on small windows")];
+            expect(numbers(pickList({ text: "sidebar", repo: "acme/platform", read, found }).rows)).toEqual([131, 13, 4]);
+            // Nothing typed: the search has no say.
+            expect(numbers(pickList({ text: "https://github.com/acme/platform/pull/7", repo: "acme/platform", read, found }).rows)).toEqual([7]);
+        });
+
+        test("the issue being closed is never offered, by its row, its number or its link", () => {
+            expect(numbers(pickList({ text: "", repo: "acme/platform", read, not: 13 }).rows)).toEqual([131, 128, 7]);
+            expect(pickList({ text: "13", repo: "acme/platform", read, not: 13 })).toEqual({ rows: [read[0]!, read[3]!] });
+            expect(pickList({ text: "#128", repo: "acme/platform", read, not: 128 })).toEqual({ rows: [], note: "itself" });
+            expect(pickList({ text: "https://github.com/acme/platform/issues/45", repo: "acme/platform", read, not: 45 })).toEqual({ rows: [], note: "itself" });
+            expect(numbers(pickList({ text: "sidebar", repo: "acme/platform", read, found: [row(4, "Sidebar four"), row(5, "Sidebar five")], not: 4 }).rows)).toEqual([131, 13, 5]);
+        });
+
+        test("GitHub is searched for the words typed, in open titles; never for a #number or a link", () => {
+            expect(pickQuery("sidebar  flicker")).toBe('is:open in:title "sidebar" "flicker"');
+            expect(pickQuery("13")).toBe('is:open in:title "13"');
+            // What's typed is words to find, whatever it looks like.
+            expect(pickQuery('fix(gui): repo:evil/x "quoted')).toBe('is:open in:title "fix(gui):" "repo:evil/x" "quoted"');
+            expect(pickQuery("")).toBeUndefined();
+            expect(pickQuery("  ")).toBeUndefined();
+            expect(pickQuery("#13")).toBeUndefined();
+            expect(pickQuery("https://github.com/acme/platform/pull/7")).toBeUndefined();
+            expect(pickQuery("github.com/acme/platform/pull/7")).toBeUndefined();
+            expect(pickQuery('"')).toBeUndefined();
+        });
     });
 
     test("GitHub's search stops at 1,000: the count says so once the list is at its end", () => {
