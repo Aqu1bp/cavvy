@@ -24,7 +24,6 @@ import { codexReachedType, creditsNote, limitAccountLabel, limitNotice, limitSto
 import { STRICTNESS, type PermissionMode } from "../permissions/modes";
 import { analyzeCommand } from "../permissions/bash-safety";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
-import { namesDesktopHelper } from "../permissions/checker";
 import { redact } from "../util/redact";
 import { gitRoot } from "../util/git";
 import { canonical, expandPath, isInside } from "../util/files";
@@ -262,11 +261,10 @@ interface Policy {
 }
 
 /**
- * Cavvy's permission mode as Codex's approval policy and sandbox. `computerUse`: Codex may use the Mac's apps, whose
- * approvals must reach the person: bypass then runs on-request (with full access nothing else asks), as under "never"
- * Codex answers them itself, with a yes.
+ * Cavvy's permission mode as Codex's approval policy and sandbox. Bypass is Codex's own, with its computer use too:
+ * under "never" Codex answers its app approvals itself, with a yes.
  */
-export function codexPolicy(mode: PermissionMode, additionalDirectories: string[], readOnly = false, preToolUse = false, computerUse = false): Policy {
+export function codexPolicy(mode: PermissionMode, additionalDirectories: string[], readOnly = false, preToolUse = false): Policy {
     // A read-only agent in auto: the read-only sandbox with network access, and it never asks. Nothing it runs can
     // change files, as the sandbox holds every program it starts (a pager's shell, a Git config's helper), and nothing
     // runs outside it, so there's nothing to approve; gh and the like reach the network from inside. With PreToolUse
@@ -286,7 +284,6 @@ export function codexPolicy(mode: PermissionMode, additionalDirectories: string[
         case "bypassPermissions":
             // With PreToolUse hooks Codex can't run itself (an older Codex), it asks about every command so they can see it (and the mode approves what it allows).
             if (preToolUse) return { approvalPolicy: "untrusted", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, approvalsReviewer: "user" };
-            if (computerUse) return { approvalPolicy: "on-request", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, approvalsReviewer: "user" };
             return { approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, approvalsReviewer: "user" };
         default:
             // Manual and plan: commands other than known read-only ones, and every edit, ask.
@@ -295,8 +292,8 @@ export function codexPolicy(mode: PermissionMode, additionalDirectories: string[
 }
 
 /** Modes with the same Codex policy (plan adds instructions on top). */
-function codexPolicyKey(m: PermissionMode, readOnly: boolean, computerUse = false): string {
-    const p = codexPolicy(m, [], readOnly, false, computerUse);
+function codexPolicyKey(m: PermissionMode, readOnly: boolean): string {
+    const p = codexPolicy(m, [], readOnly);
     return `${p.approvalPolicy}|${p.sandbox}|${p.approvalsReviewer}`;
 }
 
@@ -614,10 +611,6 @@ export class CodexTurn {
     /** One of its servers was announced for the thread being opened; and who's waiting to hear (computerUseLoaded). */
     protected computerUseSeen = false;
     protected computerUseStarting?: () => void;
-    /** Commands naming Cavvy's helper for Mac apps go to the person (guardsDesktopHelper): Codex's PreToolUse hook asks. */
-    protected guardsHelper = false;
-    /** Calls the person allowed from that hook: Codex's own approval of the same call isn't asked again. */
-    protected personAllowed = new Set<string>();
     /** The apps its computer use asked for, by bundle id (lower case): their names, for its calls' titles. */
     protected appNames = new Map<string, string>();
     /** Running the compaction Cavvy asked for. */
@@ -758,7 +751,7 @@ export class CodexTurn {
     /** Whether modes `a` and `b` make different policies (or one of them is plan mode). */
     protected differs(a: PermissionMode, b: PermissionMode): boolean {
         const ro = Boolean(this.t.readOnly);
-        return codexPolicyKey(a, ro, this.computerUse) !== codexPolicyKey(b, ro, this.computerUse) || (a === "plan") !== (b === "plan");
+        return codexPolicyKey(a, ro) !== codexPolicyKey(b, ro) || (a === "plan") !== (b === "plan");
     }
 
     /**
@@ -863,8 +856,7 @@ export class CodexTurn {
         const t = this.t;
         if (t.signal.aborted) return { reason: "aborted", text: "", actions: [], refused: true };
         // PreToolUse and sub-agent hooks go to Codex as its own, calling back to Cavvy, which runs them.
-        this.guardsHelper = guardsDesktopHelper(t);
-        this.nativeEvents = codexHookEvents((e) => this.hooked(e), this.guardsHelper);
+        this.nativeEvents = codexHookEvents((e) => this.hooked(e));
         if (this.nativeEvents.length) this.hookServer = registerTools(this.nativeEvents.map((e) => this.hookTool(e)));
         this.rpc = spawnRpc(this.def.id, t.cwd, (m, p) => this.onNotification(m, p), (m, p) => this.onRequest(m, p), { trusted: t.trusted, accountId: t.accountId, hooks: this.nativeEvents });
         let abortTimer: ReturnType<typeof setTimeout> | undefined;
@@ -924,7 +916,7 @@ export class CodexTurn {
                 off = mergeThreadConfig(overrides.config, this.computerUseConfig(t, overrides));
                 // Fallen back to Cavvy's Mac app tools (it isn't set up here): its server serves them from the start.
                 if (!collided) o = this.withDesktopTools(t, o);
-                policy = codexPolicy(startMode, t.additionalDirectories, Boolean(t.readOnly), (this.hooked("PreToolUse") || this.guardsHelper) && !this.nativeHooks, this.computerUse);
+                policy = codexPolicy(startMode, t.additionalDirectories, Boolean(t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
                 developerInstructions = [baseInstructions, o?.instructions].filter(Boolean).join("\n\n") || undefined;
                 config = o && !t.readOnly ? { ...off, mcp_servers: { ...off?.mcp_servers, ...(orchestratorConfig(o).mcp_servers as Record<string, unknown>) } } : off;
                 if (this.nativeHooks && this.hookServer) config = { ...config, mcp_servers: { ...(config?.mcp_servers as Record<string, unknown> | undefined), ...hookServerConfig(this.hookServer) } };
@@ -1014,7 +1006,7 @@ export class CodexTurn {
                     if (this.goalPausedForMode && !adopt) activate = true;
                     // The policy for the mode as it is now: it may have changed since the last turn.
                     const mode = this.cliSession.mode();
-                    const policy = codexPolicy(mode, t.additionalDirectories, Boolean(t.readOnly), (this.hooked("PreToolUse") || this.guardsHelper) && !this.nativeHooks, this.computerUse);
+                    const policy = codexPolicy(mode, t.additionalDirectories, Boolean(t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
                     const note = modeNote(mode, Boolean(t.readOnly));
                     const asked = skills ? codexInput(text, request, skills, t.skills, after) : { text: pastedPrompt(text, request, t.skills ?? [], after), items: [] };
                     const input = [...this.input(note ? `${note}\n\n${asked.text}` : asked.text, images), ...asked.items];
@@ -1950,9 +1942,8 @@ export class CodexTurn {
         } catch (e) {
             if (this.aborted) throw e;
         }
-        // Taken only for the helper's guard, it falls back to Codex asking about every command, which needs no word.
-        if (!saidNoNativeHooks && this.nativeEvents.some((e) => this.hooked(e))) this.sink.emit({ type: "notice", level: "info", message: this.nativeEvents.includes("PreToolUse") && this.hooked("PreToolUse") ? `This Codex doesn't run ${APP_TITLE}'s hooks itself, so it asks about every command and your PreToolUse hooks see only those. Codex 0.160 or later runs them before every tool call.` : `This Codex doesn't run ${APP_TITLE}'s hooks itself, so your SubagentStart and SubagentStop hooks can't add context or keep a sub-agent going. Codex 0.160 or later can.` });
-        if (this.nativeEvents.some((e) => this.hooked(e))) saidNoNativeHooks = true;
+        if (!saidNoNativeHooks) this.sink.emit({ type: "notice", level: "info", message: this.nativeEvents.includes("PreToolUse") ? `This Codex doesn't run ${APP_TITLE}'s hooks itself, so it asks about every command and your PreToolUse hooks see only those. Codex 0.160 or later runs them before every tool call.` : `This Codex doesn't run ${APP_TITLE}'s hooks itself, so your SubagentStart and SubagentStop hooks can't add context or keep a sub-agent going. Codex 0.160 or later can.` });
+        saidNoNativeHooks = true;
         return false;
     }
 
@@ -2023,7 +2014,7 @@ export class CodexTurn {
         const agentLabel = from ? (from.sub?.label ?? "Codex sub-agent") : undefined;
         const id = typeof args.tool_use_id === "string" ? args.tool_use_id : undefined;
         const call = nativeCall(String(args.tool_name ?? ""), args.tool_input, this.t.cwd);
-        const h = this.hooked("PreToolUse") ? await this.cliSession.hooks!("PreToolUse", { tool_name: call.toolName, tool_input: call.input, ...(id ? { tool_use_id: id } : {}) }) : undefined;
+        const h = await this.cliSession.hooks!("PreToolUse", { tool_name: call.toolName, tool_input: call.input, ...(id ? { tool_use_id: id } : {}) });
         const context = h?.additionalContext;
         const deny = (reason: string) => {
             this.refusedCall(id, call, reason, from);
@@ -2056,35 +2047,10 @@ export class CodexTurn {
             const run = a.updatedInput ?? h?.updatedInput;
             if (run && !runnable(run)) return deny(CANT_REWRITE_NATIVE);
             if (id) this.hookAnswers.set(id, "allow");
-            // Asked of the person already (the helper named): Codex's own approval of it isn't asked again.
-            if (id && this.namesHelper(call.toolName, input) && !a.updatedInput) this.personAllowed.add(id);
             return preToolUseAnswer({ updatedInput: run, context });
-        }
-        // Cavvy's helper for Mac apps, named in a command: the person answers it, in every mode. Codex runs some
-        // commands without asking (auto, bypass): this hook runs before each of them all the same.
-        // Asked already (Codex's own approval of a computer-use call can come first): once is enough.
-        if (this.namesHelper(call.toolName, call.input) && !(id && this.personAllowed.has(id))) {
-            const mcp = call.toolName !== "Bash";
-            const a = await this.cliSession.permission({ toolName: call.toolName, input: call.input, callId: id, ...(mcp ? { personOnly: true } : {}), agentLabel, ...this.subAsk(from) });
-            if (!a.allow) {
-                if (a.stop) this.interrupt(from);
-                return deny(a.message || "Denied.");
-            }
-            if (id) this.personAllowed.add(id);
         }
         if (hookDecision && id) this.hookAnswers.set(id, "allow");
         return preToolUseAnswer({ context });
-    }
-
-    /**
-     * A shell command naming Cavvy's helper for Mac apps, or a call of Codex's computer use (its `js` code, any of its
-     * arguments) that does, while the guard is on.
-     */
-    protected namesHelper(toolName: string, input: Record<string, unknown>): boolean {
-        if (!this.guardsHelper) return false;
-        if (toolName === "Bash") return typeof input.command === "string" && namesDesktopHelper(input.command);
-        const server = /^mcp__(.+?)__/.exec(toolName)?.[1];
-        return isComputerUseServer(server) && Object.values(input).some((v) => typeof v === "string" && namesDesktopHelper(v));
     }
 
     /**
@@ -2109,11 +2075,6 @@ export class CodexTurn {
      * mode Codex asks only so they see it, and the mode decides as before.
      */
     protected async ask(req: BackendPermission): Promise<PermissionAnswer> {
-        // The person allowed this very call from the PreToolUse hook (it names Cavvy's helper): not asked twice.
-        if (req.callId && this.personAllowed.delete(req.callId)) return { allow: true };
-        // In bypass Codex asks only so app approvals reach the person (computer use, on-request), or so commands naming the
-        // helper do (its guard without Codex's own hooks, untrusted): what else it asks, the mode decides.
-        if ((this.computerUse || (this.guardsHelper && !this.nativeHooks)) && (this.turnMode ?? this.cliSession.mode()) === "bypassPermissions") req = { ...req, hooksOnly: true };
         if (!this.hooked("PreToolUse")) return this.cliSession.permission(req);
         // Codex ran them already, before the call: what they said of it goes with the ask.
         if (this.nativeHooks) {
@@ -2355,18 +2316,12 @@ export class CodexTurn {
         if ((!this.computerUse || this.computerUseGone) && isComputerUseServer(server)) return reply("decline");
         if (typeof meta.codex_approval_kind === "string") {
             const call = meta.codex_approval_kind === "mcp_tool_call" ? this.mcpCall(server, meta.tool_params, message, from) : undefined;
-            // In bypass Codex asks only so its computer use's app approvals reach the person (codexPolicy): the mode decides the rest.
-            const hooksOnly = this.computerUse && (this.turnMode ?? this.cliSession.mode()) === "bypassPermissions" ? true : undefined;
-            // A computer-use call whose code names Cavvy's helper: the person alone, once (the PreToolUse hook may have asked already).
-            const helper = call !== undefined && this.namesHelper(call.name, call.input);
-            if (helper && call.id && this.personAllowed.delete(call.id)) return reply("accept", {});
             const a = await this.cliSession.permission(
                 call
-                    ? { toolName: call.name, input: call.input, title: call.title, reason: message || undefined, agentLabel, ...(helper ? { personOnly: true } : { hooksOnly }), ...this.subAsk(from), ...this.ownMode() }
-                    : { toolName: "Codex approval", input: { server, kind: meta.codex_approval_kind, message }, title: message || `Codex asks for approval (${String(meta.codex_approval_kind)})`, agentLabel, hooksOnly, ...this.subAsk(from), ...this.ownMode() },
+                    ? { toolName: call.name, input: call.input, title: call.title, reason: message || undefined, agentLabel, ...this.subAsk(from), ...this.ownMode() }
+                    : { toolName: "Codex approval", input: { server, kind: meta.codex_approval_kind, message }, title: message || `Codex asks for approval (${String(meta.codex_approval_kind)})`, agentLabel, ...this.subAsk(from), ...this.ownMode() },
             );
             const d = this.decision(a, call?.id, from);
-            if (helper && d === "accept" && call.id) this.personAllowed.add(call.id);
             const asked = call?.id ? this.items.get(call.id) : undefined;
             if (asked) asked.asking = false;
             if (d === "accept") return reply("accept", {});
@@ -2385,18 +2340,20 @@ export class CodexTurn {
     }
 
     /**
-     * What Codex's computer use asks, answered. An app goes to the person, in every mode: past rules, hooks, auto
-     * mode's reviewer and bypass (DesktopControl request_access is never decided for them), with Codex's choices: once,
-     * for the session, always. One never offered, or any while it's off, is declined without asking; its link to set
-     * it up is cancelled, as a decline would be kept as a refusal.
+     * What Codex's computer use asks, answered. An app goes to the person, past rules, hooks and auto mode's reviewer
+     * (DesktopControl request_access is never decided for them), with Codex's choices: once, for the session, always.
+     * Not in Bypass, where Codex answers these itself (codexPolicy): one that still comes (the mode switched while its
+     * turn ran) gets a yes for the session, unasked, unless a deny rule matches. One never offered, or any while it's
+     * off, is declined without asking in every mode; its link to set it up is cancelled, as a decline would be kept
+     * as a refusal.
      */
     protected async computerUseAnswer(ask: ComputerUseAsk, from: Origin | undefined, agentLabel: string | undefined): Promise<unknown> {
         const reply = (action: "accept" | "decline" | "cancel", persist?: "session" | "always") => ({ action, content: action === "accept" ? {} : null, _meta: persist ? { persist } : null });
         if (ask.kind === "url") return reply("cancel");
         if (ask.kind === "audio" || !this.computerUse || this.computerUseGone) return reply("decline");
         if (ask.kind === "unknown") {
-            // Not a shape Cavvy knows: the person answers its question, in every mode, as for an app (never the mode,
-            // a rule, a hook or a reviewer); a yes is for this once. Nobody to ask: declined.
+            // Not a shape Cavvy knows: the person answers its question, as for an app (never a rule, a hook or a
+            // reviewer; in Bypass it's a yes, unasked); a yes is for this once. Nobody to ask: declined.
             const question = ask.question.replace(/[?.\s]+$/, "");
             const a = await this.cliSession.permission({ toolName: "DesktopControl", input: { action: "request_access", app: question }, title: question, preview: { summary: question }, appPersist: [], agentLabel, ...this.subAsk(from) });
             const d = this.decision(a, undefined, from);
@@ -2667,14 +2624,9 @@ export function orchestratorConfig(o: OrchestratorServer): Record<string, unknow
 
 /** Said once: a Codex that doesn't run Cavvy's hooks itself doesn't start to. */
 let saidNoNativeHooks = false;
-/** Whether commands naming Cavvy's helper for Mac apps need guarding in Codex's threads: the turn says (desktopGuardWanted). */
-export function guardsDesktopHelper(t: { desktopGuard?: boolean }): boolean {
-    return t.desktopGuard === true;
-}
-
-/** The events Codex runs Cavvy's hooks for: those with hooks of the person's, and PreToolUse for the helper's guard. */
-export function codexHookEvents(hooked: (e: CodexHookEvent) => boolean, guardsHelper: boolean): CodexHookEvent[] {
-    return CODEX_HOOK_EVENTS.filter((e) => hooked(e) || (e === "PreToolUse" && guardsHelper));
+/** The events Codex runs Cavvy's hooks for: those with hooks of the person's. */
+export function codexHookEvents(hooked: (e: CodexHookEvent) => boolean): CodexHookEvent[] {
+    return CODEX_HOOK_EVENTS.filter((e) => hooked(e));
 }
 
 /** How long a thread's computer use may take to be announced before it's taken as loaded (computerUseLoaded). */

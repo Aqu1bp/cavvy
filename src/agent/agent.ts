@@ -86,7 +86,6 @@ import { lentAs, lentMode } from "../tools/lent";
 import { narrowerMode } from "./peers";
 import { SIMULATOR_INSTRUCTIONS, SimulatorControlTool, nativeSimulatorCall, servedSimulatorName, simulatorServerTools } from "../tools/simulator-tools";
 import { DesktopSession } from "../desktop/session";
-import { desktopGuardWanted } from "../backends/claude-helper-guard";
 import { codexFallsBack } from "../backends/codex-computer-use";
 import { DESKTOP_INSTRUCTIONS, DesktopControlTool, desktopServerTools, nativeDesktopCall, servedDesktopName } from "../tools/desktop-tools";
 import { nativeWorktreeCall, servedWorktreeFor, WORKTREE_INSTRUCTIONS, worktreeServerTools } from "../tools/worktree-tools";
@@ -1771,8 +1770,6 @@ export class Agent {
             // Claude Code runs some of them itself; Codex only says what it does, so it hears of all of them.
             // Claude Code runs the plugins' hooks with the plugins (--plugin-dir), so only Cavvy's own are registered with it.
             hooks: baseCli(this.model.provider) === "claude-code" ? backendOwnedHooks(this.hookSettings()) : s.hooks,
-            // Claude Code's and Codex's: one rule for both (desktopGuardWanted).
-            desktopGuard: (baseCli(this.model.provider) === "claude-code" || baseCli(this.model.provider) === "codex") && desktopGuardWanted(s),
             orchestrator: this.orchestrator(),
             readOnly: this.o.readOnly,
             // Codex's own computer use goes with Cavvy's Mac apps setting, or Cavvy's tools once the session has fallen
@@ -3515,11 +3512,6 @@ export class Agent {
         // agent, the read-only check above), it runs.
         // Not what Claude Code asks about from its own bypass mode: that's a hook of the user's own saying ask.
         if (mode === "bypassPermissions" && decision.behavior === "allow" && !req.ownBypassAsk) ruled = true;
-        // The backend says only the person answers this one: as a command naming Cavvy's helper is, past all but deny rules.
-        if (req.personOnly && decision.behavior !== "deny") {
-            decision = { ...decision, behavior: "ask", personOnly: true, everyTime: true, dangerous: true, reason: "This names Cavvy's helper for Mac apps, which can act in any app." };
-            ruled = false;
-        }
         const command = tool.name === "Bash" ? String(input.command ?? "") : "";
         // Allowed as read-only by the checker: no ask rule, nothing with credentials, not left to a sandbox.
         const saysNothing = (req.asksAlways ?? this.o.readOnly) && !ownMode;
@@ -3549,6 +3541,9 @@ export class Agent {
         if (decision.behavior === "deny") return { allow: false, message: decision.reason ?? "Denied by a permission rule.", stop: false };
         // An app the user already allowed for the session, asked about again by the backend's computer use.
         if (decision.appGrant !== undefined && req.appPersist && req.appRemembered) return { allow: true, persist: "session" };
+        // In Bypass an app isn't asked about: one the backend's computer use still asks for (the mode switched while its
+        // turn ran) is given for the session, as its own bypass would give it.
+        if (mode === "bypassPermissions" && req.appPersist && decision.behavior === "allow") return { allow: true, persist: "session" };
         let title = req.title ?? tool.name;
         try {
             title = tool.title(input as any) || title;

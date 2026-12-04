@@ -22,7 +22,6 @@ const trust = await import("../src/config/trust");
 const { createWorktreeWithHooks, planRemoval, runRemoval, listWorktrees } = await import("../src/server/worktrees");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 const { textOf } = await import("../src/providers/types");
-const { HELPER_GUARD } = await import("../src/backends/claude-helper-guard");
 
 type AgentEvent = import("../src/agent/agent").AgentEvent;
 type PermissionMode = import("../src/permissions/modes").PermissionMode;
@@ -128,58 +127,33 @@ describe("Claude Code runs Cavvy's tool hooks itself", () => {
         expect(logLines().find((l) => l.hookAnswers)?.hookAnswers.answers[0]).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     });
 
-    test("a command naming Cavvy's helper for Mac apps comes to the person in every mode, bypass included; others don't", async () => {
+    test("a command naming Cavvy's helper for Mac apps: no hook of Cavvy's on Claude Code; where Claude Code asks it's a dangerous command's card, and bypass is Claude Code's own", async () => {
         process.env.FAKE_SCENARIO = "bash";
-        const settings = { desktop: { enabled: true }, permissions: { allow: ["Bash"] } };
-        for (const mode of ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const) {
-            for (const answer of [false, true]) {
-                rmSync(LOG, { force: true });
-                process.env.FAKE_COMMAND = "ls ~/.cavvy/desktop";
-                const { run, events, asked } = await makeAgent("claude-code", settings, mode, () => ({ allow: answer }));
-                await run("look");
-                expect(asked.length, `${mode} ${answer}`).toBe(1);
-                expect(asked[0].decision, mode).toMatchObject({ personOnly: true });
-                expect(Boolean(toolEnds(events)[0]!.result.isError), `${mode} ${answer}`).toBe(!answer);
-            }
-        }
-        // An unrelated command, in bypass: Claude Code runs it, nobody is asked.
-        rmSync(LOG, { force: true });
-        process.env.FAKE_COMMAND = "ls ~/Desktop";
-        const { run, asked } = await makeAgent("claude-code", settings, "bypassPermissions", () => ({ allow: false }));
-        await run("look");
-        expect(asked).toHaveLength(0);
-        expect(logLines().find((l) => l.hookAnswers)?.hookAnswers.answers).toEqual([{}]);
-    });
-
-    test("the guard is registered only where it can matter: Mac apps on, or the helper built", async () => {
-        process.env.FAKE_SCENARIO = "bash";
-        const registered = async (settings: object) => {
-            rmSync(LOG, { force: true });
-            const { run } = await makeAgent("claude-code", settings);
-            await run("test it");
-            return received().find((m) => m.request?.subtype === "initialize")!.request.hooks;
-        };
-        // Off, no helper: nothing registered, so Claude Code's shell calls make no round trip.
-        expect(await registered({})).toBeUndefined();
-        expect(await registered({ desktop: { enabled: true } })).toEqual({ PreToolUse: [HELPER_GUARD] });
-        // Built once, turned off since: still guarded.
+        process.env.FAKE_COMMAND = "ls ~/.cavvy/desktop";
+        const settings = { desktop: { enabled: true } };
+        // The helper built too, as after a first use: still no hook.
         const { paths } = await import("../src/config/paths");
         mkdirSync(join(paths.home(), "desktop"), { recursive: true });
         try {
-            expect(await registered({})).toEqual({ PreToolUse: [HELPER_GUARD] });
+            // Manual: Claude Code asks about the command, and the person is asked as for any dangerous one. Declined, it doesn't run.
+            const manual = await makeAgent("claude-code", settings, "default", () => ({ allow: false }));
+            await manual.run("look");
+            expect(received().find((m) => m.request?.subtype === "initialize")!.request.hooks).toBeUndefined();
+            expect(manual.asked).toHaveLength(1);
+            expect((manual.asked[0] as any).decision).toMatchObject({ behavior: "ask", dangerous: true, reason: "This command names Cavvy's helper for Mac apps, which can act in any app." });
+            expect((manual.asked[0] as any).decision.personOnly).toBeUndefined();
+            expect(toolEnds(manual.events)[0]!.result.isError).toBe(true);
+            // Bypass: Claude Code's own, which asks about nothing; nor does Cavvy.
+            rmSync(LOG, { force: true });
+            const bypass = await makeAgent("claude-code", settings, "bypassPermissions", () => ({ allow: false }));
+            await bypass.run("look");
+            expect(received().find((m) => m.request?.subtype === "initialize")!.request.hooks).toBeUndefined();
+            expect(logLines().flatMap((l) => (l.hookAnswers ? l.hookAnswers.answers : []))).toEqual([]);
+            expect(bypass.asked).toHaveLength(0);
+            expect(toolEnds(bypass.events)[0]!.result.isError).toBeFalsy();
         } finally {
             rmSync(join(paths.home(), "desktop"), { recursive: true, force: true });
         }
-    });
-
-    test("the guard waits for the person (Cavvy sets no time limit of its own), with Claude Code given the longest", async () => {
-        expect(HELPER_GUARD.timeout).toBe(7 * 24 * 3600);
-        process.env.FAKE_SCENARIO = "bash";
-        process.env.FAKE_COMMAND = "ls ~/.cavvy/desktop";
-        const { run, events, asked } = await makeAgent("claude-code", { desktop: { enabled: true } }, "bypassPermissions", async () => (await Bun.sleep(1500), { allow: true }));
-        await run("look");
-        expect(asked).toHaveLength(1);
-        expect(toolEnds(events)[0]!.result.isError).toBeFalsy();
     });
 
     test("SessionStart after compacting is Claude Code's to run, so its context reaches Claude Code's model, once", async () => {
