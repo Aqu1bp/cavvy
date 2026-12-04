@@ -1,0 +1,46 @@
+// Buttons. Each kind looks like what it does: ink is the one thing to do here,
+// plain (a quiet fill) is the other way, danger takes something away, quiet is
+// a word on its own.
+
+import { ActivityIndicator, View, type StyleProp, type ViewStyle } from "react-native";
+import { Inline, plain } from "./Inline";
+import { T } from "./Text";
+import { Tap, type TapProps } from "./Tap";
+import { usePalette } from "./theme";
+
+export interface ButtonProps extends TapProps {
+    label: string;
+    kind?: "ink" | "plain" | "danger" | "quiet";
+    icon?: React.ReactNode;
+    busy?: boolean;
+    size?: "sm" | "md" | "lg";
+    style?: StyleProp<ViewStyle>;
+}
+
+const SIZES = {
+    sm: { height: 38, radius: 11, pad: 13, font: 14.5, gap: 6 },
+    md: { height: 48, radius: 14, pad: 18, font: 16, gap: 8 },
+    lg: { height: 50, radius: 16, pad: 20, font: 16.5, gap: 8 },
+} as const;
+
+export function Button({ label, kind = "plain", icon, busy, size = "md", style, disabled, ...rest }: ButtonProps) {
+    const p = usePalette();
+    const s = SIZES[size];
+    const off = disabled && !busy;
+    const bg = kind === "ink" ? (off ? p.fill2 : p.ink) : kind === "quiet" ? "transparent" : p.sheet2;
+    const fg = off ? p.fg3 : kind === "ink" ? p.inkFg : kind === "danger" ? p.danger : kind === "quiet" ? p.accentText : p.fg;
+    return (
+        <Tap
+            accessibilityRole="button"
+            accessibilityLabel={plain(label)}
+            disabled={disabled || busy}
+            {...rest}
+            style={[{ height: s.height, paddingHorizontal: s.pad, borderRadius: s.radius, backgroundColor: bg, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: s.gap }, style]}
+        >
+            {busy ? <ActivityIndicator size="small" color={fg} /> : icon ? <View style={off ? { opacity: 0.5 } : undefined}>{icon}</View> : null}
+            <T weight="600" numberOfLines={1} style={{ flexShrink: 1, fontSize: s.font, lineHeight: Math.round(s.font * 1.3), letterSpacing: -0.08, color: fg }}>
+                <Inline text={label} />
+            </T>
+        </Tap>
+    );
+}

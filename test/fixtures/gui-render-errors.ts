@@ -17,6 +17,7 @@ import { registerSecret, unregisterSecret } from "../../src/util/redact";
 import { columnSteps, COLUMN_NARROW, COLUMN_SHORT } from "../../gui/src/lib/layout";
 import * as cards from "../../gui/src/lib/cards";
 import { linesOf } from "../../gui/src/lib/code-metrics";
+import { codeLabel } from "../../gui/src/lib/code-label";
 
 const source = (file: string) => readFileSync(new URL(`../../gui/src/components/${file}.tsx`, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
 
@@ -89,7 +90,7 @@ for (const kind of ["Markdown", "CodeBlock", "DiffView", "ToolRow", "ToolDetails
             MarkdownRenderer: class { segments() { throw Error("bad markdown"); } },
             ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...cards, now: () => 0, prefs: {}, findReveal: () => undefined, motionMs: () => 0,
             ...Object.fromEntries(["Wrench", "Bot", "FileText", "ChevronRight", "CopyButton"].map((name) => [name, () => node(name)])),
-            onMount() {}, highlight: async () => undefined, highlighted: () => undefined, linesOf, createReveal, DrawnAgain, BuiltFromEnd, onStep, offStep, paint() {}, oneSided,
+            onMount() {}, highlight: async () => undefined, highlighted: () => undefined, linesOf, codeLabel, createReveal, DrawnAgain, BuiltFromEnd, onStep, offStep, paint() {}, oneSided,
             groupBlocks: () => { throw Error("bad turn"); },
         });
         const View = component('export function View() { return <><Widget {...props} /><button>still usable</button></>; }', "View", { Widget, props: props[kind] });
@@ -116,7 +117,7 @@ for (const kind of ["CodeBlock", "DiffView"]) {
         const highlight = async () => { if (fail) throw Error(secret); return undefined; };
         const Widget = component(source(`blocks/${kind}`), kind, {
             RenderBoundary: boundary(undefined, (error) => errors.push(error)),
-            highlight, highlighted: () => undefined, linesOf, highlightLines: highlight, highlightLineStream: streamOf(highlight), langOf: () => "ts", escapeHtml: (s: string) => s,
+            highlight, highlighted: () => undefined, linesOf, codeLabel, highlightLines: highlight, highlightLineStream: streamOf(highlight), langOf: () => "ts", escapeHtml: (s: string) => s,
             ...diffWindow, oneSided, plural: format.plural,
             CopyButton: () => node("copy"),
             IntersectionObserver: class {
@@ -246,7 +247,7 @@ for (const kind of ["CodeBlock", "DiffView"]) {
         const highlighting = retryingHighlighter();
         const Widget = component(source(`blocks/${kind}`), kind, {
             RenderBoundary: boundary(undefined, (error) => errors.push(error)),
-            ...highlighting, highlighted: () => undefined, linesOf, langOf: () => "typescript", escapeHtml: (s: string) => s, growing: (el: any) => (html: string) => { el.props.innerHTML = html; },
+            ...highlighting, highlighted: () => undefined, linesOf, codeLabel, langOf: () => "typescript", escapeHtml: (s: string) => s, growing: (el: any) => (html: string) => { el.props.innerHTML = html; },
             ...diffWindow, oneSided, plural: format.plural,
             CopyButton: () => node("copy"),
             IntersectionObserver: class {
