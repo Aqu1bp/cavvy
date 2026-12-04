@@ -148,9 +148,9 @@ test("a fork's pull request stays its own under any spelling of its path, and it
     const fork = await gitPrWorktree(cwd, "9");
     const viaLink = join(link, ".claude", "worktrees", "pr-9");
     expect([trustedByUser(viaLink), othersCode(viaLink), trustedByUser(fork.path)]).toEqual([false, true, false]);
-    // Trusted, then removed: a new checkout there isn't trusted for it.
+    // Trusted by the user themselves: under any spelling too. Then removed: a new checkout there isn't trusted for it.
     trustFolder(fork.path);
-    expect(trustedByUser(viaLink)).toBe(false);
+    expect(trustedByUser(viaLink)).toBe(true);
     expect(trustedByUser(fork.path)).toBe(true);
     git(cwd, "worktree", "remove", "--force", fork.path);
     forgetTrustInside(fork.path);
