@@ -78,7 +78,7 @@ jobs:
           bun scripts/perf-budgets.ts ratchet "$RUNNER_TEMP/base-budgets.json"
 
   test:
-    name: Tests (${{ matrix.shard }}/4)
+    name: Tests (${{ matrix.shard }}/${{ strategy.job-total }})
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action != 'closed' && !github.event.pull_request.draft) ||
@@ -88,7 +88,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,7 +142,7 @@ jobs:
             echo "$browser: $(( ($(date +%s%N) - start) / 1000000 )) ms"
           done
       - name: Run this shard's test files
-        run: bun scripts/test-shard.ts ${{ matrix.shard }} 4 --reporter=junit --reporter-outfile=junit-${{ matrix.shard }}.xml
+        run: bun scripts/test-shard.ts ${{ matrix.shard }} ${{ strategy.job-total }} --reporter=junit --reporter-outfile=junit-${{ matrix.shard }}.xml
       # Feeds `bun scripts/test-shard.ts --timings`, which rebalances the shards.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

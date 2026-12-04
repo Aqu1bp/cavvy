@@ -153,8 +153,8 @@ test("the waiting resume shows on the last turn's latest limit card only, and th
 test("only the latest limit card offers another account or the resume: earlier ones from the same stretch offer nothing", () => {
     const src = readFileSync(new URL("../gui/src/components/blocks/Notices.tsx", import.meta.url), "utf8");
     // `live` gates both, and the account list is only asked for while it holds.
-    expect(src).toContain("const live = () => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now());");
+    expect(src).toContain("const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));");
     expect(src).toContain("const others = () => (live() ? limitAlternatives(accounts(), p.accountId) : []);");
     expect(src).toContain("const canResume = () => !p.resume && live() && p.resetsAt !== undefined;");
-    expect(src).toContain("on(live, (on) => {");
+    expect(src).toContain("on(() => live() && listed(), (on) => {");
 });
