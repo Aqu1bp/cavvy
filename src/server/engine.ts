@@ -4638,7 +4638,9 @@ export class Engine {
         const name = provider ? (getProvider(provider)?.name ?? provider) : "";
         // All Codex reports are its skills (skills/list), for the $ menu too.
         const skill = baseCli(provider) === "codex";
-        const cli = [...(this.cliCommands(provider, cwd, true) ?? [])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
+        // Before Claude Code lists the folder's commands: another worktree's, and the folder's own (.claude/commands).
+        const local = baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? claudeProjectCommands(realFolder(cwd)) : [];
+        const cli = [...new Set([...(this.cliCommands(provider, cwd, true) ?? []), ...local])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
         return [...builtin, ...custom, ...skills, ...prompts, ...cli];
     }
 

@@ -245,7 +245,8 @@ describe("worktrees of one repository", () => {
             engine.cliCommandsReported("claude-code", worktree, ["code-review"]);
             mkdirSync(join(main, ".claude", "commands"), { recursive: true });
             writeFileSync(join(main, ".claude", "commands", "ship.md"), "Ship it.\n");
-            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })).resolves.toBeArray();
+            const menu = (await engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })) as CommandInfo[];
+            expect(menu.map((x) => x.name)).toEqual(expect.arrayContaining(["ship", "code-review"]));
             // A typo is still one there.
             await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "frobnicate" })).rejects.toMatchObject(unknown("frobnicate"));
             // An app's name is the folder's command only where it has one: another worktree's /settings isn't this one's.
