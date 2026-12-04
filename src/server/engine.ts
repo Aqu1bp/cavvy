@@ -1107,8 +1107,13 @@ export class Engine {
             const saved = s.runs?.flatMap((r) => r.sessions).find((m) => m.id === rt.id);
             if (saved) saved.outcome = outcome;
         });
-        // On a window's screen with something new to see (its turn ended, it asks): seen.
-        if ([...this.clients].some((c) => c.shown === rt.id)) this.noteSeen(rt, false);
+        // A turn begins in one nothing's kept of yet (made, or last worked before seenAt): what came before is seen as of
+        // now, so the turn's end is new to every window alike. On a window's screen with something new to see (its turn
+        // ended, it asks): seen.
+        if (rt.status === "running") {
+            // Past the slack a window allows a row's time (isUnread: 1.5 s), so a quick turn's end is new too.
+            if (storeLists(readStore()).seen[rt.id] === undefined) this.recordSeen(rt.id, (rt.sidebarTurnStartedAt ?? this.now()) - 1501);
+        } else if ([...this.clients].some((c) => c.shown === rt.id)) this.noteSeen(rt, false);
         // Not again as it was last sent (a turn's end told twice: its status, then its notice).
         const session = this.summaryOf(rt);
         const said = JSON.stringify(session);
@@ -2448,16 +2453,19 @@ export class Engine {
         if (rt.status === "running" || rt.side || rt.guest) return;
         const summary = this.summaryOf(rt);
         if (summary.seenAt !== undefined && summary.updatedAt <= summary.seenAt) return;
-        const at = Math.max(this.now(), summary.updatedAt);
-        const saved = updateStore((s) => {
-            const seen = { ...s.seen, [rt.id]: at };
+        if (!this.recordSeen(rt.id, Math.max(this.now(), summary.updatedAt))) return;
+        if (tell) this.sessionChanged(rt);
+    }
+
+    /** Session `id` seen as of `at` (GuiStore.seen). False when it couldn't be saved. */
+    private recordSeen(id: string, at: number): boolean {
+        return updateStore((s) => {
+            const seen = { ...s.seen, [id]: at };
             // Only so many: the least lately seen go (their windows' own say, as before seenAt).
             const ids = Object.keys(seen);
             if (ids.length > MAX_SEEN) for (const old of ids.sort((x, y) => seen[x]! - seen[y]!).slice(0, ids.length - MAX_SEEN)) delete seen[old];
             s.seen = seen;
         });
-        if (!saved) return;
-        if (tell) this.sessionChanged(rt);
     }
 
     /** Every window hears how a session's row is now. */
@@ -4921,6 +4929,8 @@ export class Engine {
                     await Promise.race([rt.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
                     clearTimeout(timer);
                 }
+                // Shown before it was open (a window says what it shows as it goes to it): seen now, for every window.
+                if ([...this.clients].some((c) => c.shown === rt.id)) this.noteSeen(rt);
                 // Search can open a session beyond the sidebar list window. A side chat isn't listed.
                 if (!rt.side) client.send(this.numbered({ type: "sessions.upsert", session: this.summaryOf(rt) }));
                 // Open in this window before its connection dropped: only what it missed, when that's all still here.

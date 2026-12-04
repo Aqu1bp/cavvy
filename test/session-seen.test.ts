@@ -45,9 +45,11 @@ test("a window showing a session sees it for every window; a turn that ends out 
     const row = () => ((engine as unknown as { summaryOf(r: unknown): SessionSummary }).summaryOf(rt));
     const heardByOther = () => other.filter((e): e is Extract<ServerEvent, { type: "sessions.upsert" }> => e.type === "sessions.upsert" && e.session.id === id).at(-1)?.session;
 
-    // Out of sight: its first turn ends unread.
+    // Out of sight: its first turn ends unread (seen as of its start), for every window.
     await turn("first prompt");
-    expect(row().seenAt).toBeUndefined();
+    expect(row().seenAt).toBeLessThan(row().updatedAt);
+    expect(unread(row())).toBe(true);
+    expect(unread(heardByOther())).toBe(true);
     // Shown in window a: seen, and window b hears so.
     await engine.handle(a, "session.shown", { id });
     expect(row().seenAt).toBeGreaterThanOrEqual(row().updatedAt);
@@ -63,8 +65,21 @@ test("a window showing a session sees it for every window; a turn that ends out 
     await engine.handle(a, "session.shown", {});
     await turn("third prompt");
     expect(unread(row())).toBe(true);
-    // Deleted: forgotten.
-    await engine.handle(a, "session.delete", { id });
-    expect(stored()[id]).toBeUndefined();
+    // Shown by a window before it's open (as a window goes to a session): seen once it opens, for every window.
     await engine.stop();
+    const again = new Engine({ unloadAfterMs: 60_000 });
+    const heard: ServerEvent[] = [];
+    const c = { subs: new Set<string>(), send: () => {} };
+    const d = { subs: new Set<string>(), send: (e: ServerEvent) => void heard.push(e) };
+    again.clients.add(c);
+    again.clients.add(d);
+    expect(again.runtimes.has(id)).toBe(false);
+    await again.handle(c, "session.shown", { id });
+    await again.handle(c, "session.open", { id });
+    const told = heard.filter((e): e is Extract<ServerEvent, { type: "sessions.upsert" }> => e.type === "sessions.upsert" && e.session.id === id).at(-1)?.session;
+    expect(unread(told)).toBe(false);
+    // Deleted: forgotten.
+    await again.handle(c, "session.delete", { id });
+    expect(stored()[id]).toBeUndefined();
+    await again.stop();
 }, 60_000);
