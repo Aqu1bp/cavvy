@@ -32,6 +32,8 @@ export interface FileRestoreItem {
 
 interface PlanState {
     snapshots?: TurnSnapshots;
+    /** The session's snapshots, also where the files as they are now couldn't be read (`snapshots` is none then): told of the restore. */
+    told?: TurnSnapshots;
     history?: FileHistory;
     root?: string;
     /** The files when this was planned. */
@@ -91,7 +93,7 @@ export function changedBy(snapshots: TurnSnapshots | undefined, history: FileHis
     if (checkpoint === undefined || !history) return { tracked: false, whole: false, files: 0 };
     const turn = snapshots?.turn(checkpoint);
     // Cavvy's own local settings are left out, as a restore leaves them (planFileRestore).
-    if (turn?.start.tree && !turn.start.incomplete && turn.changed) return { tracked: true, whole: true, files: turn.changed.filter((rel) => !CAVVY_LOCAL.test(rel)).length };
+    if (turn?.start.tree && !turn.start.incomplete && turn.changed) return { tracked: true, whole: true, files: (turn.prompted?.changed ?? turn.changed).filter((rel) => !CAVVY_LOCAL.test(rel)).length };
     return { tracked: true, whole: false, files: history.filesIn(checkpoint).length };
 }
 
@@ -117,19 +119,21 @@ export async function planFileRestore(o: { snapshots?: TurnSnapshots; history?: 
             ...(refused ? { refused } : {}),
             items: copies.filter((i) => i.action !== "skip").map((i) => ({ path: i.path, action: i.action === "delete" ? "delete" : i.current === null ? "create" : "write", ...(i.outside ? { outside: true } : {}), undoable: coveredNow(i.path) })),
             skipped: copies.filter((i) => i.action === "skip").map((i) => ({ path: i.path, reason: i.reason ?? "" })),
-            state: { snapshots: now ? snapshots : undefined, history, root: now?.root, now, changes: new Map(), copies: copies.filter((i) => i.action !== "skip") },
+            state: { snapshots: now ? snapshots : undefined, told: snapshots, history, root: now?.root, now, changes: new Map(), copies: copies.filter((i) => i.action !== "skip") },
         };
     };
     if (!snapshots || cp === undefined || !snapshots.list().length) return fallback();
     const turn = snapshots.turn(cp);
     if (!turn) return fallback("No record of the files from then.");
-    if (!turn.start.tree || turn.start.incomplete || !turn.start.root) return fallback("The record of the files from then is incomplete.");
-    const root = turn.start.root;
+    // (As its prompt found the folder: its start may be where the turn before ended, for a sub-agent's work after that.)
+    const start = snapshots.restorePoint(turn);
+    if (!start.tree || start.incomplete || !start.root) return fallback("The record of the files from then is incomplete.");
+    const root = start.root;
     if (!now || now.root !== root) return fallback("Couldn't read the files as they are now.");
     if (workingAlongside(root, o.alongside)) return fallback(SHARED);
     let diff: Map<string, { old?: Entry; now?: Entry }>;
     try {
-        diff = await snapshots.between(turn.start, now);
+        diff = await snapshots.between(start, now);
     } catch {
         return fallback("The record of the files from then is gone.");
     }
@@ -137,9 +141,9 @@ export async function planFileRestore(o: { snapshots?: TurnSnapshots; history?: 
     // Left out of a capture (too big, unreadable): not in its tree, so a snapshot can't say how it was, or is. One left
     // out of both, unchanged, is no change.
     const left = new Map<string, string>();
-    for (const [rel, reason] of Object.entries({ ...turn.start.skipped, ...now.skipped })) {
-        const both = Object.hasOwn(turn.start.skipped, rel) && Object.hasOwn(now.skipped, rel);
-        if (both && turn.start.skippedStamps?.[rel] !== undefined && turn.start.skippedStamps[rel] === now.skippedStamps?.[rel]) continue;
+    for (const [rel, reason] of Object.entries({ ...start.skipped, ...now.skipped })) {
+        const both = Object.hasOwn(start.skipped, rel) && Object.hasOwn(now.skipped, rel);
+        if (both && start.skippedStamps?.[rel] !== undefined && start.skippedStamps[rel] === now.skippedStamps?.[rel]) continue;
         left.set(rel, reason);
     }
     const changes = new Map<string, { old?: Entry; now?: Entry }>();
@@ -375,6 +379,8 @@ export async function restoreFiles(plan: FileRestorePlan, o: { alongside?: strin
             // Without them, an Undo might put back nothing: none is offered.
         }
     }
+    // (The next turn begins from the folder as it is now, whatever ran since the turn before: TurnSnapshots.open.)
+    if (done.length) (snapshots ?? plan.state.told)?.restored();
     return { done, failed, ...(saved && undo ? { undo: undo.id } : {}) };
 }
 
@@ -427,5 +433,6 @@ export async function undoRestore(snapshots: TurnSnapshots | undefined, id: stri
             failed.push({ path: abs, error: (e as Error).message });
         }
     }
+    if (done.length) snapshots?.restored();
     return { done, failed };
 }

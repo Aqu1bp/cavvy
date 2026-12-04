@@ -1,16 +1,17 @@
 import { RenderBoundary } from "./ui/ErrorBoundary";
+import { editInFolder } from "../lib/edit-folder";
 import { createComputed, createEffect, createMemo, createResource, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, FileDiff as Diff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
 import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
-import { cardShape, incompleteLine, placeName, PLACES_SHOWN, placeRows, placesTotal, sharedLine, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
+import { cardShape, incompleteLine, placeName, PLACES_SHOWN, placeSub, placeRows, placesTotal, sharedLine, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
 import { agentProvider } from "../lib/agent-marks";
 import { liveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
 import { linesLabel, linesPhrase, splitComments } from "../lib/review-comments";
 import { prefs } from "../state/prefs";
-import { fetchGitChanges, type GitView } from "../state/changes";
+import { changedOutside, fetchGitChanges, gitRefreshGen, lastEnded, sessionReadReady, type GitView } from "../state/changes";
 import { openInEditor, openReview, openWorktreeReview } from "../state/actions";
 import { findReveal, setViewedImage } from "../state/ui";
 import { imagesReady, promptImages, wholePromptImages, type PromptImage } from "../state/images";
@@ -18,7 +19,7 @@ import { ActivityGroup, groupBlocks, Stat, Thinking, WorkRun, type Item } from "
 import { Markdown } from "./blocks/Markdown";
 import { CopyButton, Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { activate, app, awayMachine, handleFor, loadTurn, restoredFrom, toast } from "../state/app";
+import { activate, app, awayMachine, handleFor, handleVersion, loadTurn, restoredFrom, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
@@ -333,7 +334,7 @@ function Shell(p: { block: ShellBlock }) {
 }
 
 /** `pathToken`: the name hides a registered value (GitFileDiff.pathToken): reviewed and opened by it. */
-type Changed = { path: string; status: Diff["status"]; added: number; removed: number; line?: number; pathToken?: string };
+type Changed = { path: string; status: Diff["status"]; added: number; removed: number; line?: number; pathToken?: string; since?: "changed" | "gone"; /** Moved: its old name. */ from?: string; change?: string };
 
 /** What a finished turn changed, file by file (its edits' diffs, added up), with where the first edit landed. */
 function turnChanges(t: Turn): Changed[] {
@@ -364,98 +365,102 @@ export function SplitPath(p: { path: string; cwd?: string }) {
 
 const FILES_SHOWN = 6;
 
-/** What a changes card keeps of a turn's recorded diff: the file list, without the hunks. */
-type Recorded = Pick<GitView, "repo" | "turnId" | "error" | "snapshotAvailable" | "incomplete" | "notes" | "more" | "places" | "others"> & { files: Changed[] };
-/**
- * Turns' recorded diffs, by session and snapshot. A finished turn's never changes, so a card
- * mounted again (switching back to the session) has it at once instead of asking the server to
- * diff the turn again and sending every hunk (megabytes for a turn that touched hundreds of files).
- */
-const recordedTurns = new Map<string, Recorded>();
+const recordedTurns = new Map<string, GitView>();
 const RECORDED_KEPT = 400;
-
-function summarize(view: GitView): Recorded {
-    const { repo, turnId, error, snapshotAvailable, incomplete, notes, more, places, others } = view;
-    return { repo, turnId, error, snapshotAvailable, incomplete, notes, more, places, others, files: view.files.map((f) => ({ path: f.path, status: f.status, added: f.added, removed: f.removed, line: firstChangedLine(f), ...(f.pathToken ? { pathToken: f.pathToken } : {}) })) };
-}
 
 /** `branch`: the session's own folder's, for its row when the turn worked in other places too. */
 function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
-    // Loaded once the turn has ended, while later turns run too (a steered or queued one): the server answers once its
-    // closing snapshot is saved (TurnSnapshots.settled). An answer without it is asked for again when the session's idle.
     const [again, setAgain] = createSignal(0);
-    const snapshotKey = createMemo<string | undefined>(() => (p.turn.snapshotId === undefined ? undefined : JSON.stringify([p.sessionId, p.turn.snapshotId, again()])));
-    const [snapshot] = createResource(snapshotKey, (asked) => {
-        const [id, turnId] = JSON.parse(asked) as [string, number];
-        const key = JSON.stringify([id, turnId]);
+    /**
+     * It lists work committed on a branch the folder then left: whether the folder has it now is read again as each
+     * later turn ends, as This session is, and when the folder may have changed behind the session's back
+     * (changedOutside), as its Turn N is: the card and Turn N say the same.
+     */
+    const [left, setLeft] = createSignal(false);
+    const snapshotKey = createMemo(() => {
+        const t = p.turn.snapshotId, h = handleFor(p.sessionId);
+        return t === undefined || (h && !sessionReadReady(h)) ? undefined : `${p.sessionId}\0${t}\0${h?.epoch ?? handleVersion()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}\0${left() && h ? `${lastEnded(h.view.turns) ?? ""}:${changedOutside()}` : ""}\0${again()}`;
+    });
+    const [snapshot] = createResource(snapshotKey, (asked, was: { value?: { asked: string; view: GitView } }) => {
+        const key = asked.slice(0, asked.lastIndexOf("\0"));
         const kept = recordedTurns.get(key);
-        if (kept) return { id, turnId, view: kept };
-        return fetchGitChanges(id, "turn", undefined, undefined, turnId).then((view) => {
-            const summary = summarize(view);
-            // Only a complete result: after an error or an incomplete read the next card to mount asks again.
+        if (kept) return { asked, view: kept };
+        const [id, t] = key.split("\0");
+        return fetchGitChanges(id!, "turn", undefined, undefined, +t!, undefined, undefined, { summary: true }).then((view) => {
             if (!view.error && !view.incomplete) {
-                recordedTurns.delete(key);
-                recordedTurns.set(key, summary);
+                recordedTurns.set(key, view);
                 if (recordedTurns.size > RECORDED_KEPT) recordedTurns.delete(recordedTurns.keys().next().value!);
             }
-            return { id, turnId, view: summary };
+            // A failed answer doesn't take the place of what the same turn's card showed.
+            return { asked, view: view.error && was.value?.asked.startsWith(`${id}\0${t}\0`) ? was.value.view : view };
         });
     });
-    const recorded = () => snapshot()?.id === p.sessionId && snapshot()?.turnId === p.turn.snapshotId ? snapshot()?.view : undefined;
+    // What it last said stays while it's asked again (its server away, a refresh), and when that fails: the card doesn't come and go.
+    const recorded = () => (snapshot()?.asked.startsWith(`${p.sessionId}\0${p.turn.snapshotId}\0`) ? snapshot()!.view : undefined);
+    createEffect(() => {
+        const r = recorded();
+        if (r && !r.error) setLeft(r.files.some((f) => f.since !== undefined || f.pieces !== undefined));
+    });
     // Once, with the session idle: whether the answer came before or after it went idle.
     createEffect(() => {
         if (!p.busy && recorded()?.incomplete && untrack(again) === 0) setAgain(1);
     });
-    const captured = () => recorded()?.repo && recorded()?.turnId === p.turn.snapshotId && !recorded()?.error;
-    // The turn's own edits, but those in another worktree it worked in: that worktree's row has them.
+    const ok = () => {
+        const r = recorded();
+        return r?.repo && r.turnId === p.turn.snapshotId && !r.error ? r : undefined;
+    };
+    // The turn's own edits in this folder: another worktree's row has its own, and one outside both isn't the project's.
     const edits = createMemo(() => {
-        // Each edit is the deepest folder's that holds it: this folder's, though it's inside a main checkout listed too.
-        const folders = [p.cwd, ...(captured() ? recorded()?.places ?? [] : []).map((w) => w.path)];
-        const home = app.hello?.homeDir;
-        const at = (path: string) => (path.startsWith("/") ? path : home && path.startsWith("~/") ? `${home}/${path.slice(2)}` : `${p.cwd}/${path.replace(/^\.\//, "")}`);
-        const holder = (path: string) => folders.filter((d) => path.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
-        return turnChanges(p.turn).filter((f) => (holder(at(f.path)) ?? p.cwd) === p.cwd);
+        const others = (ok()?.places ?? []).map((w) => w.path);
+        return turnChanges(p.turn).filter((f) => editInFolder(f.path, p.cwd, others, app.hello?.homeDir));
     });
     // The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
     // the repository): then those edits.
-    const snapshotDiff = () => captured() && recorded()?.snapshotAvailable && !(recorded()!.files.length === 0 && !recorded()!.more && edits().length > 0);
-    const files = createMemo<Changed[]>(() => snapshotDiff() ? recorded()!.files : edits());
+    const snapshotDiff = () => {
+        const r = ok();
+        return !!r?.snapshotAvailable && !(r.files.length === 0 && !r.more && edits().length > 0);
+    };
+    const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : edits());
     /**
      * The snapshot was read and found nothing of the turn's edits (they're where Git doesn't look): they're shown from
      * the edits themselves, with no view of them to review, so a file opens in the editor.
      */
-    const editsOnly = () => !!captured() && !!recorded()?.snapshotAvailable && !snapshotDiff();
+    const editsOnly = () => !!ok()?.snapshotAvailable && !snapshotDiff();
+    const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
     const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
-    const reviewTurn = () => captured() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken);
+    const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
     const [all, setAll] = createSignal(false);
     // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
-    const places = () => (captured() ? recorded()?.places ?? [] : []);
+    const places = () => (ok()?.places ?? []).filter((w) => w.files !== 0);
+    const setAside = () => ok()?.setAside;
     // Who worked where is read from each one's calls: a turn sent folded hasn't all of them (long commands), nor its
     // sub-agents' steps. Asked for when there's more than its own folder to say it of.
     createEffect(() => {
         if (places().length && p.turn.folded) void loadTurn(handleFor(p.sessionId), p.turn.id);
     });
-    const own = createMemo<OwnPlace | undefined>(() => (files().length ? { files: files().length + (snapshotDiff() ? recorded()?.more ?? 0 : 0), ...total() } : undefined));
+    const own = createMemo<OwnPlace | undefined>(() => (files().length ? { files: files().length + (snapshotDiff() ? ok()?.more ?? 0 : 0), ...total() } : undefined));
     const shape = () => cardShape(own(), places());
     const rows = createMemo(() => placeRows(own(), places()));
     const who = createMemo(() => workers(places(), { turnId: p.turn.id, agents: p.agents, blocks: p.turn.blocks, home: app.hello?.homeDir, provider: (a) => agentProvider(a, p.provider, p.agents), own: p.provider }));
     const [allPlaces, setAllPlaces] = createSignal(false);
-    const incomplete = () => (captured() && recorded()?.incomplete ? incompleteLine(recorded()?.notes) : undefined);
+    const incomplete = () => {
+        const r = ok();
+        return r && (r.incomplete || r.notes?.length) ? incompleteLine(r.notes, !!r.incomplete) : undefined;
+    };
     const one = () => places()[0]!;
     // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
-    const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? recorded()?.others : undefined);
+    const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
     // What the turn did in another worktree it was already there for; one it made, its branch.
     const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
     // Only a place summed up has something to review: one whose summary failed would open its whole branch.
     const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
-    const commits = (n?: number) => (n ? ` · ${plural(n, "commit")}` : "");
     return (
-        <Show when={files().length || places().length || incomplete()}>
+        <Show when={files().length || places().length || incomplete() || setAside()}>
             <div class="chg" data-find-skip>
                 <Switch>
                     {/* Its own folder: the files, as before. */}
-                    <Match when={shape() === "files"}>
+                    <Match when={shape() === "files" && (files().length || ok()?.incomplete)}>
                         <header class="chg-head">
                             <span class="chg-title">{!snapshotDiff() && !files().length ? "Turn snapshot incomplete" : plural(own()?.files ?? 0, "changed file")}</span>
                             <Show when={files().length}>
@@ -473,7 +478,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                             <For each={all() ? files() : files().slice(0, FILES_SHOWN)}>
                                 {(f) => (
                                     <li class="chg-file">
-                                        <button class="chg-file-main" onClick={() => (editsOnly() ? void openInEditor(f.path, f.line, { sessionId: p.sessionId, gitToken: f.pathToken }) : reviewChanges(f.path, f.pathToken))}>
+                                        <button class="chg-file-main" onClick={() => (editsOnly() ? openFile(f) : reviewChanges(f.path, f.pathToken))}>
                                             <SplitPath path={f.path} cwd={p.cwd} />
                                             <Show when={f.status === "added"}>
                                                 <span class="tag">new</span>
@@ -481,10 +486,15 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                             <Show when={f.status === "deleted"}>
                                                 <span class="tag">deleted</span>
                                             </Show>
+                                            <Show when={f.change === "renamed" && f.from}>
+                                                <span class="tag" title={`Renamed from ${f.from}`}>renamed</span>
+                                            </Show>
+                                            {/* Committed on a branch the folder then left: not there as the turn left it. */}
+                                            <Show when={f.since}>{(since) => <span class="tag">{since() === "gone" ? "not in folder" : "changed since"}</span>}</Show>
                                         </button>
                                         <Stat {...f} />
                                         <Show when={f.status !== "deleted"}>
-                                            <button class="icon-btn icon-btn-sm open-editor" title="Open in editor" aria-label={`Open ${f.path} in editor`} onClick={() => void openInEditor(f.path, f.line, { sessionId: p.sessionId, gitToken: f.pathToken })}>
+                                            <button class="icon-btn icon-btn-sm open-editor" title="Open in editor" aria-label={`Open ${f.path} in editor`} onClick={() => openFile(f)}>
                                                 <ExternalLink size={13} />
                                             </button>
                                         </Show>
@@ -497,6 +507,12 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                 {plural(files().length - FILES_SHOWN, "more file")}
                             </button>
                         </Show>
+                    </Match>
+                    {/* Nothing of its own to list, and why is said below. */}
+                    <Match when={setAside() && shape() === "files"}>
+                        <header class="chg-head">
+                            <span class="chg-title">No changed files</span>
+                        </header>
                     </Match>
                     {/* One other worktree: its files, with its branch beside Review. */}
                     <Match when={shape() === "worktree"}>
@@ -562,8 +578,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                                 <span class="truncate place-title" title={tildify(r.own ? p.cwd : r.place.path, app.hello?.homeDir)}>
                                                     {r.own ? "This folder" : placeName(r.place as TurnPlace)}
                                                 </span>
-                                                <Show when={r.own ? p.branch : (r.place as TurnPlace).branch}>
-                                                    {(b) => <span class="truncate place-branch">{b()}{r.own ? "" : commits((r.place as TurnPlace).commits)}</span>}
+                                                <Show when={r.own ? p.branch : placeSub(r.place as TurnPlace)}>
+                                                    {(b) => <span class="truncate place-branch">{b()}</span>}
                                                 </Show>
                                             </span>
                                             <span class="place-who">
@@ -603,6 +619,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                         </div>
                     </Match>
                 </Switch>
+                {setAside() && <p class="chg-note muted">{setAside()}</p>}
                 <Show when={shared()}>
                     {(line) => (
                         <p class="chg-note">

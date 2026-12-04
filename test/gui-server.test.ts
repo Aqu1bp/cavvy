@@ -470,6 +470,36 @@ describe("connecting", () => {
         } finally { await engine.stop(); }
     });
 
+    test("Rewind's list, opened as a turn ends, waits for the turn's closing snapshot to count what it changed", async () => {
+        const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
+        const { engine, c, cwd, id, rt } = await engineWithSession();
+        let release = () => {};
+        try {
+            await snapshotRepo(cwd);
+            await engine.handle(c, "projects.trust", { path: cwd, trust: true });
+            // Written as a shell command would: Cavvy's own copies don't have it, only the turn's snapshots.
+            rt.agent!.setModel(rt.model!, { stream: async () => {
+                writeFileSync(join(cwd, "shell.txt"), "made by a shell\n");
+                return { role: "assistant", provider: "mock", model: "mock-opus", stopReason: "end_turn", content: [{ type: "text", text: "Done" }] };
+            } } as any);
+            // The closing snapshot's comparing held back, as on a busy computer.
+            const snapshots = TurnSnapshots.for(rt.session, cwd)! as any;
+            const compare = snapshots.compare.bind(snapshots);
+            const held = new Promise<void>((r) => (release = r));
+            snapshots.compare = async (...args: unknown[]) => { await held; return compare(...args); };
+            await rt.startTurn("make a file with the shell");
+            let answered = false;
+            const listed = (engine.handle(c, "session.rewindTargets", { id }) as Promise<{ text: string; whole?: boolean; files: number }[]>).finally(() => (answered = true));
+            await Bun.sleep(150);
+            expect(answered).toBe(false);
+            release();
+            expect((await listed).find((t) => t.text === "make a file with the shell")).toMatchObject({ whole: true, files: 1 });
+        } finally {
+            release();
+            await engine.stop();
+        }
+    });
+
     for (const noAgent of [false, true]) test(`closing ${noAgent ? "a review-only" : "a normal"} session reloads snapshots written by another process before reopening`, async () => {
         const { Session } = await import("../src/agent/session");
         const { FileHistory } = await import("../src/agent/checkpoints");
@@ -980,6 +1010,31 @@ describe("connecting", () => {
             await whenIdle(rt);
             (rt as any).onEvent({ type: "tool_call_start", id: "call_w", name: "Write" });
             expect(rt.snapshot().state.activity?.label).toBe("Preparing Write");
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("each edit counts, to a file already changed too: what shows the changes reads again on it", async () => {
+        const { engine, c, id, rt } = await engineWithSession();
+        try {
+            await engine.handle(c, "session.send", { id, text: "Hi" });
+            await whenIdle(rt);
+            const call = (n: string) => ({ type: "tool_call" as const, id: n, name: "Write", input: { file_path: "a.txt", content: n } });
+            const edit = (n: string) => {
+                (rt as any).onEvent({ type: "tool_start", call: call(n), title: "Write(a.txt)", tool: { category: "edit" } });
+                (rt as any).onEvent({ type: "tool_end", call: call(n), result: { content: "Wrote a.txt", isError: false }, durationMs: 5 });
+                return rt.snapshot().state.edits;
+            };
+            const before = rt.snapshot().state.edits ?? 0;
+            expect(edit("one")).toBe(before + 1);
+            // The same file again: the count of changed files stays, this one doesn't.
+            expect(edit("two")).toBe(before + 2);
+            // A command isn't an edit.
+            const bash = { type: "tool_call" as const, id: "b", name: "Bash", input: { command: "true" } };
+            (rt as any).onEvent({ type: "tool_start", call: bash, title: "Bash(true)", tool: { category: "execute" } });
+            (rt as any).onEvent({ type: "tool_end", call: bash, result: { content: "", isError: false }, durationMs: 5 });
+            expect(rt.snapshot().state.edits).toBe(before + 2);
         } finally {
             await engine.stop();
         }
@@ -2508,13 +2563,26 @@ describe("using a plan through an installed CLI", () => {
 
     test("a CLI that isn't installed says how to get it", async () => {
         const c = await client();
+        // A home of its own: the lookup also reads ~/.local/bin, where a developer's Mac may have the real CLI.
+        const HOME = process.env.HOME;
+        const home = tempDir("no-cli-home-");
         process.env.PATH = "/nonexistent";
-        expect((await claudeCode(c)).agentCli.installed).toBe(false);
-        await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
-        await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
-        await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
-        process.env.PATH = PATH;
-        c.close();
+        process.env.HOME = home;
+        try {
+            expect((await claudeCode(c)).agentCli.installed).toBe(false);
+            await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
+            await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
+            await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
+            // Off PATH but in ~/.local/bin, where its installer puts it, it's found.
+            mkdirSync(join(home, ".local", "bin"), { recursive: true });
+            writeFileSync(join(home, ".local", "bin", "claude"), "#!/bin/sh\n");
+            chmodSync(join(home, ".local", "bin", "claude"), 0o755);
+            expect((await claudeCode(c)).agentCli).toMatchObject({ installed: true, path: join(home, ".local", "bin", "claude") });
+        } finally {
+            process.env.PATH = PATH;
+            process.env.HOME = HOME;
+            c.close();
+        }
     });
 });
 
@@ -3483,6 +3551,8 @@ describe("reopening a Claude Code session", () => {
     }
     /** What a fake CLI was started with and sent (FAKE_LOG). */
     const logged = (log: string) => fakeLog(log);
+    /** The argv a fake Claude Code was started with for a session (not a sign-in check's, `auth status`). */
+    const launches = (log: string): string[][] => logged(log).flatMap((l) => (l.argv?.includes("--input-format") ? [l.argv] : []));
     const sentPrompts = (log: string) => logged(log).filter((l) => l.received?.type === "user").map((l) => JSON.stringify(l.received.message.content));
     const working = (v: { turns: Turn[] }) => v.turns.length > 0 && tools(lastTurn(v)).map((b) => `${b.name}:${b.status}`).join() === "Write:ok,Bash:running";
     const shown = (t: Turn) => t.blocks.filter((b) => b.t !== "notice").map((b) => (b.t === "tool" ? `${b.name}:${b.status}` : b.t === "text" ? b.text : b.t));
@@ -3723,8 +3793,9 @@ describe("reopening a Claude Code session", () => {
                 await c2.call("session.send", { id, text: "and now?" });
                 await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 2, 30_000);
                 expect(sentPrompts(log).at(-1)).not.toContain("switched the permission mode");
-                // The effort it runs with is the one it was left at.
-                expect(logged(log).filter((l) => l.argv).at(-1).argv.join(" ")).toContain("--effort high");
+                // The effort it runs with is the one it was left at: in the session's own launch (a sign-in check may
+                // be logged after it).
+                expect(launches(log).at(-1)?.join(" ")).toContain("--effort high");
                 // Another mode is news.
                 await c2.call("session.setMode", { id, mode: "default" });
                 await c2.call("session.send", { id, text: "and then?" });

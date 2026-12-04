@@ -14,6 +14,12 @@ const gitLog = join(shim, "log");
 const realGit = Bun.which("git")!;
 writeFileSync(join(shim, "git"), `#!/bin/sh\necho "$*" >> "${gitLog}"\nexec "${realGit}" "$@"\n`);
 chmodSync(join(shim, "git"), 0o755);
+// Without ripgrep the Grep tool lists the files to search with git (search-tools.ts), one git more than CI and the
+// budgets count. Where the machine has none, a stand-in that finds nothing: the mock model doesn't read what it found.
+if (!Bun.which("rg")) {
+    writeFileSync(join(shim, "rg"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(shim, "rg"), 0o755);
+}
 process.env.PATH = `${shim}:${process.env.PATH}`;
 const gitRuns = () => (existsSync(gitLog) ? readFileSync(gitLog, "utf8").split("\n").filter(Boolean) : []);
 const gitSpawns = () => gitRuns().length;

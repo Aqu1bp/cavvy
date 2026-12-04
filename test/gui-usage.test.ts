@@ -42,7 +42,8 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
     };
     const component = new Function(...Object.keys(scope), `${js}; return UsageView;`)(...Object.values(scope));
     let root: any, dispose!: () => void;
-    solid.createRoot((d: () => void) => { dispose = d; root = component(); });
+    const render = () => solid.createRoot((d: () => void) => { dispose = d; root = component(); });
+    render();
     const walk = (v: any): any[] => {
         v = resolve(v);
         if (Array.isArray(v)) return v.flatMap(walk);
@@ -52,7 +53,7 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
         return [v, ...walk(v.children)];
     };
     const nodes = () => walk(root);
-    return { tabs, dispose, requests, nodes, text: () => nodes().filter(n => typeof n !== "object").join(" "),
+    return { tabs, dispose: () => dispose(), remount: () => { dispose(); render(); }, requests, nodes, text: () => nodes().filter(n => typeof n !== "object").join(" "),
         segment: (label: string) => nodes().find(n => n.tag === "segmented" && n.props.label === label).props,
         button: (label: string) => nodes().find(n => n.tag === "button" && n.props["aria-label"] === label).props,
         buttonText: (text: string) => nodes().find(n => n.tag === "button" && walk(n.children).join("") === text).props,
@@ -312,5 +313,55 @@ test("a period known to be free reads $0.00, not an unknown cost", async () => {
         f.nodes().find(n => n.props?.class === "chart-bars").props.onKeyDown({ key: "End", preventDefault() {} });
         const none = f.nodes().find(n => n.props?.class === "chart-read-total none");
         expect(none.children.flat(9).map((c: any) => (typeof c === "object" && c && "current" in c ? c.current : c)).join("")).toBe("$0.00");
+    } finally { f.dispose(); }
+});
+
+test("switching cost/tokens/limits avoids redundant usage.summary RPCs, passes brief, and remount shows cached summary immediately", async () => {
+    const gates: ReturnType<typeof Promise.withResolvers<UsageSummary>>[] = [];
+    const f = mount(() => { const gate = Promise.withResolvers<UsageSummary>(); gates.push(gate); return gate.promise; });
+    try {
+        expect(f.requests).toEqual([{ method: "usage.summary", params: { days: 7, first: true, brief: true } }]);
+        // Switching Cost -> Tokens while the initial request is still in flight keeps the same request.
+        f.segment("Usage view").onChange("tokens");
+        expect(f.requests).toHaveLength(1);
+        gates[0]!.resolve(summary()); await tick();
+        expect(f.text()).toContain("430 tokens");
+        // Switching Tokens -> Cost -> Tokens -> Limits -> Cost makes zero extra usage.summary RPCs.
+        f.segment("Usage view").onChange("cost"); await tick();
+        expect(f.text()).toContain("$2.00");
+        f.segment("Usage view").onChange("tokens"); await tick();
+        f.segment("Usage view").onChange("limits"); await tick();
+        f.segment("Usage view").onChange("cost"); await tick();
+        expect(f.requests).toHaveLength(1);
+        // Re-opening Settings -> Usage shows the last summary immediately (no Loading flash) while refreshing in background.
+        f.remount();
+        expect(f.text()).toContain("$2.00");
+        expect(f.text()).not.toContain("Loading usage…");
+        expect(f.requests).toHaveLength(2);
+        const updated = summary(); updated.totals.cost = 5;
+        gates[1]!.resolve(updated); await tick();
+        expect(f.text()).toContain("$5.00");
+    } finally { f.dispose(); }
+});
+
+test("partial summary waiting on remote servers is not cached as complete across remounts", async () => {
+    const gates: ReturnType<typeof Promise.withResolvers<UsageSummary>>[] = [];
+    const f = mount(() => { const gate = Promise.withResolvers<UsageSummary>(); gates.push(gate); return gate.promise; });
+    try {
+        gates[0]!.resolve({ ...summary(), waiting: ["box"] }); await tick();
+        expect(f.text()).toContain("Adding");
+        expect(f.text()).toContain("box");
+        // Leave Usage before `rest` answers: remount must not show partial local totals without missing-server context.
+        f.remount();
+        expect(f.text()).toContain("Loading usage…");
+        expect(f.text()).not.toContain("$2.00");
+        // Once `rest` completes, the combined summary is cached and shown immediately on remount.
+        gates[2]!.resolve({ ...summary(), waiting: ["box"] }); await tick();
+        const combined = summary(); combined.totals.cost = 7;
+        gates[3]!.resolve(combined); await tick();
+        expect(f.text()).toContain("$7.00");
+        f.remount();
+        expect(f.text()).toContain("$7.00");
+        expect(f.text()).not.toContain("Loading usage…");
     } finally { f.dispose(); }
 });

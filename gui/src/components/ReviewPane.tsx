@@ -19,7 +19,7 @@ import { prefs, setPrefs } from "../state/prefs";
 import { panelFull, review, reviewSplit, setCommitRequest, setReview, setReviewDrag, setReviewSplit, shellLayout } from "../state/ui";
 import { frameDrag } from "../lib/drag";
 import { viewFile } from "../lib/file-view";
-import { changedOutside, commitUnavailable, fetchGitChanges, lastView, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../state/changes";
+import { changedOutside, commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
 import { plural, since } from "../lib/format";
@@ -29,7 +29,8 @@ import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
-import { anchorShift, cardAt, foldsSmoothly, oneSided, shownFor, stackRows, viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-stack";
+import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows } from "../lib/review-stack";
+import { viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-menu";
 import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
 import { BasePicker, CommitPicker } from "./BasePicker";
@@ -45,7 +46,7 @@ export { openFinder } from "./FileFinder";
 /** The file viewer (Go to file, Search in project): in the diff reader's place, its own chunk. */
 const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
 
-type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at">>;
+type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at" | "since" | "pieces" | "between">>;
 /** A file here: by its handle when its name was shown redacted (two can show the same name), else by name. */
 const key = (f: Row) => f.pathToken ?? f.path;
 
@@ -53,6 +54,8 @@ const changeOf = (f: Row): GitFileDiff["change"] => f.change ?? f.status;
 
 /** What the file is, beside its name, when there is more to say: "Symbolic link", "Renamed from …". */
 function fileTag(f: Row): string | undefined {
+    // Its turns' changes drawn apart, each under its turn: why.
+    if (f.between) return "Changed between turns";
     if (f.kind === "link") return "Symbolic link";
     // Its diff, when there is one, is of what git stores (an LFS pointer, say), not the file on disk.
     if (f.filter) return `Filter: ${f.filter}`;
@@ -62,13 +65,11 @@ function fileTag(f: Row): string | undefined {
     return changeOf(f) === "renamed" && f.from ? `Renamed from ${f.from}` : undefined;
 }
 
-/** A view's second line when Cavvy has nothing more particular to say (its base, the commit, why it can't be picked). */
-const BLURB: Record<ViewItem["scope"], string> = {
-    session: "Everything its turns changed",
+/** A view's second line when Cavvy has nothing more particular to say (its base, why it can't be picked): the views the menu lists. */
+const BLURB: Partial<Record<ViewItem["scope"], string>> = {
+    session: "What its turns wrote",
     uncommitted: "The working tree against the last commit",
     branch: "Everything since the branch left its base",
-    commit: "One commit's changes",
-    "last-turn": "What the latest prompt changed",
     cavvy: "What Cavvy's edit tools changed",
 };
 
@@ -614,6 +615,8 @@ function FileCard(p: {
         );
     };
     const one = createMemo(() => oneSided(shown()));
+    // Drawn apart (its turns' changes, or what was committed on a branch): each piece a diff of its own, under its label.
+    const pieces = createMemo(() => pieceDiffs(shown()));
     const rows = () => stackRows(drawnDiff());
     const tag = () => fileTag(p.file);
     const kind = () => kindOf(p.file);
@@ -646,6 +649,7 @@ function FileCard(p: {
                     <Show when={tag()}>
                         <span class="rv-file-note">{tag()}</span>
                     </Show>
+                    <Show when={p.file.since}>{(since) => <span class="rv-file-note rv-file-since">{SINCE[since()]}</span>}</Show>
                 </button>
                 <Show when={p.count}>
                     {(n) => (
@@ -693,7 +697,22 @@ function FileCard(p: {
                                 </div>
                             }
                         >
-                            <DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />
+                            <Show
+                                when={pieces()}
+                                fallback={<DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />}
+                            >
+                                <For each={pieces()}>
+                                    {(piece) => (
+                                        <>
+                                            <div class="rv-piece">
+                                                <span class="rv-piece-label">{piece.label}</span>
+                                                <Stat added={piece.diff.added} removed={piece.diff.removed} />
+                                            </div>
+                                            <DiffView diff={piece.diff} split={p.split && !oneSided(piece.diff)} oneSide={oneSided(piece.diff)} windowed />
+                                        </>
+                                    )}
+                                </For>
+                            </Show>
                         </Show>
                     </Show>
                 </div>
@@ -782,6 +801,7 @@ function DiffReader(p: { handle: SessionHandle }) {
     const viewScope = (): ReviewScope => (away() ? scope() : shownFor(scope(), sessionShown(id())));
     const gitScope = (): GitScope => (viewScope() === "cavvy" ? "uncommitted" : (viewScope() as GitScope));
     const commitOf = () => (gitScope() === "commit" ? commitSha() : undefined);
+    readerOpened();
     const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf, { first: true });
 
     // The repository's worktrees: listed once, and again each time the view menu opens, on Refresh, and when the
@@ -823,14 +843,12 @@ function DiffReader(p: { handle: SessionHandle }) {
         ask(undefined);
         setPlace((c) => pickScope(c, v));
     });
-    const chooseTurn = (t: number) => {
-        if (away()) return;
-        batch(() => {
-            ask(undefined);
-            setTurnId(t);
-            setPlace((c) => pickScope(c, "turn"));
-        });
-    };
+    const chooseTurn = (t: number) => batch(() => {
+        ask(undefined);
+        setTurnId(t);
+        // In another worktree: one of the turns that worked there (the menu lists no other).
+        setPlace((c) => (away() ? { ...c, scope: "turn" } : pickScope(c, "turn")));
+    });
     /** What works in each worktree: the sessions in it, and the sub-agents the server found there. */
     const work = () => worktreeWork(listing()?.list ?? [], app.sessions, { home: app.hello?.homeDir, self: id() });
     /** Outside a Git repository, Cavvy's own record is all there is. */
@@ -841,7 +859,7 @@ function DiffReader(p: { handle: SessionHandle }) {
     /** The folder the files on screen are relative to. */
     const shownRoot = () => (own() ? p.handle.view.state.cwd : (git()?.worktree ?? worktree() ?? p.handle.view.state.cwd));
     const [cavvy, { refetch: refetchCavvy }] = createResource(
-        () => sessionReadReady(p.handle) && shownScope() === "cavvy" && { id: id(), n: p.handle.view.state.filesChanged, busy: p.handle.view.state.busy, outside: changedOutside() },
+        () => sessionReadReady(p.handle) && shownScope() === "cavvy" && { id: id(), n: p.handle.view.state.filesChanged, edits: p.handle.view.state.edits, busy: p.handle.view.state.busy, outside: changedOutside() },
         ({ id }) =>
             rpc.call("session.changes", { id }).catch((e) => {
                 if (sessionReadReady(p.handle)) reportError(e);
@@ -1223,6 +1241,14 @@ function DiffReader(p: { handle: SessionHandle }) {
                                 <span class="note-body">
                                     <code>{w()}</code> is gone. Showing this folder.
                                 </span>
+                            </div>
+                        )}
+                    </Show>
+                    {/* External Git history excluded from this turn or session view (merges, pulls, rebases, switches, resets). */}
+                    <Show when={shownScope() !== "cavvy" && git()?.setAside}>
+                        {(line) => (
+                            <div class="note selectable" role="status">
+                                <span class="note-body">{line()}</span>
                             </div>
                         )}
                     </Show>

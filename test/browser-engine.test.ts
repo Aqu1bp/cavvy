@@ -774,6 +774,22 @@ describe("a session's browser", () => {
         }
     });
 
+    test("a pane at a scale below the browser's has its still drawn at the browser's (#126)", async () => {
+        for (const far of [true, false]) {
+            const { session, nav } = open({ far });
+            await nav({ url: "http://localhost:4000/" });
+            const fake = await fakeChromeAt(profile);
+            const clips = async () => (await fake.sent("Page.captureScreenshot")).map((c) => c.params.clip);
+            const before = (await clips()).length;
+            const key = {};
+            session.watch(key, () => undefined, { width: 300, height: 500, scale: 1 });
+            await until(async () => (await clips()).length > before, "the still", 5000);
+            expect((await clips()).at(-1)).toEqual({ x: 0, y: 0, width: 300, height: 500, scale: 2 });
+            session.unwatch(key);
+            await session.dispose();
+        }
+    });
+
     test("a browser that dies is a tool error, and the next call starts another", async () => {
         const { session, nav, act } = open();
         await nav({ url: "http://localhost:4000/" });

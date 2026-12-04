@@ -498,20 +498,37 @@ export class LiveCliSession {
         this.settings = undefined;
         this.stale = false;
         this.proc = proc;
-        const exited = proc.exited.then(async (code) => {
-            await Promise.race([proc.stderrEnded, Bun.sleep(EXIT_DRAIN_MS)]);
-            throw new StartError(this.exitMessage(proc, code));
-        });
-        exited.catch(() => {});
+        /**
+         * `step`, or the exit's error if the process exits meanwhile and `step` hasn't failed by itself once the
+         * output has drained: what the CLI said before it went (a session it can't resume) is the step's error, and
+         * says more than an exit code. Reading that to its end can come after the exit is seen.
+         */
+        const unlessExited = <T>(step: Promise<T>): Promise<T> => {
+            let code: number | undefined;
+            const exitError = () => new StartError(this.exitMessage(proc, code!));
+            const exited = proc.exited.then(async (c) => {
+                code = c;
+                await Promise.race([Promise.all([proc.stderrEnded, step.catch(() => {})]), Bun.sleep(EXIT_DRAIN_MS)]);
+                throw exitError();
+            });
+            exited.catch(() => {});
+            // A step done once the process is gone is no start; one that only says the CLI ended leaves the exit's error,
+            // with what it wrote to stderr, to say why (what it wrote so far, if stderr is still held open by then).
+            const told = step.then(
+                (v) => (code !== undefined ? exited : v),
+                (e) => (e instanceof CliEnded ? Promise.race([exited, Bun.sleep(EXIT_DRAIN_MS).then(() => Promise.reject(code === undefined ? e : exitError()))]) : Promise.reject(e)),
+            );
+            return Promise.race([told, exited]);
+        };
         // Stopped (or closed) while starting: what's started here is let go.
         const current = () => {
             if (gen !== this.generation) throw this.closed ? new Stopped() : new StartError(`${this.adapter.def.name} was stopped while starting`);
         };
         try {
-            const conn = await untilAborted(Promise.race([this.adapter.connect(proc, (e) => gen === this.generation && this.route(e), this.hostProxy, resume), exited]), signal);
+            const conn = await untilAborted(unlessExited(this.adapter.connect(proc, (e) => gen === this.generation && this.route(e), this.hostProxy, resume)), signal);
             current();
             this.conn = conn;
-            const { sessionId } = await untilAborted(Promise.race([conn.open({ ...resume, settings }), exited]), signal);
+            const { sessionId } = await untilAborted(unlessExited(conn.open({ ...resume, settings })), signal);
             current();
             this.settings = settings;
             this.noteSessionId(sessionId);
@@ -760,6 +777,8 @@ export class LiveCliSession {
 
 /** A process that couldn't be started, or exited while starting: the turn ends with it as its error. */
 class StartError extends Error {}
+/** A CLI's connection ended before it answered, without saying why: its exit (and stderr) says more. */
+export class CliEnded extends Error {}
 
 /**
  * An adapter's prompt() never reached the CLI's session: nothing was written (the process had gone), or the CLI

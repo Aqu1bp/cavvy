@@ -22,3 +22,15 @@ test("Refresh in the review asks every view of the changes again", () => {
     refresh();
     expect(asked).toEqual(["every view"]);
 });
+
+// The header's Changes said +93 while the review beside it, opened a moment later, said +118: the turn's last edit went
+// to a file it had already changed, and the header only asked again when the number of changed files went up.
+test("opening the review asks the views beside it again, and every edit asks them all again", () => {
+    const state = readFileSync(new URL("../gui/src/state/changes.ts", import.meta.url), "utf8");
+    // Opening: before the review's own first read, so both read the folder as it is then.
+    expect(state).toContain("export const readerOpened = () => setOutside((n) => n + 1);");
+    expect(source).toContain("    readerOpened();\n    const [git] = useGitChanges(");
+    // A view that isn't This session is asked again on what the folder's changes are keyed by: each edit among it.
+    const key = state.slice(state.indexOf("export function useGitChanges("));
+    expect(key).toMatch(/n: handle\(\)\.view\.state\.filesChanged, edits: handle\(\)\.view\.state\.edits, busy: handle\(\)\.view\.state\.busy, side: [^}]*outside: changedOutside\(\) \}/);
+});

@@ -81,17 +81,27 @@ const settledHeap = async () => {
 /**
  * The heap once the collector has let `dropped` go: what the server has just let go of can still be reached for a
  * while, and a reading taken then has it in. Measured on Linux with CI's Bun (1.4.4):
- * - A closed session was still there at a reading taken at once, 24 times of 24: its snapshots still reach it, for
- *   0.2 to 0.8 s. Read then, what a session kept came to nothing, whatever its size.
+ * - A closed session was still there at a reading taken at once, 24 times of 24 before #416, for 0.2 to 0.8 s: words
+ *   left on the stack, which the collector takes for pointers, reached it. Read then, what a session kept came to
+ *   nothing, whatever its size.
  * - What Find kept was still there after openDone dropped it in some readings: 7.7 MB more for a 30,000-item session
  *   of Cavvy's own models, 11.4 MB for a Claude Code one. Three such samples of five failed the check on CI.
- * Waited for at most WAIT_GONE_MS, and whether it went is said with the reading (`gone`): one closed session in
- * twenty was still there after that long (waited for, 14 to 45 s), and a reading with it in says nothing was kept.
+ * - A closed session was still there after 2 s, 5 readings of 10 on CI (#439). In 4 heap snapshots of 4 taken while one
+ *   was (locally, in CI's shard), it was reachable from root JITWorkList, the JIT's queue of compiles. A function
+ *   reaching its tier-up to the DFG puts the finished ones in place (JSC operationOptimize), and nothing here did.
+ *   finishCompiles does, before each look: run when one was late, it went within 50 ms, 5 times of 5; the same looks
+ *   without it, 0 of 7.
+ * Waited for at most WAIT_GONE_MS, and whether it went is said with the reading (`gone`): a reading with it in says
+ * nothing was kept.
  */
 const WAIT_GONE_MS = 2000;
+/** A new function each time, run until it tiers up: one that has doesn't again, nor one with the same source. */
+let compiles = 0;
+const finishCompiles = () => new Function(`let s = ${compiles++}; for (let i = 0; i < 200000; i++) s = (s + i) | 0; return s;`)();
 const heapWithout = async (dropped: WeakRef<object>, what: string) => {
     const until = performance.now() + WAIT_GONE_MS;
     for (let first = true; ; first = false) {
+        finishCompiles();
         Bun.gc(true);
         if (!dropped.deref()) break;
         if (first) waited[what] = (waited[what] ?? 0) + 1;

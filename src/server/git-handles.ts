@@ -83,6 +83,8 @@ export class GitHandles {
                     ...(f.from !== undefined ? { from: redact(f.from) } : {}),
                     ...(f.note !== undefined ? { note: redact(f.note) } : {}),
                     ...(f.filter !== undefined ? { filter: redact(f.filter) } : {}),
+                    // (A piece is labelled with the branch its work was left on.)
+                    ...(f.pieces ? { pieces: f.pieces.map((piece) => ({ ...piece, label: redact(piece.label) })) } : {}),
                 };
             }),
             bases: [],
@@ -90,12 +92,13 @@ export class GitHandles {
         // A turn's other worktrees: their branches redacted, and their files with handles for the folder each is in,
         // as the diff reader lists that worktree (by its real path) when the card opens it there.
         if (info.places) {
-            out.places = info.places.map(({ paths: _kept, frozen: _frozen, renamed: _renamed, ...p }) => {
+            out.places = info.places.map(({ paths: _kept, frozen: _frozen, moved: _moved, renamed: _renamed, startMark: _startMark, endMark: _endMark, resets: _resets, ...p }) => {
                 const root = realFolder(p.path);
                 return {
                     ...p,
                     ...(p.branch !== undefined ? { branch: redact(p.branch) } : {}),
                     ...(p.base !== undefined ? { base: redact(p.base) } : {}),
+                    ...(p.notes ? { notes: p.notes.map(redact) } : {}),
                     ...(p.top ? { top: p.top.map((f) => { const n = this.show("path", root, f.path); return { ...f, path: n.text, ...(n.token ? { pathToken: n.token } : {}) }; }) } : {}),
                 };
             });

@@ -1,15 +1,14 @@
 // Home (a new session): a card asking what to work on, with where the session will run (the
-// machine, the project, its folder and branch or worktree); a card to trust the folder when its
-// settings run commands; sessions from this project's terminal to carry on here. The cards are
-// centred in the column; the composer is at its foot, where a session has it.
+// machine, the project, its folder and branch or worktree) and the sessions from this project's
+// terminal to carry on here; a card to trust the folder when its settings run commands. The cards
+// are centred in the column; the composer is at its foot, where a session has it.
 
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Check, ChevronDown, FolderOpen, KeyRound, ShieldQuestion } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
 import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, trustRequest } from "../state/app";
 import { chooseProject, connectCli, homeJumped, openProject, trustAndContinue } from "../state/actions";
-import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab, shellLayout } from "../state/ui";
-import { sp } from "../state/prefs";
+import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab } from "../state/ui";
 import { ago, basename, tildify } from "../lib/format";
 import { isElectron, isWindowShown, machine } from "../lib/platform";
 import { now } from "../lib/clock";
@@ -45,17 +44,6 @@ function typeInComposer(root: HTMLElement | undefined, text: string) {
         ta.setSelectionRange(at + ins.length, at + ins.length);
         ta.dispatchEvent(new Event("input", { bubbles: true }));
     }
-}
-
-// Heights (px at text size 14) that decide how many terminal rows fit above the composer: the title bar and the
-// composer at the foot, the card of rows, a card under it (taller in a narrow column), the list's heading, and a row.
-const FRAME_H = 220, GROUP_H = 240, CARD_H = 130, NARROW_CARD_H = 170, LIST_H = 52, ROW_H = 46;
-
-/** How many terminal rows fit in the column with `cards` cards above the composer: 3 at most, down to none. */
-function rowsFitting(column: { w: number; h: number }, cards: number): number {
-    if (!column.h) return 3;
-    const card = column.w && column.w <= 600 ? NARROW_CARD_H : CARD_H;
-    return Math.max(0, Math.min(3, Math.floor((column.h - sp(FRAME_H + GROUP_H + cards * card + LIST_H)) / sp(ROW_H))));
 }
 
 /** A plan's own name, short enough for the row of ways in: "Claude subscription" → "Claude". */
@@ -134,8 +122,6 @@ export function Home() {
     // Only the edits' checks wait on it, so it's asked in a row at the top of the message box, not a card; and only once
     // there's a model to make edits (the ways to connect one take that place first).
     const askHere = () => Boolean(app.homeCwd && !needsTrust().length && askTrust() && !modelMissing());
-    // The card for a folder whose settings run commands; the row of ways to connect a model is a third of one.
-    const cards = () => (needsTrust().length ? 1 : 0) + (modelMissing() ? 1 / 3 : 0);
     const trust = async (yes: boolean) => {
         await trustAndContinue(app.homeCwd!, yes);
         void refetch();
@@ -304,6 +290,10 @@ export function Home() {
                                 <WorktreePicker cwd={app.homeCwd!} branch={info()?.branch} />
                             </div>
                         </Show>
+                        {/* This computer's terminal sessions in the folder, to carry on here. */}
+                        <Show when={app.homeCwd && homeOn() === undefined ? app.homeCwd : undefined} keyed>
+                            {(cwd) => <CliSessions cwd={cwd} />}
+                        </Show>
                     </section>
 
                     {/* A folder whose settings run commands: asked before the first message. */}
@@ -326,9 +316,6 @@ export function Home() {
                         </section>
                     </Show>
 
-                    <Show when={app.homeCwd && homeOn() === undefined ? app.homeCwd : undefined} keyed>
-                        {(cwd) => <CliSessions cwd={cwd} rows={rowsFitting(shellLayout().column, cards())} />}
-                    </Show>
                 </div>
             </div>
 

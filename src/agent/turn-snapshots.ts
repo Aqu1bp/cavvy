@@ -6,19 +6,20 @@
 // Git's loose object format is zlib(header + bytes); hashing/compressing in
 // process avoids a subprocess per file and preserves the bytes on disk.
 
-import { appendFileSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, type Stats } from "fs";
+import { appendFileSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, type Stats } from "fs";
 import { chmod, lstat, mkdir, open, readdir, readFile, readlink, rename, rm, writeFile } from "fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "path";
 import { deflateSync, inflateSync } from "zlib";
 import { randomBytes } from "crypto";
 import { FileHistory, MAX_SNAPSHOT_BYTES, canonical } from "./checkpoints";
 import type { Session } from "./session";
-import { blobId, blobs, git, gitEnvironment, readRegular, readRegularSync, render, statusGuard, WorkTree, type Change, type Entry } from "../server/git-changes";
+import { blobId, blobs, git, gitChanges, gitEnvironment, readRegular, readRegularSync, render, statusGuard, WorkTree, type Change, type Entry } from "../server/git-changes";
 import { gitArgv } from "../util/git";
 import { coalesce, type Slot } from "../server/coalesce";
-import { MAX_DIFF_INPUT } from "../server/diffs";
-import type { GitChangesInfo, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
-import { changedSince, committedWhile, movesWhile, eachLimited, holderOf, MAX_PLACES, reflogMark, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, summarize, THERE, token, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { MAX_DIFF_INPUT, textOf } from "../server/diffs";
+import type { GitChangesInfo, GitFileDiff, GitScope, OthersIn, TurnOther, TurnPlace } from "../server/protocol";
+import { changedSince, eachLimited, madeAt, folderReflogMark, holderOf, MAX_PLACES, isConflictNote, NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE, NOTE_UNREAD, noteConflict, placeBaselines, rebaseUnderWay, reflogMark, type PriorFiles, type ReflogMark, insideRoot, movedSince, nearby, reachedPlaces, sessionInPlace, summarize, THERE, token, transportedPlaceDiff, turnInPlace, UNKNOWN, WorktreeChecks, WorktreeList, type Checked, type Worktree } from "./turn-places";
+import { classifyReflogMoves, diffTreeEntries, entriesAt, isAncestor, rebaseBegun, rebaseLeftOpen, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BaselineEntry, type Merging, type MoveKind, type ReflogEntry, type Stopped, type ResetDecision } from "./turn-baseline";
 import { redact } from "../util/redact";
 import { cleanBlob, cleanBlobMs, modeOf, msTimesExact, parseIndex, type GitIndex } from "./git-index";
 import { Pace } from "../util/pace";
@@ -26,6 +27,7 @@ import { KIND, scanIndexFiles, scanIndexPaths, statFiles } from "./stat-files";
 import type { Differs, IndexScan } from "./index-scan";
 import { acquireWatch, releaseWatch, type FolderWatch } from "./folder-watch";
 import { editTree, ObjectReader, parseTree, type TreeEdit } from "./tree-edit";
+import { pairRenames } from "./renames";
 
 /** Paths a turn reached that are kept (TurnSnapshots.reach): past this many, the rest go unseen. */
 const MAX_REACHED = 20_000;
@@ -42,6 +44,19 @@ const PACK_FROM_BYTES = 8 * 1024 * 1024;
 /** A pack is finished at this size, and another begun. */
 const PACK_MAX_BYTES = 64 * 1024 * 1024;
 
+/**
+ * A submodule's folder with nothing in it (never fetched here): there are no contents to leave out, so it isn't said to
+ * be. Git makes and removes such a folder as a merge or a branch switch brings the submodule in or takes it away, and
+ * that would otherwise count as a file the turn changed.
+ */
+function hollow(dir: string): boolean {
+    try {
+        return readdirSync(dir).length === 0;
+    } catch {
+        return false;
+    }
+}
+
 export interface TurnCapture {
     tree?: string;
     root?: string;
@@ -55,6 +70,8 @@ export interface TurnCapture {
     places?: Record<string, string>;
     /** At a turn's start: where each of those worktrees' HEAD reflog ended (turn-places.ts reflogMark). */
     reflogs?: Record<string, ReflogMark>;
+    /** Where this folder's own HEAD reflog ended at this capture (turn-places.ts folderReflogMark). */
+    reflog?: ReflogMark;
     /** When it was taken, on the file system's clock (nanoseconds): what changed after it is newer (changedSince). */
     since?: string;
     /** Not saved: at a turn's end, the worktrees it worked in, summed up then, until finish() records them. */
@@ -85,13 +102,201 @@ export interface SnapshotTurn {
     notOurs?: string[];
     /** The conversation was rewound to before it: no longer one of the session's turns, though what it recorded is kept. */
     rewound?: true;
+    /**
+     * Where its folder's HEAD moved while it ran, as the reflog had it when the turn ended: its answer then doesn't
+     * change once the reflog is expired (git does that to entries a few months old) or deleted.
+     */
+    moved?: ReflogEntry[];
+    /**
+     * A merge under way in its folder as it ended, which moved no branch (stopped on a conflict, `--no-commit`).
+     * `began`: during the turn; else it was the turn before's, still under way as this one began (`mergeAtStart`).
+     */
+    merging?: Merging & { began?: true; /** The turn that began it. */ since?: number };
+    /** The turn before's unfinished merge, still under way as this one began. */
+    mergeAtStart?: Merging & { since?: number };
+    /** A rebase stopped on a conflict as it ended, which went on during it: the commit it was replaying, the files Git couldn't merge. */
+    rebasing?: Stopped;
+    /** A rebase an earlier turn left stopped, still under way as this one began: that turn, and the files unmerged at its stops so far. */
+    rebaseAtStart?: Stops;
+    /**
+     * It ended without the merge or rebase an earlier turn had left stopped (concluded, or given up): the turn that
+     * began it, and the files Git couldn't merge in between. Those get one answer over all those turns (TurnOwn.over).
+     */
+    concludes?: Stops;
+    /**
+     * Files Git couldn't merge in its folder as it ended (a merge or rebase stopped there, or given up with them
+     * unsettled), and the commit HEAD was on. The folder has Git's block in each, which is no turn's work: the turn is
+     * told with each as that commit has it, and so is the next one, which begins there (`stuckAtStart`).
+     */
+    stuck?: Stuck;
+    /** The turn before's (`turn`), as this one began. */
+    stuckAtStart?: Stuck & { turn: number };
+    /**
+     * Its start is where the turn before ended, not the folder as its prompt found it (open): this is that folder,
+     * which a rewind to before the prompt puts back (restorePoint).
+     */
+    prompted?: { tree: string; skipped: Record<string, string>; skippedStamps?: Record<string, string>; /** The files that differ between it and the turn's end: what a rewind's list counts for the prompt. */ changed?: string[] };
+    /** The folder's files were put back after it ended (a rewind's restore, its Undo): the next turn begins from the folder as it is. */
+    putBackAfter?: true;
+    /** What it changed on its own, kept once worked out (TurnOwn): its card, its Turn N, and its part of the session's view. */
+    own?: TurnOwn;
 }
 
-/** A turn's own work (TurnSnapshots.turnWork). */
-interface TurnWork { own: readonly string[]; places: ReadonlyMap<string, { from: string; files: readonly string[] }> }
-/** What was brought into a folder while a turn ran (TurnSnapshots.broughtIn). */
-interface Brought { at: ReadonlyMap<string, string>; committed: ReadonlySet<string> }
-const NOTHING_BROUGHT: Brought = { at: new Map(), committed: new Set() };
+/** A file's version as a kept answer names it: [mode, blob]. */
+type Kept = [string, string];
+/**
+ * One file as a turn changed it: before (none: the turn made it) and after (none: it deleted it). `note`: not captured,
+ * and why. `r`: the file as the folder had it when the turn ended, where `n` isn't that (a file Git converts on the
+ * way in is shown as its commits have it): what the folder is compared with since.
+ */
+export interface OwnFile { o?: Kept; n?: Kept; r?: Kept; note?: string }
+/**
+ * A turn's own answer. Worked out as the turn ends (or, for a turn recorded before answers were kept, when it's first
+ * shown), then kept with the turn and never worked out again: every version it names is in the session's own objects,
+ * a start version that never was on disk too (the folder as it would be had the turn written nothing). The session's
+ * view is these, combined (TurnSnapshots.fold): it reads no reflog and no commit.
+ */
+export interface TurnOwn {
+    v: 1;
+    /** The files it changed in the folder, by repository-relative path. */
+    files: Record<string, OwnFile>;
+    /**
+     * Work it committed and then switched away from, in the order it left it: the commit (`at`), the branch as Git
+     * named it then (`on`), and each file as that commit would hold it had the turn written nothing, and as it holds it.
+     */
+    left?: { at: string; on?: string; files: Record<string, OwnFile> }[];
+    /** The moves of HEAD whose changes were left out (setAsideLine). */
+    aside?: MoveKind[];
+    /** Files that may hold merged-in lines; and whether a reset's kind couldn't be told. */
+    conflicts?: string[];
+    ambiguous?: true;
+    /**
+     * Of a turn that ended a merge or rebase an earlier turn (`since`, by id) had left stopped on a conflict: the files
+     * Git couldn't merge then (`paths`), each told once over all those turns, as one turn that did it all would be
+     * told (`files`; a path with none: no change). The stopping turn's answer has the conflict's whole block and this
+     * one's takes the markers out, so the two add up to every line kept, the other side's too. The session's view
+     * takes these in place of those turns' own for the files; each turn's card stays as it was. `left`: what of those
+     * files is still on a branch the folder left, once it's ended (a commit the rebase went on to replay isn't).
+     * `whole`: every such file is here (none was changed between the turns), so what the stopping turn said of it is
+     * settled. `aside`: the moves of HEAD left out over all those turns, each said once.
+     */
+    over?: { since: number; paths: string[]; files: Record<string, OwnFile>; left?: TurnOwn["left"]; conflicts?: string[]; whole?: true; aside?: MoveKind[] };
+}
+
+const validKept = (e: unknown) => e === undefined || (Array.isArray(e) && e.length === 2 && typeof e[0] === "string" && /^[0-7]{5,6}$/.test(e[0]) && typeof e[1] === "string" && OID.test(e[1]));
+const validOwnFiles = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v) && Object.entries(v).every(([path, f]: [string, any]) => safePath(path) && !!f && typeof f === "object" && validKept(f.o) && validKept(f.n) && validKept(f.r) && (f.note === undefined || typeof f.note === "string"));
+const MOVE_KINDS: readonly string[] = ["merge", "pull", "rebase", "checkout", "reset"];
+const validLeft = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((l: any) => !!l && typeof l.at === "string" && OID.test(l.at) && (l.on === undefined || (typeof l.on === "string" && l.on.length <= 256)) && validOwnFiles(l.files)));
+function validOwn(v: any): v is TurnOwn {
+    return !!v && typeof v === "object" && v.v === 1 && validOwnFiles(v.files)
+        && validLeft(v.left)
+        && (v.aside === undefined || (Array.isArray(v.aside) && v.aside.every((k: unknown) => typeof k === "string" && MOVE_KINDS.includes(k))))
+        && (v.conflicts === undefined || (Array.isArray(v.conflicts) && v.conflicts.every((c: unknown) => typeof c === "string")))
+        && (v.ambiguous === undefined || v.ambiguous === true)
+        && (v.over === undefined || (!!v.over && Number.isSafeInteger(v.over.since) && Array.isArray(v.over.paths) && v.over.paths.every((c: unknown) => typeof c === "string") && validOwnFiles(v.over.files) && validLeft(v.over.left)
+            && (v.over.conflicts === undefined || (Array.isArray(v.over.conflicts) && v.over.conflicts.every((c: unknown) => typeof c === "string"))) && (v.over.whole === undefined || v.over.whole === true)
+            && (v.over.aside === undefined || (Array.isArray(v.over.aside) && v.over.aside.every((k: unknown) => typeof k === "string" && MOVE_KINDS.includes(k))))));
+}
+
+/**
+ * One change to a file as a view shows it: from `old` to `now`. `turns`: the turns it's made of (the session's view),
+ * by their numbers. `on`: committed there, on a branch the folder then left. `at`: that commit.
+ */
+interface Piece { old?: Entry; now?: Entry; turns?: number[]; on?: string; at?: string; label?: string; /** OwnFile.r, of the turn that left it. */ raw?: Entry }
+/**
+ * The pieces of a file that say whether the folder still has it as the session left it: work left on a branch, each
+ * branch's by itself (while the folder's file hasn't that work, it isn't in the folder, whatever else of the file
+ * is: markOf); else the last piece. A turn's view marks only the first kind (`left`).
+ */
+function markedBy(f: Listed, marks: "all" | "left"): Piece[] {
+    const left = f.pieces.filter((p) => p.at);
+    return left.length ? left : marks === "all" ? f.pieces.slice(-1) : [];
+}
+
+/**
+ * Of turns' answers in order: per turn, the files another one tells in its place (`cut`: TurnOwn.over, from the turn
+ * that began a merge or rebase to the one that ended it), and the turns whose `over` is used (`by`): one whose
+ * beginning turn isn't among them is not. `moves`: per turn, the turn whose `over` says the moves of HEAD left out
+ * (TurnOwn.over.aside) for all of them, where one does.
+ */
+function overridden(parts: readonly { id?: number; over?: TurnOwn["over"] }[]): { cut: (Set<string> | undefined)[]; by: Set<number>; moves: (number | undefined)[] } {
+    const cut: (Set<string> | undefined)[] = parts.map(() => undefined), by = new Set<number>();
+    const moves: (number | undefined)[] = parts.map(() => undefined);
+    for (const [i, part] of parts.entries()) {
+        const from = part.over ? parts.findIndex((p) => p.id === part.over!.since) : -1;
+        if (from < 0 || from >= i) continue;
+        by.add(i);
+        for (let j = from; j <= i; j++) for (const path of part.over!.paths) (cut[j] ??= new Set()).add(path);
+        // (Not where one of those turns also ended an earlier one: each turn's moves are said once.)
+        if (part.over!.aside && moves.slice(from, i + 1).every((m) => m === undefined)) moves.fill(i, from, i + 1);
+    }
+    return { cut, by, moves };
+}
+
+/**
+ * What a turn begins with of the merge or rebase the turn before it left stopped: where that's still under way as it
+ * begins (`under`: the commit being merged then; `rebasing`: a rebase is). The files Git couldn't merge are all those
+ * since it stopped: one settled and staged in a turn between is no longer in Git's list, and is the stop's still.
+ */
+function stopsCarried(before: SnapshotTurn | undefined, under: string | undefined, rebasing: boolean, unmerged?: readonly string[], asLeft = false): Pick<SnapshotTurn, "mergeAtStart" | "rebaseAtStart" | "stuckAtStart"> {
+    // A turn that begins where the one before ended (open) begins with whatever that one left stopped, whatever has
+    // become of it since: what ended it is this turn's.
+    if (asLeft) [under, rebasing, unmerged] = [before?.merging?.with, !!before && (!!before.rebasing || !!(before.rebaseAtStart && !before.concludes)), undefined];
+    const all = (...lists: (readonly string[] | undefined)[]) => [...new Set(lists.flatMap((l) => l ?? []))].slice(0, MAX_UNMERGED);
+    const merging = before?.merging && under === before.merging.with ? before.merging : undefined;
+    const same = merging && before!.mergeAtStart?.with === merging.with ? before!.mergeAtStart : undefined;
+    const stopped = before && (before.rebasing || (before.rebaseAtStart && !before.concludes)) && rebasing;
+    // The files in conflict it left (one cut short: was left), less those settled since (`unmerged`: Git's list as this one begins).
+    const was = before?.stuck ? { ...before.stuck, turn: before.id } : before && !before.end ? before.stuckAtStart : undefined;
+    const paths = was?.paths.filter((p) => !unmerged || unmerged.includes(p)) ?? [];
+    return {
+        ...(merging ? { mergeAtStart: { head: merging.head, with: merging.with, unmerged: all(same?.unmerged, merging.unmerged), since: merging.since ?? before!.id } } : {}),
+        ...(stopped ? { rebaseAtStart: { since: before!.rebaseAtStart?.since ?? before!.id, unmerged: all(before!.rebaseAtStart?.unmerged, before!.rebasing?.unmerged) } } : {}),
+        // (Whatever became of the merge or rebase since: a file is taken so only while it's still as that turn left it.)
+        ...(was && paths.length ? { stuckAtStart: { ...was, paths } } : {}),
+    };
+}
+
+/** A turn's answer as asked for: `made`, versions worked out for it that aren't stored (it couldn't be kept). */
+interface Answer { own: TurnOwn; made?: Map<string, Buffer>; unread?: boolean }
+/** A file as a view lists it: its pieces, oldest first (one, but for what's told apart), or why it has none. */
+interface Listed { path: string; pieces: Piece[]; note?: string; between?: true; /** Its old name: moved, its one piece from that file's last version (renamed). */ from?: string }
+
+/** HEAD moves kept with a turn, at most (one with more is read from the reflog each time). */
+const MAX_MOVED = 1024;
+
+/** A merge or rebase left stopped: the turn that began it (by id), and the files Git couldn't merge at its stops. */
+interface Stops { since: number; unmerged: string[] }
+/** What a turn's closing capture found under way in its folder (readStops). `quit`: nothing, but files still in conflict. */
+interface StopsRead { merge?: { mtimeMs: number; under?: Merging }; rebase?: { mtimeMs: number; stopped?: string; unmerged?: string[]; on?: string }; stuck?: Stuck; quit?: true; moved?: ReflogEntry[] }
+/** Files in conflict in a folder, and the commit HEAD is on (SnapshotTurn.stuck). */
+interface Stuck { head: string; paths: string[] }
+const validStuck = (v: any): v is Stuck => !!v && typeof v === "object" && typeof v.head === "string" && OID.test(v.head) && Array.isArray(v.paths) && v.paths.length > 0 && v.paths.length <= MAX_UNMERGED && v.paths.every((p: unknown) => typeof p === "string" && safePath(p));
+const validStops = (v: any): v is Stops => !!v && typeof v === "object" && Number.isSafeInteger(v.since) && Array.isArray(v.unmerged) && v.unmerged.length <= MAX_UNMERGED && v.unmerged.every((p: unknown) => typeof p === "string" && safePath(p));
+
+/** Files a merge couldn't merge that are kept with a turn, at most (one with more is told as before: whole, and said). */
+const MAX_UNMERGED = 4096;
+
+function validMerging(value: unknown): value is Merging {
+    const v = value as Merging;
+    return !!v && typeof v === "object" && typeof v.head === "string" && OID.test(v.head) && typeof v.with === "string" && OID.test(v.with)
+        && Array.isArray(v.unmerged) && v.unmerged.length <= MAX_UNMERGED && v.unmerged.every((p) => typeof p === "string" && safePath(p));
+}
+
+/** Whether a file is one other sessions' edits wrote during any of these turns (SnapshotTurn.notOurs). */
+const theirsIn = (run: readonly SnapshotTurn[], path: string) => run.some((t) => t.notOurs?.includes(path));
+
+/** The one commit a merge under way in `gitDir` is merging (MERGE_HEAD), if there is one (not several). */
+async function mergeHeadOf(gitDir: string): Promise<string | undefined> {
+    const text = await readFile(join(gitDir, "MERGE_HEAD"), "utf-8").catch(() => undefined);
+    const lines = text?.split("\n").filter(Boolean) ?? [];
+    return lines.length === 1 && OID.test(lines[0]!) ? lines[0] : undefined;
+}
+
+function validMoved(value: unknown): value is ReflogEntry[] {
+    return Array.isArray(value) && value.length <= MAX_MOVED && value.every((e) => !!e && typeof e === "object" && typeof e.from === "string" && OID.test(e.from) && typeof e.to === "string" && OID.test(e.to)
+        && typeof e.time === "number" && Number.isFinite(e.time) && typeof e.msg === "string" && e.msg.length <= 512);
+}
 
 export const MAX_SNAPSHOT_STORE_BYTES = 256 * 1024 * 1024;
 /** Past this many versions to keep from the repository's objects, they're copied as one pack (keep). */
@@ -275,13 +480,22 @@ function validPlaces(value: unknown): value is TurnPlace[] {
         && count(p.files) && count(p.added) && count(p.removed) && count(p.commits)
         && (p.from === undefined || (typeof p.from === "string" && OID.test(p.from))) && (p.paths === undefined || (Array.isArray(p.paths) && p.paths.every((f: unknown) => typeof f === "string" && safePath(f))))
         && (p.others === undefined || validOthers(p.others))
+        && (p.setAside === undefined || typeof p.setAside === "string")
+        && (p.notes === undefined || (Array.isArray(p.notes) && p.notes.every((n: unknown) => typeof n === "string")))
+        && (p.startMark === undefined || validReflogMark(p.startMark))
+        && (p.endMark === undefined || validReflogMark(p.endMark))
+        && (p.resets === undefined || (!!p.resets && typeof p.resets === "object" && !Array.isArray(p.resets) && Object.values(p.resets).every((v) => v === "apply" || v === "skip" || v === "ambiguous")))
         && (p.frozen === undefined || (!!p.frozen && typeof p.frozen === "object" && Object.entries(p.frozen).every(([f, v]: [string, any]) => safePath(f) && !!v && (v.f === undefined || (typeof v.f === "string" && safePath(v.f))) && [v.o, v.n].every((e) => e === undefined || (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && OID.test(e[1]))))))
+        && (p.moved === undefined || (!!p.moved && typeof p.moved === "object" && !Array.isArray(p.moved) && Object.entries(p.moved).every(([f, v]: [string, any]) => safePath(f) && !!v && (v.n === undefined || (Array.isArray(v.n) && typeof v.n[0] === "string" && typeof v.n[1] === "string" && OID.test(v.n[1]))))))
         && (p.renamed === undefined || (!!p.renamed && typeof p.renamed === "object" && Object.entries(p.renamed).every(([a, b]) => safePath(a) && typeof b === "string" && safePath(b))))
         && (p.top === undefined || (Array.isArray(p.top) && p.top.every((f: any) => !!f && typeof f.path === "string" && ["added", "modified", "deleted"].includes(f.change) && count(f.added) && count(f.removed)))));
 }
 /** Saved names of who else worked somewhere (TurnOther). */
 function validOthers(value: unknown): value is TurnOther[] {
     return Array.isArray(value) && value.every((o) => !!o && typeof o.sessionId === "string" && typeof o.label === "string" && (o.agentId === undefined || typeof o.agentId === "string"));
+}
+function validReflogMark(value: unknown): value is ReflogMark {
+    return !!value && typeof value === "object" && typeof (value as ReflogMark).gitDir === "string" && isAbsolute((value as ReflogMark).gitDir) && Number.isSafeInteger((value as ReflogMark).size) && (value as ReflogMark).size >= 0;
 }
 const safePath = (p: string) => p.length > 0 && !p.includes("\0") && !isAbsolute(p) && !p.split("/").some((part) => part === ".." || part.toLowerCase() === ".git");
 const pathMap = (...sources: Record<string, string>[]): Record<string, string> => Object.assign(Object.create(null), ...sources);
@@ -657,6 +871,23 @@ export class TurnSnapshots {
      * whose turns these are. A place where the turn ran a command is marked with them: some of its files may be theirs.
      */
     others?: (folders: string[], since: number, all: string[], until?: number) => Map<string, OthersIn>;
+    /**
+     * Of some worktrees, the ones another session made (AgentHost.anothersWorktrees), by their folders: set by the agent
+     * whose turns these are. There only the files the turn's own edits named are its; what commands changed and
+     * committed there is that session's.
+     */
+    anothers?: (places: readonly { path: string; gitDir: string }[]) => Promise<Set<string>>;
+    /**
+     * The worktrees the session's calls made since a time (AgentHost.madeSince): the turn that ends made those, though
+     * no call of its names one (a script made it, and only what it printed says where).
+     */
+    madeSince?: (since: number) => Promise<string[]>;
+    /**
+     * Whether a sub-agent or workflow of the session's own went on running after `since` (ms), having begun before
+     * (AgentHost.backgroundTasks): what it wrote after its turn ended is the session's work, so the next turn begins
+     * where that one ended (open).
+     */
+    backgroundSince?: (since: number) => boolean;
     /** Where the open turn worked (reach, enter): only a worktree it reached can be one it worked in. */
     private reached = noReach();
     /** The tree of what's in the private index, while nothing has gone wrong with it. */
@@ -751,6 +982,20 @@ export class TurnSnapshots {
                 if (r.others !== undefined && !validOthers(r.others)) delete r.others;
                 if (r.notOurs !== undefined && !(Array.isArray(r.notOurs) && r.notOurs.every((f: unknown) => typeof f === "string" && safePath(f)))) delete r.notOurs;
                 if (r.rewound !== undefined && r.rewound !== true) delete r.rewound;
+                if (r.moved !== undefined && !validMoved(r.moved)) delete r.moved;
+                if (r.merging !== undefined && !validMerging(r.merging)) delete r.merging;
+                if (r.mergeAtStart !== undefined && !validMerging(r.mergeAtStart)) delete r.mergeAtStart;
+                if (r.rebasing !== undefined && !validMerging({ head: r.rebasing.stopped, with: r.rebasing.stopped, unmerged: r.rebasing.unmerged })) delete r.rebasing;
+                if (r.rebasing?.on !== undefined && !(typeof r.rebasing.on === "string" && /^refs\/heads\/\S{1,240}$/.test(r.rebasing.on))) delete r.rebasing.on;
+                for (const k of ["merging", "mergeAtStart"] as const) if (r[k]?.since !== undefined && !Number.isSafeInteger(r[k].since)) delete r[k].since;
+                for (const k of ["rebaseAtStart", "concludes"] as const) if (r[k] !== undefined && !validStops(r[k])) delete r[k];
+                if (r.stuck !== undefined && !validStuck(r.stuck)) delete r.stuck;
+                if (r.stuckAtStart !== undefined && !(validStuck(r.stuckAtStart) && Number.isSafeInteger(r.stuckAtStart.turn))) delete r.stuckAtStart;
+                if (r.putBackAfter !== undefined && r.putBackAfter !== true) delete r.putBackAfter;
+                if (r.prompted !== undefined && !(r.start.tree && this.validCapture({ ...r.start, ...r.prompted }))) delete r.prompted;
+                if (r.prompted?.changed !== undefined && !(Array.isArray(r.prompted.changed) && r.prompted.changed.every((f: unknown) => typeof f === "string" && safePath(f)))) delete r.prompted.changed;
+                // An answer that can't be read is worked out again (and kept again).
+                if (r.own !== undefined && !(r.end?.tree && validOwn(r.own))) delete r.own;
                 this.turns.set(r.id, { ...r, version: 2 });
             } catch { /* A crash may leave the last line torn. */ }
         }
@@ -778,7 +1023,7 @@ export class TurnSnapshots {
 
     private validCapture(c: TurnCapture): boolean {
         const paths = (value: unknown) => !!value && typeof value === "object" && !Array.isArray(value) && Object.entries(value).every(([path, text]) => safePath(path) && typeof text === "string");
-        return !!c && typeof c.incomplete === "boolean" && this.validTime(c.durationMs) && (c.root === undefined || c.root === this.root) && (c.tree === undefined ? c.incomplete : (typeof c.tree === "string" && OID.test(c.tree) && c.root === this.root)) && Array.isArray(c.notes) && c.notes.every((note) => typeof note === "string") && paths(c.skipped) && (c.skippedStamps === undefined || paths(c.skippedStamps)) && (c.places === undefined || (!!c.places && typeof c.places === "object" && !Array.isArray(c.places) && Object.entries(c.places).every(([p, print]) => isAbsolute(p) && typeof print === "string")));
+        return !!c && typeof c.incomplete === "boolean" && this.validTime(c.durationMs) && (c.root === undefined || c.root === this.root) && (c.tree === undefined ? c.incomplete : (typeof c.tree === "string" && OID.test(c.tree) && c.root === this.root)) && Array.isArray(c.notes) && c.notes.every((note) => typeof note === "string") && paths(c.skipped) && (c.skippedStamps === undefined || paths(c.skippedStamps)) && (c.places === undefined || (!!c.places && typeof c.places === "object" && !Array.isArray(c.places) && Object.entries(c.places).every(([p, print]) => isAbsolute(p) && typeof print === "string"))) && (c.reflog === undefined || validReflogMark(c.reflog));
     }
 
     list(): SnapshotTurn[] {
@@ -790,8 +1035,11 @@ export class TurnSnapshots {
      * end), kept in this session's store. Undefined when one can't be kept (too big, not a file, out of time).
      */
     private async freeze(w: Checked, place: TurnPlace, root: string, deadline: number): Promise<TurnPlace["frozen"]> {
-        if (!place.from || !place.paths?.length) return undefined;
+        if (!place.from || !place.paths) return undefined;
+        // It changed no file there (it committed what was there already): its review shows none.
+        if (!place.paths.length) return {};
         const was = (path: string) => own(place.renamed, path) ?? path;
+        const transported = placeBaselines.get(place);
         const listed = await git(root, ["ls-tree", "-z", "-r", place.from, "--", ...new Set(place.paths.map(was))], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1", GIT_LITERAL_PATHSPECS: "1" } });
         if (listed.code || listed.cut) return undefined;
         const old = new Map<string, Entry>();
@@ -802,19 +1050,32 @@ export class TurnSnapshots {
         const changes: Change[] = [];
         for (const path of place.paths) {
             if (Date.now() > deadline) return undefined;
-            // Only inside the worktree: no folder on the way swapped for a link to somewhere else.
-            const parts = path.split("/");
-            for (let i = 1; i < parts.length; i++) if ((await lstat(join(w.real, ...parts.slice(0, i))).catch(() => undefined))?.isSymbolicLink()) return undefined;
-            const abs = join(w.real, path);
-            const st = await lstat(abs).catch(() => undefined);
+            if (transported?.unreadable.has(path)) return undefined;
+            const b = transported?.entries.get(path);
+            let oldEntry: Entry | undefined;
             let now: Entry | undefined;
-            if (st?.isSymbolicLink()) now = { mode: "120000", oid: await this.store(await readlink(abs, { encoding: "buffer" })) };
-            else if (st?.isFile()) {
-                const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES))?.buf;
-                if (!buf) return undefined;
-                now = { mode: st.mode & 0o111 ? "100755" : "100644", oid: await this.store(buf) };
-            } else if (st) return undefined;
-            changes.push({ path, change: "modified", old: old.get(was(path)), now, ...(was(path) !== path ? { from: was(path) } : {}) });
+            if (b) {
+                oldEntry = b.old;
+                now = b.now;
+                const oldBuf = oldEntry ? transported!.bufs.get(oldEntry.oid) : undefined;
+                if (oldBuf && oldEntry) await this.store(oldBuf, "blob", oldEntry.oid);
+                const nowBuf = now ? transported!.bufs.get(now.oid) : undefined;
+                if (nowBuf && now) await this.store(nowBuf, "blob", now.oid);
+            } else {
+                // Only inside the worktree: no folder on the way swapped for a link to somewhere else.
+                const parts = path.split("/");
+                for (let i = 1; i < parts.length; i++) if ((await lstat(join(w.real, ...parts.slice(0, i))).catch(() => undefined))?.isSymbolicLink()) return undefined;
+                const abs = join(w.real, path);
+                const st = await lstat(abs).catch(() => undefined);
+                if (st?.isSymbolicLink()) now = { mode: "120000", oid: await this.store(await readlink(abs, { encoding: "buffer" })) };
+                else if (st?.isFile()) {
+                    const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES))?.buf;
+                    if (!buf) return undefined;
+                    now = { mode: st.mode & 0o111 ? "100755" : "100644", oid: await this.store(buf) };
+                } else if (st) return undefined;
+                oldEntry = old.get(was(path));
+            }
+            changes.push({ path, change: "modified", old: oldEntry, now, ...(was(path) !== path ? { from: was(path) } : {}) });
         }
         // The versions it began from, out of the repository's objects (which a worktree shares), into this session's.
         await this.keep(changes, root, deadline);
@@ -822,9 +1083,25 @@ export class TurnSnapshots {
         return Object.fromEntries(changes.map((c) => [c.path, { ...(c.old ? { o: [c.old.mode, c.old.oid] as [string, string] } : {}), ...(c.now ? { n: [c.now.mode, c.now.oid] as [string, string] } : {}), ...(c.from ? { f: c.from } : {}) }]));
     }
 
+    /**
+     * TurnPlace.moved from what summing the place up found (summarize), each file's bytes kept in this session's store:
+     * read as the turn ended, or (`left`) there already, kept with the earlier turn that left the file so.
+     */
+    private async keepMoved(found: ReadonlyMap<string, Entry | undefined>, bufs: ReadonlyMap<string, Buffer>, left?: ReadonlySet<string>): Promise<TurnPlace["moved"]> {
+        const moved: NonNullable<TurnPlace["moved"]> = {};
+        for (const [path, now] of found) {
+            const buf = now && !left?.has(path) ? bufs.get(now.oid) : undefined;
+            if (now && !buf && !left?.has(path)) return undefined;
+            if (buf) await this.store(buf, "blob", now!.oid);
+            moved[path] = now ? { n: [now.mode, now.oid] } : {};
+        }
+        await this.writeOut();
+        return moved;
+    }
+
     /** A place's review from what its turn kept (TurnPlace.frozen): as the turn left its files, whatever came after. */
     async placeDiff(place: TurnPlace, turnId: number, real: string, req: { path?: string; ignoreWhitespace?: boolean; full?: boolean }): Promise<GitChangesInfo> {
-        const out: GitChangesInfo = { repo: true, scope: "turn", turnId, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, notes: [] };
+        const out: GitChangesInfo = { repo: true, scope: "turn", turnId, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, notes: [...(place.notes ?? [])], ...(place.setAside ? { setAside: place.setAside } : {}) };
         const entry = (e?: [string, string]): Entry | undefined => (e ? { mode: e[0], oid: e[1] } : undefined);
         const all = Object.entries(place.frozen ?? {}).map(([path, f]): Change => {
             const old = entry(f.o), now = entry(f.n);
@@ -851,6 +1128,49 @@ export class TurnSnapshots {
         return out;
     }
 
+    /**
+     * Live fallback for a turn's place in another worktree when its frozen snapshot could not be kept:
+     * transports the baseline across that turn's recorded reflog range and reset decisions so incoming history
+     * stays excluded; if transport is unavailable, avoids claiming incoming changes were excluded.
+     */
+    async placeFallbackDiff(
+        place: TurnPlace,
+        turnId: number,
+        w: { real: string; gitDir: string },
+        req: { path?: string; ignoreWhitespace?: boolean; full?: boolean },
+    ): Promise<GitChangesInfo> {
+        await this.settled();
+        const deadline = Date.now() + 20_000;
+        const turn = this.turns.get(turnId);
+        const checked: Checked = { path: place.path, real: w.real, gitDir: w.gitDir, main: !!place.main, branch: place.branch };
+        const ranges = [{
+            start: place.startMark ?? turn?.start.reflogs?.[place.path],
+            end: place.endMark,
+            span: turn ? ([turn.startedAt, turn.endedAt ?? turn.startedAt] as const) : undefined,
+        }];
+        const resetDecisions = new Map<string, ResetDecision>();
+        if (place.resets) for (const [k, v] of Object.entries(place.resets)) resetDecisions.set(`0:${k}`, v);
+        const result = place.from
+            ? await transportedPlaceDiff(checked, {
+                from: place.from,
+                paths: place.paths ?? [],
+                ranges,
+                resetDecisions: resetDecisions.size ? resetDecisions : undefined,
+                path: req.path,
+                ignoreWhitespace: req.ignoreWhitespace,
+                full: req.full,
+                deadline,
+            })
+            : undefined;
+        // Replayed with nothing set aside where the turn had set something aside (its reflog is gone): not shown as
+        // though it still were. The branch's diff instead, saying it may hold what came in.
+        if (result && (!place.setAside || result.info.setAside)) return turnInPlace(result.info, place, turnId);
+        const fallback = await gitChanges(w.real, { ...(place.from ? { scope: "branch" as const, from: place.from } : { scope: "branch" as const, base: place.base }), ...(place.paths ? { only: place.paths } : {}), path: req.path, ignoreWhitespace: req.ignoreWhitespace, full: req.full }, undefined, { gitDir: w.gitDir });
+        const out = turnInPlace(fallback, { ...place, setAside: undefined }, turnId);
+        if (place.setAside) out.notes = [...new Set([...(out.notes ?? []), "Live diff may include incoming changes."])];
+        return out;
+    }
+
     /** A turn's place (TurnPlace) in another worktree, by the folder `same` says is its; once the turn's end is in. */
     async placeOf(turnId: number, same: (path: string) => boolean): Promise<TurnPlace | undefined> {
         await this.settled();
@@ -859,7 +1179,7 @@ export class TurnSnapshots {
 
     /**
      * The other worktree the session's latest work is in: the one its last turn that did anything changed most there,
-     * when that turn changed nothing of its own folder's (turnWork).
+     * when that turn changed nothing of its own folder's.
      *
      * `owned`, for a session that made worktrees (worktree-owners.ts): only those count, not others its turns ran
      * beside; its own folder's work only as a turn from #390 on recorded it (one before can't tell the session's own
@@ -867,151 +1187,576 @@ export class TurnSnapshots {
      */
     async workedIn(owned?: { has: (path: string) => boolean; latest?: string }): Promise<string | undefined> {
         await this.settled();
+        const deadline = Date.now() + 10_000;
         for (const t of this.shown().reverse()) {
             if (!t.end) continue;
-            const w = await this.turnWork(t);
-            if (w.own.length && (!owned || t.start.reflogs !== undefined)) return undefined;
-            const there = [...w.places].filter(([path, p]) => p.files.length && (!owned || owned.has(path)));
-            if (there.length) return there.reduce((a, b) => (b[1].files.length > a[1].files.length ? b : a))[0];
+            const ownPaths = await this.ownPathsOfTurn(t, deadline);
+            if (ownPaths.length && (!owned || t.start.reflogs !== undefined)) return undefined;
+            const there: [string, readonly string[]][] = [];
+            for (const p of t.places ?? []) {
+                if (!p.from || !p.paths?.length || (owned && !owned.has(p.path))) continue;
+                const files = await this.placeOwnPaths(t, p, deadline);
+                if (files.length) there.push([p.path, files]);
+            }
+            if (there.length) return there.reduce((a, b) => (b[1].length > a[1].length ? b : a))[0];
         }
         return owned?.latest;
     }
 
+    /** The turns that changed files in another worktree (the folder `same` says is its), each with its number in the session. */
+    async turnsIn(same: (path: string) => boolean): Promise<{ id: number; prompt: string; startedAt: number; endedAt?: number; n: number }[]> {
+        await this.settled();
+        return this.shown().flatMap((t, i) => (t.end && t.places?.some((p) => p.files !== 0 && same(p.path)) ? [{ id: t.id, prompt: t.prompt, startedAt: t.startedAt, endedAt: t.endedAt, n: i + 1 }] : []));
+    }
+
     /**
      * What the session did in another worktree, by the folder `same` says is its: from where its first turn there began,
-     * the files its turns there changed (turnWork).
+     * the files its turns there changed.
      */
     async sessionIn(same: (path: string) => boolean): Promise<{ from: string; paths: string[] } | undefined> {
         await this.settled();
+        const deadline = Date.now() + 10_000;
         const parts: { from: string; files: readonly string[] }[] = [];
         for (const t of this.shown()) {
             if (!t.end) continue;
-            for (const [path, p] of (await this.turnWork(t)).places) if (p.files.length && same(path)) parts.push(p);
+            for (const p of t.places ?? []) {
+                if (!p.from || !p.paths?.length || !same(p.path)) continue;
+                const files = await this.placeOwnPaths(t, p, deadline);
+                if (files.length) parts.push({ from: p.from, files });
+            }
         }
         if (!parts.length) return undefined;
         return { from: parts[0]!.from, paths: [...new Set(parts.flatMap((p) => p.files))] };
     }
 
-    /** Each turn's own work, once worked out (turnWork): a finished turn's record doesn't change. */
-    private work = new Map<number, Promise<TurnWork>>();
-    private turnWork(t: SnapshotTurn): Promise<TurnWork> {
-        let work = this.work.get(t.id);
-        if (!work) {
-            this.work.set(t.id, (work = this.workOf(t)));
-            void work.catch(() => this.work.delete(t.id));
+    /**
+     * The session's diff in another worktree `w`: from where its first turn there began to now, for only the files its
+     * turns there changed, with the baseline transported across any merges/pulls/rebases/checkouts/resets in `w`.
+     */
+    async sessionInDiff(
+        w: { real: string; gitDir: string },
+        same: (path: string) => boolean,
+        req: { path?: string; ignoreWhitespace?: boolean; full?: boolean },
+    ): Promise<GitChangesInfo> {
+        await this.settled();
+        const deadline = Date.now() + 20_000;
+        const hits: { turn: SnapshotTurn; place: TurnPlace; files: readonly string[] }[] = [];
+        const allPlaces: { turn: SnapshotTurn; place: TurnPlace }[] = [];
+        const shown = this.shown();
+        for (const t of shown) {
+            if (!t.end) continue;
+            for (const p of t.places ?? []) {
+                if (!p.from || !same(p.path)) continue;
+                allPlaces.push({ turn: t, place: p });
+                // No file of its own there, but a move of its changed what earlier turns left (TurnPlace.moved): it counts.
+                const files = p.paths?.length ? await this.placeOwnPaths(t, p, deadline) : [];
+                if (files.length || (p.moved && hits.length)) hits.push({ turn: t, place: p, files });
+            }
         }
-        return work;
+        if (!hits.length) {
+            const setAside = [...new Set(allPlaces.map((a) => a.place.setAside).filter(Boolean))].join(" ");
+            const notes = [...new Set(allPlaces.flatMap((a) => a.place.notes ?? []))];
+            return { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, ...(setAside ? { setAside } : {}), ...(notes.length ? { notes } : {}) };
+        }
+        const first = hits[0]!;
+        const paths = [...new Set(hits.flatMap((h) => h.files))];
+        // Each turn's files there kept as it found and left them: the session's work is those, one after the other.
+        if (hits.every((h) => h.place.frozen)) return this.sessionInKept(hits.map((h) => ({ n: shown.indexOf(h.turn) + 1, place: h.place })), allPlaces.filter((a) => a.turn.id >= first.turn.id).map((a) => a.place), w.real, req, deadline);
+        // Read only the recorded per-turn reflog ranges in `w` (including merge-only turns), skipping between-turn moves,
+        // and reuse each turn's recorded reset decisions so later edits don't misclassify an earlier turn's reset.
+        const included = allPlaces.filter((a) => a.turn.id >= first.turn.id);
+        const ranges = included.map(({ turn, place }) => ({
+            start: place.startMark ?? turn.start.reflogs?.[place.path],
+            end: place.endMark,
+            span: [turn.startedAt, turn.endedAt ?? turn.startedAt] as const,
+        }));
+        const resetDecisions = new Map<string, ResetDecision>();
+        for (let i = 0; i < included.length; i++) {
+            const r = included[i]!.place.resets;
+            if (r) for (const [k, v] of Object.entries(r)) resetDecisions.set(`${i}:${k}`, v);
+        }
+        const checked: Checked = { path: first.place.path, real: w.real, gitDir: w.gitDir, main: !!first.place.main, branch: first.place.branch };
+        const result = await transportedPlaceDiff(checked, {
+            from: first.place.from!,
+            paths,
+            ranges,
+            resetDecisions: resetDecisions.size ? resetDecisions : undefined,
+            path: req.path,
+            ignoreWhitespace: req.ignoreWhitespace,
+            full: req.full,
+            deadline,
+        });
+        if (!result) return { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, incomplete: true };
+        // With what its turns said couldn't be told apart there, as the kept way has it.
+        const notes = [...new Set([...(result.info.notes ?? []), ...included.flatMap((a) => a.place.notes ?? [])])];
+        return sessionInPlace({ ...result.info, ...(notes.length ? { notes } : {}) }, paths);
     }
 
     /**
-     * A turn's own work, as its record has it: in its own folder, the files (repository-relative) it changed, not others'
-     * edits there (notOurs) nor another worktree's folder inside it; in each other worktree it worked in, from where it
-     * stood as the turn began, the files (relative to it). A turn recorded from #390 on (its start marks where worktrees'
-     * reflogs ended) leaves out what a merge, pull, rebase, checkout or reset brought in while it ran: not its work. One
-     * recorded before: its record as it is (it can't tell the session's own work from others').
+     * The session's work in another worktree from what each of its turns there kept (TurnPlace.frozen), oldest first,
+     * combined as its own folder's is (fold): a file from how the first turn to change it found it to how the last one
+     * left it, and what changed in it between two of them (a commit made there by hand, another session's) never
+     * changes that. Nor does what a later turn's move did to a file an earlier one left (TurnPlace.moved: a switch away
+     * from the branch it was committed on): the file stays listed as written, and is marked while the worktree hasn't
+     * it so.
      */
-    private async workOf(t: SnapshotTurn): Promise<TurnWork> {
+    private async sessionInKept(places: readonly { n: number; place: TurnPlace }[], all: readonly TurnPlace[], real: string, req: { path?: string; ignoreWhitespace?: boolean; full?: boolean }, deadline: number): Promise<GitChangesInfo> {
+        const setAside = [...new Set(all.map((p) => p.setAside).filter(Boolean))].join(" ");
+        const out: GitChangesInfo = { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, notes: [...new Set(all.flatMap((p) => p.notes ?? []))], ...(setAside ? { setAside } : {}) };
+        const was = new Map<string, string>();
+        for (const { place } of places) for (const [path, f] of Object.entries(place.frozen!)) if (f.f && !was.has(path)) was.set(path, f.f);
+        const root = this.root ?? this.cwd;
+        const made = new Map<string, Buffer>();
+        try {
+            await this.ensureLocated(deadline);
+            const listed = await this.fold(places.map(({ n, place }) => ({ n, files: Object.fromEntries(Object.entries(place.frozen!).map(([path, f]) => [path, { ...(f.o ? { o: f.o } : {}), ...(f.n ? { n: f.n } : {}) }])) })), deadline, made);
+            await this.renderListed(out, listed, { root, folder: real, shown: (p) => p, wanted: req.path, req, deadline, made, missing: "Snapshot object is missing.", marks: "all", from: was });
+        } catch (e) {
+            out.incomplete = true;
+            out.notes!.push((e as Error).message);
+        }
+        if (!out.notes!.length) delete out.notes;
+        return out;
+    }
+
+    /** Whether a turn carries reflog tracking (#390+) that lets external Git moves be separated from its own work. */
+    /** The merge under way in a folder: where HEAD is, the commit being merged, the files Git couldn't merge. */
+    private async mergeUnderWay(root: string, gitDir: string, deadline: number): Promise<Merging | undefined> {
+        const mergeHead = await mergeHeadOf(gitDir);
+        if (!mergeHead) return undefined;
+        const [head, paths] = await Promise.all([git(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } }), this.unmergedIn(root, deadline)]);
+        const at = head.code === 0 ? head.out.toString("utf-8").trim() : "";
+        return OID.test(at) && paths ? { head: at, with: mergeHead, unmerged: paths } : undefined;
+    }
+
+    /** The files Git couldn't merge in a folder, as its index has them (undefined: it couldn't say, or more than are kept). */
+    private async unmergedIn(root: string, deadline: number): Promise<string[] | undefined> {
+        // (The index is read as it is, not refreshed: nothing of the repository is written.)
+        const unmerged = await git(root, ["ls-files", "--unmerged", "-z"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" } });
+        if (unmerged.code !== 0) return undefined;
+        // `<mode> <object> <stage>\t<path>`, a line per stage.
+        const paths = [...new Set(unmerged.out.toString("utf-8").split("\0").filter(Boolean).map((l) => l.slice(l.indexOf("\t") + 1)))];
+        return paths.length <= MAX_UNMERGED && paths.every(safePath) ? paths : undefined;
+    }
+
+    private hasReflogTracking(t: SnapshotTurn): boolean {
+        return t.start.reflog !== undefined || t.start.reflogs !== undefined;
+    }
+
+    /** Nested worktree folders inside `root`, so another worktree's folder isn't counted as this folder's change. */
+    private async nestedWorktreeFilter(root: string | undefined, deadline: number): Promise<(p: string) => boolean> {
+        if (!root) return () => false;
+        const nested = [...insideRoot(nearby((await worktreeListOf(root).get(root, deadline)) ?? [], root), root)];
+        if (!nested.length) return () => false;
+        return (p: string) => nested.some((d) => p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`));
+    }
+
+    /** A turn's own changed paths in the session's folder: those of its answer (TurnOwn), work it left on a branch too. */
+    private async ownPathsOfTurn(t: SnapshotTurn, deadline: number): Promise<string[]> {
+        if (!t.end?.tree || !t.start.tree) return [];
+        const own = (await this.answer(t, deadline).catch(() => undefined))?.own;
+        return own ? [...new Set([...Object.keys(own.files), ...(own.left ?? []).flatMap((l) => Object.keys(l.files))])] : [];
+    }
+
+    /**
+     * A turn's own changed paths in another worktree `p`: for turns recorded by this build, `summarize` already
+     * transported the baseline; for #390-#414 records where `p.paths` may still contain brought-in files, drops files
+     * whose transported baseline matches the worktree now.
+     */
+    private async placeOwnPaths(t: SnapshotTurn, p: TurnPlace, deadline: number): Promise<readonly string[]> {
+        if (!p.paths?.length) return [];
         const root = t.start.root ?? this.root;
-        const theirs = new Set(t.notOurs ?? []);
-        // Not another worktree's folder inside it (its HEAD moved): that worktree's work, not this folder's.
-        const nested = root ? [...insideRoot(nearby((await worktreeListOf(root).get(root, Date.now() + 10_000)) ?? [], root), root)] : [];
-        const inWorktree = (p: string) => nested.some((d) => p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`));
-        const own = (t.changed ?? []).filter((p) => !theirs.has(p) && !inWorktree(p));
-        const recorded = (t.places ?? []).flatMap((p) => (p.from && p.paths ? [[p.path, { from: p.from, files: p.paths }] as const] : []));
-        if (!root || t.start.reflogs === undefined) return { own, places: new Map(recorded) };
-        const places = new Map<string, { from: string; files: readonly string[] }>();
-        for (const [path, p] of recorded) places.set(path, { from: p.from, files: await this.unbrought(t, path, p.files) });
-        return { own: await this.unbrought(t, root, own, t.end?.tree), places };
+        if (!root || !this.hasReflogTracking(t) || !p.from) return p.paths;
+        // Recorded by this build with exact endMark: `summarize` already applied baseline transport.
+        if (p.endMark) return p.paths;
+        const mark = t.start.reflogs?.[p.path] ?? (await folderReflogMark(p.path));
+        if (!mark) return p.paths;
+        const entries = await readReflogEntries(mark.gitDir, { start: t.start.reflogs?.[p.path], spans: [[t.startedAt, t.endedAt ?? t.startedAt]] });
+        if (!entries.length) return p.paths;
+        const listed = (await worktreeListOf(root).get(root, deadline)) ?? [];
+        const at = listed.find((x) => x.path === p.path) ?? listed.find((x) => canonical(x.path) === canonical(p.path));
+        const w = at && (await this.checks.check(root, at));
+        if (!w) return p.paths;
+        const classified = await classifyReflogMoves(w.real, entries, deadline, w);
+        if (!classified.moves.length) return p.paths;
+        const res = await transportedPlaceDiff(w, { from: p.from, paths: p.paths, moves: classified.moves, ownCommits: classified.ownCommits, deadline }).catch(() => undefined);
+        return res ? res.info.files.map((f) => f.path) : p.paths;
     }
 
-    /**
-     * Of `files` in `folder`, those not brought in while `t` ran (broughtIn), or changed by it after: by its own commit, or
-     * (`end`: its own folder's closing capture) left otherwise than they were brought in.
-     */
-    private async unbrought(t: SnapshotTurn, folder: string, files: readonly string[], end?: string): Promise<string[]> {
-        if (!files.length) return [];
-        const brought = await this.broughtIn(t, folder);
-        const theirs = (f: string) => brought.at.has(f) && !brought.committed.has(f);
-        const maybe = files.filter(theirs);
-        const after = end && maybe.length ? await this.changedAfter(folder, end, maybe, brought.at).catch(() => new Set<string>()) : new Set<string>();
-        return files.filter((f) => !theirs(f) || after.has(f));
-    }
-
-    /**
-     * Of `paths` in `root`, each brought in at its commit in `at`, those the capture `tree` has otherwise: changed since.
-     * A capture holds a file's bytes, which for one Git converts (storedAsIs) can differ from the commit's by line endings
-     * alone: those are compared with CR LF read as LF. One a filter, `ident` or an encoding converts can't be compared
-     * without running them, so it's taken as it came in.
-     */
-    private async changedAfter(root: string, tree: string, paths: readonly string[], at: ReadonlyMap<string, string>): Promise<Set<string>> {
-        const deadline = Date.now() + 10_000;
-        const plain = { GIT_NO_REPLACE_OBJECTS: "1" };
-        const entries = async (treeish: string, which: readonly string[], env: Record<string, string>) => {
-            const r = await git(root, ["ls-tree", "-z", "-r", treeish, "--", ...which], { deadline, privateEnv: { ...env, GIT_LITERAL_PATHSPECS: "1" } });
-            if (r.code || r.cut) throw new Error(`git ls-tree failed in ${root}`);
-            const found = new Map<string, Entry>();
-            for (const rec of r.out.toString("utf-8").split("\0")) {
-                const m = /^(\d+) \w+ ([0-9a-f]+)\t(.+)$/s.exec(rec);
-                if (m) found.set(m[3]!, { mode: m[1]!, oid: m[2]! });
+    /** Ensures `locations.get(this.cwd)` and `this.algo` are populated when reading repository objects in a cold process. */
+    private async ensureLocated(deadline: number) {
+        let where = this.located();
+        if (!where) {
+            const top = await git(this.cwd, ["rev-parse", "--show-toplevel", "--show-object-format"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } });
+            if (top.code === 0) {
+                const asked = top.out.toString().replace(/\n$/, "");
+                const cut = asked.lastIndexOf("\n");
+                where = this.locate(asked.slice(0, cut), asked.slice(cut + 1).trim() === "sha256" ? "sha256" : "sha1");
             }
-            return found;
+        }
+        if (where) this.algo = where.algo;
+    }
+
+    /**
+     * What a turn changed on its own, from its two captures of the folder:
+     *   1. Its start is carried across every move of HEAD made while it ran that brought others' history in (a
+     *      fast-forward, merge, pull, rebase, branch switch or hard reset), as its reflog had them (`moved`).
+     *   2. The carried start is compared with its end (line endings settled for a start that came from a commit, and
+     *      a filtered file compared without running the repository's filter).
+     *   3. Nested worktrees' folders and other sessions' edits (`notOurs`) are left out.
+     * `left`: what it committed and then switched away from (LeftWork), where no commit the folder ended on has it.
+     */
+    private async computeSpan(turn: SnapshotTurn, deadline: number): Promise<{
+        changes: Change[];
+        syntheticBlobs: Map<string, Buffer>;
+        aside: MoveKind[];
+        conflicts: string[];
+        ambiguousReset?: boolean;
+        unread?: boolean;
+        left: { at: string; on?: string; files: Map<string, { old?: Entry; now?: Entry }> }[];
+        /** Per file shown as its commits have it, not as the folder did: the file as the folder had it at the end (OwnFile.r). */
+        raws: Map<string, Entry>;
+    }> {
+        const start = turn.start, end = turn.end!;
+        const syntheticBlobs = new Map<string, Buffer>();
+        let aside: MoveKind[] = [];
+        let conflicts: string[] = [];
+        let ambiguousReset = false;
+        let unread = false;
+        let left: { at: string; on?: string; files: Map<string, { old?: Entry; now?: Entry; under?: Entry }> }[] = [];
+        // 0. Files in conflict as it ended (stuck), or as it began (the turn before's, where each is still as that turn
+        // left it): the folder has Git's block in them, which is no turn's work. Each is taken as the commit HEAD was on
+        // has it: the turn's own commits' lines, less those of one a rebase stopped on (left on its branch, below).
+        /** At its end, and at its start: none where the commit hasn't the file. */
+        const sided = new Map<string, Entry | undefined>(), sidedStart = new Map<string, Entry | undefined>();
+        if (this.hasReflogTracking(turn) && start.root && (turn.stuck || turn.stuckAtStart)) {
+            const at = async (head: string, paths: readonly string[], into: Map<string, Entry | undefined>) => {
+                const has = await git(start.root!, ["ls-tree", "-z", "-r", head, "--", ...paths], { deadline, maxBytes: 16 * 1024 * 1024, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1", GIT_LITERAL_PATHSPECS: "1" } }).catch(() => undefined);
+                if (!has || has.code || has.cut) return void (unread = true);
+                for (const p of paths) into.set(p, undefined);
+                for (const line of has.out.toString("utf-8").split("\0")) {
+                    const tab = line.indexOf("\t");
+                    const [mode, , oid] = line.slice(0, Math.max(tab, 0)).split(" ");
+                    if (tab > 0 && mode && oid && into.has(line.slice(tab + 1))) into.set(line.slice(tab + 1), { mode, oid });
+                }
+            };
+            if (turn.stuck) await at(turn.stuck.head, turn.stuck.paths, sided);
+            const was = turn.stuckAtStart, before = was && this.turns.get(was.turn);
+            if (was && before?.end?.tree && start.tree) {
+                const [left, found] = await Promise.all([this.entriesIn(before.end, was.paths), this.entriesIn(start, was.paths)]);
+                const still = was.paths.filter((p) => sameEntry(left.get(p), found.get(p)));
+                if (still.length) await at(was.head, still, sidedStart);
+            }
+        }
+
+        // 1. Where HEAD moved during it (no git is started in the common case, where its reflog didn't grow).
+        let baseline = new Map<string, BaselineEntry>();
+        let ownCommitBlobs: Map<string, Entry> | undefined;
+
+        if (this.hasReflogTracking(turn) && start.root) {
+            const unchangedReflog = start.reflog && end.reflog && start.reflog.gitDir === end.reflog.gitDir && start.reflog.size === end.reflog.size;
+            const gitDir = unchangedReflog ? undefined : start.reflog?.gitDir ?? (await folderReflogMark(start.root))?.gitDir;
+            // Its moves as kept with it when it ended; the reflog itself for one that kept none.
+            const entries: ReflogEntry[] = !gitDir ? [] : turn.moved ? turn.moved.map((e) => ({ ...e, rangeIndex: 0 }))
+                : await readReflogEntries(gitDir, { ranges: [{ start: start.reflog, end: end.reflog, span: [turn.startedAt, turn.endedAt ?? turn.startedAt] as const }], onUnread: () => (unread = true) });
+            // A merge under way that moved no branch has no entry: one the turn began, or one of the turn before's gone since.
+            const began = turn.merging?.began ? turn.merging : undefined;
+            // (Not one quit with its conflicts unsettled: what it merged is in the folder still.)
+            const quitMerge = !!turn.stuck && !turn.merging && !turn.concludes;
+            const gone = turn.mergeAtStart && turn.merging?.with !== turn.mergeAtStart.with && !quitMerge ? turn.mergeAtStart : undefined;
+            const classified = entries.length || began || gone ? await classifyReflogMoves(start.root, entries, deadline, undefined, { began, gone, stopped: turn.rebasing }) : undefined;
+            if (classified?.unread) unread = true;
+            // (A reset that only went back down the turn's own commits brought nothing in: but it left them.)
+            if (classified?.moves.length || classified?.undone?.length) {
+                await this.ensureLocated(deadline);
+                const rawDiffer = await this.differ(start, end, deadline);
+                const startCache = new Map<string, Entry | undefined>();
+                const endCache = new Map<string, Entry | undefined>();
+                for (const [p, d] of rawDiffer) {
+                    startCache.set(p, d.old);
+                    endCache.set(p, d.now);
+                }
+                for (const [p, e] of sidedStart) startCache.set(p, e);
+                for (const [p, e] of sided) endCache.set(p, e);
+                const getStart = async (ps: readonly string[]) => {
+                    const missing = ps.filter((p) => !startCache.has(p));
+                    if (missing.length) {
+                        for (const [p, e] of await this.entriesIn(start, missing)) {
+                            startCache.set(p, e);
+                            if (!endCache.has(p)) endCache.set(p, e); // Not in rawDiffer => end equals start.
+                        }
+                    }
+                    return new Map(ps.map((p) => [p, startCache.get(p)]));
+                };
+                const getEnd = async (ps: readonly string[]) => {
+                    const missing = ps.filter((p) => !endCache.has(p));
+                    if (missing.length) {
+                        for (const [p, e] of await this.entriesIn(end, missing)) {
+                            endCache.set(p, e);
+                            if (!startCache.has(p)) startCache.set(p, e);
+                        }
+                    }
+                    return new Map(ps.map((p) => [p, endCache.get(p)]));
+                };
+                const transported = await transportBaseline({
+                    root: start.root,
+                    algo: this.algo,
+                    moves: classified.moves,
+                    ownCommits: classified.ownCommits,
+                    getStart,
+                    getEnd,
+                    changed: [...new Set([...rawDiffer.keys(), ...sidedStart.keys(), ...sided.keys()])],
+                    readEnv: this.readEnv(),
+                    isUnreadable: (p) => Object.hasOwn(end.skipped, p),
+                    head: entries.at(-1)?.to ?? (began ?? gone)!.head,
+                    undone: classified.undone,
+                    owns: classified.owns,
+                    storedAsIs: (ps, dl) => this.storedAsIs([...ps], dl),
+                    deadline,
+                });
+                baseline = transported.baseline;
+                ownCommitBlobs = transported.ownCommitBlobs;
+                for (const [id, buf] of transported.syntheticBlobs) syntheticBlobs.set(id, buf);
+                aside = transported.applied;
+                conflicts = transported.conflicts;
+                ambiguousReset = !!transported.ambiguousReset;
+                unread ||= !!transported.unread;
+                // A rebase stopped on a conflict: HEAD is the commit it was moved onto, with those made again so far. A
+                // file in conflict has none of the turn's lines there unless a commit of its own under the one it
+                // stopped on changed it: so it began as HEAD has it, whatever merging what came in for it gave.
+                // One it quit doesn't say where it had stopped: so only with HEAD still on the commit it was moved onto.
+                const madeOn = new Map(classified.ownCommits.map(([from, to]) => [to, from]));
+                const quit = !turn.rebasing && !turn.merging && turn.stuck && rebaseLeftOpen(entries) && rebaseBegun(entries)!.to === turn.stuck.head && !madeOn.has(turn.stuck.head);
+                if ((turn.rebasing || quit) && sided.size) {
+                    const under = turn.rebasing && madeOn.get(turn.rebasing.stopped);
+                    let mine = new Set<string>();
+                    if (under && madeOn.has(under)) {
+                        let root = under;
+                        for (let n = 0; n < 4096 && madeOn.has(root); n++) root = madeOn.get(root)!;
+                        mine = new Set((await diffTreeEntries(start.root, root, under, deadline, undefined, () => (unread = true))).keys());
+                    }
+                    for (const [p, e] of sided) {
+                        // (Nor one in conflict as it began: that began as the commit HEAD was on then has it.)
+                        if (mine.has(p) || sidedStart.has(p)) continue;
+                        baseline.set(p, { entry: e, fromCommit: true });
+                        conflicts = conflicts.filter((c) => c !== p);
+                    }
+                }
+                if (transported.left?.length) {
+                    // Not what the commit the folder ended on has (it came back, or merged it), nor what another
+                    // commit it left has as well (that one says it): by Git's own account, and by the turn's own
+                    // commits, each made on the one before (an amended one in place of it).
+                    const head = entries.at(-1)?.to ?? (began ?? gone)!.head;
+                    const madeOn = new Map(classified.ownCommits.map(([from, to]) => [to, from]));
+                    const under = (top: string, c: string) => {
+                        for (let x: string | undefined = top, n = 0; x !== undefined && n < 4096; x = madeOn.get(x), n++) if (x === c) return true;
+                        return false;
+                    };
+                    const within = async (top: string, c: string) => under(top, c) || (await isAncestor(start.root!, c, top, deadline));
+                    for (const [i, l] of transported.left.entries()) {
+                        // (A commit the folder's own has under it may still be left: a later commit there can have
+                        // taken its work out again. The files say, below.)
+                        // The same commit left twice is said once, the last time.
+                        if (head === l.at || transported.left.some((other, j) => j > i && other.at === l.at)) continue;
+                        // Nor what it went back to and threw away (a reset, the branch deleted or moved): left is what
+                        // a branch still has, as Git says now.
+                        // (The branch a rebase that stopped was moving has its commits until the rebase is finished: by the
+                        // rebase's own record as the turn ended, whatever has become of the branch since.)
+                        const moving = turn.rebasing?.on && l.at === rebaseBegun(entries)?.from ? turn.rebasing.on : undefined;
+                        const on = moving ? undefined : await git(start.root, ["for-each-ref", "--format=%(objectname) %(refname)", "--contains", l.at, "refs/heads", "refs/remotes"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } }).catch(() => undefined);
+                        // (Not one at the commit the folder ended on: what that has is the folder's to show.)
+                        const has = moving ?? (!on || on.code || on.cut ? undefined : (on.out.toString().split("\n").find((line) => line && !line.startsWith(`${head} `))?.split(" ")[1] ?? ""));
+                        if (has === undefined) unread = true;
+                        else if (!has) continue;
+                        // The turn's work that the commit left and the folder's commit both have isn't left: where
+                        // the folder's commit still has every line of it. Where a later commit there took some of it
+                        // out again, the file is listed with it, as the commit left has it.
+                        for (const [p, f] of l.files) {
+                            if (!f.shared) continue;
+                            if (!(await this.holds(f.shared.was, f.shared.has, f.shared.head, deadline, syntheticBlobs))) f.old = f.shared.alone;
+                            delete f.shared;
+                            if (sameEntry(f.old, f.now)) l.files.delete(p);
+                        }
+                        if (!l.files.size) continue;
+                        // The branch, as the switch away from it named it (a commit's id: it was on none); after a
+                        // reset away from it, one that has it.
+                        const named = entries.findLast((e) => e.from === l.at && /^checkout: moving from \S+ to /.test(e.msg))?.msg.match(/^checkout: moving from (\S+) to /)?.[1]
+                            ?? (entries.some((e) => e.from === l.at && /^checkout:/.test(e.msg)) ? undefined : has?.replace(/^refs\/(heads|remotes)\//, ""));
+                        left.push({ at: l.at, ...(named && !l.at.startsWith(named) ? { on: named.slice(0, 256) } : {}), files: l.files });
+                    }
+                    // What another commit left has as well, on top of this one, that one says: where it still has
+                    // every line of it (as above).
+                    for (const l of left) {
+                        for (const other of left) {
+                            if (other === l || !l.files.size || !(await within(other.at, l.at))) continue;
+                            const there = await entriesAt(start.root, other.at, [...l.files.keys()], deadline);
+                            for (const [p, f] of l.files) if (await this.holds(f.old, f.now, there.get(p), deadline, syntheticBlobs)) l.files.delete(p);
+                        }
+                    }
+                    left = left.filter((l) => l.files.size);
+                }
+            }
+        }
+
+        // 2. Compare transported baseline against `end`.
+        const skipped = pathMap(start.skipped, end.skipped);
+        const rawDiffer = start.tree && start.tree === end.tree && !baseline.size && !Object.keys(skipped).length
+            ? new Map<string, { old?: Entry; now?: Entry }>()
+            : await this.differ(start, end, deadline);
+
+        // Paths touched by baseline transport that weren't in rawDiffer (e.g. brought in then reverted back to start).
+        const extraPaths = [...new Set([...baseline.keys(), ...sidedStart.keys(), ...sided.keys()])].filter((p) => !rawDiffer.has(p));
+        const extraEnd = extraPaths.length ? await this.entriesIn(end, extraPaths) : new Map<string, Entry | undefined>();
+
+        /** `side`: a commit's version stands for the folder's at one end or both (sided), the folder having `was` and `folder`. */
+        const candidates: { path: string; old?: Entry; now?: Entry; fromCommit: boolean; note?: string; skipped: boolean; side?: boolean; was?: Entry; folder?: Entry }[] = [];
+        for (const path of new Set([...rawDiffer.keys(), ...baseline.keys(), ...Object.keys(skipped), ...sidedStart.keys(), ...sided.keys()])) {
+            if (Object.hasOwn(start.skipped, path) && Object.hasOwn(end.skipped, path) && own(start.skippedStamps, path) && own(start.skippedStamps, path) === own(end.skippedStamps, path)) continue;
+            const b = baseline.get(path);
+            const isSkipped = Object.hasOwn(skipped, path);
+            const folder = rawDiffer.has(path) ? rawDiffer.get(path)!.now : extraEnd.get(path);
+            const began = rawDiffer.has(path) ? rawDiffer.get(path)!.old : extraEnd.get(path);
+            const was = b ? b.entry : began;
+            const old = b || isSkipped || !sidedStart.has(path) ? was : sidedStart.get(path);
+            const now = !isSkipped && sided.has(path) ? sided.get(path) : folder;
+            if (!isSkipped && (sidedStart.has(path) || sided.has(path))) {
+                // (Kept apart from the files it lists for now: the line endings below may still say the two are alike.)
+                if (!sameEntry(old, now)) candidates.push({ path, old, now, fromCommit: !!b?.fromCommit, skipped: false, side: true, was, folder });
+                continue;
+            }
+            if (!isSkipped && sameEntry(old, now)) continue;
+            // A submodule's entry, which a move of HEAD brought: commits have it and a capture of the folder never
+            // does, so there is nothing of the turn's to tell from it.
+            if (!isSkipped && old?.mode === "160000" && !now) continue;
+            candidates.push({ path, old, now, fromCommit: !!b?.fromCommit, note: skipped[path], skipped: isSkipped });
+        }
+
+        // 3. For commit-sourced baselines on non-asIs files, settle EOL / filter conversion against raw closing capture.
+        const drop = new Set<string>();
+        const overrideNow = new Map<string, Entry>();
+        const overrideOld = new Map<string, Entry>();
+        /** A blob without the line endings a checkout adds, as an entry of its own where that changes it. */
+        const lf = (e: Entry, buf: Buffer): { entry: Entry; buf: Buffer } => {
+            const flat = normalizeLf(buf);
+            if (flat.equals(buf)) return { entry: e, buf };
+            const oid = blobId(flat, this.algo);
+            syntheticBlobs.set(oid, flat);
+            return { entry: { mode: e.mode, oid, size: flat.length }, buf: flat };
         };
-        const ended = await entries(tree, paths, this.readEnv());
-        const byCommit = new Map<string, string[]>();
-        for (const p of paths) byCommit.set(at.get(p)!, [...(byCommit.get(at.get(p)!) ?? []), p]);
-        const differ: { path: string; now?: Entry; was?: Entry }[] = [];
-        for (const [commit, which] of byCommit) {
-            const was = await entries(commit, which, plain);
-            for (const path of which) {
-                const [now, then] = [ended.get(path), was.get(path)];
-                if (now?.mode !== then?.mode || now?.oid !== then?.oid) differ.push({ path, now, was: then });
+        const commitDiffers = candidates.filter((c) => (c.fromCommit || c.side) && !c.skipped && c.old && c.now && c.old.mode === c.now.mode && !sameEntry(c.old, c.now));
+        if (commitDiffers.length && start.root) {
+            const asIs = await this.storedAsIs(commitDiffers.map((c) => c.path), deadline);
+            const converted = commitDiffers.filter((c) => !asIs.has(c.path));
+            if (converted.length) {
+                const filtered = await nonByteComparable(start.root, converted.map((c) => c.path), deadline);
+                for (const c of converted) {
+                    if (!filtered.has(c.path)) continue;
+                    // (A filtered file's two sides can't be compared as bytes: it stays as the folder has it.)
+                    if (c.side) {
+                        c.side = false;
+                        c.old = c.was;
+                        c.now = c.folder;
+                        continue;
+                    }
+                    const committed = ownCommitBlobs?.get(c.path);
+                    if (committed && !sameEntry(c.old, committed)) {
+                        overrideNow.set(c.path, committed);
+                    } else {
+                        drop.add(c.path);
+                    }
+                }
+                const eolOnly = converted.filter((c) => !filtered.has(c.path));
+                if (eolOnly.length) {
+                    const needOld = eolOnly.map((c) => c.old!.oid).filter((id) => !syntheticBlobs.has(id));
+                    const needNow = eolOnly.map((c) => c.now!.oid).filter((id) => !syntheticBlobs.has(id));
+                    const [oldLoaded, nowLoaded] = await Promise.all([
+                        needOld.length ? blobs(start.root, [...new Set(needOld)], deadline, this.readEnv()) : Promise.resolve(new Map<string, Buffer>()),
+                        needNow.length ? blobs(start.root, [...new Set(needNow)], deadline, this.readEnv()) : Promise.resolve(new Map<string, Buffer>()),
+                    ]);
+                    for (const c of eolOnly) {
+                        const oldBuf = syntheticBlobs.get(c.old!.oid) ?? oldLoaded.get(c.old!.oid);
+                        const nowBuf = syntheticBlobs.get(c.now!.oid) ?? nowLoaded.get(c.now!.oid);
+                        if (!oldBuf || !nowBuf) continue;
+                        const o = lf(c.old!, oldBuf), n = lf(c.now!, nowBuf);
+                        if (o.buf.equals(n.buf)) drop.add(c.path);
+                        else {
+                            if (o.entry !== c.old) overrideOld.set(c.path, o.entry);
+                            if (n.entry !== c.now) overrideNow.set(c.path, n.entry);
+                        }
+                    }
+                }
             }
         }
-        if (!differ.length) return new Set();
-        // Added, removed or of another mode is a change whatever converts it; the same file with other bytes may not be.
-        const asIs = await this.storedAsIs(differ.map((d) => d.path), deadline);
-        const unsure = differ.filter((d) => d.now && d.was && d.now.mode === d.was.mode && !asIs.has(d.path));
-        const same = new Set<string>();
-        if (unsure.length) {
-            const attrs = await git(root, ["check-attr", "-z", "--stdin", "filter", "ident", "working-tree-encoding"], { input: unsure.map((d) => d.path).join("\0") + "\0", deadline, privateEnv: plain });
-            if (attrs.code || attrs.cut) throw new Error(`git check-attr failed in ${root}`);
-            const fields = attrs.out.toString("utf-8").split("\0");
-            for (let i = 0; i + 2 < fields.length; i += 3) if (fields[i + 2] !== "unset" && fields[i + 2] !== "unspecified") same.add(fields[i]!);
-            const eol = unsure.filter((d) => !same.has(d.path));
-            const [mine, theirs] = await Promise.all([blobs(root, eol.map((d) => d.now!.oid), deadline, this.readEnv()), blobs(root, eol.map((d) => d.was!.oid), deadline, plain)]);
-            const lf = (b: Buffer | undefined) => b?.toString("latin1").replaceAll("\r\n", "\n");
-            for (const d of eol) if (mine.has(d.now!.oid) && lf(mine.get(d.now!.oid)) === lf(theirs.get(d.was!.oid))) same.add(d.path);
-        }
-        return new Set(differ.filter((d) => !same.has(d.path)).map((d) => d.path));
-    }
 
-    /**
-     * What merges, pulls, rebases, checkouts and resets brought into a folder while a turn ran (its reflog), by turn and
-     * folder: each file with the commit the last of them to change it went to; and the files its own commits changed then.
-     */
-    private brought = new Map<string, Promise<Brought>>();
-    private broughtIn(t: SnapshotTurn, folder: string): Promise<Brought> {
-        const key = `${t.id}\0${folder}`;
-        let found = this.brought.get(key);
-        if (!found) {
-            const root = t.start.root ?? this.root!;
-            const deadline = Date.now() + 10_000;
-            const spans: [number, number][] = [[t.startedAt, t.endedAt ?? t.startedAt]];
-            found = (async () => {
-                // Its reflog read first (its git dir as its .git names it: no git run); checked and read further only for
-                // a turn something was brought in during, which few are.
-                const listed = (await worktreeListOf(root).get(root, deadline)) ?? [];
-                const at = listed.find((x) => x.path === folder) ?? listed.find((x) => canonical(x.path) === canonical(folder));
-                const mark = at && (await reflogMark(at));
-                if (!mark || !(await movesWhile(mark.gitDir, spans, undefined, true)).length) return NOTHING_BROUGHT;
-                const w = await this.checks.check(root, at);
-                if (!w) return NOTHING_BROUGHT;
-                const [theirs, mine] = await Promise.all([committedWhile(w, spans, deadline, undefined, true), committedWhile(w, spans, deadline)]);
-                return { at: theirs.last, committed: mine.files };
-            })().catch(() => NOTHING_BROUGHT);
-            this.brought.set(key, found);
+        // 4. Filter out nested worktree folders and other sessions' edits.
+        const inWorktree = await this.nestedWorktreeFilter(start.root ?? this.root, deadline);
+        const theirs = new Set(turn.notOurs ?? []);
+        for (const c of candidates) if (theirs.has(c.path) || inWorktree(c.path)) drop.add(c.path);
+
+        const changes: Change[] = [];
+        const raws = new Map<string, Entry>();
+        for (const c of candidates) {
+            if (drop.has(c.path)) continue;
+            const old = overrideOld.get(c.path) ?? c.old;
+            const now = overrideNow.get(c.path) ?? c.now;
+            if (!c.skipped && sameEntry(old, now)) continue;
+            if (c.now && now && !sameEntry(c.now, now)) raws.set(c.path, c.now);
+            changes.push({
+                path: c.path,
+                old,
+                now,
+                indexed: true,
+                change: c.skipped ? "modified" : !old ? "added" : !now ? "deleted" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified",
+                note: c.note,
+                kind: (now ?? old)?.mode === "120000" ? "link" : undefined,
+            });
         }
-        return found;
+        changes.sort((a, b) => a.path.localeCompare(b.path));
+        // Only disclose conflicts for paths that survived filtering.
+        const keptPaths = new Set(changes.map((c) => c.path));
+        conflicts = conflicts.filter((p) => keptPaths.has(p));
+
+        // 5. What it left on a branch: the same files left out, and a start that is the folder's bytes compared with a
+        // commit's as Git would store them.
+        if (left.length && start.root) {
+            for (const l of left) for (const p of [...l.files.keys()]) if (theirs.has(p) || inWorktree(p)) l.files.delete(p);
+            const paths = [...new Set(left.flatMap((l) => [...l.files.keys()]))];
+            const asIs = paths.length ? await this.storedAsIs(paths, deadline) : new Set<string>();
+            const converted = paths.filter((p) => !asIs.has(p));
+            if (converted.length) {
+                const filtered = await nonByteComparable(start.root, converted, deadline);
+                const plain = left.flatMap((l) => converted.filter((p) => !filtered.has(p) && l.files.has(p)).flatMap((p) => [l.files.get(p)!.old, l.files.get(p)!.now]))
+                    .filter((e): e is Entry => !!e && (e.mode === "100644" || e.mode === "100755") && !syntheticBlobs.has(e.oid)).map((e) => e.oid);
+                const loaded = plain.length ? await blobs(start.root, [...new Set(plain)], deadline, this.readEnv()) : new Map<string, Buffer>();
+                for (const l of left) {
+                    for (const p of converted) {
+                        const f = l.files.get(p);
+                        if (!f) continue;
+                        // A filtered file: as the commits have it, which is Git's own account of it.
+                        if (filtered.has(p)) {
+                            if (sameEntry(f.under, f.now)) l.files.delete(p);
+                            else l.files.set(p, { old: f.under, now: f.now });
+                            continue;
+                        }
+                        const oldBuf = f.old && (syntheticBlobs.get(f.old.oid) ?? loaded.get(f.old.oid)), nowBuf = f.now && (syntheticBlobs.get(f.now.oid) ?? loaded.get(f.now.oid));
+                        const o = f.old && oldBuf ? lf(f.old, oldBuf) : undefined, n = f.now && nowBuf ? lf(f.now, nowBuf) : undefined;
+                        if (o && n && o.buf.equals(n.buf) && f.old!.mode === f.now!.mode) l.files.delete(p);
+                        else l.files.set(p, { old: o?.entry ?? f.old, now: n?.entry ?? f.now });
+                    }
+                }
+            }
+            // The very change the folder shows for the file (a reset that kept the files, a file copied back from
+            // the branch): said once, there.
+            const inFolder = new Map(changes.map((c) => [c.path, c]));
+            for (const l of left) {
+                for (const [p, f] of l.files) {
+                    const c = inFolder.get(p);
+                    if (c && sameEntry(c.old, f.old) && sameEntry(c.now, f.now)) l.files.delete(p);
+                }
+            }
+            left = left.filter((l) => l.files.size);
+        }
+        return { raws, changes, syntheticBlobs, aside, conflicts, ...(ambiguousReset ? { ambiguousReset: true } : {}), ...(unread ? { unread: true } : {}), left };
     }
 
     /** The session's turns, as the review pane lists them: not those the conversation was rewound to before. */
@@ -1026,6 +1771,8 @@ export class TurnSnapshots {
             t.rewound = true;
             this.persist(t);
         }
+        // (One whose end is being recorded: that record, written once it's done, says so too.)
+        for (const t of this.unrecorded.values()) if (t.id >= from) t.rewound = true;
     }
 
     /** Every path a turn changed (worked out again only when a turn's been added: it's asked after every edit). */
@@ -1125,6 +1872,27 @@ export class TurnSnapshots {
     }
     private warmed = false;
 
+    /**
+     * The folder's files were put back (a rewind's restore, its Undo): the next turn begins from the folder as it is,
+     * whoever ran meanwhile. Kept with the turn before it (the last that has ended), so after a restart too. Not while
+     * a turn is open: that turn's end is taken after it.
+     */
+    restored() {
+        const last = this.active ? undefined : [...this.unrecorded.values()].at(-1) ?? this.list().at(-1);
+        if (!last?.end || last.putBackAfter) return;
+        last.putBackAfter = true;
+        // (One whose end isn't recorded yet is saved, with this, once it is: finish.)
+        if (!this.unrecorded.has(last.id)) this.persist(last);
+    }
+
+    /** The folder as a turn's prompt found it: what a rewind to before the prompt puts back. */
+    restorePoint(turn: SnapshotTurn): TurnCapture {
+        if (!turn.prompted) return turn.start;
+        const { skippedStamps: _, ...start } = turn.start;
+        const { changed: _c, ...prompted } = turn.prompted;
+        return { ...start, ...prompted };
+    }
+
     /** As `begin`, from what `prepare` captured. */
     beginWith(id: number, prompt: string, captured: TurnCapture | undefined): Promise<void> {
         this.takeReached();
@@ -1133,14 +1901,47 @@ export class TurnSnapshots {
 
     private async open(id: number, prompt: string, captured: TurnCapture | undefined) {
         if (!captured || this.stopped) return; // Not a repository, or this session was let go.
-        if (this.active) await this.finish(this.close(structuredClone(captured)));
+        // A prompt taken while a turn runs: that turn ends where this one begins.
+        const closing = this.active ? await this.readStops(this.close(structuredClone(captured))) : undefined;
+        // The turn before's unfinished merge or rebase, where it's still under way as this one begins: read now, before
+        // a turn that's closing is recorded (that takes a while, and its CLI has the prompt already). A turn before
+        // whose end isn't recorded yet (this one was asked for as that one ended) says once it is: finish.
+        const gitDir = captured.reflog?.gitDir;
+        const unrecorded = [...this.unrecorded.values()].at(-1);
+        let before: SnapshotTurn | undefined;
+        if (!unrecorded) for (const t of this.turns.values()) before = t;
+        const under = gitDir && (unrecorded || before?.merging) ? await mergeHeadOf(gitDir) : undefined;
+        const rebasing = !!gitDir && (!!unrecorded || !!before?.rebasing || !!(before?.rebaseAtStart && !before.concludes)) && (await rebaseUnderWay(gitDir)) !== undefined;
+        // The files it left in conflict that are in conflict still (Git is asked only where it left some).
+        const prior = unrecorded ?? before;
+        const unmerged = captured.root && prior && (prior.stuck ?? this.stopsAt.get(prior)?.stuck ?? (prior.end ? undefined : prior.stuckAtStart)) ? await this.unmergedIn(captured.root, Date.now() + 5000).catch(() => undefined) : undefined;
+        if (closing) await this.finish(closing);
         if (this.stopped) return;
+        // The session's own sub-agents went on after the turn before ended: what changed in the folder since is their
+        // work, which no turn would have. So this one begins where that one ended: the folder's files and its commits
+        // as they were then (the other worktrees as they are now). Not after a turn that was rewound: the folder was
+        // put back since.
+        let startedAt = Date.now();
+        const was = closing || prior?.putBackAfter ? undefined : prior;
+        let prompted: SnapshotTurn["prompted"];
+        if (was?.end?.tree && was.endedAt !== undefined && !was.rewound && !was.end.incomplete && !captured.incomplete && captured.tree && was.end.root === captured.root && this.backgroundSince?.(was.endedAt)) {
+            // (The folder as the prompt found it is what a rewind to before it puts back.)
+            prompted = { tree: captured.tree, skipped: captured.skipped, ...(captured.skippedStamps ? { skippedStamps: captured.skippedStamps } : {}) };
+            const { tree, skipped, skippedStamps, reflog } = structuredClone(was.end);
+            Object.assign(captured, { tree, skipped });
+            if (skippedStamps) captured.skippedStamps = skippedStamps;
+            else delete captured.skippedStamps;
+            if (reflog) captured.reflog = reflog;
+            else delete captured.reflog;
+            startedAt = was.endedAt;
+        }
         // What the turn before worked in is that turn's, not part of this one's start.
         delete captured.worked;
         delete captured.alsoHere;
         delete captured.ownEdits;
         delete captured.notOurs;
-        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt: Date.now(), start: captured };
+        this.active = { version: 2, id, prompt: redact(prompt).slice(0, 2000), startedAt, start: captured, ...(prompted ? { prompted } : {}), ...stopsCarried(closing ?? before, under, rebasing, unmerged, !!prompted) };
+        if (unrecorded && unrecorded !== closing) this.owed.set(unrecorded.id, { to: id, under, rebasing, unmerged, asLeft: !!prompted });
         this.persist(this.active);
         this.listenForWarming();
     }
@@ -1155,6 +1956,14 @@ export class TurnSnapshots {
     }
 
     /**
+     * settled(), waited for up to STOP_WAIT_MS: what's said of past turns (a rewind's list of what each changed) has the
+     * turn just answered, which ends a moment after its reply, without hanging on a capture that's out of time.
+     */
+    async settledSoon(): Promise<void> {
+        await settlesBy(this.settled(), Date.now() + (this.options.stopWaitMs ?? STOP_WAIT_MS));
+    }
+
+    /**
      * The turn's end, captured; then compared with its start and kept. A next turn's start asked for meanwhile goes
      * before the comparing: that reads nothing of the worktree, and the next turn waits for what it's queued behind.
      */
@@ -1165,10 +1974,12 @@ export class TurnSnapshots {
         this.ending++;
         return this.record(async () => {
             if (!this.active || this.stopped) return;
+            for (const p of (await this.madeSince?.(this.active.startedAt).catch(() => undefined)) ?? []) if (isAbsolute(p) && reachSize(reached) < MAX_REACHED) reached.made.add(p);
             // No turn starts here: only the worktrees this one reached are looked at.
             const captured = await this.marks(await this.capture(true, wroteNothing(reached)), reached, false, at);
             if (this.stopped) return;
-            const ended = this.close(captured ?? { incomplete: true, notes: ["The repository is no longer available."], skipped: pathMap(), durationMs: 0 }, at);
+            // What it leaves stopped is read here, before a turn asked for meanwhile can begin and end it.
+            const ended = await this.readStops(this.close(captured ?? { incomplete: true, notes: ["The repository is no longer available."], skipped: pathMap(), durationMs: 0 }, at));
             // Queued now, before this resolves: settled() finds it.
             finished = this.record(() => this.finish(ended));
         }).then(() => finished).finally(() => { this.ending--; });
@@ -1191,7 +2002,7 @@ export class TurnSnapshots {
      * asked for already (the last turn's end) is waited for first, up to STOP_WAIT_MS; past that, it's dropped.
      */
     async stop(): Promise<void> {
-        if (!this.stopped) await settlesBy(this.settled(), Date.now() + (this.options.stopWaitMs ?? STOP_WAIT_MS));
+        if (!this.stopped) await this.settledSoon();
         this.stopped = true;
         this.active = undefined;
         // Its agent's host (the session's runtime) is reached through this: let go of, so whatever still reaches these
@@ -1227,6 +2038,7 @@ export class TurnSnapshots {
         out.durationMs = 0;
         delete out.places;
         delete out.reflogs;
+        delete out.reflog;
         delete out.since;
         delete out.worked;
         delete out.alsoHere;
@@ -1253,10 +2065,78 @@ export class TurnSnapshots {
         // Its start's listing has served (its end is marked): let it go, as the turn itself is kept.
         this.listedAt.delete(turn.start);
         this.active = undefined;
+        this.unrecorded.set(turn.id, turn);
         return turn;
     }
+    /**
+     * A merge or rebase under way in the folder as a turn's closing capture is taken (stopsAt), for `finish`: nothing
+     * but three looks at the repository's own folder where none is; Git is asked (for where HEAD is and the files it
+     * couldn't merge) only where one is, and it began in the turn or the turn before left it.
+     */
+    private async readStops(turn: SnapshotTurn): Promise<SnapshotTurn> {
+        const from = turn.start.reflog, to = turn.end?.reflog, root = turn.start.root;
+        if (!to || this.stopped) return turn;
+        const read: StopsRead = {};
+        const [merging, rebasing] = await Promise.all([lstat(join(to.gitDir, "MERGE_HEAD")).catch(() => undefined), rebaseUnderWay(to.gitDir).catch(() => undefined)]);
+        if (merging) read.merge = { mtimeMs: merging.mtimeMs, ...(root && (merging.mtimeMs >= turn.startedAt - 2000 || turn.mergeAtStart || turn.stuckAtStart) ? { under: await this.mergeUnderWay(root, to.gitDir, Date.now() + 5000).catch(() => undefined) } : {}) };
+        if (read.merge?.under?.unmerged.length) read.stuck = { head: read.merge.under.head, paths: read.merge.under.unmerged };
+        if (rebasing !== undefined) {
+            read.rebase = { mtimeMs: rebasing };
+            const recent = rebasing >= turn.startedAt - 2000;
+            if (root && (recent || turn.rebaseAtStart || turn.stuckAtStart)) {
+                const stopped = (await readFile(join(to.gitDir, "REBASE_HEAD"), "utf-8").catch(() => "")).trim();
+                const unmerged = OID.test(stopped) ? await this.unmergedIn(root, Date.now() + 5000).catch(() => undefined) : undefined;
+                // (The branch it's moving, by its own record: Git may have moved that branch on by the time this is worked out.)
+                const on = recent && OID.test(stopped) ? ((await readFile(join(to.gitDir, "rebase-merge", "head-name"), "utf-8").catch(() => "")) || (await readFile(join(to.gitDir, "rebase-apply", "head-name"), "utf-8").catch(() => ""))).trim() : "";
+                if (recent && OID.test(stopped)) Object.assign(read.rebase, { stopped, unmerged, ...(/^refs\/heads\/\S{1,240}$/.test(on) ? { on } : {}) });
+                // (A rebase leaves HEAD on no branch: the file says the commit.)
+                const head = unmerged?.length ? (await readFile(join(to.gitDir, "HEAD"), "utf-8").catch(() => "")).trim() : "";
+                if (unmerged?.length && OID.test(head)) read.stuck = { head, paths: unmerged };
+            }
+        }
+        // Its moves of HEAD, read once (recordEnd keeps them).
+        if (from && from.gitDir === to.gitDir && to.size > from.size) read.moved = await readReflogEntries(from.gitDir, { start: from, end: to }).catch(() => undefined);
+        // Neither under way: one given up with its conflicts unsettled (`rebase --quit`, `merge --quit`) leaves them in
+        // the index and the folder. Looked for where the turn before left files in conflict, or the turn began a rebase
+        // that neither finished nor was given up.
+        if (!merging && rebasing === undefined && root && this.hasReflogTracking(turn) && (turn.stuckAtStart || (read.moved && rebaseLeftOpen(read.moved)))) {
+            const [unmerged, at] = await Promise.all([this.unmergedIn(root, Date.now() + 5000).catch(() => undefined), git(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], { deadline: Date.now() + 5000, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } }).catch(() => undefined)]);
+            const head = at?.code === 0 ? at.out.toString("utf-8").trim() : "";
+            if (unmerged?.length && OID.test(head)) Object.assign(read, { stuck: { head, paths: unmerged }, quit: true });
+        }
+        this.stopsAt.set(turn, read);
+        return turn;
+    }
+    private stopsAt = new WeakMap<SnapshotTurn, StopsRead>();
+    /** Turns that have ended and aren't recorded yet (close, finish), oldest first. */
+    private unrecorded = new Map<number, SnapshotTurn>();
+    /** By such a turn: the one begun meanwhile (`to`), and what was under way as it began (stopsCarried). */
+    private owed = new Map<number, { to: number; under?: string; rebasing: boolean; unmerged?: string[]; asLeft: boolean }>();
 
     private async finish(turn: SnapshotTurn) {
+        try {
+            await this.recordEnd(turn);
+        } finally {
+            this.unrecorded.delete(turn.id);
+            // A turn begun before this one's end was recorded: what this one left stopped is told to it now.
+            const owed = this.owed.get(turn.id);
+            this.owed.delete(turn.id);
+            const next = owed && (this.active?.id === owed.to ? this.active : this.unrecorded.get(owed.to));
+            if (next && !this.stopped) {
+                Object.assign(next, stopsCarried(turn, owed.under, owed.rebasing, owed.unmerged, owed.asLeft));
+                if (next === this.active && (next.mergeAtStart || next.rebaseAtStart || next.stuckAtStart)) this.persist(next);
+            }
+        }
+        // Since its prompt found the folder, where its start is the turn before's end: what a rewind's list counts.
+        // Last: its end and what the next turn is owed don't wait for this. Not read: that list counts its whole change.
+        if (this.stopped || !turn.prompted || !turn.changed || turn.end?.incomplete) return;
+        const since = await this.compare({ ...turn, start: this.restorePoint(turn) }, Date.now() + 2000).catch(() => undefined);
+        if (!since || this.stopped) return;
+        turn.prompted.changed = since.map((c) => c.path);
+        this.persist(turn);
+    }
+
+    private async recordEnd(turn: SnapshotTurn) {
         const captured = turn.end!;
         if (this.stopped) return;
         let changes: Change[] | undefined;
@@ -1277,6 +2157,51 @@ export class TurnSnapshots {
                 captured.notes.push((e as Error).message);
             }
         }
+        // Where HEAD moved during it, kept with it while the reflog still says.
+        const from = turn.start.reflog, to = captured.reflog;
+        if (from && to && from.gitDir === to.gitDir && to.size > from.size) {
+            const moved = this.stopsAt.get(turn)?.moved ?? (await readReflogEntries(from.gitDir, { start: from, end: to }).catch(() => []));
+            const kept = moved.map((e) => ({ from: e.from, to: e.to, time: e.time, msg: e.msg.slice(0, 512) }));
+            if (kept.length && validMoved(kept)) turn.moved = kept;
+        }
+        // A merge left unfinished as it ends (stopped on a conflict, `--no-commit`) hasn't moved HEAD: what it put in
+        // the folder can't be told from the turn's work, and a turn that lists files says so. Not one begun before the
+        // turn: what that put in the folder was there as it started (2 s: a file clock coarser than ours).
+        // What Git merged by itself isn't the turn's (classifyReflogMoves): said only where there are files it couldn't
+        // merge, or which those are couldn't be kept.
+        // (What was under way is as its closing capture found it, not as it is by now: the next turn may have begun.)
+        const stops: StopsRead = this.stopsAt.get(turn) ?? {};
+        const merging = to && (changes?.length || turn.mergeAtStart) ? stops.merge : undefined;
+        let began = !!merging && merging.mtimeMs >= turn.startedAt - 2000;
+        /** The turn before's merge is still the one under way (or which one is couldn't be read). */
+        let still = !!merging;
+        if (merging && to && turn.start.root && (began || turn.mergeAtStart)) {
+            const under = merging.under;
+            // (The turn before's, still: not begun here, however close the two turns were.)
+            if (under && under.with === turn.mergeAtStart?.with) began = false;
+            else if (under) still = false;
+            if (under && (began || turn.mergeAtStart)) turn.merging = { ...under, ...(began ? { began: true as const, since: turn.id } : turn.mergeAtStart?.since !== undefined && !began ? { since: turn.mergeAtStart.since } : {}) };
+        }
+        // An earlier turn's stopped merge or rebase that isn't under way any more: this turn concluded it, or gave it up.
+        // (Not one quit with its conflicts unsettled: its files are in conflict still, and stay as the turns told them.)
+        if (to && turn.mergeAtStart?.since !== undefined && !still && !stops.quit) turn.concludes = { since: turn.mergeAtStart.since, unmerged: turn.mergeAtStart.unmerged };
+        else if (to && turn.rebaseAtStart && !stops.rebase && !stops.quit) turn.concludes = turn.rebaseAtStart;
+        // The files in conflict as it ends: told as the commit HEAD is on has them (computeSpan), and said by name
+        // where they came to be so in this turn.
+        if (to && stops.stuck && this.hasReflogTracking(turn)) turn.stuck = stops.stuck;
+        // (HEAD elsewhere: another stop, on the same file or not.)
+        const fresh = turn.stuck?.paths.filter((p) => turn.stuckAtStart?.head !== turn.stuck!.head || !turn.stuckAtStart.paths.includes(p)) ?? [];
+        if (began && changes?.length && !(turn.merging && !turn.merging.unmerged.length && this.hasReflogTracking(turn))) captured.notes.push(fresh.length && turn.merging ? noteConflict(fresh) : NOTE_UNFINISHED_MERGE);
+        // So with a rebase stopped part-way (on a conflict, to edit) that went on during the turn.
+        const rebasing = changes?.length && to ? stops.rebase : undefined;
+        if (rebasing && rebasing.mtimeMs >= turn.startedAt - 2000) {
+            // The commit it stopped on (REBASE_HEAD, where a conflict stopped it), for what of it is in the folder.
+            if (rebasing.stopped && rebasing.unmerged) turn.rebasing = { stopped: rebasing.stopped, unmerged: rebasing.unmerged, ...(rebasing.on ? { on: rebasing.on } : {}) };
+            captured.notes.push(fresh.length ? noteConflict(fresh) : NOTE_UNFINISHED_REBASE);
+        }
+        // One it began and quit: which commit it had stopped on is gone with it, and what Git had merged of that one
+        // by itself can't be told from the turn's work.
+        if (stops.quit && fresh.length && changes?.length) captured.notes.push(noteConflict(fresh), NOTE_UNFINISHED_REBASE);
         // The other worktrees it worked in, summed up when its end was captured (marks).
         if (captured.worked?.length) turn.places = captured.worked;
         // Who else worked in its folder, unless all it lists there is what its own edits named.
@@ -1287,6 +2212,9 @@ export class TurnSnapshots {
         delete captured.alsoHere;
         delete captured.ownEdits;
         delete captured.notOurs;
+        // What it changed on its own, worked out now and kept with it (TurnOwn): while its reflog says where HEAD went
+        // and the repository has the commits. Where that can't be done now, it is when the turn is first shown.
+        if (!this.stopped && turn.start.tree && captured.tree) await this.workOut(turn, Date.now() + END_BUDGET_MS, true).catch(() => undefined);
         if (!this.stopped) this.persist(turn);
     }
 
@@ -1428,7 +2356,11 @@ export class TurnSnapshots {
                 // Not known: nothing said.
             }
         }
-        if (!captured?.root || this.stopped || !this.worktreesListed) return captured;
+        if (!captured?.root || this.stopped) return captured;
+        // Record this folder's HEAD reflog offset at every capture (0 git spawns): gives exact turn boundaries.
+        const ownReflog = await folderReflogMark(captured.root);
+        if (ownReflog) captured.reflog = ownReflog;
+        if (!this.worktreesListed) return captured;
         const deadline = Date.now() + 1500;
         // First: whatever changes after this counts as after it.
         const since = await this.clock();
@@ -1473,7 +2405,14 @@ export class TurnSnapshots {
             // files changed since. A new one it only moved into is another's (made by another session meanwhile).
             // Not marked as it began (past MAX_PLACES): there already if it was listed then, else new; no telling, not looked at.
             const listedThen = this.listedAt.get(start);
-            const wasOf = (w: Worktree) => (w.path in before ? before[w.path] : !listedThen ? UNKNOWN : listedThen.has(w.path) ? THERE : undefined);
+            const listedOf = (w: Worktree) => (w.path in before ? before[w.path] : !listedThen ? UNKNOWN : listedThen.has(w.path) ? THERE : undefined);
+            // One not listed then that its own reflog says was there before the turn began (a start that took an older list
+            // again) was there all the same: what was committed there before isn't the turn's. Git stamps it to the second:
+            // made in the second the turn began, it may be the turn's own.
+            const unlisted = candidates.filter((w) => listedOf(w) === undefined && wrote.has(w.path) && !made.has(w.path));
+            const madeAts = await eachLimited(unlisted, 4, (w) => madeAt(w).catch(() => undefined));
+            const older = new Set(unlisted.filter((_, i) => madeAts[i] !== undefined && madeAts[i]! < Math.floor(this.active!.startedAt / 1000)).map((w) => w.path));
+            const wasOf = (w: Worktree) => (older.has(w.path) ? THERE : listedOf(w));
             const changed = await eachLimited(candidates, 4, async (w) => {
                 const was = wasOf(w), now = after[w.path];
                 if (was === UNKNOWN || now === UNKNOWN) return false;
@@ -1485,8 +2424,8 @@ export class TurnSnapshots {
                 } else if (was !== now) return true;
                 return from !== undefined && (await changedSince(w, from, deadline)) === true;
             });
-            const worked = candidates.filter((_, i) => changed[i]);
-            if (worked.length) {
+            const changedOnes = candidates.filter((_, i) => changed[i]);
+            if (changedOnes.length) {
                 const until = Date.now() + 3000;
                 // Where its every write named its file, just those files are its own: another session can be at work there too.
                 const holder = holderOf(folders);
@@ -1496,6 +2435,12 @@ export class TurnSnapshots {
                     const at = holder(p);
                     if (at && at.rel && !at.rel.startsWith("..")) files.set(at.folder, (files.get(at.folder) ?? new Set()).add(at.rel));
                 }
+                // One another session made is that session's: here only the files this turn's own edits named, so one it
+                // only ran commands in is no place of its (what was committed there meanwhile isn't its work).
+                const asked = changedOnes.filter((w) => !w.main && !made.has(w.path));
+                const anothers = asked.length && this.anothers ? await this.anothers(asked.map((w) => ({ path: w.path, gitDir: w.gitDir }))).catch(() => undefined) : undefined;
+                const worked = changedOnes.filter((w) => !anothers?.has(w.path) || files.get(w.path)?.size);
+                for (const w of worked) if (anothers?.has(w.path)) loose.delete(w.path);
                 const startedAt = this.active!.startedAt;
                 // Where its reflog ended as the turn began; a worktree new since then, from its first entry (where it was made).
                 const mark = (w: Checked) => {
@@ -1514,19 +2459,60 @@ export class TurnSnapshots {
                 }
                 // Others' edits there are theirs: off its list.
                 const theirs = (w: Worktree) => new Set((who?.get(w.path)?.files ?? []).map((p) => holder(p)).filter((h) => h?.folder === w.path).map((h) => h!.rel).filter((p) => !files.get(w.path)?.has(p)));
-                captured.worked = await eachLimited(worked, 4, (w) => summarize(w, until, { startedAt, endedAt, since: from, mark: mark(w), files: loose.has(w.path) ? undefined : files.get(w.path), theirs: theirs(w) }));
+                captured.worked = await eachLimited(worked, 4, async (w) => summarize(w, until, { startedAt, endedAt, since: from, mark: mark(w), endMark: await folderReflogMark(w.real), files: loose.has(w.path) ? undefined : files.get(w.path), theirs: theirs(w), prior: await this.leftThere(w, mark(w), until).catch(() => undefined) }));
                 for (const [i, place] of captured.worked.entries()) {
                     const them = who?.get(place.path)?.who;
                     if (them?.length) place.others = them.slice(0, 8);
                     // Its files as it left them, kept: its review shows them so, whatever later turns do there.
+                    const read = placeBaselines.get(place);
                     const frozen = await this.freeze(worked[i]!, place, root, until).catch(() => undefined);
                     if (frozen) place.frozen = frozen;
+                    // And, where it moved HEAD there, earlier turns' files as that left them (a switch took them out of the folder).
+                    if (frozen && read?.moved) {
+                        const moved = await this.keepMoved(read.moved, read.bufs, read.left).catch(() => undefined);
+                        if (moved) place.moved = moved;
+                    }
+                    // What was read to sum it up has served, kept or not: not held for as long as the turn is.
+                    placeBaselines.delete(place);
                 }
-                // One where nothing of its own is left (all others' edits) isn't its place.
-                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits);
-            }
+                // Retain places with own changes, commits, disclosures, or warnings (for cards & session boundaries), and
+                // those that hand on what earlier turns left there (moves that cancel out leave nothing else to say).
+                captured.worked = captured.worked.filter((p) => p.files !== 0 || p.commits || p.setAside || p.notes?.length || p.moved);            }
         }
         return captured;
+    }
+
+    /**
+     * A worktree's files as the session's earlier turns left them (TurnPlace.frozen), the newest turn's first, back to
+     * where something other than a commit moved its HEAD (a pull, a switch, a reset: what's there since isn't what a
+     * turn left). `startMark`: where its reflog ended as the open turn began.
+     */
+    private async leftThere(w: Checked, startMark: ReflogMark | undefined, deadline: number): Promise<PriorFiles | undefined> {
+        const open = this.active;
+        if (!open || !startMark || startMark.size <= 0) return undefined;
+        const log = await lstat(join(w.gitDir, "logs", "HEAD")).catch(() => undefined);
+        if (!log?.isFile() || log.size < startMark.size) return undefined;
+        const entries = new Map<string, Entry | undefined>();
+        /** What was committed there since (by anyone): a file a commit changed starts as the commit has it. */
+        const committed = new Set<string>();
+        let looked = 0;
+        for (const t of this.list().reverse()) {
+            if (t.id >= open.id || t.rewound) continue;
+            const place = t.places?.find((p) => p.path === w.path);
+            if (!place) continue;
+            const end = place.endMark;
+            if (!end || end.size > startMark.size || ++looked > 8) break;
+            if (end.size < startMark.size) {
+                const between = await readReflogEntries(w.gitDir, { start: end, end: startMark });
+                // Any reset, one to where it was too (it may have thrown away what a turn left uncommitted).
+                if (between.some((e) => /^reset:/.test(e.msg)) || (await classifyReflogMoves(w.real, between, deadline, w)).moves.length) break;
+                if (between.length) for (const p of (await diffTreeEntries(w.real, between[0]!.from, between.at(-1)!.to, deadline, w)).keys()) committed.add(p);
+            }
+            for (const [path, f] of Object.entries({ ...place.moved, ...place.frozen })) if (!entries.has(path) && !committed.has(path)) entries.set(path, f.n ? { mode: f.n[0], oid: f.n[1] } : undefined);
+        }
+        if (!entries.size) return undefined;
+        const root = this.root ?? this.cwd;
+        return { entries, load: (oids) => blobs(root, oids, deadline, this.readEnv()) };
     }
 
     /** Now, on the file system's clock (a file's ctime just written), in nanoseconds: what changes after it is newer. */
@@ -2375,7 +3361,8 @@ export class TurnSnapshots {
             }
             if (d.kind === KIND.missing) { if (d.tracked) remove(path, d.special); continue; }
             if (d.special === "gitlink") {
-                if (d.kind === KIND.dir) skip(path, st, "Submodule or nested repository contents are not captured.");
+                // Not one of the repository's own worktrees, committed as though a submodule: a place of its own.
+                if (d.kind === KIND.dir && !this.nested.has(path) && !hollow(join(root, path))) skip(path, st, "Submodule or nested repository contents are not captured.");
                 remove(path);
                 continue;
             }
@@ -2584,7 +3571,17 @@ export class TurnSnapshots {
 
     private async captureBy(ending: boolean, quiet: boolean, deadline: number): Promise<TurnCapture | undefined> {
         const same = await this.unchanged(quiet, ending);
-        if (same) return same;
+        if (same) {
+            // The worktrees as they are now all the same: the folder's watch doesn't see one made outside it (only Git's
+            // own files change in it), and a turn takes one not listed as it began for one it made. No git while nothing
+            // that decides them changed. Where git can't say, the list as it was.
+            const listed = this.root && this.worktreesListed ? await worktreeListOf(this.root).get(this.root, deadline).catch(() => undefined) : undefined;
+            if (listed && this.root) {
+                this.worktrees = nearby(listed, this.root);
+                this.nested = insideRoot(this.worktrees, this.root);
+            }
+            return same;
+        }
         this.lookedCount++;
         let genAtStart: number | undefined;
         const started = Date.now();
@@ -2776,6 +3773,7 @@ export class TurnSnapshots {
                     const mode = isTracked ? modeAt(path) : undefined;
                     if (kind === KIND.dir && mode !== undefined && mode !== "160000") continue;
                     if (kind === KIND.dir && this.nested.has(path)) continue;
+                    if (kind === KIND.dir && mode === "160000" && hollow(join(this.root ?? this.cwd, path))) continue;
                     skip(path, st, kind === KIND.dir ? "Submodule or nested repository contents are not captured." : "Not a regular file.", i);
                     continue;
                 }
@@ -3170,6 +4168,608 @@ export class TurnSnapshots {
         return coalesce(this.inflight, JSON.stringify(req), () => this.collect(req));
     }
 
+    // -----------------------------------------------------------------------
+    // A turn's answer, kept with it (TurnOwn); the views are made of these.
+
+    /** Answers being worked out, by turn: a card and its Turn N ask at once, and it's worked out once. */
+    private answering = new Map<number, Promise<Answer>>();
+
+    /** A turn's answer: the one kept with it, or worked out now (and kept, where it can be). The turn has both its trees. */
+    private answer(turn: SnapshotTurn, deadline: number): Promise<Answer> {
+        if (turn.own) return Promise.resolve({ own: turn.own });
+        let work = this.answering.get(turn.id);
+        if (!work) {
+            work = this.workOut(turn, deadline, false).finally(() => this.answering.delete(turn.id));
+            this.answering.set(turn.id, work);
+        }
+        return work;
+    }
+
+    /** `work` in its turn among the captures (record): what writes this session's objects never runs beside one. */
+    private async queued<T>(work: () => Promise<T>): Promise<T> {
+        let out!: T;
+        await this.record(async () => { out = await work(); });
+        return out;
+    }
+
+    /**
+     * A turn's answer worked out, and kept with it: the versions it names are copied into this session's own objects
+     * (those made here, and those read from the repository's commits), and the turn is saved with it. Not kept where
+     * Git couldn't be read, time ran out or a version couldn't be stored: it's worked out again the next time then.
+     * `inQueue`: called from the captures' queue (finish), which saves the turn itself.
+     */
+    private async workOut(turn: SnapshotTurn, deadline: number, inQueue: boolean): Promise<Answer> {
+        await this.ensureLocated(deadline);
+        const span = await this.computeSpan(turn, deadline);
+        const kept = (e?: Entry): Kept | undefined => (e ? [e.mode, e.oid] : undefined);
+        const file = (old?: Entry, now?: Entry, note?: string, raw?: Entry): OwnFile => ({ ...(old ? { o: kept(old) } : {}), ...(now ? { n: kept(now) } : {}), ...(raw ? { r: kept(raw) } : {}), ...(note ? { note } : {}) });
+        const leftAs = (l: { at: string; on?: string; files: Map<string, { old?: Entry; now?: Entry }> }) => ({ at: l.at, ...(l.on ? { on: l.on } : {}), files: Object.fromEntries([...l.files].sort(([a], [b]) => a.localeCompare(b)).map(([p, f]) => [p, file(f.old, f.now)])) });
+        const own: TurnOwn = {
+            v: 1,
+            files: Object.fromEntries(span.changes.map((c) => [c.path, file(c.old, c.now, c.note, span.raws.get(c.path))])),
+            ...(span.left.length ? { left: span.left.map(leftAs) } : {}),
+            ...(span.aside.length ? { aside: span.aside } : {}),
+            ...(span.conflicts.length ? { conflicts: span.conflicts } : {}),
+            ...(span.ambiguousReset ? { ambiguous: true as const } : {}),
+        };
+        const entries = [...span.changes.flatMap((c) => [c.old, c.now]), ...span.left.flatMap((l) => [...l.files.values()].flatMap((f) => [f.old, f.now]))].filter((e): e is Entry => !!e);
+        // It ended a merge or rebase an earlier turn left stopped: the files unmerged then, told once over those turns.
+        const over = turn.concludes && !span.unread ? await this.concluded(turn, turn.concludes, deadline).catch(() => undefined) : undefined;
+        if (over) {
+            own.over = { since: over.since, paths: over.paths, files: Object.fromEntries(over.changes.map((c) => [c.path, file(c.old, c.now, undefined, over.raws.get(c.path))])), ...(over.left.length ? { left: over.left.map(leftAs) } : {}), ...(over.conflicts.length ? { conflicts: over.conflicts } : {}), ...(over.whole ? { whole: true as const } : {}), aside: over.aside };
+            entries.push(...[...over.changes.flatMap((c) => [c.old, c.now]), ...over.left.flatMap((l) => [...l.files.values()].flatMap((f) => [f.old, f.now]))].filter((e): e is Entry => !!e));
+            for (const [oid, buf] of over.made) span.syntheticBlobs.set(oid, buf);
+        }
+        const keep = async (): Promise<boolean> => {
+            if (this.stopped || span.unread || Date.now() >= deadline) return false;
+            try {
+                await this.keepBlobs(entries, span.syntheticBlobs, turn.start.root ?? this.root ?? this.cwd, deadline);
+            } catch {
+                return false;
+            }
+            if (this.stopped) return false;
+            turn.own = own;
+            if (!inQueue) this.persist(turn);
+            return true;
+        };
+        if (inQueue ? await keep() : await this.queued(keep)) return { own };
+        return { own, made: span.syntheticBlobs, ...(span.unread ? { unread: true } : {}) };
+    }
+
+    /**
+     * The files Git couldn't merge while a merge or rebase was stopped (`c`), over every turn from the one that began it
+     * to `turn`, which ended it: as one turn from the first one's start to this one's end would be told (computeSpan),
+     * with all their moves of HEAD. Only where that is the same thing: nothing moved HEAD between the turns, and each
+     * file is, where one of them ends and the next begins, the same. A file that isn't is left as the turns told it
+     * (`paths` may be none). `aside`: the moves of HEAD left out over all those turns, each said once.
+     */
+    private async concluded(turn: SnapshotTurn, c: Stops, deadline: number): Promise<{ since: number; paths: string[]; changes: { path: string; old?: Entry; now?: Entry }[]; raws: Map<string, Entry>; conflicts: string[]; whole: boolean; aside: MoveKind[]; left: { at: string; on?: string; files: Map<string, { old?: Entry; now?: Entry }> }[]; made: Map<string, Buffer> } | undefined> {
+        const all = [...this.turns.values()];
+        const from = all.findIndex((t) => t.id === c.since), to = all.findIndex((t) => t.id === turn.id);
+        if (from < 0 || to <= from || !turn.end) return undefined;
+        const run = [...all.slice(from, to), turn];
+        if (run.some((t) => !t.end || t.rewound || !t.start.tree || !t.end.tree || t.start.incomplete || t.end.incomplete)) return undefined;
+        for (let i = 1; i < run.length; i++) {
+            const a = run[i - 1]!.end!.reflog, b = run[i]!.start.reflog;
+            if (!a || !b || a.gitDir !== b.gitDir || a.size !== b.size) return undefined;
+        }
+        // (A turn with more moves than are kept with it: read from the reflog each time, and not told here.)
+        if (run.some((t) => !t.moved && t.start.reflog && t.end!.reflog && t.start.reflog.size !== t.end!.reflog.size)) return undefined;
+        let paths = c.unmerged;
+        for (let i = 1; i < run.length && paths.length; i++) {
+            const [was, is] = await Promise.all([this.entriesIn(run[i - 1]!.end!, paths), this.entriesIn(run[i]!.start, paths)]);
+            paths = paths.filter((p) => sameEntry(was.get(p), is.get(p)));
+        }
+        const moved = run.flatMap((t) => t.moved ?? []);
+        const notOurs = [...new Set(run.flatMap((t) => t.notOurs ?? []))];
+        const whole: SnapshotTurn = { version: 2, id: turn.id, prompt: "", startedAt: run[0]!.startedAt, endedAt: turn.endedAt, start: run[0]!.start, end: turn.end, ...(moved.length ? { moved } : {}), ...(notOurs.length ? { notOurs } : {}) };
+        const span = await this.computeSpan(whole, deadline);
+        if (span.unread) return undefined;
+        // (One that couldn't be captured stays as the turns said.)
+        const noted = new Set(span.changes.filter((ch) => ch.note).map((ch) => ch.path));
+        paths = paths.filter((p) => !noted.has(p) && !theirsIn(run, p));
+        const set = new Set(paths);
+        const left = span.left.map((l) => ({ ...l, files: new Map([...l.files].filter(([p]) => set.has(p))) })).filter((l) => l.files.size);
+        return { since: c.since, paths, changes: span.changes.filter((ch) => set.has(ch.path)), raws: span.raws, conflicts: span.conflicts.filter((p) => set.has(p)), whole: paths.length > 0 && paths.length === c.unmerged.length, aside: span.aside, left, made: span.syntheticBlobs };
+    }
+
+    /** These versions in this session's own objects: `made` ones written, the rest copied from the repository's. Throws when one can't be. */
+    private async keepBlobs(entries: readonly Entry[], made: ReadonlyMap<string, Buffer>, root: string, deadline: number) {
+        this.ensure();
+        await this.measureStore(() => {});
+        try {
+            for (const e of entries) {
+                const buf = made.get(e.oid);
+                if (buf) await this.store(buf, "blob", e.oid);
+            }
+            await this.keep(entries.filter((e) => !made.has(e.oid)).map((now) => ({ path: "", change: "modified" as const, now })), root, deadline);
+        } finally {
+            await this.writeOut();
+        }
+    }
+
+    /**
+     * A file the listed changes moved, as one: a file they only deleted and one they only added, paired as Git's
+     * diff pairs them (renames.ts), the deleted one's last version the start of the added one's change. Only files
+     * with one change in the folder: one with several pieces (changed between turns, or left on a branch) stays as
+     * its pieces. Exact renames are told by their ids alone; the versions of the others are read only where there's
+     * both a deleted and an added file left to compare, through this session's reader.
+     */
+    private async renamed(all: Listed[], root: string, made: ReadonlyMap<string, Buffer> | undefined, deadline: number): Promise<Listed[]> {
+        const one = (f: Listed) => (!f.note && !f.from && f.pieces.length === 1 && !f.pieces[0]!.at ? f.pieces[0]! : undefined);
+        const gone = all.filter((f) => one(f)?.old && !one(f)!.now), came = all.filter((f) => one(f)?.now && !one(f)!.old);
+        if (!gone.length || !came.length) return all;
+        const side = (f: Listed, e: Entry) => ({ path: f.path, mode: e.mode, oid: e.oid });
+        const pairs = await pairRenames(gone.map((f) => side(f, f.pieces[0]!.old!)), came.map((f) => side(f, f.pieces[0]!.now!)), async (oids) => {
+            const out = new Map<string, Buffer>();
+            for (const oid of oids) if (made?.has(oid)) out.set(oid, made.get(oid)!);
+            const rest = oids.filter((oid) => !out.has(oid));
+            if (!rest.length) return out;
+            // Not read (out of time, missing): what's drawn isn't kept, and is asked again the next time; and no more is read.
+            if (Date.now() >= deadline) throw new Error(String(++this.unanswered));
+            const read = await this.withReader(root, deadline, (r) => r.readAll(rest, MAX_DIFF_INPUT)).catch((e) => { this.unanswered++; throw e; });
+            if (rest.some((oid) => !read.has(oid))) this.unanswered++;
+            for (const [oid, o] of read) if (o.type === "blob" && o.buf) out.set(oid, o.buf);
+            return out;
+        });
+        if (!pairs.size) return all;
+        const taken = new Set<Listed>();
+        const moved = new Map<Listed, Listed>();
+        for (const [d, k] of pairs) {
+            const to = came[d]!, was = gone[k]!;
+            const a = was.pieces[0]!, b = to.pieces[0]!;
+            const turns = a.turns || b.turns ? [...new Set([...(a.turns ?? []), ...(b.turns ?? [])])].sort((x, y) => x - y) : undefined;
+            taken.add(was);
+            moved.set(to, { path: to.path, from: was.path, pieces: [{ ...b, old: a.old, ...(turns ? { turns } : {}) }] });
+        }
+        return all.filter((f) => !taken.has(f)).map((f) => moved.get(f) ?? f);
+    }
+
+    /** A turn's answer as its view lists it: per file, the work it left on a branch (in the order it left it), then what's in the folder. */
+    private turnListed(own: TurnOwn): Listed[] {
+        const entry = (e?: Kept): Entry | undefined => (e ? { mode: e[0], oid: e[1] } : undefined);
+        const by = new Map<string, Listed>();
+        const at = (path: string) => {
+            let l = by.get(path);
+            if (!l) by.set(path, (l = { path, pieces: [] }));
+            return l;
+        };
+        for (const l of own.left ?? []) for (const [path, f] of Object.entries(l.files)) at(path).pieces.push({ old: entry(f.o), now: entry(f.n), at: l.at, on: l.on ?? l.at.slice(0, 7) });
+        for (const [path, f] of Object.entries(own.files)) {
+            if (f.note) at(path).note = f.note;
+            else at(path).pieces.push({ old: entry(f.o), now: entry(f.n), ...(f.r ? { raw: entry(f.r) } : {}) });
+        }
+        return [...by.values()].sort((a, b) => a.path.localeCompare(b.path));
+    }
+
+    /**
+     * Turns' answers combined, in order: the session's view. Per file, from how the first turn that changed it found
+     * it to how the last one left it, while each began where the one before left it. Where it didn't (something else
+     * changed the file in between), the earlier turns' change is taken out of the version the later one began from,
+     * by Git's own three-way merge (join), and the file's change runs from that to what the later one left. Where
+     * that can't be done exactly the two stay apart, each as its turns recorded it: a file then has several pieces.
+     * Nothing here reads the folder, a reflog or a commit: what happened between turns never changes the answer.
+     */
+    private async fold(parts: readonly { n: number; id?: number; files: Record<string, OwnFile>; left?: TurnOwn["left"]; over?: TurnOwn["over"] }[], deadline: number, made: Map<string, Buffer>): Promise<Listed[]> {
+        const entry = (e?: Kept): Entry | undefined => (e ? { mode: e[0], oid: e[1] } : undefined);
+        const files = new Map<string, { done: Piece[]; cur?: Piece; note?: string; between?: true }>();
+        const add = async (n: number, path: string, f: OwnFile, on?: { at: string; on: string }) => {
+            let st = files.get(path);
+            if (!st) files.set(path, (st = { done: [] }));
+            if (f.note) {
+                st.note = f.note;
+                return;
+            }
+            let old = entry(f.o), now = entry(f.n), raw = entry(f.r);
+            const cur = st.cur;
+            // A file shown as its commits have it (OwnFile.r), written again by a turn that left it as the folder has
+            // it: that turn's versions without the line endings a checkout adds, so the two are told in one way.
+            if (cur?.raw && !on && !raw) {
+                const [flatOld, flatNow] = await Promise.all([this.flat(old, deadline, made), this.flat(now, deadline, made)]);
+                if (flatNow !== now) raw = now;
+                [old, now] = [flatOld, flatNow];
+            }
+            const next = (): Piece => ({ old, now, turns: [n], ...(on ?? {}), ...(raw ? { raw } : {}) });
+            if (!cur) {
+                st.cur = next();
+                return;
+            }
+            // A turn's own two, what it left on a branch and what it left in the folder or on another branch, are apart by
+            // where they are: joined, the one would be drawn where the other is.
+            const same = cur.turns!.includes(n);
+            const joined = same ? undefined : sameEntry(cur.now, old) ? { old: cur.old } : await this.join(cur.old, cur.now, old, deadline, made);
+            if (!joined) {
+                // Apart from another turn's change: something else changed the file between the two.
+                if (!same) st.between = true;
+                st.done.push(cur);
+                st.cur = next();
+                return;
+            }
+            st.cur = { old: joined.old, now, turns: [...cur.turns!, n], ...(on ?? {}), ...(raw ? { raw } : {}) };
+        };
+        // A file told once over several turns (TurnOwn.over) takes the place of what each of them said of it.
+        const told = overridden(parts);
+        for (const [i, part] of parts.entries()) {
+            // (What they left of it on a branch too: a commit the rebase went on to replay is in the folder, not left.)
+            const lefts = [...(part.left ?? []).map((l) => ({ ...l, files: Object.entries(l.files).filter(([path]) => !told.cut[i]?.has(path)) })), ...(told.by.has(i) ? (part.over!.left ?? []).map((l) => ({ ...l, files: Object.entries(l.files) })) : [])];
+            for (const l of lefts) for (const [path, f] of l.files) await add(part.n, path, f, { at: l.at, on: l.on ?? l.at.slice(0, 7) });
+            for (const [path, f] of Object.entries(part.files)) if (!told.cut[i]?.has(path)) await add(part.n, path, f);
+            if (told.by.has(i)) for (const [path, f] of Object.entries(part.over!.files)) await add(part.n, path, f);
+        }
+        const out: Listed[] = [];
+        for (const [path, st] of files) {
+            // A change a later turn undid isn't one; a file left with none isn't listed, unless it couldn't be captured.
+            const pieces = [...st.done, ...(st.cur ? [st.cur] : [])].filter((p) => !sameEntry(p.old, p.now));
+            if (!pieces.length && !st.note) continue;
+            out.push({ path, pieces, ...(pieces.length ? {} : { note: st.note }), ...(st.between && pieces.length > 1 ? { between: true as const } : {}) });
+        }
+        return out.sort((a, b) => a.path.localeCompare(b.path));
+    }
+
+    /** A version without the line endings a checkout adds (CRLF as LF), kept as a version of its own where that changes it. */
+    private async flat(e: Entry | undefined, deadline: number, made: Map<string, Buffer>): Promise<Entry | undefined> {
+        if (!e || (e.mode !== "100644" && e.mode !== "100755")) return e;
+        const root = this.root ?? this.cwd;
+        const buf = made.get(e.oid) ?? (await blobs(root, [e.oid], deadline, this.readEnv()).catch(() => undefined))?.get(e.oid);
+        if (!buf || buf.length > MAX_DIFF_INPUT || textOf(buf) === undefined) return e;
+        const flat = normalizeLf(buf);
+        if (flat.equals(buf)) return e;
+        const out: Entry = { mode: e.mode, oid: blobId(flat, e.oid.length === 64 ? "sha256" : "sha1") };
+        if (!made.has(out.oid)) {
+            made.set(out.oid, flat);
+            await this.queued(async () => {
+                if (!this.stopped) await this.keepBlobs([out], made, root, deadline).catch(() => undefined);
+            });
+        }
+        return out;
+    }
+
+    /** What `git merge-file` made of three versions before, by their blob ids: a version's id, "-" (no file), or "x" (they don't join). */
+    private joins?: Map<string, string>;
+    /** How often Git couldn't say whether versions join: a view made meanwhile is made again the next time. */
+    private unanswered = 0;
+
+    /**
+     * `other` (the version a later turn began from) without the change from `old` to `now` (what the turns before it
+     * did to the file): the version the file's joined change starts from. Undefined when the two can't be joined
+     * exactly: `git merge-file` reports a conflict, or its answer with the earlier change put back isn't `other` again
+     * (the change was undone in between, in whole or in part, which merges cleanly and would drop the turns' lines
+     * without a word). Text files only. Each answer is kept (`joins`), so Git is asked once per three versions.
+     */
+    private async join(old: Entry | undefined, now: Entry | undefined, other: Entry | undefined, deadline: number, made: Map<string, Buffer>): Promise<{ old?: Entry } | undefined> {
+        const plain = (e?: Entry) => !e || e.mode === "100644" || e.mode === "100755";
+        if (!plain(old) || !plain(now) || !plain(other)) return undefined;
+        const id = (e?: Entry) => e?.oid ?? "-";
+        const key = `${id(old)} ${id(now)} ${id(other)}`;
+        // (The mode likewise: the turns' change of it taken out of the later one, where that still has it.)
+        const mode = old && now && other && other.mode === now.mode ? old.mode : ((other ?? now ?? old)?.mode ?? "100644");
+        const file = join(this.storage, "joins");
+        if (!this.joins) {
+            this.joins = new Map();
+            for (const line of (readRegularSync(file, 16 * 1024 * 1024)?.buf?.toString("utf-8") ?? "").split("\n")) {
+                const m = /^((?:[0-9a-f]+|-) (?:[0-9a-f]+|-) (?:[0-9a-f]+|-)) ([0-9a-f]+|-|x)$/.exec(line);
+                if (m) this.joins.set(m[1]!, m[2]!);
+            }
+        }
+        const had = this.joins.get(key);
+        if (had === "x") return undefined;
+        if (had === "-") return {};
+        if (had !== undefined) {
+            // In a process that hasn't looked at its store yet: looked at now.
+            if (!this.stored.has(had) && !made.has(had)) {
+                this.ensure();
+                await this.measureStore(() => {}).catch(() => undefined);
+            }
+            if (this.stored.has(had) || made.has(had)) return { old: { mode, oid: had } };
+        }
+        const root = this.root ?? this.cwd;
+        const need = [old, now, other].filter((e): e is Entry => !!e && !made.has(e.oid)).map((e) => e.oid);
+        const read = need.length ? await blobs(root, [...new Set(need)], deadline, this.readEnv()) : new Map<string, Buffer>();
+        const bytes = (e?: Entry) => (e ? (made.get(e.oid) ?? read.get(e.oid)) : Buffer.alloc(0));
+        const a = bytes(old), b = bytes(now), c = bytes(other);
+        // A version that can't be read says nothing, and isn't remembered as one that doesn't join.
+        if (!a || !b || !c) return undefined;
+        let answer = "x";
+        let out: Buffer | undefined;
+        if ([a, b, c].every((x) => x.length <= MAX_DIFF_INPUT && textOf(x) !== undefined)) {
+            const without = await this.mergeFile(a, b, c, deadline);
+            const back = without && (await this.mergeFile(without, a, b, deadline));
+            // Git couldn't say (it took too long, or couldn't run): no answer, and none remembered.
+            if (without === undefined || back === undefined) return void this.unanswered++;
+            if (without && back?.equals(c)) {
+                // Nothing left of a file the turns made: there was none.
+                if (!old && !without.length) answer = "-";
+                else answer = blobId((out = without), (other ?? now ?? old)!.oid.length === 64 ? "sha256" : "sha1");
+            }
+        }
+        if (out) {
+            made.set(answer, out);
+            const stored = await this.queued(async () => {
+                if (this.stopped) return false;
+                try {
+                    await this.keepBlobs([{ mode, oid: answer }], made, root, deadline);
+                    return true;
+                } catch {
+                    return false;
+                }
+            });
+            // Not stored (the store is full): good for this answer, and asked of Git again the next time.
+            if (!stored) return { old: { mode, oid: answer } };
+        }
+        this.joins.set(key, answer);
+        try {
+            this.ensure();
+            appendFileSync(file, `${key} ${answer}\n`, { mode: 0o600 });
+        } catch {
+            // Asked of Git again after a restart.
+        }
+        return answer === "x" ? undefined : answer === "-" ? {} : { old: { mode, oid: answer } };
+    }
+
+    /**
+     * Whether `there` still has the change from `old` to `now`: every line that change put in, as often as `now` has
+     * it, and no more of a line it took out than `now` has. Lines are counted, not followed: a line moved is there
+     * still. Not text, or not read: only where `there` is `now` itself.
+     */
+    private async holds(old: Entry | undefined, now: Entry | undefined, there: Entry | undefined, deadline: number, made: Map<string, Buffer>, unread?: () => void, flat = false): Promise<boolean> {
+        if (sameEntry(there, now)) return true;
+        const plain = (e?: Entry) => !e || e.mode === "100644" || e.mode === "100755";
+        if (!plain(old) || !plain(now) || !plain(there)) return false;
+        const need = [old, now, there].filter((e): e is Entry => !!e && !made.has(e.oid)).map((e) => e.oid);
+        const read = need.length ? await blobs(this.root ?? this.cwd, [...new Set(need)], deadline, this.readEnv()) : new Map<string, Buffer>();
+        const counted = (e?: Entry) => {
+            const buf = e ? (made.get(e.oid) ?? read.get(e.oid)) : Buffer.alloc(0);
+            // (A version that couldn't be read says nothing: `unread`.)
+            if (!buf) unread?.();
+            // `flat`: each of the three without the line endings a checkout adds, so a line is the same line in all.
+            const text = buf && buf.length <= MAX_DIFF_INPUT ? textOf(flat ? normalizeLf(buf) : buf) : undefined;
+            if (text === undefined) return undefined;
+            const by = new Map<string, number>();
+            for (const line of (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n")) if (text.length) by.set(line, (by.get(line) ?? 0) + 1);
+            return by;
+        };
+        const a = counted(old), b = counted(now), c = counted(there);
+        if (!a || !b || !c) return false;
+        for (const line of new Set([...a.keys(), ...b.keys()])) {
+            const was = a.get(line) ?? 0, is = b.get(line) ?? 0, has = c.get(line) ?? 0;
+            if (is > was ? has < is : is < was && has > is) return false;
+        }
+        return true;
+    }
+
+    /**
+     * `git merge-file -p current base other`: what `current` becomes with the change from `base` to `other` made to it.
+     * Null on a conflict; undefined when Git can't say. It reads three files in a folder of its own and no repository;
+     * the person's merge settings aren't read (they'd change what a conflict looks like, not whether there is one).
+     */
+    private async mergeFile(current: Buffer, base: Buffer, other: Buffer, deadline: number): Promise<Buffer | null | undefined> {
+        this.ensure();
+        const dir = join(this.storage, `merge-${randomBytes(6).toString("hex")}`);
+        await mkdir(dir, { mode: 0o700 });
+        try {
+            await Promise.all([writeFile(join(dir, "current"), current, { mode: 0o600 }), writeFile(join(dir, "base"), base, { mode: 0o600 }), writeFile(join(dir, "other"), other, { mode: 0o600 })]);
+            const r = await git(dir, ["merge-file", "-p", "current", "base", "other"], { deadline, maxBytes: 3 * MAX_DIFF_INPUT + 1024, privateEnv: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: dirname(dir) } });
+            // (Its exit code is the number of conflicts, up to 127; anything else is an error.)
+            return r.cut ? undefined : r.code === 0 ? r.out : r.code >= 1 && r.code <= 127 ? null : undefined;
+        } catch {
+            return undefined;
+        } finally {
+            await rm(dir, { recursive: true, force: true }).catch(() => {});
+        }
+    }
+
+    /**
+     * Whether `folder` still has the file at `path` as a view's last piece left it (`last`; none: it deleted the file):
+     * undefined when it does, "changed" when what's there is something else, "gone" when nothing is. An exact
+     * comparison of the file's kind and bytes (by blob id), read only where its stat isn't the one the last capture saw.
+     * No line is said to be anyone's.
+     */
+    private async sinceOf(folder: string, path: string, last: Entry | undefined, linked: Map<string, boolean>, o: { raw?: Entry; left?: boolean } = {}): Promise<"changed" | "gone" | undefined> {
+        if (last?.mode === "160000") return undefined;
+        // Only inside the folder: no folder on the way swapped for a link to somewhere else.
+        const parts = path.split("/");
+        for (let i = 1; i < parts.length; i++) {
+            const dir = parts.slice(0, i).join("/");
+            let is = linked.get(dir);
+            if (is === undefined) linked.set(dir, (is = !!(await lstat(join(folder, dir)).catch(() => undefined))?.isSymbolicLink()));
+            if (is) return last ? "gone" : undefined;
+        }
+        const abs = join(folder, path);
+        const st = await lstat(abs).catch(() => undefined);
+        if (!st) return last ? "gone" : undefined;
+        if (!last) return "changed";
+        const algo = last.oid.length === 64 ? "sha256" : "sha1";
+        if (st.isSymbolicLink()) {
+            const target = await readlink(abs, { encoding: "buffer" }).catch(() => undefined);
+            return last.mode === "120000" && target && blobId(target, algo) === last.oid ? undefined : "changed";
+        }
+        if (!st.isFile() || last.mode === "120000") return "changed";
+        if ((st.mode & 0o111 ? "100755" : "100644") !== last.mode) return "changed";
+        const known = folder === this.root ? this.known.get(path) : undefined;
+        // As the folder had it when the turn ended, where the view shows it as its commits have it.
+        const want = o.raw && o.raw.mode === last.mode ? o.raw.oid : last.oid;
+        if (known && sameStamp(known.stamp, st) && (known.entry.oid === want || !o.left)) return known.entry.oid === want ? undefined : "changed";
+        if (st.size > MAX_SNAPSHOT_BYTES) return "changed";
+        const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES).catch(() => undefined))?.buf;
+        if (!buf) return "changed";
+        if (blobId(buf, algo) === want) return undefined;
+        // A commit's file, back in the folder: with the line endings Git gives it on the way out, where it does.
+        if (o.left && buf.includes("\r\n") && blobId(normalizeLf(buf), algo) === last.oid && (folder !== this.root || !(await this.storedAsIs([path], Date.now() + 5000).catch(() => new Set([path]))).has(path))) return undefined;
+        return "changed";
+    }
+
+    /**
+     * A listed file's mark (markedBy, sinceOf). Work left on a branch is apart while the folder's file isn't that
+     * commit's and hasn't every line of the work either (holds: counted, as where the work is listed): on several
+     * branches, while that's so of any one. Once the folder has it (the branch merged or switched back to, whatever
+     * was written in the file since), the file goes by its last piece like any other: in the session's view, that
+     * compared exactly (where the folder's file is one of those commits' as it is: by whether it has that piece's
+     * lines); in a turn's, no mark.
+     */
+    private async markOf(folder: string, f: Listed, marks: "all" | "left", linked: Map<string, boolean>, made: ReadonlyMap<string, Buffer>): Promise<"changed" | "gone" | undefined> {
+        const since = await this.markAt(folder, f, marks, linked, made);
+        // A moved file is as the session left it while nothing is at its old name either: a file by that very name
+        // (not the new name in other letters, on a volume that doesn't tell them apart, nor a folder the move made).
+        if (since || f.from === undefined || marks !== "all" || !(await this.sinceOf(folder, f.from, undefined, linked).catch(() => undefined))) return since;
+        const parts = f.from.split("/");
+        for (let i = 0; i < parts.length; i++) {
+            const there = await readdir(join(folder, ...parts.slice(0, i)), { withFileTypes: true }).catch(() => []);
+            if (!there.some((e) => e.name === parts[i] && (i < parts.length - 1) === e.isDirectory())) return undefined;
+        }
+        return "changed";
+    }
+
+    private async markAt(folder: string, f: Listed, marks: "all" | "left", linked: Map<string, boolean>, made: ReadonlyMap<string, Buffer>): Promise<"changed" | "gone" | undefined> {
+        let held = false, same = false;
+        for (const piece of markedBy(f, marks)) {
+            const since = await this.sinceOf(folder, f.path, piece.now, linked, { raw: piece.raw, left: !!piece.at }).catch(() => undefined);
+            if (!since) same ||= !!piece.at;
+            else if (since === "changed" && piece.at && (await this.heldIn(folder, f.path, piece, made).catch(() => false))) held = true;
+            else return since;
+        }
+        const last = f.pieces.at(-1);
+        if (marks !== "all" || !last || (!held && !same)) return undefined;
+        // (One of those commits' file as it is: nothing was written in it since, and what's asked is whether it has
+        // what the session left in the folder.)
+        if (same) return last.at || !(await this.sinceOf(folder, f.path, last.now, linked, { raw: last.raw }).catch(() => undefined)) || (await this.heldIn(folder, f.path, last, made).catch(() => false)) ? undefined : "changed";
+        return this.sinceOf(folder, f.path, last.now, linked, { raw: last.raw, left: !!last.at }).catch(() => undefined);
+    }
+
+    /** Whether the file in `folder` has every line of a piece's change (holds), whatever line endings each has. */
+    private async heldIn(folder: string, path: string, piece: Piece, made: ReadonlyMap<string, Buffer>): Promise<boolean> {
+        const abs = join(folder, path);
+        const st = await lstat(abs).catch(() => undefined);
+        if (!st?.isFile() || st.size > MAX_DIFF_INPUT) return false;
+        const buf = (await readRegular(abs, MAX_SNAPSHOT_BYTES).catch(() => undefined))?.buf;
+        const side = piece.now ?? piece.old;
+        if (!buf || !side) return false;
+        // A change of the file's mode is there only while the folder's file has that mode.
+        if (piece.old && piece.now && piece.old.mode !== piece.now.mode && (st.mode & 0o111 ? "100755" : "100644") !== piece.now.mode) return false;
+        const there: Entry = { mode: side.mode, oid: blobId(buf, side.oid.length === 64 ? "sha256" : "sha1") };
+        // Asked once for the same three versions: a view read again reads the folder's file, and no more.
+        const key = `${piece.old?.oid ?? "-"} ${piece.now?.oid ?? "-"} ${there.oid}`;
+        let is = this.heldBefore.get(key);
+        if (is === undefined) {
+            let read = true;
+            // Line for line, whatever each version's line endings (a checkout may have added the folder's).
+            is = await this.holds(piece.old, piece.now, there, Date.now() + 5000, new Map([...made, [there.oid, buf]]), () => (read = false), true);
+            if (this.heldBefore.size >= 1024) this.heldBefore.delete(this.heldBefore.keys().next().value!);
+            if (read) this.heldBefore.set(key, is);
+        }
+        return is;
+    }
+    /** What `holds` said of a piece's two versions and a version of the folder's file (heldIn), by their ids. */
+    private heldBefore = new Map<string, boolean>();
+
+    /**
+     * `listed` drawn into `out`: one engine for the counts and the lines (render), each piece of a file compared by
+     * itself and the file's counts their sum. `marks`: which files are compared with `folder` as it is now (sinceOf,
+     * markedBy): every one (the session's view), or those with work left on a branch (a turn's).
+     */
+    private async renderListed(out: GitChangesInfo, all: Listed[], o: {
+        /** Where the objects are read; and the folder the files are in. */
+        root: string;
+        folder: string;
+        shown: (path: string) => string;
+        wanted?: string;
+        req: { ignoreWhitespace?: boolean; full?: boolean };
+        deadline: number;
+        made: ReadonlyMap<string, Buffer>;
+        /** Every version is one the answers kept: read from this session's own objects only, and one that's gone is said to be. */
+        own?: boolean;
+        missing: string;
+        marks: "all" | "left";
+        /** A file's old name, where it was renamed (another worktree's files). */
+        from?: ReadonlyMap<string, string>;
+        onMissing?: () => void;
+    }) {
+        const listed = o.wanted !== undefined ? all.filter((f) => o.shown(f.path) === o.wanted).slice(0, 1) : all.slice(0, 300);
+        out.more = o.wanted === undefined ? Math.max(0, all.length - listed.length) : 0;
+        const changeOf = (f: Listed, p: Piece | undefined): Change => {
+            const from = f.from ?? (f.pieces.length === 1 ? o.from?.get(f.path) : undefined);
+            const old = p?.old && { ...p.old }, now = p?.now && { ...p.now };
+            // `indexed`: both sides from what was kept, not the disk.
+            return { path: f.path, old, now, indexed: true, ...(from ? { from } : {}), change: !p ? "modified" : !old ? "added" : !now ? "deleted" : from ? "renamed" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified", ...(p ? {} : { note: f.note }), kind: (now ?? old)?.mode === "120000" ? "link" : undefined };
+        };
+        const flat = listed.flatMap((f) => (f.pieces.length ? f.pieces.map((p) => ({ f, c: changeOf(f, p) })) : [{ f, c: changeOf(f, undefined) }]));
+        const changes = flat.map((x) => x.c);
+        await this.sizes(changes, o.root, o.deadline);
+        for (const c of changes) for (const e of [c.old, c.now]) if (e && e.size === undefined && o.made.has(e.oid)) e.size = o.made.get(e.oid)!.length;
+        out.snapshotAvailable = true;
+        const drawn = await render(changes, {
+            root: o.folder, wt: new WorkTree(o.folder, this.algo, true, () => {}, o.deadline), shown: o.shown, single: o.wanted !== undefined, deadline: o.deadline,
+            eolOf: () => undefined, indexOid: () => undefined, diff: { ignoreWhitespace: o.req.ignoreWhitespace, full: o.req.full },
+            readBlobs: async (oids, until) => {
+                const found = new Map<string, Buffer>();
+                for (const oid of oids) if (o.made.has(oid)) found.set(oid, o.made.get(oid)!);
+                const rest = oids.filter((oid) => !found.has(oid));
+                for (const [oid, buf] of rest.length ? await blobs(o.root, rest, until, o.own ? this.env() : this.readEnv()) : []) if (blobId(buf, oid.length === 64 ? "sha256" : "sha1") === oid) found.set(oid, buf);
+                for (const c of changes) {
+                    if ([c.old, c.now].some((e) => e && (e.size ?? 0) <= MAX_DIFF_INPUT && oids.includes(e.oid) && !found.has(e.oid))) {
+                        c.note = o.missing;
+                        out.incomplete = true;
+                        o.onMissing?.();
+                    }
+                }
+                return found;
+            },
+        });
+        // A file's pieces as one: its lines one piece after the other, its counts their sum.
+        const turnsOf = (p: Piece) => {
+            const t = p.turns!;
+            const run = t.length > 1 && t.every((n, i) => i === 0 || n === t[i - 1]! + 1);
+            return t.length === 1 ? `Turn ${t[0]}` : `Turns ${run ? `${t[0]}–${t.at(-1)}` : t.join(", ")}`;
+        };
+        const labelOf = (f: Listed, p: Piece) => (p.turns && f.pieces.length > 1 ? `${turnsOf(p)}${p.on ? `, on ${p.on}` : ""}` : p.on ? `On ${p.on}` : "In the folder");
+        const files: GitFileDiff[] = [];
+        for (let i = 0; i < flat.length; ) {
+            const f = flat[i]!.f;
+            const n = Math.max(1, f.pieces.length);
+            const parts = drawn.slice(i, i + n);
+            i += n;
+            if (n === 1 && !f.pieces[0]?.on) {
+                files.push(parts[0]!);
+                continue;
+            }
+            // One piece not drawn (the reply's budget): the file is asked for by itself, whole.
+            const later = parts.some((d) => d.deferred);
+            const first = f.pieces[0]!, last = f.pieces.at(-1)!;
+            const { lines: _, at: __, note: ___, truncated: ____, ...head } = parts[0]!;
+            files.push({
+                ...head,
+                status: !first.old ? "added" : !last.now ? "deleted" : "modified",
+                change: !first.old ? "added" : !last.now ? "deleted" : "modified",
+                added: parts.reduce((s, d) => s + d.added, 0),
+                removed: parts.reduce((s, d) => s + d.removed, 0),
+                hunks: later ? [] : parts.flatMap((d) => d.hunks),
+                ...(later ? { deferred: true } : {}),
+                ...(parts.some((d) => d.truncated) ? { truncated: true } : {}),
+                pieces: parts.map((d, k) => ({ label: labelOf(f, f.pieces[k]!), hunks: later ? 0 : d.hunks.length, added: d.added, removed: d.removed, ...(d.note ? { note: d.note } : {}) })),
+                ...(f.between ? { between: true } : {}),
+            });
+        }
+        // Against the folder as it is now.
+        const linked = new Map<string, boolean>();
+        await Promise.all(listed.map(async (f, i) => {
+            if (files[i]!.note === o.missing) return;
+            const since = await this.markOf(o.folder, f, o.marks, linked, o.made);
+            if (since) files[i]!.since = since;
+        }));
+        out.files = files;
+        out.added = out.files.reduce((n, f) => n + f.added, 0);
+        out.removed = out.files.reduce((n, f) => n + f.removed, 0);
+    }
+
+    /** The notes a turn's answer carries: what may be in it that isn't its own. */
+    private ownNotes(owns: readonly TurnOwn[], unread: boolean): string[] {
+        const conflicts = [...new Set(owns.flatMap((o) => o.conflicts ?? []))];
+        return [
+            ...(conflicts.length === 1 ? [`May include merged-in lines in ${conflicts[0]}.`] : conflicts.length > 1 ? [`May include merged-in lines in ${conflicts.length} files.`] : []),
+            ...(owns.some((o) => o.ambiguous) ? ["May include changes from a reset."] : []),
+            ...(unread ? [NOTE_UNREAD] : []),
+        ];
+    }
+
     private async collect(req: { scope: GitScope; turnId?: number; path?: string; ignoreWhitespace?: boolean; full?: boolean }): Promise<GitChangesInfo> {
         // A turn's closing capture may still be under way.
         await this.settled();
@@ -3194,36 +4794,15 @@ export class TurnSnapshots {
         if (!turn.end) { out.notes!.push("The turn is still running, or ended without a closing snapshot."); return out; }
         const deadline = Date.now() + 20_000;
         try {
-            // Its own work, as the session view counts it (turnWork): not others' edits in its folder meanwhile, nor what a
-            // merge, pull or checkout brought in. Others' edits only, when what it changed wasn't recorded.
-            const theirs = new Set(turn.notOurs ?? []);
-            const own = turn.changed ? new Set((await this.turnWork(turn)).own) : undefined;
-            const all = (await this.compare(turn, deadline)).filter((c) => (own ? own.has(c.path) : !theirs.has(c.path)));
-            await this.sizes(all, turn.start.root ?? this.cwd, deadline);
-            out.snapshotAvailable = true;
-            const root = turn.start.root ?? this.cwd;
-            const here = canonical(this.cwd);
+            if (!turn.start.tree || !turn.end.tree) throw new Error("This turn has an incomplete snapshot with no tree.");
+            await this.ensureLocated(deadline);
+            const a = await this.answer(turn, deadline);
+            const setAside = setAsideLine(a.own.aside ?? []);
+            if (setAside) out.setAside = setAside;
+            out.notes!.push(...this.ownNotes([a.own], !!a.unread));
+            const root = turn.start.root ?? this.cwd, here = canonical(this.cwd);
             const shown = (path: string) => relative(here, join(root, path)) || ".";
-            const wanted = req.path && isAbsolute(req.path) ? relative(here, req.path) : req.path;
-            const listed = wanted !== undefined ? all.filter((c) => shown(c.path) === wanted).slice(0, 1) : all.slice(0, 300);
-            out.more = wanted === undefined ? Math.max(0, all.length - listed.length) : 0;
-            out.files = await render(listed, {
-                root, wt: new WorkTree(root, this.algo, true, () => {}, deadline), shown, single: wanted !== undefined, deadline,
-                eolOf: () => undefined, indexOid: () => undefined, diff: { ignoreWhitespace: req.ignoreWhitespace, full: req.full },
-                readBlobs: async (oids, until) => {
-                    const found = await blobs(root, oids, until, this.env());
-                    for (const [oid, buf] of found) if (blobId(buf, oid.length === 64 ? "sha256" : "sha1") !== oid) found.delete(oid);
-                    for (const c of listed) {
-                        if ([c.old, c.now].some((e) => e && (e.size ?? 0) <= MAX_DIFF_INPUT && oids.includes(e.oid) && !found.has(e.oid))) {
-                            c.note = "Snapshot object is missing; this turn is incomplete.";
-                            out.incomplete = true;
-                        }
-                    }
-                    return found;
-                },
-            });
-            out.added = out.files.reduce((n, f) => n + f.added, 0);
-            out.removed = out.files.reduce((n, f) => n + f.removed, 0);
+            await this.renderListed(out, await this.renamed(this.turnListed(a.own), root, a.made, deadline), { root, folder: root, shown, wanted: req.path && isAbsolute(req.path) ? relative(here, req.path) : req.path, req, deadline, made: a.made ?? new Map(), own: !a.made, missing: "Snapshot object is missing; this turn is incomplete.", marks: "left" });
         } catch (e) {
             out.incomplete = true;
             out.notes!.push((e as Error).message);
@@ -3232,14 +4811,14 @@ export class TurnSnapshots {
         return out;
     }
 
-    /** The session view's last answers (newest last), by the captures they compare: those never change once recorded. */
-    private spans = new Map<string, GitChangesInfo>();
+    /** The session's view as last drawn (newest last), by what it's made of; the folder is compared again each time. */
+    private drawn = new Map<string, { out: GitChangesInfo; listed: Listed[] }>();
 
     /**
-     * The session's view: what changed during its turns, whoever changed it then, each file from the first shown turn's
-     * start to the last finished one's end (committed or not; changed and changed back is unchanged). What changed only
-     * between turns (a pull, a checkout) isn't listed, unless a turn of it has no record of what it changed. A turn whose
-     * capture has no tree there is passed over for the next (or the one before), and the answer says it's incomplete.
+     * The session's view: what its turns wrote, as recorded. Its finished turns' own answers, combined in order (fold):
+     * so it adds up to what their cards say, lists no file that no turn's answer lists, and stays as it is whatever is
+     * done to the folder between turns. Each file is then compared with the folder as it is now, and marked where the
+     * two differ (GitFileDiff.since).
      */
     private async collectSession(req: { path?: string; ignoreWhitespace?: boolean; full?: boolean }, turns: SnapshotTurn[]): Promise<GitChangesInfo> {
         const out: GitChangesInfo = { repo: true, scope: "session", files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, turns: turns.map(({ id, prompt, startedAt, endedAt }) => ({ id, prompt, startedAt, endedAt })), snapshotAvailable: false, notes: [] };
@@ -3250,95 +4829,100 @@ export class TurnSnapshots {
             out.notes!.push("No turn of this session has finished with a snapshot yet.");
             return out;
         }
-        const nth = (t: SnapshotTurn) => `turn ${turns.indexOf(t) + 1}`;
-        const last = ended.at(-1)!;
-        const from = turns.find((t) => t.start.tree && t.id <= last.id);
-        const to = from && [...ended].reverse().find((t) => t.end!.tree && t.id >= from.id);
-        if (!from || !to) {
+        const nth = (t: SnapshotTurn) => turns.indexOf(t) + 1;
+        // A turn with no capture at one end has no answer, and one cut off before its end none either (not the one
+        // that's running): nothing of theirs is listed, and the view says which.
+        const without = turns.filter((t) => (t.end ? !t.start.tree || !t.end.tree : t.id !== this.active?.id)).map(nth);
+        const whole = ended.filter((t) => t.start.tree && t.end!.tree);
+        if (!whole.length) {
             out.incomplete = true;
             out.notes!.push("No turn of this session has a complete snapshot to compare.", ...(this.failure ? [this.failure] : []));
             return out;
         }
-        const start = from.start, end = to.end!;
-        out.incomplete = start.incomplete || end.incomplete || !!this.failure || from !== turns[0] || to !== last;
-        if (from !== turns[0]) out.notes!.push(`The first turn's snapshot is incomplete: this starts at ${nth(from)}.`);
-        if (to !== last) out.notes!.push(`The last finished turn's snapshot is incomplete: this ends at ${nth(to)}.`);
-        out.notes!.push(...start.notes, ...end.notes, ...(this.failure ? [this.failure] : []));
-        const omissions = Object.entries({ ...start.skipped, ...end.skipped });
+        const root = whole[0]!.start.root ?? this.cwd;
+        const here = canonical(this.cwd);
+        const shown = (path: string) => relative(here, join(root, path)) || ".";
+        const wanted = req.path && isAbsolute(req.path) ? relative(here, req.path) : req.path;
+        // Each turn's own answer has a budget of its own: a session from before answers were kept works them all out once.
+        const until = Date.now() + 60_000;
+        const parts: { n: number; id: number; own: TurnOwn }[] = [];
+        const made = new Map<string, Buffer>();
+        const errors: string[] = [];
+        let unread = false, kept = true;
+        for (const t of whole) {
+            try {
+                if (Date.now() >= until) throw new Error("Looking for changes took too long in this folder.");
+                const a = await this.answer(t, Math.min(until, Date.now() + 20_000));
+                parts.push({ n: nth(t), id: t.id, own: a.own });
+                for (const [oid, buf] of a.made ?? []) made.set(oid, buf);
+                if (a.unread) unread = true;
+                if (!t.own) kept = false;
+            } catch (e) {
+                without.push(nth(t));
+                errors.push((e as Error).message.replace("this turn is incomplete", "this view is incomplete"));
+            }
+        }
+        without.sort((a, b) => a - b);
+        out.incomplete = whole.some((t) => t.start.incomplete || t.end!.incomplete) || !!this.failure || without.length > 0;
+        if (without.length) out.notes!.push(`${without.length === 1 ? `Turn ${without[0]} has` : `Turns ${without.join(", ")} have`} no complete snapshot: not listed.`);
+        // What a turn said of a merge or rebase it left stopped is settled once a later one ended it and tells its files (TurnOwn.over).
+        const told = overridden(parts.map((p) => ({ id: p.id, over: p.own.over })));
+        const settled = new Set([...told.by].filter((i) => parts[i]!.own.over!.whole).flatMap((i) => { const from = parts.findIndex((p) => p.id === parts[i]!.own.over!.since); return parts.slice(from, i).map((p) => p.id); }));
+        const stops: string[] = [NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE];
+        // (A conflict it named is no longer one once a later turn ended that merge or rebase, however its files are told.)
+        // Nor once the last turn ended with none of its files in conflict any more (settled by hand, say).
+        const over = new Set(whole.flatMap((t) => (t.concludes ? whole.filter((u) => u.id >= t.concludes!.since && u.id < t.id).map((u) => u.id) : [])));
+        const last = whole.at(-1), stuck = new Set(last?.stuck?.paths);
+        const gone = (t: SnapshotTurn) => over.has(t.id) || (t !== last && !t.stuck?.paths.some((p) => stuck.has(p)));
+        out.notes!.push(...whole.flatMap((t) => [...t.start.notes, ...t.end!.notes.filter((n) => !(settled.has(t.id) && stops.includes(n)) && !(isConflictNote(n) && gone(t)))]), ...(this.failure ? [this.failure] : []), ...errors);
+        const omissions = Object.entries(Object.assign({}, ...whole.flatMap((t) => [t.start.skipped, t.end!.skipped])) as Record<string, string>);
         for (const [path, reason] of omissions.slice(0, 20)) out.notes!.push(`Not captured: ${path}: ${reason}`);
         if (omissions.length > 20) out.notes!.push(`${omissions.length - 20} other paths were not captured.`);
+        // (The moves of a merge or rebase that ran through several turns: as one turn that did it all would say them.)
+        const setAside = setAsideLine(parts.flatMap((p, i) => (told.moves[i] === undefined ? (p.own.aside ?? []) : told.moves[i] === i ? p.own.over!.aside! : [])));
+        if (setAside) out.setAside = setAside;
+        // (What a turn said of a file that's told over several turns instead goes with it: what that telling says stands.)
+        out.notes!.push(...this.ownNotes(parts.map((p, i) => (told.cut[i] ? { ...p.own, conflicts: [...(p.own.conflicts ?? []).filter((c) => !told.cut[i]!.has(c)), ...(told.by.has(i) ? (p.own.over!.conflicts ?? []) : [])] } : p.own)), unread));
         out.notes = [...new Set(out.notes)];
-        // The list (not one file's diff) asked again with nothing new recorded: the last answer, read again for nothing.
-        const key = req.path === undefined ? JSON.stringify([turns[0]!.id, last.id, from.id, start.tree, to.id, end.tree, !!req.ignoreWhitespace, !!req.full, this.failure ?? null]) : undefined;
-        const kept = key !== undefined ? this.spans.get(key) : undefined;
-        if (kept) return { ...kept, turns: out.turns };
-        const deadline = Date.now() + 20_000;
-        let whole = true;
+        const deadline = Math.max(until, Date.now() + 20_000);
+        const key = JSON.stringify([parts.map((p) => [p.n, whole.find((t) => nth(t) === p.n)!.id]), without, !!req.ignoreWhitespace, !!req.full, wanted ?? null, this.failure ?? null]);
+        const had = wanted === undefined ? this.drawn.get(key) : undefined;
+        let fine = kept && !unread;
         try {
-            // Nothing captured in this process yet (the server restarted): where the repository is, as a capture asks it,
-            // so a version only it has (one from between turns) is read from there too (readEnv), in its object format.
-            let where = this.located();
-            if (!where) {
-                const top = await git(this.cwd, ["rev-parse", "--show-toplevel", "--show-object-format"], { deadline, privateEnv: { GIT_NO_REPLACE_OBJECTS: "1" } });
-                if (top.code === 0) {
-                    // The format is the last line: a folder's name can hold a newline.
-                    const asked = top.out.toString().replace(/\n$/, "");
-                    const cut = asked.lastIndexOf("\n");
-                    where = this.locate(asked.slice(0, cut), asked.slice(cut + 1).trim() === "sha256" ? "sha256" : "sha1");
+            await this.ensureLocated(deadline);
+            const asked = this.unanswered;
+            const listed = had?.listed ?? (await this.renamed(await this.fold(parts.map((p) => ({ n: p.n, id: p.id, files: p.own.files, left: p.own.left, over: p.own.over })), deadline, made), root, made, deadline));
+            if (this.unanswered !== asked) fine = false;
+            if (had) {
+                // Drawn before from the same answers: only the folder is looked at again.
+                Object.assign(out, { files: had.out.files.map((f) => { const { since: _, ...rest } = f; return rest; }), added: had.out.added, removed: had.out.removed, more: had.out.more, snapshotAvailable: true });
+                await this.markSince(out.files, listed, root, shown, deadline);
+            } else {
+                await this.renderListed(out, listed, { root, folder: root, shown, wanted, req, deadline, made, own: kept, missing: "Snapshot object is missing.", marks: "all", onMissing: () => { fine = false; } });
+                if (wanted === undefined && fine) {
+                    this.drawn.delete(key);
+                    this.drawn.set(key, { out: { ...out, files: out.files.map((f) => ({ ...f })) }, listed });
+                    // Two: with whitespace shown and without.
+                    if (this.drawn.size > 2) this.drawn.delete(this.drawn.keys().next().value!);
                 }
             }
-            // Known from another session's capture too, before this one has taken any.
-            if (where) this.algo = where.algo;
-            // A turn's comparison reads only its two captures: here, the first's start and the last's end.
-            const differs = await this.compare({ ...from, end }, deadline);
-            // Only what its turns changed (finish: repository-relative, as compare's), when each of them recorded that.
-            const during = ended.filter((t) => t.id >= from.id && t.id <= to.id);
-            // Not what other sessions' edits wrote meanwhile (notOurs), nor what merges brought in: each turn's own (turnWork).
-            const own = await Promise.all(during.map(async (t) => (await this.turnWork(t)).own));
-            const changed = during.every((t) => t.changed) ? new Set(own.flat()) : undefined;
-            const all = changed ? differs.filter((c) => changed.has(c.path)) : differs;
-            if (!changed) {
-                out.incomplete = true;
-                out.notes!.push("A turn's changes weren't recorded: files changed between turns may be listed.");
-            }
-            const root = start.root ?? this.cwd;
-            await this.sizes(all, root, deadline);
-            out.snapshotAvailable = true;
-            const here = canonical(this.cwd);
-            const shown = (path: string) => relative(here, join(root, path)) || ".";
-            const wanted = req.path && isAbsolute(req.path) ? relative(here, req.path) : req.path;
-            const listed = wanted !== undefined ? all.filter((c) => shown(c.path) === wanted).slice(0, 1) : all.slice(0, 300);
-            out.more = wanted === undefined ? Math.max(0, all.length - listed.length) : 0;
-            out.files = await render(listed, {
-                root, wt: new WorkTree(root, this.algo, true, () => {}, deadline), shown, single: wanted !== undefined, deadline,
-                eolOf: () => undefined, indexOid: () => undefined, diff: { ignoreWhitespace: req.ignoreWhitespace, full: req.full },
-                readBlobs: async (oids, until) => {
-                    // A version from between turns (yours, say) may be only the repository's, as the trees' may: read from there too, checked by id.
-                    const found = await blobs(root, oids, until, this.readEnv());
-                    for (const [oid, buf] of found) if (blobId(buf, oid.length === 64 ? "sha256" : "sha1") !== oid) found.delete(oid);
-                    for (const c of listed) {
-                        if ([c.old, c.now].some((e) => e && (e.size ?? 0) <= MAX_DIFF_INPUT && oids.includes(e.oid) && !found.has(e.oid))) {
-                            c.note = "Snapshot object is missing.";
-                            out.incomplete = true;
-                            whole = false;
-                        }
-                    }
-                    return found;
-                },
-            });
-            out.added = out.files.reduce((n, f) => n + f.added, 0);
-            out.removed = out.files.reduce((n, f) => n + f.removed, 0);
         } catch (e) {
-            whole = false;
             out.incomplete = true;
             out.notes!.push((e as Error).message.replace("this turn is incomplete", "this view is incomplete"));
         }
-        if (key !== undefined && whole) {
-            this.spans.delete(key);
-            this.spans.set(key, out);
-            // Two: with whitespace shown and without.
-            if (this.spans.size > 2) this.spans.delete(this.spans.keys().next().value!);
-        }
+        out.notes = [...new Set(out.notes)];
         return out;
+    }
+
+    /** `files` (a session's view drawn before, in `listed`'s order) compared with the folder as it is now (sinceOf). */
+    private async markSince(files: GitFileDiff[], listed: readonly Listed[], folder: string, shown: (path: string) => string, deadline: number) {
+        void deadline;
+        const by = new Map(files.map((f) => [f.path, f]));
+        const linked = new Map<string, boolean>();
+        await Promise.all(listed.slice(0, 300).map(async (l) => {
+            const f = by.get(shown(l.path));
+            const since = f ? await this.markOf(folder, l, "all", linked, new Map()) : undefined;
+            if (since) f!.since = since;
+        }));
     }
 }

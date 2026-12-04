@@ -406,6 +406,24 @@ test("a group's sub-agents card follows its rows", () => {
     } finally { h.dispose(); }
 });
 
+test("several sub-agents are a row like a call's: icon, what they did, only what that doesn't say, how long", () => {
+    const run = (id: string, status: string, endedAt?: number) => ({ id, status, startedAt: 1000, endedAt, blocks: [] });
+    const h = setup([{ ...tool("x", "ok"), agent: true }, { ...tool("y", "ok"), agent: true }], true, [run("x", "done", 3000), run("y", "done", 2000)]);
+    try {
+        const head = () => all(h.root).find((n) => has(n, "ag-head"))!;
+        // The parts a call's row has, so each sits where theirs do (remix-conversation.css .agent-row).
+        expect(has(head(), "tool-line")).toBe(true);
+        expect(["tool-icon", "tool-verb", "tool-meta"].map((c) => all(head()).some((n) => has(n, c)))).toEqual([true, true, true]);
+        expect(text(head())).toBe("Ran 2 sub-agents 2s");
+        h.setView("agents", 1, { status: "running", endedAt: undefined });
+        expect(text(head())).toBe("Running 2 sub-agents 1 done · 1s");
+        h.setView("agents", 1, { status: "waiting" });
+        expect(text(head())).toBe("Running 2 sub-agents 1 needs you · 1 done · 1s");
+        h.setView("agents", 1, { status: "failed", endedAt: 2000 });
+        expect(text(head())).toBe("Ran 2 sub-agents 1 failed · 2s");
+    } finally { h.dispose(); }
+});
+
 test("commands and edits are cards of their own, kept through output, completion and the next call", async () => {
     const h = setup([tool("read", "ok"), command("cmd")], false);
     try {

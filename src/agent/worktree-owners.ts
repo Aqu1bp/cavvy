@@ -2,7 +2,7 @@
 // worktree it made is its own: the header, the side panel and the diff reader count its branch, and a turn's card
 // lists only those (docs/git.md). Read from git's own folder for them (<common git dir>/worktrees): no git is run.
 
-import { lstat, readdir, realpath } from "fs/promises";
+import { lstat, readdir, realpath, rename, rm, writeFile } from "fs/promises";
 import { basename, dirname, join, resolve } from "path";
 import { readRegular } from "../server/git-changes";
 
@@ -22,6 +22,8 @@ export interface CallWindow {
     start: number;
     end: number;
     text: () => string;
+    /** Its input alone, where that's known apart from what it gave back: what it asked for, not what it was told. */
+    asked?: () => string;
 }
 
 /**
@@ -265,9 +267,57 @@ async function mainTips(common: string): Promise<Set<string>> {
 
 /** Of `made`, the worktrees one of `calls` made: made while it ran, and named by it (namesWorktree). */
 export function madeBy(made: readonly MadeWorktree[], calls: readonly CallWindow[]): MadeWorktree[] {
+    return madeByHow(made, calls).map((m) => m.made);
+}
+
+/**
+ * How much a call says its session made a worktree that appeared while it ran, weakest first:
+ * 1, it only printed its name (a script that makes one does);
+ * 2, it asked for it by name;
+ * 3, it asked git to add it (`git worktree add` at its folder, or on its new branch), or Cavvy made it for the session.
+ * A call that listed the worktrees and didn't ask for this one made none: `git worktree list` prints one another
+ * session is making.
+ */
+export type MadeRank = 1 | 2 | 3;
+const LISTS = /\bworktree\s+list\b/;
+
+/** `asked` (a call's input) has git add the worktree: `worktree add [options] <its folder>`, or `-b <its branch>`. */
+function addsWorktree(asked: string, w: Pick<MadeWorktree, "path" | "branch">): boolean {
+    // Each `worktree add`, to where its command ends; its words, quotes and a JSON string's escapes apart.
+    for (const m of asked.matchAll(/\bworktree\s+add\b([^;&|\n]*)/g)) {
+        const words = m[1]!.split(/[\s'"`\\]+/).filter(Boolean);
+        for (let i = 0; i < words.length; i++) {
+            const word = words[i]!;
+            if (word === "-b" || word === "-B") {
+                if (w.branch && words[i + 1] === w.branch) return true;
+                i++;
+            } else if (word === "--reason") i++;
+            else if (!word.startsWith("-")) {
+                // The folder: what follows it is the commit to start from.
+                if (namesWorktree(word, { path: w.path })) return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+/** madeBy, with how much its calls say so (MadeRank): the most any of them does. */
+export function madeByHow(made: readonly MadeWorktree[], calls: readonly CallWindow[]): { made: MadeWorktree; rank: MadeRank }[] {
     const texts = new Map<CallWindow, string>();
     const text = (c: CallWindow) => texts.get(c) ?? (texts.set(c, c.text()), texts.get(c)!);
-    return made.filter((w) => calls.some((c) => w.at >= c.start - MADE_SLACK_MS && w.at <= c.end + MADE_SLACK_MS && namesWorktree(text(c), w)));
+    const out: { made: MadeWorktree; rank: MadeRank }[] = [];
+    for (const w of made) {
+        let rank: MadeRank | undefined;
+        for (const c of calls) {
+            if (w.at < c.start - MADE_SLACK_MS || w.at > c.end + MADE_SLACK_MS || !namesWorktree(text(c), w)) continue;
+            const asked = c.asked?.();
+            const how: MadeRank | undefined = asked === undefined ? 1 : addsWorktree(asked, w) ? 3 : namesWorktree(asked, w) ? 2 : LISTS.test(asked) ? undefined : 1;
+            if (how !== undefined && (rank === undefined || how > rank)) rank = how;
+        }
+        if (rank !== undefined) out.push({ made: w, rank });
+    }
+    return out;
 }
 
 /** A call's input and what it gave back, as text to look for a worktree's name in. */
@@ -279,6 +329,52 @@ export function callText(input: unknown, output: string | undefined): string {
         // Not JSON: its output only.
     }
     return `${i}\n${output ?? ""}`;
+}
+
+/** In a worktree's own entry: the session that made it (claim). It goes with the entry, so a worktree made again there is nobody's yet. */
+const MADE_BY = "cavvy-session";
+const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
+/** The folder a session's file is kept in, by its name alone (config/paths.ts projectStateDir). */
+const KEPT_IN = /^[A-Za-z0-9-]{1,120}$/;
+
+/**
+ * Notes that session `id` made the worktree whose entry is `gitDir`, for other sessions to know it isn't theirs
+ * (madeBySession), with how much its calls say so (`rank`). The first to make it keeps it, but gives way to one whose
+ * calls say more. Whether the note is this session's now, written by this call. `keptIn`: the folder its file is kept
+ * in, by name, for whoever reads the note to tell whether the session is still there with one look.
+ */
+export async function claim(gitDir: string, id: string, rank: MadeRank = 3, keptIn?: string): Promise<boolean> {
+    if (!SESSION_ID.test(id)) return false;
+    const file = join(gitDir, MADE_BY), line = `${id} ${rank}${keptIn !== undefined && KEPT_IN.test(keptIn) ? ` ${keptIn}` : ""}\n`;
+    let had = await madeBySession(gitDir);
+    if (!had) {
+        // Written only where there's none (a link there isn't followed).
+        if (await writeFile(file, line, { flag: "wx", mode: 0o600 }).then(() => true, () => false)) return true;
+        // Another's landed since this one looked: it keeps it, unless this one's calls say more.
+        had = await madeBySession(gitDir);
+        if (!had) return false;
+    }
+    if (had.rank >= rank) return false;
+    // Put in its place whole: never half written, and not through a link left there.
+    const next = `${file}.${process.pid}.${Date.now()}`;
+    try {
+        await writeFile(next, line, { flag: "wx", mode: 0o600 });
+        await rename(next, file);
+        return true;
+    } catch {
+        await rm(next, { force: true }).catch(() => undefined);
+        return false;
+    }
+}
+
+/**
+ * The session noted as having made the worktree (claim), how much its calls said so, and the folder its file is kept
+ * in where the note names one; undefined when none is.
+ */
+export async function madeBySession(gitDir: string): Promise<{ id: string; rank: MadeRank; keptIn?: string } | undefined> {
+    const m = /^(\S+)(?: ([1-3])(?: (\S+))?)?$/.exec((await small(join(gitDir, MADE_BY)).catch(() => "")).trim());
+    if (!m || !SESSION_ID.test(m[1]!)) return undefined;
+    return { id: m[1]!, rank: m[2] === undefined ? 3 : (Number(m[2]) as MadeRank), ...(m[3] !== undefined && KEPT_IN.test(m[3]) ? { keptIn: m[3] } : {}) };
 }
 
 /** `path` is one of `owned` (worktrees' folders as made): as named, or the same folder (sameFolder's test). */

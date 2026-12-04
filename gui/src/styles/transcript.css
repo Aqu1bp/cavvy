@@ -2140,6 +2140,7 @@
 }
 
 .chg-sub {
+    white-space: nowrap;
     color: var(--fg-3);
     font-size: 0.857rem;
     font-variant-numeric: tabular-nums;

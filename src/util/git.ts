@@ -81,30 +81,33 @@ const killGroup = (pgid: number) => {
 /** Kills every async git call still running (the process is ending). */
 export function killGitGroups() {
     for (const pgid of liveGroups) killGroup(pgid);
-    untrack();
+    liveGroups.clear();
 }
+/**
+ * The handlers go on with the first async git call and stay on: Bun drops a signal that has arrived but not yet
+ * reached a listener when the last listener comes off, so taking them off as the last call ends could lose a stop.
+ * They don't keep the process alive, and with no one else listening they end it as it would have ended without them.
+ */
+let listening = false;
 const onSigint = () => onSignal("SIGINT");
 const onSigterm = () => onSignal("SIGTERM");
 function onSignal(sig: NodeJS.Signals) {
     killGitGroups();
+    if (process.listenerCount(sig) > 1) return;
     // No one else handles it: it ends the process, as it would have without this handler.
-    if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
+    process.off(sig, sig === "SIGINT" ? onSigint : onSigterm);
+    process.kill(process.pid, sig);
 }
-function track(pgid: number) {
-    if (!liveGroups.size) {
-        process.on("exit", killGitGroups);
-        process.on("SIGINT", onSigint);
-        process.on("SIGTERM", onSigterm);
-    }
-    liveGroups.add(pgid);
-}
-function untrack(pgid?: number) {
-    if (pgid === undefined) liveGroups.clear();
-    else liveGroups.delete(pgid);
-    if (liveGroups.size) return;
-    process.off("exit", killGitGroups);
-    process.off("SIGINT", onSigint);
-    process.off("SIGTERM", onSigterm);
+/**
+ * Called before git starts, not after: the handlers run on the event loop, so a signal that comes as git starts is
+ * handled once its group is recorded. Not yet listening, the signal would end Cavvy and leave git running.
+ */
+function listen() {
+    if (listening) return;
+    listening = true;
+    process.on("exit", killGitGroups);
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
 }
 
 /**
@@ -115,13 +118,14 @@ function untrack(pgid?: number) {
 export async function gitAsync(cwd: string, args: string[], o: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<string | undefined> {
     if (o.signal?.aborted) return undefined;
     let p: Bun.Subprocess<"ignore", "pipe", "ignore">;
+    listen();
     try {
         const { argv, env } = gitCall(args);
         p = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", env, detached: true });
     } catch {
         return undefined;
     }
-    track(p.pid);
+    liveGroups.add(p.pid);
     const reader = p.stdout.getReader();
     const read = async () => {
         const chunks: Uint8Array[] = [];
@@ -145,7 +149,7 @@ export async function gitAsync(cwd: string, args: string[], o: { timeoutMs?: num
     } finally {
         endDeadline();
         if (stop) o.signal?.removeEventListener("abort", stop);
-        untrack(p.pid);
+        liveGroups.delete(p.pid);
         void reader.cancel().catch(() => undefined);
     }
 }
