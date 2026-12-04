@@ -316,6 +316,22 @@ export function Files(p: {
     let scroller!: HTMLDivElement;
     let listEl!: HTMLDivElement;
     onMount(() => stack.attach(scroller, listEl));
+    // Scrolled by hand (the wheel, a touch, the keys that scroll, the scrollbar): the list follows the view again.
+    onMount(() => {
+        const byHand = () => void (wentTo = undefined);
+        const keys = (e: KeyboardEvent) => /^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key) && byHand();
+        const bar = (e: PointerEvent) => e.target === scroller && byHand();
+        scroller.addEventListener("wheel", byHand, { passive: true });
+        scroller.addEventListener("touchmove", byHand, { passive: true });
+        scroller.addEventListener("keydown", keys);
+        scroller.addEventListener("pointerdown", bar);
+        onCleanup(() => {
+            scroller.removeEventListener("wheel", byHand);
+            scroller.removeEventListener("touchmove", byHand);
+            scroller.removeEventListener("keydown", keys);
+            scroller.removeEventListener("pointerdown", bar);
+        });
+    });
     onCleanup(() => stack.detach());
     const sameKeys = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((k, i) => k === b[i]);
     const keys = createMemo(() => files().map(fileKey), [], { equals: sameKeys });
@@ -338,8 +354,15 @@ export function Files(p: {
     );
     const [flash, setFlash] = createSignal<{ k: string; n: number }>();
     const [current, setCurrent] = createSignal<string>();
+    /**
+     * The file last gone to (a guide's stop, J and K, a thread's or the list's link), until the view is scrolled by
+     * hand: the list marks it, not the file at the view's top. A file near the end can't reach the top, and a line
+     * brought to the middle leaves the file before it there; the scrolling that goes to it says nothing of either.
+     */
+    let wentTo: string | undefined;
     /** The file at the top of the view: the list marks it, and J, K and V start from it. */
     const noteCurrent = () => {
+        if (wentTo !== undefined) return;
         const path = stack.top()?.getAttribute("aria-label");
         const f = path ? files().find((x) => x.path === path) : undefined;
         setCurrent(f ? fileKey(f) : keys()[0]);
@@ -363,6 +386,8 @@ export function Files(p: {
         setFold([k], false);
         const i = keys().indexOf(k);
         if (i < 0) return;
+        wentTo = k;
+        setCurrent(k);
         if (i >= made()) setMade(i + 1);
         let tries = 0;
         let there = false;
@@ -397,6 +422,7 @@ export function Files(p: {
     createEffect(
         on([() => got.latest?.of, () => p.jump?.n, () => keys().length > 0], ([of], was) => {
             if (!was || of !== was[0]) {
+                wentTo = undefined;
                 setMarks({});
                 setClosed(new Set(files().filter((f) => f.viewed === "viewed").map(fileKey)));
                 setMade(0);
