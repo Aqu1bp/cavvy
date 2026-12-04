@@ -5,6 +5,9 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { CliSessionInfo, CliSourceInfo, PlanLimits } from "../src/server/protocol";
 import { componentCode, elements, type Element } from "./gui-component-harness";
+import { libImports } from "./helpers/gui-imports";
+// What ComposerMeter.tsx imports from gui/src/lib, by the names it uses; what a test passes stands in for it.
+const meterLibs = await libImports(new URL("../gui/src/components/ComposerMeter.tsx", import.meta.url), ["../lib/platform", "../lib/clock"]);
 import { ago } from "../gui/src/lib/format";
 import { limitAlternatives, limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, refModel, resolvedOn, servedKey, windowLine } from "../gui/src/lib/limits";
 
@@ -419,6 +422,7 @@ function meter(home: boolean, used?: number, sessionId?: string, o: { windows?: 
     const noon = new Date().setHours(12, 0, 0, 0);
     const planLimitKey = (p: string, a = "default") => JSON.stringify([p, a]);
     const ComposerMeter = componentCode("ComposerMeter", {
+        ...meterLibs,
         node, Show, For, createSignal, React: { Fragment: "Fragment" },
         createEffect: stub, createMemo: (f: () => unknown) => f, createUniqueId: () => "u", on: stub, onCleanup: stub,
         planLimitKey,

@@ -14,6 +14,7 @@ import { prefs, setPrefs } from "../state/prefs";
 import { agentFocus, gitModule, homeHeld, terminalOpen, setTerminalOpen, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
 import { copyText, isDesktop, machine, os } from "../lib/platform";
 import { basename, plural, tildify } from "../lib/format";
+import { busyNotIdle } from "../lib/session-status";
 import { asking, inFront, needsLine, needsPlace, needsYou } from "../lib/rail";
 import { Menu } from "./ui/Menu";
 import { RunSwitcher } from "./RunSwitcher";
@@ -368,7 +369,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                                         icon: Minimize2,
                                         label: "Compact conversation",
                                         // An idle compaction gives way to the user's own.
-                                        disabled: s().busy && !s().activity?.idle,
+                                        disabled: busyNotIdle(s()),
                                         run: () => void (close(), rpc.call("session.compact", { id: s().id }).catch(reportError)),
                                     },
                                     { icon: Search, label: "Find in conversation", kbd: "app:find", run: () => void (close(), openFind()) },

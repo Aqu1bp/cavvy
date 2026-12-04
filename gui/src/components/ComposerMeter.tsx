@@ -7,6 +7,7 @@ import { now } from "../lib/clock";
 import { limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn } from "../lib/limits";
 import { contextView } from "../lib/context";
 import { tokens } from "../lib/format";
+import { busyNotIdle } from "../lib/session-status";
 import { Popover } from "./ui/Popover";
 /** `home`: a new session's composer, which shows the limit pill (nearLimit) in place of the ring. */
 export function ComposerMeter(p: { provider?: string; sessionId?: string; home?: boolean; /** A side chat: nothing until there's a figure (no lone "Context"). */ aside?: boolean; /** The model a turn would use (Home's chosen one): a model's limit counts only for the models it covers. */ model?: { id: string; resolvedModel?: string; resolvedFor?: string } }) {
@@ -61,7 +62,7 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
         if (cli()) return v.early ? `${providerInfo()?.name ?? "The CLI"} compacts at ${tokens(v.full!)}, your setting.${whole}` : `${providerInfo()?.name ?? "The CLI"} decides when to compact.${whole}`;
         return `Compacts at ${tokens(v.full!)}.${whole}`;
     };
-    const busy = () => !state() || Boolean(state()?.busy && !state()?.activity?.idle);
+    const busy = () => !state() || busyNotIdle(state());
     const near = createMemo(() => (p.home ? nearLimit(meter(), model()) : undefined));
     const width = 280;
     // Unavailable, not disabled: the tooltip still says why, to the pointer and the keyboard.

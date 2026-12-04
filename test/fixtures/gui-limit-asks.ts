@@ -4,7 +4,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
-import { limitAlternatives } from "../../gui/src/lib/limits";
+import { canContinueAfterLimit, continueButton, limitAlternatives, limitCardLive } from "../../gui/src/lib/limits";
+import { busyNotIdle } from "../../gui/src/lib/session-status";
 
 const source = readFileSync(new URL("../../gui/src/components/blocks/Notices.tsx", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
 const NOW = 1_800_000_000_000;
@@ -27,7 +28,7 @@ function mount(card: { resetsAt?: number; provider?: string } = { resetsAt: NOW 
     // The app's own list of the CLI's accounts (state/app.ts app.providers), as Settings changes it.
     const [listed, setListed] = solid.createSignal<unknown[] | null>(listedAtFirst);
     const LimitActions = component(source, "LimitActions", {
-        now, limitAlternatives, app: { get providers() { const accounts = listed(); return accounts ? [{ id: "codex", agentCli: { accounts } }] : []; } }, reportError(e: unknown) { throw e; }, toast() {},
+        now, limitAlternatives, limitCardLive, canContinueAfterLimit, continueButton, busyNotIdle, app: { get providers() { const accounts = listed(); return accounts ? [{ id: "codex", agentCli: { accounts } }] : []; } }, reportError(e: unknown) { throw e; }, toast() {},
         rpc: { call: async (method: string, params: unknown) => (method === "accounts.list" ? (asks.push(params), replies[Math.min(asks.length, replies.length) - 1]) : null) },
     });
     const root = node("root");
