@@ -77,7 +77,7 @@ import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files
 import { maskKey, redact, redactPrefix } from "../util/redact";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
-import { claudeProjectCommands, commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
+import { appOnly, claudeProjectCommands, commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -892,9 +892,9 @@ export class Engine {
 
     /**
      * What the agent CLI last listed for the folder; with none and `others`, what it listed for another worktree of the
-     * same repository (Home's folder, when its sessions each work in a worktree of their own), with the folder's own
-     * Claude Code commands (.claude/commands), which that list may not have. `others` only to say whether anyone runs
-     * a command: how one runs goes by the folder's own list.
+     * same repository (Home's folder, when its sessions each work in a worktree of their own), less the apps' own
+     * names (one there is a command of that worktree's). `others` only to say whether anyone runs a command: how one
+     * runs goes by the folder's own list.
      */
     cliCommands(provider: string | undefined, cwd: string, others = false): ReadonlySet<string> | undefined {
         if (!provider) return undefined;
@@ -904,9 +904,7 @@ export class Engine {
         const repo = repositoryOf(folder);
         const sibling = repo && this.cliCommandsInRepo.get(`${provider}:${repo}`);
         const listed = sibling ? this.cliCommandNames.get(sibling) : undefined;
-        if (!listed || baseCli(provider) !== "claude-code") return listed;
-        const mine = claudeProjectCommands(folder);
-        return mine.length ? new Set([...listed, ...mine]) : listed;
+        return listed && new Set([...listed].filter((n) => !appOnly(n)));
     }
 
     /** What Claude Code listed predates a plugin change: it runs the plugins' commands now enabled too. */
@@ -931,6 +929,8 @@ export class Engine {
             skills: ws?.freshSkills() ?? this.homeSkills(cwd),
             prompts: name.startsWith("mcp__") ? (ws?.mcp.promptCommands() ?? []).map((p) => p.command) : [],
             cli: this.cliCommands(provider, cwd, true),
+            // Its own, which another worktree's list may not have.
+            ...(baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? { local: claudeProjectCommands(realFolder(cwd)) } : {}),
         });
     }
 

@@ -20,6 +20,9 @@ const APP_COMMANDS: ReadonlySet<string> = new Set(["model", "mode", "rewind", "f
 /** Those Claude Code has of its own too (as 2.1 lists them): it runs them before it has said so for the folder. */
 const CLAUDE_CODE_HAS: ReadonlySet<string> = new Set(["context", "mcp", "model", "rename"]);
 
+/** A command only the apps run: an agent CLI runs one of that name only where it says so (a command of the folder's). */
+export const appOnly = (name: string) => APP_COMMANDS.has(name) && !CLAUDE_CODE_HAS.has(name);
+
 export type CommandRunner = "server" | "cli";
 
 /** What there is to run in a session's folder, on its provider. */
@@ -32,6 +35,8 @@ export interface CommandsThere {
     prompts: readonly string[];
     /** The commands the agent CLI last listed for the folder; undefined until it has. */
     cli: ReadonlySet<string> | undefined;
+    /** Claude Code's commands of the folder's own (claudeProjectCommands), while it hasn't listed them for the folder. */
+    local?: readonly string[];
 }
 
 /** Who runs /`name` (lower case, as slashCommand reads it); undefined: nobody, an unknown command. */
@@ -45,10 +50,10 @@ export function commandRunner(name: string, there: CommandsThere): CommandRunner
     if (custom) return custom.source === "plugin" && runsPluginCommand(provider, custom.name, cli) ? "cli" : "server";
     if (skill) return cliRunsSkill(provider, name, cli) ? "cli" : "server";
     if (name.startsWith("mcp__") && there.prompts.includes(name)) return "server";
-    if (cli?.has(name)) return "cli";
+    if (cli?.has(name) || there.local?.includes(name)) return "cli";
     // Until Claude Code has listed its commands for the folder, it resolves them itself: all but an app's own it
     // hasn't.
-    if (baseCli(provider) === "claude-code" && cli === undefined) return !APP_COMMANDS.has(name) || CLAUDE_CODE_HAS.has(name) ? "cli" : undefined;
+    if (baseCli(provider) === "claude-code" && cli === undefined) return appOnly(name) ? undefined : "cli";
     return undefined;
 }
 

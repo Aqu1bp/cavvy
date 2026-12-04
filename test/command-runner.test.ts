@@ -248,6 +248,17 @@ describe("worktrees of one repository", () => {
             await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })).resolves.toBeArray();
             // A typo is still one there.
             await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "frobnicate" })).rejects.toMatchObject(unknown("frobnicate"));
+            // An app's name is the folder's command only where it has one: another worktree's /settings isn't this one's.
+            engine.cliCommandsReported("claude-code", worktree, ["code-review", "settings"]);
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "settings" })).rejects.toMatchObject(unknown("settings"));
+            writeFileSync(join(main, ".claude", "commands", "settings.md"), "Mine.\n");
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "settings" })).resolves.toBeArray();
+            // Before any list at all, too.
+            const fresh = repo();
+            mkdirSync(join(fresh.main, ".claude", "commands"), { recursive: true });
+            writeFileSync(join(fresh.main, ".claude", "commands", "settings.md"), "Mine.\n");
+            await expect(engine.handle(c, "commands.list", { cwd: fresh.main, provider: "claude-code", command: "settings" })).resolves.toBeArray();
+            await expect(engine.handle(c, "commands.list", { cwd: fresh.worktree, provider: "claude-code", command: "settings" })).rejects.toMatchObject(unknown("settings"));
             rmSync(join(main, ".claude"), { recursive: true });
             await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })).rejects.toMatchObject(unknown("ship"));
             // A session there runs commands by what its CLI lists there, none yet.
