@@ -1662,9 +1662,21 @@ describe("sessions", () => {
         await c.call("session.send", { id, text: "make a plan" });
         const plan = await c.answer(id, { kind: "plan", approved: true, mode: "acceptEdits" });
         expect(plan.kind === "plan" && plan.plan).toContain("SamlProvider");
+        expect(plan.kind === "plan" && { modes: plan.modes, primary: plan.primary }).toEqual({ modes: ["acceptEdits", "default", "auto"], primary: "acceptEdits" });
         await c.until(id, done);
         expect(c.view(id).state.mode).toBe("acceptEdits");
         expect(texts(lastTurn(c.view(id)))).toContain("Plan approved");
+        c.close();
+    });
+
+    test("a plan approved without a mode goes on in Manual, as before the card named its modes", async () => {
+        const c = await client();
+        const id = await c.open("session.create", { cwd: project() });
+        await c.call("session.setMode", { id, mode: "plan" });
+        await c.call("session.send", { id, text: "make a plan" });
+        await c.answer(id, { kind: "plan", approved: true });
+        await c.until(id, done);
+        expect(c.view(id).state.mode).toBe("default");
         c.close();
     });
 

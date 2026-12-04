@@ -39,7 +39,7 @@ import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
 import { isFollowUp } from "../agent/queue-store";
-import { loadCustomCommands, pluginCommandFor, slashCommand, type CustomCommand } from "../commands/custom";
+import { loadCustomCommands, slashCommand, type CustomCommand } from "../commands/custom";
 import { loadSkills, sameSkills, type Skill } from "../agent/skills";
 import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
@@ -79,6 +79,7 @@ import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
+import { appOnly, claudeProjectCommands, commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -155,7 +156,7 @@ import { pluginLogo } from "../plugins/logos";
 import { runPluginCli } from "../plugins/cli";
 import { pluginServerMatch } from "../plugins/loader";
 import { withPluginCommands } from "../plugins/native";
-import { IMPLEMENT_MODES, PROTOCOL_VERSION, SCRIPT_LIMITS, SERVER_FEATURES } from "./protocol";
+import { IMPLEMENT_MODES, PROTOCOL_VERSION, SCRIPT_LIMITS, SERVER_FEATURES, type ServerFeature } from "./protocol";
 import { modelRef, textOf, type AttachedPart, type ImagePart, type ModelInfo } from "../providers/types";
 import { isAgentBackend } from "../backends/types";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED } from "./git-generate";
@@ -322,6 +323,8 @@ export interface EngineClient {
     phone?: string;
     /** Its window is on another machine, across a network (HelloResult.far). */
     far?: boolean;
+    /** The SERVER_FEATURES it asked for in hello. */
+    features?: Set<ServerFeature>;
 }
 
 
@@ -361,6 +364,21 @@ const MAX_UNUSED_REMOVED = 500;
 const MAX_SUGGESTED_TASKS = 500;
 /** Refused first prompts kept for their sessions (GuiStore.taskDrafts). */
 const MAX_TASK_DRAFTS = 20;
+/** Handed-back drafts kept for a client to take (Engine.keptDrafts): at most this many, and this many characters in all (attachments are base64). */
+const MAX_KEPT_DRAFTS = 50;
+const MAX_KEPT_DRAFT_CHARS = 64 * 1024 * 1024;
+
+/** It asked for drafts handed back to be kept until it takes them (feature "session.drafts.kept"). */
+function keepsDrafts(c: EngineClient): boolean {
+    return c.features?.has("session.drafts.kept") === true;
+}
+
+function draftChars(d: { text: string; images?: { data: string }[]; files?: { data: string }[] }): number {
+    let n = d.text.length;
+    for (const x of [...(d.images ?? []), ...(d.files ?? [])]) n += x.data.length;
+    return n;
+}
+
 /** Failed starts' worktrees remembered (GuiStore.taskWorktrees). */
 const MAX_TASK_WORKTREES = 50;
 /** How long a suggested task's start waits past its longest UserPromptSubmit hook timeout for their verdict (startTaskOnce). */
@@ -681,6 +699,8 @@ export class Engine {
     }
     /** The commands each agent CLI last said it runs itself, so a new session's first message can be one. */
     private cliCommandNames = new Map<string, Set<string>>();
+    /** By provider and repository (repositoryOf): the cliCommandNames key of the folder in it that listed last. */
+    private cliCommandsInRepo = new Map<string, string>();
 
     private readonly unregisterAccountRoots: () => void;
     private stopKeybindings?: () => void;
@@ -891,12 +911,56 @@ export class Engine {
         for (const c of this.clients) c.send(ev);
     }
 
+    /** By the folder's real path: the same list whichever path it was opened by. */
     cliCommandsReported(provider: string, cwd: string, names: string[]) {
-        this.cliCommandNames.set(`${provider}:${resolve(cwd)}`, new Set(names));
+        const folder = realFolder(cwd);
+        this.cliCommandNames.set(`${provider}:${folder}`, new Set(names));
+        const repo = repositoryOf(folder);
+        if (repo) this.cliCommandsInRepo.set(`${provider}:${repo}`, `${provider}:${folder}`);
     }
 
-    cliCommands(provider: string | undefined, cwd: string): ReadonlySet<string> | undefined {
-        return provider ? this.cliCommandNames.get(`${provider}:${resolve(cwd)}`) : undefined;
+    /**
+     * What the agent CLI last listed for the folder; with none and `others`, what it listed for another worktree of the
+     * same repository (Home's folder, when its sessions each work in a worktree of their own), less the apps' own
+     * names (one there is a command of that worktree's). `others` only to say whether anyone runs a command: how one
+     * runs goes by the folder's own list.
+     */
+    cliCommands(provider: string | undefined, cwd: string, others = false): ReadonlySet<string> | undefined {
+        if (!provider) return undefined;
+        const folder = realFolder(cwd);
+        const own = this.cliCommandNames.get(`${provider}:${folder}`);
+        if (own || !others) return own;
+        const repo = repositoryOf(folder);
+        const sibling = repo && this.cliCommandsInRepo.get(`${provider}:${repo}`);
+        const listed = sibling ? this.cliCommandNames.get(sibling) : undefined;
+        return listed && new Set([...listed].filter((n) => !appOnly(n)));
+    }
+
+    /** What Claude Code listed predates a plugin change: it runs the plugins' commands now enabled too. */
+    private relistPluginCommands() {
+        const byFolder = new Map([...this.workspaces.values()].map((ws) => [realFolder(ws.cwd), ws]));
+        for (const [key, names] of this.cliCommandNames) {
+            const ws = byFolder.get(key.slice(key.indexOf(":") + 1));
+            if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
+        }
+    }
+
+    /**
+     * Who runs /`name` for a session in `where` (its workspace, or a folder no session has open) on `provider`
+     * (commandRunner): a session's send, session.create and Home's check all go by it.
+     */
+    commandRunner(where: Workspace | string, provider: string | undefined, name: string): CommandRunner | undefined {
+        const cwd = typeof where === "string" ? resolve(where) : where.cwd;
+        const ws = typeof where === "string" ? this.workspaces.get(cwd) : where;
+        return commandRunner(name, {
+            provider,
+            commands: ws?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)),
+            skills: ws?.freshSkills() ?? this.homeSkills(cwd),
+            prompts: name.startsWith("mcp__") ? (ws?.mcp.promptCommands() ?? []).map((p) => p.command) : [],
+            cli: this.cliCommands(provider, cwd, true),
+            // Its own, which another worktree's list may not have.
+            ...(baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? { local: claudeProjectCommands(realFolder(cwd)) } : {}),
+        });
     }
 
     /** The session's simulator changed: the windows that have it open hear of it. */
@@ -1012,10 +1076,38 @@ export class Engine {
         for (const c of this.clients) if (c.subs.has(sessionId)) c.send({ type: "session.ops", sessionId, seq, ops });
     }
 
-    /** `after`: it goes after what's typed in the composer, not before it. */
-    draft(rt: Runtime, text: string, attachments?: AttachedPart[], after = false) {
+    /**
+     * Text handed back to `rt`'s composer goes to the clients that have it open. `after`: it goes after what's typed in
+     * the composer, not before it. Kept until a client takes it (keptDrafts) unless one that didn't ask for that (feature
+     * "session.drafts.kept") has it open: that one keeps what it's sent, as the desktop does. Not `keep`: a refused first
+     * prompt, kept as taskDraftFor keeps it.
+     */
+    draft(rt: Runtime, text: string, attachments?: AttachedPart[], after = false, keep = true) {
         const back = toWire(attachments);
-        for (const c of this.clients) if (c.subs.has(rt.id)) c.send({ type: "draft", sessionId: rt.id, text, ...back, ...(after ? { after: true as const } : {}) });
+        const ev: Extract<ServerEvent, { type: "draft" }> = { type: "draft", sessionId: rt.id, text, ...back, ...(after ? { after: true as const } : {}) };
+        const open = [...this.clients].filter((c) => c.subs.has(rt.id));
+        // One over the limit by itself is only sent, as to a client that didn't ask: it would push out every other.
+        // A side chat being discarded, or gone: nothing of it is kept (a command of its can end after it's let go of).
+        const gone = this.discarding.has(rt.id) || (rt.side !== undefined && this.runtimes.get(rt.id) !== rt);
+        const kept = keep && !gone && (text.trim() || back.images?.length || back.files?.length) && !open.some((c) => !keepsDrafts(c)) && draftChars(ev) <= MAX_KEPT_DRAFT_CHARS ? { ...ev, draftId: randomUUID() } : undefined;
+        for (const c of open) c.send(kept && keepsDrafts(c) ? kept : ev);
+        if (!kept) return;
+        this.keptDrafts.push(kept);
+        let chars = this.keptDrafts.reduce((n, d) => n + draftChars(d), 0);
+        while (this.keptDrafts.length > 1 && (this.keptDrafts.length > MAX_KEPT_DRAFTS || chars > MAX_KEPT_DRAFT_CHARS)) chars -= draftChars(this.keptDrafts.shift()!);
+    }
+
+    /**
+     * Drafts handed back that no client has taken yet (draft), oldest first: each is sent again with every session.open
+     * of its session by a client that keeps drafts, until one takes it (session.draftTaken), or the session goes. Not
+     * saved: a restart loses them, as it loses what was queued.
+     */
+    private keptDrafts: (Extract<ServerEvent, { type: "draft" }> & { draftId: string })[] = [];
+    /** Side chats being discarded: what their stop hands back goes with them, never kept. */
+    private discarding = new Set<string>();
+
+    private forgetKeptDrafts(id: string) {
+        if (this.keptDrafts.some((d) => d.sessionId === id)) this.keptDrafts = this.keptDrafts.filter((d) => d.sessionId !== id);
     }
 
     /** The session's name for a notification. */
@@ -1150,10 +1242,7 @@ export class Engine {
                                 .catch(() => undefined),
                         ),
                     );
-                    for (const [key, names] of this.cliCommandNames) {
-                        const ws = this.workspaces.get(key.slice(key.indexOf(":") + 1));
-                        if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
-                    }
+                    this.relistPluginCommands();
                 }
                 if (!nothing && (!r || r.providersChanged || r.keysChanged || r.accountsAdded)) {
                     forgetCachedKeys();
@@ -1233,11 +1322,7 @@ export class Engine {
                     .then(() => restart && ws.mcp.restartWhere(restart))
                     .catch(() => undefined);
             }
-            // What Claude Code listed predates the change: it runs the plugins' commands now enabled too.
-            for (const [key, names] of this.cliCommandNames) {
-                const ws = this.workspaces.get(key.slice(key.indexOf(":") + 1));
-                if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
-            }
+            this.relistPluginCommands();
         }
         const message = r.lines.map((l) => l.trim()).filter(Boolean).join("\n");
         if (!r.ok) throw new RpcError(message || "That didn't work.", "plugin");
@@ -1969,9 +2054,15 @@ export class Engine {
         const parent = this.runtimes.get(rt.side.of);
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
         for (const c of this.clients) if (c.subs.delete(rt.id)) c.send({ type: "sessions.remove", id: rt.id });
-        if (this.runtimes.get(rt.id) === rt) {
-            rt.interrupt();
-            await this.unload(rt);
+        this.forgetKeptDrafts(rt.id);
+        this.discarding.add(rt.id);
+        try {
+            if (this.runtimes.get(rt.id) === rt) {
+                rt.interrupt();
+                await this.unload(rt);
+            }
+        } finally {
+            this.discarding.delete(rt.id);
         }
         keepSideChatLinks(sideChatDir(rt.id));
         rmSync(sideChatDir(rt.id), { recursive: true, force: true });
@@ -2166,7 +2257,10 @@ export class Engine {
         // Nothing of it was ever saved (only a ! command ran in it, say): there's no file to open it from again,
         // so the windows that list it are told it's gone, not left with a row that opens nothing. None was told of
         // one a suggested start discards.
-        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) this.broadcast({ type: "sessions.remove", id });
+        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) {
+            this.broadcast({ type: "sessions.remove", id });
+            this.forgetKeptDrafts(id);
+        }
         // What follows the close doesn't name `rt`: a function that ran stays within the collector's reach for a
         // while after (a word on the stack it takes for a pointer), and one that held the session kept all of it.
         const file = rt.session.path, cwd = rt.ws.cwd;
@@ -2451,6 +2545,7 @@ export class Engine {
             forget(s, id);
             forgetPlay(s, id);
         });
+        this.forgetKeptDrafts(id);
         this.broadcast({ type: "sessions.remove", id });
         return trashed;
     }
@@ -2831,7 +2926,7 @@ export class Engine {
             sent.clients.add(c);
             if (c.window) sent.windows.add(c.window);
         }
-        this.draft(rt, text);
+        this.draft(rt, text, undefined, false, false);
         this.sessionChanged(rt);
     }
 
@@ -4576,16 +4671,13 @@ export class Engine {
         return usable(model && modelRef(model));
     }
 
-    /** The commands there are in `cwd` for `provider`'s sessions; `command` among them, or unknown_command. */
+    /**
+     * The commands the menus list in `cwd` for `provider`'s sessions, the apps' own among them; unknown_command when
+     * `command` is one nobody would run for a session there (commandRunner), as its send would say.
+     */
     private checkCommand(cwd: string, provider: string | undefined, command: string | undefined): CommandInfo[] {
-        const commands = this.commandsFor(cwd, provider);
-        // An uninitialized Claude Code workspace resolves its own skills, just as session.send does.
-        // A bare /name may be a plugin's command (/plugin:name) when only one plugin has it.
-        const plugin = () => pluginCommandFor(this.workspaces.get(cwd)?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)), command!);
-        if (command && !commands.some((c) => c.name === command) && !(baseCli(provider) === "claude-code" && this.cliCommands(provider, cwd) === undefined) && !plugin()) {
-            throw new RpcError(`Unknown command /${command}`, "unknown_command");
-        }
-        return commands;
+        if (command && !this.commandRunner(cwd, provider, command)) throw new RpcError(`Unknown command /${command}`, "unknown_command");
+        return this.commandsFor(cwd, provider);
     }
 
     private homeSkillCache = new Map<string, { at: number; skills: Skill[] }>();
@@ -4639,7 +4731,9 @@ export class Engine {
         const name = provider ? (getProvider(provider)?.name ?? provider) : "";
         // All Codex reports are its skills (skills/list), for the $ menu too.
         const skill = baseCli(provider) === "codex";
-        const cli = [...(this.cliCommands(provider, cwd) ?? [])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
+        // Before Claude Code lists the folder's commands: another worktree's, and the folder's own (.claude/commands).
+        const local = baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? claudeProjectCommands(realFolder(cwd)) : [];
+        const cli = [...new Set([...(this.cliCommands(provider, cwd, true) ?? []), ...local])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
         return [...builtin, ...custom, ...skills, ...prompts, ...cli];
     }
 
@@ -4892,6 +4986,7 @@ export class Engine {
                     : await import("../servers/store")
                           .then((m) => m.listServers().length)
                           .catch(() => 0);
+                if (Array.isArray(p.features)) client.features = new Set(SERVER_FEATURES.filter((f) => (p.features as unknown[]).includes(f)));
                 return { version: APP_VERSION, protocol: PROTOCOL_VERSION, features: [...SERVER_FEATURES], home: cavvyHome(), platform: process.platform, homeDir: homedir(), user, host: hostname().replace(/\.local$/, ""), startCwd, ...(servers ? { servers } : {}), ...(client.far ? { far: true } : {}) } satisfies HelloResult;
             }
             case "keybindings.get":
@@ -4963,6 +5058,9 @@ export class Engine {
                 // back after a drop (since) is sent it in what it missed (resume), and would have it twice otherwise.
                 if (loaded) rt.flush();
                 this.watch(client, rt.id);
+                // Handed back while no window had it to take: once more, to one that keeps drafts, until one takes it.
+                // Now, as it's watched: one handed back while it loads comes after.
+                if (keepsDrafts(client)) for (const d of this.keptDrafts) if (d.sessionId === rt.id) client.send(d);
                 if (!loaded) {
                     let timer: ReturnType<typeof setTimeout> | undefined;
                     await Promise.race([rt.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
@@ -5121,6 +5219,12 @@ export class Engine {
                 // A box has text: a refused prompt kept for it is the window's now (its composer keeps it), not sent again.
                 if (p.present && p.dialog !== true) this.forgetTaskDraft(str(p.id, "id"), true);
                 return null;
+            case "session.draftTaken": {
+                const id = str(p.id, "id");
+                const draftId = str(p.draftId, "draftId");
+                this.keptDrafts = this.keptDrafts.filter((d) => d.sessionId !== id || d.draftId !== draftId);
+                return null;
+            }
             case "session.setFastMode":
                 if (typeof p.enabled !== "boolean") throw new RpcError("enabled must be a boolean");
                 await this.runtime(p.id).ready.catch(() => undefined);
