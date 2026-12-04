@@ -118,13 +118,14 @@ export interface DiffComments {
  * `gap`: what goes in the header of hunk `h` (the number of hunks: after the last), before its numbers: the review
  * pane's button for the lines left out there. `tail`: a header after the last hunk too.
  */
-type DiffProps = { diff: FileDiff; maxLines?: number; header?: boolean; headerAction?: JSX.Element; split?: boolean; oneSide?: boolean; windowed?: boolean; class?: string; comments?: DiffComments; gap?: (h: number) => JSX.Element; tail?: boolean };
+type DiffProps = { diff: FileDiff; maxLines?: number; header?: boolean; headerAction?: JSX.Element; split?: boolean; oneSide?: boolean; windowed?: boolean; class?: string; comments?: DiffComments; gap?: (h: number) => JSX.Element; tail?: boolean; spot?: { side: "old" | "new"; line: number } };
 
 /**
  * `headerAction`: a control at the end of the header (e.g. "Open in editor"). `oneSide`: a new or deleted
  * file (lib/review-stack.ts oneSided), drawn unified with one line-number column rather than an empty one; worked
  * out from the diff when it isn't given.
  * `windowed`: draw only the rows near the view (the review pane's diffs, which take comments, always are).
+ * `spot`: a line that's drawn wherever the view is (one being gone to: it can't be scrolled to until it's there).
  */
 export function DiffView(p: DiffProps) {
     return <RenderBoundary raw={() => p.diff}><DiffViewContent {...p} /></RenderBoundary>;
@@ -600,6 +601,12 @@ function DiffViewContent(p: DiffProps) {
     const samePin = (a?: [number, number], b?: [number, number]) => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1]);
     const [selectionPin, setSelectionPin] = createSignal<[number, number] | undefined>(undefined, { equals: samePin });
     const [focusPin, setFocusPin] = createSignal<number>();
+    /** The row of the line being gone to (`spot`). */
+    const spotPin = createMemo(() => {
+        const s = windowed ? p.spot : undefined;
+        const row = s && shown().find((r) => r.kind === "line" && (s.side === "old" ? r.line.t !== "add" && r.line.a === s.line : r.line.t !== "del" && r.line.b === s.line));
+        return row?.kind === "line" ? unitOfRow().get(row.idx) : undefined;
+    });
     const segments = createMemo(
         () => {
             if (!windowed) return undefined;
@@ -611,6 +618,8 @@ function DiffViewContent(p: DiffProps) {
             if (s) ranges.push(clampTo(...s));
             const f = focusPin();
             if (f !== undefined) ranges.push(clampTo(f, f));
+            const sp = spotPin();
+            if (sp !== undefined) ranges.push([sp, sp]);
             const d = draft();
             const du = d && map.get(d.hi);
             if (du !== undefined) ranges.push([du, du]);

@@ -356,6 +356,8 @@ export function Files(p: {
         { equals: sameKeys },
     );
     const [flash, setFlash] = createSignal<{ k: string; n: number }>();
+    /** The line being gone to: its file's diff draws it wherever the view is, so it's there to scroll to. */
+    const [spot, setSpot] = createSignal<{ k: string; side: GhDiffSide; line: number }>();
     const [current, setCurrent] = createSignal<string>();
     /**
      * The file last gone to (a guide's stop, J and K, a thread's or the list's link), until the view is scrolled by
@@ -393,11 +395,14 @@ export function Files(p: {
         if (i < 0) return;
         wentTo = k;
         setCurrent(k);
+        setSpot(at?.line === undefined ? undefined : { k, side: at.side ?? "new", line: at.line });
         if (i >= made()) setMade(i + 1);
         // (Still waiting for its lines when another place is gone to, or another diff is drawn: it gives up.)
         const mine = ++going;
         let tries = 0;
         let there = false;
+        let still = 0;
+        let flashed = false;
         const go = () => {
             if (mine !== going) return;
             const el = stack.card(k);
@@ -409,16 +414,34 @@ export function Files(p: {
                 stack.scrollTo(el, smooth);
                 setFlash((f) => ({ k, n: (f?.n ?? 0) + 1 }));
                 setCurrent(k);
+                // The keys that scroll (Page Down, Space) are the diff's from here; a box being typed in keeps them.
+                const on = document.activeElement;
+                if (!scroller.contains(on) && !(on instanceof HTMLElement && (on.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(on.tagName)))) scroller.focus({ preventScroll: true });
             }
             if (at?.line === undefined) return;
             // Its lines, once the file's diff is drawn (it's fetched and drawn as it nears the view).
-            const row = rowOf(el, at.side ?? "new", at.line);
+            const side = at.side ?? "new";
+            const row = rowOf(el, side, at.line);
             if (row) {
+                // To the middle, and again until it stays there: the lines drawn around it come in at their own
+                // heights, where there were guesses.
+                const was = scroller.scrollTop;
                 row.scrollIntoView({ block: "center" });
-                row.classList.remove("gh-spot");
-                void row.offsetWidth;
-                row.classList.add("gh-spot");
-            } else if (++tries < 240) requestAnimationFrame(go);
+                still = Math.abs(scroller.scrollTop - was) < 1 ? still + 1 : 0;
+                if (!flashed) {
+                    flashed = true;
+                    row.classList.remove("gh-spot");
+                    void row.offsetWidth;
+                    row.classList.add("gh-spot");
+                }
+                if (still < 12 && ++tries < 240) requestAnimationFrame(go);
+                return;
+            }
+            // A line past where a long file's diff is cut short: to the note that says so.
+            const f = files().find((x) => fileKey(x) === k);
+            const note = f?.truncated && at.line > Math.max(0, ...f.hunks.flatMap((h) => h.lines.map((l) => (side === "old" ? l.a : l.b) ?? 0))) ? el.querySelector<HTMLElement>(".diff-note") : undefined;
+            if (note) note.scrollIntoView({ block: "center" });
+            else if (++tries < 240) requestAnimationFrame(go);
         };
         requestAnimationFrame(go);
     };
@@ -753,6 +776,7 @@ export function Files(p: {
                 ownLinesOnly
                 count={counts().get(path)}
                 flash={flash()?.k === k ? flash()!.n : 0}
+                spot={spot()?.k === k ? spot() : undefined}
                 onToggle={(all) => {
                     const which = all ? keys() : [k];
                     for (const x of which) byHand.set(x, (byHand.get(x) ?? 0) + 1);
@@ -965,7 +989,7 @@ export function Files(p: {
                         </div>
                     </nav>
                 </Show>
-                <div ref={scroller} class="insp-body rv-body gh-files-body" aria-busy={got.loading} onScroll={onScroll}>
+                <div ref={scroller} class="insp-body rv-body gh-files-body" tabindex={-1} aria-busy={got.loading} onScroll={onScroll}>
                     <div class="rv-notes">
                         <Show when={view.newCommits() !== 0}>
                             <div class="note selectable" role="status">
