@@ -80,14 +80,14 @@ test("a window showing a session sees it for every window; a turn that ends out 
     expect(told?.seenAt).toBeGreaterThanOrEqual(told!.updatedAt);
     // Shown where it can't be read (under Settings, its transcript not in yet): not seen.
     const before = stored()[id];
-    await again.handle(c, "session.shown", { id, seen: false });
+    await again.handle(c, "session.shown", { id, reading: [] });
     await Bun.sleep(1600);
     await again.handle(c, "session.send", { id, text: "fourth prompt" });
     const rt2 = again.runtimes.get(id)!;
     for (let i = 0; i < 200 && !(rt2.idle && rt2.session.messages.length >= 8); i++) await Bun.sleep(25);
     await Bun.sleep(1600);
     expect(stored()[id]).toBe(before!);
-    await again.handle(c, "session.shown", { id, seen: true });
+    await again.handle(c, "session.shown", { id, reading: [id] });
     expect(stored()[id]).toBeGreaterThan(before!);
     // Deleted, then brought back: read as it was.
     const seen = stored()[id];
@@ -95,4 +95,23 @@ test("a window showing a session sees it for every window; a turn that ends out 
     await again.handle(c, "session.restore", { id });
     expect(stored()[id]).toBe(seen!);
     await again.stop();
+}, 60_000);
+
+test("both panes of a split are seen, the one in focus and the other", async () => {
+    const engine = new Engine({ unloadAfterMs: 60_000 });
+    const c = { subs: new Set<string>(), send: () => {} };
+    engine.clients.add(c);
+    const make = async () => ((await engine.handle(c, "session.create", { cwd: createDemoProject(tempDir("cavvy-seen-split-"), { git: false }) })) as SessionSnapshot).state.id;
+    const [left, right] = [await make(), await make()];
+    for (const id of [left, right]) {
+        const rt = engine.runtimes.get(id)!;
+        await engine.handle(c, "session.send", { id, text: "a prompt" });
+        for (let i = 0; i < 200 && !(rt.idle && rt.session.messages.length >= 2); i++) await Bun.sleep(25);
+    }
+    await Bun.sleep(1600);
+    const row = (id: string) => (engine as unknown as { summaryOf(r: unknown): SessionSummary }).summaryOf(engine.runtimes.get(id)!);
+    expect([unread(row(left)), unread(row(right))]).toEqual([true, true]);
+    await engine.handle(c, "session.shown", { id: left, reading: [left, right] });
+    expect([unread(row(left)), unread(row(right))]).toEqual([false, false]);
+    await engine.stop();
 }, 60_000);

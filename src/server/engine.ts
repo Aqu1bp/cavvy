@@ -310,8 +310,8 @@ export interface EngineClient {
     signedInAs?: string;
     /** The session on its screen (null: none). Undefined until it says, and then all count. */
     shown?: string | null;
-    /** Whether `shown` can be read there (session.shown's `seen`): what it has to see is seen only then. */
-    seeing?: boolean;
+    /** Those on its screen that can be read there (session.shown's `reading`): what they have to see is seen. */
+    reading?: ReadonlySet<string>;
     /** The theme its window shows (null: none), as it last said, and when. */
     theme?: { id: string | null; scheme: "light" | "dark"; at: number };
     /** The server its window is on (it asked this Cavvy to connect it there): what that server says, it hears itself. */
@@ -2462,7 +2462,7 @@ export class Engine {
 
     /** A window shows session `id` where it can be read. */
     private seenOn(id: string): boolean {
-        return [...this.clients].some((c) => c.shown === id && c.seeing !== false);
+        return [...this.clients].some((c) => c.reading?.has(id));
     }
 
     /** Session `id` seen as of `at` (GuiStore.seen). False when it couldn't be saved. */
@@ -5033,7 +5033,7 @@ export class Engine {
                 return { id: this.reopenSideChat(this.runtime(p.id)) };
             case "session.shown": {
                 client.shown = typeof p.id === "string" ? p.id : null;
-                client.seeing = p.seen !== false;
+                client.reading = new Set(Array.isArray(p.reading) ? p.reading.filter((x): x is string => typeof x === "string").slice(0, 4) : client.shown ? [client.shown] : []);
                 // Opened: it no longer says it woke.
                 if (client.shown && readStore().woke?.includes(client.shown)) {
                     const id = client.shown;
@@ -5041,7 +5041,10 @@ export class Engine {
                     this.upsertRow(id);
                 }
                 const rt = client.shown ? this.runtimes.get(client.shown) : undefined;
-                if (rt && client.seeing) this.noteSeen(rt);
+                for (const id of client.reading) {
+                    const read = this.runtimes.get(id);
+                    if (read) this.noteSeen(read);
+                }
                 rt?.flush();
                 // On screen, it's likely to be sent to: its folder's first snapshot taken now, not as the prompt waits.
                 rt?.warmSnapshots();

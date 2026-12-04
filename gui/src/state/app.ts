@@ -361,12 +361,13 @@ function tellShown() {
     // In a split, the other pane too, to its machine when the focused one isn't on it.
     const shown = id === undefined ? [] : [id, ...onScreen.beside().filter((x) => x !== id)];
     // One not linked yet is the window's only if it's on the window's machine.
-    const on = (link: Rpc) => shown.find((x) => (away.get(x) ?? ((machineOf(x) ?? "") === (machine ?? "") ? rpc : undefined)) === link);
-    // And whether it can be read: not under Settings, its transcript in and on screen (not still opening). Only then
-    // is it seen, for every window.
+    const mine = (x: string, link: Rpc) => (away.get(x) ?? ((machineOf(x) ?? "") === (machine ?? "") ? rpc : undefined)) === link;
+    const on = (link: Rpc) => shown.find((x) => mine(x, link));
+    // And those of its on screen that can be read: not under Settings, their transcripts in and shown (not still
+    // opening). Only those are seen, for every window.
     const tell = (link: Rpc) => {
-        const id = on(link);
-        void link.call("session.shown", { id, ...(id ? { seen: !settingsTab() && app.opening?.id !== id && handles.get(id)?.ready() === true } : {}) }).catch(() => undefined);
+        const reading = settingsTab() ? [] : shown.filter((x) => mine(x, link) && app.opening?.id !== x && handles.get(x)?.ready() === true);
+        void link.call("session.shown", { id: on(link), reading }).catch(() => undefined);
     };
     if (app.conn === "open") tell(rpc);
     for (const link of new Set([...allLinks(), ...away.values()])) if (link.state === "open") tell(link);
