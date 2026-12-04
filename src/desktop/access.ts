@@ -1,6 +1,9 @@
-// Getting macOS's grants for the helper (src/desktop/session.ts) with as little of the person as possible: a card in
-// their window whose one button opens the very page in System Settings, then notices the switch by itself and lets the
-// action carry on. Checked only while a card waits for the switch: about once a second for Accessibility, which a
+// Getting macOS's grants for the helper (src/desktop/session.ts) with as little of the person as possible. The helper
+// asks macOS, whose own dialog ("… would like to record this computer's screen") is what lists it in System Settings
+// and opens the page: the card in the person's window says to use it, and never opens System Settings over it (the
+// page would cover the dialog: measured on macOS 27.0, where a helper asked for from a covered dialog was never
+// listed). Where macOS shows no dialog (it asks once for an app), the card opens the page itself. It then notices the
+// switch and lets the action carry on. Checked only while a card waits: about once a second for Accessibility, which a
 // running process sees change (with a freshly started helper every few seconds too, in case it doesn't), and every two
 // seconds with a freshly started helper for Screen Recording, which macOS tells only a process that starts after it.
 
@@ -91,10 +94,12 @@ export const ACCESS_TIMING: AccessTiming = { everyMs: { accessibility: 1000, scr
 
 /** What getting a grant takes from the session: asking macOS, opening the page, and checking. */
 export interface AccessDeps {
-    /** Has macOS list the helper for that grant (and maybe show its own prompt). */
-    request(g: Grant): Promise<void>;
+    /** Asks macOS for the grant. True when macOS put up its own dialog, which lists the helper and opens the page. */
+    request(g: Grant): Promise<boolean>;
     /** Opens the page; false if it couldn't. */
     open(g: Grant): Promise<boolean>;
+    /** Shows the helper in the Finder, to drag into the list when it isn't there; false if it couldn't. */
+    reveal(): Promise<boolean>;
     /** Whether the helper has the grant: the running one, or (`fresh`) one started for the check. */
     check(g: Grant, fresh: boolean): Promise<boolean>;
     /** Takes the helper's grant out of macOS's list, so it can be given again: why not, if it couldn't. */
@@ -132,37 +137,49 @@ export async function resetGrant(g: Grant, bundleId: string): Promise<string | u
 /** How the grant was seen, for the log: by the running helper, or one started to check. */
 export type Seen = "running" | "fresh";
 
+/** Shows a file in the Finder. Never in tests. */
+export async function revealInFinder(path: string): Promise<boolean> {
+    refuseRealInTests("open the Finder");
+    const r = await run(["/usr/bin/open", "-R", path], { timeoutMs: 15_000 }).catch(() => undefined);
+    return r?.code === 0;
+}
+
 /**
- * Shows the card and waits for the grant: resolves once the helper has it (and how it was seen), or throws what the
- * agent is told when the person closed the card, the turn stopped, or nothing changed within the limit.
+ * Asks macOS, shows the card and waits for the grant: resolves once the helper has it (and how it was seen), or throws
+ * what the agent is told when the person closed the card, the turn stopped, or nothing changed within the limit.
+ * `stale`: an earlier build had the grant and this one hasn't, so macOS shows the switch on without counting it: the
+ * entry is taken out first, and the grant asked for as the first time.
  */
 export async function obtain(g: Grant, card: AccessCard, deps: AccessDeps, o: { name: string; page: string; line: () => string; stale?: boolean; signal?: AbortSignal }): Promise<Seen> {
     const timing = deps.timing ?? ACCESS_TIMING;
-    const view: AccessView = { grant: g, title: ACCESS_TITLES[g], step: "ask", name: o.name };
-    card.show(o.stale ? { ...view, step: "stale" } : view);
+    const view: AccessView = { grant: g, title: ACCESS_TITLES[g], step: "waiting", name: o.name };
     try {
-        let action = await card.next();
-        // The switch shows on, but macOS no longer counts it: taken out, then asked for as the first time.
-        while (action === "reset") {
-            const error = await deps.reset(g).catch((e: Error) => e.message);
-            card.show(error ? { ...view, step: "stale", error } : view);
-            action = await card.next();
-        }
-        while (action === "open") {
-            await deps.request(g).catch(() => undefined);
-            const opened = await deps.open(g).catch(() => false);
-            card.show({ ...view, step: "waiting", ...(opened ? {} : { page: o.page }) });
-            // The switch, or the person: whichever comes first. Another Open Settings opens the page again.
+        if (o.stale) await deps.reset(g).catch(() => undefined);
+        // macOS's own dialog lists the helper and opens the page: the page is opened here only where there's none.
+        const dialog = await deps.request(g).catch(() => false);
+        let shown: AccessView = dialog ? { ...view, step: "dialog" } : await paged(g, view, deps, o.page);
+        for (;;) {
+            card.show(shown);
+            // The switch, or the person: whichever comes first.
             const pressed = card.next();
             const seen = await untilGranted(g, deps, timing, pressed, o.signal);
             if (seen === "timeout") throw new DesktopError(`The switch wasn't turned on in ${Math.round(timing.limitMs / 60_000)} minutes. ${o.line()}`, g);
             if (seen !== "pressed") return seen;
-            action = await pressed;
+            const action = await pressed;
+            if (action === "open") shown = await paged(g, view, deps, o.page);
+            else if (action === "reveal") shown = { ...shown, step: "waiting", revealed: await deps.reveal().catch(() => false) };
+            else break;
         }
         throw new DesktopError(o.signal?.aborted ? "Interrupted by user." : `The user didn't turn on ${o.name}. ${o.line()}`, o.signal?.aborted ? "cancelled" : g);
     } finally {
         card.close();
     }
+}
+
+/** The card once the page is open in System Settings (or named, where it couldn't be opened). */
+async function paged(g: Grant, view: AccessView, deps: AccessDeps, page: string): Promise<AccessView> {
+    const opened = await deps.open(g).catch(() => false);
+    return { ...view, step: "waiting", ...(opened ? {} : { page }) };
 }
 
 /** Checks until the grant is there, the person presses something, the turn stops, or the limit passes. */

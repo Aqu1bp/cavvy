@@ -1,7 +1,7 @@
 // The desktop tools: the person's Mac apps, each only once they've said the agent may use it (src/desktop). Four
 // tools, to keep their definitions short (each goes to the model with every request): control (which apps), read
 // (snapshot, screenshot), act. They share a session's grants through ToolState.desktop. Cavvy's own models get them
-// built in, and Claude Code from Cavvy's MCP server (it has no computer use of its own); Codex uses its own.
+// built in, and the agent CLIs from Cavvy's MCP server; Codex uses the ChatGPT app's computer use where that's set up.
 
 /** The names these tools have when Cavvy serves them to Claude Code (mcp__cavvy__desktop_act). */
 export const DESKTOP_SERVER_TOOLS = ["desktop_control", "desktop_snapshot", "desktop_act", "desktop_screenshot"];
@@ -14,7 +14,7 @@ import { imageMarkdown, saveScreenshot } from "./browser-tools";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
 const CONTROLS = ["list", "request_access", "open"] as const;
-const ACTIONS = ["click", "double_click", "right_click", "drag", "scroll", "type", "press", "wait"] as const;
+const ACTIONS = ["click", "double_click", "right_click", "drag", "scroll", "type", "press", "menu", "wait"] as const;
 const DIRECTIONS = ["up", "down", "left", "right"] as const;
 
 export function desktopOf(ctx: Pick<ToolContext, "state">): DesktopSession {
@@ -55,6 +55,7 @@ export function desktopAvailable(settings: Settings): boolean {
 interface ControlInput {
     action: (typeof CONTROLS)[number];
     app?: string;
+    front?: boolean;
 }
 
 export const DesktopControlTool: Tool<ControlInput> = {
@@ -64,12 +65,13 @@ export const DesktopControlTool: Tool<ControlInput> = {
     description: `The user's Mac apps, which you can use only once the user says so, each for this session. action:
 - list: the apps running, and which you may use.
 - request_access: ask the user for an app by name (app). Terminals, password managers and Cavvy are never offered.
-- open: start an app you may use, or bring it to the front (keys go only to an app you may use that's in front).`,
+- open: start an app you may use. It stays behind what the user is doing unless front is true.`,
     parameters: {
         type: "object",
         properties: {
             action: { type: "string", enum: [...CONTROLS] },
             app: { type: "string", description: "request_access, open: the app's name, like Notes" },
+            front: { type: "boolean", description: "open: also bring it to the front" },
         },
         required: ["action"],
     },
@@ -101,7 +103,7 @@ export const DesktopControlTool: Tool<ControlInput> = {
                 case "request_access":
                     return done(await s.grant(input.app!));
                 case "open":
-                    return done(await s.open(input.app!, ctx.signal));
+                    return done(await s.open(input.app!, ctx.signal, { front: input.front === true }));
             }
         }),
 };
@@ -112,21 +114,21 @@ export const DesktopSnapshotTool: Tool<{ app?: string; screenshot?: boolean }> =
     name: "DesktopSnapshot",
     category: "read",
     readOnly: true,
-    description: `Reads an app you may use as a text outline of its windows and menus: buttons, text, fields, rows with their labels and values, and a ref like [e12] on each that DesktopAct can click. The app in front, or app by name. Refs last until your next action, which returns a new outline. If the app has changed since, or the user has used the Mac, a ref is refused and you get the new outline. Coordinates are screen points. Pass screenshot only when how it looks matters.`,
+    description: `Reads an app you may use as a text outline of its windows and menu bar: buttons, text, fields, rows with their labels and values, and a ref like [e12] on each that DesktopAct can use. Wherever the app is: it needn't be in front. Refs last until your next action, which returns a new outline. If the app has changed since, or the user has used it, a ref is refused and you get the new outline. Coordinates are screen points. Pass screenshot only when how it looks matters.`,
     parameters: {
         type: "object",
         properties: {
-            app: { type: "string", description: "Which app you may use to read (default: the one in front)" },
+            app: { type: "string", description: "Which app you may use (default: the one you last read or used)" },
             screenshot: { type: "boolean", description: "Also return a screenshot" },
         },
     },
-    title: (i) => `DesktopSnapshot(${i.app ? short(i.app, 40) : "front"}${i.screenshot ? ", screenshot" : ""})`,
+    title: (i) => `DesktopSnapshot(${i.app ? short(i.app, 40) : ""}${i.screenshot ? `${i.app ? ", " : ""}screenshot` : ""})`,
     enabled: ({ settings }) => desktopAvailable(settings),
     run: (input, ctx) =>
         guarded(ctx, async (s) => {
             const content = await s.snapshot(input.app);
             if (!input.screenshot) return { content };
-            const shot = await s.screenshot();
+            const shot = await s.screenshot(input.app);
             return { content, images: [{ type: "image", mediaType: "image/png", data: Buffer.from(shot.png).toString("base64") }] };
         }),
 };
@@ -147,21 +149,25 @@ interface ActInput {
     clear?: boolean;
     key?: string;
     modifiers?: string[];
+    path?: string;
     timeoutMs?: number;
+    app?: string;
+    front?: boolean;
 }
 
 export const DesktopActTool: Tool<ActInput> = {
     name: "DesktopAct",
     category: "execute",
     readOnly: (i) => i.action === "wait",
-    description: `Acts in an app you may use, as a mouse and keyboard would. Clicks reach only an app you may use; keys only while one is in front. action:
+    description: `Acts in an app you may use, in the background: the app stays where it is, and the user keeps their pointer and keyboard. action:
 - click, double_click, right_click: at ref (from a snapshot; preferred) or at x and y in screen points.
 - drag: from ref or x,y to toX,toY.
 - scroll: direction (up, down, left, right) by amount lines (default 5), at ref or x,y (default: the window's middle).
-- type: text into the focused field (ref clicks a field first); clear replaces what's in it; submit then presses Enter.
+- type: text into ref (a field), or where the app's focus is; clear replaces what's in it; submit then presses Enter.
 - press: a key such as Enter, Tab, Escape, ArrowDown, or a combination like Meta+S.
+- menu: path "File > Export" lists that menu, or chooses the command it ends at; path "" lists the menus.
 - wait: for text to show (timeoutMs, default 10000); with no text, for the app to be still.
-Returns the app once it's still, as a new outline. If the user moves the mouse or types during an action, it stops and says so.`,
+Returns the app once it's still, as a new outline. If an action changed nothing, repeat it with front true: the app comes to the front and the user's own pointer and keyboard are used, which interrupts them.`,
     parameters: {
         type: "object",
         properties: {
@@ -178,12 +184,15 @@ Returns the app once it's still, as a new outline. If the user moves the mouse o
             clear: { type: "boolean", description: "type: replace what's in the field" },
             key: { type: "string", description: "press: the key" },
             modifiers: { type: "array", items: { type: "string", enum: ["Control", "Shift", "Alt", "Meta"] }, description: "press: modifier keys held" },
+            path: { type: "string", description: "menu: the menu, then what's in it, like File > Save" },
             timeoutMs: { type: "integer", description: "wait: how long to wait (at most 60000)" },
+            app: { type: "string", description: "Which app you may use (default: the one you last read or used)" },
+            front: { type: "boolean", description: "Bring the app to the front and use the real pointer and keyboard" },
         },
         required: ["action"],
     },
     title: (i) =>
-        `DesktopAct(${i.action}${i.ref ? ` ${i.ref}` : typeof i.x === "number" && typeof i.y === "number" ? ` ${Math.round(i.x)},${Math.round(i.y)}` : ""}${i.direction ? ` ${i.direction}` : ""}${i.key ? ` ${i.key}` : ""}${i.action === "wait" && i.text ? ` ${short(i.text, 30)}` : ""})`,
+        `DesktopAct(${i.action}${i.ref ? ` ${i.ref}` : typeof i.x === "number" && typeof i.y === "number" ? ` ${Math.round(i.x)},${Math.round(i.y)}` : ""}${i.direction ? ` ${i.direction}` : ""}${i.key ? ` ${i.key}` : ""}${i.action === "menu" && i.path ? ` ${short(i.path, 40)}` : ""}${i.action === "wait" && i.text ? ` ${short(i.text, 30)}` : ""})`,
     enabled: ({ settings }) => desktopAvailable(settings),
     validate(input) {
         if (!ACTIONS.includes(input.action)) return `Unknown action "${String(input.action)}"`;
@@ -202,6 +211,8 @@ Returns the app once it's still, as a new outline. If the user moves the mouse o
                 return (typeof input.text === "string" && input.text) || input.clear ? undefined : "type needs text, or clear";
             case "press":
                 return typeof input.key === "string" && input.key ? undefined : "press needs a key";
+            case "menu":
+                return input.path === undefined || typeof input.path === "string" ? undefined : "menu needs path, like File > Save";
             default:
                 return undefined;
         }
@@ -209,8 +220,8 @@ Returns the app once it's still, as a new outline. If the user moves the mouse o
     async preview(input, ctx) {
         // What it does to what, as one would say it ('Click button "Bold" (e12) in TextEdit'): it heads the prompt.
         const s = desktopOf(ctx);
-        const apps = s.approved().map((a) => a.name);
-        const where = apps.length === 1 ? ` in ${apps[0]}` : "";
+        const app = s.appName(input.app);
+        const where = app ? ` in ${app}` : "";
         const named = (ref: string) => {
             const what = s.refName(ref);
             return what ? `${what} (${ref})` : ref;
@@ -226,6 +237,8 @@ Returns the app once it's still, as a new outline. If the user moves the mouse o
                 return { summary: `Scroll ${input.direction}${at}${where}` };
             case "drag":
                 return { summary: `Drag from${at} to ${Math.round(input.toX ?? 0)},${Math.round(input.toY ?? 0)}${where}` };
+            case "menu":
+                return { summary: input.path?.trim() ? `Choose ${short(input.path, 80)}${where}` : `List the menus${where}` };
             case "wait":
                 return { summary: `Wait${where}` };
             default:
@@ -235,40 +248,43 @@ Returns the app once it's still, as a new outline. If the user moves the mouse o
     run: (input, ctx) =>
         guarded(ctx, async (s) => {
             const target = { ref: input.ref, x: input.x, y: input.y };
+            const where = { app: input.app, front: input.front === true };
             switch (input.action) {
                 case "click":
-                    return done(await s.click(target, {}, ctx.signal));
+                    return done(await s.click(target, {}, ctx.signal, where));
                 case "double_click":
-                    return done(await s.click(target, { count: 2 }, ctx.signal));
+                    return done(await s.click(target, { count: 2 }, ctx.signal, where));
                 case "right_click":
-                    return done(await s.click(target, { button: "right" }, ctx.signal));
+                    return done(await s.click(target, { button: "right" }, ctx.signal, where));
                 case "drag":
-                    return done(await s.drag(target, { x: input.toX!, y: input.toY! }, undefined, ctx.signal));
+                    return done(await s.drag(target, { x: input.toX!, y: input.toY! }, undefined, ctx.signal, where));
                 case "scroll":
-                    return done(await s.scroll(target, input.direction!, input.amount, ctx.signal));
+                    return done(await s.scroll(target, input.direction!, input.amount, ctx.signal, where));
                 case "type":
-                    return done(await s.type(input.text ?? "", { ref: input.ref, submit: input.submit, clear: input.clear }, ctx.signal));
+                    return done(await s.type(input.text ?? "", { ref: input.ref, submit: input.submit, clear: input.clear }, ctx.signal, where));
                 case "press":
-                    return done(await s.press(input.key!, input.modifiers ?? [], ctx.signal));
+                    return done(await s.press(input.key!, input.modifiers ?? [], ctx.signal, where));
+                case "menu":
+                    return done(await s.menu(input.path ?? "", ctx.signal, where));
                 case "wait":
-                    return done(await s.waitFor(input.text, input.timeoutMs, ctx.signal));
+                    return done(await s.waitFor(input.text, input.timeoutMs, ctx.signal, where));
             }
         }),
 };
 
 // ---------------------------------------------------------------------------
 
-export const DesktopScreenshotTool: Tool<Record<string, never>> = {
+export const DesktopScreenshotTool: Tool<{ app?: string }> = {
     name: "DesktopScreenshot",
     category: "read",
     readOnly: true,
-    description: `Takes a picture of the windows of the apps you may use, and nothing else on the screen. Use it when how an app looks matters; to read it or find what to click, DesktopSnapshot is cheaper.`,
-    parameters: { type: "object", properties: {} },
-    title: () => "DesktopScreenshot()",
+    description: `Takes a picture of an app you may use, wherever its windows are, and nothing else on the screen. Use it when how an app looks matters; to read it or find what to click, DesktopSnapshot is cheaper.`,
+    parameters: { type: "object", properties: { app: { type: "string", description: "Which app you may use (default: the one you last read or used)" } } },
+    title: (i) => `DesktopScreenshot(${i.app ? short(i.app, 40) : ""})`,
     enabled: ({ settings }) => desktopAvailable(settings),
-    run: (_input, ctx) =>
+    run: (input, ctx) =>
         guarded(ctx, async (s) => {
-            const shot = await s.screenshot();
+            const shot = await s.screenshot(input.app);
             const image = { type: "image" as const, mediaType: "image/png", data: Buffer.from(shot.png).toString("base64") };
             const file = await saveScreenshot({ ...image, width: shot.width });
             const show = file ? ` Saved as ${file}: to show it to the user, put ${imageMarkdown(file)} in your last message.` : "";
@@ -327,4 +343,4 @@ export function servedDesktopTool(server: string | undefined, toolName: unknown)
 
 export const DESKTOP_INSTRUCTIONS = `# Mac apps (cavvy)
 
-This is computer use on this Mac. When the user asks for computer use, or for something done in an app, use these tools, not another computer-use skill or app. desktop_control, desktop_snapshot, desktop_act and desktop_screenshot use apps on the user's Mac, each only once the user says so: ask with desktop_control action=request_access app=<name>, then bring it to the front with action=open and read it with desktop_snapshot: its refs (e12) name elements for desktop_act. Take a screenshot only when how it looks matters. The user can take over at any time: when they use the mouse or keyboard, an action stops and the next result says so.`;
+This is computer use on this Mac. When the user asks for computer use, or for something done in an app, use these tools, not another computer-use skill or app. desktop_control, desktop_snapshot, desktop_act and desktop_screenshot use apps on the user's Mac, each only once the user says so: ask with desktop_control action=request_access app=<name>, start it with action=open if it isn't running, and read it with desktop_snapshot: its refs (e12) name elements for desktop_act. You work in the background, with a pointer of your own: the app needn't be in front, and the user goes on using their Mac. Use an app's commands with desktop_act action=menu, and take a screenshot only when how it looks matters.`;

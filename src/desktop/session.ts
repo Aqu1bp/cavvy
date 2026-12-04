@@ -1,12 +1,13 @@
 // A session's use of the person's Mac (src/tools/desktop-tools.ts): the apps they said it may use, the refs of its
-// last look, and whether they've used the Mac since. One helper (helper.swift) serves every session on the machine:
-// it starts on first use and stops a minute after the last call ends.
+// last look, and whether they've used those apps since. It acts in the background (the app stays where it is, the
+// person keeps their pointer and keyboard), or in front when a call asks. One helper (helper.swift) serves every
+// session on the machine: it starts on first use and stops a minute after the last call ends.
 //
 // What may be touched is decided here (the pids of the session's approved apps, never one that's never offered) and
 // checked by the helper right before each event goes out, against what's on the screen then.
 
 import { randomBytes } from "crypto";
-import { obtain, openSettingsPage, resetGrant, type AccessAsker, type AccessTiming, type Seen } from "./access";
+import { obtain, openSettingsPage, resetGrant, revealInFinder, type AccessAsker, type AccessTiming, type Seen } from "./access";
 import { neverOffered, neverOfferedMessage } from "./apps";
 import { DesktopGrants, type GrantedApp } from "./grants";
 import { homedir } from "os";
@@ -40,8 +41,8 @@ export function staleLine(g: "accessibility" | "screen"): string {
 }
 const NO_APPS = "No app is yours to use yet: ask with DesktopControl action=request_access app=<name>.";
 export const WATCH_LINE = `In ${PANE}, check that ${HELPER_NAME} is on under Accessibility (on newer macOS, Device Control and Data Access) and Input Monitoring, then try again.`;
-export const USED_NOTE = "The user used the Mac since you last looked: the screen may not be where you left it.";
-const STOPPED = "Stopped: the user used the Mac (the mouse or keyboard) during this action, so it's unfinished. Take a new snapshot before going on.";
+export const USED_NOTE = "The user used this app since you last looked: it may not be where you left it.";
+const STOPPED = "Stopped: the user used the Mac (the mouse or keyboard) during this action in front, so it's unfinished. Take a new snapshot before going on.";
 
 // ---------------------------------------------------------------------------
 // The helper, shared.
@@ -57,6 +58,7 @@ let promptedAccessibility = false;
 let starter: () => Promise<DesktopHelperLike> = async () => DesktopHelper.start(await helperBinary());
 
 let openPage: (g: Grant) => Promise<boolean> = openSettingsPage;
+let revealer: (path: string) => Promise<boolean> = revealInFinder;
 let resetter: (g: Grant, bundleId: string) => Promise<string | undefined> = resetGrant;
 let timing: AccessTiming | undefined;
 
@@ -66,8 +68,9 @@ export function setDesktopHelperStarter(fn: (() => Promise<DesktopHelperLike>) |
 }
 
 /** Tests: open no page (say whether it opened instead), reset nothing (say what was asked), check for the switch at once. */
-export function setDesktopAccess(o: { open?: (g: Grant) => Promise<boolean>; reset?: (g: Grant, bundleId: string) => Promise<string | undefined>; timing?: AccessTiming } | undefined) {
+export function setDesktopAccess(o: { open?: (g: Grant) => Promise<boolean>; reveal?: (path: string) => Promise<boolean>; reset?: (g: Grant, bundleId: string) => Promise<string | undefined>; timing?: AccessTiming } | undefined) {
     openPage = o?.open ?? openSettingsPage;
+    revealer = o?.reveal ?? revealInFinder;
     resetter = o?.reset ?? resetGrant;
     timing = o?.timing;
 }
@@ -203,8 +206,9 @@ async function access(g: Grant, ask?: SessionAsker): Promise<void> {
 const key = (g: Grant) => (g === "screen" ? "screen" : "accessibility");
 
 const accessDeps = {
-    request: async (g: Grant) => void (await (await helper()).call({ op: "status", ask: g })),
+    request: async (g: Grant) => (await (await helper()).call({ op: "status", ask: g })).dialog === true,
     open: (g: Grant) => openPage(g),
+    reveal: () => revealer(helperApp()),
     async check(g: Grant, fresh: boolean): Promise<boolean> {
         if (!fresh) return (await (await helper()).call({ op: "status" }))[key(g)] === true;
         const probe = await starter();
@@ -273,7 +277,14 @@ interface Read {
 interface Acting {
     h: DesktopHelperLike;
     r: Running;
+    /** The app the action goes to (a ref's own app, once resolved: `did`). */
+    app: AppInfo;
+    /** In front: the real pointer and keyboard. */
+    front: boolean;
+    /** Sends a command with the session's apps and the action's token. */
     send: (command: Record<string, unknown>, timeoutMs?: number) => Promise<Reply>;
+    /** Which app the action turned out to be in: the one read afterwards. */
+    did: (pid: number) => void;
 }
 
 export interface Target {
@@ -282,17 +293,38 @@ export interface Target {
     y?: number;
 }
 
-const appList = (apps: AppInfo[], front?: number) => apps.map((a) => `${a.name}${a.pid === front ? " (in front)" : ""}`).join(", ");
+/** Where an action goes: which app (default: the one last read or used), and whether in front. */
+export interface Where {
+    app?: string;
+    /** As the person would: the app in front, the real pointer and keyboard. */
+    front?: boolean;
+}
+
+/** A place an action was resolved to: a point, and (from a ref) the element at it in the read just made. */
+interface Place {
+    x: number;
+    y: number;
+    name: string;
+    pid: number;
+    ref?: DesktopRef;
+    node?: number;
+    gen?: number;
+}
+
+const appList = (apps: AppInfo[]) => apps.map((a) => a.name).join(", ");
+const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export class DesktopSession {
     /** Apps the person said this session may use. Kept until the session ends. */
     readonly grants = new DesktopGrants();
     private refs = new Map<string, DesktopRef>();
     private lastRef = 0;
-    /** Where the person's use of the Mac stood when the agent last looked: the helper it was counted by, and the count. */
+    /** Where the person's use of the session's apps stood when the agent last looked: the helper it was counted by, and the count. */
     private seen?: { helper: number; used: number };
     /** Names the agent asked for, found (validate, then the prompt and the run, look them up once). */
     private found = new Map<string, { app?: AppInfo; error?: string; at: number }>();
+    /** The app last read or used, by bundle id: where an action goes that names none. */
+    private current?: string;
 
     /** How this session asks the person for macOS's grants: set by the tool call under way (desktopOf). */
     private asker: SessionAsker = {};
@@ -350,21 +382,30 @@ export class DesktopSession {
         return v;
     }
 
-    /** The person said yes: the app may be used until the session ends. Says what's missing for it to work, if anything. */
+    /**
+     * The person said yes: the app may be used until the session ends. macOS's grants are asked for now, while the
+     * person is here: Accessibility, which everything takes, then Screen Recording for pictures, which they can
+     * leave. Says what's missing for it to work, if anything.
+     */
     async grant(name: string): Promise<string> {
         const { app, error } = await this.find(name, { asked: true });
         if (!app) throw new DesktopError(error!);
         this.grants.add({ name: app.name, bundleId: app.bundleId });
+        this.current = app.bundleId;
         const ready = `You can use ${app.name} until this session ends.`;
-        // Seeing it takes Accessibility: asked now, while the person is here, rather than on the first snapshot.
-        const missing = await withHelper(async (h) => {
-            if ((await h.call({ op: "status" })).accessibility !== true) throw new DesktopError("Accessibility isn't on.", "accessibility");
-        }, this.asker).then(
-            () => undefined,
-            (e: Error) => (e instanceof DesktopError && e.code === "cancelled" ? Promise.reject(e) : e instanceof DesktopError ? e.message : undefined),
-        );
+        const need = (g: Grant) =>
+            withHelper(async (h) => {
+                if ((await h.call({ op: "status" }))[key(g)] !== true) throw new DesktopError(g === "screen" ? "Screen Recording isn't on." : "Accessibility isn't on.", g);
+            }, this.asker).then(
+                () => undefined,
+                (e: Error) => (e instanceof DesktopError && e.code === "cancelled" ? Promise.reject(e) : e instanceof DesktopError ? e.message : undefined),
+            );
+        const missing = await need("accessibility");
         if (missing) return `${ready} ${missing}`;
-        return `${ready}${app.running ? "" : " It isn't running: DesktopControl action=open starts it."}`;
+        // Only where there's a card to leave: without one, a picture asks when one is first taken.
+        const shots = this.asker.card ? await need("screen") : undefined;
+        const note = shots ? " Screenshots aren't available (Screen Recording is off): read apps with DesktopSnapshot." : "";
+        return `${ready}${app.running ? "" : " It isn't running: DesktopControl action=open starts it."}${note}`;
     }
 
     /** What's running, and which of it this session may use. */
@@ -373,22 +414,26 @@ export class DesktopSession {
             const r = await this.running(h);
             const others = r.all.filter((a) => !r.apps.includes(a));
             const lines: string[] = [];
-            lines.push(this.grants.size ? `Apps you may use: ${this.approved().map((g) => `${g.name}${r.apps.some((a) => a.bundleId.toLowerCase() === g.bundleId.toLowerCase()) ? (r.apps.some((a) => a.bundleId.toLowerCase() === g.bundleId.toLowerCase() && a.pid === r.front) ? " (running, in front)" : " (running)") : " (not running)"}`).join(", ")}.` : "No app is yours to use yet.");
+            lines.push(this.grants.size ? `Apps you may use: ${this.approved().map((g) => `${g.name}${r.apps.some((a) => sameId(a.bundleId, g.bundleId)) ? " (running)" : " (not running)"}`).join(", ")}.` : "No app is yours to use yet.");
             if (others.length) lines.push(`Other apps running: ${others.map((a) => a.name).join(", ")}.`);
             lines.push("Ask for one with DesktopControl action=request_access app=<name>.");
             return lines.join("\n");
         }, this.asker);
     }
 
-    /** Brings an approved app to the front, starting it if it isn't running. */
-    async open(name: string, signal?: AbortSignal): Promise<string> {
+    /** Starts an approved app if it isn't running, behind what the person is using; `front` brings it to the front. */
+    async open(name: string, signal?: AbortSignal, o: { front?: boolean } = {}): Promise<string> {
         const { app, error } = await this.find(name);
         if (!app) throw new DesktopError(error!);
         if (!this.isApproved(app.bundleId)) throw new DesktopError(`${app.name} isn't an app you may use: ask with DesktopControl action=request_access app=${app.name}.`);
         return withHelper(async (h) => {
-            const r = await call(h, { op: "open", bundleId: app.bundleId }, 30_000);
+            const r = await call(h, { op: "open", bundleId: app.bundleId, ...(o.front ? { front: true } : {}) }, 30_000);
             stopped(signal);
-            return r.front === true ? `${app.name} is in front.` : `${app.name} is open, but not in front yet.`;
+            this.current = app.bundleId;
+            // Found again next time: it's running now.
+            this.found.delete(name.trim().toLowerCase());
+            if (o.front) return r.front === true ? `${app.name} is in front.` : `${app.name} is open, but not in front yet.`;
+            return r.started === true ? `${app.name} is open, in the background.` : `${app.name} is running.`;
         }, this.asker);
     }
 
@@ -411,7 +456,14 @@ export class DesktopSession {
         return r.name && r.name.toLowerCase() !== role ? `${role} ${JSON.stringify(r.name.length > 60 ? `${r.name.slice(0, 60)}…` : r.name)}` : role;
     }
 
-    /** The app to read: the one named, else the approved app in front, else the first running. */
+    /** The app a call is about, as the person is asked about it: the one named, else the one last read or used. */
+    appName(name?: string): string | undefined {
+        const want = name?.trim().replace(/\.app\/?$/i, "").toLowerCase();
+        const g = this.approved().find((a) => (want ? a.name.toLowerCase() === want || a.bundleId.toLowerCase() === want : this.current !== undefined && sameId(a.bundleId, this.current)));
+        return g?.name ?? (this.grants.size === 1 ? this.approved()[0]!.name : undefined);
+    }
+
+    /** The app a call goes to: the one named, else the one last read or used, else the first running. */
     private pick(r: Running, name?: string): AppInfo {
         if (!this.grants.size) throw new DesktopError(NO_APPS);
         if (name) {
@@ -421,12 +473,12 @@ export class DesktopSession {
             const known = this.approved().find((g) => g.name.toLowerCase() === want || g.bundleId.toLowerCase() === want);
             throw new DesktopError(known ? `${known.name} isn't running: DesktopControl action=open starts it.` : `${name} isn't an app you may use: ask with DesktopControl action=request_access app=${name}.`);
         }
-        const app = r.apps.find((a) => a.pid === r.front) ?? r.apps[0];
+        const app = r.apps.find((a) => this.current !== undefined && sameId(a.bundleId, this.current)) ?? r.apps.find((a) => a.pid === r.front) ?? r.apps[0];
         if (!app) throw new DesktopError(`None of the apps you may use is running (${this.approved().map((g) => g.name).join(", ")}). DesktopControl action=open starts one.`);
         return app;
     }
 
-    /** An approved app as an outline, with refs for DesktopAct, and a note when the person used the Mac since the agent last looked. */
+    /** An approved app as an outline, with refs for DesktopAct, and a note when the person used it since the agent last looked. */
     async snapshot(name?: string): Promise<string> {
         return withHelper((h) => this.look(h, name), this.asker);
     }
@@ -442,28 +494,27 @@ export class DesktopSession {
         this.refs = o.refs;
         this.lastRef = o.lastRef;
         this.seen = { helper: h.pid, used: Number(reply.used ?? 0) };
-        const front = typeof reply.front === "number" ? reply.front : r.front;
-        const head = `Apps you may use: ${appList(r.apps, front)}${r.apps.length < this.grants.size ? `; not running: ${this.approved().filter((g) => !r.apps.some((a) => a.bundleId.toLowerCase() === g.bundleId.toLowerCase())).map((g) => g.name).join(", ")}` : ""}.`;
-        const away = r.pids.includes(front ?? -1) ? "" : "\nAnother app is in front: keys reach only an app you may use, so bring one to the front first (DesktopControl action=open), and clicks reach only what isn't covered.";
+        this.current = app.bundleId;
+        const head = `Apps you may use: ${appList(r.apps)}${r.apps.length < this.grants.size ? `; not running: ${this.approved().filter((g) => !r.apps.some((a) => sameId(a.bundleId, g.bundleId))).map((g) => g.name).join(", ")}` : ""}.`;
         const big = tree.truncated ? "\n(The app has more than the outline could read: a screenshot shows the rest.)" : "";
-        return `${head}${note}${away}${big}\n${o.text}`;
+        return `${head}${note}${big}\n${o.text}`;
     }
 
     /**
-     * Waits for the app's tree to stop changing (an animation, a page loading), at most `ms`. Returns the last read
+     * Waits for an app's tree to stop changing (an animation, a page loading), at most `ms`. Returns the last read
      * once it's still, for the outline after an action.
      */
-    private async settle(h: DesktopHelperLike, ms = this.o.settleMs ?? 1500, signal?: AbortSignal): Promise<Read | undefined> {
+    private async settle(h: DesktopHelperLike, pid: number | undefined, ms = this.o.settleMs ?? 1500, signal?: AbortSignal): Promise<Read | undefined> {
         const end = Date.now() + ms;
         let before: string | undefined;
         await pause(Math.min(250, ms), signal);
         while (Date.now() < end) {
             const r = await this.running(h).catch(() => undefined);
-            const app = r?.apps.find((a) => a.pid === r.front) ?? r?.apps[0];
+            const app = r?.apps.find((a) => a.pid === pid) ?? (r ? this.pickQuietly(r) : undefined);
             if (!r || !app) return undefined;
             const reply = await call(h, { op: "look", pid: app.pid, pids: r.pids }).catch(() => undefined);
             if (!reply) return undefined;
-            const tree = sameKeys(reply.tree ?? null);
+            const tree = sameKeys(stripRead(reply.tree ?? null));
             if (tree === before) return { r, app, reply };
             before = tree;
             await pause(200, signal);
@@ -471,27 +522,44 @@ export class DesktopSession {
         return undefined;
     }
 
+    private pickQuietly(r: Running): AppInfo | undefined {
+        try {
+            return this.pick(r);
+        } catch {
+            return undefined;
+        }
+    }
+
     /**
-     * Runs an action. Every command it sends carries a token of its own, and the signal is checked before each: Esc
-     * stops what hasn't gone yet, and the helper stops what's under way with that token (another session's goes on).
-     * What the helper says when the person took over becomes the result. Returns what was done and the app after it.
+     * Runs an action in an app. Every command it sends carries a token of its own, and the signal is checked before
+     * each: Esc stops what hasn't gone yet, and the helper stops what's under way with that token (another session's
+     * goes on). What the helper says when the person took over (in front) becomes the result. Returns what was done
+     * and the app after it.
      */
-    private act(signal: AbortSignal | undefined, fn: (a: Acting) => Promise<string>): Promise<string> {
+    private act(signal: AbortSignal | undefined, where: Where | undefined, fn: (a: Acting) => Promise<string>): Promise<string> {
         return withHelper(async (h) => {
             const token = randomBytes(8).toString("hex");
             const cancel = () => h.cancel(token);
             signal?.addEventListener("abort", cancel, { once: true });
             let done: string;
+            let pid: number | undefined;
             try {
                 stopped(signal);
                 const r = await this.running(h);
                 if (!this.grants.size) throw new DesktopError(NO_APPS);
                 if (!r.pids.length) throw new DesktopError(`None of the apps you may use is running (${this.approved().map((g) => g.name).join(", ")}). DesktopControl action=open starts one.`);
+                const app = this.pick(r, where?.app);
+                pid = app.pid;
+                const front = where?.front === true;
+                // In front, the app is brought there first: the real pointer and keys go to what's in front.
+                if (front && r.front !== app.pid) await call(h, { op: "open", bundleId: app.bundleId, front: true, token }, 30_000);
                 const send = (command: Record<string, unknown>, timeoutMs?: number) => {
                     stopped(signal);
-                    return call(h, { ...command, token }, timeoutMs);
+                    return call(h, { ...command, pids: r.pids, token }, timeoutMs);
                 };
-                done = await fn({ h, r, send });
+                const a: Acting = { h, r, app, front, send, did: (p) => (pid = p) };
+                done = await fn(a);
+                this.current = r.apps.find((x) => x.pid === pid)?.bundleId ?? app.bundleId;
             } catch (e) {
                 const code = e instanceof DesktopError ? (e.code ?? "") : "";
                 const [kind, count] = code.split(":");
@@ -510,7 +578,7 @@ export class DesktopSession {
             } finally {
                 signal?.removeEventListener("abort", cancel);
             }
-            const read = await this.settle(h, undefined, signal).catch(() => undefined);
+            const read = await this.settle(h, pid, undefined, signal).catch(() => undefined);
             const screen = await this.look(h, undefined, read).catch((e) => `The app couldn't be read: ${(e as Error).message}`);
             return `${done}\n\n${screen}`;
         }, this.asker);
@@ -518,134 +586,191 @@ export class DesktopSession {
 
     /**
      * Where a ref or a point is. A ref is used up by its use, and looked for again first: it's refused, with the app as
-     * it is now, when what it stood for isn't there any more, or the person clicked, typed or scrolled since the agent
-     * looked. (A helper started since couldn't watch: what's there decides alone.)
+     * it is now, when what it stood for isn't there any more, or the person clicked, typed or scrolled in the app since
+     * the agent looked. (A helper started since couldn't watch: what's there decides alone.)
      */
-    private async at(a: Acting, target: Target): Promise<{ x: number; y: number; name: string; ref?: DesktopRef }> {
+    private async at(a: Acting, target: Target): Promise<Place> {
         if (target.ref === undefined) {
             if (typeof target.x !== "number" || typeof target.y !== "number") throw new DesktopError("Give a ref, or both x and y.");
-            return { x: target.x, y: target.y, name: `${Math.round(target.x)},${Math.round(target.y)}` };
+            return { x: target.x, y: target.y, name: `${Math.round(target.x)},${Math.round(target.y)}`, pid: a.app.pid! };
         }
         const key = target.ref.replace(/^\[|\]$/g, "");
         const ref = this.refs.get(key);
         if (!ref) throw new DesktopError(`There's no ref ${target.ref} in the last snapshot. Take a new one with DesktopSnapshot.`);
         this.refs = new Map();
-        const now = await a.send({ op: "look", pid: ref.pid, pids: a.r.pids }).catch((e: Error) => {
+        const now = await a.send({ op: "look", pid: ref.pid }).catch((e: Error) => {
             if (e instanceof DesktopError && e.code === "cancelled") throw e;
             return undefined;
         });
         if (this.touched(a.h, now)) throw new DesktopError(`Not done: ${target.ref} may not be what it was.\n\n${await this.look(a.h)}`);
-        const still = now?.tree ? refStill(ref, now.tree as DesktopNode) : undefined;
+        const tree = now?.tree as DesktopNode | undefined;
+        const still = tree ? refStill(ref, tree) : undefined;
         if (still === undefined) throw new DesktopError(`Not done: ${target.ref} isn't there any more: the app has changed.\n\n${await this.look(a.h)}`);
-        return { x: ref.x, y: ref.y, name: `${JSON.stringify(still)} [${target.ref}]`, ref };
+        a.did(ref.pid);
+        return { x: ref.x, y: ref.y, name: `${JSON.stringify(still.name)} [${target.ref}]`, pid: ref.pid, ref, ...(still.n !== undefined && tree?.gen !== undefined ? { node: still.n, gen: tree.gen } : {}) };
     }
 
-    async click(target: Target, o: { button?: "left" | "right"; count?: number } = {}, signal?: AbortSignal): Promise<string> {
-        return this.act(signal, async (a) => {
+    /** What names a place to the helper: in front a point, in the background the app and (from a ref) the element. */
+    private place(a: Acting, p: Place): Record<string, unknown> {
+        if (a.front) return { front: true, x: p.x, y: p.y };
+        return { pid: p.pid, x: p.x, y: p.y, ...(p.node !== undefined ? { node: p.node, gen: p.gen } : {}) };
+    }
+
+    async click(target: Target, o: { button?: "left" | "right"; count?: number } = {}, signal?: AbortSignal, where?: Where): Promise<string> {
+        return this.act(signal, where, async (a) => {
             const p = await this.at(a, target);
-            await a.send({ op: "click", x: p.x, y: p.y, button: o.button ?? "left", count: o.count ?? 1, pids: a.r.pids });
+            await a.send({ op: "click", ...this.place(a, p), button: o.button ?? "left", count: o.count ?? 1 });
             return `${o.button === "right" ? "Right-clicked" : o.count === 2 ? "Double-clicked" : "Clicked"} ${p.name}.`;
         });
     }
 
-    async drag(from: Target, to: { x: number; y: number }, durationMs = 300, signal?: AbortSignal): Promise<string> {
-        return this.act(signal, async (a) => {
+    async drag(from: Target, to: { x: number; y: number }, durationMs = 300, signal?: AbortSignal, where?: Where): Promise<string> {
+        return this.act(signal, where, async (a) => {
             const p = await this.at(a, from);
-            await a.send({ op: "drag", x: p.x, y: p.y, toX: to.x, toY: to.y, durationMs, pids: a.r.pids }, durationMs + 10_000);
+            await a.send({ op: "drag", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, toX: to.x, toY: to.y, durationMs }, durationMs + 10_000);
             return `Dragged from ${p.name} to ${Math.round(to.x)},${Math.round(to.y)}.`;
         });
     }
 
-    async scroll(target: Target, direction: "up" | "down" | "left" | "right", amount = 5, signal?: AbortSignal): Promise<string> {
-        return this.act(signal, async (a) => {
-            let p: { x: number; y: number; name: string };
+    async scroll(target: Target, direction: "up" | "down" | "left" | "right", amount = 5, signal?: AbortSignal, where?: Where): Promise<string> {
+        return this.act(signal, where, async (a) => {
+            let p: { x: number; y: number; name: string; pid: number };
             if (target.ref !== undefined || typeof target.x === "number") p = await this.at(a, target);
             else {
-                // The middle of the approved app's front window.
-                const look = await a.send({ op: "look", pids: a.r.pids });
-                const w = (look.windows as { pid: number; frame: number[] }[] | undefined)?.find((x) => x.pid === a.r.front) ?? (look.windows as { frame: number[] }[] | undefined)?.[0];
-                if (!w) throw new DesktopError("No window of an app you may use is on the screen.");
-                p = { x: w.frame[0]! + w.frame[2]! / 2, y: w.frame[1]! + w.frame[3]! / 2, name: "the window" };
+                // The middle of the app's first window.
+                const look = await a.send({ op: "look", pid: a.app.pid });
+                const f = ((look.tree as DesktopNode | undefined)?.children ?? []).find((n) => n.role === "AXWindow" && n.frame?.length === 4 && !n.minimized)?.frame;
+                if (!f) throw new DesktopError(`${a.app.name} has no window to scroll.`);
+                p = { x: f[0]! + f[2]! / 2, y: f[1]! + f[3]! / 2, name: "the window", pid: a.app.pid! };
             }
             const lines = Math.max(1, Math.min(50, Math.round(amount)));
             // Wheel lines: positive moves the content down (shows what's above).
             const dy = direction === "up" ? lines : direction === "down" ? -lines : 0;
             const dx = direction === "left" ? lines : direction === "right" ? -lines : 0;
-            await a.send({ op: "scroll", x: p.x, y: p.y, dx, dy, pids: a.r.pids });
+            await a.send({ op: "scroll", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, dx, dy });
             return `Scrolled ${direction} ${lines} lines at ${p.name}.`;
         });
     }
 
-    async type(text: string, o: { ref?: string; submit?: boolean; clear?: boolean } = {}, signal?: AbortSignal): Promise<string> {
-        return this.act(signal, async (a) => {
+    async type(text: string, o: { ref?: string; submit?: boolean; clear?: boolean } = {}, signal?: AbortSignal, where?: Where): Promise<string> {
+        return this.act(signal, where, async (a) => {
             let into = "";
             let secure = false;
+            let p: Place | undefined;
             if (o.ref !== undefined) {
-                const p = await this.at(a, { ref: o.ref });
-                // Select-all and delete empties a text field; anywhere else it may do something else (in Calculator,
-                // it deletes a digit).
+                p = await this.at(a, { ref: o.ref });
+                // Emptying is for a text field; anywhere else it may do something else (in Calculator, select-all and
+                // delete removes a digit).
                 if (o.clear && p.ref && !p.ref.editable) throw new DesktopError(`Not done: clear empties a text field, and ${p.name} isn't one. Type without clear, or clear it the app's own way.`);
                 secure = Boolean(p.ref?.secure);
-                await a.send({ op: "click", x: p.x, y: p.y, button: "left", count: 1, pids: a.r.pids });
-                await pause(150, signal);
                 into = ` into ${p.name}`;
             }
-            if (o.clear) {
-                await a.send({ op: "press", key: "a", modifiers: ["cmd"], pids: a.r.pids });
-                await a.send({ op: "press", key: "backspace", modifiers: [], pids: a.r.pids });
+            if (a.front) {
+                if (p) {
+                    await a.send({ op: "click", front: true, x: p.x, y: p.y, button: "left", count: 1 });
+                    await pause(150, signal);
+                }
+                if (o.clear) {
+                    await a.send({ op: "press", front: true, key: "a", modifiers: ["cmd"] });
+                    await a.send({ op: "press", front: true, key: "backspace", modifiers: [] });
+                }
+                if (text) await a.send({ op: "type", front: true, text }, 20_000 + text.length * 60);
+                if (o.submit) await a.send({ op: "press", front: true, key: "enter", modifiers: [] });
+            } else {
+                await a.send({ op: "type", pid: p?.pid ?? a.app.pid, ...(p?.node !== undefined ? { node: p.node, gen: p.gen } : {}), text, clear: o.clear === true, submit: o.submit === true }, 20_000 + text.length * 60);
             }
-            if (text) await a.send({ op: "type", text, pids: a.r.pids }, 20_000 + text.length * 60);
-            if (o.submit) await a.send({ op: "press", key: "enter", modifiers: [], pids: a.r.pids });
             const what = secure ? `${[...text].length} characters` : JSON.stringify(text.length > 200 ? `${text.slice(0, 200)}…` : text);
             return !text && o.clear ? `Cleared${into || " the field"}.` : `Typed ${what}${into}${o.submit ? " and pressed Enter" : ""}.`;
         });
     }
 
-    async press(key: string, modifiers: string[] = [], signal?: AbortSignal): Promise<string> {
+    async press(key: string, modifiers: string[] = [], signal?: AbortSignal, where?: Where): Promise<string> {
         const k = parseKey(key, modifiers);
         if (typeof k === "string") throw new DesktopError(k);
-        return this.act(signal, async (a) => {
-            await a.send({ op: "press", key: k.key, modifiers: k.modifiers, pids: a.r.pids });
-            return `Pressed ${key}${modifiers.length ? ` with ${modifiers.join("+")}` : ""}.`;
+        return this.act(signal, where, async (a) => {
+            const r = await a.send({ op: "press", ...(a.front ? { front: true } : { pid: a.app.pid }), key: k.key, modifiers: k.modifiers });
+            const chose = r.how === "menu" && typeof r.item === "string" && r.item ? ` (${r.item})` : "";
+            return `Pressed ${key}${modifiers.length ? ` with ${modifiers.join("+")}` : ""}${chose}.`;
         });
     }
 
-    /** Waits for text to show in the approved app in front (or for it to be still), at most `timeoutMs`. */
-    async waitFor(text: string | undefined, timeoutMs = 10_000, signal?: AbortSignal): Promise<string> {
+    /**
+     * A menu of the app's, by its path ("File > Export"): what's in it, or, when the path ends at a command, that
+     * command chosen. Nothing opens on the screen, so it works wherever the app is.
+     */
+    async menu(path: string, signal?: AbortSignal, where?: Where): Promise<string> {
+        const parts = path.split(/\s*>\s*|\s*→\s*/).map((s) => s.trim()).filter(Boolean);
+        return withHelper(async (h) => {
+            stopped(signal);
+            const r = await this.running(h);
+            const app = this.pick(r, where?.app);
+            const listed = await call(h, { op: "menu", pid: app.pid, pids: r.pids, path: parts });
+            const items = listed.items as { title: string; disabled?: boolean; checked?: boolean; shortcut?: string; menu?: boolean }[] | undefined;
+            // A menu (or nothing named): what's in it. A command: chosen, and the app after it.
+            if (!parts.length || (items?.length ?? 0) > 0) {
+                this.current = app.bundleId;
+                const lines = (items ?? []).map((i) => `- ${i.title}${i.menu ? " >" : ""}${i.checked ? " (checked)" : ""}${i.disabled ? " (disabled)" : ""}${i.shortcut ? `  ${i.shortcut}` : ""}`);
+                return `${parts.length ? `${parts.join(" > ")} in ${app.name}` : `${app.name}'s menus`}:\n${lines.join("\n") || "(empty)"}`;
+            }
+            return undefined;
+        }, this.asker).then(
+            (text) =>
+                text ??
+                this.act(signal, where, async (a) => {
+                    const r = await a.send({ op: "menu", pid: a.app.pid, path: parts, pick: true });
+                    return `Chose ${parts.slice(0, -1).concat(String(r.picked ?? parts.at(-1))).join(" > ")}.`;
+                }),
+        );
+    }
+
+    /** Waits for text to show in an app (or for it to be still), at most `timeoutMs`. */
+    async waitFor(text: string | undefined, timeoutMs = 10_000, signal?: AbortSignal, where?: Where): Promise<string> {
         const limit = Math.max(500, Math.min(60_000, timeoutMs));
         return withHelper(async (h) => {
             if (!text) {
-                await this.settle(h, limit, signal);
-                return `The app is still.\n\n${await this.look(h)}`;
+                const r = await this.running(h);
+                await this.settle(h, this.pick(r, where?.app).pid, limit, signal);
+                return `The app is still.\n\n${await this.look(h, where?.app)}`;
             }
             const want = text.toLowerCase();
             const end = Date.now() + limit;
             while (true) {
                 const r = await this.running(h);
-                const app = this.pick(r);
+                const app = this.pick(r, where?.app);
                 const reply = await call(h, { op: "look", pid: app.pid, pids: r.pids });
                 const o = outlineApp((reply.tree ?? {}) as DesktopNode, app.pid!, this.lastRef);
-                if (o.texts.some((t) => t.toLowerCase().includes(want))) return `"${text}" is showing.\n\n${await this.look(h)}`;
-                if (Date.now() >= end) return `"${text}" didn't show in ${Math.round(limit / 1000)} seconds.\n\n${await this.look(h)}`;
+                if (o.texts.some((t) => t.toLowerCase().includes(want))) return `"${text}" is showing.\n\n${await this.look(h, where?.app)}`;
+                if (Date.now() >= end) return `"${text}" didn't show in ${Math.round(limit / 1000)} seconds.\n\n${await this.look(h, where?.app)}`;
                 await pause(400, signal);
             }
         }, this.asker);
     }
 
-    /** The approved apps' windows, and nothing else on the screen. */
-    async screenshot(): Promise<{ png: Uint8Array; x: number; y: number; width: number; height: number; apps: string }> {
+    /** An approved app's windows (the one named, else the one last read or used), and nothing else on the screen. */
+    async screenshot(name?: string): Promise<{ png: Uint8Array; x: number; y: number; width: number; height: number; apps: string }> {
         return withHelper(async (h) => {
             const r = await this.running(h);
             if (!this.grants.size) throw new DesktopError(NO_APPS);
             if (!r.pids.length) throw new DesktopError("None of the apps you may use is running.");
-            const shot = await call(h, { op: "screenshot", pids: r.pids }, 20_000);
-            return { png: new Uint8Array(Buffer.from(String(shot.png), "base64")), x: Number(shot.x), y: Number(shot.y), width: Number(shot.width), height: Number(shot.height), apps: appList(r.apps, r.front) };
+            const app = this.pick(r, name);
+            const shot = await call(h, { op: "screenshot", pids: [app.pid] }, 20_000);
+            this.current = app.bundleId;
+            return { png: new Uint8Array(Buffer.from(String(shot.png), "base64")), x: Number(shot.x), y: Number(shot.y), width: Number(shot.width), height: Number(shot.height), apps: app.name };
         }, this.asker);
     }
 
     dispose() {
         this.refs = new Map();
     }
+}
+
+/** A tree without what differs from read to read of the same app: each element's number, and the read's. */
+function stripRead(v: unknown): unknown {
+    if (Array.isArray(v)) return v.map(stripRead);
+    if (!v || typeof v !== "object") return v;
+    const o: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) if (k !== "n" && k !== "gen") o[k] = stripRead(x);
+    return o;
 }
 
 // ---------------------------------------------------------------------------

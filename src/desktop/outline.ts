@@ -5,6 +5,10 @@
 
 /** An element as the helper describes it. */
 export interface DesktopNode {
+    /** Its number in the read it came from (the tree's `gen`): how an action names it to the helper. */
+    n?: number;
+    /** On the tree's root: the read's number. */
+    gen?: number;
     role?: string;
     subrole?: string;
     title?: string;
@@ -209,21 +213,21 @@ export function outlineApp(root: DesktopNode, pid: number, firstRef = 0): Deskto
         if (!add(`- ${roleOf(top)}${title ? ` ${quoted(title)}` : ""}${where}${top.focused ? " (focused)" : ""}`)) break;
         for (const k of top.children ?? []) visit(k, 1, f);
     }
-    const body = lines.length ? lines.join("\n") : "(no windows: DesktopControl action=open brings the app to the front)";
+    const body = lines.length ? lines.join("\n") : "(no windows)";
     return { text: `App: ${app}\n${body}${cut ? `\n… (the outline stops at ${MAX_OUTLINE.toLocaleString("en-US")} characters)` : ""}`, refs, lastRef: seq, texts };
 }
 
 /**
  * Whether what a ref stood for is still there: the same kind of element called the same, at the same place (within
- * 2 points). Returns what it's called now, or undefined if it's gone or has moved.
+ * 2 points). Returns what it's called now and its number in this read, or undefined if it's gone or has moved.
  */
-export function refStill(r: DesktopRef, root: DesktopNode): string | undefined {
-    const find = (n: DesktopNode): string | undefined => {
+export function refStill(r: DesktopRef, root: DesktopNode): { name: string; n?: number } | undefined {
+    const find = (n: DesktopNode): { name: string; n?: number } | undefined => {
         const f = n.frame;
         if ((n.role ?? "") === r.role && f?.length === 4 && f.every((v, i) => Math.abs(v - r.frame[i]!) <= 2)) {
             const now = nameOf(n) || clean(n.value) || roleOf(n);
             // A field's value is what was typed: it may change, and the field is still the field.
-            if (now === r.name || EDITABLE.has(roleOf(n))) return now;
+            if (now === r.name || EDITABLE.has(roleOf(n))) return { name: now, ...(typeof n.n === "number" ? { n: n.n } : {}) };
         }
         for (const k of n.children ?? []) {
             const found = find(k);

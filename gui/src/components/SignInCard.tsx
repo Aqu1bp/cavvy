@@ -469,62 +469,40 @@ export function ConfirmCard(p: { sessionId: string; it: ConfirmInteraction }) {
 }
 
 /**
- * One of macOS's grants for the Mac app helper (src/desktop/access.ts): Open Settings opens the page, then the card
- * waits for the switch and goes by itself once it's on. Where the page couldn't be opened, it says where to go. A
- * switch macOS no longer counts (a new build of the helper) is offered Reset access first.
+ * One of macOS's grants for the Mac app helper (src/desktop/access.ts). macOS has been asked: the card says where the
+ * switch is, waits for it and goes by itself once it's on. Open Settings opens the page (macOS's own dialog does too);
+ * Show in Finder is for a helper the list doesn't have, to drag in.
  */
 export function AccessCard(p: { sessionId: string; it: AccessInteraction }) {
-    // Until the card changes: a press is answered by the next step.
-    const [pressed, setPressed] = createSignal(false);
-    createEffect(on(() => [p.it.step, p.it.page, p.it.error], () => setPressed(false), { defer: true }));
-    const first = () => (p.it.step === "stale" ? "reset" : "open");
-    const press = async (action: "open" | "reset" | "close") => {
-        if (pressed() && action !== "close") return;
-        setPressed(true);
-        if (!(await respond(p.sessionId, p.it.id, { kind: "access", action }))) setPressed(false);
-    };
+    const press = (action: "open" | "reveal" | "close") => void respond(p.sessionId, p.it.id, { kind: "access", action });
     useKeys((k) => {
-        if (k === "1") return void press(first()), true;
-        if (k === "Escape") return void press("close"), true;
+        if (k === "1") return press("open"), true;
+        if (k === "2") return press("reveal"), true;
+        if (k === "Escape") return press("close"), true;
         return false;
     });
+    const what = () =>
+        p.it.revealed
+            ? `Drag ${p.it.name} from the Finder into the list, then turn it on.`
+            : p.it.step === "dialog"
+              ? `Choose Open System Settings in macOS's dialog, then turn on ${p.it.name}.`
+              : `Turn on ${p.it.name} in ${p.it.page ?? "System Settings"}.`;
     return (
         <>
-            <Head title={p.it.title} />
-            <div class="itab-body">
-                <Show when={p.it.step === "stale"}>
-                    macOS no longer counts the switch for this version of {p.it.name}.
-                    <Show when={p.it.error}>
-                        <div class="si-error selectable">Couldn't reset it: {p.it.error}</div>
-                    </Show>
-                </Show>
-                <Show when={p.it.page} fallback={<Show when={p.it.step === "ask"}>Turn on {p.it.name} in System Settings.</Show>}>
-                    <span class="selectable">
-                        Turn on {p.it.name} in {p.it.page}.
-                    </span>
-                </Show>
-                <Show when={p.it.step === "waiting"}>
-                    <div class="si-wait" role="status">
-                        <Spinner size={13} /> Waiting for the switch…
-                    </div>
-                </Show>
-            </div>
-            <div class="itab-actions ask-row">
-                <Show
-                    when={p.it.step === "stale"}
-                    fallback={
-                        <button class={`pbtn ${p.it.step === "ask" ? "primary" : ""}`} disabled={pressed()} onClick={() => void press("open")}>
-                            Open Settings <kbd>1</kbd>
-                        </button>
-                    }
-                >
-                    <button class="pbtn primary" disabled={pressed()} onClick={() => void press("reset")}>
-                        Reset access <kbd>1</kbd>
-                    </button>
-                </Show>
-                <span class="grow" />
-                <button class="pbtn quiet" onClick={() => void press("close")}>
-                    Cancel <kbd>Esc</kbd>
+            <Head title={p.it.title} note={what()} />
+            <Waiting text="Waiting for the switch" />
+            <div class="dock-actions">
+                <button class="btn" onClick={() => press("open")}>
+                    <span class="dock-btn-label">Open Settings</span>
+                    <Key k="1" />
+                </button>
+                <button class="btn" onClick={() => press("reveal")}>
+                    <span class="dock-btn-label">Show in Finder</span>
+                    <Key k="2" />
+                </button>
+                <button class="btn" onClick={() => press("close")}>
+                    <span class="dock-btn-label">Cancel</span>
+                    <Key k="Esc" />
                 </button>
             </div>
         </>

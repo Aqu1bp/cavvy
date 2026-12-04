@@ -282,14 +282,14 @@ function ownWords(t: ToolBlock): Words | undefined {
         case "DesktopSnapshot":
             return s("app") ? { verb: "Read", running: "Reading", arg: s("app") } : { verb: "Read the app", running: "Reading the app" };
         case "DesktopScreenshot":
-            return { verb: "Screenshot the apps", running: "Taking a screenshot" };
+            return s("app") ? { verb: "Screenshot", running: "Taking a screenshot of", arg: s("app") } : { verb: "Screenshot the app", running: "Taking a screenshot" };
         case "DesktopAct": {
             const a = s("action") ?? "";
-            const words: Record<string, [string, string]> = { ...ACTS, right_click: ["Right-click", "Right-clicking"], drag: ["Drag", "Dragging"], type: ["Type", "Typing"], wait: ["Wait for", "Waiting for"] };
+            const words: Record<string, [string, string]> = { ...ACTS, right_click: ["Right-click", "Right-clicking"], drag: ["Drag", "Dragging"], type: ["Type", "Typing"], wait: ["Wait for", "Waiting for"], menu: !s("path")?.trim() ? ["List menus", "Listing menus"] : t.output !== undefined && !/^Chose /.test(t.output) ? ["Read menu", "Reading menu"] : ["Choose", "Choosing"] };
             const [verb, running] = words[a] ?? ["Act in an app", "Acting in an app"];
             const keys = a === "press" && s("key") ? macKeys(s("key")!, Array.isArray(i.modifiers) ? (i.modifiers as unknown[]).map(String) : []) : undefined;
             // What it pressed, typed or waited for; else what it clicked, once it says ('Clicked "Bold" [e12].').
-            const arg = keys ?? (a === "type" || a === "wait" ? s("text")?.split("\n")[0] : /^(?:Clicked|Double-clicked|Right-clicked) (.+?)(?: \[e\d+\])?\.$/.exec(t.output?.split("\n", 1)[0] ?? "")?.[1]);
+            const arg = keys ?? (a === "menu" ? s("path")?.trim() || undefined : a === "type" || a === "wait" ? s("text")?.split("\n")[0] : /^(?:Clicked|Double-clicked|Right-clicked) (.+?)(?: \[e\d+\])?\.$/.exec(t.output?.split("\n", 1)[0] ?? "")?.[1]);
             return { verb, running, arg };
         }
         case "BrowserAct":

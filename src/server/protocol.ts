@@ -563,9 +563,8 @@ export interface ConfirmInteraction {
 }
 
 /**
- * Cavvy asks the user to turn on one of macOS's grants for its Mac app helper (src/desktop/access.ts): its one button
- * opens the page in System Settings, then the card waits for the switch and goes once it's on. The same id, sent
- * again with what's new.
+ * One of macOS's grants the Mac app tools need (src/desktop/access.ts). The helper has asked macOS, and the card
+ * waits for the switch and goes once it's on. The same id, sent again with what's new.
  */
 export interface AccessInteraction {
     kind: "access";
@@ -574,14 +573,14 @@ export interface AccessInteraction {
     grant: "accessibility" | "screen";
     /** The question: "Let Cavvy control apps on this Mac?" */
     title: string;
-    /** ask: Open Settings. waiting: for the switch. stale: the switch is on but macOS no longer counts it: Reset access. */
-    step: "ask" | "waiting" | "stale";
+    /** dialog: macOS's own dialog is up, and opens the page. waiting: the page is open (or named) for the switch. */
+    step: "dialog" | "waiting";
     /** The helper, as System Settings lists it. */
     name: string;
     /** Where to turn it on, when the link couldn't open the page. */
     page?: string;
-    /** Why Reset access didn't work. */
-    error?: string;
+    /** The helper is shown in the Finder, to drag into the list (false: it couldn't be). */
+    revealed?: boolean;
 }
 
 /** One sign-in in a card that offers several (a new server's): what it is, and whether it's done. */
@@ -679,7 +678,7 @@ export type InteractionResponse =
     | ({ kind: "signin" } & SignInAction)
     | { kind: "confirm"; choice: "yes" | "other" | "no" }
     /** A button in a grant's card, not an answer: the card stays until the switch is on or it's closed. */
-    | { kind: "access"; action: "open" | "reset" | "close" };
+    | { kind: "access"; action: "open" | "reveal" | "close" };
 
 // ---------------------------------------------------------------------------
 // Session state
