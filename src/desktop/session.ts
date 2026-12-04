@@ -1,6 +1,6 @@
 // A session's use of the person's Mac (src/tools/desktop-tools.ts): the apps they said it may use, the refs of its
 // last look, and whether they've used those apps since. It acts in the background (the app stays where it is, the
-// person keeps their pointer and keyboard), or in front when a call asks. One helper (helper.swift) serves every
+// person keeps their pointer and keyboard), never in front. One helper (helper.swift) serves every
 // session on the machine: it starts on first use and stops a minute after the last call ends.
 //
 // What may be touched is decided here (the pids of the session's approved apps, never one that's never offered) and
@@ -42,21 +42,21 @@ export function staleLine(g: "accessibility" | "screen"): string {
 const NO_APPS = "No app is yours to use yet: ask with DesktopControl action=request_access app=<name>.";
 export const WATCH_LINE = `In ${PANE}, check that ${HELPER_NAME} is on under Accessibility (on newer macOS, Device Control and Data Access) and Input Monitoring, then try again.`;
 export const USED_NOTE = "The user used this app since you last looked: it may not be where you left it.";
-const STOPPED = "Stopped: the user used the mouse or keyboard while this action had them (front), so it's unfinished. Take a new snapshot before going on.";
 const STOPPED_BACKGROUND = "Stopped: the user is using this app, so the action is unfinished. Take a new snapshot before going on.";
 /** The app didn't answer an action in time: it's usually showing a dialog the action opened. */
 const UNSURE = " The app didn't confirm it: it may be showing a dialog.";
-/** After a mouse click, a drag, a scroll or keys in the background that left the app as it was: in front is what's left. */
-const UNCHANGED = "Nothing in the app changed. If it should have, repeat the action with front true.";
-/** After an element pressed by its ref left the app as it was: a mouse click at its place comes before the front. */
+/**
+ * After a mouse click, a drag, a scroll or keys that left the app as it was. Nothing is done in front instead: the
+ * person's pointer, keyboard and windows are theirs in every mode. What's left is another way, or the person.
+ */
+const UNCHANGED = "Nothing in the app changed. If it should have, try another way in (a ref, action=choose for a menu command, a key), or tell the user which step is left for them: nothing is done in front of their work.";
+/** After an element pressed by its ref left the app as it was: a mouse click at its place is what's next. */
 const UNCHANGED_PRESSED = "Nothing in the app changed. If it should have, click it with the mouse instead: its ref from the outline below, with mouse true. That's still in the background.";
 /** A place is a place in a picture the agent took: the place a model reads off a screenshot, as it reads it. */
 const noShot = (app: string) => `Not done: x and y are a place in your last screenshot of ${app}, and you haven't taken one. Take it with DesktopScreenshot, or use a ref from the outline.`;
-/** `front` asked for before the background's own mouse or keys went nowhere: it would take the person's pointer and keyboard for nothing. */
-const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard. It's only for a mouse click (by x and y, or a ref with mouse true), a drag, a scroll or keys that just changed nothing in the background: do that first.";
 /** After anything else that left the app as it was (text put in a field, a command chosen): nothing more to try. */
 const UNCHANGED_PLAIN = "Nothing in the app changed.";
-/** The ways the helper acts with mouse events or keys of its own: what the front can do instead. */
+/** The ways the helper acts with mouse events or keys of its own. */
 const EVENTS = new Set(["mouse", "wheel", "key", "keys"]);
 
 // ---------------------------------------------------------------------------
@@ -304,8 +304,6 @@ interface Acting {
     r: Running;
     /** The app the action goes to (a ref's own app, once resolved: `did`). */
     app: AppInfo;
-    /** In front: the real pointer and keyboard. */
-    front: boolean;
     /** Sends a command with the session's apps and the action's token. */
     send: (command: Record<string, unknown>, timeoutMs?: number) => Promise<Reply>;
     /** Which app the action turned out to be in: the one read afterwards. */
@@ -326,11 +324,9 @@ export interface Target {
     y?: number;
 }
 
-/** Where an action goes: which app (default: the one last read or used), and whether in front. */
+/** Where an action goes: which app (default: the one last read or used). */
 export interface Where {
     app?: string;
-    /** As the person would: the app in front, the real pointer and keyboard. */
-    front?: boolean;
 }
 
 /** A place an action was resolved to: a point, and (from a ref) the element at it in the read just made. */
@@ -372,8 +368,6 @@ export class DesktopSession {
     private found = new Map<string, { app?: AppInfo; error?: string; at: number }>();
     /** The app last read or used, by bundle id: where an action goes that names none. */
     private current?: string;
-    /** Apps (by bundle id) where an action in the background just went nowhere: the next action there may be in front. */
-    private stuck = new Set<string>();
 
     /** How this session asks the person for macOS's grants: set by the tool call under way (desktopOf). */
     private asker: SessionAsker = {};
@@ -478,18 +472,17 @@ export class DesktopSession {
         }, this.asker);
     }
 
-    /** Starts an approved app if it isn't running, behind what the person is using; `front` brings it to the front. */
-    async open(name: string, signal?: AbortSignal, o: { front?: boolean } = {}): Promise<string> {
+    /** Starts an approved app if it isn't running, behind what the person is using. */
+    async open(name: string, signal?: AbortSignal): Promise<string> {
         const { app, error } = await this.find(name);
         if (!app) throw new DesktopError(error!);
         if (!this.isApproved(app.bundleId)) throw new DesktopError(`${app.name} isn't an app you may use: ask with DesktopControl action=request_access app=${app.name}.`);
         return withHelper(async (h) => {
-            const r = await call(h, { op: "open", bundleId: app.bundleId, ...(o.front ? { front: true } : {}) }, 30_000);
+            const r = await call(h, { op: "open", bundleId: app.bundleId }, 30_000);
             stopped(signal);
             this.current = app.bundleId;
             // Found again next time: it's running now.
             this.found.delete(name.trim().toLowerCase());
-            if (o.front) return r.front === true ? `${app.name} is in front.` : `${app.name} is open, but not in front yet.`;
             return r.started === true ? `${app.name} is open, in the background.` : `${app.name} is running.`;
         }, this.asker);
     }
@@ -590,7 +583,7 @@ export class DesktopSession {
     /**
      * Runs an action in an app. Every command it sends carries a token of its own, and the signal is checked before
      * each: Esc stops what hasn't gone yet, and the helper stops what's under way with that token (another session's
-     * goes on). What the helper says when the person took over (in front) becomes the result. Returns what was done
+     * goes on). What the helper says when the person took over becomes the result. Returns what was done
      * and the app after it.
      */
     private act(signal: AbortSignal | undefined, where: Where | undefined, fn: (a: Acting) => Promise<string>, opts?: { changes?: boolean }): Promise<string> {
@@ -601,15 +594,8 @@ export class DesktopSession {
             let done: string;
             let pid: number | undefined;
             let before: string | undefined;
-            let front = false;
             let how = "";
             let pressed: { x: number; y: number } | undefined;
-            // An action in front borrows the front and the pointer: the person gets both back when it's done.
-            let took = false;
-            const back = async () => {
-                if (took) await call(h, { op: "back" }).catch(() => undefined);
-                took = false;
-            };
             try {
                 stopped(signal);
                 const r = await this.running(h);
@@ -617,16 +603,6 @@ export class DesktopSession {
                 if (!r.pids.length) throw new DesktopError(`None of the apps you may use is running (${this.approved().map((g) => g.name).join(", ")}). DesktopControl action=open starts one.`);
                 const app = this.pick(r, where?.app);
                 pid = app.pid;
-                front = where?.front === true;
-                // In front only once the background has been tried there and went nowhere: never as a first resort.
-                const id = app.bundleId.toLowerCase();
-                if (front && !this.stuck.has(id)) throw new DesktopError(FRONT_FIRST);
-                this.stuck.delete(id);
-                // In front, the app is brought there first: the real pointer and keys go to what's in front.
-                if (front && r.front !== app.pid) {
-                    took = true;
-                    await call(h, { op: "open", bundleId: app.bundleId, front: true, borrow: true, token }, 30_000);
-                }
                 const send = (command: Record<string, unknown>, timeoutMs?: number) => {
                     stopped(signal);
                     return call(h, { ...command, pids: r.pids, token }, timeoutMs);
@@ -635,7 +611,6 @@ export class DesktopSession {
                     h,
                     r,
                     app,
-                    front,
                     send,
                     did: (p) => (pid = p),
                     was: (tree) => (before = sameKeys(stripRead(tree ?? null))),
@@ -646,7 +621,7 @@ export class DesktopSession {
                     quiet: () => (before = undefined),
                 };
                 // The app before the action, where the action didn't read it itself (a ref's look): one read more.
-                if (!front && opts?.changes) {
+                if (opts?.changes) {
                     const look = await call(h, { op: "look", pid: app.pid, pids: r.pids }).catch(() => undefined);
                     if (look) {
                         a.was(look.tree);
@@ -660,34 +635,26 @@ export class DesktopSession {
                 const [kind, count] = code.split(":");
                 // Gone quiet: whatever it's still doing for this action stops.
                 if (kind === "timeout") h.cancel(token);
-                // Not when the person took over: they're in the app now, and it's theirs to leave.
-                if (kind !== "human") await back();
                 if (signal?.aborted || kind === "cancelled") throw new DesktopError("Interrupted by user.", "cancelled");
                 const typed = count ? ` (${count} characters were typed.)` : "";
                 if (kind === "human") {
                     // What it saw, so the agent knows where things are; the refs are new, the person's use is said.
                     const screen = await this.look(h).catch(() => "");
-                    throw new DesktopError(`${front ? STOPPED : STOPPED_BACKGROUND}${typed}${screen ? `\n\n${screen}` : ""}`, "human");
+                    throw new DesktopError(`${STOPPED_BACKGROUND}${typed}${screen ? `\n\n${screen}` : ""}`, "human");
                 }
                 if (kind === "watch") throw new DesktopError(`${(e as Error).message} ${WATCH_LINE}`, kind);
-                // Nothing in the app takes it in the background: in front may.
-                if (kind === "nofield" && this.current) this.stuck.add(this.current.toLowerCase());
                 if (typed) throw new DesktopError(`${(e as Error).message}${typed}`, kind);
                 throw e;
             } finally {
                 signal?.removeEventListener("abort", cancel);
             }
             const read = await this.settle(h, pid, undefined, signal).catch(() => undefined);
-            await back();
-            // In the background an action can go nowhere (an app that takes events only in front): said, so the agent
+            // An action can go nowhere (an app that takes events only when it's in front): said, so the agent
             // doesn't go on as if it had.
-            const same = !front && before !== undefined && read !== undefined && sameKeys(stripRead(read.reply.tree ?? null)) === before;
-            const acted = read?.app.bundleId ?? this.current;
-            // Only once the background's own mouse or keys went nowhere is the front allowed. An element pressed by its
-            // ref has a mouse click at its place to try first, in the background still; text put in by value or a
-            // command chosen has nothing the front would do differently.
+            const same = before !== undefined && read !== undefined && sameKeys(stripRead(read.reply.tree ?? null)) === before;
+            // An element pressed by its ref has a mouse click at its place to try next; mouse events or keys that went
+            // nowhere have another way in, or the person; text put in by value or a command chosen has neither.
             const events = EVENTS.has(how);
-            if (same && acted && events) this.stuck.add(acted.toLowerCase());
             const screen = await this.look(h, undefined, read).catch((e) => `The app couldn't be read: ${(e as Error).message}`);
             return `${done}${same ? `\n${events ? UNCHANGED : pressed ? UNCHANGED_PRESSED : UNCHANGED_PLAIN}` : ""}\n\n${screen}`;
         }, this.asker);
@@ -734,9 +701,8 @@ export class DesktopSession {
         return { x: shot.x + dx + x, y: shot.y + dy + y };
     }
 
-    /** What names a place to the helper: in front a point, in the background the app and (from a ref) the element. */
-    private place(a: Acting, p: Place): Record<string, unknown> {
-        if (a.front) return { front: true, x: p.x, y: p.y };
+    /** What names a place to the helper: the app, the point and (from a ref) the element. */
+    private place(_a: Acting, p: Place): Record<string, unknown> {
         return { pid: p.pid, x: p.x, y: p.y, ...(p.node !== undefined ? { node: p.node, gen: p.gen } : {}) };
     }
 
@@ -764,7 +730,7 @@ export class DesktopSession {
         return this.act(signal, where, async (a) => {
             const p = await this.at(a, from);
             const end = this.onScreen(a, to.x, to.y);
-            const r = await a.send({ op: "drag", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, toX: end.x, toY: end.y, durationMs }, durationMs + 10_000);
+            const r = await a.send({ op: "drag", pid: p.pid, x: p.x, y: p.y, toX: end.x, toY: end.y, durationMs }, durationMs + 10_000);
             a.went(r.how);
             return `Dragged from ${p.name} to ${Math.round(to.x)},${Math.round(to.y)}.`;
         }, { changes: from.ref === undefined });
@@ -785,7 +751,7 @@ export class DesktopSession {
             // Wheel lines: positive moves the content down (shows what's above).
             const dy = direction === "up" ? lines : direction === "down" ? -lines : 0;
             const dx = direction === "left" ? lines : direction === "right" ? -lines : 0;
-            const r = await a.send({ op: "scroll", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, dx, dy });
+            const r = await a.send({ op: "scroll", pid: p.pid, x: p.x, y: p.y, dx, dy });
             a.went(r.how);
             return `Scrolled ${direction} ${lines} lines at ${p.name}.`;
         }, { changes: target.ref === undefined });
@@ -804,22 +770,9 @@ export class DesktopSession {
                 secure = Boolean(p.ref?.secure);
                 into = ` into ${p.name}`;
             }
-            if (a.front) {
-                if (p) {
-                    await a.send({ op: "click", front: true, x: p.x, y: p.y, button: "left", count: 1 });
-                    await pause(150, signal);
-                }
-                if (o.clear) {
-                    await a.send({ op: "press", front: true, key: "a", modifiers: ["cmd"] });
-                    await a.send({ op: "press", front: true, key: "backspace", modifiers: [] });
-                }
-                if (text) await a.send({ op: "type", front: true, text }, 20_000 + text.length * 60);
-                if (o.submit) await a.send({ op: "press", front: true, key: "enter", modifiers: [] });
-            } else {
-                const r = await a.send({ op: "type", pid: p?.pid ?? a.app.pid, ...(p?.node !== undefined ? { node: p.node, gen: p.gen } : {}), text, clear: o.clear === true, submit: o.submit === true }, 20_000 + text.length * 60);
-                // Enter is a key, however the text went in.
-                a.went(o.submit ? "keys" : r.how);
-            }
+            const r = await a.send({ op: "type", pid: p?.pid ?? a.app.pid, ...(p?.node !== undefined ? { node: p.node, gen: p.gen } : {}), text, clear: o.clear === true, submit: o.submit === true }, 20_000 + text.length * 60);
+            // Enter is a key, however the text went in.
+            a.went(o.submit ? "keys" : r.how);
             const what = secure ? `${[...text].length} characters` : JSON.stringify(text.length > 200 ? `${text.slice(0, 200)}…` : text);
             return !text && o.clear ? `Cleared${into || " the field"}.` : `Typed ${what}${into}${o.submit ? " and pressed Enter" : ""}.`;
         }, { changes: o.ref === undefined });
@@ -829,7 +782,7 @@ export class DesktopSession {
         const k = parseKey(key, modifiers);
         if (typeof k === "string") throw new DesktopError(k);
         return this.act(signal, where, async (a) => {
-            const r = await a.send({ op: "press", ...(a.front ? { front: true } : { pid: a.app.pid }), key: k.key, modifiers: k.modifiers });
+            const r = await a.send({ op: "press", pid: a.app.pid, key: k.key, modifiers: k.modifiers });
             a.went(r.how);
             const chose = r.how === "menu" && typeof r.item === "string" && r.item ? ` (${r.item})` : "";
             return `Pressed ${key}${modifiers.length ? ` with ${modifiers.join("+")}` : ""}${chose}.${r.unsure === true ? UNSURE : ""}`;

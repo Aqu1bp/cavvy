@@ -374,10 +374,8 @@ func grantDialogUp(since before: Set<Int>, within seconds: Double) -> Bool {
     return false
 }
 
-/// Acting takes watching too: an action nobody can take over doesn't go.
-func needAccessibility(acting: Bool = false) throws {
+func needAccessibility() throws {
     if !AXIsProcessTrusted() { throw Refusal("Accessibility isn't on.", "accessibility") }
-    if !watch() && acting { throw Refusal("Not done: Cavvy Desktop Control can't watch for the user's mouse and keyboard, so it won't act.", "watch") }
 }
 
 // MARK: - Never offered (the list is received at the top)
@@ -697,61 +695,13 @@ func windowTitle(of e: AXUIElement) -> String? {
 /// The open and save panels of a sandboxed app (TextEdit's) are another process's windows, inside that app's tree.
 let PANEL_SERVICES: Set<String> = ["com.apple.appkit.xpc.openAndSavePanelService"]
 
-/// Whether a click at a point would reach an approved app: what the accessibility hit-test finds there is an approved
-/// app's, inside one of its windows (or one of its own menus), and isn't the Apple menu.
-func clickable(_ x: Double, _ y: Double, _ pids: Set<pid_t>) throws {
-    let p = CGPoint(x: x, y: y)
-    guard NSScreen.screens.contains(where: { globalFrame($0).contains(p) }) else { throw Refusal("Not done: that place is off the screen.", "outside") }
-    let sys = AXUIElementCreateSystemWide()
-    AXUIElementSetMessagingTimeout(sys, 1)
-    var hit: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(sys, Float(x), Float(y), &hit) == .success, let e = hit else { throw Refusal("Not done: what's at that place can't be read.", "outside") }
-    var pid: pid_t = 0
-    AXUIElementGetPid(e, &pid)
-    guard pids.contains(pid) else { throw Refusal("Not done: that place isn't on an app you may use.", "outside") }
-    if cavvyPage(windowTitle(of: e)) { throw Refusal("Not done: that's Cavvy's own page.", "outside") }
-    // The Apple menu (shut down, log out, System Settings) is in every app's menu bar.
-    var el: AXUIElement? = e
-    var inMenu = false
-    for _ in 0..<12 {
-        guard let cur = el else { break }
-        let role = text(attribute(cur, kAXRoleAttribute)) ?? ""
-        if role == "AXMenuBarItem" || role == "AXMenu" || role == "AXMenuItem" { inMenu = true }
-        if role == "AXMenuBarItem", let bar = attribute(cur, kAXParentAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() {
-            if let first = elements(attribute(bar as! AXUIElement, kAXChildrenAttribute)).first, CFEqual(first, cur) { throw Refusal("Not done: the Apple menu isn't an app's.", "outside") }
-        }
-        guard let parent = attribute(cur, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
-        el = (parent as! AXUIElement)
-    }
-    if inMenu { return }
-    var owners = pids
-    for app in workspaceApps() where PANEL_SERVICES.contains(app.bundleIdentifier ?? "") { owners.insert(app.processIdentifier) }
-    let inside = windows(owners).contains { w in
-        let f = w["frame"] as! [Double]
-        return CGRect(x: f[0], y: f[1], width: f[2], height: f[3]).contains(p)
-    }
-    if !inside { throw Refusal("Not done: that place isn't on a window of an app you may use.", "outside") }
-}
-
 /// The focused app's menu bar items, the Apple menu first.
 func menuBarItems(_ app: AXUIElement) -> [AXUIElement] {
     guard let bar = attribute(app, kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() else { return [] }
     return elements(attribute(bar as! AXUIElement, kAXChildrenAttribute))
 }
 
-/// Whether keys may go now: an app you may use has focus, the Apple menu isn't open (keys would choose in it), and
-/// the focused window isn't Cavvy's own page. With `menus`, also whether one of the app's menus is open (read only
-/// then: it's an accessibility call for each menu).
-@discardableResult
-func typeable(_ pids: Set<pid_t>, menus: Bool = false) throws -> Bool {
-    guard let pid = focusedPid(), pids.contains(pid) else { throw Refusal("Not done: an app you may use isn't in front, so keys would go elsewhere.", "front") }
-    let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 1)
-    let items = menuBarItems(app)
-    if let apple = items.first, flag(attribute(apple, kAXSelectedAttribute)) { throw Refusal("Not done: the Apple menu is open, and it isn't an app's.", "outside") }
-    if let w = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID(), cavvyPage(text(attribute(w as! AXUIElement, kAXTitleAttribute))) { throw Refusal("Not done: that's Cavvy's own page.", "outside") }
-    return menus && items.contains { flag(attribute($0, kAXSelectedAttribute)) }
-}
+// MARK: - Input
 
 /// A screen's frame in global points from the top left of the main display, as CGEvents and accessibility have them.
 func globalFrame(_ s: NSScreen) -> CGRect {
@@ -759,38 +709,7 @@ func globalFrame(_ s: NSScreen) -> CGRect {
     return CGRect(x: s.frame.minX, y: main - s.frame.maxY, width: s.frame.width, height: s.frame.height)
 }
 
-// MARK: - Input
-
 let source = CGEventSource(stateID: .privateState)
-
-/// What an action in front took from the person, to give back when it's done: the app they were in, and where their
-/// pointer was. `left`: where the action's own mouse events last put the pointer.
-var borrowed: (app: NSRunningApplication, pointer: CGPoint?, by: pid_t)?
-var left: CGPoint?
-
-func post(_ e: CGEvent?) {
-    guard let e else { return }
-    e.setIntegerValueField(.eventSourceUserData, value: OURS)
-    if ![.keyDown, .keyUp, .flagsChanged, .scrollWheel].contains(e.type) { left = e.location }
-    e.post(tap: .cghidEventTap)
-}
-
-/// After an action in front: the app the person was in comes back to the front, and their pointer goes back where it
-/// was. Not when they've gone somewhere else themselves meanwhile, and the pointer only if they haven't moved it.
-func giveBack() -> [String: Any] {
-    guard let b = borrowed else { return ["back": false] }
-    borrowed = nil
-    defer { left = nil }
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == b.by, !b.app.isTerminated else { return ["back": false] }
-    if let to = b.pointer, let at = left, let now = CGEvent(source: nil)?.location, abs(now.x - at.x) < 2, abs(now.y - at.y) < 2 {
-        post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: to, mouseButton: .left))
-        left = nil
-    }
-    b.app.activate()
-    let end = Date().addingTimeInterval(1)
-    while Date() < end, NSWorkspace.shared.frontmostApplication?.processIdentifier == b.by { usleep(30_000) }
-    return ["back": NSWorkspace.shared.frontmostApplication?.processIdentifier != b.by]
-}
 
 func pause(_ ms: Int, _ g: Guard) throws {
     var left = ms
@@ -807,78 +726,6 @@ func mouseTypes(_ button: String) -> (CGEventType, CGEventType, CGEventType, CGM
     case "right": return (.rightMouseDown, .rightMouseUp, .rightMouseDragged, .right)
     case "middle": return (.otherMouseDown, .otherMouseUp, .otherMouseDragged, .center)
     default: return (.leftMouseDown, .leftMouseUp, .leftMouseDragged, .left)
-    }
-}
-
-func click(_ x: Double, _ y: Double, button: String, count: Int, holdMs: Int, pids: Set<pid_t>, _ g: Guard) throws {
-    try g.check()
-    try clickable(x, y, pids)
-    let p = CGPoint(x: x, y: y)
-    let (down, up, _, b) = mouseTypes(button)
-    post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: b))
-    try pause(40, g)
-    for i in 1...max(1, count) {
-        // Right before it's sent: what's there now.
-        try clickable(x, y, pids)
-        try g.check()
-        let d = CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: p, mouseButton: b)
-        d?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
-        post(d)
-        // Down, it comes up: the click is done, so it isn't stopped halfway.
-        usleep(useconds_t(max(0, min(holdMs, 1000)) * 1000))
-        let u = CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: p, mouseButton: b)
-        u?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
-        post(u)
-        if i < count { usleep(40_000) }
-    }
-}
-
-func drag(from: CGPoint, to: CGPoint, durationMs: Int, pids: Set<pid_t>, _ g: Guard) throws {
-    try g.check()
-    try clickable(Double(from.x), Double(from.y), pids)
-    try clickable(Double(to.x), Double(to.y), pids)
-    let (down, up, dragged, b) = mouseTypes("left")
-    post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: from, mouseButton: b))
-    try pause(40, g)
-    try clickable(Double(from.x), Double(from.y), pids)
-    post(CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: from, mouseButton: b))
-    var dropped = false
-    // Stopped or refused: back where it started, so nothing is dropped anywhere else.
-    defer {
-        if !dropped {
-            post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: from, mouseButton: b))
-            post(CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: from, mouseButton: b))
-        }
-    }
-    let steps = max(4, durationMs / 16)
-    for i in 1..<steps {
-        let t = Double(i) / Double(steps)
-        post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), mouseButton: b))
-        try pause(max(1, durationMs / steps), g)
-    }
-    // Right before the drop: what's there now.
-    try clickable(Double(to.x), Double(to.y), pids)
-    try g.check()
-    post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: to, mouseButton: b))
-    post(CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: to, mouseButton: b))
-    dropped = true
-}
-
-func scroll(_ x: Double, _ y: Double, dx: Int, dy: Int, pids: Set<pid_t>, _ g: Guard) throws {
-    try g.check()
-    try clickable(x, y, pids)
-    let p = CGPoint(x: x, y: y)
-    // A wheel turns what's under the pointer.
-    post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left))
-    try pause(40, g)
-    var left = (dx, dy)
-    while left.0 != 0 || left.1 != 0 {
-        try clickable(x, y, pids)
-        let sx = max(-3, min(3, left.0))
-        let sy = max(-3, min(3, left.1))
-        post(CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: Int32(sy), wheel2: Int32(sx), wheel3: 0))
-        left = (left.0 - sx, left.1 - sy)
-        try pause(30, g)
     }
 }
 
@@ -993,70 +840,6 @@ func appleMenuShortcut(_ code: CGKeyCode, _ f: CGEventFlags, _ pid: pid_t) -> Bo
         if f.contains(.maskCommand) == (m & 8 == 0) && f.contains(.maskShift) == (m & 1 != 0) && f.contains(.maskAlternate) == (m & 2 != 0) && f.contains(.maskControl) == (m & 4 != 0) { return true }
     }
     return false
-}
-
-func press(_ key: String, modifiers: [String], pids: Set<pid_t>, _ g: Guard) throws {
-    var code: CGKeyCode
-    var extra: CGEventFlags = []
-    if let named = NAMED_KEYS[key.lowercased()] {
-        code = named
-        if key.lowercased().hasPrefix("arrow") { extra = [.maskNumericPad, .maskSecondaryFn] }
-    } else {
-        refreshLayout()
-        guard let (c, shift) = keysOfLayout[key] else { throw Refusal("There's no key for \"\(key)\" on this keyboard layout.") }
-        code = c
-        // A character typed with Shift ("!", "?") takes it.
-        if shift { extra.insert(.maskShift) }
-    }
-    let f = flags(modifiers).union(extra)
-    if systemShortcut(code, f) || (focusedPid().map { appleMenuShortcut(code, f, $0) } ?? false) { throw Refusal("Not done: that shortcut is the system's, not the app's.", "system") }
-    // Checked before the key goes: once it's down, it's pressed.
-    try g.check()
-    // Left and right move between open menus, round to the Apple menu: a menu is clicked instead.
-    if try typeable(pids, menus: code == 123 || code == 124), code == 123 || code == 124 { throw Refusal("Not done: with a menu open, moving between menus could reach the Apple menu. Click the menu instead.", "outside") }
-    let d = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
-    d?.flags = f
-    post(d)
-    usleep(20_000)
-    let u = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
-    u?.flags = f
-    post(u)
-}
-
-/// Types text as characters (whatever the layout), a key at a time, each only while an approved app has focus.
-/// Returns how many characters went.
-func typeText(_ s: String, gapMs: Int, pids: Set<pid_t>, _ g: Guard) throws -> Int {
-    var sent = 0
-    // What was typed before a stop is said with it (code "human:12").
-    func stop(_ r: Refusal) -> Refusal { sent > 0 ? Refusal(r.message, r.code + ":\(sent)") : r }
-    for ch in s {
-        do {
-            try g.check()
-            try typeable(pids)
-        } catch let r as Refusal {
-            throw stop(r)
-        }
-        if ch == "\n" || ch == "\r\n" || ch == "\t" {
-            let code: CGKeyCode = ch == "\t" ? 48 : 36
-            post(CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true))
-            post(CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false))
-        } else {
-            let units = Array(String(ch).utf16)
-            for down in [true, false] {
-                let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-                e?.flags = []
-                e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                post(e)
-            }
-        }
-        sent += 1
-        do {
-            try pause(gapMs, g)
-        } catch let r as Refusal {
-            throw stop(r)
-        }
-    }
-    return sent
 }
 
 // MARK: - In the background
@@ -2286,7 +2069,7 @@ func find(_ name: String) -> [String: Any]? {
 
 /// Starts an app if it isn't running, where it is: behind what the person is using. `front`: brought to the front
 /// too, and waited for until it has focus (5 seconds at most).
-func open(_ bundleId: String, front wanted: Bool, borrow: Bool = false) throws -> [String: Any] {
+func open(_ bundleId: String) throws -> [String: Any] {
     let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId)
     let named = installed.map { FileManager.default.displayName(atPath: $0.path) } ?? ""
     if neverOffered(name: named, bundleId: bundleId) { throw Refusal("Not done: that app is never offered.", "never") }
@@ -2294,17 +2077,10 @@ func open(_ bundleId: String, front wanted: Bool, borrow: Bool = false) throws -
     if let a = app, neverOffered(a.processIdentifier) { throw Refusal("Not done: that app is never offered.", "never") }
     let before = NSWorkspace.shared.frontmostApplication
     var started = false
-    if let a = app {
-        if wanted {
-            if borrow, let b = before, b.processIdentifier != a.processIdentifier { borrowed = (b, CGEvent(source: nil)?.location, a.processIdentifier) }
-            if a.isHidden { a.unhide() }
-            AXUIElementSetAttributeValue(AXUIElementCreateApplication(a.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            a.activate()
-        }
-    } else {
+    if app == nil {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else { throw Refusal("That app isn't on this Mac any more.") }
         let config = NSWorkspace.OpenConfiguration()
-        config.activates = wanted
+        config.activates = false
         started = true
         let done = DispatchSemaphore(value: 0)
         var failure: Error?
@@ -2324,12 +2100,12 @@ func open(_ bundleId: String, front wanted: Bool, borrow: Bool = false) throws -
         front = focusedPid() == a.processIdentifier
         // Just started: until it has a window to read.
         windows = !elements(attribute(AXUIElementCreateApplication(a.processIdentifier), kAXWindowsAttribute)).isEmpty
-        if wanted ? front : (!started || windows) { break }
+        if !started || windows { break }
         usleep(100_000)
     }
     // Some apps bring themselves forward as they start, whatever they're told (Chrome does): back behind what the
     // person was in. Hiding it hands the front back; showing it again doesn't take it.
-    if started && !wanted {
+    if started {
         tidyAfter(a.processIdentifier, was: before, seconds: 4)
         let until = Date().addingTimeInterval(1.2)
         while Date() < until && !a.isActive { usleep(100_000) }
@@ -2469,9 +2245,7 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
         return ["found": true, "app": found, "ancestors": ancestors()]
     case "open":
         try needAccessibility()
-        return try open(cmd["bundleId"] as? String ?? "", front: cmd["front"] as? Bool == true, borrow: cmd["borrow"] as? Bool == true)
-    case "back":
-        return giveBack()
+        return try open(cmd["bundleId"] as? String ?? "")
     case "look":
         try needAccessibility()
         let front = focusedPid()
@@ -2489,21 +2263,8 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
     case "click", "drag", "scroll", "press", "type", "menu":
         // A place a command names that isn't a number a screen could have isn't one.
         for k in ["x", "y", "toX", "toY"] where cmd[k] != nil && !(cmd[k] is NSNull) && num(cmd[k]) == nil { throw Refusal("Not done: \(k) isn't a place on the screen.", "outside") }
-        // In front: as the person would, with the real pointer and keyboard, watched so they can take over.
-        if cmd["front"] as? Bool == true {
-            try needAccessibility(acting: true)
-            // The agent's own pointer goes first: it isn't what's clicked.
-            DispatchQueue.main.sync { pointerHide?.cancel(); pointerWindow?.orderOut(nil) }
-            switch op {
-            case "click": try click(num(cmd["x"]) ?? 0, num(cmd["y"]) ?? 0, button: cmd["button"] as? String ?? "left", count: (int(cmd["count"]) ?? 1), holdMs: (int(cmd["holdMs"]) ?? 50), pids: pids, g)
-            case "drag": try drag(from: CGPoint(x: num(cmd["x"]) ?? 0, y: num(cmd["y"]) ?? 0), to: CGPoint(x: num(cmd["toX"]) ?? 0, y: num(cmd["toY"]) ?? 0), durationMs: (int(cmd["durationMs"]) ?? 300), pids: pids, g)
-            case "scroll": try scroll(num(cmd["x"]) ?? 0, num(cmd["y"]) ?? 0, dx: (int(cmd["dx"]) ?? 0), dy: (int(cmd["dy"]) ?? 0), pids: pids, g)
-            case "press": try press(cmd["key"] as? String ?? "", modifiers: cmd["modifiers"] as? [String] ?? [], pids: pids, g)
-            case "type": return ["sent": try typeText(cmd["text"] as? String ?? "", gapMs: (int(cmd["gapMs"]) ?? 8), pids: pids, g), "how": "front"]
-            default: throw Refusal("A menu is used in the background.")
-            }
-            return ["how": "front"]
-        }
+        // Never in front: the person's pointer, keyboard and windows are theirs, whatever the mode.
+        if cmd["front"] as? Bool == true { throw Refusal("Not done: nothing is done in front of the user's work.", "outside") }
         // In the background: the app it names, which must be one the command may use.
         try needAccessibility()
         guard let target = int(cmd["pid"]).map({ pid_t(truncatingIfNeeded: $0) }), pids.contains(target) else { throw Refusal("Not done: that app isn't one this command may use.", "outside") }

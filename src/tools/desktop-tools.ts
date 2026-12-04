@@ -150,7 +150,6 @@ interface ActInput {
     path?: string;
     timeoutMs?: number;
     app?: string;
-    front?: boolean;
     mouse?: boolean;
 }
 
@@ -167,7 +166,7 @@ export const DesktopActTool: Tool<ActInput> = {
 - menu: lists what's in a menu, by path like "File > Export" (no path: the menus), without opening it.
 - choose: the menu command at path, like "File > Export > PDF". The surest way to use an app's commands.
 - wait: for text to show (timeoutMs, default 10000); with no text, for the app to be still.
-Returns the app once it's still, as a new outline. Where the app has several windows, the one marked (yours) is the one you opened or last acted in: work there, and leave the user's own windows as they are. Never bring an app to the front yourself. Only when a result says to may an action be repeated with front true, which takes the user's pointer and keyboard.`,
+Returns the app once it's still, as a new outline. Where the app has several windows, the one marked (yours) is the one you opened or last acted in: work there, and leave the user's own windows as they are. Nothing is done in front of the user's work: when an action can't be done in the background, say which step is left for them.`,
     parameters: {
         type: "object",
         properties: {
@@ -188,7 +187,6 @@ Returns the app once it's still, as a new outline. Where the app has several win
             path: { type: "string", description: "menu, choose: the menu, then what's in it, like File > Save" },
             timeoutMs: { type: "integer", description: "wait: how long to wait (at most 60000)" },
             app: { type: "string", description: "Which app you may use (default: the one you last read or used)" },
-            front: { type: "boolean", description: "Last resort, refused unless a result just said to: takes the user's pointer and keyboard" },
         },
         required: ["action"],
     },
@@ -224,8 +222,7 @@ Returns the app once it's still, as a new outline. Where the app has several win
         // What it does to what, as one would say it ('Click button "Bold" (e12) in TextEdit'): it heads the prompt.
         const s = desktopOf(ctx);
         const app = s.appName(input.app);
-        // In front is the person's to know before they say yes: it takes their pointer and keyboard.
-        const where = `${app ? ` in ${app}` : ""}${input.front === true ? ", in front" : ""}`;
+        const where = app ? ` in ${app}` : "";
         const named = (ref: string) => {
             const what = s.refName(ref);
             return what ? `${what} (${ref})` : ref;
@@ -254,7 +251,7 @@ Returns the app once it's still, as a new outline. Where the app has several win
     run: (input, ctx) =>
         guarded(ctx, async (s) => {
             const target = { ref: input.ref, x: input.x, y: input.y };
-            const where = { app: input.app, front: input.front === true };
+            const where = { app: input.app };
             const mouse = input.mouse === true && input.ref !== undefined;
             switch (input.action) {
                 case "click":
