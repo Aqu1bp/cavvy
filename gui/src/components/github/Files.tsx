@@ -299,7 +299,8 @@ export function Files(p: {
         void setViewed(view.number, f.path, viewed).finally(() => saving.set(f.path, saving.get(f.path)! - 1)).then(
             (now) => put(now),
             (e) => {
-                if (before) (marked.set(f.path, before.at), setMarks((m) => ({ ...m, [f.path]: before.to })));
+                // (An earlier mark only if no read has begun since it was set: one that has says what GitHub holds.)
+                if (before && before.at >= (got.latest?.asked.at ?? 0)) (marked.set(f.path, before.at), setMarks((m) => ({ ...m, [f.path]: before.to })));
                 else (marked.delete(f.path), setMarks(({ [f.path]: _, ...rest }) => rest));
                 // Refused: folded or open as it was, unless it was folded or opened by hand meanwhile.
                 if (hand === byHand.get(k)) setFold([k], folded);
