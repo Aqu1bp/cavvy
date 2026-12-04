@@ -1,8 +1,9 @@
 // What the plan meter and the Usage view say: plain functions of the
 // server's data and the time (no DOM, so they're tested from test/).
 
-import type { AccountInfo, PlanLimits, ProviderInfo } from "@shared/protocol";
+import type { AccountInfo, PlanLimits, ProviderInfo, SessionState } from "@shared/protocol";
 import { covers, planNow, planTitle, STALE_MS } from "@shared/plan-meter";
+import { busyNotIdle } from "./session-status";
 
 export { STALE_MS };
 
@@ -226,6 +227,40 @@ export function limitAlternatives(accounts: AccountInfo[], accountId: string): A
 
 
 
+
+/** A limit's card: the CLI and account that's out, when it resets, and whether it's the latest card (notices.ts isLatestLimitCard). */
+export interface LimitCard {
+    provider: string;
+    accountId: string;
+    resetsAt?: number;
+    latest: boolean;
+}
+
+/**
+ * Whether the card still has something to offer: it's the latest, the session is still on the account that's out,
+ * and the limit hasn't reset. `now` is asked only when that's all that's left to know.
+ */
+export function limitCardLive(card: LimitCard, state: Pick<SessionState, "accounts" | "model"> | undefined, now: () => number): boolean {
+    return card.latest && Boolean(state && (state.accounts?.[card.provider] ?? "default") === card.accountId && state.model?.provider === card.provider) && (card.resetsAt === undefined || card.resetsAt > now());
+}
+
+/** Whether the card offers to continue once the limit resets: one to wait for is known, and nothing waits to yet (`resume`). */
+export const canContinueAfterLimit = (card: Pick<LimitCard, "resetsAt"> & { resume?: string }, live: () => boolean) => !card.resume && live() && card.resetsAt !== undefined;
+
+/** The card's button for continuing after the reset: calls off the one waiting (`waiting`), else asks for it. */
+export const continueButton = (waiting: boolean) =>
+    waiting ? { label: "Don't continue", title: "Wait for your next message instead" } : { label: "Continue after the limit resets", title: "Pick up where it left off once the limit resets" };
+
+/**
+ * What a limit's card offers, in one go, for a front end that takes it so: the other signed-in accounts to switch to
+ * (each a new CLI thread with this conversation, the message sent again; not while the session works, `switchWaits`),
+ * and continuing after the reset or calling that off. Nothing to offer: no accounts and no `resume`.
+ */
+export function limitOffers(card: LimitCard & { resume?: string }, state: Pick<SessionState, "accounts" | "model" | "busy" | "activity"> | undefined, accounts: AccountInfo[], now: number) {
+    const live = () => limitCardLive(card, state, () => now);
+    const resume = card.resume || canContinueAfterLimit(card, live) ? continueButton(Boolean(card.resume)) : undefined;
+    return { accounts: live() ? limitAlternatives(accounts, card.accountId) : [], ...(resume ? { resume } : {}), switchWaits: busyNotIdle(state) };
+}
 
 /** A configured model reference ("claude-code:fable") as the model it names, for one not in the list yet. */
 export function refModel(ref: string | undefined): { id: string } | undefined {

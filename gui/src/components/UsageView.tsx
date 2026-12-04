@@ -2,15 +2,16 @@
 import { machine as windowMachine } from "../lib/platform";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Info, KeyRound, RotateCw } from "lucide-solid";
-import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary, type UsageTotals } from "@shared/protocol";
+import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary } from "@shared/protocol";
 import { app, checkLimits, noModel, refreshLimits, rpc } from "../state/app";
 import { setSettingsTab } from "../state/ui";
 import { now } from "../lib/clock";
 import { plural, tokens } from "../lib/format";
-import { meterOf, planTitle, resetsBrief, windowTone } from "../lib/limits";
+import { meterOf, planTitle, windowTone } from "../lib/limits";
 import { costText, emptyText, liftsAt, rangeLabel, usd } from "../lib/usage-limits";
 import { scopedSummary, windowRow } from "../lib/rail-plans";
 import { axisTicks, byAccount, pct, periodName, processed, share, sourceOf, SOURCES, type AccountTotal } from "../lib/usage";
+import { accountCountLabel, accountKind, accountName, accountPlanLine, amount, byProvider, costFigure, figure, limitBar, limitGroup, limitPercent, limitReset, noCostToShow, showAccounts, SOURCE_NAMES as SHORT, unpricedModels, usageFootnote, type Metric } from "../lib/usage-view";
 import { Segmented } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
 const RANGES = [1, 7, 30, 90].map(v => ({ value: String(v), label: v === 1 ? "24h" : `${v}d` }));
@@ -18,8 +19,6 @@ const VIEWS = [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Toke
 const [days, setDays] = createSignal<UsageDays>(7);
 const lastSummary = new Map<UsageDays, UsageSummary>();
 
-/** How full a window's bar is: all of it at its limit, else its share. */
-const barShare = (w: { pct?: number; reached: boolean }) => (w.reached ? 100 : Math.max(0, Math.min(100, w.pct ?? 0)));
 /** A window's tint, as the design's bars take it. */
 const TONE = { normal: undefined, warn: "amber", danger: "red" } as const;
 
@@ -81,18 +80,18 @@ function PlanLimitsGroup() {
                             </div>
                             <For each={m!.windows}>
                                 {(w, i) => (<>
-                                    <Show when={windowRow(w).group && windowRow(w).group !== windowRow(m!.windows[i() - 1] ?? { label: "" }).group}>
+                                    <Show when={limitGroup(w, m!.windows[i() - 1])}>
                                         <div class="limit-group">{windowRow(w).group}</div>
                                     </Show>
                                     <div class="row limit-row" data-tone={windowTone(w)}>
                                         <span class="limit-label">{windowRow(w).label}</span>
                                         {/* At its limit, full (as the rail's card draws it), whatever share the CLI last gave: the figure has that.
                                             One that has reset since the report: empty, as usage started again then. */}
-                                        <span class="bar" data-tone={TONE[windowTone(w)]} role="meter" aria-label={`${w.label} limit used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={w.reset ? undefined : barShare(w)} aria-valuetext={w.reset ? `Reset ${w.reset}` : undefined}>
-                                            <i style={{ width: `${w.reset ? 0 : barShare(w)}%` }} />
+                                        <span class="bar" data-tone={TONE[windowTone(w)]} role="meter" aria-label={`${w.label} limit used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={w.reset ? undefined : limitBar(w)} aria-valuetext={w.reset ? `Reset ${w.reset}` : undefined}>
+                                            <i style={{ width: `${limitBar(w)}%` }} />
                                         </span>
-                                        <span class="limit-pct num">{w.reset ? "" : w.pct !== undefined ? `${w.pct}%` : w.reached ? "Full" : "—"}</span>
-                                        <span class="limit-reset">{w.reset ? `Reset ${w.reset}` : w.resets ? `Resets ${resetsBrief(w.resets)}` : ""}</span>
+                                        <span class="limit-pct num">{limitPercent(w)}</span>
+                                        <span class="limit-reset">{limitReset(w)}</span>
                                     </div>
                                 </>)}
                             </For>
@@ -105,14 +104,6 @@ function PlanLimitsGroup() {
 }
 
 
-type Metric = "cost" | "tokens";
-const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", plans: "Other plans", api: "API" };
-/** Counted by provider, not by account: a key's usage, and a plan CLI's that Cavvy recorded itself. */
-const byProvider = (s: UsageSource) => s === "api" || s === "plans";
-const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
-/** A cost as a figure: "$X+" when part of it had no price, "—" when none did, "~$X" when part is at a guessed price. Never "$0" for unpriced usage. */
-const costFigure = (r: { cost: number; unknown: boolean; estimated?: boolean }) => (r.unknown && !r.cost ? "—" : `${r.estimated ? "~" : ""}${usd(r.cost)}${r.unknown ? "+" : ""}`);
-const figure = (r: Parameters<typeof amount>[0] & { unknown: boolean }, m: Metric) => (m === "tokens" ? tokens(processed(r)) : costFigure(r));
 
 /**
  * Kept separate from loading so the actual dashboard can also be rendered in tests. One total, split the same
@@ -126,12 +117,10 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
     const m = () => p.metric;
     const total = () => amount(p.data.totals, m());
     const sources = () => p.data.sources.filter((s) => processed(s) > 0 || s.cost > 0);
-    // Not one that has no price to find (`unlisted`): its row says so, and there's nothing to wait for.
-    const unpriced = () => [...new Set(p.data.rows.filter((r) => r.unknown && !r.unlisted).map((r) => r.model))];
+    const unpriced = () => unpricedModels(p.data.rows);
     const accounts = createMemo(() => byAccount(p.data.accounts));
     const accountCount = (s: UsageSource) => accounts().filter((a) => a.source === s).length;
-    // Cost, and nothing used has a price: there's no figure, split or chart to draw, so say that once.
-    const noCost = () => m() === "cost" && p.data.totals.cost === 0 && p.data.totals.unknown;
+    const noCost = () => noCostToShow(p.data.totals, m());
     const types = () => (m() === "tokens"
         ? [["Cache reads", "Earlier context, read back from the cache", p.data.totals.cacheReadTokens], ["Cache writes", "New context, stored in the cache", p.data.totals.cacheWriteTokens], ["Uncached input", "New context sent without caching", p.data.totals.inputTokens], ["Output", "What the models wrote", p.data.totals.outputTokens]] as const
         : [["Cache reads", "Earlier context, read back from the cache", p.data.totals.costByType.cacheRead], ["Cache writes", "New context, stored in the cache", p.data.totals.costByType.cacheWrite], ["Uncached input", "New context sent without caching", p.data.totals.costByType.input], ["Output", "What the models wrote", p.data.totals.costByType.output], ...(p.data.totals.costByType.unallocated ? [["Unallocated", "Cost the provider reported without a split", p.data.totals.costByType.unallocated] as const] : [])] as const);
@@ -188,15 +177,11 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
             <UsageTable data={p.data} metric={m()} by={breakdown()} hl={setHl} lit={hl()} />
         </Section>
         {/* Also for one account alone when it's another machine's (`<id>@<server>`): its row says where that usage was. */}
-        <Show when={SOURCES.some((s) => !byProvider(s) && accountCount(s) > 1) || accounts().some((a) => !byProvider(a.source) && a.accountId.includes("@"))}>
+        <Show when={showAccounts(accounts())}>
             <UsageAccounts accounts={accounts()} names={p.data.names} metric={m()} total={total()} hl={setHl} lit={hl()} />
         </Show>
-        <p class="usage-foot">
-            Costs are at API list prices, not what a plan bills.
-            <Show when={p.data.totals.unknown}> Costs leave out unpriced usage; the Tokens view includes it.</Show>
-            <Show when={p.data.totals.estimated}> ~ marks a guessed price.</Show>
-            {p.data.approxDated ? ` Times are approximate for ${plural(p.data.approxDated, "older record")}.` : ""}{p.data.approxPriced ? ` ${plural(p.data.approxPriced, "record")} may be unpriced.` : ""}
-        </p>
+        {/* A text node a sentence, as each is said or not: the line is set as it always was. */}
+        <p class="usage-foot"><For each={usageFootnote(p.data)}>{(t) => t}</For></p>
         </></Show>
     </div>;
 }
@@ -205,16 +190,9 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
 function UsageAccounts(p: { accounts: AccountTotal[]; /** Names the summary gives: another machine's accounts, and this computer's in a window that isn't on it. */ names?: Record<string, string>; metric: Metric; total: number; hl: (s?: UsageSource) => void; lit?: UsageSource }) {
     const info = (a: AccountTotal) => app.providers.find((x) => x.id === a.provider);
     const account = (a: AccountTotal) => info(a)?.agentCli?.accounts?.find((x) => x.id === a.accountId);
-    const name = (a: AccountTotal) => (byProvider(a.source) ? a.providerName : p.names?.[`${a.source}:${a.accountId}`] ?? account(a)?.name ?? (a.accountId === "default" ? "Default" : a.accountId));
-    const meta = (a: AccountTotal) => {
-        if (a.source === "api") return "API key";
-        if (a.source === "plans") return "Plan";
-        // In a window on a server the accounts counted are this computer's: the window's own (the server's) plan and limit aren't theirs.
-        if (windowMachine) return "";
-        // The plan's own weekly window, not a model's (Weekly Fable).
-        const weekly = meterOf(app.limits[planLimitKey(a.provider, a.accountId)], now())?.windows.find((w) => !w.scope && /week/i.test(w.label));
-        return [planTitle(info(a), a.accountId).plan, weekly?.reset ? `weekly limit reset ${weekly.reset}` : weekly?.pct !== undefined ? `weekly limit ${weekly.pct}% used` : undefined].filter(Boolean).join(", ");
-    };
+    const name = (a: AccountTotal) => accountName(a, p.names, account(a));
+    // In a window on a server the accounts counted are this computer's: the window's own (the server's) plan and limit aren't theirs.
+    const meta = (a: AccountTotal) => accountKind(a.source) ?? (windowMachine ? "" : accountPlanLine(info(a), a.accountId, app.limits[planLimitKey(a.provider, a.accountId)], now()));
     const groups = () => SOURCES.map((s) => ({ s, list: p.accounts.filter((a) => a.source === s).sort((x, y) => amount(y, p.metric) - amount(x, p.metric)) })).filter((g) => g.list.length);
     return (
         <Section title="By account" id="usage-accounts">
@@ -224,7 +202,7 @@ function UsageAccounts(p: { accounts: AccountTotal[]; /** Names the summary give
                         <Show when={!byProvider(g.s)} fallback={<KeyRound size={15} />}><ProviderIcon id={g.s} name={SHORT[g.s]} size={15} /></Show>
                         <span>{SHORT[g.s]}</span>
                         <span class="grow" />
-                        <span class="limit-asof">{g.s === "api" ? plural(g.list.length, "key") : g.s === "plans" ? plural(g.list.length, "plan") : plural(g.list.length, "account")}</span>
+                        <span class="limit-asof">{accountCountLabel(g.s, g.list.length)}</span>
                     </div>
                     <For each={g.list}>{(a) => (
                         <div class="row usage-row">

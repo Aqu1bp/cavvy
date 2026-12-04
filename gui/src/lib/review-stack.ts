@@ -5,7 +5,7 @@
 // files above it change height. Its view menu is review-menu.ts, loaded with the reader.
 
 import type { DiffHunk, GitFileDiff } from "@shared/protocol";
-import type { ReviewScope } from "../state/changes";
+import type { ReviewScope } from "./review-scope";
 
 /**
  * One side: a new, untracked or deleted file, every line of it that side's. Git's change wins over the

@@ -12,3 +12,10 @@ export function forkAnchor(turns: Turn[], i: number): { index: number; text: str
     }
     return undefined;
 }
+
+/** What a fork starts from when no turn is named: the latest finished turn's prompt (forkAnchor), if any. */
+export function latestForkAnchor(turns: Turn[]): { index: number; text: string; turn: string } | undefined {
+    let at: { index: number; text: string; turn: string } | undefined;
+    for (let i = turns.length - 1; i >= 0 && !at; i--) if (turns[i]!.status !== "running" && turns[i]!.prompt) at = forkAnchor(turns, i);
+    return at;
+}

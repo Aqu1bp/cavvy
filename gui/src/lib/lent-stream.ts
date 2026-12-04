@@ -3,8 +3,7 @@
 // on speaking of the session it shows; ids are changed on the way out and back.
 
 import type { BrowserState, SimulatorState } from "@shared/protocol";
-import type { BrStream } from "../state/browser";
-import type { SimStream } from "../state/simulator";
+import type { BrStream, SimStream } from "./streams";
 import type { Rpc } from "./rpc";
 
 export function lentStream(

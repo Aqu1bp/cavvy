@@ -153,8 +153,12 @@ test("the waiting resume shows on the last turn's latest limit card only, and th
 test("only the latest limit card offers another account or the resume: earlier ones from the same stretch offer nothing", () => {
     const src = readFileSync(new URL("../gui/src/components/blocks/Notices.tsx", import.meta.url), "utf8");
     // `live` gates both, and the account list is only asked for while it holds.
-    expect(src).toContain("const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));");
+    // (Which cards are live, and when one offers to continue, is lib/limits.ts's: limitCardLive, canContinueAfterLimit.)
+    const lib = readFileSync(new URL("../gui/src/lib/limits.ts", import.meta.url), "utf8");
+    expect(src).toContain("const live = createMemo(() => p.latest && limitCardLive(p, p.state, now));");
+    expect(lib).toContain("return card.latest && Boolean(state && (state.accounts?.[card.provider] ?? \"default\") === card.accountId && state.model?.provider === card.provider) && (card.resetsAt === undefined || card.resetsAt > now());");
     expect(src).toContain("const others = () => (live() ? limitAlternatives(accounts(), p.accountId) : []);");
-    expect(src).toContain("const canResume = () => !p.resume && live() && p.resetsAt !== undefined;");
+    expect(src).toContain("const canResume = () => canContinueAfterLimit(p, live);");
+    expect(lib).toContain("!card.resume && live() && card.resetsAt !== undefined");
     expect(src).toContain("on(() => live() && listed(), (on) => {");
 });

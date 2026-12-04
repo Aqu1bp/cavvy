@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["CavvyLinkModule"] },
+  "android": { "modules": ["app.cavvy.link.CavvyLinkModule"] }
+}

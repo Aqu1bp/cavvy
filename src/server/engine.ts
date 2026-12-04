@@ -39,7 +39,7 @@ import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
 import { isFollowUp } from "../agent/queue-store";
-import { loadCustomCommands, pluginCommandFor, type CustomCommand } from "../commands/custom";
+import { loadCustomCommands, slashCommand, type CustomCommand } from "../commands/custom";
 import { loadSkills, sameSkills, type Skill } from "../agent/skills";
 import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
@@ -79,6 +79,7 @@ import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
+import { appOnly, claudeProjectCommands, commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -155,8 +156,8 @@ import { pluginLogo } from "../plugins/logos";
 import { runPluginCli } from "../plugins/cli";
 import { pluginServerMatch } from "../plugins/loader";
 import { withPluginCommands } from "../plugins/native";
-import { IMPLEMENT_MODES, PROTOCOL_VERSION, SCRIPT_LIMITS } from "./protocol";
-import { modelRef, textOf, type AttachedPart, type ImagePart } from "../providers/types";
+import { IMPLEMENT_MODES, PROTOCOL_VERSION, SCRIPT_LIMITS, SERVER_FEATURES, type ServerFeature } from "./protocol";
+import { modelRef, textOf, type AttachedPart, type ImagePart, type ModelInfo } from "../providers/types";
 import { isAgentBackend } from "../backends/types";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED } from "./git-generate";
 import { attachmentsDir, checkFiles, checkMedia, fileSaver, toWire, validImage } from "./attachments";
@@ -318,8 +319,12 @@ export interface EngineClient {
     lentShown?: Set<string>;
     /** It shows the other machines' sessions (servers.overview): it's told how they change, and what they have to say. */
     watching?: boolean;
+    /** A phone's connection (src/server/phone-link.ts): which phone. */
+    phone?: string;
     /** Its window is on another machine, across a network (HelloResult.far). */
     far?: boolean;
+    /** The SERVER_FEATURES it asked for in hello. */
+    features?: Set<ServerFeature>;
 }
 
 
@@ -359,6 +364,21 @@ const MAX_UNUSED_REMOVED = 500;
 const MAX_SUGGESTED_TASKS = 500;
 /** Refused first prompts kept for their sessions (GuiStore.taskDrafts). */
 const MAX_TASK_DRAFTS = 20;
+/** Handed-back drafts kept for a client to take (Engine.keptDrafts): at most this many, and this many characters in all (attachments are base64). */
+const MAX_KEPT_DRAFTS = 50;
+const MAX_KEPT_DRAFT_CHARS = 64 * 1024 * 1024;
+
+/** It asked for drafts handed back to be kept until it takes them (feature "session.drafts.kept"). */
+function keepsDrafts(c: EngineClient): boolean {
+    return c.features?.has("session.drafts.kept") === true;
+}
+
+function draftChars(d: { text: string; images?: { data: string }[]; files?: { data: string }[] }): number {
+    let n = d.text.length;
+    for (const x of [...(d.images ?? []), ...(d.files ?? [])]) n += x.data.length;
+    return n;
+}
+
 /** Failed starts' worktrees remembered (GuiStore.taskWorktrees). */
 const MAX_TASK_WORKTREES = 50;
 /** How long a suggested task's start waits past its longest UserPromptSubmit hook timeout for their verdict (startTaskOnce). */
@@ -679,6 +699,8 @@ export class Engine {
     }
     /** The commands each agent CLI last said it runs itself, so a new session's first message can be one. */
     private cliCommandNames = new Map<string, Set<string>>();
+    /** By provider and repository (repositoryOf): the cliCommandNames key of the folder in it that listed last. */
+    private cliCommandsInRepo = new Map<string, string>();
 
     private readonly unregisterAccountRoots: () => void;
     private stopKeybindings?: () => void;
@@ -889,12 +911,56 @@ export class Engine {
         for (const c of this.clients) c.send(ev);
     }
 
+    /** By the folder's real path: the same list whichever path it was opened by. */
     cliCommandsReported(provider: string, cwd: string, names: string[]) {
-        this.cliCommandNames.set(`${provider}:${resolve(cwd)}`, new Set(names));
+        const folder = realFolder(cwd);
+        this.cliCommandNames.set(`${provider}:${folder}`, new Set(names));
+        const repo = repositoryOf(folder);
+        if (repo) this.cliCommandsInRepo.set(`${provider}:${repo}`, `${provider}:${folder}`);
     }
 
-    cliCommands(provider: string | undefined, cwd: string): ReadonlySet<string> | undefined {
-        return provider ? this.cliCommandNames.get(`${provider}:${resolve(cwd)}`) : undefined;
+    /**
+     * What the agent CLI last listed for the folder; with none and `others`, what it listed for another worktree of the
+     * same repository (Home's folder, when its sessions each work in a worktree of their own), less the apps' own
+     * names (one there is a command of that worktree's). `others` only to say whether anyone runs a command: how one
+     * runs goes by the folder's own list.
+     */
+    cliCommands(provider: string | undefined, cwd: string, others = false): ReadonlySet<string> | undefined {
+        if (!provider) return undefined;
+        const folder = realFolder(cwd);
+        const own = this.cliCommandNames.get(`${provider}:${folder}`);
+        if (own || !others) return own;
+        const repo = repositoryOf(folder);
+        const sibling = repo && this.cliCommandsInRepo.get(`${provider}:${repo}`);
+        const listed = sibling ? this.cliCommandNames.get(sibling) : undefined;
+        return listed && new Set([...listed].filter((n) => !appOnly(n)));
+    }
+
+    /** What Claude Code listed predates a plugin change: it runs the plugins' commands now enabled too. */
+    private relistPluginCommands() {
+        const byFolder = new Map([...this.workspaces.values()].map((ws) => [realFolder(ws.cwd), ws]));
+        for (const [key, names] of this.cliCommandNames) {
+            const ws = byFolder.get(key.slice(key.indexOf(":") + 1));
+            if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
+        }
+    }
+
+    /**
+     * Who runs /`name` for a session in `where` (its workspace, or a folder no session has open) on `provider`
+     * (commandRunner): a session's send, session.create and Home's check all go by it.
+     */
+    commandRunner(where: Workspace | string, provider: string | undefined, name: string): CommandRunner | undefined {
+        const cwd = typeof where === "string" ? resolve(where) : where.cwd;
+        const ws = typeof where === "string" ? this.workspaces.get(cwd) : where;
+        return commandRunner(name, {
+            provider,
+            commands: ws?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)),
+            skills: ws?.freshSkills() ?? this.homeSkills(cwd),
+            prompts: name.startsWith("mcp__") ? (ws?.mcp.promptCommands() ?? []).map((p) => p.command) : [],
+            cli: this.cliCommands(provider, cwd, true),
+            // Its own, which another worktree's list may not have.
+            ...(baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? { local: claudeProjectCommands(realFolder(cwd)) } : {}),
+        });
     }
 
     /** The session's simulator changed: the windows that have it open hear of it. */
@@ -959,8 +1025,9 @@ export class Engine {
      * This machine's windows: the ones that show a theme. A window on a server is one too, by its own connection here
      * (gui/src/lib/machines.ts home): it shows this machine's themes, whichever machine its sessions are on.
      */
+    /** Windows that show themes: not a phone, which keeps a window key for its terminals but draws no theme. */
     private themeWindowClients() {
-        return [...this.clients].filter((c) => c.window !== undefined);
+        return [...this.clients].filter((c) => c.window !== undefined && c.phone === undefined);
     }
 
     themeWindows(): number {
@@ -1009,10 +1076,38 @@ export class Engine {
         for (const c of this.clients) if (c.subs.has(sessionId)) c.send({ type: "session.ops", sessionId, seq, ops });
     }
 
-    /** `after`: it goes after what's typed in the composer, not before it. */
-    draft(rt: Runtime, text: string, attachments?: AttachedPart[], after = false) {
+    /**
+     * Text handed back to `rt`'s composer goes to the clients that have it open. `after`: it goes after what's typed in
+     * the composer, not before it. Kept until a client takes it (keptDrafts) unless one that didn't ask for that (feature
+     * "session.drafts.kept") has it open: that one keeps what it's sent, as the desktop does. Not `keep`: a refused first
+     * prompt, kept as taskDraftFor keeps it.
+     */
+    draft(rt: Runtime, text: string, attachments?: AttachedPart[], after = false, keep = true) {
         const back = toWire(attachments);
-        for (const c of this.clients) if (c.subs.has(rt.id)) c.send({ type: "draft", sessionId: rt.id, text, ...back, ...(after ? { after: true as const } : {}) });
+        const ev: Extract<ServerEvent, { type: "draft" }> = { type: "draft", sessionId: rt.id, text, ...back, ...(after ? { after: true as const } : {}) };
+        const open = [...this.clients].filter((c) => c.subs.has(rt.id));
+        // One over the limit by itself is only sent, as to a client that didn't ask: it would push out every other.
+        // A side chat being discarded, or gone: nothing of it is kept (a command of its can end after it's let go of).
+        const gone = this.discarding.has(rt.id) || (rt.side !== undefined && this.runtimes.get(rt.id) !== rt);
+        const kept = keep && !gone && (text.trim() || back.images?.length || back.files?.length) && !open.some((c) => !keepsDrafts(c)) && draftChars(ev) <= MAX_KEPT_DRAFT_CHARS ? { ...ev, draftId: randomUUID() } : undefined;
+        for (const c of open) c.send(kept && keepsDrafts(c) ? kept : ev);
+        if (!kept) return;
+        this.keptDrafts.push(kept);
+        let chars = this.keptDrafts.reduce((n, d) => n + draftChars(d), 0);
+        while (this.keptDrafts.length > 1 && (this.keptDrafts.length > MAX_KEPT_DRAFTS || chars > MAX_KEPT_DRAFT_CHARS)) chars -= draftChars(this.keptDrafts.shift()!);
+    }
+
+    /**
+     * Drafts handed back that no client has taken yet (draft), oldest first: each is sent again with every session.open
+     * of its session by a client that keeps drafts, until one takes it (session.draftTaken), or the session goes. Not
+     * saved: a restart loses them, as it loses what was queued.
+     */
+    private keptDrafts: (Extract<ServerEvent, { type: "draft" }> & { draftId: string })[] = [];
+    /** Side chats being discarded: what their stop hands back goes with them, never kept. */
+    private discarding = new Set<string>();
+
+    private forgetKeptDrafts(id: string) {
+        if (this.keptDrafts.some((d) => d.sessionId === id)) this.keptDrafts = this.keptDrafts.filter((d) => d.sessionId !== id);
     }
 
     /** The session's name for a notification. */
@@ -1147,10 +1242,7 @@ export class Engine {
                                 .catch(() => undefined),
                         ),
                     );
-                    for (const [key, names] of this.cliCommandNames) {
-                        const ws = this.workspaces.get(key.slice(key.indexOf(":") + 1));
-                        if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
-                    }
+                    this.relistPluginCommands();
                 }
                 if (!nothing && (!r || r.providersChanged || r.keysChanged || r.accountsAdded)) {
                     forgetCachedKeys();
@@ -1230,11 +1322,7 @@ export class Engine {
                     .then(() => restart && ws.mcp.restartWhere(restart))
                     .catch(() => undefined);
             }
-            // What Claude Code listed predates the change: it runs the plugins' commands now enabled too.
-            for (const [key, names] of this.cliCommandNames) {
-                const ws = this.workspaces.get(key.slice(key.indexOf(":") + 1));
-                if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
-            }
+            this.relistPluginCommands();
         }
         const message = r.lines.map((l) => l.trim()).filter(Boolean).join("\n");
         if (!r.ok) throw new RpcError(message || "That didn't work.", "plugin");
@@ -1356,7 +1444,7 @@ export class Engine {
     private checkTrust(p: string): string[] {
         const found = projectConfigSummary(p);
         if (!isTrusted(p) && found.length && !this.declined.has(p)) {
-            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
+            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust", p);
         }
         return found;
     }
@@ -1553,12 +1641,13 @@ export class Engine {
         // On the user's own computer, for its windows: the servers it's connected to are searched at the same time.
         // For a window that's on one of them (`others`, its name): the rest of them, that one searching itself.
         // Asked once for a search: the window asking for the rest of it (`rest`, after an answer the servers' weren't
-        // in yet) waits on the same asking. Any other asking is a search of its own.
+        // in yet) waits on the same asking. Any other asking is a search of its own. Not for a phone: it reaches the
+        // servers itself and asks each of them.
         const key = JSON.stringify([query, most, archived, others]);
         let far = rest ? this.farSearches.get(client) : undefined;
         const again = far?.key === key;
         if (!far || !again) {
-            far = { key, there: !this.o.away && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
+            far = { key, there: !this.o.away && client.phone === undefined && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
             this.farSearches.set(client, far);
         }
         const arch = new Set(readStore().archived ?? []);
@@ -1618,6 +1707,62 @@ export class Engine {
     }
 
     /**
+     * session.create (SessionCreateParams). Without `effort` or a first message, and with no "auto", as it always was.
+     * What can be checked is checked before anything is made: the effort against its model, a /command against those
+     * there are (as Home asks commands.list before it creates). A first message refused once it's made: the session
+     * goes, and its worktree with it (unload), so a refusal leaves nothing behind.
+     */
+    private async createAsked(client: EngineClient, p: Record<string, any>): Promise<SessionSnapshot> {
+        const opts = { model: optStr(p.model), mode: p.mode };
+        const auto = p.worktree === "auto";
+        if (p.worktree !== undefined && !auto && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError('worktree must be an object or "auto"', "invalid");
+        const effort = optText(p.effort, "effort", 20) as Effort | undefined;
+        if (effort && !EFFORT_LEVELS.includes(effort)) throw new RpcError(`${effort} isn't an effort level.`, "effort_unavailable");
+        const message = p.text === undefined || p.text === null ? "" : str(p.text, "text");
+        const images = sentImages(p.images);
+        if (images.length) checkMedia(images);
+        const literal = p.literal === true;
+        const sending = Boolean(message.trim() || images.length);
+        const command = sending && !literal ? slashCommand(message)?.name : undefined;
+        let ref: string | undefined;
+        if (effort || command) {
+            const cwd = resolve(expandHome(str(p.cwd, "cwd")));
+            if (!isDir(cwd)) throw new RpcError(`${cwd} isn't a folder`);
+            const model = opts.model ? resolveModelInfo(opts.model) : await this.newSessionModel(cwd);
+            ref = opts.model ?? (model ? modelRef(model) : undefined);
+            if (effort && ref) {
+                // The efforts a model takes are its provider's word: listed once at least (as models.list waits for).
+                if (!this.listed) await this.firstListings();
+                await this.checkTaskModel(ref, effort);
+            }
+            // A `model` this machine lacks: the session starts on the one it would without it.
+            if (command) this.checkCommand(cwd, model?.provider ?? (opts.model ? await this.commandProvider(cwd) : undefined), command);
+        }
+        // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
+        const about = auto ? redactPrefix(message, 20_000) : typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
+        const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, auto) : await this.createSession(str(p.cwd, "cwd"), opts);
+        try {
+            // A worktree made from a fresh base can name another default model: the effort checked on the one it got.
+            if (effort && !rt.model) throw new RpcError("That model isn't available here. Pick another.", "model_unavailable");
+            if (effort && modelRef(rt.model!) !== ref) await this.checkTaskModel(modelRef(rt.model!), effort);
+            if (effort) rt.setEffort(effort as EffortLevel);
+            if (sending) await rt.send(message, images.length ? images : undefined, literal);
+        } catch (e) {
+            if (this.runtimes.get(rt.id) === rt) await this.unload(rt, true).catch(() => undefined);
+            try {
+                removeUnsavedSession(dirname(rt.session.path), rt.id);
+            } catch (err) {
+                this.o.log?.(`session ${rt.id}: ${redact((err as Error).message)}`);
+            }
+            throw e;
+        }
+        // What it has sent so far is in the snapshot: not sent to this window again after it.
+        if (sending) rt.flush();
+        this.watch(client, rt.id);
+        return rt.snapshot() satisfies SessionSnapshot;
+    }
+
+    /**
      * A new session in a worktree of its own: on no branch (its agent makes one, OWN_WORKTREE_NOTE), at the folder's
      * commit (or origin/HEAD, as the `worktree.baseRef` setting says; always the folder's for one another session's
      * agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
@@ -1625,7 +1770,7 @@ export class Engine {
      * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
      * start leaves no worktree behind.
      */
-    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }): Promise<Runtime> {
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }, auto = false): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
@@ -1642,6 +1787,8 @@ export class Engine {
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
             // Not in a Git repository (as Git says now: one made there since it was looked at counts): the folder itself.
             if (e instanceof RpcError && e.code === "not_git") return await this.createSession(from, opts);
+            // "auto" (session.create): a repository with no commit yet has nothing to check out, so the folder itself.
+            if (auto && e instanceof RpcError && e.code === "bad_base" && (await headOf(from)) === undefined) return await this.createSession(from, opts);
             // Anything else: the window offers to work in the folder instead.
             throw new RpcError(`Couldn't make a worktree: ${redact((e as Error)?.message ?? String(e))}`, "worktree_failed");
         }
@@ -1907,9 +2054,15 @@ export class Engine {
         const parent = this.runtimes.get(rt.side.of);
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
         for (const c of this.clients) if (c.subs.delete(rt.id)) c.send({ type: "sessions.remove", id: rt.id });
-        if (this.runtimes.get(rt.id) === rt) {
-            rt.interrupt();
-            await this.unload(rt);
+        this.forgetKeptDrafts(rt.id);
+        this.discarding.add(rt.id);
+        try {
+            if (this.runtimes.get(rt.id) === rt) {
+                rt.interrupt();
+                await this.unload(rt);
+            }
+        } finally {
+            this.discarding.delete(rt.id);
         }
         keepSideChatLinks(sideChatDir(rt.id));
         rmSync(sideChatDir(rt.id), { recursive: true, force: true });
@@ -2081,8 +2234,12 @@ export class Engine {
         void this.unload(rt);
     }
 
-    /** Close a session as quitting a terminal would (its SessionEnd hooks run); it can be opened again once that's done. */
-    private unload(rt: Runtime): Promise<void> {
+    /**
+     * Close a session as quitting a terminal would (its SessionEnd hooks run); it can be opened again once that's done.
+     * `undo`: closed because the request that made it failed (createAsked): its worktree goes, if unused, whatever
+     * `worktree.cleanup` says, since nobody asked for it to stay.
+     */
+    private unload(rt: Runtime, undo = false): Promise<void> {
         const id = rt.id;
         if (rt.guest) this.guestGone(rt);
         // Its side chat goes with it, and one closed a moment ago: closed once they are too (a worktree's removal waits
@@ -2100,7 +2257,10 @@ export class Engine {
         // Nothing of it was ever saved (only a ! command ran in it, say): there's no file to open it from again,
         // so the windows that list it are told it's gone, not left with a row that opens nothing. None was told of
         // one a suggested start discards.
-        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) this.broadcast({ type: "sessions.remove", id });
+        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) {
+            this.broadcast({ type: "sessions.remove", id });
+            this.forgetKeptDrafts(id);
+        }
         // What follows the close doesn't name `rt`: a function that ran stays within the collector's reach for a
         // while after (a word on the stack it takes for a pointer), and one that held the session kept all of it.
         const file = rt.session.path, cwd = rt.ws.cwd;
@@ -2111,7 +2271,7 @@ export class Engine {
                 // Closed: its folders no longer hold the worktree (removeWorktree's check), while opening it again
                 // still waits for this.
                 if (this.closing.get(id) === done) this.closingIn.delete(id);
-                await this.removeOrphan(id, file, cwd).catch(() => undefined);
+                await this.removeOrphan(id, file, cwd, undo).catch(() => undefined);
             })
             .finally(() => {
                 if (this.closing.get(id) === done) {
@@ -2128,9 +2288,9 @@ export class Engine {
      * Made in a worktree of its own and never saved (its window went away as it was made): nothing lists it or can
      * open it again, so once it's closed its worktree goes, as an unused one does when archived (unusedWorktree).
      */
-    private async removeOrphan(id: string, file: string, cwd: string): Promise<void> {
+    private async removeOrphan(id: string, file: string, cwd: string, undo = false): Promise<void> {
         const found = managedWorktreeOf(cwd);
-        const unused = async () => !existsSync(file) && found !== undefined && (await this.unusedWorktree(id, cwd, found)) !== undefined;
+        const unused = async () => !existsSync(file) && found !== undefined && (await this.unusedWorktree(id, cwd, found, undo)) !== undefined;
         if (!found || !(await unused())) return;
         await this.removeWorktree(cwd, found.worktree.path, undefined, async () => {
             if (!(await unused())) throw new RpcError("Something changed in this session's worktree, so it stays.", "not_unused");
@@ -2385,6 +2545,7 @@ export class Engine {
             forget(s, id);
             forgetPlay(s, id);
         });
+        this.forgetKeptDrafts(id);
         this.broadcast({ type: "sessions.remove", id });
         return trashed;
     }
@@ -2765,7 +2926,7 @@ export class Engine {
             sent.clients.add(c);
             if (c.window) sent.windows.add(c.window);
         }
-        this.draft(rt, text);
+        this.draft(rt, text, undefined, false, false);
         this.sessionChanged(rt);
     }
 
@@ -3191,22 +3352,22 @@ export class Engine {
         if (!found) return { removable: false };
         const worktree = { path: found.worktree.path, branch: found.worktree.branch, main: found.main };
         const kept = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: false });
-        if (kept) return { worktree, removable: false, reason: kept.reason };
+        if (kept) return { worktree, removable: false, reason: kept.reason, code: kept.code };
         if (await this.unusedWorktree(id, cwd, found).catch(() => undefined)) return { worktree, removable: true, unused: true };
         const keep = await this.unpushedKeep(cwd, found.worktree);
-        return keep ? { worktree, removable: false, reason: keep.reason } : { worktree, removable: true };
+        return keep ? { worktree, removable: false, reason: keep.reason, code: keep.code } : { worktree, removable: true };
     }
 
     /**
      * The worktree the session works in, if nothing in it would be lost (no changes, no commits of its own, no ignored
-     * files, still at its base), Cavvy made it (its marker), and `worktree.cleanup` is "auto": its marker, to remove it and
-     * its branch without asking.
+     * files, still at its base), Cavvy made it (its marker), and `worktree.cleanup` is "auto" (or `undo`: made by a request
+     * that failed): its marker, to remove it and its branch without asking.
      */
-    private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }): Promise<WorktreeMarker | undefined> {
+    private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }, undo = false): Promise<WorktreeMarker | undefined> {
         // As the setting is now, not as an open workspace last read it; asked, not assumed, while a file that could hold
         // it can't be read.
-        if ((["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
-        if (worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
+        if (!undo && (["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
+        if (!undo && worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
         const marker = readMarker(found.worktree.path);
         if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;
         // Another session works there, an archived one too (opened again, it needs the folder): asked, not removed.
@@ -3227,13 +3388,21 @@ export class Engine {
      * the window that asked, is closed properly first: removal refuses while
      * one is open there.
      */
-    /** `unused`: only as archiveOffer's `unused` said, checked again: else nothing's done (`code` "not_unused"), and the window asks. */
-    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string, unused?: boolean): Promise<ArchiveResult> {
+    /**
+     * `unused`: only as archiveOffer's `unused` said, checked again: else nothing's done (`code` "not_unused"), and the window asks.
+     * "if" (removeWorktree "ifUnused"): the same, but archived whatever it finds, the worktree kept unless it's unused, and
+     * why said as when something keeps it; one in no managed worktree is archived.
+     */
+    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string, unused?: boolean | "if"): Promise<ArchiveResult> {
         if (this.archiving.has(id)) throw new RpcError("This session is already being archived.", "busy");
         this.archiving.add(id);
         try {
             const { cwd, file } = this.sessionWhere(id);
             const found = isDir(cwd) ? managedWorktreeOf(cwd) : undefined;
+            if (!found && unused === "if") {
+                this.setFlag(id, "archived", true);
+                return { archived: true, removed: false };
+            }
             if (!found) throw new RpcError("This session isn't in a worktree Cavvy manages, so there's no worktree to remove.", "not_managed");
             const wt = found.worktree.path;
             let closed = false;
@@ -3243,6 +3412,11 @@ export class Engine {
             };
             // Its branch goes too, only while it's still where it started (deleteBranchAtBase): nothing on it to lose, pushed or not.
             const untouched = unused ? await this.unusedWorktree(id, cwd, found).catch(() => undefined) : undefined;
+            if (unused === "if" && !untouched) {
+                // What keeps any worktree, said as such; else it may hold work.
+                const keep = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: false });
+                return keep ? done(false, keep.reason, keep.code) : done(false, "Its worktree may hold work, so it stays.", "not_unused");
+            }
             if (unused && !untouched) throw new RpcError("Something changed in this session's worktree.", "not_unused");
             // Removing it forgets that its trust is its own: kept with it, for when it's made again.
             const ownTrust = untouched && trustIsOwn(wt) ? { ownTrust: true as const } : {};
@@ -3255,7 +3429,7 @@ export class Engine {
             try {
                 plan = planRemoval({ path: cwd, worktree: wt, inUse: (dir) => others.some(within(dir)) });
             } catch (e) {
-                if (e instanceof RpcError && e.code !== "needs_trust") return done(false, e.message, e.code);
+                if (e instanceof RpcError && (e.code !== "needs_trust" || unused === "if")) return done(false, e.message, e.code);
                 throw e;
             }
             let waiting;
@@ -3265,6 +3439,7 @@ export class Engine {
                 if (e instanceof RpcError) return done(false, e.message, e.code);
                 throw e;
             }
+            if (waiting && unused === "if") return done(false, "Its worktree has ignored files, so it stays.", "ignored");
             if (waiting) return { archived: false, ignored: waiting.ignored, total: waiting.total, confirm: waiting.confirm };
             if (rt) {
                 // Checked again now, after the awaits above: a turn started, or another window opened it, meanwhile.
@@ -4019,6 +4194,13 @@ export class Engine {
     }
 
     private serverLinks?: import("../servers/manager").ServerLinks;
+    /** Phones, on the user's own computer (src/server/phone-link.ts): set by the server that listens for them. */
+    phones?: import("./phone-link").PhoneHub;
+
+    private phoneHub(): import("./phone-link").PhoneHub {
+        if (!this.phones) throw new RpcError("Phones pair with Cavvy on your own computer.", "unsupported");
+        return this.phones;
+    }
     /** The window a server's progress is told to: the one that last asked for something slow of it. */
     private serverAskers = new Map<string, EngineClient>();
 
@@ -4097,6 +4279,7 @@ export class Engine {
     private async serversChanged() {
         const count = await import("../servers/store").then((m) => m.listServers().length, () => 0);
         for (const c of this.clients) if (!c.machine) c.send({ type: "servers.changed", count });
+        this.phones?.serversChanged();
     }
 
     /** The window that says what another machine's session has to tell: one on this computer if there is one, else the first that shows them. */
@@ -4465,22 +4648,36 @@ export class Engine {
     }
 
     private async commandProvider(cwd: string): Promise<string | undefined> {
+        return (await this.newSessionModel(cwd))?.provider;
+    }
+
+    /** The model a new session in `cwd` starts on, as Runtime.initModel picks it (a provider set up here has it). */
+    private async newSessionModel(cwd: string): Promise<ModelInfo | undefined> {
         const usable = async (ref: string | undefined) => {
             const model = ref && resolveModelInfo(ref);
             if (!model) return undefined;
             try {
                 await clientFor(model.provider);
-                return model.provider;
+                return model;
             } catch {
                 return undefined;
             }
         };
         // A new session falls back when its configured model is unavailable; Home must check that provider's commands.
         const settings = this.workspaces.get(cwd)?.settings ?? loadSettings(cwd, { trusted: isTrusted(cwd) });
-        const provider = await usable(settings.model ?? this.fallbackModel);
-        if (provider) return provider;
+        const found = await usable(settings.model ?? this.fallbackModel);
+        if (found) return found;
         const model = defaultModelFrom(this.listings) ?? defaultModelFrom(await this.refreshListings());
         return usable(model && modelRef(model));
+    }
+
+    /**
+     * The commands the menus list in `cwd` for `provider`'s sessions, the apps' own among them; unknown_command when
+     * `command` is one nobody would run for a session there (commandRunner), as its send would say.
+     */
+    private checkCommand(cwd: string, provider: string | undefined, command: string | undefined): CommandInfo[] {
+        if (command && !this.commandRunner(cwd, provider, command)) throw new RpcError(`Unknown command /${command}`, "unknown_command");
+        return this.commandsFor(cwd, provider);
     }
 
     private homeSkillCache = new Map<string, { at: number; skills: Skill[] }>();
@@ -4534,7 +4731,9 @@ export class Engine {
         const name = provider ? (getProvider(provider)?.name ?? provider) : "";
         // All Codex reports are its skills (skills/list), for the $ menu too.
         const skill = baseCli(provider) === "codex";
-        const cli = [...(this.cliCommands(provider, cwd) ?? [])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
+        // Before Claude Code lists the folder's commands: another worktree's, and the folder's own (.claude/commands).
+        const local = baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? claudeProjectCommands(realFolder(cwd)) : [];
+        const cli = [...new Set([...(this.cliCommands(provider, cwd, true) ?? []), ...local])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
         return [...builtin, ...custom, ...skills, ...prompts, ...cli];
     }
 
@@ -4787,7 +4986,8 @@ export class Engine {
                     : await import("../servers/store")
                           .then((m) => m.listServers().length)
                           .catch(() => 0);
-                return { version: APP_VERSION, protocol: PROTOCOL_VERSION, home: cavvyHome(), platform: process.platform, homeDir: homedir(), user, host: hostname().replace(/\.local$/, ""), startCwd, ...(servers ? { servers } : {}), ...(client.far ? { far: true } : {}) } satisfies HelloResult;
+                if (Array.isArray(p.features)) client.features = new Set(SERVER_FEATURES.filter((f) => (p.features as unknown[]).includes(f)));
+                return { version: APP_VERSION, protocol: PROTOCOL_VERSION, features: [...SERVER_FEATURES], home: cavvyHome(), platform: process.platform, homeDir: homedir(), user, host: hostname().replace(/\.local$/, ""), startCwd, ...(servers ? { servers } : {}), ...(client.far ? { far: true } : {}) } satisfies HelloResult;
             }
             case "keybindings.get":
                 return { path: keybindingsPath(), ...readKeybindings() } satisfies KeybindingsFile;
@@ -4835,15 +5035,8 @@ export class Engine {
             case "sessions.search":
                 // Awaited: it can reject before its first await (see providers.setKey below).
                 return await this.searchSessions(client, str(p.query, "query"), num(p.limit, 50), typeof p.archived === "boolean" ? p.archived : undefined, p.rest === true, typeof p.others === "string" && p.others ? p.others.slice(0, 100) : undefined);
-            case "session.create": {
-                const opts = { model: optStr(p.model), mode: p.mode };
-                if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
-                // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
-                const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
-                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts) : await this.createSession(str(p.cwd, "cwd"), opts);
-                this.watch(client, rt.id);
-                return rt.snapshot() satisfies SessionSnapshot;
-            }
+            case "session.create":
+                return await this.createAsked(client, p);
             case "session.open": {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);
@@ -4865,6 +5058,9 @@ export class Engine {
                 // back after a drop (since) is sent it in what it missed (resume), and would have it twice otherwise.
                 if (loaded) rt.flush();
                 this.watch(client, rt.id);
+                // Handed back while no window had it to take: once more, to one that keeps drafts, until one takes it.
+                // Now, as it's watched: one handed back while it loads comes after.
+                if (keepsDrafts(client)) for (const d of this.keptDrafts) if (d.sessionId === rt.id) client.send(d);
                 if (!loaded) {
                     let timer: ReturnType<typeof setTimeout> | undefined;
                     await Promise.race([rt.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
@@ -4978,10 +5174,7 @@ export class Engine {
             }
             case "session.send": {
                 const rt = this.runtime(p.id);
-                const images = Array.isArray(p.images) ? (p.images as { mediaType: unknown; data: unknown }[]).map((i): ImagePart => {
-                    if (!validImage(i)) throw new RpcError("Images must be PNG, JPEG, GIF or WebP, under 15 MB.");
-                    return { type: "image", mediaType: String(i.mediaType), data: String(i.data) };
-                }) : [];
+                const images = sentImages(p.images);
                 const attached: AttachedPart[] = [...images, ...checkFiles(p.files, fileSaver(rt.ws.cwd, rt.id))];
                 checkMedia(attached);
                 this.remember(rt.session.meta.from ?? rt.ws.cwd);
@@ -5026,6 +5219,12 @@ export class Engine {
                 // A box has text: a refused prompt kept for it is the window's now (its composer keeps it), not sent again.
                 if (p.present && p.dialog !== true) this.forgetTaskDraft(str(p.id, "id"), true);
                 return null;
+            case "session.draftTaken": {
+                const id = str(p.id, "id");
+                const draftId = str(p.draftId, "draftId");
+                this.keptDrafts = this.keptDrafts.filter((d) => d.sessionId !== id || d.draftId !== draftId);
+                return null;
+            }
             case "session.setFastMode":
                 if (typeof p.enabled !== "boolean") throw new RpcError("enabled must be a boolean");
                 await this.runtime(p.id).ready.catch(() => undefined);
@@ -5231,6 +5430,7 @@ export class Engine {
                     if ([...this.removing].some((dir) => within(dir)(cwd))) throw new RpcError("This session's worktree is being removed. Wait for removal to finish before restoring it.", "busy");
                 }
                 if (key === "archived" && on && p.removeWorktree === true) return await this.archiveAndRemove(client, id, optText(p.deleteIgnored, "deleteIgnored", 128), p.unused === true);
+                if (key === "archived" && on && p.removeWorktree === "ifUnused") return await this.archiveAndRemove(client, id, undefined, "if");
                 this.setFlag(id, key, on);
                 return null;
             }
@@ -5602,6 +5802,21 @@ export class Engine {
                 call.done({ content: typeof p.text === "string" ? p.text : "", ...(p.isError === true ? { isError: true } : {}), ...(images.length ? { images } : {}) });
                 return null;
             }
+            case "phones.pair":
+                try {
+                    return await this.phoneHub().pair();
+                } catch (e) {
+                    if (e instanceof RpcError) throw e;
+                    throw new RpcError((e as Error).message, "failed");
+                }
+            case "phones.list":
+                return this.phoneHub().list();
+            case "phones.remove":
+                this.phoneHub().remove(str(p.id, "id"));
+                return null;
+            case "phone.servers":
+                if (!client.phone) throw new RpcError("Only a phone asks this.", "unsupported");
+                return await this.phoneHub().servers(client.phone);
             case "servers.list":
                 return { servers: (await this.servers(client)).list() };
             case "servers.relay": {
@@ -5626,7 +5841,10 @@ export class Engine {
                 const name = str(p.name, "name");
                 const draft = { name, destination: str(p.destination, "destination"), ...(typeof p.port === "number" ? { port: p.port } : {}), ...(typeof p.identityFile === "string" && p.identityFile ? { identityFile: p.identityFile } : {}), ...(typeof p.sync === "boolean" ? { sync: p.sync } : {}) };
                 const trust = fingerprints(p.trust);
-                return await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                const added = await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                // Each paired phone gets its key there too.
+                if (added.status === "added") this.phones?.serverAdded(added.name);
+                return added;
             }
             case "servers.copy":
                 return await (await this.servers(client, str(p.name, "name"))).copy(str(p.name, "name"));
@@ -5663,12 +5881,16 @@ export class Engine {
                 return null;
             case "servers.remove": {
                 const name = str(p.name, "name");
+                const entry = (await import("../servers/store")).getServer(name);
                 const out = await (await this.servers(client)).remove(name);
                 this.dropGuests(name);
+                // The phones' keys go from it too: they were put there for reaching it from here.
+                if (entry) this.phones?.serverRemoved(entry);
                 return out;
             }
             case "servers.restore":
                 (await this.servers(client)).restore(str(p.name, "name"));
+                this.phones?.serverAdded(str(p.name, "name"));
                 return null;
             case "mcp.callback": {
                 // Whole or not at all: a cut one would be another answer.
@@ -5845,15 +6067,7 @@ export class Engine {
             case "commands.list": {
                 const cwd = resolve(expandHome(str(p.cwd, "cwd")));
                 const provider = optStr(p.provider) ?? await this.commandProvider(cwd);
-                const commands = this.commandsFor(cwd, provider);
-                const command = optStr(p.command);
-                // An uninitialized Claude Code workspace resolves its own skills, just as session.send does.
-                // A bare /name may be a plugin's command (/plugin:name) when only one plugin has it.
-                const plugin = () => pluginCommandFor(this.workspaces.get(cwd)?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)), command!);
-                if (command && !commands.some((c) => c.name === command) && !(baseCli(provider) === "claude-code" && this.cliCommands(provider, cwd) === undefined) && !plugin()) {
-                    throw new RpcError(`Unknown command /${command}`, "unknown_command");
-                }
-                return commands;
+                return this.checkCommand(cwd, provider, optStr(p.command));
             }
             case "session.mcp": {
                 const rt = this.runtime(p.id);
@@ -6080,6 +6294,14 @@ function fingerprints(v: unknown): string[] | undefined {
 function str(v: unknown, name: string): string {
     if (typeof v !== "string") throw new RpcError(`${name} must be a string`);
     return v;
+}
+
+/** The images a message carries (session.send, session.create), checked. */
+function sentImages(v: unknown): ImagePart[] {
+    return Array.isArray(v) ? (v as { mediaType: unknown; data: unknown }[]).map((i): ImagePart => {
+        if (!validImage(i)) throw new RpcError("Images must be PNG, JPEG, GIF or WebP, under 15 MB.");
+        return { type: "image", mediaType: String(i.mediaType), data: String(i.data) };
+    }) : [];
 }
 
 /** A bounded string without NUL, which no argument or path can carry. */

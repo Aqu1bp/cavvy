@@ -14,6 +14,7 @@ import { Counts } from "./blocks/DiffView";
 import { dirOf, nameOf } from "../lib/inspector";
 import "../styles/review.css";
 import { takeFocus } from "../lib/focus-trap";
+import { branchNameSource, commitWarning } from "../lib/commit-dialog";
 
 /** A file as the Review pane names it in a commit request: its handle when its name was shown redacted, else its name. */
 const key = (f: GitFileDiff) => f.pathToken ?? f.path;
@@ -97,15 +98,7 @@ export function CommitDialog() {
         const picked = view()?.files.filter((f) => paths().includes(key(f))) ?? [];
         return { paths: picked.filter((f) => !f.pathToken).map((f) => f.path), tokens: picked.flatMap((f) => (f.pathToken ? [f.pathToken] : [])) };
     };
-    const mainBranch = () =>
-        view()?.defaultBase?.replace(/^origin\//, "") ??
-        (["main", "master"].includes(view()?.head?.branch ?? "") ? view()?.head?.branch : undefined);
-    const warning = () =>
-        !view()?.head?.branch
-            ? "This commit won't be on a branch."
-            : view()!.head!.branch === mainBranch()
-              ? "This is the default branch."
-              : undefined;
+    const warning = () => commitWarning(view());
 
     const subject = () => message().split("\n")[0]!.trim();
     let messageEl: HTMLTextAreaElement | undefined;
@@ -142,10 +135,7 @@ export function CommitDialog() {
         }
     };
     /** What the new branch is for: the message's subject, else what the session is about. */
-    const about = () => {
-        const h = handleFor(commitRequest()?.id);
-        return message().split("\n")[0]!.trim() || h?.view.state.title || h?.view.turns.find((t) => t.prompt)?.prompt?.text || "";
-    };
+    const about = () => branchNameSource(message(), handleFor(commitRequest()?.id)?.view);
     const suggestName = async () => {
         const request = commitRequest();
         const text = about();
