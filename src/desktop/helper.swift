@@ -1442,6 +1442,112 @@ func pulse() {
     }
 }
 
+// MARK: - The guide beside System Settings
+
+/// System Settings covers Cavvy's window, and lists apps with names alike (Cavvy, this helper): while a card waits for
+/// a switch, a small panel beside System Settings' window says which one to turn on. Its icon is the helper itself, to
+/// drag into the list when it isn't there.
+final class DragIcon: NSImageView, NSDraggingSource {
+    var url: URL?
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { [.copy, .link, .generic] }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        guard let url, let image else { return }
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        item.setDraggingFrame(bounds, contents: image)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+}
+
+let GUIDE_SIZE = NSSize(width: 272, height: 86)
+var guidePanel: NSPanel?
+var guideTimer: Timer?
+
+/// System Settings' main window, in global points from the top left, if it's on the screen.
+func settingsWindow() -> CGRect? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    for w in list {
+        guard (w[kCGWindowLayer as String] as? Int ?? 0) == 0, let pid = w[kCGWindowOwnerPID as String] as? Int32, let b = w[kCGWindowBounds as String] as? [String: Any],
+              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.systempreferences" else { continue }
+        let r = CGRect(x: b["X"] as? Double ?? 0, y: b["Y"] as? Double ?? 0, width: b["Width"] as? Double ?? 0, height: b["Height"] as? Double ?? 0)
+        if r.width > 300 && r.height > 300 { return r }
+    }
+    return nil
+}
+
+func buildGuide() -> NSPanel {
+    let panel = NSPanel(contentRect: NSRect(origin: .zero, size: GUIDE_SIZE), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = true
+    panel.level = .floating
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+    let back = NSVisualEffectView(frame: NSRect(origin: .zero, size: GUIDE_SIZE))
+    back.material = .hudWindow
+    back.blendingMode = .behindWindow
+    back.state = .active
+    back.wantsLayer = true
+    back.layer?.cornerRadius = 12
+    back.layer?.masksToBounds = true
+    let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "Cavvy Desktop Control"
+    let icon = DragIcon(frame: NSRect(x: 14, y: 30, width: 40, height: 40))
+    icon.image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+    icon.imageScaling = .scaleProportionallyUpOrDown
+    icon.url = Bundle.main.bundleURL
+    func label(_ s: String, _ font: NSFont, _ color: NSColor, _ frame: NSRect) -> NSTextField {
+        let t = NSTextField(labelWithString: s)
+        t.font = font
+        t.textColor = color
+        t.frame = frame
+        t.lineBreakMode = .byTruncatingTail
+        return t
+    }
+    back.addSubview(icon)
+    back.addSubview(label("Turn on", .systemFont(ofSize: 11), .secondaryLabelColor, NSRect(x: 64, y: 56, width: 196, height: 15)))
+    back.addSubview(label(name, .systemFont(ofSize: 13, weight: .semibold), .labelColor, NSRect(x: 64, y: 37, width: 196, height: 18)))
+    back.addSubview(label("Not listed? Drag the icon into the list.", .systemFont(ofSize: 11), .secondaryLabelColor, NSRect(x: 14, y: 9, width: 246, height: 15)))
+    panel.contentView = back
+    panel.appearance = NSAppearance(named: .darkAqua)
+    return panel
+}
+
+/// Shows the guide beside System Settings' window while it's on the screen, following it; `on` false takes it away.
+func guide(_ on: Bool) {
+    DispatchQueue.main.async {
+        guideTimer?.invalidate()
+        guideTimer = nil
+        guard on else {
+            guidePanel?.orderOut(nil)
+            return
+        }
+        let panel = guidePanel ?? buildGuide()
+        guidePanel = panel
+        let place = {
+            guard let r = settingsWindow() else {
+                panel.orderOut(nil)
+                return
+            }
+            let main = NSScreen.screens.first?.frame.height ?? 0
+            let screen = NSScreen.screens.map(globalFrame).first(where: { $0.intersects(r) }) ?? r
+            // To its right, else its left, else over its lower right corner.
+            var x = r.maxX + 12
+            var top = r.minY + 96
+            if x + GUIDE_SIZE.width > screen.maxX - 8 { x = r.minX - 12 - GUIDE_SIZE.width }
+            if x < screen.minX + 8 {
+                x = r.maxX - GUIDE_SIZE.width - 20
+                top = r.maxY - GUIDE_SIZE.height - 20
+            }
+            let origin = NSPoint(x: x, y: main - top - GUIDE_SIZE.height)
+            if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+            if !panel.isVisible { panel.orderFrontRegardless() }
+        }
+        place()
+        guideTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in place() }
+    }
+}
+
 // MARK: - Apps
 
 func appInfo(_ app: NSRunningApplication) -> [String: Any] {
@@ -1653,6 +1759,9 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
         // While a card waits on that dialog: whether it's still there (answered or dismissed, the card says what's next).
         else if cmd["dialog"] as? Bool == true { o["dialog"] = grantDialog.map { grantDialogs().contains($0) } ?? false }
         return o
+    case "guide":
+        guide(cmd["show"] as? Bool == true)
+        return [:]
     case "apps":
         let front = focusedPid()
         return ["apps": running().map { a -> [String: Any] in var o = appInfo(a); o["front"] = a.processIdentifier == front; return o }, "ancestors": ancestors()]

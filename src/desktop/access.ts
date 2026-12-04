@@ -96,6 +96,8 @@ export const ACCESS_TIMING: AccessTiming = { everyMs: { accessibility: 1000, scr
 export interface AccessDeps {
     /** Asks macOS for the grant. True when macOS put up its own dialog, which lists the helper and opens the page. */
     request(g: Grant): Promise<boolean>;
+    /** Shows (or takes away) the helper's own note beside System Settings, saying which entry to turn on. */
+    guide(on: boolean): Promise<void>;
     /** Whether macOS's dialog is still up. */
     dialogUp(): Promise<boolean>;
     /** Opens the page; false if it couldn't. */
@@ -157,6 +159,8 @@ export async function obtain(g: Grant, card: AccessCard, deps: AccessDeps, o: { 
     const view: AccessView = { grant: g, title: ACCESS_TITLES[g], step: "waiting", name: o.name };
     try {
         if (o.stale) await deps.reset(g).catch(() => undefined);
+        // System Settings covers the card once it's open: the helper says there which entry is its own.
+        await deps.guide(true).catch(() => undefined);
         // macOS's own dialog lists the helper and opens the page: the page is opened here only where there's none.
         const dialog = await deps.request(g).catch(() => false);
         let shown: AccessView = dialog ? { ...view, step: "dialog" } : await paged(g, view, deps, o.page);
@@ -181,6 +185,7 @@ export async function obtain(g: Grant, card: AccessCard, deps: AccessDeps, o: { 
         throw new DesktopError(o.signal?.aborted ? "Interrupted by user." : `The user didn't turn on ${o.name}. ${o.line()}`, o.signal?.aborted ? "cancelled" : g);
     } finally {
         card.close();
+        void deps.guide(false).catch(() => undefined);
     }
 }
 
