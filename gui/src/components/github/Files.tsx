@@ -314,8 +314,27 @@ export function Files(p: {
     // ---- The stack
     const stack = createStack();
     let scroller!: HTMLDivElement;
+    let section!: HTMLElement;
     let listEl!: HTMLDivElement;
     onMount(() => stack.attach(scroller, listEl));
+    // Scrolled by hand (the wheel, a touch, the keys that scroll, the scrollbar): the list follows the view again,
+    // and a place still being gone to is left.
+    onMount(() => {
+        const byHand = () => void ((wentTo = undefined), going++);
+        // (Tab too, from the file list as well: the focus it moves brings its file into view.)
+        const keys = (e: KeyboardEvent) => (e.key === "Tab" || (scroller.contains(e.target as Node) && /^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key))) && byHand();
+        const bar = (e: PointerEvent) => e.target === scroller && byHand();
+        scroller.addEventListener("wheel", byHand, { passive: true });
+        scroller.addEventListener("touchmove", byHand, { passive: true });
+        section.addEventListener("keydown", keys);
+        scroller.addEventListener("pointerdown", bar);
+        onCleanup(() => {
+            scroller.removeEventListener("wheel", byHand);
+            scroller.removeEventListener("touchmove", byHand);
+            section.removeEventListener("keydown", keys);
+            scroller.removeEventListener("pointerdown", bar);
+        });
+    });
     onCleanup(() => stack.detach());
     const sameKeys = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((k, i) => k === b[i]);
     const keys = createMemo(() => files().map(fileKey), [], { equals: sameKeys });
@@ -338,8 +357,17 @@ export function Files(p: {
     );
     const [flash, setFlash] = createSignal<{ k: string; n: number }>();
     const [current, setCurrent] = createSignal<string>();
+    /**
+     * The file last gone to (a guide's stop, J and K, a thread's or the list's link), until the view is scrolled by
+     * hand: the list marks it, not the file at the view's top. A file near the end can't reach the top, and a line
+     * brought to the middle leaves the file before it there; the scrolling that goes to it says nothing of either.
+     */
+    let wentTo: string | undefined;
+    /** Counts the goings-to, and the diffs drawn: one still on its way when the next begins stops. */
+    let going = 0;
     /** The file at the top of the view: the list marks it, and J, K and V start from it. */
     const noteCurrent = () => {
+        if (wentTo !== undefined) return;
         const path = stack.top()?.getAttribute("aria-label");
         const f = path ? files().find((x) => x.path === path) : undefined;
         setCurrent(f ? fileKey(f) : keys()[0]);
@@ -363,10 +391,15 @@ export function Files(p: {
         setFold([k], false);
         const i = keys().indexOf(k);
         if (i < 0) return;
+        wentTo = k;
+        setCurrent(k);
         if (i >= made()) setMade(i + 1);
+        // (Still waiting for its lines when another place is gone to, or another diff is drawn: it gives up.)
+        const mine = ++going;
         let tries = 0;
         let there = false;
         const go = () => {
+            if (mine !== going) return;
             const el = stack.card(k);
             // (A long list's cards take a few frames to be made.)
             if (!el) return void (++tries < 120 && requestAnimationFrame(go));
@@ -397,6 +430,10 @@ export function Files(p: {
     createEffect(
         on([() => got.latest?.of, () => p.jump?.n, () => keys().length > 0], ([of], was) => {
             if (!was || of !== was[0]) {
+                // (The list marks the file at the view's top again, once this diff's files are drawn, unless a place is gone to below.)
+                wentTo = undefined;
+                going++;
+                onScroll();
                 setMarks({});
                 setClosed(new Set(files().filter((f) => f.viewed === "viewed").map(fileKey)));
                 setMade(0);
@@ -798,7 +835,7 @@ export function Files(p: {
     };
 
     return (
-        <section class="rv gh-files" aria-label="Files">
+        <section ref={section} class="rv gh-files" aria-label="Files">
             <header class="rv-bar">
                 <button class="icon-btn" classList={{ active: listShown() }} aria-pressed={listShown()} aria-label="File list" title={listShown() ? "Hide the file list" : "Show the file list"} onClick={() => setListShown(!listShown())}>
                     <PanelLeft size={15} />
