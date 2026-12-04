@@ -8,7 +8,7 @@ import type { InspectorPane } from "../lib/inspector";
 import type { Rpc } from "../lib/rpc";
 import type { Attachment } from "../lib/attachments";
 
-export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "shortcuts" | "about";
+export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "shortcuts" | "phone" | "about";
 
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
 export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | undefined>();
