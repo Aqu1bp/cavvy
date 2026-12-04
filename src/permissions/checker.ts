@@ -643,6 +643,8 @@ export class PermissionChecker {
                 // Listing the Mac's apps and waiting on one change nothing. Clicking and typing ask, then "don't ask
                 // again" allows the tool (in the apps the user gave, which only they can give).
                 if (isDesktopTool(tool.name) && isReadOnly(tool, input)) return { behavior: "allow" };
+                // Starting an app the user gave: their yes to the app covers it (it starts behind what they're doing).
+                if (tool.name === "DesktopControl" && input?.action === "open") return { behavior: "allow" };
                 // GitCommit, GitPush, CreatePullRequest: "don't ask again" allows the tool in this project.
                 const suggestions = [tool.name === "SimulatorControl" || tool.name === "DesktopControl" ? `${tool.name}(${t.action})` : tool.name];
                 // Publishing reaches other people and can't be taken back: auto mode's reviewer doesn't decide it, the user does.

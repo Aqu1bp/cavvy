@@ -675,9 +675,10 @@ describe("permissions", () => {
         // A yes to a click covers that click: the same ref on the next screen asks again.
         c.approve(DesktopActTool, { action: "click", ref: "e1" }, W);
         expect(c.check(DesktopActTool, { action: "click", ref: "e1" }, "default", W).behavior).toBe("ask");
-        const open = c.check(DesktopControlTool, { action: "open", app: "TextEdit" }, "default", W);
-        expect(open).toMatchObject({ behavior: "ask", suggestions: ["DesktopControl(open)"] });
-        expect(checker({ permissions: { allow: ["DesktopControl(open)"] } }).check(DesktopControlTool, { action: "open", app: "TextEdit" }, "default", W).behavior).toBe("allow");
+        // Starting an app the user gave isn't asked about again: their yes to the app covers it. An ask or deny rule still holds.
+        for (const mode of ["default", "acceptEdits", "auto"] as const) expect(c.check(DesktopControlTool, { action: "open", app: "TextEdit" }, mode, W).behavior, mode).toBe("allow");
+        expect(checker({ permissions: { ask: ["DesktopControl(open)"] } }).check(DesktopControlTool, { action: "open", app: "TextEdit" }, "default", W).behavior).toBe("ask");
+        expect(checker({ permissions: { deny: ["DesktopControl(open)"] } }).check(DesktopControlTool, { action: "open", app: "TextEdit" }, "default", W).behavior).toBe("deny");
     });
 
     test("a shell command that names Cavvy's helper is asked about as a dangerous one, past rules that allow it, and not in bypass; others aren't", () => {
