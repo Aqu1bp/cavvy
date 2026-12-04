@@ -24,11 +24,45 @@ export const PROTOCOL_VERSION = 1;
 /**
  * Additions a client checks for in `hello` (HelloResult.features) before using them: a server that doesn't list one
  * refuses it or ignores it. A Mac and its servers can run different versions.
+ * - "session.create.intent": session.create takes `worktree: "auto"`, `effort`, and a first message (`text`, `images`,
+ *   `literal`). See SessionCreateParams.
  * - "session.drafts.kept": asked for in hello's `features`, text handed back to a session's composer is kept for it
  *   until this client takes it. See the `draft` event's `draftId`.
  */
-export const SERVER_FEATURES = ["session.drafts.kept"] as const;
+export const SERVER_FEATURES = ["session.create.intent", "session.drafts.kept"] as const;
 export type ServerFeature = (typeof SERVER_FEATURES)[number];
+
+/** A new session (session.create). */
+export interface SessionCreateParams {
+    cwd: string;
+    /** "provider:model". */
+    model?: string;
+    mode?: PermissionModeId;
+    /**
+     * `{ about }`: in a worktree of its own, on no branch (its agent makes one), named from `about` (its first message),
+     * where the folder is in a Git repository; outside one, in the folder itself. A repository without a commit yet, or
+     * Git failing to make it: refused (worktree_failed). An older server ignores it. See ProjectInfo.ownWorktree.
+     * "auto" (feature "session.create.intent"): as the app's Home does by default, its own worktree, named from `text`,
+     * where the folder is in a Git repository that has a commit; else the folder itself. Git failing to make it:
+     * worktree_failed. An older server refuses it ("worktree must be an object").
+     */
+    worktree?: { about: string } | "auto";
+    /**
+     * (feature "session.create.intent") Its effort, checked against its model (`model`, else the one a new session there
+     * starts on) before anything is made: effort_unavailable, or model_unavailable for a `model` this machine lacks.
+     */
+    effort?: EffortLevel;
+    /**
+     * (feature "session.create.intent") Its first message, sent as session.send sends one. A /command no one has is
+     * refused before anything is made (unknown_command, "Unknown command /<name>"), as commands.list refuses it;
+     * `literal` sends it as a message. Refused once made (a session.send error), the session is discarded, its
+     * worktree too, and the error is the reply. The snapshot returned has the message in it.
+     */
+    text?: string;
+    /** With `text` (or alone): images, as session.send takes them. */
+    images?: { mediaType: string; data: string }[];
+    literal?: boolean;
+}
 
 /**
  * What a message can carry besides images. The composer refuses a file over
@@ -1438,6 +1472,8 @@ export interface ArchiveOffer {
     removable: boolean;
     /** Why the worktree would be kept. */
     reason?: string;
+    /** The same, for a short word on a phone: "running", "open_elsewhere", "shared", "locked", "unpushed", … */
+    code?: string;
     /**
      * Nothing in it would be lost (no changes, no commits, no ignored files, still at its base), Cavvy made it, and the
      * `worktree.cleanup` setting is "auto": archiving removes it, and its branch, without asking (session.archive's `unused`).
@@ -1884,6 +1920,12 @@ export interface GitChangesInfo extends ChangesInfo {
     turnId?: number;
     /** Both snapshot trees were available for comparison; an empty diff is authoritative. */
     snapshotAvailable?: boolean;
+    /**
+     * A turn's: every file its edit tools wrote in the folder is one its snapshot reads, so `files` has what they did,
+     * and none listed means they left nothing changed (an edit and its undo). Unset: some may be where Git doesn't look
+     * (ignored), or it isn't known (an older server, a turn recorded before).
+     */
+    editsSeen?: true;
     incomplete?: boolean;
     notes?: string[];
     /** Short disclosure when external Git history (merges, pulls, rebases, branch switches, resets) was excluded. */
@@ -2376,6 +2418,32 @@ export const RELAYED_SESSION_METHODS = ["session.rename", "session.pin", "sessio
  */
 export const RELAYED_ARCHIVE_OFFER = "session.archiveOffer";
 
+/** A phone paired with this computer, as Settings lists it. */
+export interface PhoneInfo {
+    id: string;
+    name: string;
+    platform: "ios" | "android";
+    addedAt: number;
+    lastSeen?: number;
+    /** It has a connection open now. */
+    connected: boolean;
+}
+
+/**
+ * One of the user's servers as a phone reaches it itself, over SSH with its own key: where it is (as ssh on this
+ * computer resolves it), its host keys as this computer knows them (`ssh-ed25519 AAAA…`), and whether the phone's
+ * key is there: `adding` while it's being put there, `unsupported` when the phone can't reach it this way.
+ */
+export interface PhoneServer {
+    name: string;
+    host: string;
+    port: number;
+    user: string;
+    hostKeys: string[];
+    state: "ready" | "adding" | "failed" | "unsupported";
+    problem?: string;
+}
+
 /** Latest sync status from this machine to a server (src/servers/watch.ts). */
 export interface ServerSyncStatus {
     state: "idle" | "syncing" | "synced" | "error";
@@ -2585,7 +2653,11 @@ export type ServerEvent =
      */
     | { type: "theme.apply"; id: string | null; entry?: ThemeEntry; request: string; replaced?: ThemeReplaced }
     /** The desktop app's update state changed: a check finished, an update started, moved on or ended. */
-    | { type: "app.update"; info: AppUpdateInfo };
+    | { type: "app.update"; info: AppUpdateInfo }
+    /** To a phone's connections: its servers changed (one added or removed, its key put there, or not). */
+    | { type: "phone.servers"; servers: PhoneServer[] }
+    /** To windows: a phone was paired or removed, or connected or went. */
+    | { type: "phones.changed" };
 
 // ---------------------------------------------------------------------------
 // Requests
@@ -2782,6 +2854,16 @@ export interface Methods {
      * was sent to the server's Cavvy (mcp.callback).
      */
     "servers.mcpCallback": { params: { name: string; url: string }; result: null };
+    /**
+     * Phones (docs/mobile.md), on the user's own computer. `phones.pair`: a code for a phone to scan (as a link the
+     * QR code holds), good once, until `expiresAt`; this computer listens for phones from then on. `phones.remove`:
+     * that phone's token stops working, its connections close, and its key is taken off the servers.
+     */
+    "phones.pair": { params: Record<string, never>; result: { url: string; expiresAt: number } };
+    "phones.list": { params: Record<string, never>; result: { phones: PhoneInfo[] } };
+    "phones.remove": { params: { id: string }; result: null };
+    /** Only a phone asks this: how it reaches each of the user's servers itself, and whether its key is there yet. */
+    "phone.servers": { params: Record<string, never>; result: { servers: PhoneServer[] } };
     /** What the page of an MCP sign-in under way here ended with, brought by the machine with the browser: how it was taken (an HTTP status; 404 when no sign-in waits for it). */
     "mcp.callback": { params: { query: string }; result: { status: number } };
     "terminal.open": { params: { id: string; cwd: string; cols: number; rows: number; login?: { provider: string; accountId: string; /** One of the user's servers: that CLI's sign-in there, in this terminal. */ server?: string; name?: string }; /** A sign-in card's command, typed into the new shell for the user to run. */ signIn?: { session: string; interaction: string } }; result: { id: string; cwd: string } };
@@ -2883,11 +2965,8 @@ export interface Methods {
     "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
-    /**
-     * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
-     * a Git repository; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
-     */
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
+    /** See SessionCreateParams. */
+    "session.create": { params: SessionCreateParams; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */
@@ -3171,6 +3250,12 @@ export interface Methods {
     "app.update.check": { params: { maxAgeMs?: number }; result: AppUpdateInfo };
     /** Build and install main (scripts/update-desktop.ts), then restart the app. It runs on its own: progress comes as app.update events. */
     "app.update.start": { params: Record<string, never>; result: AppUpdateInfo };
+    /**
+     * Something went wrong in the window's own code, in a browser: kept in this server's problems log
+     * (src/util/problems.ts). The desktop app's window tells the app instead, which keeps it without a server.
+     * `message`: what, and on the lines after it where it was thrown, when `stack` doesn't say.
+     */
+    "problem.report": { params: { message: string; stack?: string; session?: string }; result: null };
     /**
      * The session's folder's MCP servers, read again from settings and
      * .mcp.json (so what the terminal's /mcp did shows), each with what it

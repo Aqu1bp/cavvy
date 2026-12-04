@@ -39,7 +39,7 @@ import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
 import { isFollowUp } from "../agent/queue-store";
-import { loadCustomCommands, pluginCommandFor, type CustomCommand } from "../commands/custom";
+import { loadCustomCommands, pluginCommandFor, slashCommand, type CustomCommand } from "../commands/custom";
 import { loadSkills, sameSkills, type Skill } from "../agent/skills";
 import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
@@ -75,6 +75,8 @@ import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensIns
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
 import { maskKey, redact, redactPrefix } from "../util/redact";
+import { errorProblem, type Problem } from "../util/problems";
+import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
@@ -154,7 +156,7 @@ import { runPluginCli } from "../plugins/cli";
 import { pluginServerMatch } from "../plugins/loader";
 import { withPluginCommands } from "../plugins/native";
 import { IMPLEMENT_MODES, PROTOCOL_VERSION, SCRIPT_LIMITS, SERVER_FEATURES, type ServerFeature } from "./protocol";
-import { modelRef, textOf, type AttachedPart, type ImagePart } from "../providers/types";
+import { modelRef, textOf, type AttachedPart, type ImagePart, type ModelInfo } from "../providers/types";
 import { isAgentBackend } from "../backends/types";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED } from "./git-generate";
 import { attachmentsDir, checkFiles, checkMedia, fileSaver, toWire, validImage } from "./attachments";
@@ -196,6 +198,8 @@ export interface EngineOptions {
     terminalGraceMs?: number;
     /** The server's log (stderr), for details the GUI isn't shown. */
     log?: (message: string) => void;
+    /** Something of Cavvy's own went wrong: kept in the problems log (src/util/problems.ts). */
+    problem?: (problem: Problem) => void;
     /** Where to look for editors (tests point it at fake launchers). */
     editorEnv?: () => DetectEnv;
     /** Starts an editor (tests record the argv instead). */
@@ -314,6 +318,8 @@ export interface EngineClient {
     lentShown?: Set<string>;
     /** It shows the other machines' sessions (servers.overview): it's told how they change, and what they have to say. */
     watching?: boolean;
+    /** A phone's connection (src/server/phone-link.ts): which phone. */
+    phone?: string;
     /** Its window is on another machine, across a network (HelloResult.far). */
     far?: boolean;
     /** The SERVER_FEATURES it asked for in hello. */
@@ -730,6 +736,12 @@ export class Engine {
         this.o.log?.(redact(msg));
     }
 
+    /** Something that failed and that nobody is shown: said in the log, and kept as a problem with where `e` was thrown. */
+    failed(msg: string, e?: unknown) {
+        this.log(msg);
+        this.o.problem?.({ message: msg, stack: e instanceof Error ? errorProblem(e).stack : undefined });
+    }
+
     async start() {
         void this.firstListings();
         this.loadLimits();
@@ -776,7 +788,7 @@ export class Engine {
             } catch (err) {
                 const gone = err instanceof RpcError && err.code === "not_found";
                 if (gone) noteScheduleIndex(id, e.cwd, false);
-                this.log(`Schedules: couldn't reopen session ${id}: ${(err as Error).message}`);
+                this.failed(`Schedules: couldn't reopen session ${id}: ${(err as Error).message}`, err);
             }
         }
     }
@@ -847,7 +859,7 @@ export class Engine {
                 this.unloadLater(id);
             } catch (err) {
                 this.working.ended(id);
-                this.log(`Couldn't carry session ${id} on after the restart: ${(err as Error).message}`);
+                this.failed(`Couldn't carry session ${id} on after the restart: ${(err as Error).message}`, err);
             }
             await new Promise((r) => setTimeout(r, 250));
         }
@@ -966,8 +978,9 @@ export class Engine {
      * This machine's windows: the ones that show a theme. A window on a server is one too, by its own connection here
      * (gui/src/lib/machines.ts home): it shows this machine's themes, whichever machine its sessions are on.
      */
+    /** Windows that show themes: not a phone, which keeps a window key for its terminals but draws no theme. */
     private themeWindowClients() {
-        return [...this.clients].filter((c) => c.window !== undefined);
+        return [...this.clients].filter((c) => c.window !== undefined && c.phone === undefined);
     }
 
     themeWindows(): number {
@@ -1391,7 +1404,7 @@ export class Engine {
     private checkTrust(p: string): string[] {
         const found = projectConfigSummary(p);
         if (!isTrusted(p) && found.length && !this.declined.has(p)) {
-            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
+            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust", p);
         }
         return found;
     }
@@ -1588,12 +1601,13 @@ export class Engine {
         // On the user's own computer, for its windows: the servers it's connected to are searched at the same time.
         // For a window that's on one of them (`others`, its name): the rest of them, that one searching itself.
         // Asked once for a search: the window asking for the rest of it (`rest`, after an answer the servers' weren't
-        // in yet) waits on the same asking. Any other asking is a search of its own.
+        // in yet) waits on the same asking. Any other asking is a search of its own. Not for a phone: it reaches the
+        // servers itself and asks each of them.
         const key = JSON.stringify([query, most, archived, others]);
         let far = rest ? this.farSearches.get(client) : undefined;
         const again = far?.key === key;
         if (!far || !again) {
-            far = { key, there: !this.o.away && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
+            far = { key, there: !this.o.away && client.phone === undefined && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
             this.farSearches.set(client, far);
         }
         const arch = new Set(readStore().archived ?? []);
@@ -1653,6 +1667,62 @@ export class Engine {
     }
 
     /**
+     * session.create (SessionCreateParams). Without `effort` or a first message, and with no "auto", as it always was.
+     * What can be checked is checked before anything is made: the effort against its model, a /command against those
+     * there are (as Home asks commands.list before it creates). A first message refused once it's made: the session
+     * goes, and its worktree with it (unload), so a refusal leaves nothing behind.
+     */
+    private async createAsked(client: EngineClient, p: Record<string, any>): Promise<SessionSnapshot> {
+        const opts = { model: optStr(p.model), mode: p.mode };
+        const auto = p.worktree === "auto";
+        if (p.worktree !== undefined && !auto && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError('worktree must be an object or "auto"', "invalid");
+        const effort = optText(p.effort, "effort", 20) as Effort | undefined;
+        if (effort && !EFFORT_LEVELS.includes(effort)) throw new RpcError(`${effort} isn't an effort level.`, "effort_unavailable");
+        const message = p.text === undefined || p.text === null ? "" : str(p.text, "text");
+        const images = sentImages(p.images);
+        if (images.length) checkMedia(images);
+        const literal = p.literal === true;
+        const sending = Boolean(message.trim() || images.length);
+        const command = sending && !literal ? slashCommand(message)?.name : undefined;
+        let ref: string | undefined;
+        if (effort || command) {
+            const cwd = resolve(expandHome(str(p.cwd, "cwd")));
+            if (!isDir(cwd)) throw new RpcError(`${cwd} isn't a folder`);
+            const model = opts.model ? resolveModelInfo(opts.model) : await this.newSessionModel(cwd);
+            ref = opts.model ?? (model ? modelRef(model) : undefined);
+            if (effort && ref) {
+                // The efforts a model takes are its provider's word: listed once at least (as models.list waits for).
+                if (!this.listed) await this.firstListings();
+                await this.checkTaskModel(ref, effort);
+            }
+            // A `model` this machine lacks: the session starts on the one it would without it.
+            if (command) this.checkCommand(cwd, model?.provider ?? (opts.model ? await this.commandProvider(cwd) : undefined), command);
+        }
+        // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
+        const about = auto ? redactPrefix(message, 20_000) : typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
+        const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, auto) : await this.createSession(str(p.cwd, "cwd"), opts);
+        try {
+            // A worktree made from a fresh base can name another default model: the effort checked on the one it got.
+            if (effort && !rt.model) throw new RpcError("That model isn't available here. Pick another.", "model_unavailable");
+            if (effort && modelRef(rt.model!) !== ref) await this.checkTaskModel(modelRef(rt.model!), effort);
+            if (effort) rt.setEffort(effort as EffortLevel);
+            if (sending) await rt.send(message, images.length ? images : undefined, literal);
+        } catch (e) {
+            if (this.runtimes.get(rt.id) === rt) await this.unload(rt, true).catch(() => undefined);
+            try {
+                removeUnsavedSession(dirname(rt.session.path), rt.id);
+            } catch (err) {
+                this.o.log?.(`session ${rt.id}: ${redact((err as Error).message)}`);
+            }
+            throw e;
+        }
+        // What it has sent so far is in the snapshot: not sent to this window again after it.
+        if (sending) rt.flush();
+        this.watch(client, rt.id);
+        return rt.snapshot() satisfies SessionSnapshot;
+    }
+
+    /**
      * A new session in a worktree of its own: on no branch (its agent makes one, OWN_WORKTREE_NOTE), at the folder's
      * commit (or origin/HEAD, as the `worktree.baseRef` setting says; always the folder's for one another session's
      * agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
@@ -1660,7 +1730,7 @@ export class Engine {
      * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
      * start leaves no worktree behind.
      */
-    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }): Promise<Runtime> {
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }, auto = false): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
@@ -1677,6 +1747,8 @@ export class Engine {
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
             // Not in a Git repository (as Git says now: one made there since it was looked at counts): the folder itself.
             if (e instanceof RpcError && e.code === "not_git") return await this.createSession(from, opts);
+            // "auto" (session.create): a repository with no commit yet has nothing to check out, so the folder itself.
+            if (auto && e instanceof RpcError && e.code === "bad_base" && (await headOf(from)) === undefined) return await this.createSession(from, opts);
             // Anything else: the window offers to work in the folder instead.
             throw new RpcError(`Couldn't make a worktree: ${redact((e as Error)?.message ?? String(e))}`, "worktree_failed");
         }
@@ -2122,8 +2194,12 @@ export class Engine {
         void this.unload(rt);
     }
 
-    /** Close a session as quitting a terminal would (its SessionEnd hooks run); it can be opened again once that's done. */
-    private unload(rt: Runtime): Promise<void> {
+    /**
+     * Close a session as quitting a terminal would (its SessionEnd hooks run); it can be opened again once that's done.
+     * `undo`: closed because the request that made it failed (createAsked): its worktree goes, if unused, whatever
+     * `worktree.cleanup` says, since nobody asked for it to stay.
+     */
+    private unload(rt: Runtime, undo = false): Promise<void> {
         const id = rt.id;
         if (rt.guest) this.guestGone(rt);
         // Its side chat goes with it, and one closed a moment ago: closed once they are too (a worktree's removal waits
@@ -2155,7 +2231,7 @@ export class Engine {
                 // Closed: its folders no longer hold the worktree (removeWorktree's check), while opening it again
                 // still waits for this.
                 if (this.closing.get(id) === done) this.closingIn.delete(id);
-                await this.removeOrphan(id, file, cwd).catch(() => undefined);
+                await this.removeOrphan(id, file, cwd, undo).catch(() => undefined);
             })
             .finally(() => {
                 if (this.closing.get(id) === done) {
@@ -2172,9 +2248,9 @@ export class Engine {
      * Made in a worktree of its own and never saved (its window went away as it was made): nothing lists it or can
      * open it again, so once it's closed its worktree goes, as an unused one does when archived (unusedWorktree).
      */
-    private async removeOrphan(id: string, file: string, cwd: string): Promise<void> {
+    private async removeOrphan(id: string, file: string, cwd: string, undo = false): Promise<void> {
         const found = managedWorktreeOf(cwd);
-        const unused = async () => !existsSync(file) && found !== undefined && (await this.unusedWorktree(id, cwd, found)) !== undefined;
+        const unused = async () => !existsSync(file) && found !== undefined && (await this.unusedWorktree(id, cwd, found, undo)) !== undefined;
         if (!found || !(await unused())) return;
         await this.removeWorktree(cwd, found.worktree.path, undefined, async () => {
             if (!(await unused())) throw new RpcError("Something changed in this session's worktree, so it stays.", "not_unused");
@@ -2797,7 +2873,7 @@ export class Engine {
      * card's Open finds it after it's closed or Cavvy restarts.
      */
     private keepRefusedPrompt(rt: Runtime, prompt: string) {
-        if (!rt.session.keepFile()) this.o.log?.(`suggested task ${rt.id}: couldn't keep its session on disk`);
+        if (!rt.session.keepFile()) this.failed(`suggested task ${rt.id}: couldn't keep its session on disk`);
         // Kept as a transcript keeps what's said: redacted.
         const text = redact(prompt);
         updateStore((s) => {
@@ -2995,7 +3071,7 @@ export class Engine {
             try {
                 removeUnsavedSession(dirname(next.session.path), next.id);
             } catch (err) {
-                this.o.log?.(`suggested task ${next.id}: ${redact((err as Error).message)}`);
+                this.failed(`suggested task ${next.id}: ${(err as Error).message}`, err);
             }
             this.refusedTasks.delete(next.id);
             this.decidingTasks.delete(next.id);
@@ -3078,7 +3154,7 @@ export class Engine {
                 clearTimeout(timer);
                 if (late) waiting = false;
             }
-            void turn.catch((e) => this.o.log?.(`suggested task ${next.id}: ${redact((e as Error).message)}`));
+            void turn.catch((e) => this.failed(`suggested task ${next.id}: ${(e as Error).message}`, e));
             // That run's end, not what was queued behind it.
             // Ended without ran saying so (the run threw after the refusal): kept, as one used meanwhile is.
             if (blocked !== undefined) discard = await Promise.race([ended, turn.then(() => false, () => false)]);
@@ -3236,22 +3312,22 @@ export class Engine {
         if (!found) return { removable: false };
         const worktree = { path: found.worktree.path, branch: found.worktree.branch, main: found.main };
         const kept = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: false });
-        if (kept) return { worktree, removable: false, reason: kept.reason };
+        if (kept) return { worktree, removable: false, reason: kept.reason, code: kept.code };
         if (await this.unusedWorktree(id, cwd, found).catch(() => undefined)) return { worktree, removable: true, unused: true };
         const keep = await this.unpushedKeep(cwd, found.worktree);
-        return keep ? { worktree, removable: false, reason: keep.reason } : { worktree, removable: true };
+        return keep ? { worktree, removable: false, reason: keep.reason, code: keep.code } : { worktree, removable: true };
     }
 
     /**
      * The worktree the session works in, if nothing in it would be lost (no changes, no commits of its own, no ignored
-     * files, still at its base), Cavvy made it (its marker), and `worktree.cleanup` is "auto": its marker, to remove it and
-     * its branch without asking.
+     * files, still at its base), Cavvy made it (its marker), and `worktree.cleanup` is "auto" (or `undo`: made by a request
+     * that failed): its marker, to remove it and its branch without asking.
      */
-    private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }): Promise<WorktreeMarker | undefined> {
+    private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }, undo = false): Promise<WorktreeMarker | undefined> {
         // As the setting is now, not as an open workspace last read it; asked, not assumed, while a file that could hold
         // it can't be read.
-        if ((["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
-        if (worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
+        if (!undo && (["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
+        if (!undo && worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
         const marker = readMarker(found.worktree.path);
         if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;
         // Another session works there, an archived one too (opened again, it needs the folder): asked, not removed.
@@ -3400,7 +3476,7 @@ export class Engine {
         try {
             savePlanLimits([...this.limits.values()], [...this.served.values()]);
         } catch (e) {
-            this.log(`Couldn't save plan limits: ${(e as Error).message}`);
+            this.failed(`Couldn't save plan limits: ${(e as Error).message}`, e);
         }
     }
 
@@ -3541,6 +3617,8 @@ export class Engine {
         if (this.limitWhy.get(key) === why) return;
         this.limitWhy.set(key, why);
         this.log(`Plan limits of ${limitAccountLabel(provider, accountId)} weren't read: ${why.slice(0, 200)}`);
+        // Kept without which account: its name is the user's own word for it.
+        this.o.problem?.({ message: `Plan limits of ${providerLabel(provider)} weren't read: ${why.slice(0, 200)}` });
     }
 
     private hasAccount(provider: string, accountId: string): boolean {
@@ -4062,6 +4140,13 @@ export class Engine {
     }
 
     private serverLinks?: import("../servers/manager").ServerLinks;
+    /** Phones, on the user's own computer (src/server/phone-link.ts): set by the server that listens for them. */
+    phones?: import("./phone-link").PhoneHub;
+
+    private phoneHub(): import("./phone-link").PhoneHub {
+        if (!this.phones) throw new RpcError("Phones pair with Cavvy on your own computer.", "unsupported");
+        return this.phones;
+    }
     /** The window a server's progress is told to: the one that last asked for something slow of it. */
     private serverAskers = new Map<string, EngineClient>();
 
@@ -4140,6 +4225,7 @@ export class Engine {
     private async serversChanged() {
         const count = await import("../servers/store").then((m) => m.listServers().length, () => 0);
         for (const c of this.clients) if (!c.machine) c.send({ type: "servers.changed", count });
+        this.phones?.serversChanged();
     }
 
     /** The window that says what another machine's session has to tell: one on this computer if there is one, else the first that shows them. */
@@ -4186,7 +4272,7 @@ export class Engine {
             if (reset.length) this.reloadSettings();
             return reset;
         } catch (e) {
-            this.o.log?.(`settings: couldn't reset models of a removed provider: ${(e as Error).message}`);
+            this.failed(`settings: couldn't reset models of a removed provider: ${(e as Error).message}`, e);
             return [];
         }
     }
@@ -4460,7 +4546,7 @@ export class Engine {
                 // It runs whole turns only (an ACP agent, Antigravity).
                 if (e instanceof WholeTurnsOnly) throw new RpcError(`${providerLabel(model.provider)} can't suggest branch names. Choose ${set === model ? "another" : "a"} small model in Settings.`, "no_model");
                 // The provider's own words (a timeout's "aborted") go to the log, as a session's drafts do (runtime.ts).
-                this.log(`Suggest a branch name: ${(e as Error)?.message ?? e}`);
+                this.failed(`Suggest a branch name: ${(e as Error)?.message ?? e}`, e);
                 throw new RpcError(DRAFT_FAILED["suggest branch names"], "draft_failed");
             });
         const branch = branchName(textOf(res), worktreeSettings(settings).branchPrefix);
@@ -4508,22 +4594,39 @@ export class Engine {
     }
 
     private async commandProvider(cwd: string): Promise<string | undefined> {
+        return (await this.newSessionModel(cwd))?.provider;
+    }
+
+    /** The model a new session in `cwd` starts on, as Runtime.initModel picks it (a provider set up here has it). */
+    private async newSessionModel(cwd: string): Promise<ModelInfo | undefined> {
         const usable = async (ref: string | undefined) => {
             const model = ref && resolveModelInfo(ref);
             if (!model) return undefined;
             try {
                 await clientFor(model.provider);
-                return model.provider;
+                return model;
             } catch {
                 return undefined;
             }
         };
         // A new session falls back when its configured model is unavailable; Home must check that provider's commands.
         const settings = this.workspaces.get(cwd)?.settings ?? loadSettings(cwd, { trusted: isTrusted(cwd) });
-        const provider = await usable(settings.model ?? this.fallbackModel);
-        if (provider) return provider;
+        const found = await usable(settings.model ?? this.fallbackModel);
+        if (found) return found;
         const model = defaultModelFrom(this.listings) ?? defaultModelFrom(await this.refreshListings());
         return usable(model && modelRef(model));
+    }
+
+    /** The commands there are in `cwd` for `provider`'s sessions; `command` among them, or unknown_command. */
+    private checkCommand(cwd: string, provider: string | undefined, command: string | undefined): CommandInfo[] {
+        const commands = this.commandsFor(cwd, provider);
+        // An uninitialized Claude Code workspace resolves its own skills, just as session.send does.
+        // A bare /name may be a plugin's command (/plugin:name) when only one plugin has it.
+        const plugin = () => pluginCommandFor(this.workspaces.get(cwd)?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)), command!);
+        if (command && !commands.some((c) => c.name === command) && !(baseCli(provider) === "claude-code" && this.cliCommands(provider, cwd) === undefined) && !plugin()) {
+            throw new RpcError(`Unknown command /${command}`, "unknown_command");
+        }
+        return commands;
     }
 
     private homeSkillCache = new Map<string, { at: number; skills: Skill[] }>();
@@ -4879,15 +4982,8 @@ export class Engine {
             case "sessions.search":
                 // Awaited: it can reject before its first await (see providers.setKey below).
                 return await this.searchSessions(client, str(p.query, "query"), num(p.limit, 50), typeof p.archived === "boolean" ? p.archived : undefined, p.rest === true, typeof p.others === "string" && p.others ? p.others.slice(0, 100) : undefined);
-            case "session.create": {
-                const opts = { model: optStr(p.model), mode: p.mode };
-                if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
-                // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
-                const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
-                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts) : await this.createSession(str(p.cwd, "cwd"), opts);
-                this.watch(client, rt.id);
-                return rt.snapshot() satisfies SessionSnapshot;
-            }
+            case "session.create":
+                return await this.createAsked(client, p);
             case "session.open": {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);
@@ -5025,10 +5121,7 @@ export class Engine {
             }
             case "session.send": {
                 const rt = this.runtime(p.id);
-                const images = Array.isArray(p.images) ? (p.images as { mediaType: unknown; data: unknown }[]).map((i): ImagePart => {
-                    if (!validImage(i)) throw new RpcError("Images must be PNG, JPEG, GIF or WebP, under 15 MB.");
-                    return { type: "image", mediaType: String(i.mediaType), data: String(i.data) };
-                }) : [];
+                const images = sentImages(p.images);
                 const attached: AttachedPart[] = [...images, ...checkFiles(p.files, fileSaver(rt.ws.cwd, rt.id))];
                 checkMedia(attached);
                 this.remember(rt.session.meta.from ?? rt.ws.cwd);
@@ -5655,6 +5748,21 @@ export class Engine {
                 call.done({ content: typeof p.text === "string" ? p.text : "", ...(p.isError === true ? { isError: true } : {}), ...(images.length ? { images } : {}) });
                 return null;
             }
+            case "phones.pair":
+                try {
+                    return await this.phoneHub().pair();
+                } catch (e) {
+                    if (e instanceof RpcError) throw e;
+                    throw new RpcError((e as Error).message, "failed");
+                }
+            case "phones.list":
+                return this.phoneHub().list();
+            case "phones.remove":
+                this.phoneHub().remove(str(p.id, "id"));
+                return null;
+            case "phone.servers":
+                if (!client.phone) throw new RpcError("Only a phone asks this.", "unsupported");
+                return await this.phoneHub().servers(client.phone);
             case "servers.list":
                 return { servers: (await this.servers(client)).list() };
             case "servers.relay": {
@@ -5679,7 +5787,10 @@ export class Engine {
                 const name = str(p.name, "name");
                 const draft = { name, destination: str(p.destination, "destination"), ...(typeof p.port === "number" ? { port: p.port } : {}), ...(typeof p.identityFile === "string" && p.identityFile ? { identityFile: p.identityFile } : {}), ...(typeof p.sync === "boolean" ? { sync: p.sync } : {}) };
                 const trust = fingerprints(p.trust);
-                return await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                const added = await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                // Each paired phone gets its key there too.
+                if (added.status === "added") this.phones?.serverAdded(added.name);
+                return added;
             }
             case "servers.copy":
                 return await (await this.servers(client, str(p.name, "name"))).copy(str(p.name, "name"));
@@ -5716,12 +5827,16 @@ export class Engine {
                 return null;
             case "servers.remove": {
                 const name = str(p.name, "name");
+                const entry = (await import("../servers/store")).getServer(name);
                 const out = await (await this.servers(client)).remove(name);
                 this.dropGuests(name);
+                // The phones' keys go from it too: they were put there for reaching it from here.
+                if (entry) this.phones?.serverRemoved(entry);
                 return out;
             }
             case "servers.restore":
                 (await this.servers(client)).restore(str(p.name, "name"));
+                this.phones?.serverAdded(str(p.name, "name"));
                 return null;
             case "mcp.callback": {
                 // Whole or not at all: a cut one would be another answer.
@@ -5898,15 +6013,7 @@ export class Engine {
             case "commands.list": {
                 const cwd = resolve(expandHome(str(p.cwd, "cwd")));
                 const provider = optStr(p.provider) ?? await this.commandProvider(cwd);
-                const commands = this.commandsFor(cwd, provider);
-                const command = optStr(p.command);
-                // An uninitialized Claude Code workspace resolves its own skills, just as session.send does.
-                // A bare /name may be a plugin's command (/plugin:name) when only one plugin has it.
-                const plugin = () => pluginCommandFor(this.workspaces.get(cwd)?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)), command!);
-                if (command && !commands.some((c) => c.name === command) && !(baseCli(provider) === "claude-code" && this.cliCommands(provider, cwd) === undefined) && !plugin()) {
-                    throw new RpcError(`Unknown command /${command}`, "unknown_command");
-                }
-                return commands;
+                return this.checkCommand(cwd, provider, optStr(p.command));
             }
             case "session.mcp": {
                 const rt = this.runtime(p.id);
@@ -6051,6 +6158,9 @@ export class Engine {
                 return await this.updates.check({ maxAgeMs: num(p.maxAgeMs, 0) });
             case "app.update.start":
                 return await this.updates.update();
+            case "problem.report":
+                this.o.problem?.({ source: "window", message: whole(redact(str(p.message, "message")), 16_000), stack: typeof p.stack === "string" ? whole(redact(p.stack), 16_000) : undefined, session: typeof p.session === "string" ? p.session.slice(0, 200) : undefined });
+                return null;
             default:
                 throw new RpcError(`Unknown method ${String(method)}`, "unknown_method");
         }
@@ -6130,6 +6240,14 @@ function fingerprints(v: unknown): string[] | undefined {
 function str(v: unknown, name: string): string {
     if (typeof v !== "string") throw new RpcError(`${name} must be a string`);
     return v;
+}
+
+/** The images a message carries (session.send, session.create), checked. */
+function sentImages(v: unknown): ImagePart[] {
+    return Array.isArray(v) ? (v as { mediaType: unknown; data: unknown }[]).map((i): ImagePart => {
+        if (!validImage(i)) throw new RpcError("Images must be PNG, JPEG, GIF or WebP, under 15 MB.");
+        return { type: "image", mediaType: String(i.mediaType), data: String(i.data) };
+    }) : [];
 }
 
 /** A bounded string without NUL, which no argument or path can carry. */

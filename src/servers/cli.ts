@@ -632,6 +632,25 @@ export async function serversCommand(args: string[]): Promise<number> {
 }
 
 // ---------------------------------------------------------------------------
+// `cavvy problems --server <name>`: what the server's own Cavvy recorded going wrong (src/util/problems.ts).
+
+/** The lines of the server's problems log, or undefined once why it couldn't be read has been said. */
+export async function serverProblems(name: string): Promise<string | undefined> {
+    try {
+        const e = requireServer(name);
+        const script = `[ -x "${REMOTE_CURRENT}" ] || exit ${NOT_SET_UP}\nexec "${REMOTE_CURRENT}" host problems`;
+        const { value: r } = await withTrust(e, (entry) => ssh(entry, remoteSh(script), { timeoutMs: 30_000 }), { saved: true });
+        if (r.code === NOT_SET_UP) throw new ServerError(`Cavvy isn't set up on ${e.name}. Set it up: ${APP_NAME} servers update ${e.name}`);
+        // A Cavvy from before it kept one doesn't know the command.
+        if (r.code !== 0) throw new ServerError(`Cavvy on ${e.name} is too old to keep a problems log. Update it: ${APP_NAME} servers update ${e.name}`);
+        return r.stdout;
+    } catch (x) {
+        if (report(x)) return undefined;
+        throw x;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // `cavvy --server <name>[:<folder>]`: the terminal app, on the server.
 
 /** Exit codes the script below keeps for itself. */
