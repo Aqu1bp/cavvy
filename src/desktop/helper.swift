@@ -2347,9 +2347,20 @@ func num(_ v: Any?) -> Double? {
 }
 func int(_ v: Any?) -> Int? { num(v).map { Int($0) } }
 
+/// With the screen locked, apps show no windows to read or use: their menus answer, their windows don't, and a
+/// browser's pages go blank (measured: TextEdit, Calculator, Chrome). Said outright, so an agent doesn't work on at
+/// nothing.
+func needUnlocked() throws {
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    if session?["CGSSessionScreenIsLocked"] as? Bool == true || (session?["CGSSessionScreenIsLocked"] as? Int ?? 0) != 0 {
+        throw Refusal("Not done: the Mac's screen is locked, and apps show nothing to read or use until the user unlocks it.", "locked")
+    }
+}
+
 func handle(_ cmd: [String: Any]) throws -> [String: Any] {
     let op = cmd["op"] as? String ?? ""
     let pids = pidsOf(cmd)
+    if ["open", "look", "click", "drag", "scroll", "press", "type", "menu", "screenshot"].contains(op) { try needUnlocked() }
     // Made as the command is taken up: a cancel that came first stops it.
     let g = Guard(cmd["token"] as? String)
     switch op {
