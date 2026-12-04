@@ -1507,6 +1507,8 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
         let ax = AXIsProcessTrusted()
         var o: [String: Any] = ["accessibility": ax, "screen": CGPreflightScreenCaptureAccess(), "watching": ax && watch(), "pid": Int(getpid()), "path": Bundle.main.executablePath ?? ""]
         if ask != nil { o["dialog"] = asked && grantDialogUp(within: 1.5) }
+        // While a card waits on that dialog: whether it's still there (answered or dismissed, the card says what's next).
+        else if cmd["dialog"] as? Bool == true { o["dialog"] = grantDialogUp(within: 0) }
         return o
     case "apps":
         let front = focusedPid()

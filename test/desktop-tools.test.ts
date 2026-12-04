@@ -95,7 +95,7 @@ class FakeHelper implements DesktopHelperLike {
         if (needAx && !this.accessibility) throw new DesktopError("Accessibility isn't on.", "accessibility");
         switch (op) {
             case "status":
-                return { accessibility: this.accessibility, screen: this.screen, ...(c.ask ? { dialog: this.dialog } : {}), human: this.human, used: this.used };
+                return { accessibility: this.accessibility, screen: this.screen, ...(c.ask || c.dialog ? { dialog: this.dialog } : {}), human: this.human, used: this.used };
             case "apps":
                 return { apps: APPS.map((a) => ({ ...a, front: a.pid === this.front })), ancestors: [300, 1234], human: this.human, used: this.used };
             case "find": {
@@ -956,7 +956,7 @@ describe("asking for macOS's grants with a card", () => {
         for (let i = 0; i < 400 && !ok(); i++) await Bun.sleep(5);
         expect(ok()).toBe(true);
     };
-    const checks = () => helper.calls.filter((c) => c.op === "status" && c.ask === undefined).length;
+    const checks = () => helper.calls.filter((c) => c.op === "status" && c.ask === undefined && c.dialog === undefined).length;
 
     test("macOS's own dialog is up: the card says to use it, and System Settings isn't opened over it", async () => {
         const s = session();
@@ -970,9 +970,14 @@ describe("asking for macOS's grants with a card", () => {
         expect(card!.last).toEqual({ grant: "accessibility", title: "Let Cavvy control apps on this Mac?", step: "dialog", name: "Cavvy Desktop Control" });
         await until(() => checks() > 2);
         expect(opened).toEqual([]);
-        // The dialog was dismissed: Open Settings is there for that.
-        card!.press("open");
+        expect(card!.last?.step).toBe("dialog");
+        // The dialog went (answered, or dismissed): the card stops pointing at it, and opens nothing by itself.
+        helper.dialog = false;
         await until(() => card!.last?.step === "waiting");
+        expect(opened).toEqual([]);
+        // Dismissed: Open Settings is there for that.
+        card!.press("open");
+        await until(() => opened.length === 1);
         expect(opened).toEqual(["accessibility"]);
         expect(card!.last).toEqual({ grant: "accessibility", title: ACCESS_TITLES.accessibility, step: "waiting", name: "Cavvy Desktop Control" });
         // The helper isn't in the list: Show in Finder gives the person something to drag there.

@@ -96,6 +96,8 @@ export const ACCESS_TIMING: AccessTiming = { everyMs: { accessibility: 1000, scr
 export interface AccessDeps {
     /** Asks macOS for the grant. True when macOS put up its own dialog, which lists the helper and opens the page. */
     request(g: Grant): Promise<boolean>;
+    /** Whether macOS's dialog is still up. */
+    dialogUp(): Promise<boolean>;
     /** Opens the page; false if it couldn't. */
     open(g: Grant): Promise<boolean>;
     /** Shows the helper in the Finder, to drag into the list when it isn't there; false if it couldn't. */
@@ -162,7 +164,13 @@ export async function obtain(g: Grant, card: AccessCard, deps: AccessDeps, o: { 
             card.show(shown);
             // The switch, or the person: whichever comes first.
             const pressed = card.next();
-            const seen = await untilGranted(g, deps, timing, pressed, o.signal);
+            // macOS's dialog answered or dismissed: the card stops pointing at it (Open Settings is there if it was dismissed).
+            const gone = () => {
+                if (shown.step !== "dialog") return;
+                shown = { ...shown, step: "waiting" };
+                card.show(shown);
+            };
+            const seen = await untilGranted(g, deps, timing, pressed, o.signal, () => (shown.step === "dialog" ? deps.dialogUp().then((up) => (up ? undefined : gone()), () => undefined) : undefined));
             if (seen === "timeout") throw new DesktopError(`The switch wasn't turned on in ${Math.round(timing.limitMs / 60_000)} minutes. ${o.line()}`, g);
             if (seen !== "pressed") return seen;
             const action = o.signal?.aborted ? "close" : await pressed;
@@ -183,7 +191,7 @@ async function paged(g: Grant, view: AccessView, deps: AccessDeps, page: string)
 }
 
 /** Checks until the grant is there, the person presses something, the turn stops, or the limit passes. */
-async function untilGranted(g: Grant, deps: AccessDeps, timing: AccessTiming, pressed: Promise<AccessAction>, signal?: AbortSignal): Promise<Seen | "pressed" | "timeout"> {
+async function untilGranted(g: Grant, deps: AccessDeps, timing: AccessTiming, pressed: Promise<AccessAction>, signal?: AbortSignal, each?: () => Promise<void> | undefined): Promise<Seen | "pressed" | "timeout"> {
     let press = false;
     void pressed.then(() => (press = true));
     const end = Date.now() + timing.limitMs;
@@ -199,5 +207,7 @@ async function untilGranted(g: Grant, deps: AccessDeps, timing: AccessTiming, pr
         const fresh = g === "screen" || i % timing.freshEvery === 0;
         if (await deps.check(g, false).catch(() => false)) return "running";
         if (fresh && (await deps.check(g, true).catch(() => false))) return "fresh";
+        await each?.();
+        if (press) return "pressed";
     }
 }

@@ -207,6 +207,7 @@ const key = (g: Grant) => (g === "screen" ? "screen" : "accessibility");
 
 const accessDeps = {
     request: async (g: Grant) => (await (await helper()).call({ op: "status", ask: g })).dialog === true,
+    dialogUp: async () => (await (await helper()).call({ op: "status", dialog: true })).dialog === true,
     open: (g: Grant) => openPage(g),
     reveal: () => revealer(helperApp()),
     async check(g: Grant, fresh: boolean): Promise<boolean> {
