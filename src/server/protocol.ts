@@ -1429,6 +1429,8 @@ export interface ArchiveOffer {
     removable: boolean;
     /** Why the worktree would be kept. */
     reason?: string;
+    /** The same, for a short word on a phone: "running", "open_elsewhere", "shared", "locked", "unpushed", … */
+    code?: string;
     /**
      * Nothing in it would be lost (no changes, no commits, no ignored files, still at its base), Cavvy made it, and the
      * `worktree.cleanup` setting is "auto": archiving removes it, and its branch, without asking (session.archive's `unused`).
@@ -2373,6 +2375,32 @@ export const RELAYED_SESSION_METHODS = ["session.rename", "session.pin", "sessio
  */
 export const RELAYED_ARCHIVE_OFFER = "session.archiveOffer";
 
+/** A phone paired with this computer, as Settings lists it. */
+export interface PhoneInfo {
+    id: string;
+    name: string;
+    platform: "ios" | "android";
+    addedAt: number;
+    lastSeen?: number;
+    /** It has a connection open now. */
+    connected: boolean;
+}
+
+/**
+ * One of the user's servers as a phone reaches it itself, over SSH with its own key: where it is (as ssh on this
+ * computer resolves it), its host keys as this computer knows them (`ssh-ed25519 AAAA…`), and whether the phone's
+ * key is there: `adding` while it's being put there, `unsupported` when the phone can't reach it this way.
+ */
+export interface PhoneServer {
+    name: string;
+    host: string;
+    port: number;
+    user: string;
+    hostKeys: string[];
+    state: "ready" | "adding" | "failed" | "unsupported";
+    problem?: string;
+}
+
 /** Latest sync status from this machine to a server (src/servers/watch.ts). */
 export interface ServerSyncStatus {
     state: "idle" | "syncing" | "synced" | "error";
@@ -2577,7 +2605,11 @@ export type ServerEvent =
      */
     | { type: "theme.apply"; id: string | null; entry?: ThemeEntry; request: string; replaced?: ThemeReplaced }
     /** The desktop app's update state changed: a check finished, an update started, moved on or ended. */
-    | { type: "app.update"; info: AppUpdateInfo };
+    | { type: "app.update"; info: AppUpdateInfo }
+    /** To a phone's connections: its servers changed (one added or removed, its key put there, or not). */
+    | { type: "phone.servers"; servers: PhoneServer[] }
+    /** To windows: a phone was paired or removed, or connected or went. */
+    | { type: "phones.changed" };
 
 // ---------------------------------------------------------------------------
 // Requests
@@ -2772,6 +2804,16 @@ export interface Methods {
      * was sent to the server's Cavvy (mcp.callback).
      */
     "servers.mcpCallback": { params: { name: string; url: string }; result: null };
+    /**
+     * Phones (docs/mobile.md), on the user's own computer. `phones.pair`: a code for a phone to scan (as a link the
+     * QR code holds), good once, until `expiresAt`; this computer listens for phones from then on. `phones.remove`:
+     * that phone's token stops working, its connections close, and its key is taken off the servers.
+     */
+    "phones.pair": { params: Record<string, never>; result: { url: string; expiresAt: number } };
+    "phones.list": { params: Record<string, never>; result: { phones: PhoneInfo[] } };
+    "phones.remove": { params: { id: string }; result: null };
+    /** Only a phone asks this: how it reaches each of the user's servers itself, and whether its key is there yet. */
+    "phone.servers": { params: Record<string, never>; result: { servers: PhoneServer[] } };
     /** What the page of an MCP sign-in under way here ended with, brought by the machine with the browser: how it was taken (an HTTP status; 404 when no sign-in waits for it). */
     "mcp.callback": { params: { query: string }; result: { status: number } };
     "terminal.open": { params: { id: string; cwd: string; cols: number; rows: number; login?: { provider: string; accountId: string; /** One of the user's servers: that CLI's sign-in there, in this terminal. */ server?: string; name?: string }; /** A sign-in card's command, typed into the new shell for the user to run. */ signIn?: { session: string; interaction: string } }; result: { id: string; cwd: string } };

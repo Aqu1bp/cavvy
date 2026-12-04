@@ -1,5 +1,5 @@
 import { modelsFor } from "../state/app";
-import { modelName as named } from "../components/ModelPicker";
+import { modelName as named } from "./model-label";
 import { shortModelRef } from "./tool-words";
 
 /** A model as the model picker names it ("Mock Haiku" for "mock:mock-haiku"); the ref's model part when it isn't listed. */

@@ -151,6 +151,38 @@ jobs:
           path: junit-${{ matrix.shard }}.xml
           retention-days: 14
 
+  # The phone app (mobile/) against this pull request merged with its base. Runs for drafts too: the phone branch keeps
+  # a draft open so a change on main that breaks the phone shows here.
+  phone:
+    name: Phone typecheck and tests
+    if: github.event_name != 'pull_request' || github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bun-cache
+          key: bun-phone-${{ runner.os }}-${{ hashFiles('bun.lock', 'gui/bun.lock', 'mobile/bun.lock') }}
+      - run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
+      - run: bun install --frozen-lockfile
+        working-directory: gui
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
+      # Types and JavaScript only: no native builds (they're Xcode's).
+      - run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: mobile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
+      - run: bunx tsc --noEmit
+        working-directory: mobile
+      - run: bun run test ./test/mobile-*.test.ts
+
   # The one check to require before merging: it passes only when every job
   # above passed, however the matrix changes.
   ci:
