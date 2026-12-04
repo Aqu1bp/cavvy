@@ -220,7 +220,7 @@ try {
     await settle();
     await activate("l1");
     await settle();
-    assert.deepEqual(calls.filter((c) => c.on === "box" && c.method === "session.shown").at(-1)!.params, {});
+    assert.deepEqual(calls.filter((c) => c.on === "box" && c.method === "session.shown").at(-1)!.params, { reading: [] });
 
     // A fork made on box is box's: what's asked of it goes there.
     await forkSession("b1", { index: 0, text: "hi", turn: "b1-t" });
