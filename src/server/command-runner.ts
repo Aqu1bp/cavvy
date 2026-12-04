@@ -15,6 +15,11 @@ import { runsPluginCommand } from "../plugins/native";
  */
 export const SERVER_COMMANDS: ReadonlySet<string> = new Set(["compact", "init", "review", "loop", "schedules", "goal", "trust", "btw"]);
 
+/** The commands the apps run themselves (the menus' others, beside SERVER_COMMANDS). */
+const APP_COMMANDS: ReadonlySet<string> = new Set(["model", "mode", "rewind", "fork", "mcp", "tasks", "rename", "new", "export", "settings", "theme", "plugin", "cost", "context"]);
+/** Those Claude Code has of its own too (as 2.1 lists them): it runs them before it has said so for the folder. */
+const CLAUDE_CODE_HAS: ReadonlySet<string> = new Set(["context", "mcp", "model", "rename"]);
+
 export type CommandRunner = "server" | "cli";
 
 /** What there is to run in a session's folder, on its provider. */
@@ -41,8 +46,9 @@ export function commandRunner(name: string, there: CommandsThere): CommandRunner
     if (skill) return cliRunsSkill(provider, name, cli) ? "cli" : "server";
     if (name.startsWith("mcp__") && there.prompts.includes(name)) return "server";
     if (cli?.has(name)) return "cli";
-    // Until Claude Code has listed its commands for the folder, it resolves them itself.
-    if (baseCli(provider) === "claude-code" && cli === undefined) return "cli";
+    // Until Claude Code has listed its commands for the folder, it resolves them itself: all but an app's own it
+    // hasn't.
+    if (baseCli(provider) === "claude-code" && cli === undefined) return !APP_COMMANDS.has(name) || CLAUDE_CODE_HAS.has(name) ? "cli" : undefined;
     return undefined;
 }
 

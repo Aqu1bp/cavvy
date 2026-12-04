@@ -137,8 +137,12 @@ describe("commands only an app runs", () => {
         const engine = new Engine({ listModels });
         try {
             const c = client(engine);
-            // Before Claude Code has listed its commands for the folder: it resolves them itself.
+            // Before Claude Code has listed its commands for the folder: it resolves them itself, but for an app's
+            // own it hasn't.
             await expect(engine.handle(c, "commands.list", { cwd: dir, provider: "claude-code", command: "context" })).resolves.toBeArray();
+            const before = starts();
+            await expect(engine.handle(c, "session.create", { cwd: dir, model: "claude-code:default", text: "/settings" })).rejects.toMatchObject(unknown("settings"));
+            expect(starts()).toBe(before);
             const first = (await engine.handle(c, "session.create", { cwd: dir, model: "claude-code:default", text: "/context" })) as SessionSnapshot;
             expect(first.turns[0]!.prompt?.text).toBe("/context");
             const rt = engine.runtimes.get(first.state.id)!;
