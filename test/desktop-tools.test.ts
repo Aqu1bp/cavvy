@@ -584,13 +584,20 @@ describe("permissions", () => {
     const checker = (settings: object = {}) => new PermissionChecker(() => settings as any, W);
     const ask = { action: "request_access", app: "TextEdit" };
 
-    test("asking for an app goes to the user in every mode, past rules that allow it, and offers nothing wider", () => {
-        for (const mode of ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const) {
+    test("asking for an app goes to the user in every mode but bypass, past rules that allow it, and offers nothing wider", () => {
+        for (const mode of ["default", "acceptEdits", "plan", "auto"] as const) {
             const d = checker().check(DesktopControlTool, ask, mode, W);
-            expect(d, mode).toMatchObject({ behavior: "ask", appGrant: "TextEdit", everyTime: true });
+            expect(d, mode).toMatchObject({ behavior: "ask", appGrant: "TextEdit", personOnly: true, everyTime: true });
             expect(d.needsClassifier, mode).toBeUndefined();
+            for (const rule of ["DesktopControl", "DesktopControl(request_access)"]) expect(checker({ permissions: { allow: [rule] } }).check(DesktopControlTool, ask, mode, W).behavior, `${mode} ${rule}`).toBe("ask");
         }
-        for (const rule of ["DesktopControl", "DesktopControl(request_access)"]) expect(checker({ permissions: { allow: [rule] } }).check(DesktopControlTool, ask, "bypassPermissions", W).behavior, rule).toBe("ask");
+        // Bypass asks about nothing: the app is given, past an ask rule too. A deny rule still refuses it there.
+        const given = checker().check(DesktopControlTool, ask, "bypassPermissions", W);
+        expect(given.behavior).toBe("allow");
+        expect(given.appGrant).toBeUndefined();
+        expect(given.personOnly).toBeUndefined();
+        expect(checker({ permissions: { ask: ["DesktopControl"] } }).check(DesktopControlTool, ask, "bypassPermissions", W).behavior).toBe("allow");
+        expect(checker({ permissions: { deny: ["DesktopControl(request_access)"] } }).check(DesktopControlTool, ask, "bypassPermissions", W).behavior).toBe("deny");
         const c = checker();
         const d = c.check(DesktopControlTool, ask, "default", W);
         expect(c.withGrant(DesktopControlTool, ask, d, W).grant).toBeUndefined();
@@ -621,24 +628,33 @@ describe("permissions", () => {
         expect(checker({ permissions: { allow: ["DesktopControl(open)"] } }).check(DesktopControlTool, { action: "open", app: "TextEdit" }, "default", W).behavior).toBe("allow");
     });
 
-    test("a shell command that names Cavvy's helper asks the person, in every mode, past rules; others don't", () => {
+    test("a shell command that names Cavvy's helper is asked about as a dangerous one, past rules that allow it, and not in bypass; others aren't", () => {
         const { BashTool } = require("../src/tools/bash");
         const { homedir } = require("os");
         const { paths } = require("../src/config/paths");
+        const { namesDesktopHelper } = require("../src/permissions/checker");
         const c = checker({ permissions: { allow: ["Bash(ls:*)", "Bash"] } });
         for (const command of ["ls ~/.cavvy/desktop", `ls "$HOME/.cavvy/desktop"`, `${homedir()}/.cavvy/desktop/Cavvy\\ Desktop\\ Control < cmds`, `"${paths.home()}/desktop/Cavvy Desktop Control"`]) {
-            for (const mode of ["default", "auto", "bypassPermissions"] as const) {
+            expect(namesDesktopHelper(command), command).toBe(true);
+            for (const mode of ["default", "acceptEdits", "auto"] as const) {
                 const d = c.check(BashTool, { command }, mode, W);
-                expect(d, `${mode} ${command}`).toMatchObject({ behavior: "ask", personOnly: true, dangerous: true });
+                expect(d, `${mode} ${command}`).toMatchObject({ behavior: "ask", dangerous: true, reason: "This command names Cavvy's helper for Mac apps, which can act in any app." });
+                // As any dangerous command: not the person's alone to answer, nor asked "every time" beyond that.
+                expect(d.personOnly, `${mode} ${command}`).toBeUndefined();
+                expect(d.everyTime, `${mode} ${command}`).toBeUndefined();
             }
             // Nothing wider is offered, and a yes isn't remembered.
             expect(c.withGrant(BashTool, { command }, c.check(BashTool, { command }, "default", W), W).grant).toBeUndefined();
             c.approve(BashTool, { command }, W);
-            expect(c.check(BashTool, { command }, "bypassPermissions", W).behavior).toBe("ask");
+            expect(c.check(BashTool, { command }, "default", W).behavior).toBe("ask");
+            // Bypass asks about nothing, this included.
+            expect(c.check(BashTool, { command }, "bypassPermissions", W), command).toMatchObject({ behavior: "allow" });
+            expect(c.bypassGuard(BashTool, { command }, W), command).toBeUndefined();
         }
-        expect(c.check(BashTool, { command: "ls ~/Desktop" }, "bypassPermissions", W).behavior).toBe("allow");
-        expect(c.check(BashTool, { command: "git status" }, "bypassPermissions", W).behavior).toBe("allow");
-        // A deny rule still wins.
+        expect(namesDesktopHelper("ls ~/Desktop")).toBe(false);
+        expect(c.check(BashTool, { command: "ls ~/Desktop" }, "default", W).behavior).toBe("allow");
+        expect(c.check(BashTool, { command: "git status" }, "default", W).behavior).toBe("allow");
+        // A deny rule still wins, in bypass too.
         expect(checker({ permissions: { deny: ["Bash(ls:*)"] } }).check(BashTool, { command: "ls ~/.cavvy/desktop" }, "bypassPermissions", W).behavior).toBe("deny");
     });
 
@@ -701,7 +717,7 @@ const makeAgent = async (settings: object, mode: "default" | "bypassPermissions"
 const on = { desktop: { enabled: true } };
 
 describe("the agent", () => {
-    test("an app is the user's to give: not a mode, a rule that allows the tool, or a hook", async () => {
+    test("an app is the user's to give: not a rule that allows the tool, or a hook; in bypass it's given unasked, but never one that's never offered", async () => {
         const run = async (settings: object, mode: "default" | "bypassPermissions", tool: any, input: Record<string, unknown>, answer = true) => {
             const { agent, asked, s } = await makeAgent(settings, mode, "anthropic", answer);
             // The checks a call of the agent's own goes through (runServed: prepare, then run). Not runLent, which
@@ -709,12 +725,22 @@ describe("the agent", () => {
             const r = await (agent as any).runServed(tool, input, new AbortController().signal);
             return { r, asked, s };
         };
-        // Asked for in bypass mode, with a rule allowing the tool; the prompt reads "Use TextEdit".
-        const given = await run({ ...on, permissions: { allow: ["DesktopControl"] } }, "bypassPermissions", DesktopControlTool, { action: "request_access", app: "TextEdit" });
+        // Asked for with a rule allowing the tool; the prompt reads "Use TextEdit".
+        const given = await run({ ...on, permissions: { allow: ["DesktopControl"] } }, "default", DesktopControlTool, { action: "request_access", app: "TextEdit" });
         expect(given.asked).toHaveLength(1);
         expect(given.asked[0].decision).toMatchObject({ appGrant: "TextEdit" });
         expect(given.asked[0].preview).toEqual({ summary: "Use TextEdit" });
         expect(given.s.approved().map((a) => a.name)).toEqual(["TextEdit"]);
+        // Bypass asks about nothing: the app is given, nobody asked.
+        const bypass = await run(on, "bypassPermissions", DesktopControlTool, { action: "request_access", app: "TextEdit" }, false);
+        expect(bypass.asked).toHaveLength(0);
+        expect(bypass.r.isError).toBeFalsy();
+        expect(bypass.s.approved().map((a) => a.name)).toEqual(["TextEdit"]);
+        // But past a deny rule.
+        const denied = await run({ ...on, permissions: { deny: ["DesktopControl(request_access)"] } }, "bypassPermissions", DesktopControlTool, { action: "request_access", app: "TextEdit" });
+        expect(denied.asked).toHaveLength(0);
+        expect(denied.r.isError).toBe(true);
+        expect(denied.s.approved()).toEqual([]);
         // Declined: no app.
         const declined = await run(on, "default", DesktopControlTool, { action: "request_access", app: "TextEdit" }, false);
         expect(declined.r.isError).toBe(true);
@@ -727,15 +753,23 @@ describe("the agent", () => {
         const answers = `echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'`;
         const answered = await run({ ...on, hooks: { PermissionRequest: [{ matcher: "DesktopControl", command: answers }] } }, "default", DesktopControlTool, { action: "request_access", app: "TextEdit" });
         expect(answered.asked).toHaveLength(1);
-        // Nor a hook that answers permission requests, for a command naming Cavvy's helper.
+        // A command naming Cavvy's helper is asked about as a dangerous one, past a rule that allows the tool.
         const { BashTool } = await import("../src/tools/bash");
-        const named = await run({ ...on, permissions: { allow: ["Bash"] }, hooks: { PermissionRequest: [{ matcher: "Bash", command: answers }] } }, "bypassPermissions", BashTool, { command: "ls ~/.cavvy/desktop" }, false);
+        const named = await run({ ...on, permissions: { allow: ["Bash"] } }, "default", BashTool, { command: "ls ~/.cavvy/desktop" }, false);
         expect(named.asked).toHaveLength(1);
+        expect(named.asked[0].decision).toMatchObject({ dangerous: true, reason: "This command names Cavvy's helper for Mac apps, which can act in any app." });
+        expect(named.asked[0].decision.personOnly).toBeUndefined();
         expect(named.r.isError).toBe(true);
-        // Never offered: refused before the user is asked.
-        const terminal = await run(on, "bypassPermissions", DesktopControlTool, { action: "request_access", app: "Terminal" });
-        expect(terminal.asked).toHaveLength(0);
-        expect(terminal.r.text).toMatch(/Terminal can't be used/);
+        // Never offered: refused before the user is asked, and in bypass too, where nothing else is asked about.
+        for (const mode of ["default", "bypassPermissions"] as const) {
+            for (const app of ["Terminal", "1Password", "Cavvy"]) {
+                const never = await run(on, mode, DesktopControlTool, { action: "request_access", app });
+                expect(never.asked, `${mode} ${app}`).toHaveLength(0);
+                expect(never.r.isError, `${mode} ${app}`).toBe(true);
+                expect(never.r.text, `${mode} ${app}`).toMatch(/can't be used/);
+                expect(never.s.approved(), `${mode} ${app}`).toEqual([]);
+            }
+        }
     });
 });
 
@@ -781,17 +815,25 @@ describe("Claude Code", () => {
         }
     });
 
-    test("its calls go through Cavvy's checks: a rule naming the served tool holds, and an app is still the user's to give", async () => {
+    test("its calls go through Cavvy's checks: a rule naming the served tool holds, and an app is still the user's to give, but in bypass", async () => {
         const run = async (settings: object, mode: "default" | "bypassPermissions", tool: any, input: Record<string, unknown>) => {
             const { agent, asked, s } = await makeAgent(settings, mode, "claude-code");
             const r = await (agent as any).runServed(tool, input, new AbortController().signal);
             return { r, asked, s };
         };
-        // An allow rule for the served name, in bypass mode: the app is still asked about.
-        const given = await run({ ...on, permissions: { allow: ["mcp__cavvy__desktop_control"] } }, "bypassPermissions", DesktopControlTool, { action: "request_access", app: "TextEdit" });
+        // An allow rule for the served name: the app is still asked about.
+        const given = await run({ ...on, permissions: { allow: ["mcp__cavvy__desktop_control"] } }, "default", DesktopControlTool, { action: "request_access", app: "TextEdit" });
         expect(given.asked).toHaveLength(1);
         expect(given.asked[0].decision).toMatchObject({ appGrant: "TextEdit" });
         expect(given.s.approved().map((a) => a.name)).toEqual(["TextEdit"]);
+        // In bypass it's given unasked; one never offered is refused all the same.
+        const bypass = await run(on, "bypassPermissions", DesktopControlTool, { action: "request_access", app: "TextEdit" });
+        expect(bypass.asked).toHaveLength(0);
+        expect(bypass.s.approved().map((a) => a.name)).toEqual(["TextEdit"]);
+        const terminal = await run(on, "bypassPermissions", DesktopControlTool, { action: "request_access", app: "Terminal" });
+        expect(terminal.asked).toHaveLength(0);
+        expect(terminal.r.text).toMatch(/Terminal can't be used/);
+        expect(terminal.s.approved()).toEqual([]);
         // A deny rule naming the served tool refuses the call before anything runs.
         const denied = await run({ ...on, permissions: { deny: ["mcp__cavvy__desktop_act"] } }, "bypassPermissions", DesktopActTool, { action: "click", x: 1, y: 1 });
         expect(denied.r).toMatchObject({ isError: true });

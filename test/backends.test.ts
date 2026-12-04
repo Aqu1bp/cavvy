@@ -4831,42 +4831,116 @@ describe("Codex: its own computer use, as the ChatGPT app set it up", () => {
         expect(answers().filter((a) => a._meta !== null)).toEqual([]);
     });
 
-    test("bypass, allow rules and nobody to ask never give an app: bypass runs on-request so the question reaches the person", async () => {
+    test.each(["default", "acceptEdits", "auto"] as const)("in %s mode, allow rules and nobody to ask never give an app", async (mode) => {
         const settings = { ...on, permissions: { allow: ["DesktopControl", "DesktopControl(request_access)", "mcp__cua_repl"] } };
-        const bypass = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings, ask: () => ({ allow: false }) });
-        expect(await bypass.run("go")).toBe("denied");
-        expect(turnStarts()[0]).toMatchObject({ approvalPolicy: "on-request", sandboxPolicy: { type: "dangerFullAccess" } });
-        // Codex's own question about the call: bypass answers it. The app: the person, who said no.
-        expect(bypass.asked.map((r) => r.tool.name)).toEqual(["DesktopControl"]);
+        const no = await makeAgent({ provider: "codex", mode, settings, ask: () => ({ allow: false }) });
+        expect(await no.run("go")).toBe("denied");
+        // Codex's own question about the call: the rule answers it (in auto, Codex's reviewer). The app: the person, who said no.
+        expect(no.asked.map((r) => r.tool.name)).toEqual(["DesktopControl"]);
         expect(answers().map((a) => a.action)).toEqual(["accept", "decline"]);
         expect(received().some((m) => m.method === "turn/interrupt")).toBe(true);
 
         rmSync(LOG, { force: true });
-        const headless = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings });
+        const headless = await makeAgent({ provider: "codex", mode, settings });
         await headless.run("go");
         expect(answers().map((a) => a.action)).toEqual(["accept", "decline"]);
     });
 
-    test("something it asks that Cavvy doesn't recognise fails closed: the person answers it in every mode, and nobody to ask declines it", async () => {
+    test("bypass is Codex's own, with computer use on: never, full access, no hook of Cavvy's; an app it still asks for is given for the session, unasked", async () => {
+        // The fake asks under "never" too, as a Codex whose turn began in another mode would.
+        const bypass = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings: on, ask: () => ({ allow: false }) });
+        expect(await bypass.run("go")).toBe("done");
+        expect(turnStarts()[0]).toMatchObject({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" }, approvalsReviewer: "user" });
+        expect(starts()[0].argv.join(" ")).not.toContain("hooks=");
+        expect(bypass.asked).toEqual([]);
+        expect(answers()).toEqual([
+            { action: "accept", content: {}, _meta: null },
+            { action: "accept", content: {}, _meta: { persist: "session" } },
+        ]);
+
+        // Nobody to ask: the same.
+        rmSync(LOG, { force: true });
+        const headless = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings: on });
+        expect(await headless.run("go")).toBe("done");
+        expect(answers().map((a) => a.action)).toEqual(["accept", "accept"]);
+
+        // A deny rule still refuses the app, and the turn goes on.
+        rmSync(LOG, { force: true });
+        const denied = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings: { ...on, permissions: { deny: ["DesktopControl"] } }, ask: () => ({ allow: true }) });
+        expect(await denied.run("go")).toBe("done");
+        expect(denied.asked).toEqual([]);
+        expect(answers()[1]).toEqual({ action: "decline", content: null, _meta: null });
+        expect(received().some((m) => m.method === "turn/interrupt")).toBe(false);
+
+        // An app never offered is declined there too, and the model told why.
+        process.env.FAKE_CU_APP = "com.apple.Terminal";
+        process.env.FAKE_CU_APP_NAME = "Terminal";
+        rmSync(LOG, { force: true });
+        const never = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings: on, ask: () => ({ allow: true }) });
+        expect(await never.run("go")).toBe("done");
+        expect(never.asked).toEqual([]);
+        expect(answers()[1]).toEqual({ action: "decline", content: null, _meta: null });
+        expect(received().filter((m) => m.method === "turn/steer").map((m) => JSON.stringify(m.params.input)).join("\n")).toContain("Terminal can't be used: it's a terminal.");
+    });
+
+    test("the mode switched to bypass while its turn runs: the app it then asks for is given for the session, unasked, and stays given", async () => {
+        let a!: Awaited<ReturnType<typeof makeAgent>>;
+        let switched = false;
+        a = await makeAgent({
+            provider: "codex",
+            settings: on,
+            // Asked about Codex's own question on the call, in Manual: the person switches to Bypass before answering.
+            ask: () => {
+                if (!switched) a.switchMode("bypassPermissions");
+                switched = true;
+                return { allow: true };
+            },
+        });
+        expect(await a.run("go")).toBe("done");
+        expect(turnStarts()[0]).toMatchObject({ approvalPolicy: "untrusted" });
+        expect(a.asked.map((r) => r.tool.name)).toEqual(["mcp__cua_repl__js"]);
+        expect(answers()).toEqual([
+            { action: "accept", content: {}, _meta: null },
+            { action: "accept", content: {}, _meta: { persist: "session" } },
+        ]);
+        // Back in Manual, the app is still the session's: not asked about.
+        a.switchMode("default");
+        rmSync(LOG, { force: true });
+        expect(await a.run("again")).toBe("done");
+        expect(appAsks(a.asked)).toEqual([]);
+        expect(answers().at(-1)).toEqual({ action: "accept", content: {}, _meta: { persist: "session" } });
+    });
+
+    test("something it asks that Cavvy doesn't recognise fails closed: the person answers it in every mode but bypass, and nobody to ask declines it", async () => {
         process.env.FAKE_CU_UNKNOWN = "1";
         const settings = { ...on, permissions: { allow: ["DesktopControl", "DesktopControl(request_access)", "mcp__cua_repl"] } };
-        const bypass = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings, ask: () => ({ allow: true }) });
-        expect(await bypass.run("go")).toBe("done");
-        // Codex's own question about the js call still goes by the mode; the unknown one goes to the person, with its question.
-        expect(bypass.asked.map((r) => r.tool.name)).toEqual(["DesktopControl"]);
-        expect(bypass.asked[0]!.preview?.summary).toBe("Allow Computer Use to take over the screen");
-        expect(bypass.asked[0]!.decision.appGrant).toBeDefined();
+        const manual = await makeAgent({ provider: "codex", settings, ask: () => ({ allow: true }) });
+        expect(await manual.run("go")).toBe("done");
+        // Codex's own question about the js call goes by the rules; the unknown one goes to the person, with its question.
+        expect(manual.asked.map((r) => r.tool.name)).toEqual(["DesktopControl"]);
+        expect(manual.asked[0]!.preview?.summary).toBe("Allow Computer Use to take over the screen");
+        expect(manual.asked[0]!.decision.appGrant).toBeDefined();
         // A yes is for this once: offered as such, without a line saying it lasts the session.
-        expect(bypass.asked[0]!.decision).toMatchObject({ appPersist: [], reason: undefined });
+        expect(manual.asked[0]!.decision).toMatchObject({ appPersist: [], reason: undefined });
         expect(answers()).toEqual([
             { action: "accept", content: {}, _meta: null },
             { action: "accept", content: {}, _meta: null },
         ]);
 
         rmSync(LOG, { force: true });
-        const headless = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings });
+        const headless = await makeAgent({ provider: "codex", settings });
         await headless.run("go");
         expect(answers().map((a) => a.action)).toEqual(["accept", "decline"]);
+
+        // Bypass asks about nothing: a yes, for this once.
+        rmSync(LOG, { force: true });
+        const bypass = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings: on, ask: () => ({ allow: false }) });
+        expect(await bypass.run("go")).toBe("done");
+        expect(bypass.asked).toEqual([]);
+        expect(answers()).toEqual([
+            { action: "accept", content: {}, _meta: null },
+            { action: "accept", content: {}, _meta: null },
+        ]);
     });
 
     test("Mac apps turned off or on mid-session reach a live Codex session at its next message", async () => {
@@ -4923,43 +4997,45 @@ describe("Codex: its own computer use, as the ChatGPT app set it up", () => {
         expect(notices(events)).not.toContain(LINE);
     });
 
-    test.each(["bypassPermissions", "auto"] as const)("in %s mode, a js call whose code names Cavvy's helper goes to the person, once; other code goes by the mode", async (mode) => {
+    test.each([
+        ["bypassPermissions", undefined],
+        ["auto", undefined],
+        ["default", undefined],
+        ["bypassPermissions", "1"],
+    ] as const)("in %s mode (without Codex's hooks: %s), a js call whose code names Cavvy's helper is Codex's own, as any of its calls: no hook of Cavvy's, no card of its own", async (mode, noHooks) => {
         const jsAsks = (asked: PermissionRequest[]) => asked.filter((r) => r.tool.name === "mcp__cua_repl__js");
-        const settings = { ...on, permissions: { allow: ["mcp__cua_repl__js", "mcp__cua_repl"] } };
+        if (noHooks) process.env.FAKE_NO_HOOKS = noHooks;
         process.env.FAKE_CU_CODE = 'require("child_process").execSync("ls ~/.cavvy/desktop")';
-        const no = await makeAgent({ provider: "codex", mode, settings, ask: () => ({ allow: false }) });
-        await no.run("go");
-        expect(jsAsks(no.asked)).toHaveLength(1);
-        expect(jsAsks(no.asked)[0]!.decision).toMatchObject({ personOnly: true });
-        expect(logLines().some((l) => "cuBlocked" in l)).toBe(true);
-        expect(appAsks(no.asked)).toEqual([]);
+        // The helper built too, as after a first use.
+        const helperDir = join(process.env.CAVVY_HOME!, "desktop");
+        mkdirSync(helperDir, { recursive: true });
+        try {
+            const named = await makeAgent({ provider: "codex", mode, settings: on, ask: () => ({ allow: true }) });
+            expect(await named.run("go")).toBe("done");
+            expect(starts()[0].argv.join(" ")).not.toContain("hooks=");
+            expect(logLines().some((l) => "cuBlocked" in l)).toBe(false);
+            // Codex's own question about the call: bypass answers it, in auto Codex's reviewer does, and in Manual the
+            // person, as for any MCP call (nothing says it's the person's alone, or dangerous).
+            expect(jsAsks(named.asked)).toHaveLength(mode === "default" ? 1 : 0);
+            for (const r of jsAsks(named.asked)) {
+                expect(r.decision.personOnly).toBeUndefined();
+                expect(r.decision.dangerous).toBeUndefined();
+            }
+            expect(answers()[0]).toMatchObject({ action: "accept" });
+            // The app: the person outside bypass.
+            expect(appAsks(named.asked)).toHaveLength(mode === "bypassPermissions" ? 0 : 1);
+            if (mode === "bypassPermissions") expect(turnStarts()[0]).toMatchObject({ approvalPolicy: "never" });
 
-        rmSync(LOG, { force: true });
-        const yes = await makeAgent({ provider: "codex", mode, settings, ask: () => ({ allow: true }) });
-        await yes.run("go");
-        // The hook asked; Codex's own approval of the same call (bypass) isn't asked again. Then the app, as ever.
-        expect(jsAsks(yes.asked)).toHaveLength(1);
-        expect(appAsks(yes.asked)).toHaveLength(1);
-        expect(answers()[0]).toMatchObject({ action: "accept" });
-
-        delete process.env.FAKE_CU_CODE;
-        rmSync(LOG, { force: true });
-        const other = await makeAgent({ provider: "codex", mode, settings, ask: () => ({ allow: true }) });
-        await other.run("go");
-        expect(jsAsks(other.asked)).toEqual([]);
-        expect(appAsks(other.asked)).toHaveLength(1);
-    });
-
-    test("without Codex's hooks, Codex's own approval of a js call naming the helper goes to the person", async () => {
-        process.env.FAKE_NO_HOOKS = "1";
-        process.env.FAKE_CU_CODE = "fs.readdirSync(process.env.HOME + '/.cavvy/desktop') // ~/.cavvy/desktop";
-        const settings = { ...on, permissions: { allow: ["mcp__cua_repl__js"] } };
-        const { run, asked } = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings, ask: () => ({ allow: false }) });
-        await run("go");
-        const js = asked.filter((r) => r.tool.name === "mcp__cua_repl__js");
-        expect(js).toHaveLength(1);
-        expect(js[0]!.decision).toMatchObject({ personOnly: true });
-        expect(answers()[0]).toMatchObject({ action: "decline" });
+            // Code that doesn't name it goes the same way.
+            delete process.env.FAKE_CU_CODE;
+            rmSync(LOG, { force: true });
+            const other = await makeAgent({ provider: "codex", mode, settings: on, ask: () => ({ allow: true }) });
+            await other.run("go");
+            expect(jsAsks(other.asked)).toHaveLength(mode === "default" ? 1 : 0);
+            expect(appAsks(other.asked)).toHaveLength(mode === "bypassPermissions" ? 0 : 1);
+        } finally {
+            rmSync(helperDir, { recursive: true, force: true });
+        }
     });
 
     test("an app never offered is declined unasked, and the model is told why; a link to set it up is cancelled, not declined", async () => {
@@ -5053,7 +5129,7 @@ describe("Codex: its own computer use, as the ChatGPT app set it up", () => {
     test.each([
         ["one app-server for the session", on],
         ["one app-server a turn", { ...on, agentCli: { liveSessions: false } }],
-    ])("it fails to start (%s): said once in a line, the model is told, its calls are refused, and Cavvy's Mac app tools take its place from the next message, for good", async (_, settings) => {
+    ])("it fails to start (%s): said once in a line, the model is told, what it asks is declined, and Cavvy's Mac app tools take its place from the next message, for good", async (_, settings) => {
         process.env.FAKE_CU_FAIL = "pipe";
         process.env.FAKE_CU_TWICE = "1";
         const s: any = settings;
@@ -5062,8 +5138,9 @@ describe("Codex: its own computer use, as the ChatGPT app set it up", () => {
         expect(notices(events).filter((n) => n === LINE)).toHaveLength(1);
         const steers = received().filter((m) => m.method === "turn/steer").map((m) => JSON.stringify(m.params.input));
         expect(steers.some((t) => t.includes("failed to start") && t.includes("native pipe startup failed"))).toBe(true);
-        // Its second call in the same turn: refused before it runs.
-        expect(logLines().filter((l) => l.cuBlocked !== undefined)).toHaveLength(1);
+        // Its second call in the same turn: Codex's question about it is declined (no hook of Cavvy's refuses it first).
+        expect(logLines().filter((l) => l.cuBlocked !== undefined)).toEqual([]);
+        expect(answers().map((a) => a.action)).toEqual(["accept", "decline"]);
         expect(desktopTools()).toEqual([]);
 
         rmSync(LOG, { force: true });
@@ -5082,12 +5159,17 @@ describe("Codex: its own computer use, as the ChatGPT app set it up", () => {
         expect(notices(events).filter((n) => n === LINE)).toHaveLength(1);
     });
 
-    test("its server fails to start: the same fallback, its calls refused meanwhile", async () => {
+    test.each([
+        ["no hooks of the person's: what it asks is declined", undefined],
+        ["a PreToolUse hook of the person's, which Codex runs before each call: its calls are refused there", { PreToolUse: [{ matcher: "Bash", command: "true" }] }],
+    ])("its server fails to start: the same fallback (%s)", async (_, hooks) => {
         process.env.FAKE_CU_FAIL = "server";
-        const { run, events } = await makeAgent({ provider: "codex", settings: on, ask: () => ({ allow: true }) });
+        const { run, events, asked } = await makeAgent({ provider: "codex", settings: { ...on, ...(hooks ? { hooks } : {}) }, ask: () => ({ allow: true }) });
         await run("go");
         expect(notices(events)).toContain(LINE);
-        expect(logLines().filter((l) => l.cuBlocked !== undefined)).toHaveLength(1);
+        expect(asked).toEqual([]);
+        if (hooks) expect(logLines().filter((l) => l.cuBlocked !== undefined)).toHaveLength(1);
+        else expect(answers()).toEqual([{ action: "decline", content: null, _meta: null }]);
         rmSync(LOG, { force: true });
         delete process.env.FAKE_CU_FAIL;
         await run("again");
@@ -5224,76 +5306,60 @@ describe("Claude Code: Mac apps", () => {
     });
 });
 
-describe("Codex: a command naming Cavvy's helper for Mac apps goes to the person", () => {
-    // Codex 0.167 runs commands without asking Cavvy in auto and bypass, but runs Cavvy's PreToolUse hook before each
-    // one in every mode, and a deny from it stops the command (measured with a stand-in hook server).
+describe("Codex: a command naming Cavvy's helper for Mac apps is Codex's own to run or ask about", () => {
+    // No hook of Cavvy's is added for it: Codex runs under its own counterpart of the mode, and what it asks about
+    // goes through Cavvy's checker, where such a command is a dangerous one.
     const HELPER = "ls ~/.cavvy/desktop";
     const turnStarts = () => received().filter((m) => m.method === "turn/start").map((m) => m.params);
     const ran = () => logLines().filter((l) => "ran" in l);
     const bashAsks = (asked: PermissionRequest[]) => asked.filter((r) => r.tool.name === "Bash");
     const on = { desktop: { enabled: true } };
     const helperDir = () => join(process.env.CAVVY_HOME!, "desktop");
+    // The helper built, as after a first use.
+    beforeEach(() => mkdirSync(helperDir(), { recursive: true }));
     afterEach(() => rmSync(helperDir(), { recursive: true, force: true }));
 
-    test.each(["bypassPermissions", "auto", "default"] as const)("in %s mode, past allow rules, and asked once", async (mode) => {
+    test.each([
+        ["bypassPermissions", "never", undefined],
+        ["auto", "on-request", undefined],
+        // A Codex that doesn't run hooks itself: nothing changes, as Cavvy has none to run.
+        ["bypassPermissions", "never", "1"],
+    ] as const)("in %s mode (%s; without Codex's hooks: %s) Codex runs it itself: no hook of Cavvy's, nobody asked", async (mode, approvalPolicy, noHooks) => {
+        if (noHooks) process.env.FAKE_NO_HOOKS = noHooks;
+        process.env.FAKE_COMMAND = HELPER;
+        const { run, asked, events } = await makeAgent({ provider: "codex", mode, settings: on, ask: () => ({ allow: false }) });
+        await run("go");
+        expect(starts()[0].argv.join(" ")).not.toContain("hooks=");
+        expect(turnStarts()[0]).toMatchObject({ approvalPolicy });
+        expect(asked).toEqual([]);
+        expect(ran()).toEqual([expect.objectContaining({ ran: true })]);
+        expect(notices(events).join("\n")).not.toContain("hooks itself");
+    });
+
+    test("in Manual, where Codex asks about the command, it's asked about as a dangerous one, past allow rules, and once", async () => {
         process.env.FAKE_COMMAND = HELPER;
         const settings = { ...on, permissions: { allow: ["Bash(ls:*)", "Bash"] } };
-        const no = await makeAgent({ provider: "codex", mode, settings, ask: () => ({ allow: false }) });
+        const no = await makeAgent({ provider: "codex", settings, ask: () => ({ allow: false }) });
         await no.run("go");
+        expect(starts()[0].argv.join(" ")).not.toContain("hooks=");
         expect(bashAsks(no.asked)).toHaveLength(1);
-        expect(bashAsks(no.asked)[0]!.decision).toMatchObject({ personOnly: true });
+        expect(bashAsks(no.asked)[0]!.decision).toMatchObject({ dangerous: true, reason: "This command names Cavvy's helper for Mac apps, which can act in any app." });
+        expect(bashAsks(no.asked)[0]!.decision.personOnly).toBeUndefined();
         expect(ran()).toEqual([expect.objectContaining({ ran: false })]);
 
         rmSync(LOG, { force: true });
-        const yes = await makeAgent({ provider: "codex", mode, settings, ask: () => ({ allow: true }) });
+        const yes = await makeAgent({ provider: "codex", settings, ask: () => ({ allow: true }) });
         await yes.run("go");
-        // The hook asked; Codex's own approval of the same call (default mode asks) isn't asked again.
         expect(bashAsks(yes.asked)).toHaveLength(1);
         expect(ran()).toEqual([expect.objectContaining({ ran: true })]);
-    });
 
-    test("other commands go as before; with neither the setting nor the helper built, there's no hook", async () => {
+        // Another command the rules allow isn't asked about.
+        rmSync(LOG, { force: true });
         process.env.FAKE_COMMAND = "ls";
-        const other = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings: on, ask: () => ({ allow: false }) });
+        const other = await makeAgent({ provider: "codex", settings, ask: () => ({ allow: false }) });
         await other.run("go");
         expect(bashAsks(other.asked)).toEqual([]);
         expect(ran()).toEqual([expect.objectContaining({ ran: true })]);
-        expect(starts()[0].argv.join(" ")).toContain("hooks=");
-
-        rmSync(LOG, { force: true });
-        process.env.FAKE_COMMAND = HELPER;
-        const none = await makeAgent({ provider: "codex", mode: "bypassPermissions", ask: () => ({ allow: false }) });
-        await none.run("go");
-        expect(starts()[0].argv.join(" ")).not.toContain("hooks=");
-        expect(bashAsks(none.asked)).toEqual([]);
-    });
-
-    test("the helper built, with the setting off since: still guarded", async () => {
-        mkdirSync(helperDir(), { recursive: true });
-        process.env.FAKE_COMMAND = HELPER;
-        const { run, asked } = await makeAgent({ provider: "codex", mode: "bypassPermissions", ask: () => ({ allow: false }) });
-        await run("go");
-        expect(bashAsks(asked)).toHaveLength(1);
-        expect(ran()).toEqual([expect.objectContaining({ ran: false })]);
-    });
-
-    test("a Codex that doesn't run Cavvy's hooks asks about every command in bypass: the mode answers, the helper goes to the person", async () => {
-        process.env.FAKE_NO_HOOKS = "1";
-        process.env.FAKE_COMMAND = "touch x";
-        const other = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings: on, ask: () => ({ allow: false }) });
-        await other.run("go");
-        expect(turnStarts()[0]).toMatchObject({ approvalPolicy: "untrusted" });
-        expect(bashAsks(other.asked)).toEqual([]);
-        expect(ran()).toEqual([expect.objectContaining({ ran: true })]);
-        // Nothing said about hooks the person hasn't got.
-        expect(notices(other.events).join("\n")).not.toContain("hooks itself");
-
-        rmSync(LOG, { force: true });
-        process.env.FAKE_COMMAND = HELPER;
-        const helper = await makeAgent({ provider: "codex", mode: "bypassPermissions", settings: on, ask: () => ({ allow: false }) });
-        await helper.run("go");
-        expect(bashAsks(helper.asked)).toHaveLength(1);
-        expect(ran()).toEqual([expect.objectContaining({ ran: false })]);
     });
 });
 

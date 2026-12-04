@@ -121,10 +121,10 @@ describe("thread config", () => {
         expect(mergeThreadConfig({ a: 1 }, undefined)).toEqual({ a: 1 });
     });
 
-    test("bypass with computer use runs on-request, so its approvals reach the person; other modes as before", () => {
-        expect(codexPolicy("bypassPermissions", [], false, false, true)).toMatchObject({ approvalPolicy: "on-request", sandbox: "danger-full-access" });
-        expect(codexPolicy("bypassPermissions", [], false, false, false)).toMatchObject({ approvalPolicy: "never" });
-        for (const m of ["default", "plan", "acceptEdits", "auto"] as const) expect(codexPolicy(m, [], false, false, true)).toEqual(codexPolicy(m, [], false, false, false));
+    test("bypass is Codex's own, which asks about nothing: the policy takes no notice of computer use (backends.test.ts has it on)", () => {
+        expect(codexPolicy("bypassPermissions", [])).toEqual({ approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, approvalsReviewer: "user" });
+        // Only PreToolUse hooks of the person's that an older Codex can't run itself make it ask there.
+        expect(codexPolicy("bypassPermissions", [], false, true)).toMatchObject({ approvalPolicy: "untrusted", sandbox: "danger-full-access" });
     });
 });
 

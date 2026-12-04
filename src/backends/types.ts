@@ -115,16 +115,12 @@ export interface BackendPermission {
     incomplete?: boolean;
     /**
      * With toolName DesktopControl (request_access): an app the backend's own computer use asks for, and what it can
-     * keep a yes for besides this once. The person chooses (PermissionAnswer.persist), in every mode.
+     * keep a yes for besides this once. The person chooses (PermissionAnswer.persist), in every mode but Bypass, where
+     * it's given for the session unasked.
      */
     appPersist?: ("session" | "always")[];
     /** With appPersist: the person allowed this app for the session already; allowed again unless a rule now denies it. */
     appRemembered?: boolean;
-    /**
-     * Only the person answers it, this once: no allow rule, mode, hook, reviewer or earlier yes does; a deny rule still
-     * refuses it (a computer-use call whose code names Cavvy's helper for Mac apps).
-     */
-    personOnly?: boolean;
 }
 
 export type PermissionAnswer =
@@ -343,8 +339,6 @@ export interface BackendTurn {
     rules: { deny: string[]; ask: string[]; root: string };
     /** Cavvy's hooks the backend runs itself, at its own lifecycle points (Claude Code). */
     hooks?: Partial<Record<HookEvent, HookConfig[]>>;
-    /** Claude Code and Codex: install the guard for commands naming Cavvy's helper for Mac apps (claude-helper-guard.ts; Codex's PreToolUse hook). */
-    desktopGuard?: boolean;
     /** Stop after this many model turns (Claude Code). */
     maxTurns?: number;
     /** Continue this backend session (from an earlier turn). */

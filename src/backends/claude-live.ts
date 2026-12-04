@@ -57,7 +57,6 @@ import type { ImagePart, PdfPart } from "../providers/types";
 import { servedBrowserTool } from "../tools/browser-tools";
 import { servedSimulatorTool } from "../tools/simulator-tools";
 import { servedDesktopTool } from "../tools/desktop-tools";
-import { HELPER_GUARD_ID, helperGuard, withHelperGuard } from "./claude-helper-guard";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
 import {
@@ -1975,11 +1974,6 @@ export class ClaudeConnection implements CliConnection {
     }
 
     private hookRegistration(): { hooks?: Record<string, { matcher?: string; hookCallbackIds: string[]; timeout?: number }[]> } {
-        // A command naming Cavvy's helper for Mac apps comes to Cavvy in every mode, where there can be one (claude-helper-guard.ts).
-        return this.cfg.desktopGuard ? withHelperGuard(this.userHooks().hooks) : this.userHooks();
-    }
-
-    private userHooks(): { hooks?: Record<string, { matcher?: string; hookCallbackIds: string[]; timeout?: number }[]> } {
         const hooksCfg = this.cfg.hooks;
         if (!hooksCfg || !this.host.hookHandler) return {};
         const hooks: Record<string, { matcher?: string; hookCallbackIds: string[]; timeout?: number }[]> = {};
@@ -2000,10 +1994,6 @@ export class ClaudeConnection implements CliConnection {
         const req = m.request ?? {};
         const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } });
         if (req.subtype === "hook_callback") {
-            if (req.callback_id === HELPER_GUARD_ID) {
-                const input: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
-                return reply(await helperGuard(input, (c) => this.host.permission({ ...c, title: titleFor(c.toolName, c.input) })).catch(() => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "The permission check failed." } })));
-            }
             const cb = this.hookCallbacks.get(String(req.callback_id ?? ""));
             const handler = this.host.hookHandler;
             if (!cb || !handler) return reply({});
@@ -2104,8 +2094,7 @@ class ClaudeCliAdapter implements AgentCliAdapter {
         // Without what changes on a running process (the model, effort, mode and fast mode) and the session it resumes.
         // Nor the account folders' deny rules: adding or removing an account restarts nothing (#375); a new process has them.
         const fixed = claudeArgs(this.def.id, { ...cfg, model: { ...cfg.model, id: "default", effortLevels: undefined, supportsFastMode: false }, effort: undefined, mode: "default", fastMode: false, resumeId: undefined, forkSession: false }, { ...o, accountDenies: false }).args;
-        // The guard is registered at start: turning Mac apps on, or the helper appearing, starts a process that has it.
-        const fingerprint = spawnFingerprint({ bin, args: fixed, cwd: cfg.cwd, env, hooks: cfg.hooks ?? null, desktopGuard: Boolean(cfg.desktopGuard) });
+        const fingerprint = spawnFingerprint({ bin, args: fixed, cwd: cfg.cwd, env, hooks: cfg.hooks ?? null });
         return { bin, args, cwd: cfg.cwd, env, fingerprint };
     }
 
