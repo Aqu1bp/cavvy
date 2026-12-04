@@ -1938,11 +1938,12 @@ export class Engine {
         const parent = this.runtimes.get(rt.side.of);
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
         for (const c of this.clients) if (c.subs.delete(rt.id)) c.send({ type: "sessions.remove", id: rt.id });
-        this.forgetKeptDrafts(rt.id);
         if (this.runtimes.get(rt.id) === rt) {
             rt.interrupt();
             await this.unload(rt);
         }
+        // After the stop: what it hands back goes with the chat too.
+        this.forgetKeptDrafts(rt.id);
         keepSideChatLinks(sideChatDir(rt.id));
         rmSync(sideChatDir(rt.id), { recursive: true, force: true });
         // What was attached to its messages, saved in the project.
