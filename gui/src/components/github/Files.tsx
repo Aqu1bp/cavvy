@@ -371,6 +371,7 @@ export function Files(p: {
     let wentTo: string | undefined;
     /** Counts the goings-to, and the diffs drawn: one still on its way when the next begins stops. */
     let going = 0;
+    onCleanup(() => void going++);
     /** The file at the top of the view: the list marks it, and J, K and V start from it. */
     const noteCurrent = () => {
         if (wentTo !== undefined) return;
@@ -406,6 +407,8 @@ export function Files(p: {
         let tries = 0;
         let there = false;
         let still = 0;
+        let last = NaN;
+        let quiet = 0;
         let tall = 0;
         let calm = 0;
         let flashed = false;
@@ -424,7 +427,14 @@ export function Files(p: {
                 const on = document.activeElement;
                 if (!scroller.contains(on) && !typing(on)) scroller.focus({ preventScroll: true });
             }
-            if (at?.line === undefined) return;
+            if (at?.line === undefined) {
+                // Its header kept at the top until the view has stayed put: a file on the way that got its lines while
+                // the view glided there has moved it. (Not while it's still gliding.)
+                quiet = scroller.scrollTop === last ? quiet + 1 : 0;
+                if (quiet >= 3) stack.scrollTo(el, false);
+                last = scroller.scrollTop;
+                return void (quiet < 15 && ++tries < 240 && requestAnimationFrame(go));
+            }
             // Its line, once the file's diff is drawn (it's fetched and drawn as it nears the view); for a line past
             // where a long file's diff is cut short, the note that says so.
             const row = rowOf(el, at.side ?? "new", at.line);
