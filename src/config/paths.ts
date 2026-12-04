@@ -3,6 +3,7 @@ import { join, resolve } from "path";
 import { mkdirSync } from "fs";
 import { APP_NAME } from "./name";
 import { fileIn, inProjectDir, LEGACY, legacyEnvNotes, moveLegacyHome } from "./legacy";
+import { localFolderOf } from "./shared-local";
 
 export { APP_NAME };
 export const APP_TITLE = "Cavvy";
@@ -41,6 +42,8 @@ export const paths = {
     /** What the login shell last said PATH is (server/login-env.ts). */
     loginPath: () => join(cavvyHome(), "login-path"),
     modelCache: () => join(cavvyHome(), "cache", "models.json"),
+    /** Parsed transcript usage records, kept across restarts (src/server/usage-reader.ts). */
+    usageCache: () => join(cavvyHome(), "cache", "usage.json"),
     /** The last plan limits the agent CLIs reported (src/server/limits-store.ts). */
     planLimits: () => join(cavvyHome(), "limits.json"),
     userCommands: () => join(cavvyHome(), "commands"),
@@ -53,7 +56,8 @@ export const paths = {
 
     /** Each in the project's .cavvy/, or in .harness/ when only that one has it (legacy.ts). */
     projectSettings: (cwd: string) => inProjectDir(cwd, "settings.json"),
-    localSettings: (cwd: string) => inProjectDir(cwd, "settings.local.json"),
+    /** A worktree Cavvy made for a session has the main checkout's (localFolderOf). */
+    localSettings: (cwd: string) => inProjectDir(localFolderOf(cwd), "settings.local.json"),
     projectCommands: (cwd: string) => inProjectDir(cwd, "commands"),
     projectAgents: (cwd: string) => inProjectDir(cwd, "agents"),
     projectSkills: (cwd: string) => inProjectDir(cwd, "skills"),

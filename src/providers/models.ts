@@ -11,18 +11,21 @@ import { AnthropicProvider } from "./anthropic";
 import { OpenAICompatProvider, compatModelInfo } from "./openai-compat";
 import { apiFastModeInfo } from "./fast-mode";
 import { OpenAIResponsesProvider, responsesModelInfo } from "./openai-responses";
-import { allProviders, getProvider, readAgentConfig, readVertexConfig, resolveBaseUrl, type ProviderDef } from "./registry";
+import { catalogPrice } from "./price-catalog";
+import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, resolveBaseUrl, type ProviderDef } from "./registry";
 import { VertexProvider, forgetTokens } from "./vertex";
 import { anthropicPricing, anthropicTraits, ANTHROPIC_BUDGET_EFFORTS } from "./anthropic-models";
 import { ProviderError, parseModelRef, type ModelInfo, type ProviderClient } from "./types";
 import { getKey } from "../auth/credentials";
 import { createBackend } from "../backends/index";
-import { agentCli } from "../backends/defs";
+import { agentCli, baseCli } from "../backends/defs";
 import { backendModel, isAgentBackend } from "../backends/types";
+import { acpModelTraits } from "../backends/acp/agents";
 import { readJson, writeJson } from "../config/settings";
 import { ensureDir, paths } from "../config/paths";
 import { dirname } from "path";
 import { account, defaultAccount } from "./accounts";
+import { agentEnvFingerprint, loadAgentSecrets } from "./agent-env";
 
 export function createClient(def: ProviderDef, key: string | undefined): ProviderClient {
     switch (def.kind) {
@@ -53,11 +56,18 @@ async function credentialFingerprint(def: ProviderDef): Promise<{ fp: string; ke
         const cfg = readAgentConfig(def.id);
         // An agent without accounts (ACP) has only its default sign-in.
         const selected = cfg && agentCli(def.id)?.account ? account(def.id, defaultAccount(def.id)) : undefined;
-        return cfg ? { fp: `cli|${cfg.path ?? ""}|${(cfg.args ?? []).join("\0")}|${selected?.id ?? "default"}|${selected?.folder ?? ""}` } : undefined;
+        // Its variables by a hash: this is stored with its models.
+        return cfg ? { fp: `cli|${cfg.path ?? ""}|${(cfg.args ?? []).join("\0")}|${selected?.id ?? "default"}|${selected?.folder ?? ""}${envPart(def.id)}` } : undefined;
     }
     const key = def.requiresKey ? await getKey(def.id) : undefined;
     if (def.requiresKey && !key) return undefined;
     return { fp: fingerprint(key?.value) + "|" + (def.kind === "openai" ? providerConfiguration(def) : def.baseUrl), key: key?.value };
+}
+
+/** A CLI's variables in its fingerprint, by a hash; nothing when it has none, so a listing cached before them still counts. */
+function envPart(provider: string): string {
+    const fp = agentEnvFingerprint(provider);
+    return fp ? `|env:${fp}` : "";
 }
 
 function providerConfiguration(def: ProviderDef): string {
@@ -67,8 +77,11 @@ function providerConfiguration(def: ProviderDef): string {
 /** A client for a provider, with its stored key. Throws if a key is required but missing. */
 export async function clientFor(providerId: string): Promise<ProviderClient> {
     const def = getProvider(providerId);
+    if (!def && baseCli(providerId) !== providerId && agentCli(providerId)) throw new ProviderError(`${providerLabel(providerId)} was removed. Pick another model.`, 404);
     if (!def) throw new ProviderError(`Unknown provider "${providerId}". Run /providers to see the list.`);
     const cred = await credentialFingerprint(def);
+    // A secret variable saved by another Cavvy since this one read them.
+    if (cred && def.auth === "cli") await loadAgentSecrets(def.id);
     if (!cred) throw new ProviderError(def.auth === "gcloud" ? `${def.name} isn't set up. Run /login vertex.` : def.auth === "cli" ? `${def.name} isn't turned on. Run /login ${def.id}.` : `No API key for ${def.name}. Run /login to add one.`, 401);
     const hit = clients.get(providerId);
     if (hit && hit.fp === cred.fp) return hit.client;
@@ -119,6 +132,8 @@ function readCache(): CacheFile {
     for (const def of allProviders()) {
         if (def.kind === "openai" && c.providers[def.id]?.configuration !== providerConfiguration(def)) delete c.providers[def.id];
     }
+    // Antigravity's listings from before each model said whether it reads PDFs (only its Gemini models do).
+    for (const m of c.providers.antigravity?.models ?? []) if (m.supportsPdf === undefined) Object.assign(m, acpModelTraits("antigravity", m.id));
     // Anthropic prices come from our catalog, not the API's cached metadata.
     for (const [provider, entry] of Object.entries(c.providers)) {
         if (getProvider(provider)?.kind !== "anthropic") continue;
@@ -174,6 +189,8 @@ export interface ProviderListing {
 
 export interface ListOptions {
     refresh?: boolean;
+    /** Ask these providers again even when their lists are fresh (the others as `refresh` says). */
+    refreshIds?: string[];
     signal?: AbortSignal;
     /** Include providers without a key (as "no-key" rows) for onboarding UIs. */
     includeUnconfigured?: boolean;
@@ -185,9 +202,12 @@ export interface ListOptions {
 export async function listAllModels(opts: ListOptions = {}): Promise<ProviderListing[]> {
     const cache = readCache();
     let dirty = false;
+    /** Named instances not listed yet: they show their CLI's list until they are. */
+    const derived = new Set<ProviderListing>();
     const results = await Promise.all(
         allProviders().map(async (def): Promise<ProviderListing | undefined> => {
             const cached = cache.providers[def.id];
+            const refresh = opts.refresh || Boolean(opts.refreshIds?.includes(def.id));
             let fp: string | undefined;
             try {
                 const cred = await credentialFingerprint(def);
@@ -195,15 +215,24 @@ export async function listAllModels(opts: ListOptions = {}): Promise<ProviderLis
                     return opts.includeUnconfigured ? { provider: def, models: [], status: "no-key" } : undefined;
                 }
                 fp = cred.fp;
+                // A named instance is listed only when asked to (instances.ts): its list as last listed, of any age, or its CLI's.
+                if (def.instanceOf && !refresh) {
+                    if (cached && cached.fp === fp) {
+                        const l: ProviderListing = { provider: def, models: cached.models, status: "cached", fetchedAt: cached.fetchedAt };
+                        if (!opts.cachedOnly) opts.onProvider?.(l);
+                        return l;
+                    }
+                    const l: ProviderListing = { provider: def, models: [], status: "cached" };
+                    derived.add(l);
+                    return l;
+                }
                 if (opts.cachedOnly) return cached && cached.fp === fp && !def.local ? { provider: def, models: cached.models, status: "cached", fetchedAt: cached.fetchedAt } : undefined;
-                if (!def.local && !opts.refresh && cached && cached.fp === fp && Date.now() - cached.fetchedAt < TTL_MS) {
+                if (!def.local && !refresh && cached && cached.fp === fp && Date.now() - cached.fetchedAt < TTL_MS) {
                     const l: ProviderListing = { provider: def, models: cached.models, status: "cached", fetchedAt: cached.fetchedAt };
                     opts.onProvider?.(l);
                     return l;
                 }
-                const client = await clientFor(def.id);
-                const signal = combine(opts.signal, def.local ? 1500 : 20_000);
-                const listed = await client.listModels(signal);
+                const listed = await shared(`${def.id}\0${fp}`, () => clientFor(def.id).then((client) => client.listModels(AbortSignal.timeout(def.local ? 1500 : 20_000))), opts.signal);
                 const models = def.sorted ? listed : sortModels(listed);
                 if (!def.local) {
                     cache.providers[def.id] = { fetchedAt: Date.now(), fp, models, configuration: providerConfiguration(def) };
@@ -230,15 +259,43 @@ export async function listAllModels(opts: ListOptions = {}): Promise<ProviderLis
             }
         }),
     );
-    const listings = results.filter((x): x is ProviderListing => Boolean(x));
+    for (const l of derived) {
+        const base = results.find((x) => x?.provider.id === l.provider.instanceOf);
+        l.models = (base?.models ?? []).map((m) => ({ ...m, provider: l.provider.id }));
+        if (base?.status === "error" || base?.status === "no-key") Object.assign(l, { status: base.status, error: base.error });
+        else l.fetchedAt = base?.fetchedAt;
+        opts.onProvider?.(l);
+    }
+    const listings = results.filter((x): x is ProviderListing => Boolean(x)).map(withOwnModels);
     enrichPricing(listings);
     if (dirty) writeCache(cache);
     return listings;
 }
 
-function combine(signal: AbortSignal | undefined, ms: number): AbortSignal {
-    const t = AbortSignal.timeout(ms);
-    return signal ? AbortSignal.any([signal, t]) : t;
+/** An agent CLI's own model ids (AgentCliConfig.models) after those it lists: not cached, so a change shows at once. */
+function withOwnModels(l: ProviderListing): ProviderListing {
+    const own = l.provider.kind === "agent" ? readAgentConfig(l.provider.id)?.models : undefined;
+    if (!own?.length) return l;
+    const have = new Set(l.models.map((m) => m.id));
+    const added = own.filter((id) => !have.has(id)).map((id) => backendModel(l.provider.id, id, id));
+    return added.length ? { ...l, models: [...l.models, ...added], ...(l.status === "error" && !l.models.length ? { status: "cached" as const } : {}) } : l;
+}
+
+/**
+ * Lists asked for while one for the same provider and credential is under way: that one, not another. A Claude Code
+ * or Codex list is a CLI process of its own; a window and the server asking at once as it starts made two. Each caller
+ * stops waiting when its own signal is aborted; the list goes on for the others, to its own time limit.
+ */
+const listing = new Map<string, Promise<ModelInfo[]>>();
+function shared(key: string, list: () => Promise<ModelInfo[]>, signal?: AbortSignal): Promise<ModelInfo[]> {
+    let p = listing.get(key);
+    if (!p) {
+        p = list().finally(() => listing.delete(key));
+        listing.set(key, p);
+    }
+    if (!signal) return p;
+    signal.throwIfAborted();
+    return Promise.race([p, new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))]);
 }
 
 /** Newest first, then by name. */
@@ -272,9 +329,8 @@ function enrichPricing(listings: ProviderListing[]) {
         m.maxOutput ??= g?.maxOutput;
     }
     const or = listings.find((l) => l.provider.id === "openrouter");
-    if (!or || !or.models.length) return;
     const byId = new Map<string, ModelInfo>();
-    for (const m of or.models) byId.set(normId(m.id), m);
+    for (const m of or?.models ?? []) byId.set(normId(m.id), m);
     for (const l of listings) {
         const vendor = OPENROUTER_VENDOR[l.provider.id];
         if (vendor === undefined) continue;
@@ -287,7 +343,20 @@ function enrichPricing(listings: ProviderListing[]) {
                 m.contextWindow ??= match.contextWindow;
             }
         }
+        // Not on OpenRouter either (or it isn't set up): the catalog's list price, on a copy. The listing's own
+        // models are what's cached, and a price kept there would outlive the catalog it came from.
+        l.models = l.models.map(withCatalogPrice);
     }
+}
+
+/**
+ * A first-party API provider's model with the catalog's list price (price-catalog.ts), where its own listing, our
+ * tables and OpenRouter have none. A copy: read from the catalog each time, never saved with the listing.
+ */
+function withCatalogPrice<M extends ModelInfo | undefined>(m: M): M {
+    if (!m || m.pricing || OPENROUTER_VENDOR[m.provider] === undefined) return m;
+    const listed = catalogPrice(m.provider, m.id);
+    return listed ? { ...m, ...listed } : m;
 }
 
 // ---------------------------------------------------------------------------
@@ -295,13 +364,22 @@ function enrichPricing(listings: ProviderListing[]) {
 
 /** Find a model's info from the cache, falling back to static knowledge. */
 export function resolveModelInfo(ref: string): ModelInfo | undefined {
+    return withCatalogPrice(listedModelInfo(ref));
+}
+
+/** What the provider's listing (as cached) or our tables say of a model. */
+function listedModelInfo(ref: string): ModelInfo | undefined {
     const parsed = parseModelRef(ref);
     if (!parsed) return undefined;
     const def = getProvider(parsed.provider);
     if (!def) return undefined;
-    const cached = readCache().providers[parsed.provider]?.models.find((m) => m.id === parsed.id);
+    const cache = readCache();
+    const cached = cache.providers[parsed.provider]?.models.find((m) => m.id === parsed.id);
     if (cached) return cached;
-    if (def.kind === "agent") return backendModel(def.id, parsed.id);
+    // A named instance not listed yet: its CLI's model.
+    const fromBase = def.instanceOf ? cache.providers[def.instanceOf]?.models.find((m) => m.id === parsed.id) : undefined;
+    if (fromBase) return { ...fromBase, provider: def.id };
+    if (def.kind === "agent") return backendModel(def.id, parsed.id, undefined, acpModelTraits(def.id, parsed.id));
     if (def.kind === "responses") return responsesModelInfo(def.id, parsed.id, resolveBaseUrl(def));
     if (def.kind === "anthropic") {
         const t = anthropicTraits(parsed.id);
@@ -332,11 +410,11 @@ export async function lookupModel(ref: string, signal?: AbortSignal): Promise<Mo
     const parsed = parseModelRef(ref);
     if (!parsed) return undefined;
     const cached = readCache().providers[parsed.provider]?.models.find((m) => m.id === parsed.id);
-    if (cached) return cached;
+    if (cached) return withCatalogPrice(cached);
     try {
         const client = await clientFor(parsed.provider);
         const models = await client.listModels(signal);
-        return models.find((m) => m.id === parsed.id);
+        return withCatalogPrice(models.find((m) => m.id === parsed.id));
     } catch {
         return undefined;
     }
@@ -415,7 +493,11 @@ export async function reviewTarget(setting: string | undefined): Promise<{ clien
         if (isAgentBackend(client)) throw new ProviderError(`${getProvider(p.provider)?.name ?? p.provider} can't review actions; pick an API model`);
         return { client, model };
     } catch (e) {
-        if (setting) throw new ProviderError(`the reviewer you chose (${setting}) can't be used: ${(e as Error).message}`);
+        if (setting) {
+            const p = parseModelRef(setting);
+            const named = p ? `${resolveModelInfo(setting)?.name ?? p.id} on ${providerLabel(p.provider)}` : setting;
+            throw new ProviderError(`the reviewer you chose (${named}) can't be used: ${(e as Error).message}`);
+        }
         return undefined;
     }
 }
@@ -427,11 +509,11 @@ export function smallModelFor(provider: string, listings?: ProviderListing[]): M
         return (cached && pick(cached, SMALL.anthropic)) ?? resolveModelInfo("anthropic:claude-haiku-5-5");
     }
     const models = listings?.find((l) => l.provider.id === provider)?.models ?? readCache().providers[provider]?.models ?? [];
-    const prefs = SMALL[provider];
+    const prefs = SMALL[provider] ?? SMALL[baseCli(provider)];
     if (!prefs) return undefined;
     for (const re of prefs) {
         const m = models.find((x) => re.test(x.id));
-        if (m) return m;
+        if (m) return withCatalogPrice(m);
     }
     return undefined;
 }
@@ -446,7 +528,8 @@ export function cachedListings(): ProviderListing[] {
     const out: ProviderListing[] = [];
     for (const def of allProviders()) {
         const e = c.providers[def.id];
-        if (e) out.push({ provider: def, models: e.models, status: "cached", fetchedAt: e.fetchedAt });
+        // With the catalog's prices, as every way of reading a model has them (withCatalogPrice): only the providers it prices are copied.
+        if (e) out.push({ provider: def, models: OPENROUTER_VENDOR[def.id] === undefined ? e.models : e.models.map(withCatalogPrice), status: "cached", fetchedAt: e.fetchedAt });
     }
     return out;
 }

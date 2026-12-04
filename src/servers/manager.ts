@@ -7,18 +7,57 @@
 // a server that's working, a copy) says so in what it returns, and the
 // window calls again with the answer.
 
-import { PROTOCOL_VERSION, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, type AddResult, type ConnectResult, type MachineOverview, type ServerCheck, type ServerProblem, type ServerSummary, type UnknownHost, type UpdateResult } from "../server/protocol";
+import { PROTOCOL_VERSION, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, type AddResult, type ConnectResult, type MachineOverview, type ServerCheck, type ServerProblem, type ServerSummary, type ServerSyncItemResult, type UnknownHost, type UpdateResult } from "../server/protocol";
+import { existsSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from "fs";
+import { dirname, join, relative, sep } from "path";
+import { cavvyHome, ensureDir } from "../config/paths";
 import { loadScope } from "../config/settings";
-import { thisBuild, UNKNOWN_BUILD, type BuildSource } from "./build";
-import { exchangeCode, ServerLink, type LinkState } from "./connect";
+import { compareBuilds, thisBuild, thisBuildTime, UNKNOWN_BUILD, type BuildSource } from "./build";
+import { exchangeCode, forgetPort, ServerLink, type LinkState } from "./connect";
 import { countCopied, describeCopy, describeLeft, planCopy, sendCopy } from "./copy";
 import type { HostCheck } from "./host";
 import { ServerBusy, setUpServer, type SetupProgress } from "./install";
 import { probeServer } from "./remote";
 import { NotSetUp, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, StoppedThere } from "./service";
 import { hostOf, offeredHostKey, printable, SshError, trustHostKey, type OfferedHostKey } from "./ssh";
+import { SocksForward, type BrowserProxy } from "./socks";
 import { draftServer, getServer, listServers, removeServer, requireServer, saveServer, ServerError, thisDesktop, type ServerEntry } from "./store";
+import { syncedWatchTargets, syncTo } from "./sync";
+import { describeSyncRun, syncAllTo, type SyncRunResult } from "./sync-state";
 import { MachineWatch, type LentCall, type LentResult, type MachineNotice, type SessionChange } from "./watch";
+
+/** A server's sessions as last heard (MachineWatch kept): listed while it can't be reached, from the next launch too. */
+const keptFile = (name: string) => join(cavvyHome(), "servers", `${encodeURIComponent(name)}.sessions.json`);
+function readKept(name: string): unknown {
+    try {
+        return existsSync(keptFile(name)) ? JSON.parse(readFileSync(keptFile(name), "utf8")) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+function writeKept(name: string, sessions: unknown[], file = keptFile(name)) {
+    try {
+        ensureDir(join(cavvyHome(), "servers"));
+        const tmp = `${file}.tmp`;
+        writeFileSync(tmp, JSON.stringify(sessions), { mode: 0o600 });
+        renameSync(tmp, file);
+    } catch {
+        // Not kept this time: listed again once it's reached.
+    }
+}
+/** The changes made to a server's sessions here while it couldn't be reached, not sent yet (watch.ts PendingChange). */
+const pendingFile = (name: string) => join(cavvyHome(), "servers", `${encodeURIComponent(name)}.pending.json`);
+function readPending(name: string): unknown {
+    try {
+        return existsSync(pendingFile(name)) ? JSON.parse(readFileSync(pendingFile(name), "utf8")) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+function writePending(name: string, changes: unknown[]) {
+    if (!changes.length) return void rmSync(pendingFile(name), { force: true });
+    writeKept(name, changes, pendingFile(name));
+}
 
 export interface ServerProgress {
     name: string;
@@ -78,6 +117,8 @@ export class ServerLinks {
     /** The key each unknown host offered, by the server's name: what `trust` saves is what was shown. */
     private offered = new Map<string, { entry: ServerEntry; key: OfferedHostKey }>();
 
+    /** Each server's SOCKS5 forward for lent browser tabs, started on first tab and stopped when none remain. */
+    private socks = new Map<string, SocksForward>();
     /** Each server's sessions, watched from here once a window asks for them (watchAll). */
     private watches = new Map<string, MachineWatch>();
     /** Servers whose sessions changed, told together a moment later. */
@@ -102,7 +143,17 @@ export class ServerLinks {
             onNotice?: (name: string, n: MachineNotice) => void;
             /** What this machine lends its servers' sessions (src/tools/lent.ts), and the running of one call of it. */
             lends?: () => string[];
+            lendMode?: () => string;
+            browsing?: (name: string) => string[];
             lend?: (name: string, call: LentCall, signal: AbortSignal) => Promise<LentResult>;
+            /** This machine's skills and commands are kept on its servers (src/servers/sync.ts): the user's own machine. */
+            sync?: boolean;
+            /** How long a change to them settles before servers hear of it. */
+            syncSettleMs?: number;
+            /** Sync asks a server which of its CLIs need signing in, which `servers sync` says. The app has its own check. */
+            signIns?: boolean;
+            /** Answers what a session on server `name` asks about the user's other machines' sessions (src/server/far-peers.ts). */
+            peers?: (name: string, op: string, params: Record<string, unknown>) => Promise<unknown>;
             source?: BuildSource;
             renewAfterMs?: number;
             watchRetryMs?: number[];
@@ -118,8 +169,11 @@ export class ServerLinks {
         const names = new Set(listServers().map((s) => s.name));
         for (const [name, w] of this.watches) {
             if (names.has(name)) continue;
+            w.forget();
             w.stop();
             this.watches.delete(name);
+            rmSync(keptFile(name), { force: true });
+            rmSync(pendingFile(name), { force: true });
             this.o.onOverview?.({ name, state: "removed", sessions: [] });
         }
         for (const name of names) {
@@ -130,20 +184,27 @@ export class ServerLinks {
                 session: (change) => this.o.onSession?.(name, change),
                 notice: (n) => this.o.onNotice?.(name, n),
                 lends: this.o.lends,
+                lendMode: this.o.lendMode,
+                browsing: this.o.browsing && (() => this.o.browsing!(name)),
                 lend: this.o.lend && ((call, signal) => this.o.lend!(name, call, signal)),
+                sync: this.o.sync ? (ask) => this.syncFor(name, ask) : undefined,
+                peers: this.o.peers && ((op, params) => this.o.peers!(name, op, params)),
                 retryMs: this.o.watchRetryMs,
+                kept: { read: () => readKept(name), write: (sessions) => writeKept(name, sessions) },
+                pending: { read: () => readPending(name), write: (changes) => writePending(name, changes) },
             });
             this.watches.set(name, w);
             w.start();
         }
-        return [...this.watches.values()].map((w) => w.overview());
+        this.watchSynced();
+        return [...this.watches.values()].map((w) => this.shown(w));
     }
 
     /**
      * Asks a server's Cavvy for something a session's row offers (rename, pin, archive, delete and the like), for a
      * window that isn't on that server. Only those: anything else is done in a window that's on it.
      */
-    async relay(name: string, method: string, params: Record<string, unknown>): Promise<{ worktree: true } | null> {
+    async relay(name: string, method: string, params: Record<string, unknown>): Promise<{ worktree: true } | { unsaved: true } | { title: string } | null> {
         const known = method === RELAYED_ARCHIVE_OFFER ? RELAYED_ARCHIVE_OFFER : RELAYED_SESSION_METHODS.find((m) => m === method);
         if (!known) throw new Error("Open the session to do that.");
         const id = params.id;
@@ -151,16 +212,25 @@ export class ServerLinks {
         const w = this.watches.get(name);
         if (!w) throw new Error(`${name} isn't one of this Cavvy's servers.`);
         // Each with what it takes and nothing else (archiving never removes a worktree from here), and nothing of
-        // what the server answers is passed on: these answer nothing.
+        // what the server answers is passed on, but the two flags and the new title below.
         const sent =
             known === "session.rename" ? { id, title: typeof params.title === "string" ? params.title.slice(0, 300) : "" }
             : known === "session.pin" ? { id, pinned: params.pinned === true }
             : known === "session.settle" ? { id, settled: params.settled === true }
             : known === "session.archive" ? { id, archived: params.archived === true }
+            : known === "session.neverSettle" ? { id, on: params.on === true }
+            : known === "session.snooze" ? { id, until: typeof params.until === "number" && Number.isFinite(params.until) ? params.until : null }
             : { id };
         const answer = await w.call(known, sent);
         // Only that it has one: where it is and what removing it would take are that machine's to ask about.
         if (known === RELAYED_ARCHIVE_OFFER) return answer && typeof answer === "object" && (answer as { worktree?: unknown }).worktree ? { worktree: true } : null;
+        // A delete there that had nothing to put in its trash: no Undo here either.
+        if (known === "session.delete") return answer && typeof answer === "object" && (answer as { unsaved?: unknown }).unsaved === true ? { unsaved: true } : null;
+        // The title it was given there, for the row's toast and its Undo here.
+        if (known === "session.regenerateTitle") {
+            const title = answer && typeof answer === "object" ? (answer as { title?: unknown }).title : undefined;
+            return typeof title === "string" ? { title: title.slice(0, 300) } : null;
+        }
         return null;
     }
 
@@ -169,12 +239,17 @@ export class ServerLinks {
         this.watches.get(name)?.setAsking(id, on);
     }
 
+    /** Tells server `name` whether this Mac currently has lent browser tabs open for `sessionId`. */
+    browsing(name: string, sessionId: string, open: boolean) {
+        this.watches.get(name)?.setBrowsing(sessionId, open);
+    }
+
     private tell(name: string) {
         if (this.told.has(name) || !this.o.onOverview) return;
         const t = setTimeout(() => {
             this.told.delete(name);
             const w = this.watches.get(name);
-            if (w) this.o.onOverview?.(w.overview());
+            if (w) this.o.onOverview?.(this.shown(w));
         }, 150);
         (t as { unref?: () => void }).unref?.();
         this.told.set(name, t);
@@ -185,15 +260,49 @@ export class ServerLinks {
         return this.o.source?.id ?? thisBuild();
     }
 
+    /** How each build met on a server stands to this one: asked of the checkout once. */
+    private relations = new Map<string, boolean>();
+    /**
+     * The Cavvy connected to on `name` isn't this machine's build, nor a newer one: updating it is offered. Not said
+     * of one this Cavvy can't compare (it doesn't know its own build).
+     */
+    private behind(name: string): boolean {
+        const s = this.links.get(name)?.link.state;
+        const mine = this.build();
+        if (s?.state !== "connected" || mine === UNKNOWN_BUILD || s.pairing.build === mine) return false;
+        // By its time too: the same build said with one, later, can be placed where it couldn't before.
+        const key = `${s.pairing.build}@${s.pairing.builtAt ?? ""}`;
+        let behind = this.relations.get(key);
+        if (behind === undefined) {
+            // With its build's time, as the update itself compares them: an app with no checkout tells a newer one by it.
+            const relation = this.o.source ? this.o.source.compare(s.pairing.build, s.pairing.builtAt) : compareBuilds(s.pairing.build, mine, undefined, { theirs: s.pairing.builtAt, mine: thisBuildTime() });
+            this.relations.set(key, (behind = relation === "older" || relation === "different"));
+        }
+        return behind;
+    }
+
+    /** A watched machine as a window shows it. */
+    private shown(w: MachineWatch): MachineOverview {
+        const o = w.overview();
+        return o.state === "connected" && this.behind(o.name) ? { ...o, behind: true } : o;
+    }
+
     list(): ServerSummary[] {
-        return listServers().map((s) => ({
-            name: s.name,
-            destination: s.destination,
-            connected: this.links.get(s.name)?.link.state.state === "connected",
-            ...(s.cloud?.cost ? { cost: s.cloud.cost } : {}),
-            // Removing it can delete the machine too (ServerRemove): the window asks which is meant.
-            ...(s.cloud?.teardown?.length ? { rented: true } : {}),
-        }));
+        return listServers().map((s) => {
+            const sync = this.watches.get(s.name)?.syncStatus();
+            const showSync = sync && (sync.state === "error" || Boolean(sync.missingClis?.length) || Boolean(sync.needsSignIn?.length));
+            return {
+                name: s.name,
+                destination: s.destination,
+                connected: this.links.get(s.name)?.link.state.state === "connected",
+                ...(this.behind(s.name) ? { behind: true } : {}),
+                ...(s.cloud?.cost ? { cost: s.cloud.cost } : {}),
+                // Removing it can delete the machine too (ServerRemove): the window asks which is meant.
+                ...(s.cloud?.teardown?.length ? { rented: true } : {}),
+                ...(s.sync !== undefined ? { syncOn: s.sync } : {}),
+                ...(showSync ? { sync } : {}),
+            };
+        });
     }
 
     /** `also`: whoever asked for this setup hears each step too (an agent's tool call, which shows it in the conversation). */
@@ -241,7 +350,7 @@ export class ServerLinks {
      * Adds a server: connects, puts this machine's build of Cavvy there and starts it. `trusted`: the entry `trust`
      * handed back, when the host's key was just accepted.
      */
-    async add(draft: { name: string; destination: string; port?: number; identityFile?: string; knownHostsFile?: string; cloud?: ServerEntry["cloud"] }, trusted?: ServerEntry, heard?: (text: string) => void): Promise<AddResult> {
+    async add(draft: { name: string; destination: string; port?: number; identityFile?: string; knownHostsFile?: string; cloud?: ServerEntry["cloud"]; sync?: boolean }, trusted?: ServerEntry, heard?: (text: string) => void): Promise<AddResult> {
         let entry: ServerEntry;
         try {
             entry = trusted ?? draftServer(draft);
@@ -268,9 +377,12 @@ export class ServerLinks {
 
     /** What the one-time copy would carry, and what would stay, as the question is worded. */
     private copyOffer(): { copy?: { what: string }; left?: string } {
+        // When live sync is active, skills, commands, agents, memory, themes, keybindings, settings, plugins and
+        // providers sync automatically once connected, so no one-time copy dialog is needed.
+        if (this.o.sync) return {};
         let plan;
         try {
-            plan = planCopy(this.userSettings());
+            plan = planCopy(this.userSettings(), { skills: true });
         } catch {
             return {};
         }
@@ -294,7 +406,7 @@ export class ServerLinks {
     /** The one-time copy of settings, memory, skills and commands. What the server took, in words ("" when it had them all). */
     async copy(name: string): Promise<{ took: string; left?: string }> {
         const entry = requireServer(name);
-        const plan = planCopy(this.userSettings());
+        const plan = planCopy(this.userSettings(), { skills: !this.o.sync });
         try {
             const took = describeCopy(countCopied(await sendCopy(entry, plan)));
             const left = describeLeft(plan.left);
@@ -316,12 +428,15 @@ export class ServerLinks {
             gh: check.gh,
             browser: check.browser,
             service: service.service,
-            ...(service.lingerFix ? { lingerFix: service.lingerFix } : {}),
+            ...(service.bootFix ? { bootFix: service.bootFix } : {}),
+            ...(service.bootHere ? { bootHere: true as const } : {}),
+            ...(check.xcode ? { xcode: check.xcode } : {}),
         };
     }
 
     /** Brings the server's Cavvy level with this one. `force`: also when that stops work there, or replaces a build that isn't older. */
-    async update(name: string, force = false): Promise<UpdateResult> {
+    /** `stop`: though sessions there are working or waiting (the user said so). `force`: that, and though it runs a newer build. */
+    async update(name: string, force = false, stop = false): Promise<UpdateResult> {
         const entry = requireServer(name);
         let busy: { working: number; waiting: number } | undefined;
         try {
@@ -330,7 +445,7 @@ export class ServerLinks {
                 progress: this.progress(name),
                 confirmRestart: async (b) => {
                     busy = b;
-                    return force;
+                    return force || stop;
                 },
                 confirmReplace: async (theirs) => force || theirs === "different",
             });
@@ -372,8 +487,9 @@ export class ServerLinks {
                     await this.drop(name, true);
                     return { status: "failed", problem: { message: `No server named ${name}.` } };
                 }
-                // The user's own doing (they opened it, started it, trusted its key): its sessions are listed at once.
-                if (!o.retry) this.watches.get(name)?.poke();
+                // Connected for anyone but the watch of its sessions (the user opened it, a window's connection came back
+                // by itself): those are listed at once, not when the watch's own wait is over (up to a minute).
+                if (!o.quiet) this.watches.get(name)?.poke();
                 return r;
             })
             .finally(() => {
@@ -545,11 +661,27 @@ export class ServerLinks {
      * (a server that doesn't answer takes ssh ten seconds or more to say so, and its sign-ins end by themselves).
      */
     async remove(name: string): Promise<null> {
-        await this.drop(name, false);
+        this.socks.get(name)?.stop();
+        this.socks.delete(name);
+        // Synced with this machine and reachable now: its keys are taken off it first, by the connection there is,
+        // while the list already goes without it. One out of reach keeps them (and is told when it's put back).
+        const w = this.watches.get(name);
+        const leaving = getServer(name)?.sync === true && w?.overview().state === "connected" ? w : undefined;
+        if (leaving) {
+            leaving.forget();
+            this.watches.delete(name);
+            rmSync(keptFile(name), { force: true });
+            rmSync(pendingFile(name), { force: true });
+            this.o.onOverview?.({ name, state: "removed", sessions: [] });
+        }
         const entry = removeServer(name);
+        forgetPort(name);
         this.removed.set(name, entry);
         if (this.watching) this.watchAll();
-        const out = revokeOverSsh(entry, thisDesktop().id)
+        const takeBack = leaving ? Promise.race([leaving.syncNow((ask) => syncAllTo(ask, { includeSecrets: false })).catch(() => undefined), new Promise((r) => setTimeout(r, 20_000))]).finally(() => leaving.stop()) : Promise.resolve();
+        const out = takeBack
+            .then(() => this.drop(name, false))
+            .then(() => revokeOverSsh(entry, thisDesktop().id))
             .catch(() => undefined)
             .then(() => {
                 if (this.revoking.get(name) === out) this.revoking.delete(name);
@@ -568,9 +700,28 @@ export class ServerLinks {
         if (this.watching) this.watchAll();
     }
 
-    /** What this machine lends changed (its Simulator turned off or on): each server it's connected to is told now. */
+    /** The servers connected now, to ask about their sessions (src/server/far-peers.ts), by name. */
+    connectedServers(): Map<string, MachineWatch> {
+        return new Map([...this.watches].filter(([, w]) => w.overview().state === "connected"));
+    }
+
+    /** What this machine lends changed (Simulator or browser turned off/on, desktop app connected/detached): each server hears now. */
+    relendIfChanged(name: string) {
+        this.watches.get(name)?.relendIfChanged();
+    }
+
     relend() {
         for (const w of this.watches.values()) w.relend();
+    }
+
+    /** SOCKS5 proxy provider for a server's lent browser tabs: started on demand and stopped when none remain. */
+    socksProxy(name: string): BrowserProxy {
+        let f = this.socks.get(name);
+        if (!f) {
+            f = new SocksForward(() => requireServer(name));
+            this.socks.set(name, f);
+        }
+        return f;
     }
 
     /**
@@ -581,11 +732,287 @@ export class ServerLinks {
     stopWatching() {
         this.stopped = true;
         for (const w of this.watches.values()) w.stop();
+        this.unwatchSynced();
+    }
+
+    /** Triggers a debounced resync to all connected watched servers (called after local key/settings/provider/account changes). */
+    resyncAll() {
+        if (!this.o.sync || this.stopped) return;
+        this.syncChanged();
+    }
+
+    /**
+     * What a server gets (ServerEntry.sync). On: everything but sign-ins, its keys included, and the CLIs this machine
+     * uses installed there. Not asked yet: skills and commands, as every server always had. Off: nothing, but once
+     * after it was on, one last sync without keys takes the ones sync put there away.
+     */
+    private syncFor(name: string, ask: (method: string, params: Record<string, unknown>) => Promise<unknown>): Promise<SyncRunResult | undefined> {
+        const entry = getServer(name);
+        const signIns = this.o.signIns === true;
+        if (entry?.sync === true) return syncAllTo(ask, { includeSecrets: () => getServer(name)?.sync === true, installMissing: true, signIns });
+        if (entry?.sync === false) {
+            if (!entry.takeBack) return Promise.resolve(undefined);
+            return syncAllTo(ask, { includeSecrets: false, signIns }).then((r) => {
+                const now = getServer(name);
+                if (now?.sync === false && now.takeBack && !r.state.result?.keysLeft?.length && !r.state.unsupported) saveServer({ ...now, takeBack: undefined });
+                return r;
+            });
+        }
+        return syncTo(ask, { basic: true }).then((files) => ({ files, state: {} }));
+    }
+
+    /** Turns `name`'s sync with this machine on or off (ServerEntry.sync), and syncs it now if it's connected. */
+    setSync(name: string, on: boolean) {
+        const entry = requireServer(name);
+        // Off after on: its keys are taken away with one more sync, however long it takes to reach it.
+        saveServer({ ...entry, sync: on, takeBack: on ? undefined : entry.sync === true || entry.takeBack || undefined });
+        if (this.o.sync) this.watches.get(name)?.resync();
+    }
+
+    /** Per-server in-flight manual sync, so concurrent manual runs share/serialize cleanly. */
+    private manualSyncs = new Map<string, Promise<ServerSyncItemResult>>();
+
+    /** Syncs one server (or all servers) right now, connecting first if needed. */
+    async syncNow(name?: string): Promise<ServerSyncItemResult[]> {
+        const targets = name ? [requireServer(name)] : listServers();
+        if (!targets.length) return [];
+        return Promise.all(targets.map((entry) => this.syncOneServer(entry)));
+    }
+
+    private syncOneServer(entry: ServerEntry): Promise<ServerSyncItemResult> {
+        const prev = this.manualSyncs.get(entry.name) ?? Promise.resolve(undefined);
+        const next = prev.then(
+            () => this.runSyncOneServer(entry),
+            () => this.runSyncOneServer(entry),
+        );
+        this.manualSyncs.set(entry.name, next);
+        void next.finally(() => {
+            if (this.manualSyncs.get(entry.name) === next) this.manualSyncs.delete(entry.name);
+        });
+        return next;
+    }
+
+    private async runSyncOneServer(entry: ServerEntry): Promise<ServerSyncItemResult> {
+        const existing = this.watches.get(entry.name);
+        try {
+            let run;
+            if (existing) {
+                // Always route through the server's watch when one exists so manual and automatic syncs never overlap.
+                if (existing.overview().state !== "connected") {
+                    const conn = await this.connect(entry.name);
+                    if (conn.status !== "connected") {
+                        const err =
+                            conn.status === "failed" ? conn.problem.message
+                            : conn.status === "stopped" ? `Cavvy on ${entry.name} is stopped.`
+                            : conn.status === "other-version" ? `${entry.name} runs another version of Cavvy.`
+                            : `${entry.name}'s host key isn't trusted yet.`;
+                        return { name: entry.name, ok: false, error: err };
+                    }
+                    await existing.connectNow(15_000);
+                }
+                if (existing.overview().state !== "connected") {
+                    return { name: entry.name, ok: false, error: `${entry.name} isn't connected.` };
+                }
+                run = await existing.syncNow();
+            } else {
+                const conn = await this.connect(entry.name);
+                if (conn.status !== "connected") {
+                    const err =
+                        conn.status === "failed" ? conn.problem.message
+                        : conn.status === "stopped" ? `Cavvy on ${entry.name} is stopped.`
+                        : conn.status === "other-version" ? `${entry.name} runs another version of Cavvy.`
+                        : `${entry.name}'s host key isn't trusted yet.`;
+                    return { name: entry.name, ok: false, error: err };
+                }
+                run = await this.syncOverDirectWs(conn.url, conn.token, (ask) => this.syncFor(entry.name, ask));
+            }
+            const st = run?.state?.result;
+            const summary = run ? describeSyncRun(run) : "";
+            const missingClis = run?.state.missingClis ?? st?.missingClis;
+            const needsSignIn = run?.state.needsSignIn ?? st?.needsSignIn;
+            if (run?.state.unsupported) {
+                return {
+                    name: entry.name,
+                    ok: false,
+                    ...(summary ? { summary } : {}),
+                    error: `${entry.name} runs an older Cavvy that doesn't support full sync. Update it first.`,
+                };
+            }
+            if (st?.warnings?.length) {
+                return {
+                    name: entry.name,
+                    ok: false,
+                    summary: summary || "Partial sync",
+                    error: st.warnings[0],
+                    warnings: st.warnings,
+                    ...(st.keysLeft?.length ? { keysLeft: st.keysLeft } : {}),
+                    ...(missingClis?.length ? { missingClis } : {}),
+                    ...(needsSignIn?.length ? { needsSignIn } : {}),
+                };
+            }
+            return {
+                name: entry.name,
+                ok: true,
+                summary: summary || "Up to date",
+                ...(missingClis?.length ? { missingClis } : {}),
+                ...(needsSignIn?.length ? { needsSignIn } : {}),
+            };
+        } catch (e) {
+            return { name: entry.name, ok: false, error: printable((e as Error)?.message ?? String(e), 300) };
+        }
+    }
+
+    /** Opens a short-lived WebSocket to run syncAllTo when no MachineWatch is already connected (e.g. CLI `cavvy servers sync`). */
+    private async syncOverDirectWs(url: string, token: string, sync: (ask: (method: string, params: Record<string, unknown>) => Promise<unknown>) => Promise<SyncRunResult | undefined>) {
+        const ws = new WebSocket(url, ["cavvy.v1", `auth.${token}`]);
+        let nextId = 1;
+        const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+        await new Promise<void>((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error("Timed out connecting to server.")), 15_000);
+            ws.onopen = () => {
+                clearTimeout(t);
+                resolve();
+            };
+            ws.onerror = () => {
+                clearTimeout(t);
+                reject(new Error("Couldn't open connection to server."));
+            };
+        });
+        ws.onmessage = (ev) => {
+            try {
+                const msg = JSON.parse(String(ev.data)) as { id?: number; result?: unknown; error?: { message?: string; code?: string } };
+                if (typeof msg.id !== "number") return;
+                const p = pending.get(msg.id);
+                if (!p) return;
+                pending.delete(msg.id);
+                clearTimeout(p.timer);
+                if (msg.error) p.reject(Object.assign(new Error(msg.error.message ?? "Sync failed."), msg.error.code ? { code: msg.error.code } : {}));
+                else p.resolve(msg.result);
+            } catch {
+                // ignore malformed frames
+            }
+        };
+        const ask = (method: string, params: Record<string, unknown>) =>
+            new Promise<unknown>((resolve, reject) => {
+                const id = nextId++;
+                const ms = method === "sync.applyState" ? 90_000 : 20_000;
+                const timer = setTimeout(() => {
+                    pending.delete(id);
+                    reject(new Error(`Timed out waiting for ${method}.`));
+                }, ms);
+                pending.set(id, { resolve, reject, timer });
+                ws.send(JSON.stringify({ id, method, params }));
+            });
+        try {
+            return await sync(ask);
+        } finally {
+            for (const p of pending.values()) clearTimeout(p.timer);
+            pending.clear();
+            ws.close();
+        }
+    }
+
+    /** What watches each of this machine's synced folders (and symlink targets) and config files for changes, while servers are watched. */
+    private syncWatchers = new Map<string, FSWatcher>();
+    private syncTimer?: ReturnType<typeof setTimeout>;
+
+    private syncChanged() {
+        clearTimeout(this.syncTimer);
+        this.syncTimer = setTimeout(() => {
+            // Re-scan in case a new symlinked skill directory was added since startup.
+            this.watchSynced();
+            for (const w of this.watches.values()) w.resync();
+        }, this.o.syncSettleMs ?? 1500);
+        (this.syncTimer as { unref?: () => void }).unref?.();
+    }
+
+    private watchSynced() {
+        if (!this.o.sync || this.stopped) return;
+        const { recursive, shallow } = syncedWatchTargets();
+        for (const dir of recursive) this.watchSyncedFolder(dir);
+        for (const s of shallow) this.watchShallowDir(s.dir, s.names);
+    }
+
+    /** Watches a parent folder non-recursively for changes to specific config/memory filenames; if absent, watches its nearest existing ancestor until created. */
+    private watchShallowDir(dir: string, names: Set<string>) {
+        const key = `shallow:${dir}`;
+        if (this.syncWatchers.has(key) || this.stopped) return;
+        let at = dir;
+        while (!existsSync(at) && dirname(at) !== at) at = dirname(at);
+        const there = at === dir;
+        const next = there ? "" : relative(at, dir).split(sep)[0]!;
+        try {
+            const w = watch(at, { persistent: false }, (_e, name) => {
+                if (!there) {
+                    if (String(name) !== next || !existsSync(join(at, next))) return;
+                    this.unwatchSyncedFolder(key, w);
+                    this.watchShallowDir(dir, names);
+                    this.syncChanged();
+                    return;
+                }
+                if (!name) return this.syncChanged();
+                const s = String(name);
+                if (names.has(s) || [...names].some((f) => s.startsWith(`.${f}.`))) this.syncChanged();
+            });
+            w.on("error", () => this.unwatchSyncedFolder(key, w));
+            this.syncWatchers.set(key, w);
+            if (!there && existsSync(join(at, next))) {
+                this.unwatchSyncedFolder(key, w);
+                this.watchShallowDir(dir, names);
+                this.syncChanged();
+            }
+        } catch {
+            // Can't be watched here: brought level on connect and explicit changes.
+        }
+    }
+
+    /** `dir` and what's in it; not there yet, the nearest folder above it that is, till the next one down is made. */
+    private watchSyncedFolder(dir: string) {
+        if (this.syncWatchers.has(dir) || this.stopped) return;
+        let at = dir;
+        while (!existsSync(at) && dirname(at) !== at) at = dirname(at);
+        const there = at === dir;
+        // The name made in `at` that leads to `dir`.
+        const next = there ? "" : relative(at, dir).split(sep)[0]!;
+        try {
+            const w = watch(at, { recursive: there, persistent: false }, (_e, name) => {
+                if (there) return this.syncChanged();
+                if (String(name) !== next || !existsSync(join(at, next))) return;
+                this.unwatchSyncedFolder(dir, w);
+                this.watchSyncedFolder(dir);
+                this.syncChanged();
+            });
+            // Gone (the folder removed): watched again the next time servers are.
+            w.on("error", () => this.unwatchSyncedFolder(dir, w));
+            this.syncWatchers.set(dir, w);
+            // Made while the watch was being set up: down a level now.
+            if (!there && existsSync(join(at, next))) {
+                this.unwatchSyncedFolder(dir, w);
+                this.watchSyncedFolder(dir);
+                this.syncChanged();
+            }
+        } catch {
+            // Can't be watched here: it's brought level each time a server connects.
+        }
+    }
+
+    private unwatchSyncedFolder(dir: string, w: FSWatcher) {
+        w.close();
+        if (this.syncWatchers.get(dir) === w) this.syncWatchers.delete(dir);
+    }
+
+    private unwatchSynced() {
+        clearTimeout(this.syncTimer);
+        for (const w of this.syncWatchers.values()) w.close();
+        this.syncWatchers.clear();
     }
 
     /** The engine is stopping: every connection is closed and signed out. */
     async stopAll() {
         this.stopped = true;
+        this.unwatchSynced();
+        for (const f of this.socks.values()) f.stop();
+        this.socks.clear();
         for (const w of this.watches.values()) w.stop();
         this.watches.clear();
         for (const t of this.told.values()) clearTimeout(t);

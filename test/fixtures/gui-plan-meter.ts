@@ -3,20 +3,21 @@ import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import { planLimitKey, type AccountInfo } from "../../src/server/protocol";
-import { limitAlternatives, meterOf, windowLine } from "../../gui/src/lib/limits";
+import { limitAlternatives, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowLine } from "../../gui/src/lib/limits";
 import { contextView } from "../../gui/src/lib/context";
 import { cost, tokens } from "../../gui/src/lib/format";
 
 const source = (path: string) => readFileSync(new URL(`../../gui/src/${path}`, import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 const accounts: AccountInfo[] = ["default", "work"].map((id) => ({ id, name: id === "default" ? "Default" : "Work", folder: `/fake/${id}`, managed: id !== "default", signedIn: true }));
 const timestamp = Date.now();
-function mount(options: { plan?: number; reached?: boolean; unknown?: boolean; home?: boolean; current?: string; singleAccount?: boolean; autoCompact?: boolean; credits?: boolean } = {}) {
+function mount(options: { plan?: number; reached?: boolean; unknown?: boolean; home?: boolean; current?: string; singleAccount?: boolean; autoCompact?: boolean; credits?: boolean; away?: string; machineProviders?: any[]; machineLimits?: Record<string, any> } = {}) {
     const root = node("root");
     const calls: any[] = [];
     const errors: unknown[] = [];
     const notices: string[] = [];
     const pending = Promise.withResolvers<AccountInfo[]>();
     const [open, setOpen] = solid.createSignal(false);
+    const [activeId, setActiveId] = solid.createSignal("session");
     const [catalog, setCatalog] = solid.createSignal(options.singleAccount ? accounts.filter(a => a.id === options.current) : accounts);
     const [state, setState] = solid.createSignal<any>({ model: { provider: "cli", providerName: "CLI", contextWindow: options.unknown ? undefined : 200_000 }, contextTokens: 50_000, tokensIn: 1000, tokensOut: 200, cost: 1.25, busy: false, accounts: { cli: options.current ?? "default" } });
     const [limits, setLimits] = solid.createSignal<any>(options.plan === undefined && !options.reached ? {} : {
@@ -30,15 +31,19 @@ function mount(options: { plan?: number; reached?: boolean; unknown?: boolean; h
         n.focus = () => { doc.activeElement = n; n.props.onFocus?.(); };
         return n;
     } };
-    const Popover = component(source("components/ui/Popover.tsx"), "Popover", { settingsTab: () => undefined, sp: (n: number) => n, document: doc, window: { addEventListener() {}, removeEventListener() {} }, requestAnimationFrame() {}, renderer: domRenderer });
+    const Popover = component(source("components/ui/Popover.tsx"), "Popover", { settingsTab: () => undefined, usePane: () => ({ parked: () => false }), sp: (n: number) => n, document: doc, window: { addEventListener() {}, removeEventListener() {} }, requestAnimationFrame() {}, renderer: domRenderer });
     const Ring = component(source("components/ui/bits.tsx"), "Ring", {});
     let settingsTab: string | undefined;
     const Meter = component(source("components/ComposerMeter.tsx"), "ComposerMeter", {
-        app: { settings: { autoCompact: options.autoCompact ?? false }, providers: [{ id: "cli", name: "CLI", agentCli: { plan: "Pro", defaultAccount: "work", get accounts() { return catalog(); } } }], get limits() { return limits(); } },
-        handleFor: () => ({ view: { get state() { return state(); } } }), contextCardOpen: open, setContextCardOpen: setOpen, usePane: () => ({ focused: () => true, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }),
+        app: { settings: { autoCompact: options.autoCompact ?? false }, providers: [{ id: "cli", name: "CLI", agentCli: { plan: "Pro", defaultAccount: "work", get accounts() { return catalog(); } } }], get limits() { return limits(); }, get activeId() { return activeId(); } },
+        handleFor: () => ({ view: { get state() { return state(); } } }), contextCardOpen: open, setContextCardOpen: setOpen, keysHere: (pane: { focused: () => boolean }) => pane.focused(), usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }),
         rpc: { call: (...args: any[]) => { calls.push(args); return args[0] === "accounts.list" ? pending.promise : Promise.resolve(); } },
-        now: () => timestamp, planLimitKey, limitAlternatives, meterOf, windowLine, contextView, cost, tokens,
-        reportError: (error: unknown) => errors.push(error), toast: (message: string) => notices.push(message), setSettingsTab: (tab: string) => { settingsTab = tab; },
+        now: () => timestamp, planLimitKey, limitAlternatives, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, servedFor: () => ({}), windowLine, contextView, cost, tokens,
+        // Another machine's session has that machine's providers and limits, asked over the connection to it.
+        providersFor: () => (options.away === undefined ? [{ id: "cli", name: "CLI", agentCli: { plan: "Pro", defaultAccount: "work", get accounts() { return catalog(); } } }] : options.machineProviders ?? []),
+        limitsFor: () => (options.away === undefined ? limits() : options.machineLimits ?? {}),
+        rpcFor: () => ({ call: (...args: any[]) => { calls.push(options.away === undefined ? args : ["there", ...args]); return args[0] === "accounts.list" ? pending.promise : Promise.resolve(); } }),
+        awayMachine: () => options.away, reportError: (error: unknown) => errors.push(error), toast: (message: string) => notices.push(message), setSettingsTab: (tab: string) => { settingsTab = tab; },
         document: doc, Popover, Ring, Gauge: () => null, Shrink: () => null, renderer: domRenderer, sp: (n: number) => n,
     });
     const dispose = renderer.render(() => Meter({ sessionId: options.home ? undefined : "session", provider: "cli" }), root);
@@ -55,8 +60,8 @@ function mount(options: { plan?: number; reached?: boolean; unknown?: boolean; h
     /** How the words under the composer are toned: normal, warning or danger. */
     const tone = () => /\btone-(\w+)/.exec(trigger().props.class)?.[1];
     /** How far the card's bar is filled. */
-    const filled = () => all(root).find(n => n.tag === "i" && n.parent?.props.class?.startsWith("cx-bar"))?.props.style.width;
-    return { root, calls, errors, notices, pending, setCatalog, setState, state, setLimits, trigger, button, show, open, setOpen, escape, tone, filled, wire, doc, dispose, settingsTab: () => settingsTab };
+    const filled = () => all(root).find(n => n.tag === "i" && n.parent?.props.class?.startsWith("bar "))?.props.style.width;
+    return { setActiveId, root, calls, errors, notices, pending, setCatalog, setState, state, setLimits, trigger, button, show, open, setOpen, escape, tone, filled, wire, doc, dispose, settingsTab: () => settingsTab };
 }
 
 test("API context-only control, compaction, spend, busy state, and usage navigation", () => {
@@ -107,7 +112,7 @@ test("the words are the context; their tone follows the context alone", () => {
         expect(all(m.root).filter(n => n.tag === "button")).toHaveLength(1);
         expect(m.tone()).toBe("normal");
         m.show();
-        expect(all(m.root).filter(n => n.tag === "h3").map(text)).toEqual(["Context"]);
+        expect(all(m.root).filter(n => n.props?.class === "ctx-name").map(text)).toEqual(["Context"]);
         m.setState({ ...m.state(), contextTokens: 150000 });
         expect(m.tone()).toBe("warning");
         m.setState({ ...m.state(), contextTokens: 180000 });
@@ -117,14 +122,14 @@ test("the words are the context; their tone follows the context alone", () => {
     } finally { m.dispose(); }
 });
 
-for (const reached of [false, true]) test(`unknown size stays empty${reached ? ", red once a limit is reached" : " and neutral"}; shared /context signal opens the same card`, () => {
+for (const reached of [false, true]) test(`unknown size stays empty and neutral${reached ? ", a reached limit too" : ""}; shared /context signal opens the same card`, () => {
     const m = mount({ unknown: true, reached, plan: reached ? 100 : undefined });
     try {
-        expect(m.tone()).toBe(reached ? "danger" : "normal");
+        // The words are the context's alone: a reached limit is the conversation's card, the rail's foot and Usage's.
+        expect(m.tone()).toBe("normal");
         // No share to say yet: the word alone.
         expect(text(m.trigger())).toBe("Context");
-        expect(m.trigger().props["aria-label"]).toContain("size not known yet");
-        if (reached) expect(m.trigger().props["aria-label"]).toContain("Pro · Default usage:");
+        expect(m.trigger().props["aria-label"]).toBe("Context: size unknown");
         m.show();
         expect(text(m.root)).toContain("After the first reply");
         expect(all(m.root).filter(n => n.props.role === "dialog")).toHaveLength(1);
@@ -132,65 +137,28 @@ for (const reached of [false, true]) test(`unknown size stays empty${reached ? "
     } finally { m.dispose(); }
 });
 
-for (const current of ["default", "work"]) test(`${current}: refresh only alternatives, and switch from inside the card`, async () => {
-    const m = mount({ current, reached: true, singleAccount: true });
+for (const away of [undefined, "box"]) test(`a reached limit isn't the card's${away ? " (another machine's session)" : ""}: no limit, plan, resets or accounts in it`, async () => {
+    const m = mount({ reached: true, credits: false, plan: 100, away, machineLimits: { [planLimitKey("cli", "default")]: { at: timestamp, reached: true, windows: [{ label: "5-hour", usedPercent: 100 }] } } });
     try {
-        expect(m.calls).toEqual([]);
-        expect(all(m.root).filter(n => n.tag === "button")).toHaveLength(1);
         m.show();
-        expect(text(m.root)).toContain("Limit reached");
         m.setCatalog(accounts);
-        expect(m.calls).toEqual([["accounts.list", { provider: "cli", refresh: true }]]);
-        expect(text(m.root)).toContain("Checking accounts…");
         m.pending.resolve(accounts);
         await Bun.sleep(0);
-        const alternative = current === "default" ? "Work" : "Default";
-        m.setState({ ...m.state(), busy: true });
-        expect(m.button(`Switch to ${alternative}`).props.disabled).toBe(true);
-        m.setState({ ...m.state(), busy: false });
-        m.button(`Switch to ${alternative}`).props.onClick();
-        await Bun.sleep(0);
-        expect(m.calls.at(-1)).toEqual(["session.setAccount", { id: "session", provider: "cli", accountId: alternative.toLowerCase() }]);
-        expect(m.open()).toBe(false);
-        expect(m.notices).toHaveLength(1);
-        m.show(); m.setCatalog(accounts.filter(a => a.id === current));
-        expect(text(m.root)).not.toContain("Switch to");
+        expect(all(m.root).find(n => n.props.role === "dialog")!.props["aria-label"]).toBe("Context");
+        expect(text(m.root)).toContain("Context");
+        for (const gone of ["Limit reached", "limit reached", "Resets", "CLI · ", "Checking accounts", "Use "]) expect(text(m.root)).not.toContain(gone);
+        // Nothing asked of the accounts: switching is the limit card's and the model picker's.
+        expect(m.calls).toEqual([]);
+        expect(all(m.root).filter(n => n.tag === "button").map(text)).toEqual([text(m.trigger()), "Compact now"]);
     } finally { m.dispose(); }
 });
 
-test("reached on credits (#434): says so, and switching away doesn't claim the turn stopped", async () => {
-    const m = mount({ reached: true, credits: true });
+test("with no session yet, Compact now waits for one", () => {
+    const m = mount({ home: true, plan: 50, current: "work" });
     try {
-        expect(m.trigger().props["aria-label"]).toContain("Pro · Default usage: limit reached · using credits");
         m.show();
-        expect(text(m.root)).toContain("Limit reached, using credits");
-        m.pending.resolve(accounts);
-        await Bun.sleep(0);
-        // Another account is still offered: it stops the spending.
-        m.button("Switch to Work").props.onClick();
-        await Bun.sleep(0);
-        expect(m.notices).toEqual(["Account switched. Your next message uses it."]);
+        expect(m.button("Compact now").props["aria-disabled"]).toBe(true);
     } finally { m.dispose(); }
-    const hard = mount({ reached: true, credits: false });
-    try {
-        hard.show();
-        expect(text(hard.root)).toContain("Limit reached");
-        expect(text(hard.root)).not.toContain("using credits");
-    } finally { hard.dispose(); }
-});
-
-test("Home uses default account; session uses its own account", () => {
-    for (const home of [true, false]) {
-        const m = mount({ home });
-        try {
-            m.setLimits(Object.fromEntries([ ["default", 100], ["work", 100] ].map(([id, pct]) => [planLimitKey("cli", id as string), { at: timestamp, reached: true, windows: [{ label: id === "work" ? "Weekly" : "5-hour", usedPercent: pct }] }])));
-            m.wire();
-            expect(m.trigger().props["aria-label"]).toContain(home ? "Pro · Work usage: Weekly 100%" : "Pro · Default usage: 5-hour 100%");
-            m.show();
-            expect(text(m.root)).toContain(home ? "Pro · Work, weekly limit." : "Pro · Default, 5-hour limit.");
-            expect(m.button("Compact now").props["aria-disabled"]).toBe(home ? true : undefined);
-        } finally { m.dispose(); }
-    }
 });
 
 test("a click or ArrowDown opens it, not hover or focus; another click, Escape or focus elsewhere closes it", () => {
@@ -221,29 +189,26 @@ test("a click or ArrowDown opens it, not hover or focus; another click, Escape o
 });
 
 
-test("aggregate limit resets survive windows without resets, without duplicating window resets", () => {
+test("another session picked (by a key, which clicks nothing outside it) closes the card", () => {
     const m = mount();
     try {
-        const report = { at: timestamp, reached: true, resetsAt: timestamp + 3600000, windows: [{ label: "5-hour", usedPercent: 70 }] };
-        m.setLimits({ [planLimitKey("cli", "default")]: report });
         m.show();
-        expect(text(m.root)).toContain(`Resets ${meterOf(report, timestamp)!.resets}`);
-        m.setLimits({ [planLimitKey("cli", "default")]: { ...report, windows: [{ ...report.windows[0], usedPercent: 100, resetsAt: report.resetsAt }] } });
-        expect(text(m.root).match(/Resets /g)).toHaveLength(1);
+        expect(m.open()).toBe(true);
+        m.setActiveId("another");
+        expect(m.open()).toBe(false);
     } finally { m.dispose(); }
 });
-
 
 test("context is measured to where it compacts, and the numbers say where that comes from", () => {
     const m = mount({ autoCompact: true });
     try {
         m.show();
         const numbers = () => all(m.root).find(n => n.tag === "span" && n.props.title !== undefined && text(n).includes(" / "))!;
-        expect(numbers().props.title).toBe("CLI decides when to compact. The model holds up to 200k.");
+        expect(numbers().props.title).toBe("CLI decides when to compact. The model holds 200k.");
         m.setState({ ...m.state(), compactAt: 100_000 });
         expect(text(m.root)).toContain("Context50k / 100k");
         expect(m.trigger().props["aria-label"]).toBe("Context: 50% used");
-        expect(numbers().props.title).toBe("CLI compacts at 100k, your auto-compact setting. The model holds up to 200k.");
+        expect(numbers().props.title).toBe("CLI compacts at 100k, your setting. The model holds 200k.");
         // A setting past the model's window: the window wins.
         m.setState({ ...m.state(), compactAt: 500_000 });
         expect(text(m.root)).toContain("50k / 200k");

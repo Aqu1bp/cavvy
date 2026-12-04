@@ -4,10 +4,10 @@
 //   1. deny rules                       -> deny (every mode, including bypass;
 //                                          matched on the path and its symlink target)
 //   2. protected Cavvy files          -> deny (also searching their directory)
-//   3. catastrophic shell patterns      -> ask (every mode, including bypass)
-//   4. plan mode restrictions           -> deny writes
+//   3. plan mode restrictions           -> deny writes
+//   4. catastrophic shell patterns      -> ask (except bypass)
 //   5. ask rules                        -> ask (except bypass)
-//   6. bypassPermissions                -> allow
+//   6. bypassPermissions                -> allow: nothing is asked about in bypass
 //   7. edits to cavvy / git config    -> ask
 //   8. allow rules                      -> allow
 //   9. per-category defaults by mode (below)
@@ -26,8 +26,8 @@ import { basename, dirname, join, resolve } from "path";
 import type { HiddenReason, Tool } from "../tools/types";
 import type { PermissionMode } from "./modes";
 import { sandboxAllowedHosts, sandboxExcludedCommands, type Settings } from "../config/settings";
-import { findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, type RuleTarget } from "./rules";
-import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, suggestBashRules, withoutHeredocData } from "./bash-safety";
+import { findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, workingBashRules, type RuleTarget } from "./rules";
+import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
 import { accessNeeded, looksDestructive, sandboxEnabled, sandboxKind, sandboxPolicy, type SandboxKind, type SandboxPolicy } from "./sandbox";
 import { stableStringify, type ApprovedAction } from "./classifier";
 import { isBrowserTool, isDesktopTool, isQuietBrowserCall, isReadOnly, isShellTool, isSimulatorTool } from "../tools/types";
@@ -68,7 +68,7 @@ export interface Decision {
     config?: boolean;
     /** The "allow this for the session" choice the popup offers. */
     grant?: SessionGrant;
-    /** Allowed because the user said yes to this exact action earlier in the session. */
+    /** Allowed because the user allowed this exact action for the session (a grant), earlier in it. */
     remembered?: boolean;
     /** Asks the user for one of their Mac's apps (DesktopControl request_access): in every mode, past rules that allow, hooks and the reviewer. */
     appGrant?: string;
@@ -160,8 +160,12 @@ export class PermissionChecker {
     grantedRules: string[] = [];
     grantedPaths: string[] = [];
     grantedHosts: string[] = [];
-    /** Actions the user said yes to: only those exact ones run unasked again. Sub-agents share it with their parent. */
-    private approved = new Set<string>();
+    /**
+     * Actions the user allowed for the session (with a grant): those exact ones run unasked again, as well as what the
+     * grant covers. A plain yes ("Allow once") isn't kept here. Sub-agents share it with their parent.
+     */
+    private grantedActions = new Set<string>();
+    /** What the user said yes to lately, for the auto-mode reviewer (context for its judgement, never an allow by itself). */
     private approvals: ApprovedAction[] = [];
 
     constructor(
@@ -242,7 +246,7 @@ export class PermissionChecker {
         this.grantedRules = [];
         this.grantedPaths = [];
         this.grantedHosts = [];
-        this.approved = new Set();
+        this.grantedActions = new Set();
         this.approvals = [];
     }
 
@@ -250,9 +254,21 @@ export class PermissionChecker {
     check(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, own?: { memoryDir?: string }): Decision {
         const d = this.decide(tool, input, mode, cwd, own?.memoryDir);
         if (d.behavior !== "ask") return d;
-        // Rules that ask every time keep asking; anything else the user already said yes to runs.
-        if (!d.rule && !d.personOnly && this.approved.has(this.actionKey(tool, input, cwd, d.sandbox))) return { behavior: "allow", remembered: true, reason: "approved earlier this session", ...(d.sandbox ? { sandbox: true } : {}), ...(d.hosts ? { hosts: d.hosts } : {}) };
+        // Rules that ask every time keep asking; an action the user allowed for the session runs.
+        if (!d.rule && !d.personOnly && this.grantedActions.has(this.actionKey(tool, input, cwd, d.sandbox))) return { behavior: "allow", remembered: true, reason: "allowed for the session", ...(d.sandbox ? { sandbox: true } : {}), ...(d.hosts ? { hosts: d.hosts } : {}) };
         return d;
+    }
+
+    /**
+     * What an agent CLI asks Cavvy about in Bypass that still goes to the user (the owner's rule for agent CLIs: in
+     * Bypass whatever one asks about runs, but a catastrophic command). Cavvy's own models ask about nothing there
+     * (decide). Shell commands only; on a server, the shorter list. Not one that only names Cavvy's credentials: it
+     * destroys nothing, and Bypass asks nothing about it, for a read-only agent's read either.
+     */
+    bypassGuard(tool: Tool<any>, input: any, cwd: string): Decision | undefined {
+        if (!isShellTool(tool.name)) return undefined;
+        const reason = dangerousReason(this.target(tool, input, cwd).command ?? "", 0, false, this.server());
+        return reason && reason !== TOUCHES_CREDENTIALS ? { behavior: "ask", dangerous: true, reason: `This command ${reason}.` } : undefined;
     }
 
     /** The decision with the scoped "allow for the session" choice the popup offers, if there is one. */
@@ -262,18 +278,20 @@ export class PermissionChecker {
     }
 
     /**
-     * The user said yes to this exact action, here: the same one in the same folder needs no
-     * asking again this session. What the reviewer hears is the action itself, never a summary.
+     * The user said yes to this action, here. A yes alone ("Allow once") covers the call it answered: the same
+     * action again asks again. With `grant` ("allow … for the session"), this exact action in the same folder
+     * needs no asking again this session either, besides what the grant covers (applyGrant). Either way the
+     * auto-mode reviewer hears of it, as the action itself, never a summary: context for its own decision.
      */
     approve(tool: Tool<any>, input: any, cwd: string, opts: { sandbox?: boolean; grant?: SessionGrant } = {}) {
         // The git tools act on whatever the repo holds when they run, so the same input can mean another
         // branch, commit or set of files; a browser action, on whatever page is open, so the same click or
         // script can do something else on the next one; a tap or a key on a simulator, on whatever screen is up,
-        // and ending an app or shutting the device down, on whatever runs there: a yes covers the call it
-        // answered. "Don't ask again" is the rule.
+        // and ending an app or shutting the device down, on whatever runs there: even with a session choice,
+        // this exact input isn't kept (the grant covers what it names). "Don't ask again" is the rule.
         // Nor does the reviewer hear of it: it would read close variations (a push from Bash) as approved too.
         if (oneCall(tool, input)) return;
-        this.approved.add(this.actionKey(tool, input, cwd, opts.sandbox));
+        if (opts.grant) this.grantedActions.add(this.actionKey(tool, input, cwd, opts.sandbox));
         const a = approvedAction(tool, input, canonical(cwd), this.target(tool, input, cwd).path, opts.grant);
         const key = stableStringify(a);
         this.approvals = [...this.approvals.filter((x) => stableStringify(x) !== key), a].slice(-10);
@@ -471,19 +489,16 @@ export class PermissionChecker {
         }
 
         let dangerous: string | undefined;
-        // On a server, a push whose branch can't be worked out: asked about in Bypass too, as what it may be.
-        let unknownPush = false;
-        if (isShellTool(tool.name)) {
+        // Not in Bypass: nothing is asked about there, and the risk is the user's who chose it (but see bypassGuard).
+        if (isShellTool(tool.name) && mode !== "bypassPermissions") {
             const server = this.server();
             dangerous = dangerousReason(t.command ?? "", 0, false, server);
-            // A server runs without asking, and a push there is an agent's own doing: one to the default branch is
-            // asked about in every mode, as Auto asks here. Looked for only where the word is: it reads the command again.
+            // A push on a server is an agent's own doing: one to the default branch is asked about, as Auto asks here.
+            // Looked for only where the word is: it reads the command again.
             const push = server && !dangerous && /push/.test(judged.replace(/['"\\]/g, "")) ? pushesDefaultBranch(judged, cwd) : undefined;
-            // Not a command too long to read through: that says nothing of a push, and would ask for every such command.
-            if (push && push !== ANALYSIS_LIMIT) {
-                if (push.endsWith("(branch unknown)")) unknownPush = true;
-                else dangerous = `pushes to the default branch (${push})`;
-            }
+            // Not a command too long to read through (that says nothing of a push, and would ask for every such
+            // command), nor one whose branch can't be worked out.
+            if (push && push !== ANALYSIS_LIMIT && !push.endsWith("(branch unknown)")) dangerous = `pushes to the default branch (${push})`;
         }
 
         // Plan mode: research only.
@@ -527,8 +542,6 @@ export class PermissionChecker {
         if (dangerous) {
             return { behavior: "ask", dangerous: true, reason: `This command ${dangerous}.` };
         }
-        // Not flagged as dangerous: it may be an ordinary push, and can be allowed for the session.
-        if (unknownPush && mode === "bypassPermissions") return { behavior: "ask", reason: "This command may push to the default branch: the branch it pushes couldn't be worked out." };
 
         const askRule = findMatch(ask, t, this.root, "deny") ?? (resolved && findMatch(ask, resolved, this.root, "deny")) ?? (opened && (findMatch(ask, opened, this.root, "deny") ?? findMatch(ask, { ...opened, path: canonical(opened.path!) }, this.root, "deny")));
         if (askRule && mode !== "bypassPermissions") return { behavior: "ask", rule: askRule, reason: `Rule ${askRule} requires confirmation` };
@@ -576,7 +589,7 @@ export class PermissionChecker {
             case "execute": {
                 if (isShellTool(tool.name)) {
                     const cmd = t.command ?? "";
-                    const suggestions = suggestBashRules(cmd);
+                    const suggestions = workingBashRules(cmd);
                     const access = accessNeeded(judged, cwd);
                     const listed = allowedHostsOf(input);
                     const kind = mode === "auto" && input?.dangerouslyDisableSandbox !== true && !this.excluded(cmd) ? this.sandbox() : undefined;

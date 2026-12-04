@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
-import { placePopover } from "../gui/src/lib/popover";
+import { outOfSight, placePopover } from "../gui/src/lib/popover";
 import { scaled } from "../gui/src/lib/text-size";
 import { all, component, node, renderer } from "./helpers/gui-render";
 
@@ -48,7 +48,7 @@ test("the popover is drawn at the width it was placed with", () => {
     const win = { innerWidth: 500, innerHeight: 700, addEventListener() {}, removeEventListener() {} };
     const doc = { addEventListener() {}, removeEventListener() {} };
     const Popover = component(source, "Popover", {
-        settingsTab: () => undefined, document: doc, window: win, requestAnimationFrame: (fn: () => void) => fn(), mountMenu: () => () => {}, placePopover, sp: (n: number) => scaled(n, 18),
+        settingsTab: () => undefined, usePane: () => ({ parked: () => false }), document: doc, window: win, requestAnimationFrame: (fn: () => void) => fn(), mountMenu: () => () => {}, placePopover, sp: (n: number) => scaled(n, 18),
         renderer: { ...solid, ...renderer, Portal: (p: any) => p.children },
     });
     const anchor = { getBoundingClientRect: () => ({ left: 300, right: 340, top: 40, bottom: 68 }), closest: () => null };
@@ -59,4 +59,43 @@ test("the popover is drawn at the width it was placed with", () => {
         const style = typeof box.props.style === "function" ? box.props.style() : box.props.style;
         expect({ left: style.left, width: style.width }).toEqual({ left: "8px", width: `${500 - 16}px` });
     } finally { dispose(); }
+});
+
+test("a popover whose session is kept out of sight (switched away from by a key) closes", () => {
+    const source = readFileSync(new URL("../gui/src/components/ui/Popover.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
+    const win = { innerWidth: 1200, innerHeight: 800, addEventListener() {}, removeEventListener() {} };
+    const doc = { addEventListener() {}, removeEventListener() {} };
+    const [parked, setParked] = solid.createSignal(false);
+    const Popover = component(source, "Popover", {
+        settingsTab: () => undefined, usePane: () => ({ parked }), document: doc, window: win, requestAnimationFrame: (fn: () => void) => fn(), mountMenu: () => () => {}, placePopover, sp: (n: number) => n,
+        renderer: { ...solid, ...renderer, Portal: (p: any) => p.children },
+    });
+    const anchor = { getBoundingClientRect: () => ({ left: 300, right: 340, top: 40, bottom: 68 }), closest: () => null };
+    const [open, setOpen] = solid.createSignal(true);
+    let closed = 0;
+    const dispose = renderer.render(() => Popover({ get open() { return open(); }, onClose() { closed++; setOpen(false); }, anchor: () => anchor, width: 300, children: "Project scripts" }), node("root"));
+    try {
+        expect(closed).toBe(0);
+        setParked(true);
+        expect(closed).toBe(1);
+        // Shown again, it stays closed until it's opened again.
+        setParked(false);
+        expect(open()).toBe(false);
+    } finally { dispose(); }
+});
+
+test("a menu's anchor out of sight after a resize: not drawn at its middle (cut off, or outside the window); one with no box isn't", () => {
+    // The rail's list, from 140 to 400, draws what's in it there; the window is 460 tall.
+    const drawn = (y: number) => y >= 140 && y <= 400;
+    const at = (top: number, boxes = 1) => {
+        const el: any = { getClientRects: () => Array(boxes).fill({}), getBoundingClientRect: () => ({ top, bottom: top + 24, left: 220, right: 244 }) };
+        el.ownerDocument = { elementsFromPoint: (x: number, y: number) => (x === 232 && drawn(y) ? [el] : []) };
+        return el;
+    };
+    expect(outOfSight(at(230))).toBe(false);
+    // Under the list's end, below the window, and scrolled up out of the list.
+    expect(outOfSight(at(420))).toBe(true);
+    expect(outOfSight(at(520))).toBe(true);
+    expect(outOfSight(at(100))).toBe(true);
+    expect(outOfSight(at(520, 0))).toBe(false);
 });

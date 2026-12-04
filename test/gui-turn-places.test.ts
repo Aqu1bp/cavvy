@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AgentRun, Block, TurnPlace } from "../src/server/protocol";
-import { cardShape, incompleteLine, placeRows, placesTotal, workers } from "../gui/src/lib/turn-places";
+import { cardShape, incompleteLine, placeRows, placeSub, placesTotal, workers } from "../gui/src/lib/turn-places";
 
 const place = (name: string, files: number, o: Partial<TurnPlace> = {}): TurnPlace => ({ path: `/work/repo/.claude/worktrees/${name}`, branch: `agent/${name}`, files, added: files * 10, removed: files, ...o });
 const tool = (id: string, name: string, input: Record<string, unknown>): Block => ({ t: "tool", id, name, title: name, status: "ok", input }) as Block;
@@ -12,6 +12,15 @@ test("the card shows the folder's files, one worktree's files, or a row per plac
     expect(cardShape(undefined, [place("home", 35)])).toBe("worktree");
     expect(cardShape(own, [place("home", 35)])).toBe("places");
     expect(cardShape(undefined, [place("home", 35), place("errors", 7)])).toBe("places");
+});
+
+test("a place's second line: its branch and its commits, the branch not said twice where the folder has its name", () => {
+    expect(placeSub(place("home", 1))).toBe("agent/home");
+    expect(placeSub(place("home", 1, { commits: 2 }))).toBe("agent/home · 2 commits");
+    expect(placeSub(place("wta", 1, { branch: "wta" }))).toBe("");
+    expect(placeSub(place("wta", 1, { branch: "wta", commits: 1 }))).toBe("1 commit");
+    expect(placeSub({ path: "/work/repo", main: true, branch: "main" })).toBe("main");
+    expect(placeSub({ path: "/work/repo/.claude/worktrees/x" })).toBe("");
 });
 
 test("rows: the session's own folder first, then the other places by files, then lines", () => {
@@ -49,6 +58,8 @@ test("a card's Review opens that worktree on its branch against main, even when 
     expect(requestWorktree({ scope: "turn" }, wt)).toEqual({ worktree: wt, scope: "branch", base: undefined, own: { scope: "turn", base: undefined } });
     // Already on it, in its Uncommitted view against another base: back to its branch against main.
     expect(requestWorktree({ worktree: wt, scope: "uncommitted", base: "release", own: { scope: "turn" } }, wt)).toEqual({ worktree: wt, scope: "branch", base: undefined, own: { scope: "turn" } });
+    // A place the turn found there already: on what the turn did there.
+    expect(requestWorktree({ scope: "uncommitted" }, wt, "turn")).toEqual({ worktree: wt, scope: "turn", base: undefined, own: { scope: "uncommitted", base: undefined } });
 });
 
 test("an incomplete snapshot is one line: how many paths it left out, the reasons in the tooltip", () => {
@@ -56,4 +67,30 @@ test("an incomplete snapshot is one line: how many paths it left out, the reason
     const many = [...Array.from({ length: 20 }, (_, i) => `Not captured: f${i}: Over 10 MB; not captured, change unknown.`), "5 other paths were not captured."];
     expect(incompleteLine(many).text).toBe("25 paths not captured");
     expect(incompleteLine(["Snapshot exceeded its time budget (2 seconds by default)."])).toEqual({ text: "Snapshot incomplete", detail: "Snapshot exceeded its time budget (2 seconds by default)." });
+});
+
+test("a place others worked in too says who, by their session's name now, and where when there are several", async () => {
+    const { sharedLine } = await import("../gui/src/lib/turn-places");
+    const titles: Record<string, string> = { s2: "Port the home screen" };
+    const titleOf = (id: string) => titles[id];
+    const home = { path: "/w/repo/.claude/worktrees/home", branch: "feat/home", others: [{ sessionId: "s2", label: "Old name" }] };
+    expect(sharedLine([{ path: "/w/repo/.claude/worktrees/quiet" }], titleOf)).toBeUndefined();
+    expect(sharedLine([home], titleOf)).toBe("May include changes by Port the home screen, also working in feat/home.");
+    // A sub-agent by its own name; a session no longer listed by the name it had.
+    const api = { path: "/w/repo/.claude/worktrees/api", others: [{ sessionId: "s3", agentId: "a1", label: "Fix the tests" }, { sessionId: "s4", label: "Gone session" }] };
+    expect(sharedLine([home, api], titleOf)).toBe("May include changes by Port the home screen, also working in feat/home; Fix the tests and Gone session, also working in api.");
+});
+
+test("others in the session's own folder are named as working in this folder, before the worktrees", async () => {
+    const { sharedLine } = await import("../gui/src/lib/turn-places");
+    const here = [{ sessionId: "s2", label: "Old name" }];
+    expect(sharedLine([], () => "Fix the docs", here)).toBe("May include changes by Fix the docs, also working in this folder.");
+    const home = { path: "/w/repo/.claude/worktrees/home", branch: "feat/home", others: [{ sessionId: "s3", agentId: "a", label: "Port Home" }] };
+    expect(sharedLine([home], () => "Fix the docs", here)).toBe("May include changes by Fix the docs, also working in this folder; Port Home, also working in feat/home.");
+});
+
+test("the note says the main checkout as that, not as its branch", async () => {
+    const { sharedLine } = await import("../gui/src/lib/turn-places");
+    const main = { path: "/w/cavvy", main: true as const, branch: "main", others: [{ sessionId: "s2", label: "Fix the docs" }] };
+    expect(sharedLine([main], () => undefined)).toBe("May include changes by Fix the docs, also working in the main checkout.");
 });

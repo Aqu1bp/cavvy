@@ -4,7 +4,7 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
-import { lentStream } from "../gui/src/lib/lent-stream";
+import { lentBrowserStream, lentStream } from "../gui/src/lib/lent-stream";
 
 function setup(o: { guest?: string; open?: () => Promise<string | undefined> } = {}) {
     const sent: [string, string, unknown][] = [];
@@ -83,7 +83,10 @@ test("when this computer has none to lend, the pane is told so, not left waiting
 test("it's part of the servers code: the window's own code only leaves room for it, and answers go to this computer only for its own sessions", () => {
     const read = (f: string) => readFileSync(new URL(`../gui/src/${f}`, import.meta.url), "utf8");
     expect(read("components/Servers.tsx")).toContain('import "../lib/lent";');
-    for (const f of ["state/simulator.ts", "state/actions.ts", "components/Composer.tsx", "components/SimulatorPane.tsx"]) expect(read(f)).not.toContain("lib/lent\"");
+    // In a window on this computer, it's loaded once another machine's session is shown.
+    expect(read("components/RightPanel.tsx")).toContain('import("../lib/lent")');
+    // Never imported outright by the window's own code (the Browser pane, loaded when shown, loads it for such a session).
+    for (const f of ["state/simulator.ts", "state/browser.ts", "state/actions.ts", "components/Composer.tsx", "components/SimulatorPane.tsx", "components/BrowserPane.tsx"]) expect(read(f)).not.toMatch(/(from |import )"[./]*lib\/lent"/);
     // An answer goes to this computer's Cavvy only for a session this computer said is its own; any other goes
     // where the window's sessions are.
     expect(read("state/actions.ts")).toContain('(far.rpc?.(id) ?? rpc).call("session.respond"');
@@ -91,7 +94,7 @@ test("it's part of the servers code: the window's own code only leaves room for 
     // One card at a time: each takes the number keys and Esc, so two showing would both be answered by one press.
     const composer = read("components/Composer.tsx");
     expect(composer.split("<InteractionTab ").length).toBe(3);
-    expect(composer).toContain("when={far.asks?.(p.sessionId ?? \"\")}\n                fallback={");
+    expect(composer).toContain("when={far.asks?.(p.sessionId ?? \"\")}\n                    fallback={");
 });
 
 test("Esc doesn't stop the turn of a session this computer asks something for: the card is what it answers", () => {
@@ -101,4 +104,68 @@ test("Esc doesn't stop the turn of a session this computer asks something for: t
     const stop = app.split("\n").find((l) => l.includes('action === "app:interrupt"'))!;
     expect(stop).toContain("!active()?.view.state.interactions.length");
     expect(stop).toContain("!(app.activeId && far.asks?.(app.activeId))");
+});
+
+test("lentBrowserStream sends commands to this Mac's guest session when native without opening a server picture stream, and falls back to server stream when not native", async () => {
+    const serverSent: [string, string, unknown][] = [];
+    const macSent: [string, unknown][] = [];
+    let serverConnected = 0;
+    let isNative = true;
+    let guest: string | undefined;
+    let opened = 0;
+    const stream = lentBrowserStream(
+        {
+            state: "open",
+            connect: async () => void serverConnected++,
+            close: () => {},
+            onState: () => () => {},
+            onEvent: () => () => {},
+            onFrame: () => () => {},
+            notify: (m: string, p: unknown) => void serverSent.push(["notify", m, p]),
+            call: async (m: string, p: unknown) => (serverSent.push(["call", m, p]), { status: "ready", tabs: [] }),
+        } as never,
+        {
+            state: "open",
+            onState: () => () => {},
+            call: async (m: string, p: unknown) => (macSent.push([m, p]), { status: "ready", tabs: [] }),
+        } as never,
+        {
+            session: () => "there",
+            native: () => isNative,
+            guest: () => guest,
+            open: async () => ((opened++), (guest = "mac-guest")),
+            none: () => {},
+        },
+    );
+    await stream.connect();
+    expect(serverConnected).toBe(0);
+    // Watching while native opens no server stream and creates no guest session.
+    await stream.call("browser.watch", { id: "there", width: 800, height: 600, scale: 2 });
+    expect([serverSent.length, macSent.length, opened]).toEqual([0, 0, 0]);
+    // Typing an address opens the Mac guest session and sends browser.command to the Mac.
+    await stream.call("browser.command", { id: "there", command: "goto", url: "http://localhost:3000" });
+    expect(opened).toBe(1);
+    expect(macSent).toEqual([["browser.command", { id: "mac-guest", command: "goto", url: "http://localhost:3000" }]]);
+    expect(serverSent).toEqual([]);
+    // When not native (tabs in server Chrome), calls go to the server stream.
+    isNative = false;
+    await stream.call("browser.command", { id: "there", command: "reload" });
+    expect(serverConnected).toBe(1);
+    expect(serverSent).toEqual([["call", "browser.command", { id: "there", command: "reload" }]]);
+});
+
+test("a command sent before it's known whether this Mac lends the browser waits for the answer, and goes to the Mac", async () => {
+    const sent: string[] = [];
+    let isNative = false;
+    const side = (name: string) => ({ state: "open", connect: async () => {}, close: () => {}, onState: () => () => {}, onEvent: () => () => {}, onFrame: () => () => {}, notify: () => {}, call: async (m: string) => (sent.push(`${name} ${m}`), { status: "ready", tabs: [] }) }) as never;
+    const stream = lentBrowserStream(side("server"), side("mac"), {
+        session: () => "there",
+        native: () => isNative,
+        guest: () => "mac-guest",
+        open: async () => "mac-guest",
+        none: () => {},
+        known: async () => void (isNative = true),
+    });
+    await stream.call("browser.command", { id: "there", command: "goto", url: "http://localhost:3000" });
+    expect(sent).toEqual(["mac browser.command"]);
 });

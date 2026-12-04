@@ -271,7 +271,7 @@ describe("setting a server up", () => {
         expect(r.status).toMatchObject({ running: true, build: A, sessions: 0, working: 0, waiting: 0, gui: true });
         expect(r.status.port).toBeGreaterThan(0);
         // No service manager on the pretend server: it says so, and there's nothing to tell the user to run.
-        expect(r.service).toEqual({ service: false, lingerFix: undefined });
+        expect(r.service).toEqual({ service: false, bootFix: undefined });
         expect(r.replaced).toBeUndefined();
         expect(readlinkSync(join(serverDir, "current"))).toBe(`builds/${A}`);
         expect(readdirSync(join(serverDir, "builds"))).toEqual([A]);
@@ -428,7 +428,7 @@ describe("the terminal's commands", () => {
     });
 
     test("add: a server this machine hasn't connected to isn't added without its key being checked", async () => {
-        const r = await cavvy("servers", "add", "other", "dev@other.example", "--no-copy");
+        const r = await cavvy("servers", "add", "other", "dev@other.example", "--no-sync");
         expect(r.code).toBe(1);
         expect(r.out).toBe("");
         expect(r.err).toMatch(/^Connecting to other\.example…\nother\.example isn't a server this machine has connected to before\.\n  Its key: SHA256:\S+ \(ED25519\)\n  Run this in a terminal to check it and trust it\.\n$/);
@@ -436,7 +436,7 @@ describe("the terminal's commands", () => {
     });
 
     test("add: a server that's reachable and set up is saved, with what it's missing", async () => {
-        const r = await cavvy("servers", "add", "box", "dev@box.example", "--no-copy");
+        const r = await cavvy("servers", "add", "box", "dev@box.example", "--no-sync");
         expect(r.err).toBe("Connecting to box.example…\n");
         const lines = r.out.trim().split("\n");
         expect(lines.slice(0, 4)).toEqual(["box is ready.", "Only put credentials on it that you'd accept an agent using.", "Sessions there run without asking (Bypass).", "It won't start Cavvy again after a reboot."]);
@@ -468,6 +468,26 @@ describe("the terminal's commands", () => {
         expect((await cavvy("--server")).err).toContain("--server needs a server's name");
     });
 
+    test("problems --server: what the server's own Cavvy recorded going wrong, read from here", async () => {
+        expect(await cavvy("problems", "--server", "box")).toEqual({ code: 0, out: "No problems recorded.\n", err: "" });
+        // As its host writes them (src/server/problems.ts): into its own folder, on the server.
+        const { ProblemLog, problemsFile } = await import("../src/util/problems");
+        const there = new ProblemLog({ file: () => problemsFile(join(fake.home, ".cavvy", "logs")), source: "host", version: "1.0.0", build: () => A });
+        there.record({ message: "Unhandled rejection: Error: it broke over there", stack: "    at there (src/server/engine.ts:1:2)" });
+        const r = await cavvy("problems", "--server", "box");
+        expect(r).toMatchObject({ code: 0, err: "" });
+        expect(r.out.split("\n")).toEqual(expect.arrayContaining(["1 problem, newest first.", "1×  host  Unhandled rejection: Error: it broke over there", "        at there (src/server/engine.ts:1:2)"]));
+        expect(r.out).toContain(`· 1.0.0 ${A}`);
+        // This machine's own log is another one.
+        expect((await cavvy("problems")).out).toBe("No problems recorded.\n");
+        fake.fail("timeout");
+        try {
+            expect(await cavvy("problems", "--server", "box")).toEqual({ code: 1, out: "", err: "Can't reach box.example.\n  ssh: connect to host box.example port 22: Operation timed out\n" });
+        } finally {
+            fake.fail();
+        }
+    });
+
     test("--server: a server that can't be reached is said in plain words, with ssh's own line under it", async () => {
         fake.fail("timeout");
         try {
@@ -477,14 +497,14 @@ describe("the terminal's commands", () => {
         }
     });
 
-    test("add --copy: with nothing that can go, it still says what stayed, and the server is added", async () => {
+    test("add --sync: the server is added and kept in sync, and what can't go stays here", async () => {
         // Only an MCP server that runs a file here, and a rule with a password in it.
         writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ mcpServers: { local: { command: "node", args: ["server.js"] }, odd: { command: "npx", args: "-y some-mcp" } }, permissions: { allow: ["Bash(curl -u admin:hunter2 https://ci.example.com:*)"] } }));
         try {
-            const r = await cavvy("servers", "add", "box2", "dev@box.example", "--copy");
-            expect(r.err).toBe("Connecting to box.example…\nNot copied, since they could hold a key or need this machine: 2 MCP servers and 1 permission rule.\n");
+            const r = await cavvy("servers", "add", "box2", "dev@box.example", "--sync");
             expect(r.out.split("\n")[0]).toBe("box2 is ready.");
             expect(r.code).toBe(0);
+            expect(JSON.parse(readFileSync(join(iso.home, "servers.json"), "utf-8")).servers.find((s: { name: string }) => s.name === "box2").sync).toBe(true);
             expect(existsSync(join(fake.home, ".cavvy", "settings.json")) && readFileSync(join(fake.home, ".cavvy", "settings.json"), "utf-8")).not.toContain("hunter2");
         } finally {
             rmSync(join(iso.home, "settings.json"), { force: true });
@@ -554,8 +574,17 @@ describe("the terminal's commands", () => {
     const liveRuns = () => {
         const runs = join(serverDir, "runs", thisDesktop().id);
         return (existsSync(runs) ? readdirSync(runs) : [])
-            .map((id) => ({ id, pid: Number(readFileSync(join(runs, id), "utf-8").split(/\s/)[0]) }))
+            .map((id) => {
+                // One that ended is taken away by the next run's connection, any moment: gone since it was listed, it isn't live.
+                try {
+                    return { id, pid: Number(readFileSync(join(runs, id), "utf-8").split(/\s/)[0]) };
+                } catch {
+                    return { id, pid: 0 };
+                }
+            })
+            // Not written yet reads as no pid: signal 0 to pid 0 would say this test's own processes are alive.
             .filter((r) => {
+                if (!Number.isInteger(r.pid) || r.pid <= 0) return false;
                 try {
                     process.kill(r.pid, 0);
                     return true;
@@ -564,10 +593,34 @@ describe("the terminal's commands", () => {
                 }
             });
     };
-    /** Ends the runs still going on the pretend server, as their own Cavvy would on being asked to stop. */
+    /**
+     * Ends the runs still going on the pretend server, as their own Cavvy would on being asked to stop: each once, one
+     * that's still connecting when this is called as soon as it's running there.
+     */
     const endRuns = async (...procs: (ReturnType<typeof spawnCavvy> | undefined)[]) => {
-        for (const r of liveRuns()) process.kill(r.pid, "SIGTERM");
-        await Promise.all(procs.map((p) => p?.exited));
+        const going = new Set(procs.filter((p) => p !== undefined));
+        for (const p of going) void p.exited.then(() => going.delete(p));
+        const asked = new Set<number>();
+        // One that ended since it was listed has nothing to signal.
+        const signal = (pid: number, how: "SIGTERM" | "SIGKILL") => {
+            try {
+                process.kill(pid, how);
+            } catch {}
+        };
+        try {
+            await until("the runs to end", () => {
+                for (const r of liveRuns()) if (!asked.has(r.pid)) {
+                    asked.add(r.pid);
+                    signal(r.pid, "SIGTERM");
+                }
+                return going.size === 0;
+            });
+        } catch (e) {
+            // Nothing is left running, there or here.
+            for (const pid of asked) signal(pid, "SIGKILL");
+            for (const p of going) p.kill();
+            throw e;
+        }
     };
 
     test("--server: a run whose terminal is still open here is left alone by the next one, and so is another machine's", async () => {
@@ -731,7 +784,7 @@ esac`;
             expect(r.out).not.toContain("No agent CLI is installed");
             expect(await cavvy("servers", "login", "box")).toEqual({ code: 1, out: "", err: "Signing in needs a terminal.\n" });
             expect(await cavvy("servers", "login", "box", "nope")).toMatchObject({ code: 1, err: expect.stringMatching(/^No CLI called nope\. There are: claude-code, codex/) });
-            expect(await cavvy("servers", "login", "box", "codex")).toEqual({ code: 1, out: "", err: "Codex isn't installed on box. Install the Codex CLI (npm install -g @openai/codex)\n" });
+            expect(await cavvy("servers", "login", "box", "codex")).toEqual({ code: 1, out: "", err: "Codex isn't installed on box. Install the Codex CLI (curl -fsSL https://chatgpt.com/codex/install.sh | sh)\n" });
         });
 
         test("login: the CLI's own sign-in has this terminal, and then the CLI is turned on there", async () => {
@@ -799,7 +852,7 @@ esac`;
         test("add: in a terminal it's offered, and what's said afterwards is the server as that left it", async () => {
             signOut();
             turnOff();
-            const t = inTerminal(A, ["servers", "add", "box3", "dev@box.example", "--no-copy"]);
+            const t = inTerminal(A, ["servers", "add", "box3", "dev@box.example", "--no-sync"]);
             try {
                 await t.sees("Sign in to Claude Code on box3?");
                 t.type("\r");
@@ -820,7 +873,7 @@ esac`;
         test("add: said no, it's left as it is, with the command for later", async () => {
             signOut();
             turnOff();
-            const t = inTerminal(A, ["servers", "add", "box3", "dev@box.example", "--no-copy"]);
+            const t = inTerminal(A, ["servers", "add", "box3", "dev@box.example", "--no-sync"]);
             try {
                 await t.sees("Sign in to Claude Code on box3?");
                 t.type("\x1b");
@@ -961,7 +1014,7 @@ describe("updating a server", () => {
         const list = join(serverDir, "working.json");
         const listed = () => (existsSync(list) ? Object.keys(JSON.parse(readFileSync(list, "utf-8")).sessions) : []);
         const turns = async (c: Client, id: string) => ((await c.call("session.open", { id })).turns as { status: string; prompt?: { text: string } }[]).map((t) => [t.prompt?.text, t.status]);
-        const RESTARTED = "Cavvy restarted while you were working, which cut your last turn off. Continue where you left off.";
+        const RESTARTED = "Cavvy restarted while you were working, which cut your last turn off. A tool call that shows as declined at that moment was dropped by the restart, not refused by the user: make it again if you still need it. Continue where you left off.";
         let { link, c } = await connect();
         try {
             const id = (await c.call("session.create", { cwd: tempDir("cavvy-servers-proj-") })).state.id as string;
@@ -1136,7 +1189,7 @@ describe("a server with a service manager", () => {
             const r = await setUpServer(box, { source: source(A, { on: sys }) });
             // Lingering refused: not a service, and not left to start at the next sign-in either (it would stop with it).
             expect(r.service?.service).toBe(false);
-            expect(r.service?.lingerFix).toMatch(/^sudo loginctl enable-linger \S+$/);
+            expect(r.service?.bootFix).toMatch(/^sudo loginctl enable-linger \S+$/);
             expect(sys.asked()).toContain("disable cavvy.service");
             expect(sys.asked()).not.toContain("enable cavvy.service");
             expect(sys.asked()).not.toContain("start cavvy.service");

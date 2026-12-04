@@ -39,7 +39,7 @@ export const TERMINAL_KEEP = 300;
 /** The inspector's width (its resizer). As wide as the conversation allows (a browser wants room), up to `INSPECTOR_MAX`. */
 export const INSPECTOR_MIN = 280;
 export const INSPECTOR_MAX = 1400;
-export const INSPECTOR_DEFAULT = 360;
+export const INSPECTOR_DEFAULT = 424;
 /** A wider inspector narrows with the window down to this; from here, a window too narrow for it floats it as before. */
 export const INSPECTOR_KEEP = 620;
 
@@ -161,12 +161,14 @@ export function requestCloses(cleared: string | undefined, wasOpen: boolean, o: 
 export const COLUMN_NARROW = [700, 640, 600, 520, 440] as const;
 /** A pane of a split (components/Panes.tsx): the column's steps, and more for the narrowest. */
 export const PANE_NARROW = [...COLUMN_NARROW, 360, 240] as const;
+/** What a run's models (RunSwitcher) take of a title bar: its steps (`data-bar`) come that much sooner beside them. */
+export const BAR_RUN_ROOM = 260;
 /**
  * What the first pane's title bar gives the rail where the rail isn't docked and shown (header.css): the room left of
  * the window's buttons on macOS, and the rail's two buttons with their hairline.
  */
 export const BAR_RAIL_ROOM = { traffic: 160, plain: 80 } as const;
-export const COLUMN_SHORT = [600, 560, 360] as const;
+export const COLUMN_SHORT = [560, 360] as const;
 
 /** The steps `size` is within, as an attribute's words: 650 against [700, 640, 600] is "700 640". */
 export function columnSteps(size: number, steps: readonly number[]): string {

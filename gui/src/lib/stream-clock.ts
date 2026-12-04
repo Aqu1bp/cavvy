@@ -5,7 +5,7 @@
 // waits is on the same grid (alignAnimations): each one out of step with the others is a window drawn again.
 
 import { batch } from "solid-js";
-import { renderDetails } from "./render-error";
+import { reportProblem } from "./problems";
 
 /** How often. A word out sooner can't be seen; each step lays the column out, paints and draws the window. */
 export const STEP_MS = 50;
@@ -20,7 +20,10 @@ let last = -Infinity;
 
 function fire(now: number) {
     frame = 0;
-    last = now;
+    // When the step ran, not when its frame began: a frame started between two refreshes carries the time of the
+    // refresh before it, up to 17 ms back at 60 Hz. Counted from there, the next step was due at once, and ran again a
+    // refresh later with nothing to show: a second frame for the step, on some displays for every step.
+    last = performance.now();
     const fns = [...due];
     due.clear();
     try {
@@ -30,7 +33,7 @@ function fire(now: number) {
                 try {
                     fn(now);
                 } catch (e) {
-                    console.error(renderDetails(e));
+                    reportProblem(e, "Animation step");
                 }
             }
         });
@@ -75,6 +78,10 @@ export function alignAnimations() {
         // One's own unless it's on a pseudo-element: a turn drawn again starts many short ones, and this runs for each.
         for (const a of target.getAnimations(e.pseudoElement ? { subtree: true } : undefined)) {
             if ((a as CSSAnimation).animationName !== e.animationName || a.effect?.getComputedTiming().iterations !== Infinity) continue;
+            // One that starts paused (lib/loops.ts: the window can't be seen, say) is left alone: a start time set now
+            // would make it run, and take its play state from script for good, so the gate couldn't stop it again.
+            // The gate puts it on the grid when it runs.
+            if (a.playState === "paused") continue;
             // Not started yet, as a rule, when this is told: it's starting now.
             const at = a.startTime ?? document.timeline.currentTime;
             if (typeof at === "number") a.startTime = Math.floor(at / STEP_MS) * STEP_MS;

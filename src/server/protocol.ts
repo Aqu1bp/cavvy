@@ -17,6 +17,7 @@ export type { BackgroundTaskInfo } from "../backends/live/info";
 export type BackgroundStopResult = "stopped" | "timeout" | "failed" | "not_stoppable" | "unknown" | "ended";
 import type { McpApprovalInfo, McpListInfo, McpServerInfo, McpServerStatus } from "../mcp/info";
 import type { PluginListing, PluginScope } from "../plugins/info";
+import type { Scheme as ThemeScheme, ThemeEntry } from "../themes/format";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -47,7 +48,12 @@ export interface WireFile {
     data: string /* base64 */;
     /** Pasted into the box rather than a file. */
     pasted?: boolean;
+    /** Text brought back from the session's side chat (its answer, or part of it), not a file. */
+    from?: AttachedFrom;
 }
+
+/** Where attached text came from, when it isn't a file or the user's own paste. */
+export type AttachedFrom = "side-chat";
 
 /** What a prompt shows of an attached file: never its contents. */
 export interface FileChip {
@@ -56,6 +62,7 @@ export interface FileChip {
     size: number;
     lines?: number;
     pasted?: boolean;
+    from?: AttachedFrom;
 }
 
 export type PermissionModeId = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
@@ -69,6 +76,14 @@ export interface TrashedSessionSummary {
     cwd?: string;
     projectName?: string;
     deletedAt: number;
+    /** The server it was deleted on, for a window on the user's own computer (none: this machine's own). */
+    machine?: string;
+}
+
+/** What's deleted on the user's servers, and the servers that didn't say (not answering, or too old to list). */
+export interface ServersTrash {
+    rows: TrashedSessionSummary[];
+    silent: string[];
 }
 
 export const MODE_LABELS: Record<PermissionModeId, { label: string; description: string }> = {
@@ -78,9 +93,6 @@ export const MODE_LABELS: Record<PermissionModeId, { label: string; description:
     auto: { label: "Auto", description: "A reviewer model approves routine actions" },
     bypassPermissions: { label: "Bypass", description: "Run everything without asking (sandboxes only)" },
 };
-
-/** Auto mode on an agent CLI it has no reviewer for (Antigravity): what it does there. */
-export const AUTO_WITHOUT_REVIEWER = "No reviewer for this model: commands ask";
 
 // ---------------------------------------------------------------------------
 // Diffs
@@ -129,7 +141,10 @@ export interface TextBlock {
 export interface ThinkingBlock {
     t: "thinking";
     id: string;
+    /** Empty when `omitted`. */
     text: string;
+    /** Its text wasn't sent (a finished turn sent whole: it's read only opened): session.block has it. */
+    omitted?: true;
     startedAt?: number;
     durationMs?: number;
 }
@@ -214,6 +229,11 @@ export interface AgentRun {
     turnAfter?: string;
     /** From before the session was reopened: nothing of it runs. Only its call and result are known, unless a backend's turn ran it (then its steps are kept too). */
     replayed?: boolean;
+    /**
+     * Only what the list of sub-agents shows of it: its steps, its instructions and its report come with its turn
+     * (session.turns), or on their own (session.agent). A session sends all of them only for the turns it sends.
+     */
+    partial?: true;
 }
 
 export interface NoticeBlock extends NoticeData {
@@ -394,6 +414,8 @@ export interface TurnPrompt {
     images?: number;
     /** A hash of the images (session.promptImages has them): the same key, the same images. Turn ids aren't kept across a reopen. */
     imagesKey?: string;
+    /** Each image's width and height as shown (0, 0 when unknown): its place is kept while it's fetched. */
+    imageSizes?: [number, number][];
     files?: FileChip[];
     /** Started by a slash command (/init, /review, custom commands). */
     command?: boolean;
@@ -401,6 +423,11 @@ export interface TurnPrompt {
     scheduled?: string;
     /** Started by an event the agent asked to be woken for (a watched pull request, a monitor), not by the user. */
     wake?: boolean;
+    /**
+     * A wake that is the agent CLI's own turn, reporting on its background work (a command, a sub-agent, a monitor
+     * ended): the GUI shows no row for it, and `text` as a line of the turn's work.
+     */
+    background?: true;
     /** A wake that is a message from the agent in another session: who sent it (`text` is the message). */
     from?: { id: string; title: string };
     /** Position of the prompt in the session's messages, when it can be rewound to. */
@@ -423,6 +450,11 @@ export interface Turn {
     endedAt?: number;
     /** Before the last compaction: shown, but no longer in the model's context. */
     archived?: boolean;
+    /**
+     * Sent with its work folded (session.open's and session.turns' `fold`): its tools without what only their opened rows
+     * show (outputs, diffs past their first change, long inputs). session.turn has it whole, as its work is shown.
+     */
+    folded?: true;
     /** From a Claude Code or Codex session started elsewhere: shown, can't be rewound to. */
     imported?: boolean;
     /**
@@ -487,6 +519,8 @@ export interface QuestionInteraction {
     question: string;
     options: { label: string; description?: string }[];
     multi: boolean;
+    /** Images and files can go with the answer. */
+    attach?: boolean;
 }
 
 export interface PlanInteraction {
@@ -636,7 +670,8 @@ export type Interaction = (PermissionInteraction | QuestionInteraction | PlanInt
 
 export type InteractionResponse =
     | { kind: "permission"; choice: PermissionOption["id"]; feedback?: string }
-    | { kind: "question"; answers?: string[] }
+    /** `images`, `files`: what's attached to the answer, as session.send carries them (where the question takes them). */
+    | { kind: "question"; answers?: string[]; images?: { mediaType: string; data: string }[]; files?: WireFile[] }
     | { kind: "plan"; approved: boolean; mode?: PermissionModeId; feedback?: string }
     /** No value: declined. The value goes to the session's memory and nowhere else. */
     | { kind: "secret"; value?: string }
@@ -655,6 +690,9 @@ export interface ModelSummary {
     providerName?: string;
     id: string;
     name: string;
+    /** For an alias ("default"): the model the CLI listed it as, on account `resolvedFor` (ModelInfo). */
+    resolvedModel?: string;
+    resolvedFor?: string;
     contextWindow?: number;
     maxOutput?: number;
     pricing?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
@@ -665,6 +703,8 @@ export interface ModelSummary {
     effortLevels?: EffortLevel[];
     supportsFastMode?: boolean;
     deprecated?: boolean;
+    /** Its provider was removed or turned off: it can't run until another model is picked. */
+    unavailable?: true;
     /**
      * false: a message sent while it works can't join the running turn (its agent CLI takes none mid-turn), so it
      * waits for the turn's end, and nothing offers to steer. Missing: it can (Cavvy's own models, Claude Code, Codex).
@@ -734,6 +774,113 @@ export interface PlanLink {
 export type { McpApprovalInfo, McpListInfo, McpServerInfo, McpServerStatus };
 
 /**
+ * A task an agent suggested (SuggestTask / suggest_task), shown as a card the user starts or dismisses. Its id is the
+ * tool call's. pending: waiting for the user. starting: a window claimed it and is starting it (session.suggestion
+ * "claim"). started: a session took it. dismissed: the user set it aside (Restore puts it back to pending).
+ */
+export type SuggestionStatus = "pending" | "starting" | "started" | "dismissed";
+
+export interface SuggestionState {
+    id: string;
+    title: string;
+    /** The new session's first message, as the agent wrote it. Missing on older resolved ones (not sent). */
+    prompt?: string;
+    /** One sentence: what the agent saw, and where. */
+    why: string;
+    /** What the agent proposed for the new session; the card preselects it when the target machine has it. */
+    hint?: { model?: string; effort?: EffortLevel };
+    /** When it was suggested, ms. */
+    at: number;
+    state: SuggestionStatus;
+    /** Set once started. */
+    started?: SuggestionStarted;
+    /** The last Start that failed (it went back to pending): what to show. Cleared by the next claim. */
+    failed?: string;
+    /** starting: when it was claimed, ms. A minute on with no started or failed (its window gone), claim may take it over. */
+    claimedAt?: number;
+    /** Where its turn is (as Turn.pos), so a window can go to its card in turns it hasn't fetched. Missing from older servers. */
+    pos?: { seg: number; index: number };
+}
+
+/** Where a suggestion went. */
+export interface SuggestionStarted {
+    sessionId: string;
+    /** The machine it runs on, as the window that started it names it; none: the suggesting session's own. */
+    machine?: string;
+    title: string;
+    cwd: string;
+    worktree?: { path: string; branch: string };
+    at: number;
+    /** It started, but its first message wasn't sent (StartTaskResult.failed). */
+    problem?: string;
+}
+
+/** Where a session came from, when it was started from a suggestion: in its state, and its file. */
+export interface SuggestedBy {
+    /** `<suggesting session id>#<suggestion id>`: tasks.start's idempotency key. */
+    key: string;
+    /** The suggesting session's id. */
+    session: string;
+    /** Its title, when the task was started. */
+    title: string;
+    /** Its machine, as the starting window names it; none: the same machine as this session. */
+    machine?: string;
+}
+
+/** Start a suggested task: a session on this machine (the target), attributed to the user. */
+export interface StartTaskParams {
+    /** The folder, on this machine. */
+    cwd: string;
+    /** The session's title. */
+    title: string;
+    /** Its first message, sent as the user's. */
+    prompt: string;
+    /** "provider:model". */
+    model: string;
+    effort?: EffortLevel;
+    /** In a new managed worktree of the folder's repository, on an automatic branch `fix/<slug>` (`-2`, `-3` if taken). */
+    worktree?: boolean;
+    /** A managed worktree an earlier attempt made (StartTaskResult.worktree.path), to start in instead of making one. */
+    resume?: string;
+    origin: SuggestedBy;
+}
+
+/**
+ * Checks fail before anything is made, as an RpcError with one of these codes (needs_trust carries the folder):
+ * no_folder, needs_trust, model_unavailable, effort_unavailable, not_git, worktree_failed. Once the session is made:
+ * model_unavailable, send_failed, or blocked (a UserPromptSubmit hook refused the prompt; its reason is the message),
+ * and the session goes. `failed` is only for failures after something was kept: the worktree (resume it), or the
+ * session too (open it).
+ */
+export type StartTaskCode = "no_folder" | "needs_trust" | "model_unavailable" | "effort_unavailable" | "not_git" | "worktree_failed" | "send_failed" | "blocked";
+
+export interface StartTaskResult {
+    sessionId?: string;
+    title: string;
+    cwd: string;
+    worktree?: { path: string; branch: string };
+    /** A session from an earlier call with the same origin key: nothing new was made. */
+    existing?: true;
+    failed?: { message: string; code?: StartTaskCode | string; folder?: string };
+}
+
+/**
+ * session.suggestion's actions. claim: pending → starting, refused (RpcError) unless pending or a claim a minute old
+ * with no word since (claimedAt: a repeat tasks.start on the same machine finds the session it made) ("not_pending"), or while
+ * another Cavvy process (a terminal) holds the session ("held": "Close this session in the terminal to start it.").
+ * started / failed: after tasks.start (failed goes back to pending, with the message); with the claim's claimedAt (send it), refused
+ * ("superseded") when another window has taken the claim over since; once one has, only a matching claimedAt is taken. Each machine finds only its own earlier start: a
+ * start taken over onto another machine can make a second session. dismissed: from pending.
+ * pending: Restore, from dismissed.
+ */
+export type SuggestionAction =
+    | { action: "claim" }
+    | { action: "started"; started: SuggestionStarted; claimedAt?: number }
+    | { action: "failed"; message: string; claimedAt?: number }
+    | { action: "dismissed" }
+    | { action: "pending" };
+
+/**
  * A queued message: "steer" joins the running turn at its next step, "queue" waits for it to end,
  * "turn" must wait (images, files, commands), "held" waits for the user: it came back after a restart, or the
  * session's CLI account was removed (queuedWhy says so; picking an account sends it).
@@ -794,6 +941,13 @@ export interface WorkingIn {
     branch?: string;
     /** Its commit, when it's on none (detached HEAD). */
     head?: string;
+    /**
+     * SessionState.workedIn: the session made it on a branch of its own from the main branch (worktree-owners.ts) and
+     * no turn of its recorded what it changed there (a session from before turns did): that branch stands for its work,
+     * counted whole against the main branch. Unset once a turn has: then it's what its turns changed there, like
+     * anywhere else. Left out by older servers.
+     */
+    owned?: true;
 }
 
 export interface SessionState {
@@ -815,7 +969,21 @@ export interface SessionState {
     branch?: string;
     /** The other worktree of the session's repository the agent works in now; unset while it works in the session's own folder. */
     workingIn?: WorkingIn;
+    /**
+     * The other worktree the session's latest work is in (TurnSnapshots.workedIn), when its last turn that changed
+     * anything changed it there and not in its own folder, unless the agent works in another one (workingIn): the
+     * header names it, with what the session changed there.
+     */
+    workedIn?: WorkingIn;
+    /**
+     * The session's own folder is a worktree it made on a branch of its own (a new chat's own worktree) and none of its
+     * turns has ended yet: that branch's Branch view stands for its work, and is what the title bar, the side panel and
+     * the diff reader count. Unset once a turn has ended: they count This session, as in any folder.
+     */
+    ownBranch?: true;
     model?: ModelSummary;
+    /** The model id the CLI said it served for the model (an alias's resolution, on the session's account); unset until its first usage. */
+    servedModel?: string;
     mode: PermissionModeId;
     bypassAllowed: boolean;
     effort?: EffortLevel;
@@ -850,6 +1018,8 @@ export interface SessionState {
     mcp: McpStatus[];
     /** Files this session's edit tools changed (the Changes panel). */
     filesChanged: number;
+    /** Counts each edit its tools made, to a file already changed too: what shows the changes reads again on it. Not sent by older servers. */
+    edits?: number;
     /** Background shells started by the agent. */
     shells: { id: string; command: string; running: boolean; exitCode: number | null; startedAt: number; /** Started by Monitor: its lines wake the agent. */ monitor?: { description: string; events: number; expiresAt: number } }[];
     /** What the agent is watching in the background (pull requests): each wakes it when there's news. */
@@ -862,8 +1032,16 @@ export interface SessionState {
     backgroundTasks?: BackgroundTaskInfo[];
     plan?: PlanRef;
     planLinks?: PlanLink[];
+    /** Tasks its agent suggested, oldest first (none rewound away). */
+    suggestions?: SuggestionState[];
+    /** Started from another session's suggestion. */
+    suggestedBy?: SuggestedBy;
     /** Forked from this session (its title then). */
     forkOf?: { id: string; title: string };
+    /** Its side chat, while one is open (session.sideChat), and whether it's working or waiting on the user. */
+    sideChat?: { id: string; status?: SessionStatus };
+    /** A side chat's: the session it's about. Never listed with the sessions. */
+    sideOf?: string;
     /** The names of the secrets the user gave this session (never their values). */
     secrets: string[];
     /** Its schedules (/loop, cron jobs, the resume after a usage limit), soonest first as the server keeps them. */
@@ -877,16 +1055,55 @@ export interface SessionSnapshot {
     turns: Turn[];
     agents: AgentRun[];
     seq: number;
+    /** Whose `seq` it is: the session as the server has it read in now (session.open's `since`). */
+    epoch?: string;
     /** Turns before these that weren't sent (session.open's `last`): session.turns has them. */
     earlier?: number;
+    /** Sub-agents not sent (finished, of those turns): session.agentList has them. */
+    agentsMore?: AgentsMore;
+    /** A fork still being made (session.fork's `soon`): how it will look. Not watched: session.open it. */
+    making?: true;
+}
+
+/**
+ * What a window that had the session open missed while its connection was down (session.open's `since`): the ops
+ * after its `seq`, in order, and the `seq` they come to. In place of a snapshot when they're all still to be had.
+ */
+export interface SessionResumed {
+    resumed: true;
+    seq: number;
+    ops: SessionOp[];
+}
+
+/** How many of its sub-agents a window hasn't been sent, and how many of those failed (its Finished fold counts them). */
+export interface AgentsMore {
+    count: number;
+    failed: number;
 }
 
 /** Turns before one a window has (session.turns), as they are when sent: later ops apply to them too. */
+/** Where Find found a query in a turn (session.find): the turn, the part ("prompt", or a block's id), which match in it, and where the turn is. */
+export interface SessionFindMatch {
+    turnId: string;
+    part: string;
+    n: number;
+    pos?: { seg: number; index: number };
+    /** In the turns the window holds a gap for (SessionView.gap), after its turn `after`: not before the window's first. */
+    gap?: true;
+}
+
 export interface SessionTurnsPage {
     turns: Turn[];
     /** Turns before these, still not sent. */
     earlier: number;
+    /**
+     * Turns between the last of these and `before` not sent (`upTo` kept to a page around the one asked for): the
+     * window has a gap there, filled a page at a time (`after`).
+     */
+    skipped?: number;
     seq: number;
+    /** The sub-agents of these turns, whole (the window had only what its list shows of them: AgentRun.partial). */
+    agents?: AgentRun[];
 }
 
 /** A change to a session's timeline or state. Applied identically on both sides (applyOp). */
@@ -900,7 +1117,8 @@ export type SessionOp =
     | { op: "block.patch"; turnId: string; blockId: string; patch: Partial<Block>; parent?: string }
     | { op: "block.remove"; turnId: string; blockId: string }
     | { op: "append"; turnId: string; blockId: string; field: "text" | "progress" | "output"; text: string }
-    | { op: "reset"; turns: Turn[]; agents?: AgentRun[] }
+    /** `earlier`: turns before these that weren't sent (session.turns has them), as a long session opens. */
+    | { op: "reset"; turns: Turn[]; agents?: AgentRun[]; earlier?: number; agentsMore?: AgentsMore }
     /** A sub-agent started (or replaced, with the same id). */
     | { op: "agent"; agent: AgentRun }
     | { op: "agent.patch"; id: string; patch: Partial<Omit<AgentRun, "id" | "blocks">> }
@@ -929,17 +1147,31 @@ export interface SessionSummary {
     archived: boolean;
     /** Set aside: done with for now, listed apart from the sessions still in play. */
     settled: boolean;
+    /** Snoozed: out of the list until then (or until it needs you), under Snoozed. */
+    snoozedUntil?: number;
+    /** Its last turn didn't finish: stopped, or cut off when Cavvy quit or stopped while it worked. */
+    stopped?: true;
+    /** It woke from a snooze and hasn't been opened since. */
+    woke?: true;
+    /** Never settled by itself (Settings → General, "Settle idle sessions after"). */
+    neverSettle?: true;
     /** The model it last used ("provider:id"). */
     model?: string;
     /** Loaded in the server right now. */
     live: boolean;
+    /** The folder it was started from, when that isn't its own: Cavvy made it a worktree there. Listed under that project. */
+    from?: string;
     /** Started with other models from one prompt (runs.start). */
     run?: RunMember;
+    /** Suggested tasks waiting for the user (pending); set for loaded sessions only. */
+    suggested?: number;
     /**
      * The server it runs on; none: the user's own computer. Never sent: a window that lists every machine's sessions
      * sets it, from where it heard of each (gui/src/components/OtherMachines.tsx).
      */
     machine?: string;
+    /** Never sent: the row a window shows for a fork it shows before it's made (gui/src/state/app.ts forkSession). */
+    making?: true;
 }
 
 export type RunOutcome = "working" | "done" | "stopped";
@@ -953,6 +1185,8 @@ export interface RunMember {
     cwd: string;
     model: string;
     modelName: string;
+    /** Its place among the run's models, from 0, in the order they were sent to: the same however its sessions are listed. */
+    order?: number;
     /** Latest result, kept when the session unloads or the server restarts. */
     outcome?: RunOutcome;
 }
@@ -1031,6 +1265,8 @@ export interface SessionSearchHit {
     match?: [number, number];
     /** When the matched message's turn started, or the session's last change when that isn't known. */
     at: number;
+    /** The server it's on, when it isn't the machine that was asked (a search on the user's computer looks on its servers too). */
+    machine?: string;
 }
 
 /**
@@ -1058,6 +1294,8 @@ export interface SessionSearchResult {
     partial: boolean;
     /** A newer search from the same window replaced this one; its hits are dropped. */
     stale?: boolean;
+    /** These are this machine's own: its servers hadn't answered yet. Asked again with `rest`, theirs come with them. */
+    pending?: boolean;
 }
 
 export interface ProjectInfo {
@@ -1071,6 +1309,10 @@ export interface ProjectInfo {
     askTrust?: boolean;
     branch?: string;
     git: boolean;
+    /** A new session here can have a worktree of its own (session.create's `worktree`). An older server doesn't say. */
+    ownWorktree?: true;
+    /** The mode a session made here starts in when none is asked for (projects.inspect and projects.trust say; an older server doesn't). */
+    startMode?: PermissionModeId;
     openedAt?: number;
 }
 
@@ -1104,10 +1346,12 @@ export interface WorktreeAgent {
 export interface SessionWorktreeInfo extends WorktreeInfo {
     /** The running sub-agents of the sessions loaded in the server that work in it. */
     agents?: WorktreeAgent[];
-    /** What `ahead` counts from: the branch the Branch view compares with by default. */
+    /** What `ahead` and `behind` count from: the branch the Branch view compares with by default. */
     base?: string;
     /** Commits on its HEAD that `base` doesn't have. */
     ahead?: number;
+    /** Commits on `base` that its HEAD doesn't have. */
+    behind?: number;
     /** When its HEAD commit was made (ms since the epoch). */
     committedAt?: number;
 }
@@ -1211,6 +1455,11 @@ export interface ArchiveOffer {
     removable: boolean;
     /** Why the worktree would be kept. */
     reason?: string;
+    /**
+     * Nothing in it would be lost (no changes, no commits, no ignored files, still at its base), Cavvy made it, and the
+     * `worktree.cleanup` setting is "auto": archiving removes it, and its branch, without asking (session.archive's `unused`).
+     */
+    unused?: true;
 }
 
 export type ArchiveResult =
@@ -1231,6 +1480,8 @@ export interface AccountInfo {
     plan?: string;
     /** Signed in with an API key: usage is billed to that key, so there's no plan to show. */
     apiKey?: boolean;
+    /** Not signed in, but usable on its free models (OpenCode): offered a sign-in all the same. */
+    free?: boolean;
     /** A Cavvy-made account's folder keeps some entries of its own instead of linking Default's. */
     sharing?: string;
 }
@@ -1253,18 +1504,57 @@ export interface ProviderInfo {
         accounts?: AccountInfo[];
         defaultAccount?: string;
         installed: boolean;
+        /** The program it runs (its saved path, else the one on PATH): an instance without a path of its own runs it too. */
+        path?: string;
         /** The CLI's own sign-in command, for when it isn't signed in. */
         signIn: string;
         install: string;
+        /** Settings can install it, in a terminal (CliInfo.installCommand). */
+        installable?: boolean;
+        /** Its install by sync is running there now, or failed with this. */
+        installing?: boolean;
+        installError?: string;
         /** What the plan is called in buttons ("Claude subscription", "ChatGPT plan"). */
         plan: string;
         /** It can have accounts besides Default (false: an ACP agent, with its own sign-in only). */
         multiAccount?: boolean;
         /** It reports plan limits (false: there's no plan row to show). */
         planLimits?: boolean;
-        /** Auto mode has no reviewer for it: commands ask (AUTO_WITHOUT_REVIEWER). */
-        autoAsks?: boolean;
+        /** The environment variables it's started with. A secret's value is never sent: only that it's set. */
+        env?: AgentEnvVar[];
+        /** Its named instances (src/providers/instances.ts), each a provider of its own in the model picker. */
+        instances?: AgentInstanceInfo[];
     };
+}
+
+/** A named instance of an agent CLI: "Claude Code · OpenRouter". */
+export interface AgentInstanceInfo {
+    /** Its provider id (claude-code@openrouter). */
+    id: string;
+    /** Its own name ("OpenRouter"). */
+    name: string;
+    path?: string;
+    args?: string[];
+    env: AgentEnvVar[];
+    /** Model ids offered besides the ones the CLI lists. */
+    models?: string[];
+}
+
+/** What a named instance is set up with, as Settings sends it. */
+export interface AgentInstanceInput {
+    name: string;
+    path?: string;
+    args?: string[];
+    env?: AgentEnvVar[];
+    models?: string[];
+}
+
+/** An environment variable an agent CLI is started with (src/providers/agent-env.ts). */
+export interface AgentEnvVar {
+    name: string;
+    /** Left out for a secret: the saved value stays when it's saved again without one. */
+    value?: string;
+    secret?: boolean;
 }
 
 export interface ProviderModels {
@@ -1300,13 +1590,34 @@ export interface LimitWindow {
     usedPercent?: number;
     /** When it resets (ms since the epoch), when known. */
     resetsAt?: number;
+    /** At its limit (true), said not to be (false), or not said (then a full window is taken to be). */
     reached?: boolean;
+    /** When this window was last reported (ms), when it's older than the plan's report (`at`): kept from an earlier one. */
+    at?: number;
     /**
-     * Only on a window of another metered limit than the plan's own (a Codex model's): whether
-     * that limit's credits carry turns past it (PlanLimits.credits is the plan's own). False
-     * stops there, whatever the plan's credits.
+     * Only for a window that counts some models: Claude Code's (Weekly Fable, Opus, Sonnet), the family it covers, a
+     * word of their model ids ("fable"); Antigravity's, its model group's name ("Gemini"). Reached, it stops those
+     * models, not the plan (plan-meter.ts covers).
+     */
+    scope?: string;
+    /** The ids of the models a window of some models counts, when the CLI lists them (Antigravity's groups): exactly those. */
+    models?: string[];
+    /**
+     * Whether this window's limit is carried past by credits, as the report that named it said:
+     * a Codex model's metered limit, a Claude Code rejection's window (PlanLimits.credits is the
+     * plan's latest verdict). False stops there, whatever the plan's credits.
      */
     credits?: boolean;
+}
+
+/** The model an agent CLI last served an alias as ("default" → "claude-opus-5-5"), on an account. */
+export interface ServedModel {
+    provider: string;
+    accountId: string;
+    /** The model id asked for (an alias). */
+    model: string;
+    /** The model id the CLI said it served. */
+    served: string;
 }
 
 /** Where the user's plan stands with an agent CLI (Claude Code, Codex): per account, not per session. */
@@ -1335,7 +1646,8 @@ export interface PlanLimits {
  * view of which still are) is another limit's that has none.
  */
 export function usingCredits(l: PlanLimits, reached: boolean, reachedNow: (i: number) => boolean = (i) => Boolean(l.windows[i]?.reached)): boolean {
-    return reached && l.credits === true && !l.windows.some((w, i) => w.credits === false && reachedNow(i));
+    // A window of some models (Fable's: scope) says only for those models (plan-meter.ts).
+    return reached && l.credits === true && !l.windows.some((w, i) => w.credits === false && !w.scope && reachedNow(i));
 }
 
 /** The ranges the Usage view offers, in days. */
@@ -1350,6 +1662,11 @@ export interface UsageRow {
     model: string;
     /** On a subscription (an agent CLI on its plan): the cost is what the API would have charged. */
     plan: boolean;
+    /**
+     * Its maker doesn't sell it by the token (Codex's own reviewer), so there is no price to find for it: its row says
+     * so, and it isn't among the models whose price is still to come.
+     */
+    unlisted?: boolean;
     sessions: number;
     inputTokens: number;
     outputTokens: number;
@@ -1365,7 +1682,8 @@ export interface UsageRow {
     estimated?: boolean;
 }
 
-export type UsageSource = "claude-code" | "codex" | "api";
+/** Whose usage: Claude Code's or Codex's own records, another sign-in CLI on its plan ("plans": Antigravity, Grok, OpenCode), or a key's. */
+export type UsageSource = "claude-code" | "codex" | "plans" | "api";
 export interface UsageCostTypes { input: number; cacheRead: number; cacheWrite: number; output: number; unallocated: number }
 export interface UsageTotals {
     inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;
@@ -1405,6 +1723,14 @@ export interface UsageSummary {
     approxPriced?: number;
     /** Why not everything was read (too many sessions, too much to read in time). */
     truncated?: string;
+    /** Who each CLI account is signed in as, where its CLI has said (`source:accountId` to an email): the same one on two machines is one account. */
+    who?: Record<string, string>;
+    /** What each CLI account is shown as, where it isn't one the window can name itself (`source:accountId` to a name): one the user added, or another machine's ("Work on box"). */
+    names?: Record<string, string>;
+    /** Servers whose usage isn't in this: not connected, or no answer. The rest of the user's machines are counted (usage-machines.ts). */
+    uncounted?: string[];
+    /** Servers still being asked: this is this computer's own so far. Asked again with `rest`, theirs are added. */
+    waiting?: string[];
 }
 
 /** A commit on main the installed desktop app doesn't have yet. */
@@ -1413,7 +1739,7 @@ export interface AppUpdateChange {
     subject: string;
 }
 
-/** Whether the desktop app, built from a checkout (scripts/update-desktop.ts), is behind origin/main, and its update if one is running. */
+/** Whether the desktop app is behind: a checkout's build behind origin/main, or a downloaded one behind the latest release; and its update if one is running. */
 export interface AppUpdateInfo {
     /** Why this copy can't update itself (not the installed desktop app, no record of the checkout it came from); nothing else is set. */
     unavailable?: string;
@@ -1430,8 +1756,22 @@ export interface AppUpdateInfo {
     note?: string;
     checkedAt?: number;
     checking: boolean;
-    /** An update running: since when, and the last line it printed. `restarting`: built and installed, Cavvy restarts next. */
-    updating?: { startedAt: number; line: string; restarting: boolean };
+    /**
+     * An update running: since when, and the last line it printed. `restarting`: built and installed, Cavvy restarts
+     * next. `progress`: a downloaded app's download, 0–1, while it comes.
+     */
+    updating?: { startedAt: number; line: string; restarting: boolean; progress?: number };
+    /**
+     * A downloaded Cavvy (a release build): it updates to Cavvy's latest release, not from main. `installed` and
+     * `latest` are then versions, and `changes` is empty.
+     */
+    release?: boolean;
+    /** The latest release's notes, when it's newer. */
+    notes?: string;
+    /** The latest release needs a newer macOS than this Mac's: the version it needs. */
+    needsSystem?: string;
+    /** The latest release is downloaded and checked: restarting Cavvy puts it in place. */
+    ready?: boolean;
     /** The last check failed (couldn't fetch main, say): the rest is as of the fetch before. */
     error?: string;
     /** The last update failed, or installed without the app restarting: what happened. Cleared when one starts. */
@@ -1443,26 +1783,47 @@ export interface AppUpdateInfo {
 export interface RewindTargetInfo {
     index: number;
     text: string;
-    /** Files Cavvy's own tools changed answering it. */
+    /** Files changed answering it: by anything (`whole`), or by Cavvy's own tools. */
     files: number;
     tracked: boolean;
+    /** Everything that changed files answering it is covered, shell commands and agent backends included. */
+    whole?: boolean;
     /** From before this session was forked: files changed then are restored from the original session, not here. */
     forked?: boolean;
     /** Agent backends that answered it (Claude Code, Codex): what they changed isn't tracked, so it isn't in `files`. */
     backends?: string[];
+    /** When it was sent, where its turn is one the server has (the window's, and those read since). */
+    at?: number;
 }
 
 export interface RewindPlanInfo {
     index: number;
     /** Passed back to session.rewind, which restores exactly this plan (or refuses if the conversation moved on). */
     planId: string;
-    restore: { path: string; action: "write" | "delete"; outside: boolean }[];
+    /** create: it was deleted since, so it's made again. `outside`: changed outside Cavvy, and restoring it can't be undone. */
+    restore: { path: string; action: "write" | "delete" | "create"; outside: boolean }[];
+    /** Files restored too that aren't listed in `restore` (a long list is cut). */
+    more?: number;
     skipped: { path: string; reason: string }[];
     tracked: boolean;
+    /** Every file changed since then is in `restore`, whoever changed it (shell commands, agent backends). */
+    whole?: boolean;
+    /** Why only Cavvy's own edits can be restored, where everything could have been (another session working in the folder, say). */
+    refused?: string;
     /** From before the fork: `restore` has only what this session changed since. */
     forked?: boolean;
-    /** Agent backends that answered since then: their changes to files aren't in `restore`, and rewinding leaves them. */
+    /** Agent backends that answered since then: their changes to files aren't in `restore` (unless `whole`), and rewinding leaves them. */
     backends?: string[];
+}
+
+export interface RewindResult {
+    restored: string[];
+    failed: { path: string; error: string }[];
+    text: string;
+    images?: { mediaType: string; data: string }[];
+    files?: WireFile[];
+    /** Passed to session.rewindUndo to put the restored files back as they were. */
+    undo?: string;
 }
 
 export interface ChangesInfo {
@@ -1472,8 +1833,23 @@ export interface ChangesInfo {
     tracked: boolean;
 }
 
-/** Uncommitted: the working tree against HEAD. Branch: against where this branch left its base. */
-export type GitScope = "uncommitted" | "branch" | "last-turn" | "turn";
+/**
+ * Uncommitted: the working tree against HEAD. Branch: against where this branch left its base. Commit: one commit against its (first) parent.
+ * Session: what the session's finished turns wrote in its own folder, as recorded: their own answers combined in order
+ * (older servers refuse it).
+ */
+export type GitScope = "uncommitted" | "branch" | "commit" | "last-turn" | "turn" | "session";
+
+/** A commit, as the review pane lists them (newest first). Subject and author are redacted. */
+export interface GitLogEntry {
+    sha: string;
+    subject: string;
+    author: string;
+    /** Committed, in ms. */
+    time: number;
+    /** How many parents: 0 a root commit, 2 or more a merge (shown against its first). */
+    parents: number;
+}
 
 export interface GitFileDiff extends FileDiff {
     /** What git would call it. Renames are exact ones (the same content under a new name). */
@@ -1488,21 +1864,47 @@ export interface GitFileDiff extends FileDiff {
     filter?: string;
     /** `path` hides a registered value: send this instead of it to act on the file. */
     pathToken?: string;
+    /** Lines in the new side, when there are hunks: whether there's more of the file after the last one. */
+    lines?: number;
+    /** Left out of a reply cut short (session.gitChanges' `lines`): where its first change is in the new side. */
+    at?: number;
+    /**
+     * A session's or a turn's file: the folder no longer has it as the session left it. "changed": what's there is
+     * something else (changed since, discarded, or on a branch the folder has left); "gone": nothing is there. An
+     * exact comparison of the two versions: it says nothing of whose any line is.
+     */
+    since?: "changed" | "gone";
+    /**
+     * The file's changes kept apart rather than drawn as one: `hunks` is each piece's hunks one after the other, and
+     * the file's counts are the pieces' sums. In the session's view, each as its turns recorded it, where something
+     * else changed the file between them on or beside their lines (`between`); and work a turn committed on a branch
+     * the folder then left, beside what it left in the folder.
+     */
+    pieces?: { label: string; hunks: number; added: number; removed: number; note?: string }[];
+    between?: boolean;
 }
 
 /** What git says changed in a session's folder, whoever changed it. */
 export interface GitChangesInfo extends ChangesInfo {
     files: GitFileDiff[];
+    /** Asked with `names` (server-side only): every changed path, a moved file's old one too, uncapped and unread. */
+    allNames?: string[];
     /** false: not a Git repository (or Git can't read it); `reason` says why. */
     repo: boolean;
     reason?: string;
     scope: GitScope;
-    turns?: { id: number; prompt: string; startedAt: number; endedAt?: number }[];
+    /**
+     * The session's recorded turns, oldest first. For another worktree: those that changed files there, each with its
+     * number in the session (`n`); left out by older servers.
+     */
+    turns?: { id: number; prompt: string; startedAt: number; endedAt?: number; n?: number }[];
     turnId?: number;
     /** Both snapshot trees were available for comparison; an empty diff is authoritative. */
     snapshotAvailable?: boolean;
     incomplete?: boolean;
     notes?: string[];
+    /** Short disclosure when external Git history (merges, pulls, rebases, branch switches, resets) was excluded. */
+    setAside?: string;
     /** `branchToken`: the branch's name hides a registered value; send it (GitCommitHead) instead of the name. */
     head?: { branch?: string; sha?: string; branchToken?: string };
     /** Branch scope: the base branch and the commit this branch left it at. */
@@ -1519,6 +1921,15 @@ export interface GitChangesInfo extends ChangesInfo {
     moreAtLeast?: boolean;
     /** A turn's: the other worktrees of the repository it worked in (TurnPlace), as they were when it ended. */
     places?: TurnPlace[];
+    /** A turn's: who else in this app worked in the session's own folder while it ran: some of its files may be theirs. */
+    others?: TurnOther[];
+    /** Commit scope: the commit shown. */
+    commit?: GitLogEntry;
+    /**
+     * The session's own folder's answers: whether the "session" scope has something to show (a recorded turn has
+     * finished). Left out by older servers, which refuse that scope: the app then doesn't offer it.
+     */
+    sessionShown?: boolean;
 }
 
 /**
@@ -1529,16 +1940,71 @@ export interface GitChangesInfo extends ChangesInfo {
 export interface TurnPlace {
     /** The worktree's folder, as `git worktree list` gives it. */
     path: string;
+    /** It's the repository's main checkout, not a worktree added to it. */
+    main?: true;
     branch?: string;
     /** The branch it's compared with. */
     base?: string;
     files?: number;
     added?: number;
     removed?: number;
-    /** Commits on it since it left the base. */
+    /** Commits on it since it left the base, or (with `from`) since the turn began. */
     commits?: number;
     /** The files with the most lines changed, the most first. `pathToken`: the name hides a registered value (GitFileDiff.pathToken). */
     top?: { path: string; change: "added" | "modified" | "deleted"; added: number; removed: number; pathToken?: string }[];
+    /**
+     * A worktree that was there before the turn: the commit its HEAD was at as the turn began. Its counts are of what
+     * changed since then in the turn's files only, not of its whole branch (`base` is unset then).
+     */
+    from?: string;
+    /** With `from`: the turn's files there (relative to it), for its review to show just them. Kept on the server: never sent. */
+    paths?: string[];
+    /**
+     * With `from`: each of those files as it was when the turn began (`o`) and as the turn left it (`n`), [mode, blob],
+     * kept in the session's store: its review shows them so, whatever later turns do there. Kept on the server: never sent.
+     */
+    frozen?: Record<string, { o?: [string, string]; n?: [string, string]; f?: string }>;
+    /**
+     * With `from`, where HEAD was moved there during the turn: the files the session's earlier turns left there that
+     * the turn didn't change itself, each as it was when the turn ended (`n`, none when it's gone): as a move left it (a
+     * switch away from the branch it was committed on took it out of the folder), or as it was. For the session's view
+     * there, and for the turn after to start from. Not the turn's work: its own counts and review leave them out.
+     * Kept on the server: never sent.
+     */
+    moved?: Record<string, { n?: [string, string] }>;
+    /** With `from`: the turn's renamed files there, each to the path it had before. Kept on the server: never sent. */
+    renamed?: Record<string, string>;
+    /**
+     * Who else in this app worked there while the turn ran (another session, or a sub-agent of one), where what the turn
+     * did there can't be told from what they did (it ran a command there): some of its files may be theirs.
+     */
+    others?: TurnOther[];
+    /** Short disclosure when external Git history in this worktree was excluded. */
+    setAside?: string;
+    /** Warnings for this worktree (e.g. three-way baseline conflicts or ambiguous resets). */
+    notes?: string[];
+    /** Where the worktree's HEAD reflog began as the turn began: for exact span slicing. Kept on the server: never sent. */
+    startMark?: { gitDir: string; size: number };
+    /** Where the worktree's HEAD reflog ended as the turn ended: for exact span slicing. Kept on the server: never sent. */
+    endMark?: { gitDir: string; size: number };
+    /** Recorded reset mode decisions (`base:theirs` -> apply/skip/ambiguous). Kept on the server: never sent. */
+    resets?: Record<string, "apply" | "skip" | "ambiguous">;
+}
+
+/**
+ * Who else wrote in a folder while a turn ran: `who`, the ones whose writes there can't be told from the turn's (they
+ * ran commands); `files`, the files the others' edits named there (absolute), which are theirs.
+ */
+export interface OthersIn {
+    who: TurnOther[];
+    files: string[];
+}
+
+/** Another session of this app, or one of its sub-agents (`agentId`), as it was named then. */
+export interface TurnOther {
+    sessionId: string;
+    agentId?: string;
+    label: string;
 }
 
 /** A confirmation snapshot; the server rechecks the destination and HEAD before publishing. */
@@ -1562,6 +2028,60 @@ export interface GitPublishInfo {
     body: string;
     compareUrl?: string;
     pr?: GitPrInfo;
+}
+/** A branch against its upstream, from what was last fetched (GitSyncInfo is read without the network). */
+export interface GitSyncInfo {
+    detached: boolean;
+    branch?: string;
+    /** "origin/main"; unset when the branch has none. */
+    upstream?: string;
+    ahead?: number;
+    behind?: number;
+    /** The upstream's branch was deleted on the remote. */
+    gone?: boolean;
+}
+export interface GitPullResult {
+    /** current: nothing to pull; pulled: fast-forwarded by `pulled` commits; diverged: commits on both sides, nothing changed. */
+    result: "current" | "pulled" | "diverged";
+    branch: string;
+    upstream: string;
+    ahead: number;
+    behind: number;
+    pulled?: number;
+}
+export interface GitBranchEntry {
+    /** Local: "feature"; remote: "origin/feature". */
+    name: string;
+    upstream?: string;
+    /** Last commit, ms. */
+    at?: number;
+    /** Checked out in this other worktree. */
+    worktree?: string;
+    /** That worktree's folder is gone (git lists it as prunable): git.switch removes the worktree, then switches. */
+    worktreeGone?: true;
+}
+export interface GitBranchList {
+    current?: string;
+    local: GitBranchEntry[];
+    remote: GitBranchEntry[];
+    /** A new branch's name from the session's title (with the branch prefix), when no branch has it. */
+    suggested?: string;
+}
+/** A repository's open pull requests (git.pullRequests). */
+export interface GitPrListInfo {
+    /** "owner/name" on github.com. */
+    repo: string;
+    prs: { number: number; title: string; branch: string; author: string; draft: boolean; fork: boolean; updatedAt?: number }[];
+}
+/** A pull request checked out in a worktree for a new session (git.prWorktree). */
+export interface GitPrWorktree {
+    path: string;
+    branch: string;
+    /** A worktree was already on that branch: it's used as it is. */
+    reused?: boolean;
+    /** The branch was there already (not checked out): it got a worktree, unchanged. */
+    existing?: boolean;
+    pr: { number: number; title: string; url: string; state: string };
 }
 export interface GitPublishRequest {
     fingerprint: string;
@@ -1604,13 +2124,29 @@ export interface GitCommitInfo {
     branch?: string;
 }
 
+export interface GitPrTextInfo {
+    title: string;
+    body: string;
+    model: string;
+}
+
+export interface GitBranchNameInfo {
+    branch: string;
+    model: string;
+}
+
 export interface GitCommitMessageInfo {
     message: string;
     model: string;
 }
 
+/** The settings that hold a model: reset to unset when what they name is removed. */
+export type ModelSettingName = "model" | "smallModel" | "reviewModel";
+
 export interface GuiSettings {
     model?: string;
+    /** What a new session starts on when `model` is unset, or names something that can't run now (read-only). */
+    autoModel?: string;
     smallModel?: string;
     /** The auto-mode reviewer. Unset: Claude Sonnet 5.5 with an Anthropic key, else the session's model. */
     reviewModel?: string;
@@ -1618,6 +2154,8 @@ export interface GuiSettings {
     fastMode?: boolean;
     defaultMode?: PermissionModeId;
     showThinking?: boolean;
+    /** Agents suggest tasks as cards (false turns it off; true, the default, is stored as unset). */
+    suggestTasks?: boolean;
     autoCompact?: boolean;
     /** Compact long conversations left idle (true, the default: one-hour caches; "always": five-minute ones too). */
     idleCompaction?: boolean | "always";
@@ -1635,7 +2173,55 @@ export interface GuiSettings {
     followUpBehavior?: FollowUpMode;
     /** "Open files with": an id from the server's editor list (src/server/editors.ts). */
     editor?: string;
+    /** Sessions idle this many days are settled by themselves: 0 (off), 1, 3, 7 (the default) or 14. */
+    autoSettleDays?: number;
+    /** Keep the computer from idling to sleep while sessions work (default true). */
+    keepAwake?: boolean;
+    /** Set when keeping it awake can't work on this computer (nothing to run, not installed, or refused). */
+    keepAwakeUnavailable?: boolean;
 }
+
+/**
+ * A line Search in project found: its number (1-based) and the line, cut to a part around its first match when it's
+ * long (`from`: the characters cut off its start), with where the matches are in that part (UTF-16 offsets).
+ */
+export interface SearchHit {
+    line: number;
+    preview: { text: string; ranges: [number, number][]; from?: number };
+}
+
+/** A file's hits, in line order; `more`: it has more than were sent. */
+export interface SearchFileHits {
+    path: string;
+    hits: SearchHit[];
+    more?: boolean;
+}
+
+/**
+ * What Search in project found, by file (paths relative to the session's folder). `truncated`: it stopped at the cap
+ * (or, the scan, at its most files); `timedOut`: at its time limit. `via`: ripgrep, git grep or Cavvy's own scan.
+ * `skippedLarge`: files the scan didn't read for their size. `cancelled`: a newer search (or fs.searchCancel) stopped it.
+ */
+export interface ProjectSearchResult {
+    files: SearchFileHits[];
+    matches: number;
+    truncated: boolean;
+    via: "rg" | "git" | "js";
+    timedOut?: boolean;
+    skippedLarge?: number;
+    cancelled?: boolean;
+}
+
+/**
+ * A file of the session's, for the file viewer. `path`: absolute, as named; `rel`: from the session's folder. Text
+ * comes whole up to a cap (`large` past it), an image as its bytes, anything else that isn't text as `binary`.
+ */
+export type FileContent = { path: string; rel: string; size: number } & (
+    | { kind: "text"; text: string }
+    | { kind: "image"; mediaType: string; data: string }
+    | { kind: "binary" }
+    | { kind: "large" }
+);
 
 /** An editor Cavvy knows, and whether it's on this machine (the server's). */
 export interface EditorInfo {
@@ -1719,6 +2305,8 @@ export interface BrowserState {
     error?: string;
     tabs: BrowserTabInfo[];
     active?: number;
+    /** On a server: this session's pages are open on the user's Mac (for viewers other than the lending Mac). */
+    onMac?: boolean;
 }
 
 /** What the pane's address bar and tab strip can ask for. */
@@ -1783,12 +2371,16 @@ export type SimulatorCommand = "select" | "boot" | "shutdown" | "take_control";
 export interface LentSession {
     /** There's something to lend it: this machine has simulators, and lends them. */
     offered: boolean;
-    /** The session here its calls run in, once there is one: what simulator.* is asked of, and session.respond answers. */
+    /** This machine lends its desktop app's browser to servers. */
+    browserOffered?: boolean;
+    /** The session here its calls run in, once there is one: what simulator.* and browser.* are asked of, and session.respond answers. */
     id?: string;
     /** What it waits for the user to allow here. */
     asks: Interaction[];
     /** Where its simulator would stand, while there's no session here for it: what the pane shows until the user or the agent uses one. */
     state?: SimulatorState;
+    /** Where its browser stands on this Mac (idle while offered with no session yet, or the guest session's BrowserState). */
+    browserState?: BrowserState;
 }
 
 /**
@@ -1796,12 +2388,33 @@ export interface LentSession {
  * it (servers.relay). Anything else is done in a window that's on that machine: so is removing a session's worktree
  * as it's archived, which asks about folders on that machine.
  */
-export const RELAYED_SESSION_METHODS = ["session.rename", "session.pin", "session.settle", "session.archive", "session.delete", "session.restore"] as const;
+export const RELAYED_SESSION_METHODS = ["session.rename", "session.pin", "session.settle", "session.archive", "session.delete", "session.restore", "session.snooze", "session.neverSettle", "session.regenerateTitle"] as const;
 /**
  * Asked the same way before a session there is archived, for a yes or no only: whether it works in a worktree, which
  * archiving from here keeps (the user is told so). Nothing of the worktree itself is passed on.
  */
 export const RELAYED_ARCHIVE_OFFER = "session.archiveOffer";
+
+/** Latest sync status from this machine to a server (src/servers/watch.ts). */
+export interface ServerSyncStatus {
+    state: "idle" | "syncing" | "synced" | "error";
+    at?: number;
+    error?: string;
+    missingClis?: string[];
+    needsSignIn?: { provider: string; accountId: string; name: string }[];
+}
+
+export interface ServerSyncItemResult {
+    name: string;
+    ok: boolean;
+    summary?: string;
+    error?: string;
+    missingClis?: string[];
+    needsSignIn?: { provider: string; accountId: string; name: string }[];
+    warnings?: string[];
+    /** Providers whose synced key was to leave the server and is still there. */
+    keysLeft?: string[];
+}
 
 /** A server as a window lists it. */
 export interface ServerSummary {
@@ -1809,10 +2422,16 @@ export interface ServerSummary {
     destination: string;
     /** Connected to from this Cavvy right now. */
     connected: boolean;
+    /** The Cavvy there is another build than this one, and not a newer one: updating it is offered. */
+    behind?: boolean;
     /** A rented machine's cost, as its user agreed to it ("$12/month"). */
     cost?: string;
     /** An agent created it, and Cavvy knows how to delete it at its provider. */
     rented?: boolean;
+    /** Kept in sync with this machine (ServerEntry.sync): on, off, or left out when it hasn't been asked. */
+    syncOn?: boolean;
+    /** Sync status when an error or pending sign-in needs attention. */
+    sync?: ServerSyncStatus;
 }
 
 /**
@@ -1826,6 +2445,8 @@ export interface MachineOverview {
     state: "connecting" | "connected" | "unreachable" | "stopped" | "needs-you" | "disconnected" | "removed";
     /** Its sessions as last heard, the archived among them. While it isn't heard from, none of them is shown at work. */
     sessions: SessionSummary[];
+    /** Connected, to a Cavvy that's another build than this one and not a newer one: updating it is offered. */
+    behind?: boolean;
 }
 
 /** Why something on a server didn't happen, in words for the user: what, ssh's own line, and what to do. */
@@ -1873,9 +2494,15 @@ export interface ServerCheck {
     git: boolean;
     gh: { installed: boolean; signedIn?: boolean };
     browser: boolean;
-    /** Starts again by itself after the server restarts; when not, the command that makes it so. */
+    /**
+     * Starts again by itself after the server restarts; when not, the command that makes it so: `bootFix` is run on
+     * the server, and `bootHere` says `cavvy servers boot <name>` is run on this computer (a Mac).
+     */
     service: boolean;
-    lingerFix?: string;
+    bootFix?: string;
+    bootHere?: true;
+    /** A Mac: how Xcode stands for iOS work there. */
+    xcode?: "ready" | "missing" | "unopened" | "no-simulator";
 }
 
 
@@ -1887,10 +2514,11 @@ export type ServerEvent =
     /** How a server is reached changed, or its sessions were listed anew (servers.overview), to the windows that asked for them. */
     | { type: "servers.overview"; machine: MachineOverview }
     /**
-     * One session on a server changed (`session`), went (`remove`: its id), or is still there and no longer among
-     * those listed here (`unlisted`), to the same windows.
+     * One session on a server changed (`session`), went (`remove`: its id), is still there and no longer among
+     * those listed here (`unlisted`), or was deleted here while the server was away and not there yet (`hidden`),
+     * to the same windows.
      */
-    | { type: "servers.session"; name: string; session?: SessionSummary; remove?: string; unlisted?: string }
+    | { type: "servers.session"; name: string; session?: SessionSummary; remove?: string; unlisted?: string; hidden?: string }
     /**
      * What a session on another machine has to tell its user, for one window to show: `name` is the server's, and
      * left out when it's this computer's own session, told to a window that's on a server. No `sessionId` ("") when
@@ -1904,8 +2532,10 @@ export type ServerEvent =
      * A session here calls a tool the connected machine lends (offers.set): that machine runs it, through its own
      * checks, and answers with offers.result. offers.cancel: the call was given up here.
      */
-    | { type: "offers.call"; callId: string; tool: string; input: Record<string, unknown>; session: { id: string; title: string } }
+    | { type: "offers.call"; callId: string; tool: string; input: Record<string, unknown>; mode?: string; session: { id: string; title: string } }
     | { type: "offers.cancel"; callId: string }
+    /** On a server, to the user's own computer: what a session here asks about the user's other machines' sessions (src/server/far-peers.ts). */
+    | { type: "peers.call"; callId: string; op: string; params: Record<string, unknown> }
     /** A session's browser changed: its tabs, who drives them, or whether it runs (sent to the windows that have the session open). */
     | { type: "browser.state"; sessionId: string; state: BrowserState }
     /**
@@ -1957,8 +2587,17 @@ export type ServerEvent =
     | { type: "scripts.changed"; project: string }
     /** An agent CLI reported where the user's plan stands. */
     | { type: "limits"; limits: PlanLimits }
+    /** A CLI served an alias as this model on this account (the model limits that cover it): ServedModel. */
+    | { type: "served"; served: ServedModel }
     /** The keybindings file was saved, created or deleted. */
     | { type: "keybindings.changed"; keybindings: KeybindingsFile }
+    /** A theme file in ~/.cavvy/themes was saved, added or deleted: the whole list, checked. */
+    | { type: "themes.changed"; themes: ThemeEntry[] }
+    /**
+     * An agent asked to show a theme (or none, null). `entry`: the one it just saved, ahead of the folder's watch.
+     * The window answers with themes.report under `request` once it's drawn it.
+     */
+    | { type: "theme.apply"; id: string | null; entry?: ThemeEntry; request: string; replaced?: ThemeReplaced }
     /** The desktop app's update state changed: a check finished, an update started, moved on or ended. */
     | { type: "app.update"; info: AppUpdateInfo };
 
@@ -1976,6 +2615,10 @@ export interface TerminalLogin {
     provider: string;
     accountId: string;
     name: string;
+    /** One of the user's servers: the sign-in is the CLI's there, reached from this machine (not asked of a server). */
+    server?: string;
+    /** Installs the CLI there instead (its installCommand), in this terminal. */
+    install?: boolean;
 }
 
 /** One of the window's terminals. `exitCode`: its shell has exited (it's kept, with its output, until closed). */
@@ -1999,6 +2642,31 @@ export interface KeybindingsFile {
     error?: string;
 }
 
+export type { ThemeEntry };
+
+/** A theme of the user's an agent's theme was saved over (theme.apply): its name, and its file's text for Undo. */
+export interface ThemeReplaced {
+    name: string;
+    text: string;
+}
+
+/** How a theme came out in a window, for the agent that asked for it (theme.apply). */
+export interface ThemeReport {
+    request: string;
+    /** It's showing (false: the window couldn't find or load it). */
+    shown: boolean;
+    scheme?: ThemeScheme;
+    /** How much of the theme's background lies over its scene so text reads, 0–1: on average, and where it's most. */
+    veil?: number;
+    veilMost?: number;
+    /** Layers (by index in the look shown) that couldn't be drawn. */
+    failed?: number[];
+    /** The window rests the scene (reduced motion, or the theme's Animate is off). */
+    still?: boolean;
+    /** The window with the theme on, the app sketched over it with made-up text: a JPEG, in base64. */
+    picture?: string;
+}
+
 export interface HelloResult {
     version: string;
     protocol: number;
@@ -2012,6 +2680,34 @@ export interface HelloResult {
     startCwd?: string;
     /** How many servers this Cavvy knows (src/servers), when it has any: a window then shows them beside its own sessions. */
     servers?: number;
+    /** The window asking is on another machine, across a network (`cavvy gui --server`): it asks for less at a time. */
+    far?: boolean;
+}
+
+/** How late the server ran what was due, in ms, since `since` (ms since the epoch): over that many ticks, and the worst. */
+export interface LoopLag {
+    since: number;
+    samples: number;
+    p50: number;
+    p95: number;
+    p99: number;
+    max: number;
+    /** `cpuMs`: the CPU the server's thread used over that tick; `waits`, `preempted`: the process's switches (src/server/loop-lag.ts). */
+    worst: { at: number; ms: number; cpuMs?: number; waits?: number; preempted?: number }[];
+}
+
+export interface ServerMemory {
+    rssMB: number;
+    /** The JS heap as its last collection left it (0 before the first). */
+    heapMB: number;
+    /** What the allocator holds now and at most so far (the heap's own, buffers, strings' storage, the runtime's). */
+    mallocMB: number;
+    mallocPeakMB: number;
+    arrayBuffersMB: number;
+    /** With `types`: a walk of the heap. */
+    objects?: number;
+    extraMB?: number;
+    types?: [string, number][];
 }
 
 export interface Methods {
@@ -2023,15 +2719,41 @@ export interface Methods {
      * lends the server's sessions (kinds: src/tools/lent.ts; none: nothing any more), and the result of a call the
      * server sent it (offers.call).
      */
-    "offers.set": { params: { kinds: string[] }; result: null };
+    "offers.set": { params: { kinds: string[]; mode?: string }; result: null };
+    "offers.browsing": { params: { sessionId: string; open: boolean }; result: null };
     "offers.result": { params: { callId: string; text: string; isError?: boolean; images?: { type: "image"; mediaType: string; data: string }[] }; result: null };
     /**
      * Only the user's own machine takes this, from its windows: what it has for a session on one of its servers
-     * that's lent its tools. `open`: the user started or chose a device in that session's Simulator pane, so there's one from now on.
+     * that's lent its tools. `open`: make a session here for it (`true` or `"simulator"` for the Simulator; `"browser"` for the browser).
      */
-    "offers.session": { params: { name: string; sessionId: string; title?: string; open?: boolean }; result: LentSession };
+    "offers.session": { params: { name: string; sessionId: string; title?: string; open?: boolean | "simulator" | "browser" }; result: LentSession };
     /** The same machine, to the same windows: the sessions on that server it asks its user something for right now. */
     "offers.asking": { params: { name: string }; result: { sessionId: string; lent: LentSession }[] };
+    /** Moves a server session's tabs from the server's Chrome to this Mac's desktop browser (same URLs and active tab). */
+    "offers.moveBrowser": { params: { name: string; sessionId: string; title?: string; urls: string[]; active?: number }; result: { id: string; state: BrowserState } };
+    /**
+     * Only a server takes these, from the user's own machine (src/servers/sync.ts, sync-state.ts): files
+     * (skills, commands, agents, memory, themes, keybindings) and structured state (settings, remote plugins,
+     * provider topology, and opt-in Cavvy API keys / MCP secrets).
+     */
+    /** `digest`: the asking machine's files (filesDigest); null when this server's are the same. */
+    "sync.files": { params: { digest?: string }; result: Record<string, string> | null };
+    "sync.apply": { params: { files: { path: string; data: string; sha: string; exec?: boolean }[]; remove: string[] }; result: { written: number; removed: number } };
+    /** `signIns`: also which CLIs there need signing in (needsSignIn), which takes starting each. */
+    "sync.state": { params: { signIns?: boolean }; result: { digest?: string; missingClis: string[]; needsSignIn: { provider: string; accountId: string; name: string }[] } };
+    "sync.applyState": { params: { digest: string; payload: unknown; signIns?: boolean }; result: unknown };
+    /**
+     * Sessions on the user's other machines (src/server/far-peers.ts). `peers.hub`: the user's own computer, connected
+     * to this server, answers for every other machine (`peers.call` events), with `peers.result`. `peers.list`,
+     * `peers.read`, `peers.send`: asked of a server by that computer, about the server's own sessions.
+     */
+    "peers.hub": { params: Record<string, never>; result: null };
+    "peers.result": { params: { callId: string; result?: unknown; error?: string }; result: null };
+    "peers.list": { params: { query?: string; limit: number }; result: unknown[] };
+    "peers.read": { params: { id: string; turns?: number }; result: unknown };
+    "peers.send": { params: { id: string; message: string; from: { id: string; title: string; mode: string } }; result: unknown };
+    /** A new session on this server in `cwd`, started by a session on another machine (`from`), with `prompt` as its first message. */
+    "peers.start": { params: { cwd: string; prompt: string; title?: string; model?: string; effort?: string; from: { id: string; title: string; mode: string } }; result: unknown };
     "servers.list": { params: Record<string, never>; result: { servers: ServerSummary[] } };
     /**
      * Each server's sessions, kept up to date from then on (servers.overview events) for the window that asks, which
@@ -2042,15 +2764,22 @@ export interface Methods {
      * Something a session's row offers (rename, pin, settle, archive, delete, restore: RELAYED_SESSION_METHODS),
      * asked of a session on a server by a window that isn't on it. `params`: that call's own, with the session's id.
      * Nothing of the server's answer is passed on, but whether a session it's about to archive works in a worktree
-     * (RELAYED_ARCHIVE_OFFER).
+     * (RELAYED_ARCHIVE_OFFER), and whether a session it deleted was never saved (no Undo).
      */
-    "servers.relay": { params: { name: string; method: string; params: Record<string, unknown> }; result: { worktree: true } | null };
-    "servers.add": { params: { name: string; destination: string; port?: number; identityFile?: string; trust?: string[] }; result: AddResult };
+    "servers.relay": { params: { name: string; method: string; params: Record<string, unknown> }; result: { worktree: true } | { unsaved: true } | { title: string } | null };
+    "servers.add": { params: { name: string; destination: string; port?: number; identityFile?: string; trust?: string[]; sync?: boolean }; result: AddResult };
     "servers.copy": { params: { name: string }; result: { took: string; left?: string } };
+    "servers.sync": { params: { name?: string }; result: { results: ServerSyncItemResult[] } };
+    "servers.setSync": { params: { name: string; on: boolean }; result: null };
     "servers.check": { params: { name: string }; result: ServerCheck };
-    /** `retry`: the window's connection trying again by itself. `renew`: the sign-in it was last given opened nothing. */
-    "servers.connect": { params: { name: string; trust?: string[]; retry?: boolean; renew?: boolean }; result: ConnectResult };
-    "servers.update": { params: { name: string; force?: boolean; trust?: string[] }; result: UpdateResult };
+    /**
+     * `retry`: the window's connection trying again by itself. `renew`: the sign-in it was last given opened nothing.
+     * `link`: for a connection of the window's own to that server, for one of its sessions opened in this window: the
+     * window isn't on that server, so it's still told of that server's other sessions from here.
+     */
+    "servers.connect": { params: { name: string; trust?: string[]; retry?: boolean; renew?: boolean; link?: boolean }; result: ConnectResult };
+    /** `stop`: though sessions there are working or waiting. `force`: that, and though it runs a newer build than this one. */
+    "servers.update": { params: { name: string; force?: boolean; stop?: boolean; trust?: string[] }; result: UpdateResult };
     "servers.disconnect": { params: { name: string }; result: null };
     "servers.stop": { params: { name: string }; result: null };
     "servers.remove": { params: { name: string }; result: null };
@@ -2059,7 +2788,15 @@ export interface Methods {
     /** Brings a server's port to this machine under the same number, for a sign-in whose page calls it (`target`: the sign-in, which this machine must know with that port); until `servers.unforward` or the window goes. */
     "servers.forward": { params: { name: string; port: number; target: string }; result: null };
     "servers.unforward": { params: { name: string; port: number }; result: null };
-    "terminal.open": { params: { id: string; cwd: string; cols: number; rows: number; login?: { provider: string; accountId: string }; /** A sign-in card's command, typed into the new shell for the user to run. */ signIn?: { session: string; interaction: string } }; result: { id: string; cwd: string } };
+    /**
+     * An MCP server's sign-in started by a session on server `name`: its page (`url`) ends by calling a port on the
+     * machine with the browser, which is this one. This machine answers that call for a while and hands what it
+     * was sent to the server's Cavvy (mcp.callback).
+     */
+    "servers.mcpCallback": { params: { name: string; url: string }; result: null };
+    /** What the page of an MCP sign-in under way here ended with, brought by the machine with the browser: how it was taken (an HTTP status; 404 when no sign-in waits for it). */
+    "mcp.callback": { params: { query: string }; result: { status: number } };
+    "terminal.open": { params: { id: string; cwd: string; cols: number; rows: number; login?: { provider: string; accountId: string; /** One of the user's servers: that CLI's sign-in there, in this terminal. */ server?: string; name?: string }; /** A sign-in card's command, typed into the new shell for the user to run. */ signIn?: { session: string; interaction: string } }; result: { id: string; cwd: string } };
     "terminal.write": { params: { id: string; data: string }; result: null };
     /** The window has drawn this many characters of the terminal's output (flow control). */
     "terminal.ack": { params: { id: string; chars: number }; result: null };
@@ -2086,6 +2823,8 @@ export interface Methods {
      * `list` is that list's id: a pick made in a list that's been replaced since picks nothing.
      */
     "browser.choose": { params: { id: string; index?: number; tab?: number; list?: number }; result: null };
+    /** The pane's find bar, in a page of the headless browser: `query` ("" clears what it marked); `step` 0 searches anew, 1 and -1 go to the next and previous match. `active` counts from 1 (0: none). */
+    "browser.find": { params: { id: string; query: string; step?: number; tab?: number }; result: { matches: number; active: number } };
     /** The session's simulator: its device, whether it runs, and the devices there are (looked up again). */
     "simulator.state": { params: { id: string }; result: SimulatorState };
     /**
@@ -2108,6 +2847,13 @@ export interface Methods {
      * with that key reaches them. They keep running for a while when it goes.
      */
     "terminal.list": { params: Record<string, never>; result: TerminalInfo[] };
+    /** How late the server's thread runs what's due (src/server/loop-lag.ts): measuring starts with the first call. */
+    "server.lag": { params: { reset?: boolean }; result: LoopLag };
+    /** What the server's memory is made of (src/server/memory-probe.ts); `types`: the most common kinds of object too. */
+    "server.memory": { params: { types?: boolean }; result: ServerMemory };
+    /** Sessions whose latest work couldn't be saved (a full disk) and would be lost if Cavvy quit now: the desktop app asks before quitting. */
+    /** `working`: this computer's sessions quitting would stop (0 while an update restarts the app). */
+    "server.unsaved": { params: Record<string, never>; result: { sessions: { id: string; title: string }[]; working: number } };
     /**
      * Takes the window's terminal on this connection (after a reload or a
      * reconnect). What it printed since `have` (the last terminal.data's `pos`)
@@ -2118,6 +2864,16 @@ export interface Methods {
     "terminal.attach": { params: { id: string; have?: number }; result: TerminalInfo };
     hello: { params: { client?: string }; result: HelloResult };
     "keybindings.get": { params: Record<string, never>; result: KeybindingsFile };
+    /** The user's themes in ~/.cavvy/themes, each checked. */
+    "themes.list": { params: Record<string, never>; result: ThemeEntry[] };
+    /** Deletes one; answers what its file held, for Undo. */
+    "themes.remove": { params: { id: string }; result: { text?: string } };
+    /** Puts back a deleted one (Undo). */
+    "themes.restore": { params: { id: string; text: string; replace?: boolean }; result: null };
+    /** A window's answer to theme.apply. */
+    "themes.report": { params: ThemeReport; result: null };
+    /** The theme a window shows now (null: none) and in which scheme: sent as it changes, for ThemeList. */
+    "themes.showing": { params: { id: string | null; scheme: ThemeScheme }; result: null };
     /** Creates the keybindings file from the template when there's none; true when it did. */
     "keybindings.create": { params: Record<string, never>; result: { created: boolean; path: string } };
     "scripts.list": { params: { cwd: string }; result: ProjectScripts };
@@ -2135,18 +2891,42 @@ export interface Methods {
     "scripts.setupInfo": { params: { cwd: string }; result: SetupInfo };
     "sessions.list": { params: { limit?: number; archived?: boolean }; result: SessionSummary[] };
     /** Prompts and replies in every session containing `query` (literal, any case, 2–200 characters). `archived` limits it to archived (true) or other (false) sessions. */
-    "sessions.search": { params: { query: string; limit?: number; archived?: boolean }; result: SessionSearchResult };
+    "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId }; result: SessionSnapshot };
+    /**
+     * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
+     * a Git repository; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
+     */
+    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
-    "session.open": { params: { id: string; last?: number }; result: SessionSnapshot };
+    /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
+    /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */
+    "session.open": { params: { id: string; last?: number; budget?: number; fold?: boolean; since?: { epoch: string; seq: number } }; result: SessionSnapshot | SessionResumed };
+    /** A turn whole: one sent folded (Turn.folded), as its work is shown. Null when it's gone (a rewind). */
+    "session.turn": { params: { id: string; turnId: string }; result: { turn: Turn; agents: AgentRun[] } | null };
     /**
      * The turns before `before` (a turn the window has): `count` of them (40 by default), or all back to the one holding
      * message `through`, or all of them with `all`. Fails with `gone` when the window's turns were replaced (a rewind).
      */
-    "session.turns": { params: { id: string; before: string; count?: number; through?: { seg: number; index: number }; all?: boolean }; result: SessionTurnsPage };
+    "session.turns": { params: { id: string; before: string; count?: number; through?: { seg: number; index: number }; all?: boolean; fold?: boolean; upTo?: number; after?: string }; result: SessionTurnsPage };
+    /** A sub-agent whole: its steps, instructions and report (one the window has only part of: AgentRun.partial). */
+    "session.agent": { params: { id: string; agentId: string }; result: AgentRun | null };
+    /** Every sub-agent, as its row in the Agents list shows it (AgentRun.partial): those a window wasn't sent (agentsMore). */
+    "session.agentList": { params: { id: string }; result: AgentRun[] };
+    /**
+     * Find, in the turns before `before` (the first the window has): where `query` appears, counted as the window
+     * counts it (gui/src/lib/find-text.ts), at most MAX_MATCHES. All the turns without `before`. And in `turns` (those
+     * it was sent folded: it can't count them itself), in order with the rest.
+     */
+    "session.find": { params: { id: string; query: string; before?: string; turns?: string[]; gap?: { after: string; before: string } }; result: { matches: SessionFindMatch[] } };
     "session.close": { params: { id: string }; result: null };
+    /** The session's side chat (opened if it has none), with `text` sent to it. */
+    "session.sideChat": { params: { id: string; text?: string }; result: { id: string } };
+    /** Close the session's side chat: it's discarded, once a while for Undo has passed. */
+    "session.closeSideChat": { params: { id: string }; result: null };
+    /** The side chat closed a moment ago, back (Undo). Fails once it's been discarded. */
+    "session.reopenSideChat": { params: { id: string }; result: { id: string } };
     /** The session this window has on screen, or none: the others' words can come less often. */
     "session.shown": { params: { id?: string }; result: null };
     /** `literal`: send a leading /word as a message. Unknown commands fail with `unknown_command`, so clients keep the draft. */
@@ -2163,25 +2943,67 @@ export interface Methods {
     "session.rename": { params: { id: string; title: string }; result: null };
     "session.compact": { params: { id: string; instructions?: string }; result: null };
     "session.rewindTargets": { params: { id: string }; result: RewindTargetInfo[] };
+    /** Whether the session's last file restore can still be undone (session.rewindUndo without `undo`). */
+    "session.rewindCanUndo": { params: { id: string }; result: boolean };
     "session.rewindPlan": { params: { id: string; index: number }; result: RewindPlanInfo };
     /** `text` and what the prompt carried (images, files) go back to the input box, as with an edited queued message. */
-    "session.rewind": { params: { id: string; index: number; planId: string; code: boolean; conversation: boolean }; result: { restored: string[]; failed: { path: string; error: string }[]; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[] } };
+    "session.rewind": { params: { id: string; index: number; planId: string; code: boolean; conversation: boolean }; result: RewindResult };
+    /** Put back the files a rewind restored (`undo` from its result; without it, the session's last restore), as they were before it. */
+    "session.rewindUndo": { params: { id: string; undo?: string }; result: { restored: string[]; failed: { path: string; error: string }[] } };
     /** A new session with the conversation up to the end of the turn of the prompt at `index` (TurnPrompt.index, or Turn.pos.index for imported prompts), which the window showed as turn `turn` with `text`. */
-    "session.fork": { params: { id: string; index: number; text: string; turn: string }; result: SessionSnapshot };
+    /**
+     * `soon`: answer at once with how the fork will look (`making` set) while it's made, when the turn is in the
+     * conversation as built; open it (session.open) for the fork itself. Calls on it wait until it's made, and fail
+     * as making it did.
+     */
+    "session.fork": { params: { id: string; index: number; text: string; turn: string; last?: number; budget?: number; fold?: boolean; soon?: boolean }; result: SessionSnapshot };
     "session.changes": { params: { id: string }; result: ChangesInfo };
     /**
      * `worktree`: another worktree of the session's repository to look at (a path `session.worktrees` lists);
      * any other folder is refused. Turn scopes are the session's own folder's only.
      */
     /** `pathToken` / `baseToken`: handles from an earlier listing (GitFileDiff.pathToken, baseTokens), instead of `path` / `base`. */
-    "session.gitChanges": { params: { id: string; scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string }; result: GitChangesInfo };
+    /**
+     * `commit`: the commit scope's (HEAD when unset). `ignoreWhitespace`: lines that differ only in whitespace are unchanged.
+     * `full`: with a path, that file's diff with every line as context (the review pane's hidden lines).
+     */
+    /**
+     * `lines`: at most this many diff lines in the reply, the files past them `deferred` (fetched one by one as they're
+     * shown). `summary`: no lines at all, only which files changed and by how much (a count, a list).
+     */
+    "session.gitChanges": { params: { id: string; scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean; lines?: number; summary?: boolean }; result: GitChangesInfo };
+    /** The recent commits of HEAD (of `worktree`, another worktree of the session's repository), newest first. */
+    "session.gitLog": { params: { id: string; worktree?: string }; result: { commits: GitLogEntry[]; more: boolean } };
     /** The worktrees of the repository the session's folder is in (none outside one), with their branch's lead on the main branch. */
     "session.worktrees": { params: { id: string }; result: SessionWorktreeInfo[] };
+    /** `sessionId`: the session it's for, so the call goes to that session's machine. */
+    /** The branch of the folder against its upstream, from local refs (no network). */
+    "git.sync": { params: { cwd: string; sessionId?: string }; result: GitSyncInfo };
+    "git.branches": { params: { cwd: string; sessionId?: string }; result: GitBranchList };
+    /** Fetch the branch's remote (or origin). */
+    "git.fetch": { params: { cwd: string; sessionId?: string }; result: GitSyncInfo & { remote: string } };
+    /** Fetch, then fast-forward only; refused while a session works in the folder. */
+    "git.pull": { params: { cwd: string; sessionId?: string }; result: GitPullResult };
+    /** Refused while a session works in the folder. `remote`: `branch` is a remote one (origin/x). */
+    "git.switch": { params: { cwd: string; sessionId?: string; branch: string; remote?: boolean }; result: { branch: string; created?: boolean } };
+    /** A new branch at HEAD, switched to. */
+    "git.createBranch": { params: { cwd: string; sessionId?: string; name: string }; result: { branch: string } };
+    /** The open pull requests of the folder's GitHub repository (needs gh, signed in: codes gh_missing, sign_in, not_github). */
+    "git.pullRequests": { params: { cwd: string; sessionId?: string }; result: GitPrListInfo };
+    /** Pull request `pr` (#123, 123 or its URL) checked out in a worktree of its own. */
+    "git.prWorktree": { params: { cwd: string; sessionId?: string; pr: string }; result: GitPrWorktree };
     "session.gitPublishInfo": { params: { id: string }; result: GitPublishInfo };
-    "session.gitPublish": { params: { id: string } & GitPublishRequest; result: { pr?: GitPrInfo } };
+    "session.gitPublish": { params: { id: string } & GitPublishRequest; result: { pr?: GitPrInfo; created?: true } };
     "session.gitPrState": { params: { id: string }; result: { pr?: GitPrInfo } };
     /** `pathTokens`: files whose names were shown redacted (GitFileDiff.pathToken), with `paths` for the rest. */
-    "session.gitCommit": { params: { id: string; paths: string[]; pathTokens?: string[]; message: string; expectedHead?: GitCommitHead }; result: GitCommitInfo };
+    /** `newBranch`: commit there instead, a branch made from HEAD, which then checks it out (the old branch stays where it was). */
+    "session.gitCommit": { params: { id: string; paths: string[]; pathTokens?: string[]; message: string; expectedHead?: GitCommitHead; newBranch?: string }; result: GitCommitInfo };
+    /** A small model's title and description for a pull request from this branch into `base`. */
+    "session.gitPrText": { params: { id: string; base?: string }; result: GitPrTextInfo };
+    /** A small model's branch name for `text` (what the work is), after the `worktree.branchPrefix` setting. */
+    "session.gitBranchName": { params: { id: string; text: string }; result: GitBranchNameInfo };
+    /** The same, from Home (no session yet): the project's settings and small model. */
+    "projects.suggestBranch": { params: { path: string; text: string }; result: GitBranchNameInfo };
     "session.gitCommitMessage": { params: { id: string; paths: string[]; pathTokens?: string[] }; result: GitCommitMessageInfo };
     "session.pin": { params: { id: string; pinned: boolean }; result: null };
     /**
@@ -2189,19 +3011,40 @@ export interface Methods {
      * would be lost; otherwise it's kept and `kept` says why. Ignored files wait for `deleteIgnored`, as with
      * projects.removeWorktree, and the session isn't archived until then.
      */
-    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string }; result: ArchiveResult | null };
+    /** `unused`: remove the worktree only as ArchiveOffer's `unused` said (checked again: "not_unused" if not), with its branch. */
+    "session.archive": { params: { id: string; archived: boolean; removeWorktree?: boolean; deleteIgnored?: string; unused?: boolean }; result: ArchiveResult | null };
     "session.archiveOffer": { params: { id: string }; result: ArchiveOffer };
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
     "session.implementPlan": { params: ImplementPlanParams; result: ImplementPlanResult };
+    /** A suggested task's card: claim it to start it, record how the start went, dismiss or restore it (SuggestionAction). */
+    "session.suggestion": { params: { id: string; suggestionId: string } & SuggestionAction; result: SuggestionState };
+    /**
+     * Start a suggested task on this machine, as the user: the window calls it on the target machine's connection.
+     * An earlier session with the same origin key is returned instead of making another. Never relayed, and never
+     * among what a server may ask this machine for.
+     */
+    "tasks.start": { params: StartTaskParams; result: StartTaskResult };
     /** Writes the plan as Markdown, in the session's folder or the Cavvy home; an existing file only with `replace`. */
     "session.savePlan": { params: { id: string; toolId?: string; path?: string; replace?: boolean }; result: { path: string } };
     "session.settle": { params: { id: string; settled: boolean }; result: null };
+    /**
+     * Out of the list until `until` (the server's clock, ms), or until it needs you: a question, an approval, a
+     * failure, or the end of the turn it was running. `until: null` wakes it now.
+     */
+    "session.snooze": { params: { id: string; until: number | null }; result: null };
+    /** Named again by the small model from the conversation so far; the old title stays when that fails. */
+    "session.regenerateTitle": { params: { id: string }; result: { title: string } };
+    /** Never settled by itself when it's been idle (`on`), or as any other again. */
+    "session.neverSettle": { params: { id: string; on: boolean }; result: null };
     /** Moves its files to the trash (sessions.remove follows); session.restore puts them back for a week. */
-    "session.delete": { params: { id: string }; result: null };
+    /** `unsaved`: it was never saved, so it was only closed: there's nothing for session.restore to bring back. */
+    "session.delete": { params: { id: string }; result: null | { unsaved: true } };
     "session.restore": { params: { id: string }; result: null };
     /** The sessions in the trash (deleted in the past week), the most recently deleted first. */
-    "sessions.trash": { params: Record<string, never>; result: TrashedSessionSummary[] };
+    /** `servers`: those deleted on the servers this machine is connected to (each row says which), not its own. */
+    /** `servers`: the servers' instead of this machine's own (ServersTrash; a Cavvy from before it said which didn't answer sends the rows alone). */
+    "sessions.trash": { params: { servers?: boolean }; result: TrashedSessionSummary[] | ServersTrash };
     "session.killShell": { params: { id: string; shellId: string }; result: null };
     /**
      * Stop background tasks (SessionState.backgroundTasks) by id, or every one running: how each went. `left`: also
@@ -2223,9 +3066,12 @@ export interface Methods {
     "session.stopAgent": { params: { id: string; agentId?: string }; result: { stopped: number } };
     "session.export": { params: { id: string }; result: { markdown: string } };
     "session.toolOutput": { params: { id: string; toolId: string }; result: { output: string } };
+    /** A block of a turn whole: one sent without all of itself (ThinkingBlock.omitted). Null when it's gone. */
+    "session.block": { params: { id: string; turnId: string; blockId: string }; result: Block | null };
     /** The images a prompt carried, by its turn's `pos` (TurnPrompt only says how many). */
-    "session.promptImages": { params: { id: string; seg: number; index: number }; result: { images: { mediaType: string; data: string }[] } };
-    "session.toolImage": { params: { id: string; key: string }; result: { mediaType: string; data: string } };
+    /** `thumb`: each as its row shows it (a small WebP), for a window across a network; the images themselves otherwise. */
+    "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean }; result: { images: { mediaType: string; data: string }[] } };
+    "session.toolImage": { params: { id: string; key: string; thumb?: boolean }; result: { mediaType: string; data: string } };
     /** One of the session's schedules: pause, resume, run now, or delete. `found` false: it's gone already. */
     "session.schedule": { params: { id: string; scheduleId: string; action: "pause" | "resume" | "run" | "delete" }; result: { found: boolean } };
     /** Pick up again by itself once the usage limit that stopped the last turn resets (after "Don't continue"). Refused, with why, when it can't. */
@@ -2246,9 +3092,16 @@ export interface Methods {
     "providers.list": { params: Record<string, never>; result: ProviderInfo[] };
     /** `model`: the default model it set, when there was none yet. */
     "providers.setKey": { params: { provider?: string; key: string }; result: { provider: string; masked: string; warning?: string; model?: string } };
-    "providers.removeKey": { params: { provider: string }; result: null };
+    "providers.removeKey": { params: { provider: string }; result: { reset: ModelSettingName[] } };
     /** Turn on an agent CLI provider after checking (with the CLI) that it's installed and signed in. */
     "providers.connectCli": { params: { provider: string }; result: { description: string; warning?: string; model?: string } };
+    /** Set all of an agent CLI's environment variables (those left out are removed). It has to be turned on. */
+    "providers.setEnv": { params: { provider: string; vars: AgentEnvVar[] }; result: null };
+    /** Add a named instance of an agent CLI (`base`: claude-code, codex, …); its models are listed with its setup. */
+    "providers.addInstance": { params: AgentInstanceInput & { base: string }; result: { id: string } };
+    "providers.updateInstance": { params: AgentInstanceInput & { id: string }; result: { reset: ModelSettingName[] } };
+    /** Its running turns go on; a session on it then asks for another model. */
+    "providers.removeInstance": { params: { id: string }; result: { reset: ModelSettingName[] } };
     /** Recent Claude Code and Codex sessions that ran in this folder. */
     "cliSessions.list": { params: { cwd: string }; result: CliSessionsList };
     /** Import one into a Cavvy session (or open the one that already holds it). */
@@ -2273,6 +3126,8 @@ export interface Methods {
     "projects.forget": { params: { path: string }; result: null };
     "fs.mentions": { params: { cwd: string; query: string }; result: string[] };
     "fs.dirs": { params: { path: string }; result: { path: string; parent?: string; dirs: string[] } };
+    /** A new, empty folder `name` in the folder `path` (Open a project folder's New folder): its absolute path. */
+    "fs.mkdir": { params: { path: string; name: string }; result: { path: string } };
     /** The editors Cavvy knows, and the one chosen in settings. */
     "editors.list": { params: Record<string, never>; result: { editors: EditorInfo[]; selected?: string } };
     /**
@@ -2286,6 +3141,17 @@ export interface Methods {
     "fs.exists": { params: { sessionId?: string; cwd?: string; paths: string[] }; result: (string | null)[] };
     /** A PNG, JPEG, GIF or WebP file anywhere on this machine (judged by its bytes; a relative path is the session's), for showing an image the model's reply names. */
     "fs.image": { params: { sessionId?: string; cwd?: string; path: string }; result: { mediaType: string; data: string } };
+    /** Go to file: the files of the session's folder (as @-mentions list them: ignored ones left out) that best match `query`, best first. */
+    "fs.files": { params: { sessionId?: string; cwd?: string; query: string; limit?: number }; result: { paths: string[] } };
+    /**
+     * Search in project: text in the session's folder, nothing outside it. A window's newer search (or fs.searchCancel)
+     * stops its last one, which answers with `cancelled`. A query that can't be searched for is refused ("invalid").
+     */
+    "fs.search": { params: { sessionId?: string; cwd?: string; query: string; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean }; result: ProjectSearchResult };
+    /** Stop this window's search under way, if any (`sessionId`: the session it was for, so it goes to that session's machine). */
+    "fs.searchCancel": { params: { sessionId?: string }; result: null };
+    /** A file inside the session's folders, for the file viewer: refused ("outside") past them, links followed included. */
+    "fs.read": { params: { sessionId?: string; cwd?: string; path: string }; result: FileContent };
     /** Uses the cwd's default provider unless given; an optional command name is checked before creating a session. */
     "commands.list": { params: { cwd: string; provider?: string; command?: string }; result: CommandInfo[] };
     /** Plugins and marketplaces, with each plugin's state for `cwd`'s folder (without one: the user's own settings only). */
@@ -2298,14 +3164,28 @@ export interface Methods {
     "settings.update": { params: { patch: GuiSettings }; result: GuiSettings };
     /** The agent CLIs' plan limits known so far: the last ones saved before the server started, then any newer report. */
     "limits.get": { params: Record<string, never>; result: PlanLimits[] };
+    /** The model each alias was last served as, by CLI and account (ServedModel). */
+    "served.get": { params: Record<string, never>; result: ServedModel[] };
+    /**
+     * Asks the CLIs where these plans stand now (all turned on, without `plans`), and what plan each account is on;
+     * what's new comes as `limits` events (a plan's name, as `models.changed`). `force`: also those just reported or asked.
+     */
+    "limits.refresh": { params: { plans?: { provider: string; accountId?: string }[]; force?: boolean }; result: null };
     /** Tokens and cost per provider and model, from the session transcripts. */
-    "usage.summary": { params: { days: UsageDays }; result: UsageSummary };
+    /** `brief`: without `buckets`, for another machine adding this one's to its own. */
+    "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
     /** Whether the desktop app is behind origin/main, as of the last check. */
     "app.update.get": { params: Record<string, never>; result: AppUpdateInfo };
     /** Fetch origin/main now and compare it with the installed build. `maxAgeMs`: unless the last check is newer than that. */
     "app.update.check": { params: { maxAgeMs?: number }; result: AppUpdateInfo };
     /** Build and install main (scripts/update-desktop.ts), then restart the app. It runs on its own: progress comes as app.update events. */
     "app.update.start": { params: Record<string, never>; result: AppUpdateInfo };
+    /**
+     * Something went wrong in the window's own code, in a browser: kept in this server's problems log
+     * (src/util/problems.ts). The desktop app's window tells the app instead, which keeps it without a server.
+     * `message`: what, and on the lines after it where it was thrown, when `stack` doesn't say.
+     */
+    "problem.report": { params: { message: string; stack?: string; session?: string }; result: null };
     /**
      * The session's folder's MCP servers, read again from settings and
      * .mcp.json (so what the terminal's /mcp did shows), each with what it

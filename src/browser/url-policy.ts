@@ -19,8 +19,11 @@ export function isLocalHost(hostname: string): boolean {
     return h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "0.0.0.0" || /^127(\.\d{1,3}){3}$/.test(h);
 }
 
-/** `raw` as a URL the browser may open, normalized; or why not. `root` is the project: file: URLs must be inside it. */
-export function checkUrl(raw: string, root: string): UrlCheck {
+/** Shown when a server session asks to open a file: address while its browser runs on the user's Mac. */
+export const NO_FILE_ON_MAC = "Files on the server can't be opened from the browser on your Mac. Serve the folder over HTTP (for example, `python3 -m http.server 8000`) and open `http://localhost:8000/…` instead.";
+
+/** `raw` as a URL the browser may open, normalized; or why not. `root` is the project: file: URLs must be inside it (unless `allowFile` is false). */
+export function checkUrl(raw: string, root: string, o: { allowFile?: boolean } = {}): UrlCheck {
     let u: URL;
     try {
         u = new URL(raw.trim());
@@ -35,6 +38,7 @@ export function checkUrl(raw: string, root: string): UrlCheck {
         case "about:":
             return u.href === "about:blank" ? { ok: true, url: u.href } : { ok: false, error: "Only about:blank is allowed among about: pages." };
         case "file:": {
+            if (o.allowFile === false) return { ok: false, error: NO_FILE_ON_MAC };
             let path: string;
             try {
                 path = fileURLToPath(u);
@@ -76,8 +80,8 @@ export interface BrowserApproval {
 }
 
 /** Whether a page may stay where it navigated by itself: the same policy, and the browser's own error page. */
-export function allowedPage(url: string, root: string): boolean {
-    return url === "" || url.startsWith(ERROR_PAGE) || checkUrl(url, root).ok;
+export function allowedPage(url: string, root: string, o: { allowFile?: boolean } = {}): boolean {
+    return url === "" || url.startsWith(ERROR_PAGE) || checkUrl(url, root, o).ok;
 }
 
 /**

@@ -13,7 +13,7 @@ const iso = isolate();
 const fake = fakeSsh();
 const { sshFailure, shQuote, remoteSh, sshCommandArgv, sshTunnelArgv, keyNeedsPassphrase, printable, offeredHostKey, trustHostKey, ownKnownHosts } = await import("../src/servers/ssh");
 const { draftServer, saveServer, listServers, removeServer, requireServer, thisDesktop, serversFile, desktopIdFile } = await import("../src/servers/store");
-const { compareBuilds, guiAvailable, guiChangedSince, serverBuild, SERVER_BUN, thisBuild } = await import("../src/servers/build");
+const { bytecodeFor, compareBuilds, guiAvailable, guiChangedSince, serverBuild, SERVER_BUN, thisBuild } = await import("../src/servers/build");
 const { parseFacts, targetFor, checkRoom } = await import("../src/servers/remote");
 const { MachineSignIns } = await import("../src/servers/host");
 const { planCopy, portableMcpEntry, portableMcpServer, portableRule, portableSettings, describeCopy, describeLeft, countCopied } = await import("../src/servers/copy");
@@ -209,6 +209,9 @@ describe("the command line ssh gets", () => {
             const tunnel = sshTunnelArgv(entry, 5001, 6001);
             expect(tunnel.slice(-6)).toEqual(["-N", "-T", "-L", "127.0.0.1:5001:127.0.0.1:6001", "--", "dev@box.example"]);
             expect(tunnel).toContain("ExitOnForwardFailure=yes");
+            // What the window is sent goes compressed (a command's output, which ssh runs for Cavvy, doesn't need it).
+            expect(tunnel).toContain("Compression=yes");
+            expect(argv).not.toContain("Compression=yes");
             expect(tunnel).not.toContain("ClearAllForwardings=yes");
             // Whatever the user's config would run there, the command is Cavvy's.
             expect(opts).toContain("RemoteCommand=none");
@@ -338,6 +341,11 @@ describe("which build is newer", () => {
         // And the one a release's builds are made with.
         expect(readFileSync(join(root, ".github", "workflows", "release.yml"), "utf-8")).toContain(`BUN_VERSION: ${SERVER_BUN}`);
     });
+
+    test("compiled to bytecode only by the server's own Bun, which is the only one that reads it", () => {
+        expect(bytecodeFor(process.execPath)).toEqual(Bun.version === SERVER_BUN ? ["--bytecode"] : []);
+        expect(bytecodeFor(join(tempDir("bun"), "no-bun-here"))).toEqual([]);
+    });
 });
 
 describe("what a server is", () => {
@@ -352,13 +360,24 @@ describe("what a server is", () => {
         expect(targetFor(f("os=Linux\narch=x86_64\nhome=/h\nlibc=glibc 2.39\navx2=1"), entry)).toBe("linux-x64");
         expect(targetFor(f("os=Linux\narch=x86_64\nhome=/h\nlibc=glibc 2.31"), entry)).toBe("linux-x64-baseline");
         expect(targetFor(f("os=Linux\narch=aarch64\nhome=/h\nlibc=glibc 2.39"), entry)).toBe("linux-arm64");
-        expect(() => targetFor(f("os=FreeBSD\narch=amd64\nhome=/h\nlibc=unknown"), entry)).toThrow("Cavvy can't run on box.example: it needs Linux, and this is FreeBSD.");
+        expect(() => targetFor(f("os=FreeBSD\narch=amd64\nhome=/h\nlibc=unknown"), entry)).toThrow("Cavvy can't run on box.example: it needs Linux or macOS, and this is FreeBSD.");
         expect(() => targetFor(f("os=Linux\narch=armv7l\nhome=/h\nlibc=glibc 2.39"), entry)).toThrow("it needs an x64 or arm64 processor, and this is armv7l.");
         expect(() => targetFor(f("os=Linux\narch=x86_64\nhome=/h\nlibc=musl"), entry)).toThrow("it needs glibc, and this system uses musl (Alpine).");
         // Room is asked about only when a build will be copied: a server that's short of it can still be looked at.
         expect(targetFor(f("os=Linux\narch=x86_64\nhome=/h\nlibc=glibc 2.39\navx2=1\ndisk=120"), entry)).toBe("linux-x64");
         expect(() => checkRoom(f("os=Linux\nhome=/h\ndisk=120"), entry)).toThrow("There isn't room on box.example for Cavvy: it needs 400 MB free, and there are 120.");
         expect(() => checkRoom(f("os=Linux\nhome=/h\ndisk=4000"), entry)).not.toThrow();
+    });
+
+    test("a Mac: Apple silicon only, with its memory and whether it starts Cavvy at boot read from what it printed", () => {
+        const mac = parseFacts("os=Darwin\narch=arm64\nhome=/Users/me\nuser=me\nshell=/bin/zsh\nmem=16384\nboot=mine\ndisk=200000");
+        expect(mac).toMatchObject({ os: "Darwin", arch: "arm64", libc: "unknown", avx2: false, systemd: false, memMb: 16384, diskFreeMb: 200000, launchDaemon: "mine" });
+        expect(targetFor(mac, entry)).toBe("darwin-arm64");
+        expect(() => targetFor(parseFacts("os=Darwin\narch=x86_64\nhome=/Users/me"), entry)).toThrow("Cavvy can't run on box.example: it needs a Mac with Apple silicon, and this one has an Intel processor.");
+        expect(parseFacts("os=Darwin\nhome=/h\nboot=other").launchDaemon).toBe("other");
+        // Only the two answers the probe gives.
+        expect(parseFacts("os=Darwin\nhome=/h\nboot=yes").launchDaemon).toBeUndefined();
+        expect(parseFacts("os=Linux\nhome=/h").launchDaemon).toBeUndefined();
     });
 
     test("its service asks Cavvy alone to stop, outlives a command killed for memory, and gives up on a crash loop", () => {
@@ -672,15 +691,15 @@ describe("signing a CLI in where the browser is on another machine", () => {
 });
 
 describe("what the terminal says", () => {
-    const all = { clis: [{ id: "claude-code", product: "Claude Code", installed: true, signedIn: true, install: "Install Claude Code (https://code.claude.com/docs/en/setup)", signIn: "claude auth login" }, { id: "codex", product: "Codex", installed: false, install: "Install the Codex CLI (npm install -g @openai/codex)", signIn: "codex login" }], git: true, gh: { installed: true, signedIn: true }, browser: true, memMb: 2000 };
+    const all = { clis: [{ id: "claude-code", product: "Claude Code", installed: true, signedIn: true, install: "Install Claude Code (https://code.claude.com/docs/en/setup)", signIn: "claude auth login" }, { id: "codex", product: "Codex", installed: false, install: "Install the Codex CLI (curl -fsSL https://chatgpt.com/codex/install.sh | sh)", signIn: "codex login" }], git: true, gh: { installed: true, signedIn: true }, browser: true, memMb: 2000 };
 
     test("a server with everything says nothing; each thing missing is one line the user can act on", () => {
         expect(checkLines("box", all, { service: true })).toEqual([]);
-        expect(checkLines("box", { ...all, clis: all.clis.map((c) => ({ ...c, installed: false })), gh: { installed: false }, browser: false, git: false }, { service: false, lingerFix: "sudo loginctl enable-linger dev" })).toEqual([
+        expect(checkLines("box", { ...all, clis: all.clis.map((c) => ({ ...c, installed: false })), gh: { installed: false }, browser: false, git: false }, { service: false, bootFix: "sudo loginctl enable-linger dev" })).toEqual([
             "It won't start Cavvy again after a reboot. To fix that, run on it: sudo loginctl enable-linger dev",
             "No agent CLI is installed there (Claude Code, Codex). Models with an API key work without one.",
             "  Install Claude Code (https://code.claude.com/docs/en/setup)",
-            "  Install the Codex CLI (npm install -g @openai/codex)",
+            "  Install the Codex CLI (curl -fsSL https://chatgpt.com/codex/install.sh | sh)",
             "git isn't installed there.",
             "The GitHub CLI isn't installed there: pull requests need it.",
             "No Chrome there: the Browser tool needs one.",
@@ -717,7 +736,7 @@ describe("what the terminal says", () => {
         };
         const check = readCheck(JSON.stringify(said))!;
         expect(check.clis).toEqual([
-            { id: "codex", product: "Codex", installed: true, signedIn: false, on: false, install: "Install the Codex CLI (npm install -g @openai/codex)", signIn: "codex login" },
+            { id: "codex", product: "Codex", installed: true, signedIn: false, on: false, install: "Install the Codex CLI (curl -fsSL https://chatgpt.com/codex/install.sh | sh)", signIn: "codex login" },
             { id: "claude-code", product: "Claude Code", installed: true, signedIn: true, on: undefined, install: "Install Claude Code (https://code.claude.com/docs/en/setup)", signIn: "claude auth login" },
         ]);
         expect(checkLines("box", check)).toEqual(["Codex isn't signed in there: cavvy servers login box"]);
@@ -742,4 +761,30 @@ describe("what the terminal says", () => {
         expect(parseServerSpec("box:/srv/app:2")).toEqual({ name: "box", folder: "/srv/app:2" });
         expect(parseServerSpec("box:")).toEqual({ name: "box", folder: "~" });
     });
+});
+
+test("a connected server on another build that isn't newer is said to be behind; the same, a newer one, or an unknown own build isn't", async () => {
+    const { ServerLinks } = await import("../src/servers/manager");
+    const asked: string[] = [];
+    const relation: Record<string, string> = { old: "older", fork: "different", next: "newer" };
+    const source = { id: "mine", gui: true, build: async () => { throw new Error("not built"); }, compare: (theirs: string) => (asked.push(theirs), relation[theirs] ?? "same") };
+    const links = new ServerLinks({ source } as never) as unknown as { links: Map<string, unknown>; behind(name: string): boolean };
+    const on = (name: string, build: string, state = "connected") => links.links.set(name, { link: { state: { state, pairing: { build } } } });
+    on("a", "old");
+    on("b", "fork");
+    on("c", "next");
+    on("d", "mine");
+    on("e", "old", "connecting");
+    expect(["a", "b", "c", "d", "e", "none"].map((n) => links.behind(n))).toEqual([true, true, false, false, false, false]);
+    // The checkout is asked once for a build, however often a list is.
+    links.behind("a");
+    expect(asked).toEqual(["old", "fork", "next"]);
+    // With the time the server says its build is from: what tells a newer one where there's no checkout to ask.
+    const times: (number | undefined)[] = [];
+    const timed = new ServerLinks({ source: { ...source, compare: (_: string, at?: number) => (times.push(at), "newer") } } as never) as unknown as typeof links;
+    timed.links.set("a", { link: { state: { state: "connected", pairing: { build: "later", builtAt: 1_800_000_000 } } } });
+    expect([timed.behind("a"), times]).toEqual([false, [1_800_000_000]]);
+    const unknown = new ServerLinks({ source: { ...source, id: "unknown-build" } } as never) as unknown as typeof links;
+    unknown.links.set("a", { link: { state: { state: "connected", pairing: { build: "old" } } } });
+    expect(unknown.behind("a")).toBe(false);
 });

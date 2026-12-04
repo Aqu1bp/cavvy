@@ -1,8 +1,8 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-solid";
-import type { Turn } from "@shared/protocol";
-import { clearPaint, findMatches, MAX_MATCHES, paintMatches, revealInBoxes, textRanges, type FindMatch } from "../lib/find";
-import { FAR } from "../lib/transcript-scroll";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
+import { ChevronDown, ChevronUp, X } from "lucide-solid";
+import type { SessionFindMatch, Turn } from "@shared/protocol";
+import { allMatches, clearPaint, MAX_MATCHES, paintMatches, revealInBoxes, textRanges, type FindMatch } from "../lib/find";
+import { buildAgain, FAR } from "../lib/transcript-scroll";
 import { findFocus, findQuery, setFindOpen, setFindQuery, setFindReveal } from "../state/ui";
 
 /** The top of the view the bar covers: the title bar's row (52px) and the find pill under it (58px down, 38px tall), with a little air. */
@@ -17,6 +17,19 @@ export interface FindAnchor {
 /** Find in the conversation: "3 of 12", Enter / Shift+Enter to step, Esc to close. */
 export function FindBar(p: {
     turns: () => readonly Turn[];
+    /** How many of the session's turns the window hasn't been sent: those are searched where they are (`elsewhere`). */
+    earlier: () => number;
+    /** The turns the window holds a gap for (SessionView.gap): between `after` and `before`, both of its turns. */
+    gap: () => { after: string; before: string } | undefined;
+    /**
+     * Where `query` appears in the turns before `before`, the first the window has, in its `gap`, and in `folded`
+     * (those it has with their work folded: Turn.folded, without what it would count in them), in order (session.find).
+     */
+    elsewhere: (query: string, before: string, folded: string[], gap?: { after: string; before: string }) => Promise<SessionFindMatch[]>;
+    /** Brings a match's turn into the window (one of those it hadn't been sent), back through it. */
+    bring: (m: SessionFindMatch) => Promise<void>;
+    /** A turn the window has folded, whole (loadTurn): a match in its work is shown once it is. */
+    whole: (turnId: string) => Promise<void>;
     scroller: () => HTMLElement | undefined;
     col: () => HTMLElement | undefined;
     /** The composer dock's height: a match is shown above it. */
@@ -58,10 +71,41 @@ export function FindBar(p: {
             { defer: true },
         ),
     );
+    // In the turns the window hasn't been sent: found where they are (counted the same way), asked again when the
+    // query changes or turns come in. Asked with no query as the bar opens, so what's searched is ready by the time
+    // something's typed.
+    // Tagged with the query they're for: until the answer for this one is in, the last query's aren't this one's.
+    const [elsewhere, setElsewhere] = createSignal<{ q: string; ms: SessionFindMatch[]; asked?: string }>({ q: "", ms: [] });
+    let asking = 0;
+    // The turns the window has folded, by id, changing only as one comes whole or another comes folded.
+    const folded = createMemo(() => p.turns().filter((t) => t.folded).map((t) => t.id).join("\n"));
+    const gapKey = createMemo(() => {
+        const g = p.gap();
+        return g ? `${g.after}\n${g.before}` : "";
+    });
+    /** What the server is asked about besides the query: the turns the window doesn't have, as it is now. */
+    const askedAbout = createMemo(() => `${p.earlier()}\n${p.turns()[0]?.id ?? ""}\n${folded()}\n${gapKey()}`);
+    createEffect(on([findQuery, p.earlier, () => p.turns()[0]?.id, folded, gapKey], ([q, earlier, first, ids, gap]) => {
+        const ask = ++asking;
+        const asked = untrack(askedAbout);
+        if ((!earlier && !ids && !gap) || !first) return setElsewhere({ q, ms: [], asked });
+        const [after, before] = gap.split("\n");
+        void p.elsewhere(q, first, ids ? ids.split("\n") : [], gap ? { after: after!, before: before! } : undefined).then((ms) => ask === asking && setElsewhere({ q, ms, asked }), () => ask === asking && setElsewhere({ q, ms: [], asked }));
+    }));
+    /** What the server found for this query, in the turns as the window has them now, is in (or there's nothing it has that the window doesn't). */
+    const answered = () => elsewhere().q === findQuery() && elsewhere().asked === askedAbout();
+    /** A jump's turn is one whose matches only the server has (one the window hasn't been sent, or has folded). */
+    const waitsFor = (a: FindAnchor) => {
+        const t = untrack(p.turns).find((x) => x.id === a.turnId);
+        return !t || Boolean(t.folded);
+    };
     const matches = createMemo(() => {
         const q = findQuery();
         edits();
-        return untrack(() => findMatches(p.turns(), q));
+        folded();
+        const e = elsewhere();
+        const there = e.q === q ? e.ms : [];
+        return untrack(() => allMatches(p.turns(), q, there, p.gap()?.after));
     });
 
     const onInput = (v: string) => {
@@ -85,11 +129,15 @@ export function FindBar(p: {
         const scroller = p.scroller();
         if (!col || !scroller) return;
         const turn = col.querySelector(`[data-turn="${CSS.escape(m.turnId)}"]`);
-        const el = turn?.querySelector(`[data-find="${CSS.escape(m.part)}"]`) ?? turn;
+        // Its content let go of while it was far (Transcript): built again first, to find the match in.
+        buildAgain(turn);
+        // A part can be more than one element: a prompt's text, then the review comments sent with it.
+        const parts = [...(turn?.querySelectorAll<HTMLElement>(`[data-find="${CSS.escape(m.part)}"]`) ?? [])];
+        const el = parts[0] ?? turn;
         if (!el) return;
         // Drawn now, if it was skipped far from the view, so the boxes it scrolls in are measured.
         turn?.removeAttribute(FAR);
-        const ranges = textRanges(el, findQuery());
+        const ranges = parts.length ? parts.flatMap((part) => textRanges(part, findQuery())) : textRanges(el, findQuery());
         current = ranges[Math.min(m.n, ranges.length - 1)];
         repaint();
         if (!scroll) return;
@@ -119,9 +167,17 @@ export function FindBar(p: {
         setCur(k);
         shownMatch = m;
         setFindReveal({ turnId: m.turnId, part: m.part });
-        p.show(m.turnId);
-        // Once the page and the rows opened for it are drawn.
-        requestAnimationFrame(() => requestAnimationFrame(() => shownMatch === m && focusMatch(m, true)));
+        const reveal = () => {
+            if (shownMatch !== m) return;
+            p.show(m.turnId);
+            // Once the page and the rows opened for it are drawn.
+            requestAnimationFrame(() => requestAnimationFrame(() => shownMatch === m && focusMatch(m, true)));
+        };
+        // One the window hasn't been sent: brought in first, back through its turn. One it has folded: whole first.
+        const turn = untrack(p.turns).find((t) => t.id === m.turnId);
+        if (turn && !turn.folded) reveal();
+        else if (turn) void p.whole(turn.id).then(reveal);
+        else void p.bring(m).then(reveal);
     };
 
     /** The first match in or after the turn at the top of the view; the last one when all are above. */
@@ -133,7 +189,10 @@ export function FindBar(p: {
         const first = [...col.querySelectorAll<HTMLElement>("[data-turn]")].find((a) => a.getBoundingClientRect().bottom > top + BAR_ROOM);
         const order = new Map(p.turns().map((t, i) => [t.id, i]));
         const from = first ? (order.get(first.dataset.turn!) ?? 0) : p.turns().length;
-        const k = ms.findIndex((m) => (order.get(m.turnId) ?? 0) >= from);
+        // Those the window hasn't: the gap's just after the turn before it, the rest before them all.
+        const gapAt = order.get(p.gap()?.after ?? "");
+        const at = (m: FindMatch & { gap?: true }) => order.get(m.turnId) ?? (m.gap && gapAt !== undefined ? gapAt + 0.5 : -1);
+        const k = ms.findIndex((m) => at(m) >= from);
         return k >= 0 ? k : ms.length - 1;
     };
 
@@ -152,11 +211,17 @@ export function FindBar(p: {
 
     let counted: string | undefined;
     // A jump while open, on what it was already finding.
-    createEffect(on(p.anchor, (a) => a && takeAnchor(untrack(matches)), { defer: true }));
+    // (A jump's turn is often folded: its matches are the server's, so it waits for them.)
+    createEffect(on(p.anchor, (a) => a && (!waitsFor(a) || untrack(answered)) && takeAnchor(untrack(matches)), { defer: true }));
     createEffect(
         on(matches, (ms) => {
             const q = untrack(findQuery);
+            // A jump waiting for the server's answer for its query: nothing moves until it's in.
+            const a = untrack(p.anchor);
+            if (a && waitsFor(a) && !untrack(answered)) return;
             const again = q === counted;
+            // With a gap, where to start is known once the server's said what's in it.
+            if (q && !again && untrack(p.gap) && !untrack(answered)) return void setCur(-1);
             counted = q;
             if (takeAnchor(ms)) return;
             if (!q) {
@@ -169,6 +234,8 @@ export function FindBar(p: {
                 const was = shownMatch;
                 const k = ms.findIndex((m) => m.turnId === was.turnId && m.part === was.part && m.n === was.n);
                 if (k >= 0) return void setCur(k);
+                // Not among them till the server's said again (its turn just brought in, the window's turns changed).
+                if (!untrack(answered)) return;
             }
             go(fromView(ms));
         }),
@@ -190,6 +257,8 @@ export function FindBar(p: {
     const close = () => setFindOpen(false);
     onCleanup(() => {
         clearTimeout(typing);
+        // A jump still waiting for the server's answer goes with the bar: the next one opened isn't taken there.
+        if (untrack(p.anchor)) p.clearAnchor();
         clearTimeout(recount);
         clearPaint();
         setFindReveal(undefined);
@@ -223,19 +292,16 @@ export function FindBar(p: {
     };
 
     return (
-        <div class="find-bar glass" role="search" aria-label="Conversation" on:keydown={onBarKey}>
-            <Search size={14} class="find-ic" />
+        <div class="findbar find-bar" role="search" aria-label="Conversation" on:keydown={onBarKey}>
             <input ref={input} value={text()} onInput={(e) => onInput(e.currentTarget.value)} on:keydown={onKey} placeholder="Find in conversation" spellcheck={false} aria-label="Find in conversation" />
-            <span class="find-count num" role="status" aria-live="polite" aria-atomic="true">{count()}</span>
-            <Show when={matches().length > 1}>
-                <button class="find-btn" title="Previous (Shift+Enter)" aria-label="Previous match" onClick={() => go(cur() - 1)}>
-                    <ChevronLeft size={14} />
-                </button>
-                <button class="find-btn" title="Next (Enter)" aria-label="Next match" onClick={() => go(cur() + 1)}>
-                    <ChevronRight size={14} />
-                </button>
-            </Show>
-            <button class="find-btn" title="Close (Esc)" aria-label="Close find" onClick={close}>
+            <span class="findbar-count num" role="status" aria-live="polite" aria-atomic="true">{count()}</span>
+            <button class="icon-btn icon-btn-sm" title="Previous (Shift+Enter)" aria-label="Previous match" disabled={matches().length < 2} onClick={() => go(cur() - 1)}>
+                <ChevronUp size={14} />
+            </button>
+            <button class="icon-btn icon-btn-sm" title="Next (Enter)" aria-label="Next match" disabled={matches().length < 2} onClick={() => go(cur() + 1)}>
+                <ChevronDown size={14} />
+            </button>
+            <button class="icon-btn icon-btn-sm" title="Close (Esc)" aria-label="Close find" onClick={close}>
                 <X size={14} />
             </button>
         </div>

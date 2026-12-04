@@ -20,6 +20,7 @@ const { canAnswerOneOff } = await import("../src/agent/goal");
 const { loginCommand } = await import("../src/backends/account-login");
 const { permissionFor } = await import("../src/backends/acp/connection");
 const { agentCli } = await import("../src/backends/defs");
+const { acpAgent } = await import("../src/backends/acp/agents");
 type AgentEvent = import("../src/agent/agent").AgentEvent;
 type PermissionRequest = import("../src/agent/agent").PermissionRequest;
 type PermissionResponse = import("../src/agent/agent").PermissionResponse;
@@ -55,7 +56,7 @@ afterEach(async () => {
     await (c as any).shutdown?.();
 });
 
-async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse | Promise<PermissionResponse>; queued?: string[] } = {}) {
+async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse | Promise<PermissionResponse>; queued?: string[]; scheduler?: import("../src/agent/schedule").Scheduler } = {}) {
     const settings = o.settings ?? {};
     const events: AgentEvent[] = [];
     const asked: PermissionRequest[] = [];
@@ -71,7 +72,7 @@ async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: P
         checker: new PermissionChecker(() => settings, cwd),
         tools: BUILTIN_TOOLS,
         mode: { get: () => mode, set: (m) => (mode = m) },
-        toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() },
+        toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map(), scheduler: o.scheduler },
         host: {
             drainQueued: () => o.queued?.splice(0) ?? [],
             emit: (e) => events.push(e),
@@ -90,6 +91,29 @@ async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: P
 const notices = (events: AgentEvent[]) => events.flatMap((e) => (e.type === "notice" ? [`${e.level}: ${e.message}`] : []));
 const once = { outcome: { outcome: "selected", optionId: "once" } };
 const reject = { outcome: { outcome: "selected", optionId: "reject" } };
+
+describe("OpenCode that waits out a refusal", () => {
+    test("its log line on stderr says why the turn waits, its own session's reply only; Stop ends it", async () => {
+        const { events, run } = await makeAgent();
+        const stop = new AbortController();
+        const done = run("[[stall]]", stop.signal);
+        for (let i = 0; i < 200 && !events.some((e) => e.type === "retry"); i++) await Bun.sleep(20);
+        await Bun.sleep(100);
+        expect(events.filter((e) => e.type === "retry")).toEqual([
+            { type: "retry", attempt: 1, delayMs: 0, reason: "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go", keep: true },
+        ]);
+        expect(logLines()[0].argv).toContain("--print-logs");
+        stop.abort();
+        await done;
+    });
+
+    test("one that goes on after the wait: what it said before stays, and the wait is over", async () => {
+        const { events, run } = await makeAgent();
+        await run("[[stall:resume]]");
+        const kinds = events.flatMap((e) => (e.type === "retry" ? ["retry"] : e.type === "activity" && !e.text ? ["resumed"] : e.type === "text" ? [`text:${e.text}`] : []));
+        expect(kinds).toEqual(["text:Before", "retry", "resumed", "text: after"]);
+    });
+});
 
 describe("OpenCode's asks, by Cavvy's mode", () => {
     test("default: a write asks the user; their yes is allow_once, and the row waits on the call", async () => {
@@ -158,7 +182,7 @@ describe("OpenCode's asks, by Cavvy's mode", () => {
         expect(answers()).toEqual([once, reject]);
     });
 
-    test("a yes to a change covers that change only: not the file's delete or move, nor other content for it", () => {
+    test("a yes to a change covers that change only: not the same change again, the file's delete or move, nor other content for it", () => {
         const checker = new PermissionChecker(() => ({}), cwd);
         const file = join(cwd, "a.txt");
         const ask = (toolCall: any) => {
@@ -173,15 +197,15 @@ describe("OpenCode's asks, by Cavvy's mode", () => {
         const bare = ask({ kind: "edit", rawInput: { file_path: file, old_string: "a", new_string: "b" } });
         expect(bare.r).toMatchObject({ toolName: "Edit", input: { file_path: file } });
         bare.approve();
-        expect(bare.decision()).toBe("allow");
+        expect(bare.decision()).toBe("ask");
         expect(ask(deleted).decision()).toBe("ask");
         expect(ask(moved).decision()).toBe("ask");
-        // One that does: the same content again is remembered; other content asks again.
+        // One that does: the same content again asks again, as does other content.
         const one = ask(diff("one"));
         expect(one.r).toMatchObject({ toolName: "Write", input: { file_path: file, content: "one" } });
         expect(one.decision()).toBe("ask");
         one.approve();
-        expect(ask(diff("one")).decision()).toBe("allow");
+        expect(ask(diff("one")).decision()).toBe("ask");
         expect(ask(diff("two")).decision()).toBe("ask");
         expect(ask({ kind: "edit", rawInput: { file_path: file, content: "two" } }).decision()).toBe("ask");
         expect(ask(deleted).decision()).toBe("ask");
@@ -308,6 +332,31 @@ describe("Cavvy's EnterWorktree, which OpenCode has none of", () => {
     });
 });
 
+describe("/compact", () => {
+    test("one that has its own (Antigravity's): sent as its command on the same session, which may say nothing", async () => {
+        const caps = agentCli("opencode")!.caps as { compact: string };
+        const was = caps.compact;
+        const own = acpAgent("opencode");
+        const a = await makeAgent();
+        await a.run("hi");
+        const id = a.session.backends.get("opencode")?.id;
+        try {
+            await expect(a.agent.compact({ auto: false, signal: new AbortController().signal })).rejects.toThrow(/isn't supported for OpenCode/);
+            caps.compact = "command";
+            own.listsCommands = true;
+            const before = a.events.length;
+            expect(await a.agent.compact({ auto: false, signal: new AbortController().signal, instructions: "Keep the word." })).toBe(true);
+            const prompts = logLines().flatMap((l) => (l.received?.method === "session/prompt" ? [l.received.params] : []));
+            expect(prompts.at(-1)).toMatchObject({ sessionId: id, prompt: [{ type: "text", text: "/compact Keep the word." }] });
+            // No reply is no warning; its commands, listed as it ran, still reach the menus.
+            expect(a.events.slice(before).flatMap((e) => (e.type === "usage" ? [] : [e.type]))).toEqual(["compact_start", "cli_commands", "compact_end"]);
+        } finally {
+            caps.compact = was;
+            own.listsCommands = undefined;
+        }
+    });
+});
+
 describe("the server's lists", () => {
     test("providers.list, accounts.list and the plan checks don't throw with OpenCode on", async () => {
         const { Engine } = await import("../src/server/engine");
@@ -319,11 +368,99 @@ describe("the server's lists", () => {
             expect(oc).toMatchObject({ kind: "agent", configured: true, agentCli: { installed: true, signIn: "opencode auth login", plan: "OpenCode", multiAccount: false, planLimits: false, defaultAccount: "default" } });
             expect(providers.find((p) => p.id === "codex").agentCli).toMatchObject({ multiAccount: true, planLimits: true });
             const accounts = await engine.handle(client, "accounts.list", { provider: "opencode", refresh: true });
-            expect(accounts).toEqual([expect.objectContaining({ id: "default", name: "Default", signedIn: true, description: expect.stringContaining("OpenCode 0.0.0-fake") })]);
+            expect(accounts).toEqual([expect.objectContaining({ id: "default", name: "Default", signedIn: true, description: "OpenCode, signed in (1 provider)" })]);
             await (engine as any).checkPlans();
             await expect(engine.handle(client, "accounts.add", { provider: "opencode", id: "x", name: "X" })).rejects.toThrow(/Invalid account provider/);
         } finally {
             await engine.stop();
         }
+    });
+});
+
+describe("Cavvy's browser tools, which OpenCode has none of", () => {
+    const { fakeChromeProgram } = require("./helpers/fake-chrome") as typeof import("./helpers/fake-chrome");
+    const { forgetChromeLookup } = require("../src/browser/chrome") as typeof import("../src/browser/chrome");
+    const savedBrowser = process.env.CAVVY_BROWSER;
+    const made: InstanceType<typeof Agent>[] = [];
+    beforeEach(() => {
+        process.env.CAVVY_BROWSER = fakeChromeProgram();
+        forgetChromeLookup();
+    });
+    afterEach(async () => {
+        for (const a of made.splice(0)) await a.state.browser?.dispose();
+        process.env.CAVVY_BROWSER = savedBrowser;
+        forgetChromeLookup();
+    });
+    async function browsing(o: Parameters<typeof makeAgent>[0] = {}) {
+        const a = await makeAgent(o);
+        made.push(a.agent);
+        return a;
+    }
+
+    test("go to OpenCode on Cavvy's MCP server: reading a local page runs unasked, OpenCode's own ask is answered yes, and the row is Cavvy's", async () => {
+        const a = await browsing({ ask: () => ({ allow: true }) });
+        expect(await a.run('[[mcp:browser_navigate {"url":"http://localhost:4000/"}]]')).toBe("done");
+        expect(logLines().find((l) => l.mcpResult)?.mcpResult).toMatchObject({ tool: "browser_navigate", isError: false, text: expect.stringContaining('button "Click me"') });
+        expect(answers()).toEqual([once]);
+        expect(a.asked).toEqual([]);
+        expect(a.events.find((e) => e.type === "tool_start")).toMatchObject({ call: { name: "BrowserNavigate", input: { url: "http://localhost:4000/" } }, title: "BrowserNavigate(http://localhost:4000/)" });
+    });
+
+    test("acting on the page is asked about by Cavvy, once, as BrowserAct; a no reaches OpenCode as the tool's error", async () => {
+        const a = await browsing({ ask: () => ({ allow: false }) });
+        await a.run('[[mcp:browser_navigate {"url":"http://localhost:4000/"}]]');
+        rmSync(LOG, { force: true });
+        await a.run('[[mcp:browser_act {"action":"click","ref":"e5"}]]');
+        expect(a.asked.map((r) => [r.tool.name, r.input.action])).toEqual([["BrowserAct", "click"]]);
+        expect(answers()).toEqual([once]);
+        expect(logLines().find((l) => l.mcpResult)?.mcpResult).toMatchObject({ tool: "browser_act", isError: true });
+    });
+
+    test("Plan mode refuses acting on the page, though OpenCode approves Cavvy's tools", async () => {
+        const a = await browsing({ mode: "plan", ask: () => ({ allow: true }) });
+        await a.run('[[mcp:browser_navigate {"url":"http://localhost:4000/"}]]');
+        rmSync(LOG, { force: true });
+        await a.run('[[mcp:browser_act {"action":"click","ref":"e5"}]]');
+        expect(a.asked).toEqual([]);
+        expect(logLines().find((l) => l.mcpResult)?.mcpResult).toMatchObject({ tool: "browser_act", isError: true, text: expect.stringMatching(/plan mode/i) });
+    });
+
+    test("one of Cavvy's tools that doesn't check itself (schedule_create) is asked about before it runs, and Plan refuses it", async () => {
+        const { Scheduler } = await import("../src/agent/schedule");
+        const scheduler = new Scheduler({ idle: () => false, fire: () => {} });
+        try {
+            const call = '[[mcp:schedule_create {"cron":"*/5 * * * *","prompt":"check"}]]';
+            const a = await browsing({ scheduler, ask: () => ({ allow: false }) });
+            await a.run(call);
+            expect(a.asked.map((r) => r.tool.name)).toEqual(["mcp__cavvy__schedule_create"]);
+            expect(answers()).toEqual([reject]);
+            expect(scheduler.list()).toEqual([]);
+            rmSync(LOG, { force: true });
+            const p = await browsing({ scheduler, mode: "plan", ask: () => ({ allow: true }) });
+            await p.run(call);
+            expect(p.asked).toEqual([]);
+            expect(answers()).toEqual([reject]);
+            expect(scheduler.list()).toEqual([]);
+            // Reading them (schedule_list) is checked as read-only: Plan lets it run, and a deny rule still holds.
+            rmSync(LOG, { force: true });
+            await p.run("[[mcp:schedule_list {}]]");
+            expect(p.asked.map((r) => r.tool.name)).toEqual(["mcp__cavvy__schedule_list"]);
+            expect(answers()).toEqual([once]);
+            expect(logLines().find((l) => l.mcpResult)?.mcpResult).toMatchObject({ tool: "schedule_list", isError: false });
+            rmSync(LOG, { force: true });
+            const denied = await browsing({ scheduler, settings: { permissions: { deny: ["mcp__cavvy__schedule_list"] } }, ask: () => ({ allow: true }) });
+            await denied.run("[[mcp:schedule_list {}]]");
+            expect(denied.asked).toEqual([]);
+            expect(answers()).toEqual([reject]);
+        } finally {
+            scheduler.dispose();
+        }
+    });
+
+    test("a command named like the tool is checked as what it is", async () => {
+        const a = await browsing({ ask: () => ({ allow: false }) });
+        await a.run("[[run:cavvy_browser_navigate]]");
+        expect(a.asked.map((r) => [r.tool.name, r.input.command])).toEqual([["Bash", "cavvy_browser_navigate"]]);
+        expect(answers()).toEqual([reject]);
     });
 });

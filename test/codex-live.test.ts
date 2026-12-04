@@ -346,9 +346,13 @@ describe("background terminals", () => {
         const a = await makeAgent();
         expect(await a.run("watch the build")).toBe("done");
         expect(a.task("thr-bg-1")).toMatchObject({ provider: "codex", kind: "agent", status: "running", stoppable: true });
+        const began = a.task("thr-bg-1")!.startedAt;
+        await Bun.sleep(5);
         expect(await a.agent.stopBackground(["thr-bg-1"])).toEqual({ "thr-bg-1": "stopped" });
         expect(calls("turn/interrupt")).toEqual([{ threadId: "thr-bg-1", turnId: "turn-bg-1" }]);
         expect(a.task("thr-bg-1")?.status).toBe("stopped");
+        // It began when it did, however it ended: what ran past a turn's end is told by that (SessionBackground.ranAfter).
+        expect(a.task("thr-bg-1")!.startedAt).toBe(began);
         expect(pids()).toHaveLength(1);
     });
 });
@@ -1172,7 +1176,7 @@ describe("#438: a steer Codex accepted but hadn't taken when Esc came", () => {
     const inRollout = (word: string) => {
         const f = join(process.env.CODEX_HOME!, "sessions", "thr-new.jsonl");
         if (!existsSync(f)) return 0;
-        return readFileSync(f, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === "fake-sent").reduce((n, l) => n + String(l.text).split(word).length - 1, 0);
+        return fakeLog(f).filter((l) => l.type === "fake-sent").reduce((n, l) => n + String(l.text).split(word).length - 1, 0);
     };
     const count = (s: string | undefined, word: string) => (s ?? "").split(word).length - 1;
     beforeEach(() => rmSync(join(process.env.CODEX_HOME!, "sessions"), { recursive: true, force: true }));
@@ -1282,7 +1286,7 @@ describe("#451 review: delivered only once Codex takes it, and back whole when i
     const inRollout = (word: string) => {
         const f = join(process.env.CODEX_HOME!, "sessions", "thr-new.jsonl");
         if (!existsSync(f)) return 0;
-        return readFileSync(f, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === "fake-sent").reduce((n, l) => n + String(l.text).split(word).length - 1, 0);
+        return fakeLog(f).filter((l) => l.type === "fake-sent").reduce((n, l) => n + String(l.text).split(word).length - 1, 0);
     };
     const count = (s: string | undefined, word: string) => (s ?? "").split(word).length - 1;
     beforeEach(() => rmSync(join(process.env.CODEX_HOME!, "sessions"), { recursive: true, force: true }));

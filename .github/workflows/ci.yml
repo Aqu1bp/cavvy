@@ -2,17 +2,20 @@ name: CI
 
 on:
   pull_request:
-    # Drafts don't run (see `if:` below); marking one ready does.
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Drafts don't run (see `if:` below); marking one ready does. `closed`: a pull request merged into a branch other
+    # than main (an integration branch) checks that branch as merged, as a push to main does for main.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+  # main only: a push to a pull request's branch already runs for the pull request, and a second run of its own
+  # doubled every check.
   push:
     branches: [main]
   workflow_dispatch:
 
-# A newer push to a pull request cancels the run it replaces. Runs on main
-# each have their own commit, so they all finish.
+# A newer push to a pull request or a branch cancels the run it replaces. Runs on main each have their own commit, so
+# they all finish.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -24,28 +27,49 @@ env:
 jobs:
   checks:
     name: Typecheck and GUI build
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # A pull request that isn't a draft, or one just merged into a branch other than main.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action != 'closed' && !github.event.pull_request.draft) ||
+      (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # A merged pull request: the commit its merge made on the branch.
+          ref: ${{ github.event.action == 'closed' && github.event.pull_request.merge_commit_sha || '' }}
           # The merge and the base it merges into: the budgets below compare the two.
           fetch-depth: 2
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # Bun's package cache (BUN_INSTALL_CACHE_DIR, on the installs only), kept across runs: an install found in it needs
+      # nothing from the registry, where a stalled request once held each install for over 6 minutes and a test shard
+      # ran out of time before its tests had.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bun-cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'gui/bun.lock', 'desktop-electron/bun.lock') }}
       - run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       - run: bun install --frozen-lockfile
         working-directory: gui
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       # The desktop app's types only: no Electron download, no native module builds (they're macOS's).
       - run: bun install --frozen-lockfile --ignore-scripts
         working-directory: desktop-electron
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       - run: bun run typecheck
       - run: bun run gui:typecheck
       - run: bun run desktop:typecheck
       - run: bun run gui:build
       - run: bun run perf:budgets
+      # The home screen left alone: its memory and CPU (scripts/perf-idle.ts), in installed Chrome.
+      - run: bun run perf:idle
       # Adding the label takes effect on the next push.
       - name: Performance budgets only come down
         if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'perf-budget-raise')
@@ -54,19 +78,31 @@ jobs:
           bun scripts/perf-budgets.ts ratchet "$RUNNER_TEMP/base-budgets.json"
 
   test:
-    name: Tests (${{ matrix.shard }}/4)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: Tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action != 'closed' && !github.event.pull_request.draft) ||
+      (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.action == 'closed' && github.event.pull_request.merge_commit_sha || '' }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # Bun's package cache (BUN_INSTALL_CACHE_DIR, on the installs only), kept across runs: an install found in it needs
+      # nothing from the registry, where a stalled request once held each install for over 6 minutes and a test shard
+      # ran out of time before its tests had.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bun-cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'gui/bun.lock') }}
       # From its release on GitHub, checked against the hash below: the runners can't always reach Ubuntu's package
       # mirror, and every shard then failed here before a test ran. apt is the fallback.
       - name: Install ripgrep
@@ -89,10 +125,24 @@ jobs:
       - name: Fetch origin/main
         run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
       - run: bun install --frozen-lockfile
         working-directory: gui
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
+      # A browser's first start on a runner reads it from disk: 1 to 35 s measured here, and up to 60 s inside a test
+      # with the disk busy, which failed whichever test started one first. Read here, before any test's clock runs.
+      - name: Start each browser once
+        run: |
+          for browser in /usr/bin/google-chrome /usr/bin/chromium; do
+            [ -x "$browser" ] || continue
+            start=$(date +%s%N)
+            timeout --kill-after=5 180 "$browser" --headless --no-sandbox --dump-dom about:blank > /dev/null 2>&1 || echo "$browser didn't start"
+            echo "$browser: $(( ($(date +%s%N) - start) / 1000000 )) ms"
+          done
       - name: Run this shard's test files
-        run: bun scripts/test-shard.ts ${{ matrix.shard }} 4 --reporter=junit --reporter-outfile=junit-${{ matrix.shard }}.xml
+        run: bun scripts/test-shard.ts ${{ matrix.shard }} ${{ strategy.job-total }} --reporter=junit --reporter-outfile=junit-${{ matrix.shard }}.xml
       # Feeds `bun scripts/test-shard.ts --timings`, which rebalances the shards.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -105,8 +155,13 @@ jobs:
   # above passed, however the matrix changes.
   ci:
     name: ci
-    # Skipped with the rest for a draft (which can't be merged anyway).
-    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    # Skipped with the rest for a draft (which can't be merged anyway) and for a pull request closed into main.
+    if: >-
+      always() && (
+        github.event_name != 'pull_request' ||
+        (github.event.action != 'closed' && !github.event.pull_request.draft) ||
+        (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
+      )
     needs: [checks, test]
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -24,6 +24,8 @@ export type PeerStatus = "working" | "waiting" | "idle" | "elsewhere";
 
 export interface PeerSummary {
     id: string;
+    /** The machine it's on, when that isn't this one (its id then names it: `<machine>/<id>`). */
+    machine?: string;
     title: string;
     cwd: string;
     status: PeerStatus;
@@ -52,10 +54,46 @@ export interface SessionPeers {
     /** Missing where sessions can't be driven from here (the terminal). Throws PeerError. */
     send?(id: string, text: string): Promise<{ summary: PeerSummary; delivery: Delivery }>;
     /** A new session in this one's folder, given `prompt` as a message from this one. Throws PeerError. */
-    start?(o: { prompt: string; title: string } & StartChoice): Promise<PeerSummary & { effort?: Effort }>;
+    /** `here`: in this session's folder itself; else in a worktree of its own there, where it's in a Git repository. */
+    start?(o: { prompt: string; title: string; here?: boolean } & StartChoice): Promise<PeerSummary & { effort?: Effort }>;
     /** Why a session couldn't be started on that model and effort (with the models there are), before the user is asked. */
     checkStart?(o: StartChoice): Promise<string | undefined>;
+    /** The sessions on the user's other machines, where this one can reach them (src/server/far-peers.ts). */
+    far?: {
+        list: FarPeers["list"];
+        read: FarPeers["read"];
+        /** From this session. Throws PeerError. */
+        send(id: string, message: string): ReturnType<FarPeers["send"]>;
+        /** A new session on another machine, started by this one. Throws PeerError. */
+        start(o: FarStart): ReturnType<FarPeers["start"]>;
+    };
 }
+
+/** A session to start on another of the user's machines: `machine` as listings name it, `cwd` a folder of that machine's. */
+export interface FarStart extends StartChoice {
+    machine: string;
+    cwd: string;
+    prompt: string;
+    title: string;
+}
+
+/**
+ * Sessions on the user's other machines, by an id that names the machine (`box/<id>`, `mac/<id>`): what this machine
+ * reaches them through answers in words, already as the model reads them.
+ */
+export interface FarPeers {
+    /** Newest first, at most `limit`, those whose title or id contains `query`; `machine` set on each. */
+    list(o: { query?: string; limit: number }): Promise<PeerSummary[]>;
+    /** Its last `turns` turns (readText), or undefined when there's no such session. Throws PeerError. */
+    read(id: string, turns?: number): Promise<{ text: string; title: string; turns: number } | undefined>;
+    /** A message to it from `from` (this session, as that machine names it back). Throws PeerError. */
+    send(id: string, message: string, from: { id: string; title: string; mode: PermissionMode }): Promise<{ text: string; delivery: Delivery; title: string }>;
+    /** A new session there, given `prompt` as a message from `from`; its id names the machine. Throws PeerError. */
+    start(o: FarStart, from: { id: string; title: string; mode: PermissionMode }): Promise<PeerSummary & { effort?: Effort }>;
+}
+
+/** Whether an id names a session on another machine (`<machine>/<id>`). */
+export const farId = (id: string) => id.includes("/");
 
 /** The model (provider:model) and effort a session is started on; this session's when left out. */
 export interface StartChoice {
@@ -65,6 +103,8 @@ export interface StartChoice {
 
 /** A refusal the model is told as it is. */
 export class PeerError extends Error {}
+/** Another machine didn't say whether it did what was asked: it may have. */
+export class PeerUnsure extends PeerError {}
 
 const SHOWN_PER_PROVIDER = 12;
 const SHOWN_OF_ONE = 200;
@@ -256,6 +296,13 @@ export function listText(peers: SessionPeers, o: { all?: boolean; query?: string
     return { text: `Sessions ${scope}, newest first (this one left out)${looked}:\n${lines.join("\n")}`, count: rows.length };
 }
 
+/** Sessions on the user's other machines, after this machine's own (listText). */
+export function farListText(rows: PeerSummary[], now = Date.now()): string {
+    if (!rows.length) return "";
+    const lines = rows.map((s) => `${s.id}  “${redact(oneLine(s.title, 100))}”  ${STATUS_WORDS[s.status]}, ${ago(s.updatedAt, now)}${s.model ? `, ${s.model}` : ""}  on ${s.machine}, folder: ${s.cwd}`);
+    return `On the user's other machines, newest first:\n${lines.join("\n")}`;
+}
+
 const isTurnStart = (m: Message): boolean => m.role === "user" && [undefined, "prompt", "command", "wake", "summary"].includes(m.meta?.kind);
 
 function promptOf(m: UserMessage): string {
@@ -336,16 +383,20 @@ export function readText(found: { summary: PeerSummary; messages: Message[] }, o
 // ---------------------------------------------------------------------------
 // Messages between sessions.
 
-/** The wake a message arrives as, in the session it's sent to. */
-export function peerWake(from: { id: string; title: string }, text: string): WakeInput {
+/** The wake a message arrives as, in the session it's sent to. `task`: it's what the session was started with (StartSession). */
+export function peerWake(from: { id: string; title: string }, text: string, task = false): WakeInput {
     const title = oneLine(from.title, 80);
+    const answer = `send a message to session ${from.id} (SendToSession, or send_to_session among Cavvy's tools)`;
     return {
         source: "session",
         key: `session:${from.id}`,
         label: `Message from “${title}”`,
-        text: `From session ${from.id} (“${title}”):\n\n${text}\n\nTo answer, send a message to session ${from.id} (SendToSession, or send_to_session among Cavvy's tools). Answer only when there's something it needs: not to acknowledge.`,
+        text: task
+            ? `Session ${from.id} (“${title}”) started this session to do this:\n\n${text}\n\nWhen it's done, or if you can't go on, ${answer} with the result.`
+            : `From session ${from.id} (“${title}”):\n\n${text}\n\nTo answer, ${answer}. Answer only when there's something it needs: not to acknowledge.`,
         from: { id: from.id, title },
         message: text,
+        ...(task ? { task: true } : {}),
     };
 }
 

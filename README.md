@@ -26,6 +26,16 @@ Cavvy reads, edits and runs code in your project, asks before doing anything ris
 
 ## Install
 
+### The desktop app (macOS)
+
+Download the `.dmg` for your Mac from the [latest release](https://github.com/Aqu1bp/cavvy/releases/latest): `Cavvy-<version>-arm64.dmg` for Apple silicon, `Cavvy-<version>-x64.dmg` for Intel. Open it and drag Cavvy to Applications. It needs macOS 13 or later.
+
+The first time you open it, macOS says "Cavvy Not Opened", as Cavvy isn't signed by an Apple developer account. Click **Done**, then in **System Settings → Privacy & Security** click **Open Anyway**, enter your password and click **Open**. You only do this once. [The desktop app](docs/desktop.md#downloading-it) says why.
+
+From then on, Cavvy updates itself: when a new release is out, a download icon shows beside Settings. Click it to install the update and restart. [How it checks updates](docs/app-updates.md).
+
+### From source
+
 Cavvy needs [Bun](https://bun.sh) (it's tested on 1.4.4) and Git, and a model to talk to: an API key, a local model, or Claude Code or Codex signed in to your plan. The terminal app and the browser GUI run on macOS and Linux; the desktop app needs macOS 13 or later.
 
 ```bash
@@ -45,7 +55,7 @@ bun install --cwd gui && bun run gui:build
 
 To try it without any keys, `bun run gui:demo` serves it with a mock model and a demo project.
 
-The desktop app builds from the same checkout. It installs into `/Applications` (or `~/Applications` if that isn't writable), and from then on updates itself from `main`, so keep the checkout:
+The desktop app builds from the same checkout too. It installs into `/Applications` (or `~/Applications` if that isn't writable), and from then on updates itself from `main`, so keep the checkout:
 
 ```bash
 bun run desktop:install
@@ -74,16 +84,19 @@ In the terminal app, `/login` adds an API key (or `/login claude-code`, `/login 
 | [Desktop app and GUI](docs/desktop.md) | Building, installing and updating, using it, the terminal panel, project scripts, security |
 | [Changes, worktrees and comparing models](docs/git.md) | The review pane, committing and pushing, pull requests, worktrees, one task on several models |
 | [Browser](docs/browser.md) | The browser tools and the Browser pane |
+| [Themes](docs/themes.md) | Colours and animated scenes for the window, made by agents |
 | [Simulator](docs/simulator.md) | iOS simulators the agent drives, and the Simulator pane |
 | [Mac apps](docs/mac-apps.md) | Apps on your Mac that agents use once you say yes to each |
 | [Sub-agents on other models](docs/sub-agents.md) | Delegating a task to another provider's model |
 | [Other sessions](docs/other-sessions.md) | The agent listing, reading, messaging and starting your other sessions |
+| [Suggested tasks](docs/suggested-tasks.md) | Cards an agent raises for unrelated problems it comes across, to start as new sessions |
 | [Servers](docs/servers.md) | Running Cavvy on a machine you reach with SSH, and working there from this one |
 | [Asking for secrets](docs/secrets.md) | Tokens the agent asks you for, kept out of its sight |
 | [Project files](docs/project-files.md) | `CAVVY.md` and other memory files, settings files, trust |
 | [MCP](docs/mcp.md) · [Plugins](docs/plugins.md) · [Hooks](docs/hooks.md) | Extending it |
 | [Diagnostics after edits](docs/lsp.md) | Language servers checking each edit |
 | [Headless runs and the SDK](docs/headless.md) | `cavvy -p` in scripts and CI, and the TypeScript SDK |
+| [The problems log](docs/problems.md) | What Cavvy records of its own failures, on your machine only, and `cavvy problems` to read it |
 | [Development](docs/development.md) | Building, testing, and how the code is laid out |
 
 ## Contributing

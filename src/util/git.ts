@@ -27,7 +27,7 @@ export function cwdGitEnv(): Record<string, string> {
     return env;
 }
 
-function untrustedGitEnv(): Record<string, string> {
+export function untrustedGitEnv(): Record<string, string> {
     // Git before 2.45 ignores GIT_NO_LAZY_FETCH. As in git-changes, deny every
     // real protocol too, so missing objects cannot invoke a promisor transport.
     // A relative PATH entry ("." or empty) would let the repo supply the program a
@@ -81,30 +81,33 @@ const killGroup = (pgid: number) => {
 /** Kills every async git call still running (the process is ending). */
 export function killGitGroups() {
     for (const pgid of liveGroups) killGroup(pgid);
-    untrack();
+    liveGroups.clear();
 }
+/**
+ * The handlers go on with the first async git call and stay on: Bun drops a signal that has arrived but not yet
+ * reached a listener when the last listener comes off, so taking them off as the last call ends could lose a stop.
+ * They don't keep the process alive, and with no one else listening they end it as it would have ended without them.
+ */
+let listening = false;
 const onSigint = () => onSignal("SIGINT");
 const onSigterm = () => onSignal("SIGTERM");
 function onSignal(sig: NodeJS.Signals) {
     killGitGroups();
+    if (process.listenerCount(sig) > 1) return;
     // No one else handles it: it ends the process, as it would have without this handler.
-    if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
+    process.off(sig, sig === "SIGINT" ? onSigint : onSigterm);
+    process.kill(process.pid, sig);
 }
-function track(pgid: number) {
-    if (!liveGroups.size) {
-        process.on("exit", killGitGroups);
-        process.on("SIGINT", onSigint);
-        process.on("SIGTERM", onSigterm);
-    }
-    liveGroups.add(pgid);
-}
-function untrack(pgid?: number) {
-    if (pgid === undefined) liveGroups.clear();
-    else liveGroups.delete(pgid);
-    if (liveGroups.size) return;
-    process.off("exit", killGitGroups);
-    process.off("SIGINT", onSigint);
-    process.off("SIGTERM", onSigterm);
+/**
+ * Called before git starts, not after: the handlers run on the event loop, so a signal that comes as git starts is
+ * handled once its group is recorded. Not yet listening, the signal would end Cavvy and leave git running.
+ */
+function listen() {
+    if (listening) return;
+    listening = true;
+    process.on("exit", killGitGroups);
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
 }
 
 /**
@@ -115,23 +118,25 @@ function untrack(pgid?: number) {
 export async function gitAsync(cwd: string, args: string[], o: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<string | undefined> {
     if (o.signal?.aborted) return undefined;
     let p: Bun.Subprocess<"ignore", "pipe", "ignore">;
+    listen();
     try {
         const { argv, env } = gitCall(args);
         p = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", env, detached: true });
     } catch {
         return undefined;
     }
-    track(p.pid);
+    liveGroups.add(p.pid);
     const reader = p.stdout.getReader();
     const read = async () => {
         const chunks: Uint8Array[] = [];
         for (let c = await reader.read(); !c.done; c = await reader.read()) chunks.push(c.value);
         return Buffer.concat(chunks).toString();
     };
-    let timer: Timer | undefined;
     let stop: (() => void) | undefined;
+    let endDeadline = () => {};
     const deadline = new Promise<undefined>((resolve) => {
-        timer = setTimeout(resolve, o.timeoutMs ?? 3000);
+        const timer = setTimeout(resolve, o.timeoutMs ?? 3000);
+        endDeadline = () => clearTimeout(timer);
         o.signal?.addEventListener("abort", (stop = () => resolve(undefined)), { once: true });
     });
     try {
@@ -142,9 +147,9 @@ export async function gitAsync(cwd: string, args: string[], o: { timeoutMs?: num
     } catch {
         return undefined;
     } finally {
-        clearTimeout(timer);
+        endDeadline();
         if (stop) o.signal?.removeEventListener("abort", stop);
-        untrack(p.pid);
+        liveGroups.delete(p.pid);
         void reader.cancel().catch(() => undefined);
     }
 }
@@ -199,7 +204,7 @@ function readSmall(path: string): string | undefined {
  * every session until it returned. "" when HEAD is detached; undefined whenever it takes git to say, as anything not plain
  * does: a reftable repository (its HEAD names nothing), a bare one, a stop to the search, a mount on the way up.
  */
-function headBranch(cwd: string): string | undefined {
+export function headBranch(cwd: string): string | undefined {
     if (process.env.GIT_CEILING_DIRECTORIES !== undefined || process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM !== undefined) return undefined;
     try {
         let dir = realpathSync(cwd);

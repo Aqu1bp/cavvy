@@ -20,7 +20,7 @@
 //
 // FAKE_LOG          each line: what it was started with, and what it received
 // FAKE_LOGGED_IN=0  auth status says signed out
-// FAKE_SCENARIO     write (default) | read-image | shell-cap-late | write-config | read-secret | rm | bash | leak | ask | plan | hang | write-hang | mcp | silent | agent | agent-background | agent-background-late | agent-background-stuck | agent-quiet | agent-waits | agent-renotified | agent-fails-later | agent-fails-then-reports | agent-hands-back-late | agent-resume
+// FAKE_SCENARIO     write (default) | read-image | calls (FAKE_CALLS_FILE, FAKE_TURN_MS) | shell-cap-late | write-config | read-secret | rm | bash | leak | ask | plan | hang | write-hang | mcp | silent | agent | agent-background | agent-background-late | agent-background-stuck | agent-quiet | agent-waits | agent-renotified | agent-fails-later | agent-fails-then-reports | agent-hands-back-late | agent-resume
 //                   (agent-resume: SendMessage resumes the sub-agent an earlier turn ran, as 2.1.304 does; see agentResume)
 // FAKE_SECOND_SCENARIO  the scenario for its prompts after the first (default: the same)
 // FAKE_BACKGROUND_MS  how long a background sub-agent goes on after the turn's result (default 300)
@@ -72,6 +72,7 @@
 // FAKE_MCP_BATCH=1   the "mcp" scenario's calls are all said first (one response with several), then run one by one
 // FAKE_MCP_REFUSE=1  answers mcp_set_servers with an error; hang leaves it unanswered, exit stops the CLI
 // FAKE_LOG_ENV=1     logs its whole environment at start
+// FAKE_ECHO_ENV     NAME,NAME2: each turn answers with those variables' values, as it was started with them
 // FAKE_TRANSCRIPTS=1 keeps each session as a transcript under its config folder's projects/ (CLAUDE_CONFIG_DIR, or
 //                    ~/.claude), as Claude Code does; --resume finds only those ("No conversation found" otherwise).
 //                    --fork-session copies the resumed one's. Each prompt, and each message folded into a running
@@ -142,6 +143,11 @@ const log = (o: unknown) => {
     if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, JSON.stringify(o) + "\n");
 };
 const argv = process.argv.slice(2);
+/** With FAKE_FAMILY_MODELS=1, the model a family alias (--model opus|fable) is served as. */
+const familyModel = () => {
+    const m = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : undefined;
+    return process.env.FAKE_FAMILY_MODELS === "1" && (m === "opus" || m === "fable") ? `claude-${m}-test` : undefined;
+};
 /** Each --plugin-dir's skills, as <plugin>:<folder>. */
 function pluginSkills(): string[] {
     return argv.flatMap((a, i) => {
@@ -155,7 +161,7 @@ function pluginSkills(): string[] {
 const cwd = process.cwd();
 /** Where its session works: cwd, until EnterWorktree moves it (system/init says, as Claude Code's does). */
 let here = cwd;
-log({ pid: process.pid, argv, cwd, sawApiKey: Boolean(process.env.ANTHROPIC_API_KEY), sawOpenAiKey: Boolean(process.env.OPENAI_API_KEY), claudeConfigDir: process.env.CLAUDE_CONFIG_DIR, codexHome: process.env.CODEX_HOME, sawOauthToken: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN) });
+log({ pid: process.pid, argv, cwd, sawApiKey: Boolean(process.env.ANTHROPIC_API_KEY), sawOpenAiKey: Boolean(process.env.OPENAI_API_KEY), claudeConfigDir: process.env.CLAUDE_CONFIG_DIR, codexHome: process.env.CODEX_HOME, sawOauthToken: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN), quiet: process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC });
 if (process.env.FAKE_LOG_ENV === "1") log({ env: process.env });
 // What --agents gave it (a file under -p), read at start as Claude Code does.
 if (argv.includes("--agents")) {
@@ -165,10 +171,40 @@ if (argv.includes("--agents")) {
 
 if (argv[0] === "auth" && argv[1] === "status") {
     const on = process.env.FAKE_LOGGED_IN !== "0";
-    console.log(JSON.stringify(on ? { loggedIn: true, authMethod: "oauth_token", apiProvider: "firstParty", subscriptionType: process.env.FAKE_PLAN ?? "max", ...(process.env.FAKE_EMAIL ? { email: process.env.FAKE_EMAIL } : {}) } : { loggedIn: false, authMethod: "none", apiProvider: "firstParty" }));
+    console.log(JSON.stringify(on ? { loggedIn: true, authMethod: "oauth_token", apiProvider: "firstParty", subscriptionType: process.env.FAKE_PLAN ?? "max", ...(process.env.FAKE_PLAN_TIER ? { planTier: process.env.FAKE_PLAN_TIER } : {}), ...(process.env.FAKE_EMAIL ? { email: process.env.FAKE_EMAIL } : {}) } : { loggedIn: false, authMethod: "none", apiProvider: "firstParty" }));
+    // FAKE_AUTH_HANG=1: having said it, it doesn't exit.
+    if (process.env.FAKE_AUTH_HANG === "1") await new Promise((r) => setTimeout(r, 30_000));
     process.exit(on ? 0 : 1);
 }
 if (argv[0] === "auth" && argv[1] === "login") process.exit(0);
+// --version: FAKE_CLAUDE_CLI_VERSION, else one that answers /usage in print mode.
+if (argv[0] === "--version") {
+    // FAKE_VERSION_DELAY_MS: it answers that much later.
+    log({ version: true });
+    if (process.env.FAKE_VERSION_DELAY_MS) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_VERSION_DELAY_MS)));
+    console.log(`${process.env.FAKE_CLAUDE_CLI_VERSION ?? "2.1.322"} (Claude Code)`);
+    process.exit(0);
+}
+// -p /usage --output-format json, as 2.1.322 answers it without a model call: FAKE_USAGE_TEXT is its text (after
+// FAKE_USAGE_DELAY_MS); FAKE_USAGE_MODEL=1 answers as a CLI that sent it to the model instead, FAKE_USAGE_ERROR=1
+// with an error, FAKE_USAGE_SHAPE=other with JSON of another shape. Logs the TZ it ran with, and its pid.
+if (argv[0] === "-p" && argv[1] === "/usage") {
+    log({ usage: { tz: process.env.TZ, pid: process.pid } });
+    // FAKE_USAGE_IGNORE_TERM=1: SIGTERM doesn't stop it.
+    if (process.env.FAKE_USAGE_IGNORE_TERM === "1") process.on("SIGTERM", () => undefined);
+    // FAKE_USAGE_PARTIAL=1: the start of its answer, then nothing.
+    if (process.env.FAKE_USAGE_PARTIAL === "1") {
+        process.stdout.write('{"type":"result","subtype":"success","is_er');
+        await new Promise((r) => setTimeout(r, 30_000));
+    }
+    if (process.env.FAKE_USAGE_DELAY_MS) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_USAGE_DELAY_MS)));
+    const model = process.env.FAKE_USAGE_MODEL === "1";
+    const error = process.env.FAKE_USAGE_ERROR === "1";
+    if (process.env.FAKE_USAGE_SHAPE === "other") console.log(JSON.stringify({ hello: "world" }));
+    else console.log(JSON.stringify({ type: "result", subtype: error ? "error_during_execution" : "success", is_error: error, num_turns: model ? 1 : 0, total_cost_usd: model ? 0.01 : 0, result: model ? "I can't check usage." : process.env.FAKE_USAGE_TEXT ?? "", ...(model ? {} : { local_command: "usage" }) }));
+    log({ usageEnd: true });
+    process.exit(0);
+}
 // FAKE_EXIT_AFTER_MS: the CLI goes away that long after it starts, whatever it's doing (a crash).
 if (process.env.FAKE_EXIT_AFTER_MS) setTimeout(() => process.exit(3), Number(process.env.FAKE_EXIT_AFTER_MS));
 // A one-off (--tools "" with a system prompt): the question's answer is FAKE_ONEOFF_ANSWER, as one result.
@@ -374,7 +410,7 @@ function result(subtype: string, extra: Record<string, unknown> = {}) {
             ? // A subscription's turn: its history written to the one-hour cache.
               { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: Number(process.env.FAKE_CACHE_1H), cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: Number(process.env.FAKE_CACHE_1H) } }
             : { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 },
-        modelUsage: { [process.env.FAKE_RESOLVED_MODEL ?? "claude-test-1"]: { contextWindow: 200000 } },
+        modelUsage: { [process.env.FAKE_RESOLVED_MODEL ?? familyModel() ?? "claude-test-1"]: { contextWindow: 200000 } },
         ...extra,
     });
 }
@@ -927,6 +963,12 @@ async function turn(content: any[], uuid?: string) {
         out({ type: "assistant", message: { role: "assistant", model: "<synthetic>", usage: unread, content: [{ type: "text", text: "Invalid API key" }] }, error: "authentication_failed", parent_tool_use_id: null, session_id: sessionId });
         return result("success", { is_error: true, result: "Invalid API key", usage: unread });
     }
+    // FAKE_ECHO_ENV=NAME,NAME2: answers with those variables as it was started with them (unset: "-").
+    if (process.env.FAKE_ECHO_ENV) {
+        const said = process.env.FAKE_ECHO_ENV.split(",").map((n) => `${n.trim()}=${process.env[n.trim()] ?? "-"}`).join("\n");
+        text(said);
+        return result("success", { result: said });
+    }
     // A reply with nothing in it.
     if (scenario === "silent") return result("success", { result: "", usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
     text("Working on it.");
@@ -1199,6 +1241,23 @@ async function turn(content: any[], uuid?: string) {
         text("done");
         return result("success");
     }
+    if (scenario === "calls") {
+        // The calls FAKE_CALLS_FILE lists when this prompt comes ([{ name, input, write?: { path, content }, waitMs? }]): each said,
+        // its file written if it has one, and answered; then FAKE_TURN_MS (default 0) more before the turn's answer.
+        const calls: { name: string; input: Record<string, unknown>; write?: { path: string; content: string }; waitMs?: number }[] = JSON.parse(readFileSync(process.env.FAKE_CALLS_FILE!, "utf-8"));
+        for (const [i, c] of calls.entries()) {
+            const id = `toolu_call${prompts}_${i}`;
+            toolUse(id, c.name, c.input);
+            const before = c.write && existsSync(c.write.path) ? readFileSync(c.write.path, "utf-8") : null;
+            if (c.write) writeFileSync(c.write.path, c.write.content);
+            // A Write's result says what the file was and is now, as Claude Code's does (its diff in the card).
+            toolResult(id, "(done)", false, c.write && c.name === "Write" ? { type: before === null ? "create" : "update", filePath: c.write.path, content: c.write.content, originalFile: before } : undefined);
+            if (c.waitMs) await new Promise((r) => setTimeout(r, c.waitMs));
+        }
+        await new Promise((r) => setTimeout(r, Number(process.env.FAKE_TURN_MS ?? 0)));
+        text("done");
+        return result("success");
+    }
     if (scenario === "read-image") {
         // A Read of an image: its result is the image, as Claude Code 2.1.304 gives it.
         const id = `toolu_img${prompts}`;
@@ -1209,7 +1268,7 @@ async function turn(content: any[], uuid?: string) {
         return result("success");
     }
     if (scenario === "write") go = await use("toolu_1", "Write", { file_path: join(cwd, "out.txt"), content: "hi\n" });
-    else if (scenario === "write-config") go = await use("toolu_c", "Write", { file_path: join(cwd, ".claude", "settings.json"), content: "{}" });
+    else if (scenario === "write-config") go = await use("toolu_c", "Write", { file_path: join(cwd, process.env.FAKE_CONFIG_FILE ?? ".claude/settings.json"), content: "{}" });
     else if (scenario === "read-secret") go = await use("toolu_r", "Read", { file_path: join(cwd, "secret.txt") });
     else if (scenario === "rm") go = await use("toolu_rm", "Bash", { command: "rm victim.txt", description: "Remove it" });
     else if (scenario === "bash") go = await use("toolu_b", "Bash", { command: process.env.FAKE_COMMAND ?? "npm test", description: "Run tests" });
@@ -1489,6 +1548,8 @@ for await (const chunk of Bun.stdin.stream()) {
                             models: [
                                 { value: "default", supportsFastMode: true, resolvedModel: "claude-test-1", displayName: "Default (recommended)", supportedEffortLevels: ["low", "high"] },
                                 { value: "sonnet", resolvedModel: "claude-test-2", displayName: "Sonnet", supportedEffortLevels: ["low", "high"] },
+                                // FAKE_FAMILY_MODELS=1: models of the families with limits of their own, for those limits' checks.
+                                ...(process.env.FAKE_FAMILY_MODELS === "1" ? [{ value: "opus", resolvedModel: "claude-opus-test", displayName: "Opus", supportedEffortLevels: ["low", "high"] }, { value: "fable", resolvedModel: "claude-fable-test", displayName: "Fable", supportedEffortLevels: ["low", "high"] }] : []),
                             ],
                             account: { tokenSource: "none" },
                         },

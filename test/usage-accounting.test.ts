@@ -6,7 +6,7 @@ import { fakeEnvFile, stopLiveCodex } from "./helpers/fake-env";
 
 const iso = isolate();
 const { usageSummary, usageBounds, clearUsageCache } = await import("../src/server/usage");
-const { costText } = await import("../gui/src/lib/limits");
+const { costText } = await import("../gui/src/lib/usage-limits");
 const { Session } = await import("../src/agent/session");
 const { Agent } = await import("../src/agent/agent");
 const { clientFor, forgetClient } = await import("../src/providers/models");
@@ -204,4 +204,52 @@ test("delegated unpriced usage retains unknown pricing and resolved model in its
     });
     expect(session.costUnknown).toBe(true);
     expect(Session.load(session.path).costUnknown).toBe(true);
+});
+
+test("a plan CLI's usage that Cavvy recorded is its plan's, priced at what the API would cost, not money spent", async () => {
+    const file = join(dir, "antigravity-plan.jsonl");
+    // As Cavvy saves an Antigravity turn: no cost, and no price known when it was saved.
+    const line = (model: string, extra: object = {}) => JSON.stringify({ t: "usage", usage: { inputTokens: 1_000_000, outputTokens: 100_000 }, cost: 0, model, at: now - 1000, unknown: true, ...extra });
+    writeFileSync(file, [line("antigravity:gemini-4-neon-high"), line("antigravity:no-such-model")].join("\n") + "\n");
+    utimesSync(file, now / 1000, now / 1000);
+    const summary = await usageSummary(1, now);
+    const row = summary.rows.find((r) => r.model === "gemini-4-neon-high")!;
+    // At gemini-4-neon's list price, whatever the catalog has it at: a million tokens in, a tenth of that out.
+    const { catalogPrice } = await import("../src/providers/price-catalog");
+    const list = catalogPrice("gemini", "gemini-4-neon")!.pricing;
+    const want = list.input + list.output / 10;
+    expect(row).toMatchObject({ plan: true, unknown: false, provider: "antigravity" });
+    expect(row.cost).toBeCloseTo(want);
+    expect(row.planEquivalent).toBeCloseTo(want);
+    // A model nobody lists a price for stays unpriced, and says so.
+    expect(summary.rows.find((r) => r.model === "no-such-model")).toMatchObject({ plan: true, unknown: true, cost: 0 });
+    // Under "Other plans", not under API providers.
+    expect(summary.sources.find((s) => s.source === "plans")!.cost).toBeCloseTo(want);
+    expect(summary.sources.find((s) => s.source === "api")!.cost).toBe(0);
+    expect(summary.accounts.filter((a) => a.provider === "antigravity").every((a) => a.source === "plans")).toBe(true);
+    rmSync(file);
+});
+
+test("Claude Code's and Codex's named instances, and OpenCode, aren't Other plans: only what Cavvy records for a plan CLI is", async () => {
+    const file = join(dir, "not-other-plans.jsonl");
+    const line = (model: string) => JSON.stringify({ t: "usage", usage: { inputTokens: 1000, outputTokens: 100 }, cost: 0, model, at: now - 1000, unknown: true });
+    writeFileSync(file, [line("opencode:openai/gpt-6-sol"), line("antigravity:gemini-4-neon")].join("\n") + "\n");
+    utimesSync(file, now / 1000, now / 1000);
+    const summary = await usageSummary(1, now);
+    expect(summary.accounts.find((a) => a.provider === "opencode")?.source).toBe("api");
+    expect(summary.accounts.find((a) => a.provider === "antigravity")?.source).toBe("plans");
+    rmSync(file);
+});
+
+test("GPT-6.2 Astra and Sol are priced, at their long-prompt rates past 272K tokens", async () => {
+    const { responsesModelInfo } = await import("../src/providers/openai-responses");
+    const { costOf } = await import("../src/providers/pricing");
+    const astra = responsesModelInfo("openai", "gpt-6.2-astra", "https://api.openai.com/v1");
+    const sol = responsesModelInfo("openai", "gpt-6.2-sol", "https://api.openai.com/v1");
+    const use = (inputTokens: number) => ({ inputTokens, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    expect(costOf(use(100_000), astra)).toMatchObject({ usd: 0.8 + 40, unknown: false });
+    expect(costOf(use(300_000), astra)).toMatchObject({ usd: 4.8 + 60, unknown: false });
+    expect(costOf(use(100_000), sol)).toMatchObject({ usd: 0.2 + 10, unknown: false });
+    // GPT-6 Astra keeps its own price.
+    expect(responsesModelInfo("openai", "gpt-6-astra", "https://api.openai.com/v1").pricing).toMatchObject({ input: 10, output: 50 });
 });

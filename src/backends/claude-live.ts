@@ -30,6 +30,7 @@ import { backendMatcher, claudeCodeHookOutput, type HookEvent } from "../agent/h
 import type { AgentEvent, TurnEndReason } from "../agent/agent";
 import { formatSkill } from "../agent/skills";
 import { accountEnv } from "../providers/accounts";
+import { cliEnv } from "../providers/agent-env";
 import { claudeMemoryDirectory } from "./claude-memory";
 import { claudeCodeWindow } from "../providers/anthropic-models";
 import { signInAdvice } from "./account-login";
@@ -44,10 +45,10 @@ import { CLAUDE_CLI, cliMessage, requireCli, type JsonLinesProcess } from "./cli
 import { agentCli, type AgentCliDef, type CliCapabilities } from "./defs";
 import type { AgentCliStatus } from "./index";
 import { cliNotice } from "./notice-data";
-import { creditsNote, limitAccountLabel, limitNews, limitNotice, limitStopOf, limitStopReport, mergeLimits, parseClaudeRateLimit, resetPhrase, resetSentence } from "./limits";
+import { creditsNote, limitAccountLabel, limitNews, limitNotice, limitStopOf, limitStopReport, mergeLimits, nearLimitWords, parseClaudeRateLimit, resetPhrase, resetSentence } from "./limits";
 import { liveDebug } from "./live/debug";
 import { LiveCliPool } from "./live/pool";
-import { EXIT_DRAIN_MS, PromptRefused, spawnFingerprint, type LiveCliSession, type LiveOptions, type LiveTurnResult } from "./live/session";
+import { CliEnded, EXIT_DRAIN_MS, PromptRefused, spawnFingerprint, type LiveCliSession, type LiveOptions, type LiveTurnResult } from "./live/session";
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveSettings, SpawnConfig, SpawnSpec, TurnInput } from "./live/types";
 import type { BackgroundTaskInfo } from "./live/info";
 import { CLAUDE_PREFIX, claudeNames, claudePrompt, forClaudeCode, skillFolder } from "./native-skills";
@@ -58,6 +59,7 @@ import { servedSimulatorTool } from "../tools/simulator-tools";
 import { servedDesktopTool } from "../tools/desktop-tools";
 import { HELPER_GUARD_ID, helperGuard, withHelperGuard } from "./claude-helper-guard";
 import { servedSessionTool } from "../tools/session-tools";
+import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
 import {
     DECLINED,
     LAUNCH_END,
@@ -434,6 +436,8 @@ export class ClaudeConnection implements CliConnection {
     ) {
         this.caps = { ...def.caps, live: { model: true, effort: true, mode: "control" } };
         this.resuming = resumed;
+        // Started for this turn, in its mode.
+        this.cliMode = MODES[(turn() as LiveTurnConfig | undefined)?.t.mode ?? "default"];
         this.done = this.read();
     }
 
@@ -445,7 +449,7 @@ export class ClaudeConnection implements CliConnection {
     initialize(): Promise<void> {
         return (this.initialized ??= (async () => {
             const r = await this.control({ subtype: "initialize", ...this.hookRegistration() }, Number.POSITIVE_INFINITY);
-            if (!r) throw new Error(this.failure ?? `${this.def.name} ended before it answered`);
+            if (!r) throw this.failure ? new Error(this.failure) : new CliEnded(`${this.def.name} ended before it answered`);
             if (r.subtype !== "success") throw new Error(`${this.def.name}: ${String(r.error ?? "initialize failed")}`);
             const res = r.response ?? {};
             this.midTurnInput = claudeVersionAtLeast(res.claude_code_version, 301);
@@ -734,13 +738,23 @@ export class ClaudeConnection implements CliConnection {
         if ("fastMode" in s) flags.fastMode = Boolean(s.fastMode && model.supportsFastMode);
         if (Object.keys(flags).length && !ok(await this.control({ subtype: "apply_flag_settings", settings: flags }))) return "restart";
         if (s.mode && !ok(await this.control({ subtype: "set_permission_mode", mode: MODES[s.mode] }))) return "restart";
+        if (s.mode) this.cliMode = MODES[s.mode];
         return "applied";
     }
 
     /** Cavvy's mode changed: Claude Code takes it now, between turns too (its background sub-agents follow it). */
     setMode(mode: Parameters<SessionHost["setMode"]>[0]): void {
-        void this.control({ subtype: "set_permission_mode", mode: MODES[mode] });
+        // Its mode once it says so: what it asks about till then, it asks under the earlier one.
+        void this.control({ subtype: "set_permission_mode", mode: MODES[mode] }).then((r) => {
+            if (r?.subtype === "success") this.cliMode = MODES[mode];
+        });
     }
+
+    /**
+     * The mode Claude Code is in: the one it was started in (its first turn's), then each it took. Cavvy's own can
+     * be ahead of it between turns, when a background sub-agent may still ask under the earlier one.
+     */
+    private cliMode: string = MODES.default;
 
     async close(): Promise<void> {
         this.hookAbort.abort();
@@ -1896,7 +1910,7 @@ export class ClaudeConnection implements CliConnection {
             // On extra usage it isn't a stop: the turn goes on, and it costs.
             const credits = creditsNote(this.limits, "extra usage");
             this.emit({ type: "notice", level: "warn", message: `${limitAccountLabel(this.def.id, this.cfg.accountId)}: ${which}usage limit reached${credits}. ${resetSentence(this.limits?.resetsAt, "Claude Code")}`, data: { source: this.def.id, limit: limitNotice(this.def.id, this.cfg.accountId, this.limits, { window: w?.label, credits: Boolean(credits) }) } });
-        } else if (news) this.emit({ type: "notice", level: "info", message: `${limitAccountLabel(this.def.id, this.cfg.accountId)}: close to the ${which}usage limit.${w?.resetsAt ? ` It resets ${resetPhrase(w.resetsAt)}.` : ""}`, data: { source: this.def.id } });
+        } else if (news) this.emit({ type: "notice", level: "info", message: `${limitAccountLabel(this.def.id, this.cfg.accountId)}: ${nearLimitWords(w?.usedPercent, which)}${w?.resetsAt ? ` It resets ${resetPhrase(w.resetsAt)}.` : ""}`, data: { source: this.def.id } });
     }
 
     // ---- control
@@ -1995,7 +2009,7 @@ export class ClaudeConnection implements CliConnection {
             if (!cb || !handler) return reply({});
             const input: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
             // Cavvy's browser, simulator, desktop and session tools run the hooks themselves, as BrowserAct and the rest: this CLI's run would be a second one.
-            if (servedBrowserTool(this.cfg.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.cfg.orchestrator?.name, input.tool_name) || servedDesktopTool(this.cfg.orchestrator?.name, input.tool_name) || servedSessionTool(this.cfg.orchestrator?.name, input.tool_name)) return reply({});
+            if (servedBrowserTool(this.cfg.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.cfg.orchestrator?.name, input.tool_name) || servedDesktopTool(this.cfg.orchestrator?.name, input.tool_name) || servedSessionTool(this.cfg.orchestrator?.name, input.tool_name) || servedSuggestTool(this.cfg.orchestrator?.name, input.tool_name)) return reply({});
             // The session's signal, not a turn's: a background sub-agent's hooks run between turns too.
             const r = await handler(cb.event, cb.hook, input, this.hookAbort.signal).catch(() => undefined);
             reply(r ? claudeCodeHookOutput(cb.event, r) : {});
@@ -2021,6 +2035,7 @@ export class ClaudeConnection implements CliConnection {
                 header: typeof q?.header === "string" ? q.header : undefined,
                 options: (Array.isArray(q?.options) ? q.options : []).map((o: any) => ({ label: String(o?.label ?? ""), description: typeof o?.description === "string" ? o.description : undefined })),
                 multiSelect: Boolean(q?.multiSelect),
+                attach: true,
             }));
             const answers = await this.host.askQuestions(questions);
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
@@ -2031,6 +2046,7 @@ export class ClaudeConnection implements CliConnection {
             if (r.approved) {
                 const mode = r.mode ?? "default";
                 this.host.setMode(mode);
+                this.cliMode = MODES[mode];
                 return { behavior: "allow", updatedInput: raw, updatedPermissions: [{ type: "setMode", mode: MODES[mode], destination: "session" }] };
             }
             const fb = r.feedback?.trim();
@@ -2042,10 +2058,16 @@ export class ClaudeConnection implements CliConnection {
         const { name, input } = toCavvy(String(req.tool_name ?? ""), raw);
         const reason = typeof req.decision_reason === "string" && req.decision_reason.trim() ? req.decision_reason : undefined;
         const agentType = typeof req.agent_id === "string" ? this.agentTypes.get(req.agent_id) : undefined;
+        // Its sub-agent asks (agent_id, its task's id): by its task, as the sub-agent's card names it.
+        const asker = typeof req.agent_id === "string" ? (this.agentLabels.get(this.agentOfTask.get(req.agent_id) ?? "") ?? agentType) : undefined;
         // One of a background sub-agent's (its task is running in the background): not the turn's to withdraw.
         const background = typeof req.agent_id === "string" && this.tasks.get(req.agent_id)?.status === "running";
         liveDebug("claude", "permission", { tool: name, between: !this.cur, agent: req.agent_id });
-        const a = await this.host.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ...(agentType ? { agentType } : {}), ...(background ? { background: true } : {}) });
+        // Asked while it runs in its own bypass mode: not Cavvy's to wave through (a hook of the user's said to ask).
+        const ownBypassAsk = this.cliMode === "bypassPermissions";
+        // Asked in its own mode, which decided this needs the user (BackendPermission.ownMode).
+        const a = await this.host.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(background ? { background: true } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
+        if (a.allow && a.mode) this.cliMode = MODES[a.mode];
         if (a.allow) return { behavior: "allow", updatedInput: a.updatedInput ?? raw, ...(a.mode ? { updatedPermissions: [{ type: "setMode", mode: MODES[a.mode], destination: "session" }] } : {}) };
         return { behavior: "deny", message: a.message, interrupt: a.stop };
     }
@@ -2073,11 +2095,11 @@ class ClaudeCliAdapter implements AgentCliAdapter {
 
     spawn(cfg: SpawnConfig): SpawnSpec {
         const bin = requireCli(this.def.id, CLAUDE_CLI);
-        const env = accountEnv(this.def.id, cfg.accountId, cfg.cwd);
+        const env = cliEnv(this.def.id, cfg.accountId, cfg.cwd);
         const t = cfg as BackendTurn;
         const { pluginDir } = claudeSkills(this.def.id, t);
         const agentsPath = cfg.agents && Object.keys(cfg.agents).length && !cfg.readOnly ? agentsFileFor(cfg.agents) : undefined;
-        const o = { pluginDir, agentsPath, append: [cfg.appendSystemPrompt], memoryDir: claudeMemoryDirectory(env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR, cfg.cwd, cfg.trusted) };
+        const o = { pluginDir, agentsPath, append: [cfg.appendSystemPrompt, cfg.readOnly ? undefined : suggestNote(cfg.orchestrator)], memoryDir: claudeMemoryDirectory(env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR, cfg.cwd, cfg.trusted) };
         const { args } = claudeArgs(this.def.id, cfg, o);
         // Without what changes on a running process (the model, effort, mode and fast mode) and the session it resumes.
         // Nor the account folders' deny rules: adding or removing an account restarts nothing (#375); a new process has them.

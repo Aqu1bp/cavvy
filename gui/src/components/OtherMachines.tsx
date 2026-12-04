@@ -10,15 +10,17 @@
 import { batch, createEffect, createRoot, For, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { render } from "solid-js/web";
+import { Server } from "lucide-solid";
 import type { MachineOverview, ServerEvent, SessionSummary } from "@shared/protocol";
 import { listable, mayTake, otherRows, relisted, routeOf } from "../lib/machine-rows";
 import { home, switchMachine } from "../lib/machines";
+import { serverBehind } from "../lib/server-update";
 import { focused, machine, notify } from "../lib/platform";
 import { RpcError } from "../lib/rpc";
 import { orderSessions } from "../lib/session-order";
 import { prefs } from "../state/prefs";
-import { freeRail } from "../state/ui";
-import { activate, app, forgetSession, markSeenAll, others, reportError, rpc, setApp, upsertSession } from "../state/app";
+import { freeRail, splitActions } from "../state/ui";
+import { activate, app, forgetSession, leaveSession, markSeenAll, others, reportError, rpc, setApp, upsertSession } from "../state/app";
 
 /** The servers as this computer's Cavvy last described them, by name. */
 const servers = new Map<string, MachineOverview>();
@@ -37,7 +39,12 @@ let joined = new Set<string | undefined>();
 let here = "This computer";
 const NOTES: Partial<Record<MachineOverview["state"], string>> = { unreachable: "Can't reach it", stopped: "Stopped", "needs-you": "Open to connect", disconnected: "Disconnected" };
 /** The servers that can't be reached as they are, and why. */
-const [trouble, setTrouble] = createStore<{ list: { name: string; note: string }[] }>({ list: [] });
+const [trouble, setTrouble] = createStore<{ list: { name: string; note: string; tone?: string }[] }>({ list: [] });
+/** Can't be reached: red; waiting on something the user does: amber. */
+const TONES: Partial<Record<MachineOverview["state"], string>> = { unreachable: "red", "needs-you": "amber", disconnected: "amber" };
+
+/** How this computer's Cavvy last heard `name` was (servers.overview): undefined, not heard yet. */
+export const machineState = (name: string): MachineOverview["state"] | undefined => servers.get(name)?.state;
 
 /** The other machines' sessions, each with its machine. */
 const rows = () => otherRows(machine, mac.values(), servers.values());
@@ -61,7 +68,7 @@ function seen(list: SessionSummary[], unlisted: string[] = []) {
  * is. Its own list takes these in when it comes (others.list).
  */
 function relist() {
-    setTrouble("list", reconcile([...servers.values()].flatMap((m) => (m.name !== machine && NOTES[m.state] ? [{ name: m.name, note: NOTES[m.state]! }] : [])), { key: "name" }));
+    setTrouble("list", reconcile([...servers.values()].flatMap((m) => (m.name !== machine && NOTES[m.state] ? [{ name: m.name, note: NOTES[m.state]!, tone: TONES[m.state] }] : [])), { key: "name" }));
     if (!app.sessionsLoaded) return;
     const ownOf = (list: SessionSummary[]) => list.filter((s) => s.machine === machine);
     const add = listable([...ownOf(app.sessions), ...ownOf(app.archived)], rows());
@@ -85,6 +92,7 @@ function relist() {
 /** One session of another machine changed. */
 function put(s: SessionSummary) {
     if (!app.sessionsLoaded || !mayTake(listed(s.id), machine, s.machine)) return;
+    hidden.delete(s.id);
     far.set(s.id, s.machine);
     seen([s]);
     upsertSession(s);
@@ -106,9 +114,37 @@ function unlist(id: string, at: string | undefined) {
     seen([], [id]);
 }
 
+/**
+ * Deleted here while its machine was away (src/servers/watch.ts): its row goes, and Undo still reaches that machine,
+ * but what's kept of it here (a draft) stays until the machine has deleted it too, or refused to (the row comes back).
+ */
+const hidden = new Map<string, string | undefined>();
+function hide(id: string, at: string | undefined) {
+    if (!far.has(id) || far.get(id) !== at) return;
+    // One of the window's own machine's has that id now: it's not that one that's meant.
+    if (listed(id)?.machine === machine) return;
+    far.delete(id);
+    left(id, at);
+    hidden.set(id, at);
+    batch(() => {
+        // Open in the window: its pane of a split closes, else the window goes Home (in a folder worked out while
+        // its row is still there), as for any delete.
+        if (!splitActions.leave?.(id)) leaveSession(id);
+        setApp("sessions", (l) => l.filter((s) => s.id !== id));
+        setApp("archived", (l) => l.filter((s) => s.id !== id));
+    });
+}
+
 /** One session of another machine is gone from it. */
 function drop(id: string, at: string | undefined) {
-    if (!far.has(id) || far.get(id) !== at) return;
+    if (hidden.get(id) === at) hidden.delete(id);
+    // Not in the list (hidden here as it was deleted while its machine was away, or since then the window was
+    // reloaded): gone for good now, so what's kept of it, a draft, goes too. Not one of the window's own machine's.
+    if (!far.has(id)) {
+        if (!listed(id)) forgetSession(id);
+        return;
+    }
+    if (far.get(id) !== at) return;
     far.delete(id);
     left(id, at);
     const now = listed(id);
@@ -124,7 +160,11 @@ createRoot(() => createEffect(on(() => app.sessionsLoaded, (loaded) => loaded &&
  * What a session's row offers, for one on another machine: sent there. Through this computer's Cavvy, which is
  * connected to every server; straight to it when the session is this computer's.
  */
+// (After the window's own: one of another machine's sessions opened in this window goes over its connection there.)
+const opened = rpc.route;
 rpc.route = (method, params) => {
+    const there = opened?.(method, params);
+    if (there) return there;
     const to = routeOf(method, params, far, listed, machine, gone);
     if (to === "here") return undefined;
     if (to === "refused") return Promise.reject(new RpcError("Open the session to do that.", "unsupported"));
@@ -137,9 +177,10 @@ function Trouble() {
     return (
         <For each={trouble.list}>
             {(m) => (
-                <button class="om-h" title={`Go to ${m.name}`} onClick={() => switchMachine(m.name)}>
-                    <span class="truncate">{m.name}</span>
-                    <span class="om-n">{m.note}</span>
+                <button class="server-row" title={`Go to ${m.name}`} onClick={() => switchMachine(m.name)}>
+                    <Server size={14} class="server-row-icon" />
+                    <span class="server-row-name">{m.name}</span>
+                    <span class="server-row-word" data-tone={m.tone}>{m.note}</span>
                 </button>
             )}
         </For>
@@ -159,11 +200,13 @@ function attach(tries = 0) {
     }
     if (!host) {
         host = document.createElement("div");
-        host.className = "others";
+        host.className = "server-rows";
+        host.setAttribute("role", "group");
+        host.setAttribute("aria-label", "Servers");
         render(() => <Trouble />, host);
     }
     const place = () => {
-        const foot = rail.querySelector(".sidebar .side-foot");
+        const foot = rail.querySelector(".sidebar .sidebar-foot");
         if (foot && host!.nextElementSibling !== foot) foot.before(host!);
     };
     place();
@@ -178,9 +221,12 @@ function tell(ev: Extract<ServerEvent, { type: "servers.notify" }>) {
     // A window on that machine hears it from there, unless it's this computer that asks for a session there.
     const onIt = ev.name === machine;
     if ((onIt && !ev.lent) || !prefs.notifications) return;
-    // On screen already, in the session that's open (lib/lent.ts).
-    if (focused() && (ev.kind === "done" || (onIt && app.activeId === ev.sessionId))) return;
-    const open = () => (onIt ? void activate(ev.sessionId || undefined) : switchMachine(ev.name, ev.sessionId || undefined));
+    // On screen already, in the session that's open (lib/lent.ts, or one of that machine's opened in this window).
+    if (focused() && (ev.kind === "done" || app.activeId === ev.sessionId)) return;
+    // Its session is opened in this window, over a connection to that machine (state/app.ts activate); one not
+    // listed here (a guest's on this computer, say) by the window going there.
+    const listed = ev.sessionId && app.sessions.some((s) => s.id === ev.sessionId);
+    const open = () => (onIt || listed ? void activate(ev.sessionId || undefined) : switchMachine(ev.name, ev.sessionId || undefined));
     // The machine first: the rest is the session's own words, and a long title is cut at its end.
     void notify(`${ev.name ?? here}: ${ev.title}`, ev.body, open, { tag: `machine:${ev.name ?? ""}:${ev.sessionId}` });
 }
@@ -197,7 +243,11 @@ export function watchOthers(hereName: string) {
     const load = () => {
         void from.call("servers.overview", {}).then((r) => {
             servers.clear();
-            for (const m of r.machines) servers.set(m.name, m);
+            for (const m of r.machines) {
+                servers.set(m.name, m);
+                // Only of one that's connected: while it's being reached again, what it ran isn't forgotten.
+                if (m.state === "connected") serverBehind(m.name, m.behind);
+            }
             relist();
         }, reportError);
         if (!home) return;
@@ -216,6 +266,7 @@ export function watchOthers(hereName: string) {
     from.onEvent((e) => {
         if (e.type === "servers.overview") {
             servers.set(e.machine.name, e.machine);
+            if (e.machine.state === "connected") serverBehind(e.machine.name, e.machine.behind);
             relist();
         } else if (e.type === "servers.session") {
             const m = servers.get(e.name);
@@ -230,6 +281,9 @@ export function watchOthers(hereName: string) {
             } else if (e.unlisted) {
                 m.sessions = m.sessions.filter((x) => x.id !== e.unlisted);
                 unlist(e.unlisted, e.name);
+            } else if (e.hidden) {
+                m.sessions = m.sessions.filter((x) => x.id !== e.hidden);
+                hide(e.hidden, e.name);
             }
         } else if (e.type === "servers.notify") tell(e);
         else if (home && e.type === "sessions.upsert") {

@@ -59,6 +59,7 @@ import { isShellTool } from "../tools/types";
 import { killAllShells, runShell, childEnv } from "../tools/bash";
 import { availableSearchBackend, formatHits, searchWeb } from "../tools/web-tools";
 import { clientFor, listAllModels, cachedListings, defaultModelFrom, resolveModelInfo, reviewTarget, smallModelFor, lookupModel, type ProviderListing } from "../providers/models";
+import { fallbackNotice, unavailableReason } from "../providers/model-refs";
 import { getProvider, resolveBaseUrl } from "../providers/registry";
 import { account, accountSwitch, catalogNote, removedAccount, removedAccountNote, switchHow } from "../providers/accounts";
 import { RpcError } from "../server/rpc-error";
@@ -67,8 +68,8 @@ import { formatCost, formatTokens } from "../providers/pricing";
 import { attachmentsNote } from "../providers/files";
 import { configuredProviders, storageDescription } from "../auth/credentials";
 import { findCli } from "../backends/cli";
-import { AGENT_CLIS, agentCli } from "../backends/defs";
-import { commandList, commandRefusesImages, openInBrowser, runCommand } from "../commands/index";
+import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
+import { commandList, commandRefusesImages, openInBrowser, runCommand, type Command } from "../commands/index";
 import { loadCustomCommands, type CustomCommand } from "../commands/custom";
 import { loadSkills, skillMentions, withSkills, type Skill } from "../agent/skills";
 import { cliRunsSkills } from "../backends/native-skills";
@@ -89,6 +90,8 @@ import { planLimitKey } from "../server/protocol";
 import { mergeLimits } from "../backends/limits";
 import { steersMidTurn } from "../backends/defs";
 import type { PlanLimits, StoppedTask } from "../server/protocol";
+import { keepAwake } from "../agent/keep-awake";
+import { localFolderOf } from "../config/shared-local";
 
 export interface AppInit {
     cwd: string;
@@ -223,6 +226,8 @@ export class App {
     private turnTokens = 0;
     /** The agent CLIs' plan limits as last reported, by provider and account (/cost shows them). */
     planLimits = new Map<string, PlanLimits>();
+    /** Each account's plan as its CLI said when this terminal checked it ("max"), by planLimitKey: for /cost's headings. */
+    accountPlans = new Map<string, string>();
     private streamChars = 0;
     /** The model is thinking (its thinking may not be streamed at all, so nothing else moves). */
     private thinkingNow = false;
@@ -519,15 +524,23 @@ export class App {
     private async pickStartupModel() {
         // --model, then a resumed session's own model, then the saved default.
         const candidates = [this.init.modelRef, this.resumedModel, this.settings.model ?? this.init.fallbackModel].filter((r): r is string => Boolean(r && parseModelRef(r)));
+        // The resumed session's model, else the saved default, when it couldn't be used: said once, by name.
+        let missed: string | undefined;
+        const tell = async () => {
+            if (!missed || !this.model) return;
+            const why = (await unavailableReason(missed)) ?? (missed === this.resumedModel ? "The model this session used isn't available" : "The default model isn't available");
+            this.notice(fallbackNotice(why, this.model), "warn");
+        };
         for (const ref of new Set(candidates)) {
             // An explicit --model should say why it can't be used.
             const ok = await this.setModel(ref, { quiet: ref !== this.init.modelRef, persist: false });
             if (ok) {
-                if (ref !== this.resumedModel && this.resumedModel) this.notice(`This session used ${this.resumedModel}, which isn't available now.`, "warn");
+                await tell();
                 this.printModelLine();
                 void this.refreshListings();
                 return;
             }
+            if (ref !== this.init.modelRef) missed ??= ref;
         }
         this.listings = cachedListings();
         let pick = defaultModelFrom(this.listings);
@@ -540,7 +553,7 @@ export class App {
             pick = defaultModelFrom(this.listings);
         } else void this.refreshListings();
         if (pick && (await this.setModel(modelRef(pick), { quiet: true, persist: false }))) {
-            if (this.resumedModel) this.notice(`This session used ${this.resumedModel}, which isn't available now.`, "warn");
+            await tell();
             this.printModelLine();
             return;
         }
@@ -606,7 +619,7 @@ export class App {
         // As the desktop's: an idle compaction planned on the earlier account's cache doesn't run on the new one.
         if (this.agent?.accountChanged(provider)) this.idleCompact.disarm();
         const name = getProvider(provider)?.name ?? provider;
-        const how = switchHow(had, this.session.backends.get(provider)?.id, this.session.messages.length > 0);
+        const how = switchHow(had, this.session.backends.get(provider)?.id, this.session.messageCount > 0);
         // Kept as the desktop keeps it (one line, the latest of switches with no message between); the model list's
         // caveat is only said here, in the terminal, which has no picker to say it.
         const switched = accountSwitch(provider, selected, name, how, had !== undefined && how !== "native");
@@ -849,19 +862,17 @@ export class App {
             if (r) ({ model, client } = r);
         } else if (opts?.main) {
             // the session's own model
-        } else if (smallRef) {
-            const p = parseModelRef(smallRef);
-            if (p) {
-                try {
-                    client = await clientFor(p.provider);
-                    model = resolveModelInfo(smallRef) ?? model;
-                } catch {
-                    // fall back to the main model
-                }
-            }
         } else {
-            const small = smallModelFor(model.provider, this.listings);
-            if (small) model = small;
+            const p = smallRef ? parseModelRef(smallRef) : undefined;
+            const chosen = p && (await clientFor(p.provider).then((c) => c, () => undefined));
+            if (chosen) {
+                client = chosen;
+                model = resolveModelInfo(smallRef!) ?? model;
+            } else {
+                // None set, or its provider was removed or turned off: a small model of the session's provider.
+                const small = smallModelFor(model.provider, this.listings);
+                if (small) model = small;
+            }
         }
         const res = await client.stream(
             // Not a session message, so redact here (WebFetch pages, reviewer prompts).
@@ -1262,7 +1273,7 @@ export class App {
             this.notice(c.message, "error");
             return true;
         }
-        if (this.model?.provider === "claude-code" && (c.kind === "pause" || c.kind === "resume")) {
+        if (baseCli(this.model?.provider) === "claude-code" && (c.kind === "pause" || c.kind === "resume")) {
             this.notice(c.kind === "pause" ? "Claude Code's goals don't pause: press esc to stop the turn (it carries on with your next message), or /goal clear." : "Claude Code carries on with the goal when you send a message.");
             return true;
         }
@@ -1470,7 +1481,7 @@ export class App {
         if (this.settings.showThinking) return true;
         // Anthropic "updates" display: short progress notes, always shown (Claude Code's too).
         const provider = this.model?.provider ?? "";
-        return getProvider(provider)?.kind === "anthropic" || provider === "claude-code";
+        return getProvider(provider)?.kind === "anthropic" || baseCli(provider) === "claude-code";
     }
 
     private flushThinking() {
@@ -1585,6 +1596,11 @@ export class App {
                 this.notice(e.message, e.level);
                 break;
             case "retry":
+                // It goes on with the same response (`keep`): what's shown stays.
+                if (e.keep) {
+                    this.status = `${e.reason.slice(0, 80)} · retrying (attempt ${e.attempt})`;
+                    break;
+                }
                 if (this.md?.hasContent || this.mdLines) this.notice("(connection problem; the partial response above was discarded and is being retried)", "warn");
                 // A retry discards only this request's partial output. Rebuild the
                 // renderer with the accepted prefix, including its open Markdown state.
@@ -1617,7 +1633,7 @@ export class App {
                 {
                     const key = planLimitKey(e.limits.provider, e.limits.accountId);
                     const prev = this.planLimits.get(key);
-                    if (!prev || prev.at <= e.limits.at) this.planLimits.set(key, mergeLimits(prev, e.limits, e.partial));
+                    if (!prev || prev.at <= e.limits.at) this.planLimits.set(key, mergeLimits(prev, e.limits, e.partial, e.full));
                 }
                 break;
             case "usage":
@@ -1628,14 +1644,23 @@ export class App {
             case "compact_start":
                 this.verb = e.idle ? "Compacting while idle" : "Compacting conversation";
                 break;
-            case "compact_end":
-                this.screen.print(["", theme.muted(e.idle ? `✻ Compacted while idle, before the prompt cache expired · ${this.verbose ? "summary below" : "/summary to view"} · /config to turn off` : `✻ Conversation compacted · ${this.verbose ? "summary below" : "/summary to view the summary"}`)]);
-                if (this.verbose) {
+            case "compact_end": {
+                const hasSummary = Boolean(e.summary.trim());
+                this.screen.print([
+                    "",
+                    theme.muted(
+                        e.idle
+                            ? `✻ Compacted while idle, before the prompt cache expired${hasSummary ? ` · ${this.verbose ? "summary below" : "/summary to view"}` : ""} · /config to turn off`
+                            : `✻ Conversation compacted${hasSummary ? ` · ${this.verbose ? "summary below" : "/summary to view the summary"}` : ""}`,
+                    ),
+                ]);
+                if (this.verbose && hasSummary) {
                     const summary = e.summary;
                     this.screen.print((cols) => renderMarkdown(summary, cols - 4).map((l) => "  " + dim(l)));
                 }
                 this.verb = SPINNER_VERBS[Math.floor(Math.random() * SPINNER_VERBS.length)]!;
                 break;
+            }
             case "subagent":
                 this.onSubagentEvent(e.parentId, e.label, e.event);
                 break;
@@ -1782,7 +1807,8 @@ export class App {
         const cols = termCols();
         const header: string[] = [];
         let title = "Tool use";
-        const projectName = this.cwd.split("/").pop() || this.cwd;
+        // Where the rule is saved: a worktree made for a session shares its main checkout's (localFolderOf).
+        const projectName = localFolderOf(this.cwd).split("/").pop() || this.cwd;
         type Choice = "yes" | "session" | "always" | "session-edits" | "no";
         const items: SelectItem<Choice>[] = [{ label: "Yes", value: "yes" }];
         if (decision.grant) items.push({ label: `Yes, and allow ${bold(decision.grant.label)} for the session`, value: "session" });
@@ -2539,8 +2565,15 @@ export class App {
         const tok = e.tokenAtCursor();
         if (e.text.startsWith("/") && tok.start === 0 && !e.text.includes(" ")) {
             const q = e.text.slice(1).toLowerCase();
-            const all = commandList(this);
-            const items = all
+            // The CLI's own commands too, once it has listed them, as the desktop app's menu has (Codex's are skills: in $).
+            const listed = commandList(this);
+            const taken = new Set(listed.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
+            const provider = this.model?.provider;
+            const own: Pick<Command, "name" | "description" | "args" | "aliases">[] =
+                provider && baseCli(provider) !== "codex" && this.cliCommands?.provider === provider
+                    ? [...this.cliCommands.names].filter((n) => !taken.has(n)).map((n) => ({ name: n, description: `${getProvider(provider)?.name ?? provider}'s own command` }))
+                    : [];
+            const items = [...listed, ...own]
                 .filter((c) => c.name.startsWith(q) || (q.length > 1 && c.name.includes(q)) || c.aliases?.some((a) => a.startsWith(q)))
                 .sort((a, b) => Number(!a.name.startsWith(q)) - Number(!b.name.startsWith(q)) || a.name.localeCompare(b.name))
                 .slice(0, 8)
@@ -2552,7 +2585,7 @@ export class App {
         if (/^\$[a-zA-Z0-9:_-]*$/.test(tok.text) && !/[A-Z]/.test(tok.text)) {
             const q = tok.text.slice(1);
             // Codex's own skills too, once it has listed them.
-            const cli = this.cliCommands?.provider === "codex" && this.model?.provider === "codex" ? [...this.cliCommands.names].filter((n) => !this.skills.some((s) => s.name === n)).map((n) => ({ name: n, description: "Codex's own skill", userInvocable: true })) : [];
+            const cli = this.cliCommands && baseCli(this.cliCommands.provider) === "codex" && baseCli(this.model?.provider) === "codex" ? [...this.cliCommands.names].filter((n) => !this.skills.some((s) => s.name === n)).map((n) => ({ name: n, description: "Codex's own skill", userInvocable: true })) : [];
             const found = [...this.skills, ...cli]
                 .filter((s) => s.userInvocable && (s.name.startsWith(q) || (q.length > 1 && s.name.includes(q))))
                 .sort((a, b) => Number(!a.name.startsWith(q)) - Number(!b.name.startsWith(q)) || a.name.localeCompare(b.name))
@@ -2682,10 +2715,12 @@ export class App {
         // A watch's events don't either: they aren't the user's.
         if (!opts.goal && opts.kind !== "wake" && this.scheduledTurn !== true) this.goal?.userTurn();
         const goal = this.goal;
-        const from = this.session.messages.length;
+        const from = this.session.messageCount;
         // Busy from here on, so prompts typed while MCP servers finish connecting queue up.
         const agent = this.agent;
         this.busy = true;
+        // The computer stays awake while it works (src/agent/keep-awake.ts).
+        keepAwake.set(this, true);
         // Busy now: what's sent waits behind this turn, and the rest released for an account follows it.
         this.draining = undefined;
         this.idleCompact.disarm();
@@ -2741,6 +2776,7 @@ export class App {
             reason = "error";
         } finally {
             this.busy = false;
+            keepAwake.set(this, false);
             this.persistBackground();
             this.takeBackBlockedAt = 0;
             this.abort = undefined;

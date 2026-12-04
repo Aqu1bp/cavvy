@@ -22,12 +22,20 @@
     initial-value: 140px;
 }
 
+/* How much higher the conversation fades out while "Latest" shows over its end (.jump-shown): set on the scroller
+   alone, so its turns aren't restyled when it changes. */
+@property --jump-room {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+}
+
 .stage {
     position: absolute;
     inset: 0;
     /* One width for the conversation and the composer under it: what's said starts at the composer's edge and
        what you said ends at its other one. (Settings → Conversation width, and a little more.) */
-    --dock-w: calc(var(--column-w) + 100 * var(--sp));
+    --dock-w: var(--column-w);
     /* How far both are from the column's edges. */
     --stage-x: calc(18 * var(--sp));
 }
@@ -36,12 +44,23 @@
     padding: 0 var(--stage-x);
     /* Gone by the middle of the title bar; whole from just under it. Whole down to a line's height above the dock
        (a reply being followed ends above that, transcript-end), gone where the dock starts. */
+    /* The scrollbar's strip at the right edge (no text reaches it) isn't faded: a long thread's thumb at the top or
+       the bottom would be gone. */
     mask-image: linear-gradient(
-        transparent calc(var(--bar-h, 52px) - 6px),
+        transparent var(--bar-h, 52px),
         #000 calc(var(--bar-h, 52px) + 18px),
-        #000 calc(100% - var(--dock-h) - 24 * var(--sp)),
-        transparent calc(100% - var(--dock-h) + 2 * var(--sp))
-    );
+        #000 calc(100% - var(--dock-h) - 24 * var(--sp) - var(--jump-room)),
+        transparent calc(100% - var(--dock-h) + 2 * var(--sp) - var(--jump-room))
+    ), linear-gradient(#000, #000);
+    mask-size: 100% 100%, var(--scrollbar-w) 100%;
+    mask-position: 0 0, right 0 top 0;
+    mask-repeat: no-repeat;
+}
+
+/* "Latest" floats over the end (Transcript.tsx): what's under it fades out first, so it sits in the clear and
+   doesn't cover the last lines in view (opening a turn's work at the end leaves its last words right there). */
+.stage .transcript.jump-shown {
+    --jump-room: calc(34 * var(--sp));
 }
 
 .stage .transcript-col {
@@ -57,11 +76,18 @@
     z-index: 30;
     padding: 0 var(--stage-x) calc(12 * var(--sp));
     pointer-events: none;
+    /* Never above the conversation: in a short window a request card gets what's left under the title bar, and
+       what it holds scrolls (composer.css .ask, .q-mid). */
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100% - var(--bar-h, 52px) - 8 * var(--sp));
 }
 
 .composer-col {
     position: relative;
+    width: 100%;
     max-width: var(--dock-w);
+    min-height: 0;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -165,12 +191,13 @@
     visibility: hidden;
 }
 
-/* The pane on the right starts mid-window: the rail's buttons and the lights' room are the left one's. */
-.stage-pane + .stage-pane .header {
+/* The pane on the right starts mid-window: the rail's buttons and the lights' room are the left one's. In a split only:
+   alone, the one shown can come after the one kept out of sight (Panes.tsx). */
+.panes[data-split] > .stage-pane + .stage-pane .header {
     padding-left: calc(18 * var(--sp));
 }
 
-.stage-pane + .stage-pane .header .bar-rail {
+.panes[data-split] > .stage-pane + .stage-pane .header .bar-rail {
     display: none;
 }
 
@@ -231,4 +258,19 @@
     from {
         opacity: 0;
     }
+}
+
+/* The session shown before, kept to be shown again as it was (Panes.tsx). Its conversation keeps its style and layout:
+   shown again, nothing is worked out again unless the window's size changed meanwhile. Its title bar goes; it's
+   small. Each by name: a rule for "everything under it" would have the shown one's style worked out whole again too,
+   each time it's parked or shown. */
+.panes > .stage-pane[data-parked] > .header {
+    display: none;
+}
+
+/* Under the one shown, which covers it whole: put in after it, its box would be over it and take the pointer. (Not
+   pointer-events: inherited, it would have everything in it styled again each time.) */
+.panes > .stage-pane[data-parked] > .stage {
+    content-visibility: hidden;
+    z-index: -1;
 }

@@ -2,14 +2,14 @@
 
 Cavvy can run other coding agents you have installed, over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), the way it runs [Claude Code and Codex](subscriptions.md). The agent works with its own tools and models, signed in its own way. Cavvy shows what it does and answers its permission prompts with your rules.
 
-Supported: OpenCode and Grok Build.
+Supported: OpenCode and Grok Build, described here, and Antigravity, which has [its own page](antigravity.md).
 
 ## OpenCode
 
 ### Setup
 
-1. Install [OpenCode](https://opencode.ai/docs). Its free models work without signing in. For others, sign in there: `opencode auth login`.
-2. In Cavvy, `/login opencode` (`cavvy auth add opencode` from a shell, or **Use my OpenCode** in the desktop app's Settings → Providers). Cavvy starts `opencode acp` and checks that it answers, then turns it on.
+1. Install [OpenCode](https://opencode.ai/docs). Its free models work without signing in, and Settings → Providers shows it as **Free** until it is. For others, sign in there: `opencode auth login`. The free models have a usage limit: once it's reached, OpenCode waits and tries again without a word, so Cavvy shows OpenCode's reason (read from its own log, which it starts it with `--print-logs` for) and **Stop** ends the turn.
+2. In Cavvy, `/login opencode` (`cavvy auth add opencode` from a shell, or **Use my OpenCode** in the desktop app's Settings → Providers). Cavvy runs `opencode auth list` to see whether it's signed in, then turns it on.
 3. Pick a model in `/model`, like `opencode:opencode/big-pickle`. The list comes from `opencode models`, and model ids go to OpenCode as they are. The effort setting goes to OpenCode when the model has effort levels, and is ignored when it doesn't.
 
 ### How it works
@@ -17,7 +17,7 @@ Supported: OpenCode and Grok Build.
 - Each Cavvy session gets one `opencode acp --cwd <folder>` process, kept between turns. Your next prompt continues the same OpenCode session (`session/resume`, or `session/load` where that's all it offers), also after a restart. If that session is gone, a new one starts with the conversation so far as context.
 - By default OpenCode asks about nothing. Cavvy starts it with its own permission config (`OPENCODE_CONFIG_CONTENT`), which makes it ask before it edits a file, runs a command, fetches, searches the web, starts a sub-agent or goes outside the folder, in every one of its agents. The same config is used in every mode, so a mode change needs no restart. Each ask then goes through Cavvy's rules and mode, as Codex's do:
   - A command is checked as `Bash`, an edit as `Edit` or `Write` of every file it names, a fetch as `WebFetch`. Anything else is checked as a tool named `OpenCode`. An edit that carries the file's new content is a `Write` of that content, and a delete or move says which it is, so a yes to one change doesn't cover another.
-  - Deny rules refuse without asking. Allow rules approve. Accept edits approves an edit inside the workspace. Plan refuses edits, and also switches OpenCode to its own plan agent. Bypass approves.
+  - Deny rules refuse without asking. Allow rules approve. Accept edits approves an edit inside the workspace. Plan refuses edits, and also switches OpenCode to its own plan agent. Bypass approves, except a catastrophic command (`rm -rf ~`, `mkfs`), which asks.
   - OpenCode asks about every command, so a read-only command Cavvy would run for its own models runs without asking you, as with Codex.
   - Auto has no reviewer for OpenCode, so it asks you about anything a rule doesn't approve.
   - A yes is "allow once": "don't ask again" saves a Cavvy rule, never one of OpenCode's. A request Cavvy can't check (an edit that names no file, say) is refused.
@@ -27,6 +27,7 @@ Supported: OpenCode and Grok Build.
 - `esc` stops the turn (`session/cancel`). The process stays for the next one.
 - **Steer** (a message you send while the turn runs) goes to OpenCode at once, as a second prompt. It leaves Cavvy's queue then, and shows in the transcript where it joined the turn. OpenCode folds it into the running turn: the model reads it at its next step, after the tool running now, or with one more step after the answer it's writing. Both prompts end together, as one Cavvy turn, and their tokens are counted once. Images and text files go with it. `esc` stops both.
 - Usage is recorded in tokens, and in dollars only when OpenCode reports a cost in USD.
+- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions, your servers, and EnterWorktree and ExitWorktree (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)). Cavvy checks each call by your rules and mode, as it checks its own. A call that only looks like one of these by name (a command called `cavvy_browser_navigate`) is checked as what it is.
 
 ### The agent's credentials
 
@@ -35,7 +36,7 @@ Cavvy never reads, copies or stores OpenCode's sign-in. It starts your installed
 ### What isn't available
 
 - Several accounts, or plan limits: OpenCode runs with its own default sign-in.
-- Cavvy's MCP tools (delegation, secrets, schedules, watches, the browser) and Cavvy's hooks on the agent's tool calls. Only EnterWorktree and ExitWorktree are offered, on Cavvy's MCP server (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)): Cavvy checks each call as it runs, so the agent's own ask about it is answered yes, and Grok's gate lets it go.
+- Cavvy's hooks on the agent's own tool calls (they run on calls of Cavvy's tools).
 - `/compact` (OpenCode keeps its own context, and Cavvy doesn't auto-compact it), forking its session (a fork starts its own with the conversation), importing OpenCode's sessions, and its usage logs.
 - OpenCode's own slash commands, an ACP agent registry, and running another ACP command of your choice.
 - One-off requests (titles, goal checks, summaries): set `smallModel` to another provider's model.
@@ -59,7 +60,7 @@ Cavvy never reads, copies or stores OpenCode's sign-in. It starts your installed
   | Accept edits | As Manual, and an edit inside the workspace goes without asking. | Grok's default mode. |
   | Plan | Edits and commands that aren't read-only are refused, except Grok's own plan file (unless a deny rule covers it). | Grok's own plan mode (`session/set_mode plan`), which also refuses edits except its plan file. Leaving Plan sets it back to `default`. |
   | Auto | Everything goes on to Grok's own reviewer, which decides what runs. What it sends for approval goes through Cavvy's rules, and asks you if no rule decides. | Grok's auto mode. |
-  | Bypass | Only Cavvy's deny rules refuse. Grok's own always-approve (`yoloMode`) is never used. | Grok's default mode. |
+  | Bypass | Only Cavvy's deny rules refuse, and a catastrophic command (`rm -rf ~`, `mkfs`) asks. Grok's own always-approve (`yoloMode`) is never used. | Grok's default mode. |
 
   - A command is checked as `Bash`, a file write as a `Write` of its content (a yes covers that content only), an edit as an `Edit` of the file it names, a read as `Read`, a listing as `LS`, a search as `Grep`, a fetch as `WebFetch`, a subagent as `Task`, and an MCP tool by its `mcp__server__tool` name. Grok's own bookkeeping (its to-do list, a look at a command it started) goes without asking, in Plan too, unless a deny rule names it. Any other tool of Grok's is checked as a tool named `Grok Build`: asked about in Manual, refused in Plan.
   - You see the same permission prompt as for any other agent, with the diff where Grok says the file's content. A subagent's call says which subagent asks.
@@ -71,6 +72,7 @@ Cavvy never reads, copies or stores OpenCode's sign-in. It starts your installed
 - Changing the mode during a turn: Grok can't leave auto mode mid-turn, so switching from Auto to a stricter mode stops its turn and resumes it under the new one. A looser mode applies from the next turn.
 - What Grok asks about itself (`session/request_permission`) goes through the same rules. A yes is "allow once": "don't ask again" saves a Cavvy rule, never one of Grok's. A request Cavvy can't check is refused. When such an ask is refused, Grok ends its turn there, so say what to do instead in your next message.
 - Not covered: a search or listing of a folder is checked by its folder, so `Read` deny rules don't stop Grok's own searches or listings of the files inside a folder you allow. A project's `.grok/` and `.claude/` settings follow Grok's own folder trust, not Cavvy's, and Grok's own hooks run as they're set up. A subagent Grok runs in the background can't run anything once the turn has ended: Cavvy refuses its calls then.
+- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions, your servers, and EnterWorktree and ExitWorktree (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)). Cavvy checks each call by your rules and mode, as it checks its own. A call that only looks like one of these by name (a command called `cavvy_browser_navigate`) is checked as what it is.
 
 ### Other details
 
@@ -86,7 +88,7 @@ Cavvy never reads, copies or stores Grok's sign-in (`~/.grok/auth.json`). It sta
 ### What isn't available
 
 - Several accounts, or plan limits: Grok runs with its own default sign-in.
-- Cavvy's MCP tools (delegation, secrets, schedules, watches, the browser) and Cavvy's hooks on the agent's tool calls. Only EnterWorktree and ExitWorktree are offered, on Cavvy's MCP server (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)): Cavvy checks each call as it runs, so the agent's own ask about it is answered yes, and Grok's gate lets it go.
+- Cavvy's hooks on the agent's own tool calls (they run on calls of Cavvy's tools).
 - `/compact` (Grok keeps its own context, and Cavvy doesn't auto-compact it), forking its session (a fork starts its own with the conversation), importing Grok's sessions, and its usage logs.
 - Grok's own slash commands, an ACP agent registry, and running another ACP command of your choice.
 - One-off requests (titles, goal checks, summaries): set `smallModel` to another provider's model.

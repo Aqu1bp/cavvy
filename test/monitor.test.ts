@@ -123,7 +123,8 @@ describe("events", () => {
         const all = woken.map((w) => w.text).join("\n");
         // 400 redraws would have flooded it.
         expect(shell.monitor!.events).toBe(3);
-        expect(all).toContain("one\ntwo\n400%\n");
+        // In one notification or several: a slow runner can take past BATCH_MS to reach 400%, which then comes in its own.
+        expect([...all.matchAll(/<monitor-output[^>]*>\n([\s\S]*?)<\/monitor-output>/g)].flatMap((m) => m[1]!.split("\n").filter(Boolean))).toEqual(["one", "two", "400%"]);
         expect(all).toContain("exited with code 0 after 3 events");
     });
 
@@ -439,7 +440,7 @@ describe("permissions: a Monitor command is checked like the same Bash command",
         const { checker, dir } = mk({});
         expect(checker.check(tool, input("rm -rf build"), "plan", dir).behavior).toBe("deny");
         expect(checker.check(tool, input("tail -f app.log | grep --line-buffered ERROR"), "plan", dir).behavior).not.toBe("deny");
-        expect(checker.check(tool, input("rm -rf /"), "bypassPermissions", dir)).toMatchObject({ behavior: "ask", dangerous: true });
+        expect(checker.check(tool, input("rm -rf /"), "acceptEdits", dir)).toMatchObject({ behavior: "ask", dangerous: true });
     });
 
     test("an approval offers a Bash rule for the command", () => {

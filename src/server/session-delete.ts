@@ -1,5 +1,5 @@
-// Deleting a session from the GUI. Its files (the transcript, the UI side log,
-// its saved queue and the file copies kept for /rewind) move out of projects/ into
+// Deleting a session from the GUI. Its files (the transcript, the UI side log, its
+// turn store, its saved queue and the file copies kept for /rewind) move out of projects/ into
 // trash/<id>/ in the Cavvy home, so Undo can put them back; entries older
 // than a week are purged. Nothing outside the Cavvy home is touched: paths
 // are built from checked ids, each folder they're in must resolve inside the
@@ -28,6 +28,10 @@ export interface SessionFlags {
     pinned: boolean;
     archived: boolean;
     settled: boolean;
+    /** Its row menu's Never auto-settle. */
+    neverSettle?: boolean;
+    /** Snoozed until then (ms): snoozed again on restore while that's still ahead. */
+    snoozedUntil?: number;
 }
 
 interface TrashEntry extends SessionFlags {
@@ -49,6 +53,11 @@ export function pieces(dir: string, id: string): { live: string; trashed: string
     return [
         { live: join(dir, `${id}.jsonl`), trashed: "transcript.jsonl" },
         { live: join(dir, "ui", `${id}.jsonl`), trashed: "ui.jsonl" },
+        // Its turn store (turn-store.ts): the index first, so a store put back without it isn't read.
+        { live: join(dir, "turns", `${id}.json`), trashed: "turns.json" },
+        { live: join(dir, "turns", `${id}.jsonl`), trashed: "turns.jsonl" },
+        // What reading its transcript came to, up to a point (agent/session.ts checkpointFile).
+        { live: join(dir, "state", `${id}.json`), trashed: "state.json" },
         { live: join(dir, "file-history", id), trashed: "file-history" },
         { live: join(dir, "tool-images", id), trashed: "tool-images" },
         { live: join(dir, "queue", `${id}.json`), trashed: "queue.json" },
@@ -111,6 +120,22 @@ function removeTree(p: string, depth = 0) {
     if (depth > MAX_DEPTH) throw new Error(`${p} is nested too deep`);
     for (const name of readdirSync(p)) removeTree(join(p, name), depth + 1);
     rmdirSync(p);
+}
+
+/**
+ * What a session that never had a transcript left beside it (its ui log, file history and the like), removed: for one
+ * a suggested task's start made and then discarded (engine.ts). A session with a transcript is left alone.
+ */
+export function removeUnsavedSession(dir: string, id: string) {
+    checkId(id);
+    // As a delete is (locateSession): a project's folder, and each piece in a folder inside the home (not through a link).
+    if (dirname(dir) !== paths.projectsDir() || !SLUG.test(basename(dir))) throw new RpcError(`Unexpected session folder ${dir}, so nothing was removed.`);
+    const [transcript, ...rest] = pieces(dir, id);
+    if (present(transcript!.live)) return;
+    const gone = rest.filter((p) => present(p.live));
+    for (const p of gone) mustBeInHome(p.live);
+    for (const p of gone) removeTree(p.live);
+    forgetFileHistory(join(dir, "file-history", id));
 }
 
 /**
@@ -213,7 +238,7 @@ export function restoreSession(id: string, beforeRestore?: (cwd: string | undefi
     const file = join(dir, `${id}.jsonl`);
     // Each folder is checked before anything is made in it.
     mkdirSync(paths.projectsDir(), { recursive: true, mode: 0o700 });
-    for (const d of [dir, join(dir, "ui"), join(dir, "file-history"), join(dir, "tool-images"), join(dir, "queue")]) {
+    for (const d of [dir, join(dir, "ui"), join(dir, "turns"), join(dir, "state"), join(dir, "file-history"), join(dir, "tool-images"), join(dir, "queue")]) {
         mustBeInHome(d);
         if (!present(d)) mkdirSync(d, { mode: 0o700 });
     }
@@ -245,7 +270,7 @@ export function restoreSession(id: string, beforeRestore?: (cwd: string | undefi
         } catch {
             // purged later
         }
-        return { pinned: Boolean(meta.pinned), archived: Boolean(meta.archived), settled: Boolean(meta.settled) };
+        return { pinned: Boolean(meta.pinned), archived: Boolean(meta.archived), settled: Boolean(meta.settled), neverSettle: Boolean(meta.neverSettle), ...(typeof meta.snoozedUntil === "number" ? { snoozedUntil: meta.snoozedUntil } : {}) };
     } finally {
         release();
     }

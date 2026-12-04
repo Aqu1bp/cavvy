@@ -71,13 +71,13 @@ describe("what counts as news", () => {
         let r = evaluate(st, green);
         expect(r.changes).toEqual([]);
         r = evaluate(r.next, green);
-        expect(r.changes).toEqual([{ kind: "checks-passed", count: 2, required: false }]);
+        expect(r.changes).toEqual([{ kind: "checks-done", count: 2, required: false, passed: 1, skipped: 1, neutral: 0 }]);
         st = r.next;
         expect(evaluate(st, green).changes).toEqual([]);
         const pushed = snap({ headSha: "bbbbbbb2222", checks: [] });
         st = evaluate(st, pushed).next;
         st = evaluate(st, { ...green, headSha: "bbbbbbb2222" }).next;
-        expect(evaluate(st, { ...green, headSha: "bbbbbbb2222" }).changes).toEqual([{ kind: "checks-passed", count: 2, required: false }]);
+        expect(evaluate(st, { ...green, headSha: "bbbbbbb2222" }).changes).toEqual([{ kind: "checks-done", count: 2, required: false, passed: 1, skipped: 1, neutral: 0 }]);
     });
 
     test("a new commit's first green poll isn't confirmed by the previous commit's", () => {
@@ -110,7 +110,51 @@ describe("what counts as news", () => {
     test("with required checks, only they decide 'passed'", () => {
         const st = initialState(snap({ checks: [check("test", "pending", true), check("coverage", "pending")] }));
         const r = evaluate(st, snap({ checks: [check("test", "success", true), check("coverage", "pending")] }));
-        expect(r.changes).toEqual([{ kind: "checks-passed", count: 1, required: true }]);
+        expect(r.changes).toEqual([{ kind: "checks-done", count: 1, required: true, passed: 1, skipped: 0, neutral: 0 }]);
+    });
+
+    test("all checks passing: the wake says they passed", () => {
+        let st = initialState(snap());
+        const green = snap({ checks: [check("test", "success"), check("lint", "success")] });
+        st = evaluate(st, green).next;
+        const r = evaluate(st, green);
+        expect(r.changes).toEqual([{ kind: "checks-done", count: 2, required: false, passed: 2, skipped: 0, neutral: 0 }]);
+        const d = describeChanges(green, r.changes);
+        expect(d.label).toBe("PR #12: checks passed");
+        expect(d.text).toContain("- All 2 checks passed on aaaaaaa.");
+        expect(describeSnapshot(green)).toContain("Checks: 2 passed, 0 skipped, 0 pending, 0 failed");
+    });
+
+    test("every check skipped (a draft's CI): the state line and the wake say nothing ran, not that they passed", () => {
+        const skipped = snap({ draft: true, checks: [check("test", "skipped"), check("lint", "skipped"), check("e2e", "skipped")] });
+        const start = describeSnapshot(skipped);
+        expect(start).toContain("Checks: 0 passed, 3 skipped, 0 pending, 0 failed");
+        expect(start).toContain("Every check was skipped: nothing ran.");
+        let st = initialState(snap());
+        st = evaluate(st, skipped).next;
+        const r = evaluate(st, skipped);
+        expect(r.changes).toEqual([{ kind: "checks-done", count: 3, required: false, passed: 0, skipped: 3, neutral: 0 }]);
+        const d = describeChanges(skipped, r.changes);
+        expect(d.label).toBe("PR #12: checks skipped");
+        expect(d.text).toContain("- All 3 checks were skipped on aaaaaaa: nothing ran.");
+        expect(d.text).not.toContain("passed");
+        // One required check, skipped.
+        const one = snap({ checks: [check("test", "skipped", true)] });
+        const r1 = evaluate(initialState(snap({ checks: [check("test", "pending", true)] })), one);
+        expect(describeChanges(one, r1.changes).text).toContain("- All 1 required check was skipped on aaaaaaa: nothing ran.");
+    });
+
+    test("a mix of passed, skipped and neutral counts each", () => {
+        const mixed = snap({ checks: [check("test", "success"), check("lint", "skipped"), check("deploy", "skipped"), check("advice", "neutral")] });
+        expect(describeSnapshot(mixed)).toContain("Checks: 1 passed, 2 skipped, 1 neutral, 0 pending, 0 failed");
+        expect(describeSnapshot(mixed)).not.toContain("nothing ran");
+        let st = initialState(snap());
+        st = evaluate(st, mixed).next;
+        const r = evaluate(st, mixed);
+        expect(r.changes).toEqual([{ kind: "checks-done", count: 4, required: false, passed: 1, skipped: 2, neutral: 1 }]);
+        const d = describeChanges(mixed, r.changes);
+        expect(d.label).toBe("PR #12: checks finished");
+        expect(d.text).toContain("- All 4 checks finished on aaaaaaa: 1 passed, 2 skipped, 1 neutral.");
     });
 
     test("new comments from others wake; the gh account's own and ones already seen don't", () => {
@@ -175,7 +219,8 @@ describe("what counts as news", () => {
     test("the starting report names failing checks and recent comments from others", () => {
         const s = snap({ checks: [check("test", "failure"), check("lint", "success"), check("e2e", "pending")], mergeable: "conflicting", remarks: [remark("a", "me", "mine"), remark("b", "bob", "please fix")] });
         const text = describeSnapshot(s);
-        expect(text).toContain("Checks: 1 passed or skipped, 1 pending, 1 failed");
+        expect(text).toContain("Checks: 1 passed, 0 skipped, 1 pending, 1 failed");
+        expect(text).not.toContain("nothing ran");
         expect(text).toContain("failed: test");
         expect(text).toContain("conflicts with main");
         expect(text).toContain('bob: "please fix"');
@@ -250,6 +295,101 @@ describe("reading GitHub's answer", () => {
         // The empty "commented" review only wraps inline comments; a pending one is a private draft.
         expect(s.remarks.map((r) => r.id)).toEqual(["RC_1", "IC_1", "R_2"]);
         expect(s.remarks[0]).toMatchObject({ kind: "inline", author: "ghost", path: "src/a.ts" });
+    });
+
+    // GitHub's ids grow as runs are made: each run here is newer than the ones made before it.
+    let ids = 0;
+    const run = (name: string, conclusion: string | null, suite: number, at: string, workflow = 1, extra: { event?: string; suiteStatus?: string; required?: boolean } = {}) => ({
+        __typename: "CheckRun",
+        name,
+        status: conclusion ? "COMPLETED" : "IN_PROGRESS",
+        conclusion,
+        databaseId: ++ids,
+        startedAt: at,
+        isRequired: extra.required === true,
+        checkSuite: { databaseId: suite, createdAt: at, status: extra.suiteStatus ?? "COMPLETED", app: { slug: "github-actions" }, workflowRun: { event: extra.event ?? "pull_request", workflow: { databaseId: workflow } } },
+    });
+    const rollup = (nodes: unknown[], over: Record<string, unknown> = {}) => parseSnapshot("acme/app", graphql({ ...over, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes } } } }] } }));
+    const statuses = (s: PrSnapshot) => Object.fromEntries(s.checks.map((c) => [c.name, c.status]));
+
+    test("a cancelled run replaced by a passing one counts as passed (GitHub lists both)", () => {
+        const s = rollup([run("ci", "FAILURE", 1, "2026-12-01T17:31:45Z"), run("test", "CANCELLED", 1, "2026-12-01T17:31:45Z"), run("ci", "SUCCESS", 2, "2026-12-01T17:38:17Z"), run("test", "SUCCESS", 2, "2026-12-01T17:38:17Z")]);
+        expect(statuses(s)).toEqual({ ci: "success", test: "success" });
+    });
+
+    test("a draft marked ready: the real run replaces the skipped one, and the skipped matrix placeholder goes", () => {
+        const draft = [run("build", "SKIPPED", 1, "2026-12-01T10:00:00Z"), run("Tests (${{ matrix.shard }}/2)", "SKIPPED", 1, "2026-12-01T10:00:00Z")];
+        const st = initialState(rollup(draft, { isDraft: true }));
+        const ready = rollup([...draft, run("build", "SUCCESS", 2, "2026-12-01T10:05:00Z"), run("Tests (1/2)", "SUCCESS", 2, "2026-12-01T10:05:00Z"), run("Tests (2/2)", "SUCCESS", 2, "2026-12-01T10:05:00Z")]);
+        expect(statuses(ready)).toEqual({ build: "success", "Tests (1/2)": "success", "Tests (2/2)": "success" });
+        const running = rollup([...draft, run("build", null, 2, "2026-12-01T10:05:00Z")]);
+        expect(statuses(running)).toEqual({ build: "pending" });
+        const r = evaluate(evaluate(evaluate(st, running).next, ready).next, ready);
+        expect(describeChanges(ready, r.changes).text).toContain("- All 3 checks passed on abc1234.");
+    });
+
+    test("a failed job re-run in the same workflow run: its newest attempt counts; other workflows are kept", () => {
+        const s = rollup([run("test", "FAILURE", 1, "2026-12-01T10:00:00Z"), run("lint", "SUCCESS", 1, "2026-12-01T10:00:00Z"), run("test", "SUCCESS", 1, "2026-12-01T10:20:00Z"), run("deploy", "FAILURE", 9, "2026-12-01T09:00:00Z", 2)]);
+        expect(statuses(s)).toEqual({ test: "success", lint: "success", deploy: "failure" });
+    });
+
+    test("a workflow's push run and pull_request run on one commit both count; one that ran beats one that skipped", () => {
+        const s = rollup([run("test", "FAILURE", 1, "2026-12-01T10:00:00Z", 1, { event: "push" }), run("test", "SUCCESS", 2, "2026-12-01T10:01:00Z", 1, { event: "pull_request" })]);
+        expect(s.checks.map((c) => c.status)).toEqual(["failure"]);
+        // A draft in a repo whose CI also runs on push: the push run passed, the pull_request one skipped. Either order.
+        const push = run("build", "SUCCESS", 3, "2026-12-01T10:00:00Z", 1, { event: "push" });
+        const pr = run("build", "SKIPPED", 4, "2026-12-01T10:00:00Z", 1, { event: "pull_request" });
+        expect(rollup([push, pr]).checks.map((c) => c.status)).toEqual(["success"]);
+        expect(rollup([pr, push]).checks.map((c) => c.status)).toEqual(["success"]);
+    });
+
+    test("an attempt cancelled before it started (no start time) doesn't outrank the newer one that passed", () => {
+        const s = rollup([{ ...run("test", "CANCELLED", 1, "2026-12-01T10:00:00Z"), startedAt: null }, run("test", "SUCCESS", 1, "2026-12-01T10:05:00Z")]);
+        expect(statuses(s)).toEqual({ test: "success" });
+    });
+
+    test("a new run of a workflow that had a required job keeps 'finished' waiting before that job appears", () => {
+        const old = run("gate", "FAILURE", 1, "2026-12-01T10:00:00Z", 1, { required: true });
+        const s = rollup([old, run("test", "SUCCESS", 2, "2026-12-01T10:10:00Z", 1, { suiteStatus: "IN_PROGRESS" })]);
+        expect(statuses(s)).toEqual({ test: "success" });
+        expect(s.requiredOpen).toBe(true);
+        // Only optional checks have reported in the new run: two polls seeing the same still aren't "finished".
+        const first = evaluate(initialState({ ...s, checks: [] }), s);
+        expect(first.changes).toEqual([]);
+        expect(evaluate(first.next, s).changes).toEqual([]);
+    });
+
+    test("another app's checks: the newest of each name counts, across its check suites", () => {
+        const app = (name: string, conclusion: string, suite: number, at: string) => ({ __typename: "CheckRun", databaseId: ++ids, name, status: "COMPLETED", conclusion, startedAt: at, checkSuite: { databaseId: suite, createdAt: at, status: "COMPLETED", app: { slug: "other-ci" }, workflowRun: null } });
+        const s = rollup([app("build", "FAILURE", 1, "2026-12-01T10:00:00Z"), app("lint", "SUCCESS", 1, "2026-12-01T10:00:00Z"), app("build", "SUCCESS", 2, "2026-12-01T10:30:00Z")]);
+        expect(statuses(s)).toEqual({ build: "success", lint: "success" });
+    });
+
+    test("a required check done while its workflow run is still going (a later job can be required too) isn't 'finished'", () => {
+        const going = rollup([run("lint", "SUCCESS", 1, "2026-12-01T10:00:00Z", 1, { required: true, suiteStatus: "IN_PROGRESS" }), run("test", null, 1, "2026-12-01T10:00:00Z")]);
+        expect(going.requiredOpen).toBe(true);
+        const st = initialState({ ...going, checks: [] });
+        expect(evaluate(st, going).changes).toEqual([]);
+        const done = rollup([run("lint", "SUCCESS", 1, "2026-12-01T10:00:00Z", 1, { required: true }), run("test", "SUCCESS", 1, "2026-12-01T10:00:00Z"), run("gate", "SUCCESS", 1, "2026-12-01T10:09:00Z", 1, { required: true })]);
+        expect(done.requiredOpen).toBeUndefined();
+        expect(evaluate(evaluate(st, going).next, done).changes).toEqual([{ kind: "checks-done", count: 2, required: true, passed: 2, skipped: 0, neutral: 0 }]);
+    });
+
+    test("a draft's skipped run replaced by a passing one between two polls is news, with nothing pending seen", () => {
+        const draft = rollup([run("ci", "SKIPPED", 1, "2026-12-01T10:00:00Z", 1, { required: true })], { isDraft: true });
+        const st = initialState(draft);
+        expect(st.done).toBeDefined();
+        const ready = rollup([run("ci", "SKIPPED", 1, "2026-12-01T10:00:00Z", 1, { required: true }), run("ci", "SUCCESS", 2, "2026-12-01T10:05:00Z", 1, { required: true })]);
+        const r = evaluate(st, ready);
+        expect(r.changes).toEqual([{ kind: "checks-done", count: 1, required: true, passed: 1, skipped: 0, neutral: 0 }]);
+        expect(evaluate(r.next, ready).changes).toEqual([]);
+    });
+
+    test("a draft's skipped CI reads as skipped, not passed", () => {
+        const skippedRun = (name: string) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion: "SKIPPED" });
+        const s = parseSnapshot("acme/app", graphql({ isDraft: true, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [skippedRun("test"), skippedRun("lint"), skippedRun("e2e")] } } } }] } }));
+        expect(s.checks.map((c) => c.status)).toEqual(["skipped", "skipped", "skipped"]);
+        expect(describeSnapshot(s)).toContain("Checks: 0 passed, 3 skipped, 0 pending, 0 failed");
     });
 
     test("merged, closed, draft and conflicting", () => {
@@ -350,6 +490,24 @@ describe("the watch", () => {
         expect(wakes.size).toBe(1);
         w.stop();
         expect(wakes.size).toBe(0);
+        wakes.dispose();
+    });
+
+    test("a draft whose CI skipped every job: the wake says nothing ran, and the watch's state says skipped", async () => {
+        const contexts = (conclusion: string | null, status: string) => ({
+            isDraft: true,
+            commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: ["test", "lint", "e2e"].map((name) => ({ __typename: "CheckRun", name, status, conclusion })) } } } }] },
+        });
+        const skipped = graphql(contexts("SKIPPED", "COMPLETED"));
+        const { w, wakes } = watcher(() => ({ out: skipped }), parseSnapshot("acme/app", graphql(contexts(null, "QUEUED"))));
+        await w.poll();
+        await w.poll();
+        const [wake] = wakes.pending();
+        expect(wake!.label).toBe("PR #12: checks skipped");
+        expect(wake!.text).toContain("- All 3 checks were skipped on abc1234: nothing ran.");
+        expect(wake!.text).not.toContain("passed");
+        expect(w.detail).toBe("checks skipped");
+        w.stop();
         wakes.dispose();
     });
 

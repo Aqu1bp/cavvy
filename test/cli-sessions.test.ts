@@ -9,13 +9,14 @@ import { homedir } from "os";
 import { join } from "path";
 import { randomUUID } from "crypto";
 import { isolate, tempDir, FAKE } from "./helpers/isolate";
-import { claudeFolder, claudeSession, codexSession, snapshotTree, type FixtureTurn } from "./helpers/cli-stores";
+import { claudeFolder, claudeSession, codexSession, continueCodexSession, snapshotTree, type FixtureTurn } from "./helpers/cli-stores";
 
 const iso = isolate();
 const { listCliSessions, readCliTranscript, findCliSession } = await import("../src/server/cli-sessions");
 const { Engine, RpcError } = await import("../src/server/engine");
 const { Session, cliLinks, findSessionAnywhere, listSessions } = await import("../src/agent/session");
-const { cavvyLinks, importModel, writeImportedSession } = await import("../src/server/cli-import");
+const { cavvyLinks, importModel, keepSideChatLinks, writeImportedSession } = await import("../src/server/cli-import");
+const { sideChatsDir } = await import("../src/agent/side-chat");
 const { rewindTargets } = await import("../src/agent/checkpoints");
 const { saveAgentConfig, removeAgentConfig } = await import("../src/providers/registry");
 const { forgetClient } = await import("../src/providers/models");
@@ -478,6 +479,24 @@ describe("importing", () => {
         }
     });
 
+    test("one Cavvy ran itself isn't offered once that session is deleted, and is in Cavvy again on Undo", async () => {
+        turnOn();
+        const { id } = claudeSession(CLAUDE, { cwd: real, turns: TURNS });
+        const s = Session.create(real);
+        s.push({ role: "user", content: [{ type: "text", text: "hello" }], meta: { kind: "prompt" } });
+        s.setBackendSession("claude-code", id, 1);
+        s.release();
+        const { e, c } = await engine();
+        try {
+            expect(await e.handle(c, "session.delete", { id: s.meta.id })).toBeNull();
+            expect(e.cliSessionsList(cwd).sessions.find((x) => x.id === id)).toBeUndefined();
+            await e.handle(c, "session.restore", { id: s.meta.id });
+            expect(e.cliSessionsList(cwd).sessions.find((x) => x.id === id)?.cavvyId).toBe(s.meta.id);
+        } finally {
+            await e.stop();
+        }
+    });
+
     test("a Cavvy session kept under another path to the same folder counts too", async () => {
         turnOn();
         const { id } = claudeSession(CLAUDE, { cwd: real, turns: TURNS });
@@ -523,6 +542,37 @@ describe("importing", () => {
             for (const [source, id] of [["claude-code", subClaude.id], ["codex", subCodex.id], ["codex", orphan.id]]) {
                 await expect(e.handle(c, "cliSessions.import", { cwd, source, id })).rejects.toMatchObject({ code: "not_found" });
             }
+        } finally {
+            await e.stop();
+        }
+    });
+
+    test("ones a program ran aren't offered, nor Codex Desktop's copies of Claude Code conversations until continued in Codex", async () => {
+        turnOn();
+        const terminal = claudeSession(CLAUDE, { cwd: real, turns: TURNS });
+        const desktop = claudeSession(CLAUDE, { cwd: real, turns: TURNS, entrypoint: "claude-desktop" });
+        // Run by a program: Cavvy (from another Cavvy home, or deleted before its runs were recorded), or an SDK app.
+        const program = claudeSession(CLAUDE, { cwd: real, turns: TURNS, entrypoint: "sdk-cli" });
+        const sdk = claudeSession(CLAUDE, { cwd: real, turns: TURNS, entrypoint: "sdk-ts" });
+        // A program's, but a Cavvy session holds it: listed as in Cavvy.
+        const held = claudeSession(CLAUDE, { cwd: real, turns: TURNS, entrypoint: "sdk-cli" });
+        const copy = codexSession(CODEX, { cwd: real, turns: CODEX_TURNS, originator: "Codex Desktop", imported: true });
+        // Past the first MB read, so the turn Codex ran is found across reads.
+        const big = { prompt: "go on", reply: "x".repeat(1_500_000) };
+        const continued = codexSession(CODEX, { cwd: real, turns: [...CODEX_TURNS, big], originator: "Codex Desktop", imported: true });
+        const s = Session.create(real);
+        s.push({ role: "user", content: [{ type: "text", text: "hello" }], meta: { kind: "prompt" } });
+        s.setBackendSession("claude-code", held.id, 1);
+        s.release();
+        const { e, c } = await engine();
+        try {
+            const ids = async () => ((await e.handle(c, "cliSessions.list", { cwd })) as CliSessionsList).sessions.map((x) => [x.id, x.cavvyId]).sort();
+            expect(await ids()).toEqual([[terminal.id, undefined], [desktop.id, undefined], [held.id, s.meta.id]].sort());
+            for (const [source, id] of [["claude-code", program.id], ["claude-code", sdk.id], ["codex", copy.id]]) {
+                await expect(e.handle(c, "cliSessions.import", { cwd, source, id })).rejects.toMatchObject({ code: "not_found" });
+            }
+            continueCodexSession(continued.file, real, { prompt: "and now?", reply: "Done." });
+            expect(await ids()).toEqual([[terminal.id, undefined], [desktop.id, undefined], [held.id, s.meta.id], [continued.id, undefined]].sort());
         } finally {
             await e.stop();
         }
@@ -700,4 +750,23 @@ describe("folders macOS guards", () => {
             Object.defineProperty(process, "platform", platform);
         }
     });
+});
+
+test("a side chat's CLI session isn't offered to continue from the terminal, open or discarded", () => {
+    const cwd = tempDir("side-chat-links");
+    const id = randomUUID(), other = randomUUID();
+    const dir = join(sideChatsDir(), "20261127-000000-abcdef");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "20261127-000000-abcdef.jsonl"), `${JSON.stringify({ t: "backend", provider: "claude-code", id })}\n`);
+    try {
+        const links = cavvyLinks([cwd]);
+        expect(links.subagent.has(`claude-code:${id}`)).toBe(true);
+        expect(links.held.size).toBe(0);
+        // Discarded (closed, or left by a server that stopped).
+        keepSideChatLinks(dir);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+    expect(cavvyLinks([cwd]).subagent.has(`claude-code:${id}`)).toBe(true);
+    expect(cavvyLinks([cwd]).subagent.has(`claude-code:${other}`)).toBe(false);
 });

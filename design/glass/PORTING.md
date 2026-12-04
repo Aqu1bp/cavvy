@@ -1,5 +1,7 @@
 # Porting the glass redesign into `gui/`
 
+> History. This was the guide for the glass redesign of October 2026. The app's look was replaced in #384 (November 2026), ported from a later mock that isn't in this repository: for look and layout, `gui/src` on `main` is the reference now, not this mockup. The map of older token names below is still the one `gui/src/styles/tokens.css` points to.
+
 The interactive mockup in this folder (`index.html`, `styles.css`, `app.js`) is the
 signed-off design. Open `index.html` in a browser to use it: the bar at the bottom
 switches theme, wallpaper and window size; it is not part of the design. The user

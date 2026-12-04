@@ -8,7 +8,7 @@ import { Acp, AcpLog, type AcpOpts, type PermissionRule, STATE_FILE, state, temp
 const trackSessionFromState = trackSession;
 
 export type Profile = {
-    cli: "grok" | "opencode";
+    cli: "grok" | "opencode" | "agy";
     version: string;
     /** Spawn args; the workspace is the process cwd. */
     args: (ws: string) => string[];
@@ -139,12 +139,12 @@ export async function promptSeries(
     profile: Profile,
     name: string,
     steps: { text: string; rules?: PermissionRule[]; files?: string[]; label: string; safeCommands?: string[]; blocks?: any[] }[],
-    opts: { env?: Record<string, string>; newExtra?: Record<string, unknown>; before?: (c: Ctx, acp: Acp, sessionId: string) => Promise<void>; after?: (c: Ctx, acp: Acp) => void; seedFiles?: Record<string, string>; saveAs?: string; args?: string[] } = {},
+    opts: { env?: Record<string, string>; newExtra?: Record<string, unknown>; before?: (c: Ctx, acp: Acp, sessionId: string) => Promise<void>; after?: (c: Ctx, acp: Acp) => void; seedFiles?: Record<string, string>; saveAs?: string; args?: string[]; elicit?: (params: any) => Record<string, unknown> } = {},
 ) {
     const c = ctx(profile, name);
     for (const [f, t] of Object.entries(opts.seedFiles ?? {})) seed(c.ws, f, t);
     const safe = steps.flatMap((s) => s.safeCommands ?? []);
-    const acp = new Acp(c.log, { cli: profile.cli, args: opts.args ?? profile.args(c.ws), workspace: c.ws, env: opts.env ?? profile.env, sandbox: true, timeoutSec: 60 + steps.length * 150, safeCommands: safe });
+    const acp = new Acp(c.log, { cli: profile.cli, args: opts.args ?? profile.args(c.ws), workspace: c.ws, env: opts.env ?? profile.env, sandbox: true, timeoutSec: 60 + steps.length * 150, safeCommands: safe, ...(opts.elicit ? { elicit: opts.elicit } : {}) });
     const { sessionId } = await open(c, acp, { newExtra: opts.newExtra });
     if (opts.saveAs) c.st.set(opts.saveAs, { sessionId, ws: c.ws });
     if (opts.before) await opts.before(c, acp, sessionId);

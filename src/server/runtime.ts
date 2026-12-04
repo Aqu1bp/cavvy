@@ -5,7 +5,13 @@
 
 import { NO_SCHEDULES, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
 import { CRON_TOOLS, jobLine } from "../agent/schedule-tools";
+import { THEME_TOOLS } from "../themes/tools";
+import type { ThemeEntry } from "../themes/format";
+import type { ThemeReplaced } from "./protocol";
 import { SESSION_TOOLS } from "../tools/session-tools";
+import { SUGGEST_TOOLS } from "../tools/suggest-tools";
+import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
+import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { ScheduledJob } from "../agent/schedule";
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
@@ -17,11 +23,15 @@ import { DESKTOP_TOOL_HEADINGS, DESKTOP_TOOLS, servedDesktopName } from "../tool
 import { windowCard, type AccessAction, type AccessCard } from "../desktop/access";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
-import { existsSync, readFileSync } from "fs";
-import { basename, join } from "path";
-import { Agent, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
-import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, rewindTargets, untrackedChangesNote, type RestoreItem } from "../agent/checkpoints";
-import { beforeFork, forkCut, forkTargets } from "../agent/fork";
+import { existsSync, readFileSync, realpathSync } from "fs";
+import { basename, dirname, join } from "path";
+import { localFolderOf, sharedLocal } from "../config/shared-local";
+import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
+import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
+import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
+import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan } from "../agent/rewind-files";
+import { beforeFork, forkCut, isForkTarget } from "../agent/fork";
+import { sideChatReminder, type SideChatOrigin } from "../agent/side-chat";
 import { fireHooks, type HookEvent } from "../agent/hooks";
 import { backgroundWork, canAnswerOneOff, GoalController, goalClearedNotice, limitedCodexGoal, loopGoalDropped, nativeGoalBack, nativeGoalEnd, nativeGoalLeft, nativeGoals, nativeGoalStatus, nativeGoalView, parseGoalCommand, queuedGoalSet, sessionTokens, type NativeGoal } from "../agent/goal";
 import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
@@ -29,9 +39,10 @@ import { Session, type TurnNotice } from "../agent/session";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt } from "../commands/index";
 import { expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
-import { addPermissionRule, updateSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
-import { MODE_INFO, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
+import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
+import { getServer } from "../servers/store";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { SessionSignIns, signInAction, signInAsks, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
 import { SERVER_TOOL_NAMES, SERVER_TOOLS, servedServerName } from "../tools/server-tools";
@@ -43,7 +54,7 @@ import { BUILTIN_TOOLS, offered } from "../tools/index";
 import { skillTool } from "../tools/skill-tool";
 import { partialInput, PARTIAL_SCAN } from "../tools/partial-input";
 import { formatSkill, skillMentions, withSkills } from "../agent/skills";
-import { cliRunsSkills } from "../backends/native-skills";
+import { cliRunsSkill, cliRunsSkills } from "../backends/native-skills";
 import { loadsPluginsNatively, onlyPluginHooks, runsPluginCommand, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { childEnv, killAllShells, runShell } from "../tools/bash";
 import { stoppedMonitorNote } from "../tools/monitor";
@@ -51,12 +62,14 @@ import type { Sampler, Tool, ToolResult, ToolState } from "../tools/types";
 import { isShellTool } from "../tools/types";
 import { availableSearchBackend, formatHits, searchWeb } from "../tools/web-tools";
 import { clientFor, defaultModelFrom, lookupModel, resolveModelInfo, reviewTarget, smallModelFor } from "../providers/models";
+import { fallbackNotice, unavailableReason } from "../providers/model-refs";
 import { costOf } from "../providers/pricing";
 import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backends/types";
 import { WholeTurnsOnly } from "../backends/one-off";
+import { DECLINED } from "../backends/claude-code";
 import { SessionBackground } from "../agent/background";
-import { getProvider, resolveBaseUrl } from "../providers/registry";
-import { agentCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
+import { getProvider, providerLabel, resolveBaseUrl } from "../providers/registry";
+import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
 import { claudeCompactAt, cliCompactSetting, cavvyCompactAt, modelKeys } from "../backends/compact-at";
 import { account, accountSwitch, removedAccount, removedAccountNote, switchHow } from "../providers/accounts";
@@ -66,38 +79,47 @@ import { expandMentions } from "../ui/mentions";
 import { expandMcpMentions, findMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { notifyAfterMs } from "../ui/notify";
-import { displayPath } from "../util/files";
-import { gitBranch } from "../util/git";
+import { displayPath, isInside } from "../util/files";
+import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
 import { redact, redactPrefix, lineRedactor } from "../util/redact";
 import { redactedReport } from "../lsp/diagnostics";
-import { agentNeedsTrust, trustedByUser } from "../config/trust";
-import { attachedLabel, attachedPrompt, toWire } from "./attachments";
+import { trustedByUser } from "../config/trust";
+import { answerAttachments, attachedLabel, attachedPrompt, fileSaver, toWire, type AnswerAttach } from "./attachments";
 import { followUpDefault, loadQueue, saveQueue, type FollowUp } from "../agent/queue-store";
 import { RpcError } from "./rpc-error";
 import { fileDiff, textOf as bufText, trimInput } from "./diffs";
-import { gitChanges } from "./git-changes";
+import { gitChanges, gitLog, replyLines } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
-import { sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
-import { excludeManagedWorktrees, mainCheckoutOf } from "./worktrees";
+import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
+import { applyVisiblePlaces, turnInPlace } from "../agent/turn-places";
+import { excludeManagedWorktrees, mainCheckoutOf, readMarker } from "./worktrees";
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
-import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, withoutActionsNote, type AgentHead, type ToolMeta } from "./history";
+import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
+import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
+import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeByHow, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeRank, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import type {
     AgentRun,
+    AgentsMore,
+    DiffHunk,
     BackgroundTaskInfo,
     Block,
     ChangesInfo,
     GitChangesInfo,
+    TurnPlace,
     SessionWorktreeInfo,
     GitCommitHead,
     GitCommitInfo,
     GitCommitMessageInfo,
+    GitPrTextInfo,
+    GitBranchNameInfo,
     GitPublishRequest,
     GitPrInfo,
     GitScope,
+    GitLogEntry,
     EffortLevel,
     Interaction,
     InteractionResponse,
@@ -107,11 +129,14 @@ import type {
     PlanRef,
     QueuedMode,
     RewindPlanInfo,
+    RewindResult,
     RewindTargetInfo,
     SessionOp,
     SessionSnapshot,
+    SessionResumed,
     SessionTurnsPage,
     SessionState,
+    SessionStatus,
     WorkingIn,
     ToolBlock,
     ToolCategoryId,
@@ -121,8 +146,8 @@ import type {
     NoticeData,
     StoppedTask,
 } from "./protocol";
-import type { PeerBlock } from "./protocol";
-import { applyOp, coalesce, findBlock, findTurn, type SessionView } from "./timeline";
+import type { PeerBlock, SessionFindMatch } from "./protocol";
+import { applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
 import { planTitle } from "./plans";
 import type { Engine, Workspace } from "./engine";
 import { MCP_SERVER_NAME } from "../agent/delegation";
@@ -130,21 +155,238 @@ import { numberedTitles, titlesByNumber } from "./title-queue";
 import { SecretStore, secretValueError } from "../agent/secrets";
 import { endLeftRunning, leftNotice, SESSION_VAR } from "../util/session-processes";
 import { MAX_RESTART_RESUMES } from "./working";
+import { findBefore, type FindCache } from "./find";
+import { nextSlice } from "../util/slices";
+import { cardOf } from "../../gui/src/lib/cards";
+import { agentHeadOf, headOf, TurnStore, type StoredAgent, type StoredTurn } from "./turn-store";
 
 /** What a session is told when it carries on after Cavvy restarted under it, and what its turn is called. */
-export const RESTART_PROMPT = "Cavvy restarted while you were working, which cut your last turn off. Continue where you left off.";
+export const RESTART_PROMPT = "Cavvy restarted while you were working, which cut your last turn off. A tool call that shows as declined at that moment was dropped by the restart, not refused by the user: make it again if you still need it. Continue where you left off.";
 export const RESTART_LABEL = "Continued after a restart";
 
-/** How often streamed output goes out to the GUI. */
+/**
+ * What a window is sent of a session's sub-agents with `turns`, the turns it's sent: those of these turns, and any still
+ * running, whole; the others as the list of them shows them (AgentRun.partial), their steps, instructions and report
+ * left to come with their turns or on their own. A long Claude Code session opened with every sub-agent it ever ran:
+ * 73 of the 75 MB it sent. `all`: every turn is sent, so every sub-agent is whole.
+ */
+export function agentsFor(agents: readonly AgentRun[], turns: readonly Turn[], all: boolean, whole: (a: AgentRun) => AgentRun = (a) => a, folded?: ReadonlySet<string>): { agents: AgentRun[]; more?: AgentsMore } {
+    const ids = new Set(turns.map((t) => t.id));
+    const sent: AgentRun[] = [];
+    const more: AgentsMore = { count: 0, failed: 0 };
+    for (const a of agents) {
+        if (a.status === "running" || a.status === "waiting") sent.push(sentAgent(whole(a)));
+        // Of a turn sent with its work folded: its row is in that work, and comes whole with the turn (session.turn).
+        else if (folded?.has(a.turnId)) sent.push(listedAgent(a));
+        else if (all || ids.has(a.turnId)) sent.push(sentAgent(whole(a)));
+        // One a background task is (its row is the task's): as its list shows it.
+        else if (a.taskId) sent.push(listedAgent(a));
+        // The rest only counted: its Finished fold asks for them (session.agentList). Every one of them listed was
+        // most of what a long Claude Code session sent as it opened (232 of 576 KB at 30,000 items).
+        else {
+            more.count++;
+            if (a.status === "failed") more.failed++;
+        }
+    }
+    return { agents: sent, ...(more.count ? { more } : {}) };
+}
+
+/** What an edit's input says that its diff shows too: the text it wrote, and what it replaced with what. */
+const EDIT_CONTENT = ["content", "old_string", "new_string", "edits", "new_source"];
+
+/**
+ * Blocks as a window is sent them whole (a turn it opens with or pages in, a sub-agent): an edit whose change is in
+ * its diff without the same change again in its input. Its card shows the diff, and its input only when there's no
+ * diff (gui/src/components/blocks/Activity.tsx EditCard). A whole file written was sent twice: a heavy session's turn
+ * of 1 MB had 223 KB of it. Changes the blocks given: a copy's.
+ */
+/**
+ * A finished turn's thoughts without their text, as a window is sent the turn whole: a thought's row shows how long it
+ * took, and its text only opened (gui/src/components/blocks/Activity.tsx Thinking), which asks for it (session.block).
+ * Find doesn't search them. 159 of the 414 KB a heavy session sent as it opened. Changes the blocks given: a copy's.
+ */
+export function omitThinking(blocks: Block[]): Block[] {
+    for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i]!;
+        if (b.t === "thinking" && b.text) blocks[i] = { ...b, text: "", omitted: true };
+    }
+    return blocks;
+}
+
+/** The ids of those of these turns sent folded. */
+function foldedIds(turns: readonly Turn[]): Set<string> | undefined {
+    const ids = turns.filter((t) => t.folded).map((t) => t.id);
+    return ids.length ? new Set(ids) : undefined;
+}
+
+/** Longer than this, an input's value or a tool's output isn't sent with folded work (it's read opened). */
+const FOLDED_KEEPS = 200;
+
+/**
+ * A finished turn's work as a window that folds it is sent it (session.open's `fold`): what's shown with it folded and
+ * no more. Its plans (a card outside the work), each call's name, status, summary and short values, an output that short
+ * (a command still running in the background says so in it: TurnView stoppedText), a diff's counts and its first change
+ * (the changes card says where each file changed). What its rows show opened comes with the turn whole (session.turn),
+ * as its work is shown. Changes the blocks given: a copy's. Whether it left anything out.
+ */
+export function foldWork(blocks: Block[]): boolean {
+    let left = false;
+    for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i]!;
+        if (b.t !== "tool" || cardOf(b) === "plan") continue;
+        const t = { ...b };
+        if (t.output !== undefined && t.output.length > FOLDED_KEEPS) delete t.output;
+        if (t.progress !== undefined) delete t.progress;
+        if (t.diagnostics !== undefined) delete t.diagnostics;
+        if (t.input) {
+            const input: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(t.input)) if ((typeof v === "string" ? v.length : JSON.stringify(v)?.length ?? 0) <= FOLDED_KEEPS) input[k] = v;
+            t.input = input;
+        }
+        if (t.diff?.hunks.length) t.diff = { ...t.diff, hunks: firstChange(t.diff.hunks) };
+        if (JSON.stringify(t).length < JSON.stringify(b).length) {
+            blocks[i] = t;
+            left = true;
+        }
+    }
+    return left;
+}
+
+/** A diff's hunks up to its first changed line (where firstChangedLine finds it). */
+function firstChange(hunks: DiffHunk[]): DiffHunk[] {
+    for (const h of hunks) {
+        const i = h.lines.findIndex((l) => l.t !== "ctx");
+        if (i >= 0) return [{ ...h, lines: h.lines.slice(0, i + 1) }];
+    }
+    return [];
+}
+
+/** A copy of a sub-agent whole, as a window is sent it. */
+function sentAgent(a: AgentRun): AgentRun {
+    const c = structuredClone(a);
+    slimEdits(c.blocks);
+    return c;
+}
+
+export function slimEdits(blocks: Block[]): Block[] {
+    for (const b of blocks) {
+        if (b.t !== "tool" || !b.diff || !b.input || cardOf(b) !== "edit") continue;
+        if (!EDIT_CONTENT.some((k) => k in b.input!)) continue;
+        const input = { ...b.input };
+        for (const k of EDIT_CONTENT) delete input[k];
+        b.input = input;
+    }
+    return blocks;
+}
+
+/** A sub-agent as its row in the Agents list shows it, without its steps, instructions and report (AgentRun.partial). */
+export function listedAgent(a: AgentRun): AgentRun {
+    const { blocks: _b, prompt: _p, report: _r, ...listed } = a;
+    return { ...structuredClone(listed), blocks: [], partial: true as const };
+}
+
+/**
+ * `sliceMs`: how long putting turns in the store (storeOlderSoon) works before it lets the server get on with the rest.
+ * (Tests set it to 0: a turn at a time.)
+ */
+export const turnStoring = { sliceMs: 8 };
+/** And the rest a part of about this many messages at a time (buildHead). */
+const HEAD_PART = 500;
+
+/** Where each prompt of `messages` is (a user's message a turn starts at), before `end`. */
+function promptIndices(messages: readonly Message[], end = messages.length): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < end; i++) {
+        const m = messages[i]!;
+        if (m.role === "user" && (m.meta?.kind ?? "prompt") === "prompt") out.push(i);
+    }
+    return out;
+}
+
+/** Where the last `n` prompts start, when there are more than `n` (else undefined: it's built whole). */
+function lastPromptsFrom(messages: readonly Message[], n: number): number | undefined {
+    const at = promptIndices(messages);
+    return at.length > n ? at[at.length - n] : undefined;
+}
+
+/** The first turn's prompt among `messages` (replay starts one at each of these kinds), as firstPrompt gives it. */
+function firstPromptIn(messages: readonly Message[]): string | undefined {
+    for (const m of messages) {
+        if (m.role !== "user") continue;
+        const kind = m.meta?.kind ?? "prompt";
+        if (kind === "prompt" || kind === "command" || kind === "wake") return reviewGist(promptText(m));
+    }
+    return undefined;
+}
+
+/** How many prompts come before `end`. */
+function promptsBefore(messages: readonly Message[], end: number): number {
+    return promptIndices(messages, end).length;
+}
+
+/** `tailFirst`: a compacted session opened the first time has its last segment's turns built first (tests turn it off). */
+export const turnBuilding: { tailFirst: boolean; tailPrompts: number; held?: Promise<unknown> } = {
+    tailFirst: true,
+    /** A one-segment session built from its logs, with more prompts than this: those last ones' turns built first (tailAt). */
+    tailPrompts: 100,
+    /** Tests: the earlier turns (buildHead, buildEarlier) aren't begun until this settles. */
+    held: undefined,
+};
+/**
+ * `ms`: how long what Find searches is kept after it was last used: 30 MB for a 100,000-item session, worked out again
+ * (a slice at a time, 2.4 s for that session on an M5) when Find is used after. (Tests set it low.)
+ */
+export const findKeeping = { ms: 2 * 60_000 };
+
+/**
+ * A long session keeps its latest this many turns built (beyond them, each only as its head: turn-store.ts): the one
+ * under way and those a change most likely reaches. Any other is read from the store when it's sent.
+ */
+const KEEP_BUILT = 20;
+/** And this many more changed since (a late tool result, a sub-agent finishing in an earlier turn). */
+const EXTRA_BUILT = 50;
+/**
+ * `turns`: a session opened from its store reads this many of its last turns' heads (TurnStore.read), what a window
+ * opens with at most (gui/src/state/app.ts OPEN_TURNS); the rest as they're asked for (readStored). (Tests set it low.)
+ */
+export const storedFirst = { turns: 100 };
+/** What of the first prompt the index keeps: titles take 120 characters of it, and every open reads it. */
+const FIRST_KEPT = 4000;
+
+/**
+ * How much of what was last sent each session keeps for a window whose connection dropped (Runtime.resume), about: past
+ * this, a snapshot is as small (a window opens with 64 KB of turns: gui/src/state/app.ts OPEN_BYTES).
+ */
+const RESUME_BYTES = 64 * 1024;
+/** Files a rewind lists, at most (the rest are counted). */
+const REWIND_LISTED = 300;
+
+/** A session's turns rebuilt (a rewind): the windows are sent this many of the latest, as a session opens with. */
+const RESET_TURNS = 100;
+/** How soon a change goes out to the GUI: a tool's start or end, a question, a status. */
 const FLUSH_MS = 24;
+
 /** Words in a session no window has on screen: the session and its row go on as they are, and this wakes the window less. */
 const HIDDEN_FLUSH_MS = 500;
+
+/**
+ * How soon an op must be out: text can wait a little (more where no window shows it), anything else hardly, and what
+ * the person waits for (a question for them, a turn starting or ending, one stopped by Esc) not at all, going with what
+ * else the same task sends.
+ */
+export function opDelay(o: SessionOp, shown: () => boolean): number {
+    if ((o.op === "state" && ("interactions" in o.patch || "status" in o.patch)) || (o.op === "turn.patch" && "status" in o.patch) || o.op === "turn") return 0;
+    if (o.op === "append" || o.op === "agent.append") return shown() ? FLUSH_MS : HIDDEN_FLUSH_MS;
+    return FLUSH_MS;
+}
 /** A tool call still under way is written to the UI log this often at most (its end at once): ops come every flush. */
 const LIVE_STEP_MS = 2000;
 
 interface Pending {
     interaction: Interaction;
-    resolve: (r: InteractionResponse | undefined) => void;
+    resolve: (r: InteractionResponse | undefined, attached?: AttachedPart[]) => void;
+    /** A question whose answer can carry attachments, and how they reach the agent. */
+    attach?: AnswerAttach;
 }
 
 interface Queued {
@@ -194,11 +436,48 @@ function reportsAgent(name: string, isError: boolean | undefined): boolean {
 }
 
 /** The slash commands the server runs itself (the GUI runs the others). */
-const SERVER_COMMANDS = new Set(["compact", "init", "review", "loop", "schedules", "goal", "trust"]);
+const SERVER_COMMANDS = new Set(["compact", "init", "review", "loop", "schedules", "goal", "trust", "btw"]);
 
 /** A session title as it's stored: one line, 120 characters at most ("" if there's nothing left). */
 export function cleanTitle(title: string): string {
     return title.replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
+/** What a session's title is asked to be. */
+const TITLE_RULES = "2 to 6 words, sentence case, no quotes, no trailing punctuation. Describe the task, not the user.";
+
+/** A model's answer as a title: its first line, without a label, quotes or marks; undefined when it's a paragraph. */
+export function modelTitle(raw: string | undefined): string | undefined {
+    const title = raw
+        ?.replace(/<[^>]*>/g, "")
+        .split("\n")
+        .map((l) => l.trim())
+        .find(Boolean)
+        ?.replace(/^(session\s+)?(title|name):\s*/i, "")
+        .replace(/^["'`*#\s]+|["'`*.\s]+$/g, "")
+        .slice(0, 60);
+    return title && title.split(/\s+/).length <= 10 ? title : undefined;
+}
+
+/**
+ * The conversation as a title is made from: its first request, then the latest of what was said (newest last), each
+ * line marked with who said it. Text only: no tool calls or results, no system reminders. Empty with nothing said.
+ */
+export function conversationGist(messages: readonly Message[], max = 4000): string {
+    const said = messages
+        .map((m) => ({ who: m.role === "user" ? "User" : "Assistant", text: m.content.map((p) => (p.type === "text" ? p.text : "")).join("\n").replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").replace(/\s+/g, " ").trim() }))
+        .filter((m) => m.text);
+    if (!said.length) return "";
+    const line = (m: (typeof said)[number], n: number) => `${m.who}: ${m.text.length > n ? `${m.text.slice(0, n)}…` : m.text}`;
+    const first = said[0]!.who === "User" ? line(said[0]!, 800) : "";
+    const latest: string[] = [];
+    let room = max - first.length;
+    for (let i = said.length - 1; i >= (first ? 1 : 0) && room > 100; i--) {
+        const l = line(said[i]!, Math.min(600, room - 20));
+        latest.unshift(l);
+        room -= l.length + 1;
+    }
+    return [first && `First request:\n${first}`, latest.length ? `Latest:\n${latest.join("\n")}` : ""].filter(Boolean).join("\n\n");
 }
 
 /** A first message that's only a greeting, a thanks, a yes or a test: nothing to name a session after. */
@@ -251,9 +530,12 @@ export function modelSummary(m: ModelInfo): ModelSummary {
     return {
         ref: modelRef(m),
         provider: m.provider,
-        providerName: p?.name,
+        // A removed instance by the name it had: the session still on it says whose it was.
+        providerName: providerLabel(m.provider),
+        ...(p ? {} : { unavailable: true as const }),
         id: m.id,
         name: m.name ?? m.id,
+        ...(m.resolvedModel ? { resolvedModel: m.resolvedModel, resolvedFor: m.resolvedFor } : {}),
         contextWindow: m.contextWindow,
         maxOutput: m.maxOutput,
         pricing: m.pricing,
@@ -267,6 +549,9 @@ export function modelSummary(m: ModelInfo): ModelSummary {
         ...(steersMidTurn(m.provider) ? {} : { steers: false as const }),
     };
 }
+
+/** What a session made in a worktree of its own is told, with every model: the worktree starts on no branch. */
+export const OWN_WORKTREE_NOTE = "This session works in a git worktree made for it, which starts on no branch (a detached HEAD). Before your first commit, create a branch named for what the change does (`git switch -c <name>`), not after the worktree's folder (named from the first message), following the repository's conventions for branch names if it has any.";
 
 export class Runtime {
     readonly session: Session;
@@ -305,10 +590,15 @@ export class Runtime {
 
     private view: SessionView;
     private batch = 0;
+    /** This runtime's own, so a window's numbers (batch) are known to be its: a session read in again starts over. */
+    readonly epoch = crypto.randomUUID().slice(0, 8);
+    /** The latest batches sent, up to RESUME_BYTES of them (about), for a window that missed them (resume). */
+    private sentLately: { seq: number; ops: SessionOp[]; bytes: number }[] = [];
+    private sentLatelyBytes = 0;
     private outbox: SessionOp[] = [];
     private flushTimer?: ReturnType<typeof setTimeout>;
-    /** The timer's one that can wait (HIDDEN_FLUSH_MS). */
-    private flushWaits = false;
+    /** When the waiting ops go out (performance.now()): the soonest any of them needs to. */
+    private flushDue = 0;
     private abort?: AbortController;
     private queued: Queued[] = [];
     private queueSeq = 0;
@@ -317,7 +607,7 @@ export class Runtime {
         plan: (now) => this.agent?.idleCompactPlan(now) ?? null,
         // Not on a CLI account that was removed (#410): nothing runs there.
         ready: () => this.idle && !this.closed && !this.drafting.size && !this.queued.length && !this.needsAccount(),
-        run: () => void this.compact(undefined, { idle: true }).catch((e) => this.engine.log(`session ${this.id}: idle compaction: ${(e as Error).message}`)),
+        run: () => void this.compact(undefined, { idle: true }).catch((e) => this.engine.failed(`session ${this.id}: idle compaction: ${(e as Error).message}`, e)),
     });
     /** The compaction running is an idle one: a message sent meanwhile cancels it and runs. */
     private idleCompacting = false;
@@ -348,6 +638,44 @@ export class Runtime {
     /** Plan requests answered by taking the plan to another session. */
     private handoffs = new Set<string>();
     private ui: UiLog;
+    /** A long session's turn store (turn-store.ts): its turns beyond the latest, kept there and not here. */
+    private store?: TurnStore;
+    /** Where each turn is in the store, as last put there. */
+    private storedAt = new WeakMap<Turn, { at: number; len: number }>();
+    /** Turns built that aren't among the latest (asked for since: a page, a change), oldest first. */
+    private built = new Set<Turn>();
+    /** Turns changed since they were last put in the store. */
+    private changed = new WeakSet<Turn>();
+    /**
+     * Turns before this one (beyond the latest) have been let go of or are in `built`: trimBuilt looks only from here
+     * on, at those that left the latest since.
+     */
+    private trimmedTo = 0;
+    /** storeOlderSoon is putting the turns in the store (the latest call's, by number): meanwhile trimBuilt leaves them to it. */
+    private storing = false;
+    private storingRun = 0;
+    /** The same for sub-agents: where each is whole in the store, those kept here as their head, those changed since. */
+    private agentAt = new WeakMap<AgentRun, { at: number; len: number }>();
+    private agentHeads = new WeakSet<AgentRun>();
+    private agentChanged = new WeakSet<AgentRun>();
+    /** A first open's turns before its latest segment's, while they're built (buildEarlier), and how many there are at least. */
+    private earlierBuilt?: Promise<void>;
+    private earlierAtLeast = 0;
+    /**
+     * Opened from its store: its turns before those here, and their sub-agents, not read from it yet (readStored), and
+     * how many of those sub-agents failed (a window counts the ones it isn't sent: agentsMore).
+     */
+    private unread?: { turns: number; agents: number; failed: number };
+    /** Meanwhile, the first prompt (firstPrompt), as the store has it, and each sub-agent's place among those of the store. */
+    private storedFirst?: string;
+    private agentPlace = new WeakMap<AgentRun, number>();
+    /** Find calls so far (find): an earlier one still working stops. */
+    private finding = 0;
+    /** What Find searches in each turn, worked out (find.ts), while it's being used: let go of findKeeping.ms after. */
+    private findCache: FindCache = new WeakMap();
+    private findForget?: ReturnType<typeof setTimeout>;
+    /** Notices shown and not kept (notice()): building the turns again leaves them out, and so does the store. */
+    private liveOnly = new Set<string>();
     /** Compactions so far: the transcript segment new prompts belong to. */
     private segment = 0;
     private ids = 0;
@@ -360,6 +688,8 @@ export class Runtime {
     private switching?: Promise<unknown>;
     /** Reserve this session while committing or publishing. */
     private committing = false;
+    /** Reserve it while a rewind puts files back (or an Undo does): no turn starts meanwhile. */
+    private restoring = false;
     private commitDone?: Promise<unknown>;
     private commitAbort?: AbortController;
     /** The title being asked for: closing the session stops it (on a CLI, its process). */
@@ -373,7 +703,8 @@ export class Runtime {
     /** The scheduled prompt starting is the resume after a usage limit (it picks a paused goal up again). */
     private scheduledResume = false;
     /** The rewind last shown: restoring does what it showed, or nothing if the conversation moved on. */
-    private rewindShown?: { id: string; index: number; message: Message; count: number; plan?: RestoreItem[] };
+    private rewindShown?: { id: string; index: number; message: Message; count: number; plan: FileRestorePlan };
+    /** What can put the files a rewind restored back as they were, by its id (rewindUndo). */
 
     // What the current turn is building
     private turnId?: string;
@@ -402,6 +733,8 @@ export class Runtime {
     private argsSoFar = new Map<string, string>();
     /** The call whose start set the activity, and what it set it to: once it ends, its title would no longer be true. */
     private activityCall?: { id: string; label: string };
+    /** A retry kept what streamed (AgentEvent retry `keep`): the next words in the open block say it's writing again. */
+    private writingAgain = false;
     /** Background shell id -> the description of the call that started it, whole (a block's input is cut). */
     private shellDescriptions = new Map<string, string>();
     /** Each sub-agent's label (how its permission prompts name it) and its open text block while it writes. */
@@ -426,9 +759,10 @@ export class Runtime {
         private engine: Engine,
         readonly ws: Workspace,
         session: Session,
-        opts: { mode?: PermissionMode; resumed: boolean },
+        opts: { mode?: PermissionMode; resumed: boolean; guestOf?: string; side?: SideChatOrigin },
     ) {
         this.session = session;
+        this.side = opts.side;
         // Saving stopped working (a full disk): said once, and once more when it works again (what waited is saved then).
         session.onSaving = (error) => queueMicrotask(() => {
             if (!error) return this.notice("Saved again.", "info");
@@ -444,11 +778,25 @@ export class Runtime {
             if (opts.resumed) session.fastMode = Boolean(ws.settings.fastMode);
             else session.setFastMode(Boolean(ws.settings.fastMode));
         }
-        this.ui = new UiLog(session.path, session.meta.id, opts.resumed);
+        // A long session opened before, with its logs as they were left: its turns are in its store, and its GUI log
+        // is read for what the session needs while it runs, not for every step it logged.
+        const store = opts.resumed ? TurnStore.of(session.path, session.meta.id, [session.path, uiLogFile(session.path, session.meta.id)]) : undefined;
+        let stored = store?.read(Math.max(storedFirst.turns, KEEP_BUILT));
+        // Built from its logs, one segment long (a Claude Code session never compacts here) and long: its last prompts'
+        // turns first, from the end of its GUI log (UiLog.readTail), and the rest after (buildHead). Read whole, that log
+        // held a 100,000-item session's first open 0.8 s (171 MB).
+        let tailAt = opts.resumed && !stored && turnBuilding.tailFirst && session.segments === 1 ? lastPromptsFrom(session.messages, turnBuilding.tailPrompts) : undefined;
+        this.ui = new UiLog(session.path, session.meta.id, opts.resumed && !stored && tailAt === undefined, Boolean(stored));
+        if (stored) this.ui.restore(stored.ui);
+        else if (tailAt !== undefined && !this.ui.readTail(`0:${tailAt}`)) {
+            this.ui.readAll();
+            tailAt = undefined;
+        }
         // A reopened session keeps the mode it was left in (bypass only when chosen again) and the effort chosen for it.
         const left = opts.resumed && this.ui.state.mode && PERMISSION_MODES.includes(this.ui.state.mode) ? this.ui.state.mode : undefined;
         this.mode = (left !== "bypassPermissions" ? left : undefined) ?? opts.mode ?? ws.settings.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
-        if (this.mode === "bypassPermissions" && !this.bypassAllowed()) this.mode = "default";
+        // Asked only for Bypass: it reads the user's settings.
+        if (this.mode === "bypassPermissions") this.mode = modeAllowed(this.mode, this.bypassAllowed());
         if (left && left !== this.mode) this.leftIn = left;
         const effort = opts.resumed ? this.ui.state.effort : undefined;
         if (effort && EFFORT_LEVELS.includes(effort)) this.effort = effort;
@@ -458,14 +806,37 @@ export class Runtime {
         this.workingIn = session.workdir ? this.worktreeAt(session.workdir) : undefined;
         this.placeAgent(parseModelRef(session.model ?? "")?.provider);
         this.toolState.background!.onChange(() => this.syncBackground());
+        if (opts.guestOf !== undefined) {
+            this.lentTo = opts.guestOf;
+            this.toolState.forAnother = true;
+        }
+        // Its pages were on the user's Mac, which went away while it wasn't open here: its agent's next call is told (browser-tools.ts).
+        if (engine.takeMacBrowserLost(this.id)) this.toolState.lentBrowserLost = "";
         // The browser exists from the start, so the window hears of the first page the agent opens (it makes no process until then).
-        this.toolState.browser = new BrowserSession({ root: ws.cwd, settings: () => this.settings(), refuse: (url, approved) => this.checker.urlRefusal(url, approved), far: engine.away });
+        // For a guest session lending this Mac's browser to a server: no file: URLs, a profile of that server's own (its
+        // entry here: a server removed and another added under its name starts with no cookies, one put back with Undo
+        // keeps them), and all traffic proxied through the server's SOCKS5 forward.
+        this.toolState.browser = new BrowserSession({
+            root: ws.cwd,
+            settings: () => this.settings(),
+            refuse: (url, approved) => this.checker.urlRefusal(url, approved),
+            far: engine.away,
+            ...(opts.guestOf !== undefined
+                ? {
+                      allowFile: false,
+                      profile: lentProfile(opts.guestOf),
+                      proxy: engine.serverProxy(opts.guestOf),
+                      onInUse: () => engine.guestTouched(this),
+                      pool: { idleMs: engine.guestIdleMs },
+                  }
+                : {}),
+        });
         this.toolState.browser.onChange(() => this.engine.sendBrowser(this.id, this.browser.state()));
         // So does the simulator, so the window hears when the agent starts or uses one (it starts nothing until then).
         this.toolState.simulator = new SimulatorSession({ settings: () => this.settings() });
         // On a server: tools it hasn't got and another of the user's machines lends it (its Mac's simulators). Kept for
         // as long as the session, so a call made after the Mac has left is told that, not that there are no simulators.
-        if (engine.away) this.toolState.lends = { call: (tool, input, signal) => engine.borrow(this, tool, input, signal) };
+        if (engine.away) this.toolState.lends = { call: (tool, input, signal, decided) => engine.borrow(this, tool, input, signal, decided) };
         this.toolState.simulator.onChange(() => this.engine.sendSimulator(this.id, this.simulator.state()));
         this.toolState.secrets!.onChange(() => this.setState({ secrets: this.toolState.secrets!.names() }));
         // The user's servers, for an agent to set one up or add one: from their own machine only (a server reaches no other machine of theirs).
@@ -489,18 +860,96 @@ export class Runtime {
         };
         this.toolState.wakes!.onReady(() => this.wake());
         // The user's other sessions, for its agent to list, read, send to and start.
-        this.toolState.peers = appPeers(engine.peerHost(), this);
+        this.toolState.peers = appPeers(engine.peerHost(), this, () => engine.farPeers());
+        // Tasks its agent comes across, as cards the user starts or dismisses. Not a side chat's: it's a question beside
+        // its session, closed with its tab, and has no row to count them on.
+        if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
         this.reviewer = ws.settings.reviewModel;
-        if (opts.resumed) resetToolState(this.toolState, session.messages);
+        if (opts.resumed) {
+            const digest = session.historyDigest;
+            if (digest) resetToolStateTo(this.toolState, digestToolState(digest));
+            else resetToolState(this.toolState, session.messages);
+        }
 
-        const segments = opts.resumed ? readSegments(session.path) : [{ messages: [] }];
-        this.segment = segments.length - 1;
+        // Its turns from its store: only how many segments there are (their messages aren't read: Session.read).
+        let segments = !opts.resumed ? [{ messages: [] }] : stored ? undefined : readSegments(session.path, session);
+        this.segment = segments ? segments.length - 1 : session.segments - 1;
         // Its last turn was cut off (the server stopped or died before it could end): the history says so now, as a stop would have.
-        if (opts.resumed && cutOffPrompt(this.ui, this.segment, session.messages, session.notices) !== undefined) session.push({ role: "user", content: [{ type: "text", text: INTERRUPTED }], meta: { kind: "interrupt" } });
-        const turns = opts.resumed ? replay({ segments, current: session.messages, currentNotices: session.notices, ui: this.ui, meta: (c) => this.toolMeta(c), newId: () => this.newId() }) : [];
-        this.view = { state: this.initialState(), turns, agents: agentsFromTurns(turns, session.model, this.ui.agents) };
+        // Its turns are built again then (the store has it running).
+        const started = this.ui.lastStarted ? this.ui.turns.get(this.ui.lastStarted) : undefined;
+        // Its messages only where a turn of this segment started and never ended (cutOffPrompt), and none was prompted
+        // after it (a digest's tail starts at its last prompt): otherwise there's nothing to look at, and they're not read.
+        const open = started && started.seg === this.segment && started.end === undefined && started.status === undefined;
+        const digest = session.historyDigest;
+        const since = opts.resumed && open && !(digest && started.index < digest.from) ? session.messagesFrom(started.index) : undefined;
+        if (since && cutOffPrompt(this.ui, this.segment, since.messages, session.notices, since.at) !== undefined) {
+            session.push({ role: "user", content: [{ type: "text", text: INTERRUPTED }], meta: { kind: "interrupt" } });
+            if (stored) store!.close();
+            stored = undefined;
+            this.ui.full();
+        }
+        // Its latest turns from the store, built: what a window is sent, and what the session goes on from. One that
+        // can't be read (cut short, damaged: TurnStore.get) is let go of, and the session built from its logs instead.
+        let latest: Turn[] | undefined;
+        if (stored) {
+            try {
+                latest = stored.heads.slice(-KEEP_BUILT).map(({ at, len }) => store!.get<Turn>(at, len));
+            } catch {
+                store!.close();
+                stored = undefined;
+                this.ui.full();
+            }
+        }
+        if (stored) {
+            this.store = store;
+            this.ids = Math.max(this.ids, stored.ids);
+            const turns = stored.heads.map((x) => this.storedTurn(x));
+            const agents = stored.agents.map((x) => this.storedAgent(x));
+            this.view = { state: this.initialState(), turns, agents };
+            // Its earlier turns are read from the store as they're asked for (readStored).
+            if (stored.earlier) {
+                this.unread = stored.earlier;
+                this.storedFirst = stored.first;
+            }
+            // The latest, built: what a window is sent, and what the session goes on from. (Sub-agents, when they change.)
+            turns.slice(-KEEP_BUILT).forEach((t, i) => Object.assign(t, latest![i]));
+            // The rest are heads already.
+            this.trimmedTo = Math.max(0, turns.length - KEEP_BUILT);
+            // Its messages, where its checkpoint had them (no digest there): not kept while nothing runs (storeOlderSoon).
+            // Not under a rewind already shown: that's checked against the message it showed.
+            setTimeout(() => {
+                if (!this.abort && !this.closed && !this.rewindShown) this.session.letGoOfMessages();
+            }, 0);
+        } else {
+            const segs = opts.resumed ? (segments ?? readSegments(session.path)) : [];
+            // Compacted (and no compaction kept a prompt across: each segment's turns are its own): its last segment's
+            // turns built now, sent first, and the earlier ones after, a segment at a time (buildEarlier). Built all at
+            // once, a 100,000-item session's first open parsed and built every message before it answered (566 ms).
+            const tailFirst = turnBuilding.tailFirst && segs.length > 1 && !segs.some((x) => x.kept) && !session.lastCompactKept;
+            const turns = !opts.resumed ? [] : tailAt !== undefined
+                ? replay({ segments: segs, current: session.messages, currentNotices: session.notices, ui: this.ui, meta: (c) => this.toolMeta(c), newId: () => this.newId(), range: { start: tailAt } })
+                : tailFirst
+                ? replay({ segments: [segs[segs.length - 1]!], current: session.messages, currentNotices: session.notices, ui: this.ui, meta: (c) => this.toolMeta(c), newId: () => this.newId(), from: { segment: segs.length - 1, marked: true } })
+                : replay({ segments: segs, current: session.messages, currentNotices: session.notices, ui: this.ui, meta: (c) => this.toolMeta(c), newId: () => this.newId() });
+            this.view = { state: this.initialState(), turns, agents: agentsFromTurns(turns, session.model, this.ui.agents) };
+            if (opts.resumed && tailAt !== undefined) {
+                // At least a turn for each prompt before these.
+                this.earlierAtLeast = promptsBefore(session.messages, tailAt);
+                // Named after its first prompt meanwhile, not the first of these.
+                this.storedFirst = firstPromptIn(session.messages);
+                this.earlierBuilt = this.buildHead(segs, tailAt);
+            } else if (tailFirst) {
+                // At least each later segment's compaction (a turn of its own) comes before these.
+                this.earlierAtLeast = segs.length - 1;
+                this.storedFirst = segs.slice(0, -1).map((x) => firstPromptIn(x.messages)).find((x) => x !== undefined);
+                this.earlierBuilt = this.buildEarlier(segs);
+            }
+            // After the window is sent them, a slice at a time: put in the store before, they held its first open back
+            // (220 ms of a 30,000-item session's).
+            else if (opts.resumed && turns.length > KEEP_BUILT) this.storeOlderSoon(TurnStore.of(session.path, session.meta.id, [session.path, uiLogFile(session.path, session.meta.id)]));
+        }
         // Messages that were waiting when the server stopped: back in the queue, held until the user sends them (those
         // held for an account, until one is picked: #410).
         if (opts.resumed) {
@@ -580,14 +1029,359 @@ export class Runtime {
         return this.view.state.title;
     }
 
+    /** A new branch's name from the session's title, as Suggest in the commit dialog makes one. */
+    branchFromTitle(): string | undefined {
+        return this.title ? branchName(this.title, worktreeSettings(this.settings()).branchPrefix) : undefined;
+    }
+
     /** The first prompt, for sessions without a title. */
     firstPrompt(): string | undefined {
+        // Its first turns not read from its store (yet, or ever: its index couldn't be read): the store says.
+        if (this.storedFirst !== undefined) return this.storedFirst;
         const text = this.view.turns.find((t) => t.prompt)?.prompt?.text;
         return text === undefined ? undefined : reviewGist(text);
     }
 
     private newId(): string {
         return `b${(++this.ids).toString(36)}`;
+    }
+
+    // -----------------------------------------------------------------------
+    // The turn store (turn-store.ts): a long session's turns beyond its latest are there, each kept here as its head
+    // (blocks: none), and built again when asked for.
+
+    /**
+     * Its turns beyond the latest (as they were just built: all of them) put in `store` and let go of here, a slice of
+     * turnStoring.sliceMs at a time from the next task on, so what's built now is sent first and nothing else waits for it. Until
+     * each is, it's here built, as it was. (Meanwhile trimBuilt left them be: it let go of them all at once as a new
+     * turn came, the model's notice as a Claude Code session of 100,000 items opened, and held the server 1.1 s.)
+     */
+    /** A turn of its store couldn't be read (TurnStore.get): it's built from its logs next time it's opened. */
+    get storeDamaged(): boolean {
+        return Boolean(this.store?.damaged);
+    }
+
+    /** A turn as its store's index has it: its head, its blocks in the store. */
+    private storedTurn({ head, at, len }: StoredTurn): Turn {
+        const t = { ...head, blocks: [] } as Turn;
+        this.storedAt.set(t, { at, len });
+        return t;
+    }
+
+    private storedAgent({ head, at, len, i }: StoredAgent): AgentRun {
+        const a = { ...head, blocks: [] } as AgentRun;
+        if (at !== undefined && len !== undefined) {
+            this.agentAt.set(a, { at, len });
+            this.agentHeads.add(a);
+        }
+        if (i !== undefined) this.agentPlace.set(a, i);
+        return a;
+    }
+
+    /**
+     * Up to `count` more of the turns before those here that an open from the store didn't read (unread), put before
+     * them, and their sub-agents among the others in the order the store has them. Thrown when the store's index
+     * can't be read: those turns aren't here then (the session is built from its logs next time it's opened).
+     */
+    private readStored(count = Infinity) {
+        const unread = this.unread;
+        if (!unread || count <= 0) return;
+        let got: ReturnType<TurnStore["readEarlier"]>;
+        try {
+            got = this.store!.readEarlier(count);
+        } catch {
+            this.unread = undefined;
+            throw new RpcError("Couldn't load earlier turns.", "damaged");
+        }
+        const turns = got.heads.map((x) => this.storedTurn(x));
+        this.view.turns.splice(0, 0, ...turns);
+        // What trimBuilt has looked at is as many places on.
+        this.trimmedTo += turns.length;
+        const earlier = got.agents.map((x) => this.storedAgent(x));
+        if (earlier.length) {
+            // Merged by their places in the store; those since (none) after them all.
+            const merged: AgentRun[] = [];
+            let j = 0;
+            for (const a of this.view.agents) {
+                const place = this.agentPlace.get(a);
+                while (j < earlier.length && (place === undefined || this.agentPlace.get(earlier[j]!)! < place)) merged.push(earlier[j++]!);
+                merged.push(a);
+            }
+            while (j < earlier.length) merged.push(earlier[j++]!);
+            this.view.agents.splice(0, this.view.agents.length, ...merged);
+        }
+        unread.turns -= turns.length;
+        unread.agents -= earlier.length;
+        unread.failed -= earlier.filter((a) => a.status === "failed").length;
+        if (!this.store!.partial) {
+            this.unread = undefined;
+            this.storedFirst = undefined;
+            this.agentPlace = new WeakMap();
+        }
+        // Fewer were here than the latest (turns gone since it opened): those among them now are built.
+        this.buildLatest();
+    }
+
+    private storeOlderSoon(store: TurnStore) {
+        // Another one before it (a rewind's turns put in afresh): its file let go of.
+        if (this.store && this.store !== store) this.store.close();
+        this.store = store;
+        this.storing = true;
+        const run = ++this.storingRun;
+        store.clear();
+        this.storedAt = new WeakMap();
+        this.agentAt = new WeakMap();
+        this.agentHeads = new WeakSet();
+        this.built.clear();
+        this.trimmedTo = 0;
+        setTimeout(async () => {
+            let since = performance.now();
+            // Let go of meanwhile (closed), or put in a store again (a rewind): it's done, or for whoever did that.
+            const gone = () => this.closed || this.store !== store || this.storingRun !== run;
+            const pause = async () => {
+                if (performance.now() - since <= turnStoring.sliceMs) return;
+                await nextSlice();
+                since = performance.now();
+            };
+            let turns = this.view.turns;
+            for (let i = 0; ; i++) {
+                if (gone()) return;
+                const all = this.view.turns;
+                // Other turns (a rewind's): from the first again (those let go of already are passed over).
+                if (all !== turns) {
+                    turns = all;
+                    i = 0;
+                }
+                if (i >= all.length - KEEP_BUILT) {
+                    this.trimmedTo = Math.max(0, i);
+                    break;
+                }
+                const t = all[i]!;
+                if (!this.built.has(t) && !(!t.blocks.length && this.storedAt.has(t))) this.letGo(t);
+                await pause();
+            }
+            // The sub-agents of all but the latest turns, as trimBuilt lets go of them.
+            for (let i = 0; i < this.view.agents.length; i++) {
+                if (gone()) return;
+                const a = this.view.agents[i]!;
+                if (!this.agentKept(a)) this.letGoAgent(a);
+                await pause();
+            }
+            this.storing = false;
+            this.trimBuilt();
+            // Its steps were to build them: they're built (and stored) now.
+            this.ui.lighten();
+            // As are its messages, read whole to build them: not kept while nothing runs (read again when they're
+            // asked for, 9 ms for 30,000 items). Kept, they were 2.9 MB of a 30,000-item Claude Code session's heap.
+            if (!this.abort && !this.rewindShown) this.session.letGoOfMessages();
+        }, 0);
+    }
+
+    /** Kept here as its head only: its blocks are in the store. */
+    private headOnly(t: Turn): boolean {
+        return this.storedAt.has(t) && !t.blocks.length && !this.built.has(t) && !this.latest(t);
+    }
+
+    /** The latest turns built: one that was kept as its head comes among them when turns after it go. */
+    private buildLatest() {
+        const all = this.view.turns;
+        for (let i = Math.max(0, all.length - KEEP_BUILT); i < all.length; i++) {
+            const t = all[i]!;
+            const where = this.storedAt.get(t);
+            if (where && !t.blocks.length && !this.built.has(t)) Object.assign(t, this.store!.get(where.at, where.len));
+        }
+    }
+
+    /** Among the latest turns, which are always built. */
+    private latest(t: Turn): boolean {
+        const all = this.view.turns;
+        for (let i = all.length - 1; i >= Math.max(0, all.length - KEEP_BUILT); i--) if (all[i] === t) return true;
+        return false;
+    }
+
+    /** The turn whole: as it's here, or (kept as its head) as the store has it, without keeping it built. */
+    private whole(t: Turn): Turn {
+        if (!this.store || !this.headOnly(t)) return t;
+        const where = this.storedAt.get(t)!;
+        return this.store.get(where.at, where.len);
+    }
+
+    /** A sub-agent whole: as it's here, or (kept as its head) as the store has it. */
+    private agentFull(a: AgentRun): AgentRun {
+        if (!this.store || !this.agentHeads.has(a)) return a;
+        const where = this.agentAt.get(a)!;
+        return this.store.get<AgentRun>(where.at, where.len);
+    }
+
+    /** Built here again, to be changed. */
+    private buildAgent(a: AgentRun) {
+        if (!this.store || !this.agentHeads.has(a)) return;
+        const where = this.agentAt.get(a)!;
+        Object.assign(a, this.store.get<AgentRun>(where.at, where.len));
+        this.agentHeads.delete(a);
+    }
+
+    /** Put in the store (when changed) and kept here as its head. */
+    private letGoAgent(a: AgentRun) {
+        if (this.agentHeads.has(a)) return;
+        this.putAgent(a);
+        a.blocks = [];
+        delete a.prompt;
+        delete a.report;
+        this.agentHeads.add(a);
+    }
+
+    private putAgent(a: AgentRun) {
+        if (this.agentHeads.has(a) || (this.agentAt.has(a) && !this.agentChanged.has(a))) return;
+        this.agentAt.set(a, this.store!.put(this.kept(a)));
+        this.agentChanged.delete(a);
+    }
+
+    /** A copy of the turn whole, to send. */
+    /** `fold`: a finished turn with its work folded (foldWork), for a window that folds it. */
+    private sent(t: Turn, fold = false): Turn {
+        const w = this.whole(t);
+        const c = w === t ? structuredClone(t) : w;
+        slimEdits(c.blocks);
+        if (c.status !== "running") {
+            omitThinking(c.blocks);
+            if (fold && foldWork(c.blocks)) c.folded = true;
+        }
+        return c;
+    }
+
+    /** A turn whole, and its sub-agents (session.turn: one sent folded). */
+    turnWhole(turnId: string): { turn: Turn; agents: AgentRun[] } | null {
+        this.flush();
+        const t = findTurn(this.view, turnId);
+        if (!t) return null;
+        return { turn: this.sent(t), agents: this.view.agents.filter((a) => a.turnId === turnId).map((a) => sentAgent(this.agentFull(a))) };
+    }
+
+    /** A block of a turn whole (session.block: one sent without its thinking's text). */
+    blockWhole(turnId: string, blockId: string): Block | null {
+        this.flush();
+        const t = findTurn(this.view, turnId);
+        const b = t ? findBlock(this.whole(t), blockId) : undefined;
+        return b ? structuredClone(b) : null;
+    }
+
+    /** Built here again, to be changed (its blocks from the store); kept built a while (the most recent EXTRA_BUILT). */
+    private build(t: Turn) {
+        if (!this.store) return;
+        if (this.headOnly(t)) {
+            const where = this.storedAt.get(t)!;
+            Object.assign(t, this.store.get(where.at, where.len));
+        }
+        if (this.latest(t)) return;
+        this.built.delete(t);
+        this.built.add(t);
+        this.trimBuilt();
+    }
+
+    /** No more built than the latest KEEP_BUILT and the most recent EXTRA_BUILT asked for: the rest put in the store (when changed) and let go of. */
+    private trimBuilt() {
+        // Being put there a slice at a time (storeOlderSoon): left to it.
+        if (!this.store || this.storing) return;
+        const all = this.view.turns;
+        // Only those that left the latest since the last time: the rest were looked at then (every turn of a long
+        // session looked at again for each new one).
+        for (let i = Math.min(this.trimmedTo, Math.max(0, all.length - KEEP_BUILT)); i < all.length - KEEP_BUILT; i++) {
+            const t = all[i]!;
+            if (this.built.has(t) || (!t.blocks.length && this.storedAt.has(t))) continue;
+            this.letGo(t);
+        }
+        this.trimmedTo = Math.max(0, all.length - KEEP_BUILT);
+        for (const t of this.built) {
+            if (this.built.size <= EXTRA_BUILT) break;
+            if (this.latest(t)) this.built.delete(t);
+            else this.letGo(t);
+        }
+        // Sub-agents: those of the latest turns, and any still working, kept whole.
+        const recent = new Set<string>();
+        for (let i = Math.max(0, all.length - KEEP_BUILT); i < all.length; i++) recent.add(all[i]!.id);
+        for (const a of this.view.agents) if (!recent.has(a.turnId) && a.status !== "running" && a.status !== "waiting") this.letGoAgent(a);
+    }
+
+    /** Kept whole by trimBuilt: of one of the latest turns, or still working. */
+    private agentKept(a: AgentRun): boolean {
+        if (a.status === "running" || a.status === "waiting") return true;
+        const all = this.view.turns;
+        for (let i = all.length - 1; i >= Math.max(0, all.length - KEEP_BUILT); i--) if (all[i]!.id === a.turnId) return true;
+        return false;
+    }
+
+    /** As it's kept: without what was only shown (liveOnly), as it would be built again. */
+    private kept<T extends Turn | AgentRun>(x: T): T {
+        return this.liveOnly.size && x.blocks.some((b) => this.liveOnly.has(b.id)) ? { ...x, blocks: x.blocks.filter((b) => !this.liveOnly.has(b.id)) } : x;
+    }
+
+    /** Turns let go of with nothing kept of them (only what was shown: a notice as the session opened). */
+    private shownOnly = new WeakSet<Turn>();
+
+    private letGo(t: Turn) {
+        if (this.changed.has(t) || !this.storedAt.has(t)) {
+            const kept = this.kept(t);
+            // Only what was shown, not kept (a notice as the session opened): not in its index either (saveTurns).
+            if (!kept.blocks.length && !t.prompt && !t.archived && !t.imported) this.shownOnly.add(t);
+            else this.shownOnly.delete(t);
+            this.storedAt.set(t, this.store!.put(kept));
+            this.changed.delete(t);
+        }
+        t.blocks = [];
+        this.built.delete(t);
+    }
+
+    /** What's changed put in the store, and its index written with the logs as they are now: as the session is let go of. */
+    private async saveTurns(logs?: ReturnType<TurnStore["stamps"]>) {
+        // Not all of them here yet (buildEarlier): none stored, and it's built from its logs next time.
+        if (this.earlierBuilt) return;
+        if (!this.store) {
+            if (this.view.turns.length <= KEEP_BUILT) return;
+            this.store = TurnStore.of(this.session.path, this.id, [this.session.path, this.ui.path]);
+            this.store.clear();
+        }
+        try {
+            const collect = () => {
+                const heads: StoredTurn[] = [];
+                for (const t of this.view.turns) {
+                    // Let go of holding only what was shown: left out, as it is while it's built (below).
+                    if (this.headOnly(t) && this.shownOnly.has(t)) continue;
+                    if (!this.headOnly(t)) {
+                        const kept = this.kept(t);
+                        // A turn that held only what was shown (a notice as the session opened): not built again either.
+                        if (!kept.blocks.length && !t.prompt && !t.archived && !t.imported) continue;
+                        if (this.changed.has(t) || !this.storedAt.has(t)) {
+                            this.storedAt.set(t, this.store!.put(kept));
+                            this.changed.delete(t);
+                        }
+                    }
+                    heads.push({ head: headOf(t), ...this.storedAt.get(t)! });
+                }
+                const agents = this.view.agents.map((a) => {
+                    this.putAgent(a);
+                    return { head: agentHeadOf(a), ...this.agentAt.get(a)! };
+                });
+                return { heads, agents };
+            };
+            let { heads, agents } = collect();
+            // Its earlier turns not read from the store (an open reads its last): with nothing changed, its index says
+            // it all already; else they're read, to be written with the rest.
+            if (this.unread) {
+                if (this.store.unchanged(heads.length + this.unread.turns, agents.length + this.unread.agents, this.ids, logs)) return;
+                this.readStored();
+                ({ heads, agents } = collect());
+            }
+            // Mostly versions since replaced: without them.
+            const moved = await this.store.compact([...heads, ...agents]);
+            if (moved) for (const x of [...heads, ...agents]) x.at = moved.get(x.at)!;
+            await this.store.writeIndex(heads, agents, this.ids, this.ui.lightState(), logs, this.firstPrompt()?.slice(0, FIRST_KEPT));
+        } catch {
+            // Not kept: it's built from the logs next time, as before there was a store.
+            this.store.forget();
+        } finally {
+            this.store.close();
+        }
     }
 
     settings(): Settings {
@@ -601,15 +1395,17 @@ export class Runtime {
 
     /** The model has heard from this session: a switch now is news to it. Before, it's where the session starts. */
     private get conversationStarted(): boolean {
-        return this.session.messages.length > 0 || Boolean(this.agent?.busy) || (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running");
+        return this.session.messageCount > 0 || Boolean(this.agent?.busy) || (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running");
     }
 
     private initialState(): SessionState {
+        // Where the session's latest work is: read once the view is up, after the worktrees its old calls made (backfillMade).
+        queueMicrotask(() => void this.backfillMade().finally(() => (void this.claimMade(), this.updateWorkedIn())));
         const branch = gitBranch(this.ws.cwd);
         return {
             id: this.id,
             cwd: this.ws.cwd,
-            projectName: basename(this.ws.cwd) || this.ws.cwd,
+            projectName: basename(this.session.meta.from ?? this.ws.cwd) || this.ws.cwd,
             title: this.session.title,
             createdAt: this.session.meta.createdAt,
             persisted: existsSync(this.session.path),
@@ -639,7 +1435,10 @@ export class Runtime {
             backgroundTasks: this.toolState.background?.shown() ?? [],
             plan: this.planRef(this.latestPlan()),
             planLinks: [...this.session.planLinks],
+            suggestions: shownSuggestions(this.session.suggestions.values()),
+            ...(this.session.meta.suggestedBy ? { suggestedBy: { ...this.session.meta.suggestedBy } } : {}),
             ...(this.session.meta.forkOf ? { forkOf: { id: this.session.meta.forkOf.id, title: this.session.meta.forkOf.title } } : {}),
+            ...(this.side ? { sideOf: this.side.of } : {}),
             secrets: this.toolState.secrets?.names() ?? [],
             schedules: [],
         };
@@ -713,6 +1512,18 @@ export class Runtime {
         this.sayKept(`It didn't continue by itself: Cavvy restarted ${MAX_RESTART_RESUMES} times within an hour while it was working. Send a message to go on.`, "warn");
     }
 
+    /**
+     * A turn whose prompt went back to its composer, off the transcript (reopening the session would leave it out: its
+     * prompt wasn't kept), and what it said (why it was refused) kept with the session, shown both now and after.
+     */
+    private withdrawTurn(turnId: string) {
+        const t = this.view.turns.find((x) => x.id === turnId);
+        if (!t) return;
+        this.op({ op: "turn.remove", turnId });
+        for (const b of t.blocks) if (b.t === "notice") this.sayKept(b.text, b.level);
+        this.flush();
+    }
+
     /** A notice that's kept with the session: still there after the next restart. */
     private sayKept(text: string, level: "info" | "warn" | "error") {
         this.session.recordNotice(level, text);
@@ -730,7 +1541,7 @@ export class Runtime {
     resumeAfterLimit() {
         const n = this.session.notices.findLast((x) => x.level === "error" && x.limit);
         const l = n?.limit;
-        if (!n || !l || this.session.messages.slice(n.index).some((m) => m.role === "user")) throw new RpcError("No turn is waiting on a usage limit", "invalid");
+        if (!n || !l || this.session.messagesSince(n.index).some((m) => m.role === "user")) throw new RpcError("No turn is waiting on a usage limit", "invalid");
         if (this.model?.provider !== l.provider || this.session.accountId(l.provider) !== l.accountId) throw new RpcError("The session is on another account or model now", "invalid");
         if (l.resetsAt === undefined) throw new RpcError("When the limit resets isn't known: send a message once it has", "invalid");
         const why = this.schedules.resumeAfter(l.resetsAt);
@@ -757,17 +1568,35 @@ export class Runtime {
         return getProvider(this.model?.provider ?? "")?.kind === "agent";
     }
 
+    /**
+     * How full the context was, by how many messages the session had when it was measured (each reply's usage). A
+     * compaction makes those counts mean other messages: they're forgotten then.
+     */
+    private contextAt = new Map<number, number>();
+
+    /**
+     * How full the context is after a rewind to the messages there are now: as measured when the session last had
+     * that many (the reply before the prompt rewound to), else as the agent estimates its next request. Not 0, which
+     * read as an empty context with turns still showing until the next reply.
+     */
+    private contextRewound(): number {
+        const count = this.session.messageCount;
+        for (const at of [...this.contextAt.keys()]) if (at > count) this.contextAt.delete(at);
+        const s = this.ui.state;
+        return this.contextAt.get(count) ?? (s.messages === count && s.contextTokens ? s.contextTokens : undefined) ?? this.agent?.estimatedContext() ?? 0;
+    }
+
     /** How full the context was when the session was left, if nothing has happened to it since (in a terminal, say). */
     private lastContext(): number {
         const s = this.ui.state;
-        return s.contextTokens !== undefined && s.messages === this.session.messages.length ? s.contextTokens : 0;
+        return s.contextTokens !== undefined && s.messages === this.session.messageCount ? s.contextTokens : 0;
     }
 
     /** The log's note of the mode, effort and context, for opening the session again. Not before the session is on disk: a new one may never be. */
     private recordState(opts: { force?: boolean } = {}) {
         if (!opts.force && !existsSync(this.session.path)) return;
         const s = this.ui.state;
-        const state = { mode: this.mode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messages.length };
+        const state = { mode: this.mode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messageCount };
         if (s.mode === state.mode && s.effort === state.effort && s.contextTokens === state.contextTokens && s.messages === state.messages) return;
         this.ui.write({ t: "state", ...state });
     }
@@ -781,7 +1610,7 @@ export class Runtime {
     /** Which prompt the running turn's record is of, once it's in the history: one sent at its place later isn't taken for it. */
     private notePrompt() {
         const t = this.uiTurn;
-        const m = t && !t.prompt ? this.session.messages[t.index] : undefined;
+        const m = t && !t.prompt ? this.session.messageAt(t.index) : undefined;
         if (!t || m?.role !== "user") return;
         t.prompt = promptKey(m);
         this.ui.write({ t: "turn", ...t });
@@ -842,7 +1671,7 @@ export class Runtime {
         // Where its prompt went, a wake's too (it has no index: it isn't one to rewind to).
         const index = turn.pos?.index;
         // Its prompt, unless the history was compacted since (it's out of reach of rewind then).
-        const prompt = seg === this.segment && index !== undefined ? this.session.messages[index] : undefined;
+        const prompt = seg === this.segment && index !== undefined ? this.session.messageAt(index) : undefined;
         if (seg === undefined || index === undefined || prompt?.role !== "user" || !isPrompt(prompt)) return undefined;
         const at = { seg, index, prompt: promptKey(prompt) };
         this.stepsAt.set(turnId, at);
@@ -866,7 +1695,8 @@ export class Runtime {
         let logged = this.stepsLogged.get(turnId);
         if (!logged) this.stepsLogged.set(turnId, (logged = new Map()));
         for (const id of [...ids]) {
-            const i = turn.blocks.findIndex((b) => b.id === id);
+            // From the end: what changed is nearly always the newest, and a long turn has thousands of steps.
+            const i = turn.blocks.findLastIndex((b) => b.id === id);
             const b = turn.blocks[i];
             if (b && !all && (b.id === this.openText || b.id === this.openThinking || (b.t === "tool" && b.status === "streaming"))) continue;
             // Under way: each flush's progress would be serialized again (and compared); once logged, again only a while
@@ -964,6 +1794,8 @@ export class Runtime {
         return { tokensIn, tokensOut };
     }
 
+    /** SessionState.edits. */
+    private edits = 0;
     private filesChanged(): number {
         try {
             return new Set([...(FileHistory.for(this.session)?.originals().map((f) => f.path) ?? []), ...(TurnSnapshots.for(this.session, this.ws.cwd)?.changedPaths() ?? [])]).size;
@@ -975,23 +1807,275 @@ export class Runtime {
     // -----------------------------------------------------------------------
     // Sending ops
 
-    /** `last`: only that many turns, the latest (a long session opens with what's on screen; session.turns has the rest). */
-    snapshot(last?: number): SessionSnapshot {
+    /**
+     * `last`: only that many turns, the latest (a long session opens with what's on screen; session.turns has the rest);
+     * `budget`: and only as many as fit that many bytes, one at least.
+     */
+    /**
+     * What a window that had this session open up to `seq` (from this runtime: `epoch`) missed since, if it's all still
+     * here: the ops after it, and where they come to. Undefined when it isn't (too much, a session read in again):
+     * it's sent a snapshot then.
+     */
+    resume(epoch: string, seq: number): SessionResumed | undefined {
         this.flush();
-        const all = this.view.turns;
-        const from = last !== undefined && last >= 0 && all.length > last ? all.length - last : 0;
-        return { state: structuredClone(this.view.state), turns: structuredClone(from ? all.slice(from) : all), agents: structuredClone(this.view.agents), seq: this.batch, ...(from ? { earlier: from } : {}) };
+        if (epoch !== this.epoch || !Number.isInteger(seq) || seq < 0 || seq > this.batch) return undefined;
+        if (seq === this.batch) return { resumed: true, seq, ops: [] };
+        const at = this.sentLately.findIndex((b) => b.seq === seq + 1);
+        if (at < 0) return undefined;
+        return { resumed: true, seq: this.batch, ops: this.sentLately.slice(at).flatMap((b) => b.ops) };
+    }
+
+    snapshot(last?: number, budget?: number, fold = false, upTo?: number): SessionSnapshot {
+        this.flush();
+        // Those up to a turn (forkPreview), or all.
+        const all = upTo === undefined ? this.view.turns : this.view.turns.slice(0, upTo + 1);
+        let from = last !== undefined && last >= 0 && all.length > last ? all.length - last : 0;
+        // No more than fit the budget, back from the latest (what's measured is what's sent: no more than that), one at least.
+        const sent: Turn[] = [];
+        let size = 0;
+        for (let i = all.length - 1; i >= from; i--) {
+            const t = this.sent(all[i]!, fold);
+            sent.push(t);
+            if (budget === undefined || i === from) continue;
+            size += JSON.stringify(t).length;
+            if (size >= budget) {
+                from = i;
+                break;
+            }
+        }
+        sent.reverse();
+        const turns = from ? all.slice(from) : all;
+        const unread = this.unread;
+        // Up to a turn: only the sub-agents of those turns (a fork has none of the later ones').
+        const upToIds = upTo === undefined ? undefined : new Set(all.map((t) => t.id));
+        const ofThese = upToIds ? this.view.agents.filter((a) => upToIds.has(a.turnId)) : this.view.agents;
+        const { agents, more } = agentsFor(ofThese, turns, !from && !unread, (a) => this.agentFull(a), foldedIds(sent));
+        // Those before the latest segment's still being built: at least as many as there are (the window is told how many
+        // when it asks for them: session.turns). Those not read from the store yet, and their sub-agents (counted).
+        const earlier = from + (this.earlierAtLeast ?? 0) + (unread?.turns ?? 0);
+        const agentsMore = unread?.agents ? { count: (more?.count ?? 0) + unread.agents, failed: (more?.failed ?? 0) + unread.failed } : more;
+        return { state: structuredClone(this.view.state), turns: sent, agents, seq: this.batch, epoch: this.epoch, ...(earlier ? { earlier } : {}), ...(agentsMore ? { agentsMore } : {}) };
+    }
+
+    /**
+     * The turns of segments before the last, built after its own (the constructor: tailFirst), a segment a slice, and
+     * put before them; then its turns go in the store. Let go of if the session is closed, or its turns built anew (a
+     * rewind waits for these first: allTurns), meanwhile.
+     */
+    private async buildEarlier(segs: Segment[]) {
+        const last = segs.length - 1;
+        const earlier: Turn[] = [];
+        // Built anew meanwhile (other turns): these are no longer theirs.
+        const turns = this.view.turns;
+        try {
+            await turnBuilding.held;
+            for (let a = 0; a < last; a++) {
+                await nextSlice();
+                if (this.closed || this.view.turns !== turns) return;
+                // Segment `a`, and the next one's compaction, as building them all would (its own turn: archived when
+                // it's not the last segment's; that segment's other turns are built already).
+                const next = segs[a + 1]!;
+                const built = replay({ segments: [segs[a]!, { summary: next.summary, idle: next.idle, kept: next.kept, messages: [] }], current: [], currentNotices: [], ui: this.ui, meta: (c) => this.toolMeta(c), newId: () => this.newId(), from: { segment: a, marked: a > 0 } });
+                const marker = built[built.length - 1];
+                if (marker && a + 1 < last && marker.pos?.seg === a + 1 && marker.pos.index === -1) marker.archived = true;
+                for (const t of built) earlier.push(t);
+            }
+            if (this.closed || this.view.turns !== turns) return;
+            turns.splice(0, 0, ...earlier);
+            const agents = agentsFromTurns(earlier, this.session.model, this.ui.agents);
+            const had = new Set(this.view.agents.map((a) => a.id));
+            this.view.agents.splice(0, 0, ...agents.filter((a) => !had.has(a.id)));
+            this.earlierAtLeast = 0;
+            if (turns.length > KEEP_BUILT) this.storeOlderSoon(TurnStore.of(this.session.path, this.id, [this.session.path, this.ui.path]));
+        } finally {
+            this.earlierBuilt = undefined;
+            this.earlierAtLeast = 0;
+            // Its turns name it now (those built here, or those a rebuild made meanwhile).
+            if (!this.unread) this.storedFirst = undefined;
+        }
+    }
+
+    /**
+     * A one-segment session's turns before its last prompts' (the constructor: tailAt), built after them: its GUI log
+     * read whole, a slice at a time (UiLog.readAllSoon), then its turns a part at a time (a prompt's turn starts each),
+     * put before the latest; then its turns go in the store. Let go of as buildEarlier's are.
+     */
+    private async buildHead(segs: Segment[], end: number) {
+        const turns = this.view.turns;
+        const messages = this.session.messages;
+        const notices = this.session.notices;
+        try {
+            await turnBuilding.held;
+            await this.ui.readAllSoon();
+            const head: Turn[] = [];
+            // Each part's sub-agents with it (a sub-agent's are of the same turn): all at once took 110-126 ms.
+            const agents: AgentRun[] = [];
+            const starts = promptIndices(messages, end);
+            for (let a = 0, k = 0; a < end; ) {
+                if (this.closed || this.view.turns !== turns) return;
+                // About PART_MESSAGES of them, to the next prompt (or the latest's first).
+                while (k < starts.length && starts[k]! <= a + HEAD_PART) k++;
+                const b = k < starts.length ? starts[k]! : end;
+                const built = replay({ segments: segs, current: messages, currentNotices: notices, ui: this.ui, meta: (c) => this.toolMeta(c), newId: () => this.newId(), range: { start: a, end: b } });
+                for (const t of built) head.push(t);
+                for (const x of agentsFromTurns(built, this.session.model, this.ui.agents)) agents.push(x);
+                a = b;
+                await nextSlice();
+            }
+            if (this.closed || this.view.turns !== turns) return;
+            turns.splice(0, 0, ...head);
+            const had = new Set(this.view.agents.map((a) => a.id));
+            this.view.agents.splice(0, 0, ...agents.filter((a) => !had.has(a.id)));
+            if (turns.length > KEEP_BUILT) this.storeOlderSoon(TurnStore.of(this.session.path, this.id, [this.session.path, this.ui.path]));
+        } finally {
+            this.earlierBuilt = undefined;
+            this.earlierAtLeast = 0;
+            // Its turns name it now (those built here, or those a rebuild made meanwhile).
+            if (!this.unread) this.storedFirst = undefined;
+        }
+    }
+
+    /**
+     * Every turn here (a first open builds its earlier ones after: buildEarlier; one from its store reads them as
+     * they're asked for: readStored): what's asked of turns before the latest waits for them.
+     */
+    async allTurns(): Promise<void> {
+        await this.earlierBuilt;
+        this.readStored();
+    }
+
+    /** Every turn built (buildEarlier): session.turns reads from the store only those it sends (turnsBefore). */
+    async turnsBuilt(): Promise<void> {
+        await this.earlierBuilt;
+    }
+
+    /**
+     * As snapshot, waiting for the turns before the latest segment's (buildEarlier) only if what's asked for reaches
+     * them: one asking for the last turns that fit 64 KB is answered at once.
+     */
+    async snapshotSoon(last?: number, budget?: number, fold = false): Promise<SessionSnapshot> {
+        // More asked for than an open from the store read: as many more read.
+        if (this.unread && (last === undefined || last > this.view.turns.length)) this.readStored(last === undefined ? Infinity : last - this.view.turns.length);
+        if (this.earlierBuilt) {
+            const snap = this.snapshot(last, budget, fold);
+            if ((snap.earlier ?? 0) > this.earlierAtLeast) return snap;
+            await this.allTurns();
+        }
+        return this.snapshot(last, budget, fold);
+    }
+
+    /**
+     * What a fork from the turn `turnId` shows while it's made (session.fork's `soon`): this view's turns up to it, as
+     * an open of the fork is sent them, and the state the fork starts with. Undefined when that turn isn't built here.
+     */
+    forkPreview(turnId: string, o: { id: string; title: string; named: string; createdAt: number }, last?: number, budget?: number, fold = false): SessionSnapshot | undefined {
+        const at = this.view.turns.findIndex((t) => t.id === turnId);
+        if (at < 0) return undefined;
+        const snap = this.snapshot(last, budget, fold, at);
+        const s = snap.state;
+        const { activity: _a, costUnknown: _c, queuedModes: _m, queuedWhy: _w, goal: _g, ...kept } = s;
+        // As a session starts (the constructor): what's its own (spend, work, queue, schedules) empty.
+        snap.state = {
+            ...kept,
+            id: o.id,
+            title: o.title,
+            createdAt: o.createdAt,
+            persisted: true,
+            status: "idle",
+            busy: false,
+            cost: 0,
+            costUnknown: false,
+            tokensIn: 0,
+            tokensOut: 0,
+            queued: [],
+            queueIds: [],
+            queuedAttached: [],
+            interactions: [],
+            shells: [],
+            watches: [],
+            backgroundTasks: [],
+            schedules: [],
+            forkOf: { id: s.id, title: o.named },
+        };
+        // Its own: nothing it's sent until it's made and opened (the window opens it then, session.open).
+        snap.seq = 0;
+        snap.epoch = undefined;
+        snap.making = true;
+        return snap;
+    }
+
+    /** Its folder's first snapshot taken ahead of the first prompt (Agent.warmSnapshots), once its agent is there. */
+    warmSnapshots() {
+        void this.ready.then(() => this.agent?.warmSnapshots(), () => undefined);
+    }
+
+    /** Find in the turns before `before` and in its `gap` (those the window hasn't been sent): src/server/find.ts. */
+    async find(query: string, before?: string, also?: readonly string[], gap?: { after: string; before: string }): Promise<SessionFindMatch[]> {
+        this.flush();
+        // The latest asked: one asked before it stops (the window counts only the latest).
+        const asked = ++this.finding;
+        const found = await findBefore(this.view.turns, query, {
+            before,
+            gap,
+            also: also?.length ? new Set(also) : undefined,
+            whole: (t) => this.whole(t),
+            stamped: (t) => (this.headOnly(t) ? `stored@${this.storedAt.get(t)!.at}` : undefined),
+            stale: () => asked !== this.finding || this.closed,
+            cache: this.findCache,
+        });
+        // Kept for the next query; let go of once Find hasn't been used for a while (a long session's text, all of it).
+        clearTimeout(this.findForget);
+        this.findForget = setTimeout(() => (this.findCache = new WeakMap()), findKeeping.ms);
+        this.findForget.unref?.();
+        return found ?? [];
+    }
+
+    /**
+     * Tests: what opening it set going is done (its earlier turns built, put in its store) and what Find kept is let
+     * go of now, not findKeeping.ms after: what it keeps from here is what it keeps while it's open.
+     */
+    async openDone(): Promise<void> {
+        await this.earlierBuilt;
+        while (this.storing && !this.closed) await nextSlice();
+        clearTimeout(this.findForget);
+        this.findCache = new WeakMap();
+    }
+
+    /** Every sub-agent as its row in the Agents list shows it (those a window wasn't sent: agentsFor). */
+    agentList(): AgentRun[] {
+        this.flush();
+        return this.view.agents.map(listedAgent);
+    }
+
+    /** A sub-agent whole (the window has only what its list shows of it: AgentRun.partial). */
+    agentWhole(agentId: string): AgentRun | null {
+        const a = this.view.agents.find((x) => x.id === agentId);
+        return a ? sentAgent(this.agentFull(a)) : null;
     }
 
     /**
      * Turns before `before` (session.turns), as they are now: what's been sent of them so far is in them (flushed first),
      * and what changes after goes as ops, in order after this. Undefined when the window's turns aren't this view's.
      */
-    turnsBefore(before: string, o: { count?: number; through?: { seg: number; index: number }; all?: boolean }): SessionTurnsPage | undefined {
+    turnsBefore(before: string, o: { count?: number; through?: { seg: number; index: number }; all?: boolean; fold?: boolean; upTo?: number; after?: string }): SessionTurnsPage | undefined {
         this.flush();
         const all = this.view.turns;
-        const at = all.findIndex((t) => t.id === before);
+        let at = all.findIndex((t) => t.id === before);
         if (at < 0) return undefined;
+        // Those not read from the store yet: as many as the page needs (back to a message or all of them: all; a gap's
+        // turns are after some that are here, so they are too).
+        if (this.unread && o.after === undefined) {
+            if (o.all || o.through) this.readStored();
+            else this.readStored(Math.max(1, Math.min(o.count ?? 40, 1000)) - at);
+            at = all.findIndex((t) => t.id === before);
+        }
+        // The turns of a gap the window has, after `after` (the last before it): the next `count` of them.
+        if (o.after !== undefined) {
+            const start = all.findIndex((t) => t.id === o.after) + 1;
+            if (start <= 0 || start > at) return undefined;
+            const end = Math.min(at, start + Math.max(1, Math.min(o.count ?? 40, 1000)));
+            return { ...this.page(all.slice(start, end), start, o.fold), skipped: at - end };
+        }
         let from = Math.max(0, at - Math.max(1, Math.min(o.count ?? 40, 1000)));
         if (o.all) from = 0;
         else if (o.through) {
@@ -1004,20 +2088,59 @@ export class Runtime {
             }
             if (holder >= 0) from = Math.min(from, holder);
         }
-        return { turns: structuredClone(all.slice(from, at)), earlier: from, seq: this.batch };
+        // Back to a turn far before those the window has: a page from it, not every turn down to them (a find at the
+        // start of a 100,000-item session sent 21.7 MB): the rest is a gap the window fills as it's read down to.
+        const end = o.upTo !== undefined && !o.all ? Math.min(at, from + Math.max(1, o.upTo)) : at;
+        return { ...this.page(all.slice(from, end), from, o.fold), ...(end < at ? { skipped: at - end } : {}) };
     }
 
-    private op(o: SessionOp) {
+    /** `turns` as they're sent, with their sub-agents: what's earlier counted (`earlier`). */
+    private page(turns: Turn[], earlier: number, fold?: boolean): SessionTurnsPage {
+        const ids = new Set(turns.map((t) => t.id));
+        const sent = turns.map((t) => this.sent(t, fold));
+        const folded = foldedIds(sent);
+        const agents = this.view.agents.filter((a) => ids.has(a.turnId)).map((a) => (folded?.has(a.turnId) ? listedAgent(a) : sentAgent(this.agentFull(a))));
+        return { turns: sent, earlier: earlier + (this.unread?.turns ?? 0), seq: this.batch, ...(agents.length ? { agents } : {}) };
+    }
+
+    /** `sent`: what the windows are sent of it, when it's not the same (a copy, not shared with the view). */
+    private op(o: SessionOp, sent?: SessionOp) {
+        // A change to a turn kept as its head (turn-store.ts) is made to it whole, and it's put in the store again.
+        const changes = "turnId" in o && this.store ? findTurn(this.view, o.turnId) : undefined;
+        if (changes) {
+            this.build(changes);
+            this.changed.add(changes);
+        }
+        // So is a change to a sub-agent's.
+        const agent = this.store && (o.op === "agent.patch" || o.op === "agent.block" || o.op === "agent.block.patch" || o.op === "agent.append") ? this.view.agents.findLast((a) => a.id === o.id) : undefined;
+        if (agent) {
+            this.buildAgent(agent);
+            this.agentChanged.add(agent);
+        }
         // The view mustn't share objects with what's still to be sent (it changes them); text appended to a block is
         // only read (most ops while a reply streams), so it isn't copied.
-        applyOp(this.view, o.op === "append" || o.op === "agent.append" ? o : structuredClone(o));
+        applyOp(this.view, sent || o.op === "append" || o.op === "agent.append" ? o : structuredClone(o));
+        // One gone (the list is shorter): one that was kept as its head may be among the latest now.
+        if (o.op === "turn.remove" && this.store) {
+            this.buildLatest();
+            // The turns after it are a place earlier: the one that was where trimBuilt looks from may be before it now.
+            this.trimmedTo = Math.max(0, this.trimmedTo - 1);
+        }
+        // A turn gone by beyond the latest: let go of, once put in the store (started once a session has grown long).
+        // Not while the earlier turns are still being built (a first open's): that puts them all in the store once it's
+        // done. Started now as well, the build's would start it again from scratch, with these let go of already.
+        if (o.op === "turn" && !this.earlierBuilt) {
+            if (this.store) this.trimBuilt();
+            else if (this.view.turns.length > KEEP_BUILT + EXTRA_BUILT) this.storeOlderSoon(TurnStore.of(this.session.path, this.id, [this.session.path, this.ui.path]));
+        }
         this.noteStep(o);
-        this.outbox.push(o);
-        const waits = (o.op === "append" || o.op === "agent.append") && !this.engine.sessionShown(this.id);
-        if (this.flushTimer && (waits || !this.flushWaits)) return;
+        this.outbox.push(sent ?? o);
+        const delay = opDelay(o, () => this.engine.sessionShown(this.id));
+        const due = performance.now() + delay;
+        if (this.flushTimer && this.flushDue <= due) return;
         clearTimeout(this.flushTimer);
-        this.flushWaits = waits;
-        this.flushTimer = setTimeout(() => this.flush(), waits ? HIDDEN_FLUSH_MS : FLUSH_MS);
+        this.flushDue = due;
+        this.flushTimer = setTimeout(() => this.flush(), delay);
     }
 
     /** Where this session compacts on its own, in tokens of context (SessionState.compactAt). */
@@ -1025,11 +2148,12 @@ export class Runtime {
         const m = this.model;
         if (!m) return undefined;
         const window = m.contextWindow;
-        // An agent that can't compact (an ACP agent's): never, here.
-        if (agentCli(m.provider)?.caps.compact === "none") return undefined;
-        if (m.provider === "claude-code" || m.provider === "codex") {
+        // An agent that can't compact, or does by itself and on /compact only (an ACP agent's): never, here.
+        const compact = agentCli(m.provider)?.caps.compact;
+        if (compact === "none" || compact === "command") return undefined;
+        if (baseCli(m.provider) === "claude-code" || baseCli(m.provider) === "codex") {
             const setting = cliCompactSetting(m.provider, this.session.accountId(m.provider), this.cliProject(), modelKeys(m, this.servedModel));
-            if (m.provider === "claude-code") return claudeCompactAt(window, setting, m.maxOutput);
+            if (baseCli(m.provider) === "claude-code") return claudeCompactAt(window, setting, m.maxOutput);
             return setting && window ? Math.min(setting, window) : setting;
         }
         const s = this.settings();
@@ -1071,10 +2195,16 @@ export class Runtime {
         // Into the log as it's shown (while it's being closed too, until the log is let go of).
         this.syncSteps();
         if (!this.outbox.length || this.closed) return;
-        const ops = coalesce(this.outbox);
+        const ops = coalesce(this.outbox).map(lastProgress);
         this.outbox = [];
         this.batch++;
         this.engine.sendOps(this.id, this.batch, ops);
+        // Kept a while for a window whose connection dropped (resume): text by its length, without writing it out.
+        let bytes = 0;
+        for (const o of ops) bytes += o.op === "append" || o.op === "agent.append" ? o.text.length + 80 : JSON.stringify(o).length;
+        this.sentLately.push({ seq: this.batch, ops, bytes });
+        this.sentLatelyBytes += bytes;
+        while (this.sentLatelyBytes > RESUME_BYTES && this.sentLately.length) this.sentLatelyBytes -= this.sentLately.shift()!.bytes;
     }
 
     private setStatus(status: SessionState["status"]) {
@@ -1108,11 +2238,18 @@ export class Runtime {
 
     private async initModel() {
         const candidates = [this.session.model, this.ws.settings.model ?? this.engine.fallbackModel].filter((r): r is string => Boolean(r && parseModelRef(r)));
+        // The first that couldn't be used (the session's own, else the default): said once, by name, with what's used instead.
+        let missed: string | undefined;
+        const tell = async () => {
+            if (!missed || !this.model) return;
+            const why = (await unavailableReason(missed)) ?? (missed === this.session.model ? "The model this session used isn't available" : "The default model isn't available");
+            this.notice(fallbackNotice(why, this.model), "warn");
+        };
         for (const ref of new Set(candidates)) {
-            if (await this.setModel(ref, { quiet: true })) {
-                if (this.session.model && ref !== this.session.model) this.notice(`This session used ${this.session.model}, which isn't available now; using ${ref}.`, "warn");
-                return;
-            }
+            if (await this.setModel(ref, { quiet: true })) return tell();
+            // The session's own model, or (a new session) the default it would have started on. An older session that
+            // never recorded one isn't told of a default it didn't use.
+            if (ref === this.session.model || this.session.messageCount === 0) missed ??= ref;
         }
         let listings = this.engine.listings;
         let pick = defaultModelFrom(listings);
@@ -1120,7 +2257,7 @@ export class Runtime {
             listings = await this.engine.refreshListings();
             pick = defaultModelFrom(listings);
         }
-        if (pick && (await this.setModel(modelRef(pick), { quiet: true }))) return;
+        if (pick && (await this.setModel(modelRef(pick), { quiet: true }))) return tell();
         this.setState({ model: undefined });
     }
 
@@ -1148,11 +2285,13 @@ export class Runtime {
         this.schedules.cancelLimitResume("account");
         // The new account hasn't read the history: an idle compaction planned on the earlier one's cache would read it all afresh.
         if (this.agent?.accountChanged(provider)) this.idleCompact.disarm();
-        // Another account may serve the alias as another model: known again from its first usage.
-        this.servedModel = undefined;
-        this.setState({ accounts: { "claude-code": this.session.accountId("claude-code"), codex: this.session.accountId("codex") } });
+        // Another account may serve the alias as another model: known again from its first usage. Only for the
+        // session's own CLI: another's account doesn't serve its model.
+        const served = provider === this.model?.provider ? undefined : this.servedModel;
+        this.servedModel = served;
+        this.setState({ accounts: { "claude-code": this.session.accountId("claude-code"), codex: this.session.accountId("codex") }, servedModel: served });
         const name = getProvider(provider)?.name ?? provider;
-        const how = switchHow(had, this.session.backends.get(provider)?.id, this.session.messages.length > 0);
+        const how = switchHow(had, this.session.backends.get(provider)?.id, this.session.messageCount > 0);
         // One line between turns; where the CLI's model list comes from is the model picker's to say (#426).
         const switched = accountSwitch(provider, selected, name, how, had !== undefined && how !== "native");
         let line: TurnNotice | undefined;
@@ -1282,6 +2421,7 @@ export class Runtime {
         const prev = this.conversationStarted ? this.model : undefined;
         this.model = info;
         this.servedModel = undefined;
+        if (this.view.state.servedModel !== undefined) this.setState({ servedModel: undefined });
         this.client = client;
         this.schedules.cancelLimitResume("model");
         // A CLI's own goal stays with that CLI: another provider doesn't carry it on, and it pauses there (#412). The
@@ -1330,6 +2470,11 @@ export class Runtime {
             this.releaseHeld(held);
         }
         return true;
+    }
+
+    /** A provider was removed or turned off: a session on it shows that its model can't run (its next message says why). */
+    providerGone(provider: string) {
+        if (this.model?.provider === provider) this.setState({ model: { ...modelSummary(this.model), unavailable: true } });
     }
 
     /** The model's details arrived (listings refreshed). */
@@ -1511,7 +2656,7 @@ export class Runtime {
     private nativeGoalCommand(text: string, args: string): boolean {
         const c = parseGoalCommand(args);
         if (c.kind === "invalid") throw new RpcError(c.message, "invalid");
-        const claude = this.nativeGoal?.provider === "claude-code" || (this.agent?.model.provider ?? this.model?.provider) === "claude-code";
+        const claude = baseCli(this.nativeGoal?.provider) === "claude-code" || baseCli(this.agent?.model.provider ?? this.model?.provider) === "claude-code";
         if (claude && (c.kind === "pause" || c.kind === "resume")) {
             this.notice(c.kind === "pause" ? "Claude Code's goals don't pause: stop the turn (it carries on with your next message), or /goal clear." : "Claude Code carries on with the goal when you send a message.");
             return true;
@@ -1581,25 +2726,24 @@ export class Runtime {
         };
     }
 
-    /** Who answers one-off requests (titles, summaries): smallModel, else a small model of the session's provider, else its own. */
+    /**
+     * Who answers one-off requests (titles, summaries, git drafts): smallModel on whichever provider (Claude Code and
+     * Codex answer them too, backends/one-off.ts), else a small model of the session's provider, else its own.
+     */
     private async smallTarget(): Promise<{ model: ModelInfo; client: ProviderClient }> {
+        const smallRef = this.settings().smallModel;
+        const set = smallRef ? resolveModelInfo(smallRef) : undefined;
+        if (set) {
+            try {
+                return { model: set, client: await clientFor(set.provider) };
+            } catch {
+                // Its provider was removed or turned off: as when none is set.
+            }
+        }
         let model = this.model!;
         let client = this.client!;
-        const smallRef = this.settings().smallModel;
-        if (smallRef) {
-            const p = parseModelRef(smallRef);
-            if (p) {
-                try {
-                    client = await clientFor(p.provider);
-                    model = resolveModelInfo(smallRef) ?? model;
-                } catch {
-                    // the main model it is
-                }
-            }
-        } else {
-            const small = smallModelFor(model.provider, this.engine.listings);
-            if (small) model = small;
-        }
+        const small = smallModelFor(model.provider, this.engine.listings);
+        if (small) model = small;
         return { model, client };
     }
 
@@ -1607,11 +2751,11 @@ export class Runtime {
         const native = this.nativeSearch();
         const off = this.settings().webSearch === "off";
         const skill = skillTool(this.ws.skills);
-        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.servers ? SERVER_TOOLS : []), ...this.ws.mcp.tools()];
+        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
-        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
+        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SUGGEST_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
         let title = call.name;
         try {
             if (tool) title = tool.title(call.input ?? {});
@@ -1627,7 +2771,7 @@ export class Runtime {
      * other agent works in the folder Cavvy gives it: the worktree.
      */
     private placeAgent(provider: string | undefined) {
-        if (this.workingIn) this.toolState.cwd = provider === "claude-code" ? this.ws.cwd : this.workingIn.path;
+        if (this.workingIn) this.toolState.cwd = baseCli(provider) === "claude-code" ? this.ws.cwd : this.workingIn.path;
     }
 
     private makeAgent() {
@@ -1637,6 +2781,9 @@ export class Runtime {
         this.placeAgent(this.model.provider);
         this.agent = new Agent({
             session: this.session,
+            // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
+            ...(this.session.meta.from ? { appendSystemPrompt: OWN_WORKTREE_NOTE } : {}),
+            ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
             model: this.model,
@@ -1653,6 +2800,9 @@ export class Runtime {
             listings: () => this.engine.listings,
             host: {
                 emit: (e) => this.onEvent(e),
+                othersWorkingIn: (folders, since, all, until) => this.engine.othersIn(this, folders, since, all, until),
+                anothersWorktrees: (places) => this.anothersWorktrees(places),
+                madeSince: (since) => this.madeSince(since),
                 askPermission: (req) => this.askPermission(req),
                 saveRules: (rules, scope) => {
                     try {
@@ -1660,17 +2810,21 @@ export class Runtime {
                     } catch (e) {
                         this.notice(`Allowed for this session only; the rule wasn't saved. ${redact((e as Error).message)}`, "warn");
                     }
-                    this.ws.reload();
+                    // With every open folder that reads the same file (a worktree made for a session, its main checkout's).
+                    this.engine.localSettingsChanged(this.ws.cwd);
                 },
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
                     askQuestion: (q, options, multi) => this.askQuestion(q, options, multi),
+                    askQuestionAttaching: (q, options, multi, as) => this.askQuestionAttaching(q, options, multi, as),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),
                     requestSignIn: (req, signal) => this.requestSignIn(req, signal),
                     askSignIn: (req, then) => this.askSignIn(req, then),
                     confirm: (req, signal) => this.confirm(req, signal),
                     accessCard: (signal) => this.accessCard(signal),
+                    // Themes show in this machine's windows: a server's sessions have none of their own.
+                    ...(onServer() ? {} : { showTheme: (id: string | null, entry?: ThemeEntry, replaced?: ThemeReplaced) => this.engine.showTheme(id, entry, replaced), themeWindows: () => this.engine.themeWindows(), themeShowing: () => this.engine.themeShowing() }),
                 },
                 drainQueued: (record, admit, id) => this.drainQueued(record, admit, id),
                 drainWaiting: (record) => this.drainWaiting(record),
@@ -1704,6 +2858,8 @@ export class Runtime {
         if (this.session.model === undefined && this.model) this.session.setModel(modelRef(this.model));
         // Left in bypass, it opened in another mode: the model hears of it, as of any switch.
         if (this.leftIn) this.agent.noteModeChange(this.leftIn, this.mode);
+        // A side chat's model hears what it is with the first question (an agent made again before then too).
+        if (this.side && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side.context));
         this.leftIn = undefined;
     }
 
@@ -1754,6 +2910,8 @@ export class Runtime {
         if (!t || this.closed) return;
         this.session.setTitle(t);
         this.setState({ title: t });
+        // Where its suggestions' cards are, as the other sessions in its repository are told.
+        this.engine.suggestionsKept(this);
         this.engine.sessionChanged(this);
     }
 
@@ -1772,7 +2930,10 @@ export class Runtime {
     notice(text: string, level: "info" | "warn" | "error" = "info", data?: NoticeData) {
         const turn = this.currentTurn();
         this.closeOpen();
-        this.op({ op: "block", turnId: turn.id, block: liveNotice(this.newId(), level, text, data) });
+        const block = liveNotice(this.newId(), level, text, data);
+        // Shown, not kept (a backend's turn logs its steps, this among them): not in the turn store either.
+        if (!this.backendTurns.has(turn.id)) this.liveOnly.add(block.id);
+        this.op({ op: "block", turnId: turn.id, block });
     }
 
     /**
@@ -1882,7 +3043,8 @@ export class Runtime {
                     this.openText = id;
                     this.responseBlocks.push(id);
                     this.activity("Writing");
-                }
+                } else if (this.writingAgain) this.activity("Writing");
+                this.writingAgain = false;
                 this.op({ op: "append", turnId: this.turnId ?? this.currentTurn().id, blockId: this.openText, field: "text", text: redact(e.text) });
                 break;
             }
@@ -1989,6 +3151,8 @@ export class Runtime {
                 }
                 break;
             case "notice":
+                // Its CLI compacted by itself, mid-turn: what its agent knew is already suggested went with it (compacted()).
+                if (e.data?.compacted) this.toldSuggested.clear();
                 this.notice(e.message, e.level, e.data);
                 break;
             case "peer_message": {
@@ -2013,21 +3177,32 @@ export class Runtime {
                 break;
             }
             case "retry": {
-                // The partial response is thrown away and asked for again.
+                // The partial response is thrown away and asked for again, unless it goes on (`keep`): then what
+                // streamed stays, in the same blocks, and its next words say it's writing again.
                 const turnId = this.turnId;
-                if (this.continuationText) this.patchBlock(this.continuationText.id, { text: this.continuationText.prefix }, turnId);
-                if (turnId) for (const id of this.responseBlocks) this.op({ op: "block.remove", turnId: this.responseTurn.get(id) ?? turnId, blockId: id });
-                this.responseBlocks = [];
-                this.responseTurn.clear();
-                this.openText = this.openThinking = undefined;
-                this.activity(`Retrying in ${Math.ceil(e.delayMs / 1000)}s · Stop to cancel`, `${e.reason.slice(0, 160)} (attempt ${e.attempt})`);
+                if (e.keep) this.writingAgain = true;
+                else {
+                    if (this.continuationText) this.patchBlock(this.continuationText.id, { text: this.continuationText.prefix }, turnId);
+                    if (turnId) for (const id of this.responseBlocks) this.op({ op: "block.remove", turnId: this.responseTurn.get(id) ?? turnId, blockId: id });
+                    this.responseBlocks = [];
+                    this.responseTurn.clear();
+                    this.openText = this.openThinking = undefined;
+                }
+                this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${e.reason.slice(0, 160)} (attempt ${e.attempt})`);
                 break;
             }
             case "usage": {
                 if (e.usage.resolvedModel) this.servedModel = parseModelRef(e.usage.resolvedModel)?.id ?? this.servedModel;
+                // Which model the CLI served the alias as, on this account: a model's limit (Fable's) covers it or not. Kept
+                // for the account too, for Home and other sessions on it.
+                if (this.servedModel !== this.view.state.servedModel) {
+                    this.setState({ servedModel: this.servedModel });
+                    if (this.servedModel && this.model?.provider) this.engine.modelServed(this.model.provider, this.session.accountId(this.model.provider), this.model.id, this.servedModel);
+                }
                 // A backend says its context window with its usage (Claude Code's models list none): the ring can show now.
                 const window = this.model?.contextWindow !== this.view.state.model?.contextWindow && this.model ? { model: modelSummary(this.model) } : {};
                 this.setState({ contextTokens: e.contextTokens, cost: this.session.cost, costUnknown: this.session.costUnknown, ...this.tokenTotals(), ...window });
+                if (e.contextTokens) this.contextAt.set(this.session.messageCount, e.contextTokens);
                 break;
             }
             case "compact_start":
@@ -2037,11 +3212,11 @@ export class Runtime {
                 this.compacted(e.summary, e.idle, e.kept);
                 break;
             case "limits":
-                this.engine.limitsReported(e.limits, e.partial);
+                this.engine.limitsReported(e.limits, e.partial, e.full);
                 break;
             case "subagent":
                 // A sub-agent on an agent CLI reports the same account's limits.
-                if (e.event.type === "limits") this.engine.limitsReported(e.event.limits, e.event.partial);
+                if (e.event.type === "limits") this.engine.limitsReported(e.event.limits, e.event.partial, e.event.full);
                 else this.subagentEvent(e.parentId, e.label, e.event);
                 break;
             case "goal":
@@ -2067,7 +3242,8 @@ export class Runtime {
         this.closeOpen();
         const turnId = this.turnId;
         if (!turnId) return;
-        let texts = msg.content.filter((p) => p.type === "text").map((p) => p.text ?? "");
+        // Redacted as each streamed piece was: an agent CLI's message isn't (a secret variable it printed, say).
+        let texts = msg.content.filter((p) => p.type === "text").map((p) => redact(p.text ?? ""));
         if (this.continuationText) {
             this.patchBlock(this.continuationText.id, { text: this.continuationText.prefix + texts.join("") }, turnId);
             texts = [];
@@ -2156,6 +3332,7 @@ export class Runtime {
         this.patchBlock(call.id, patch, this.toolTurn.get(call.id));
         this.noteShell(call, d?.summary);
         const b = this.blockIn(this.toolTurn.get(call.id), call.id) as ToolBlock | undefined;
+        this.noteMade(call, result, durationMs, b);
         this.ui.write({ t: "tool", id: call.id, summary: patch.summary, diff: patch.diff, diagnostics: patch.diagnostics, durationMs, approval: b?.approval, sandboxed: b?.sandboxed, images: patch.images, imageKeys: patch.imageKeys, job: b?.job, at: Date.now() });
         if (call.name === "TodoWrite") this.setState({ todos: this.toolState.todos.map((t) => ({ ...t })) });
         // A Task's result is its sub-agent's report (a delegated task's comes when it settles), and so is a Skill's
@@ -2164,14 +3341,22 @@ export class Runtime {
         // says it started: its report comes when it ends.
         const sub = reportsAgent(call.name, result.isError) ? this.view.agents.find((a) => a.id === call.id) : undefined;
         if (sub && sub.status !== "running" && sub.status !== "waiting") this.agentPatch(call.id, { report: redact(withoutActionsNote(result.content)) });
-        if (patch.diff || b?.category === "edit") this.setState({ filesChanged: this.filesChanged() });
+        if (patch.diff || b?.category === "edit") this.setState({ filesChanged: this.filesChanged(), edits: ++this.edits });
         this.syncShells();
     }
 
     private compacted(summary: string, idle?: boolean, kept?: boolean) {
         const current = this.turnId;
+        // What its agent was told is already suggested, and the calls that made its own, went with what was compacted.
+        this.toldSuggested.clear();
         // Claude Code or Codex compacting its own context leaves this session's history as it is.
         if (!this.backendModel()) {
+            // Every turn's archived: those not read from the store yet too.
+            try {
+                this.readStored();
+            } catch {
+                // Not there to archive (the session is built from its logs next time).
+            }
             this.segment++;
             if (this.runStart !== undefined) this.runStart = 0;
             // The running turn's prompt went on after the summary (not a reminder the compaction kept): it's there now.
@@ -2194,6 +3379,7 @@ export class Runtime {
             this.op({ op: "turn", turn });
         }
         this.setState({ contextTokens: 0 });
+        this.contextAt.clear();
         this.recordState();
     }
 
@@ -2332,15 +3518,20 @@ export class Runtime {
                 }
                 this.op({ op: "agent.block.patch", id, blockId: e.call.id, patch });
                 this.noteShell(e.call, d?.summary);
+                this.noteMade(e.call, e.result, e.durationMs, this.view.agents.find((x) => x.id === id)?.blocks.find((x): x is ToolBlock => x.t === "tool" && x.id === e.call.id));
                 // Its own sub-agent's call: the result is that one's report, as a Task's (or a Skill's) in a turn is (one still working only says it started).
                 const sub = reportsAgent(e.call.name, e.result.isError) ? this.view.agents.find((x) => x.id === e.call.id && x.parentId === id) : undefined;
                 if (sub && sub.status !== "running" && sub.status !== "waiting") this.agentPatch(sub.id, { report: redact(withoutActionsNote(e.result.content)) });
                 break;
             }
-            case "notice":
+            case "notice": {
                 this.agentText.delete(id);
-                this.op({ op: "agent.block", id, block: liveNotice(this.newId(), e.level, e.message, e.data) });
+                const block = liveNotice(this.newId(), e.level, e.message, e.data);
+                const owner = this.view.agents.find((x) => x.id === id);
+                if (!owner || !this.backendTurns.has(owner.turnId)) this.liveOnly.add(block.id);
+                this.op({ op: "agent.block", id, block });
                 break;
+            }
             case "retry":
                 this.agentPatch(id, { activity: `Retrying: ${redact(e.reason)}` });
                 break;
@@ -2405,11 +3596,8 @@ export class Runtime {
     private turnSnapshotFloor?: number;
 
     private latestCheckpoint(): number | undefined {
-        for (let i = this.session.messages.length - 1; i >= 0; i--) {
-            const m = this.session.messages[i]!;
-            if (m.role === "user" && m.meta?.checkpoint !== undefined) return m.meta.checkpoint;
-        }
-        return undefined;
+        const digest = this.session.historyDigest;
+        return digest ? digest.latestCheckpoint : latestCheckpointOf(this.session.messages);
     }
 
     private snapshotId(): number | undefined {
@@ -2461,8 +3649,300 @@ export class Runtime {
         this.showWorkingIn(this.workingIn && this.worktreeAt(this.workingIn.path));
     }
 
+    /**
+     * The other worktree the session's latest work is in (SessionState.workedIn), as it is now; undefined once it's gone,
+     * and while the agent works in another one (it moved there after: the header names that one).
+     */
+    /** `ownBranch`: SessionState.ownBranch. */
+    private async workedIn(): Promise<{ worked?: WorkingIn; ownBranch?: true }> {
+        try {
+            // Where it made worktrees, only those are its own: another's there (its turns ran as that one worked) isn't.
+            const all = await this.owned();
+            // The one it works in itself (a new chat's own worktree) isn't another worktree. Its branch stands for its work
+            // only until a turn of its has ended: from then it's This session that's counted, as everywhere (what its
+            // turns wrote; a branch also holds what a merge brought in, and what was committed on it by hand).
+            const isHome = (m: { path: string }) => this.isHome(m.path);
+            const snapshots = this.turnSnapshots();
+            const home = !snapshots?.sessionShown() && all.some((m) => m.ownBranch && isHome(m)) ? { ownBranch: true as const } : {};
+            const made = all.filter((m) => !isHome(m));
+            const owned = made.map((m) => m.path);
+            // Where no turn recorded its work: the one on a branch of its own that last moved.
+            const ownBranch = made.filter((m) => m.ownBranch);
+            let latest: string | undefined;
+            if (ownBranch.length) {
+                const moved = await Promise.all(ownBranch.map((m) => lastMoved(m.made)));
+                latest = ownBranch[moved.indexOf(Math.max(...moved))]!.path;
+            }
+            // Once it's made one (even one removed since), only those it made count.
+            const path = await snapshots?.workedIn((await this.madeNow()).length ? { has: (p) => ownedPath(owned, p), latest } : undefined);
+            if (path === undefined || this.closed) return home;
+            // One it made, as git's files for it have it (no git run): what the session's turns changed there, or its
+            // branch counted whole (owned) where it's of its own and no turn recorded work there (a session from before
+            // turns did). Another, as `git worktree list` has it.
+            const mine = made.find((m) => ownedPath([m.made.path], path));
+            const whole = mine?.ownBranch && !(await snapshots?.sessionIn((p) => sameFolder(p, mine.made.path)));
+            const w = mine ? { ...mine.now, ...(whole ? { owned: true as const } : {}) } : this.worktreeAt(path);
+            return { worked: w && (!this.workingIn || this.workingIn.path === w.path) ? w : undefined, ...home };
+        } catch {
+            return {};
+        }
+    }
+
+    /**
+     * The worktrees the session made (noteMade, backfillMade) that are still there, as they were made: its own, each as
+     * it is now. Not one whose folder was deleted (git lists it till it's pruned), or is another's now.
+     */
+    private async owned(): Promise<{ path: string; made: MadeWorktree; now: WorkingIn; ownBranch: boolean }[]> {
+        if (!this.session.made.length) return [];
+        const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
+        const kept = await this.madeNow();
+        const mine = made.filter((w) => kept.some((m) => sameMade(m, w)));
+        const now = await Promise.all(mine.map(worktreeNow));
+        // On no branch, only the one it works in itself (a new chat's own starts so): another made so is to look at a commit.
+        const own = await Promise.all(mine.map((w, i) => (now[i]?.branch ? onBranchOfItsOwn(w, now[i]!.branch!) : now[i]?.head && this.isHome(w.path) ? detachedOfItsOwn(w, now[i]!.head!) : false)));
+        return mine.flatMap((w, i) => (now[i] ? [{ path: w.path, made: w, now: now[i]!, ownBranch: own[i]! }] : []));
+    }
+
+    /** The worktree at `path` is where the session itself works (a new chat's own), not another it made. */
+    private isHome(path: string): boolean {
+        const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+        return isInside(this.ws.cwd, path) || isInside(real(this.ws.cwd), real(path));
+    }
+
+    /**
+     * A call of the session's (or a sub-agent's) ended: the worktrees made while it ran that it names are the session's
+     * (worktree-owners.ts), kept with it. Read from git's folder for them (no git run), again only once one was added.
+     */
+    private noteMade(call: ToolCallPart, result: ToolResult, durationMs: number, block: ToolBlock | undefined) {
+        // One refused never ran. One that ran: from when it began (after any question about it: its block's start is
+        // then), as its duration says (some backends count the wait for an answer in it).
+        if (block?.status === "denied" || (result.isError && DECLINED.test(result.content.slice(0, 500)))) return;
+        const end = Date.now();
+        const start = Math.max(end - (Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0), Math.min(block?.startedAt ?? 0, end));
+        const noted = madeWorktrees(this.ws.cwd).then(async (made) => {
+            if (this.closed) return;
+            const fresh = made.filter((w) => !this.session.made.some((m) => sameMade(m, w)));
+            if (!fresh.length) return;
+            const mine = await this.notAnothers(madeByHow(fresh, [{ start, end, text: () => callText(call.input, result.content), asked: () => callText(call.input, undefined) }]));
+            if (this.closed) return;
+            for (const w of mine) this.session.addMade(w.path, w.at);
+            if (mine.length) void this.claimMade();
+            // Where its work is may be there now (no git run while it has one it made: the turn's end looks at the rest).
+            if (mine.length) void this.owned().then((o) => o.length && this.updateWorkedIn());
+        }, () => undefined);
+        this.noting.add(noted);
+        void noted.then(() => this.noting.delete(noted));
+    }
+
+    /** Calls that ended and are still being matched with the worktrees made while they ran (noteMade). */
+    private noting = new Set<Promise<void>>();
+
+    /** The worktrees it made since `since` (ms), once every call that has ended is matched (AgentHost.madeSince). */
+    private async madeSince(since: number): Promise<string[]> {
+        await Promise.all([...this.noting]);
+        return (await this.madeNow()).filter((m) => m.at >= since - MADE_SLACK_MS).map((m) => m.path);
+    }
+
+    /**
+     * Once, for a session from before worktrees were recorded as they were made (noteMade): its saved calls matched with
+     * the worktrees made while they ran, the same way. Only turns that ran as one was made are read; nothing's written
+     * for a session none was made during.
+     */
+    private async backfillMade() {
+        if (this.session.madeScanned || this.closed) return;
+        const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
+        if (this.closed || this.session.madeScanned) return;
+        // Made since it was: a fork's copied calls (from before) don't make it the fork's.
+        const todo = made.filter((w) => w.at >= this.session.meta.createdAt && !this.session.made.some((m) => sameMade(m, w)));
+        if (!todo.length) return;
+        // Built from its logs: its earlier turns are built after the latest (buildEarlier).
+        await this.earlierBuilt;
+        if (this.closed) return;
+        const earliest = Math.min(...todo.map((w) => w.at));
+        const covers = (t: { startedAt?: number; endedAt?: number }) => t.startedAt !== undefined && todo.some((w) => w.at >= t.startedAt! - MADE_SLACK_MS && w.at <= (t.endedAt ?? Date.now()) + MADE_SLACK_MS);
+        const calls: CallWindow[] = [];
+        const take = (blocks: readonly Block[], turnStart: number | undefined, turnEnd: number | undefined) => {
+            for (const b of blocks) {
+                // Not a call from before it was made (a fork's, copied), nor one refused.
+                if (b.t !== "tool" || b.status === "denied" || (b.startedAt !== undefined && b.startedAt < this.session.meta.createdAt)) continue;
+                // As it ran (noteMade): from its start, or (built again from the logs: none) its end in the GUI log, for
+                // its duration; else (that log not read) its turn's.
+                const ended = b.startedAt === undefined ? this.ui.tools.get(b.id)?.at : undefined;
+                const start = b.startedAt ?? (ended !== undefined && b.durationMs !== undefined ? ended - b.durationMs : turnStart);
+                if (start === undefined) continue;
+                const end = b.startedAt === undefined && ended === undefined ? (turnEnd ?? start) : b.durationMs !== undefined ? start + b.durationMs : (turnEnd ?? start);
+                calls.push({ start, end, text: () => callText(b.input, [b.title, b.summary, b.output].filter(Boolean).join("\n")), asked: () => callText(b.input, undefined) });
+            }
+        };
+        for (const t of this.view.turns) {
+            if (!covers(t)) continue;
+            take(this.whole(t).blocks, t.startedAt, t.endedAt);
+            for (const a of this.view.agents) if (a.turnId === t.id) take(this.agentFull(a).blocks, t.startedAt, t.endedAt);
+        }
+        // A long session's earlier turns the open didn't read: looked at in the store, back to the first one made.
+        if (this.store?.partial) {
+            const got = this.store.peekEarlier(covers, (h) => (h.endedAt ?? h.startedAt ?? Infinity) >= earliest - MADE_SLACK_MS);
+            const turns = new Map(got.heads.map((h) => [h.head.id, h.head]));
+            try {
+                for (const h of got.heads) take(this.store.get<Turn>(h.at, h.len).blocks, h.head.startedAt, h.head.endedAt);
+                for (const a of got.agents) if (a.at !== undefined && a.len !== undefined) take(this.store.get<AgentRun>(a.at, a.len).blocks, turns.get(a.head.turnId)?.startedAt, turns.get(a.head.turnId)?.endedAt);
+            } catch {
+                return;
+            }
+        }
+        if (this.closed) return;
+        const mine = await this.notAnothers(madeByHow(todo, calls));
+        if (this.closed) return;
+        for (const w of mine) this.session.addMade(w.path, w.at);
+        this.session.setMadeScanned();
+    }
+
+    /** The worktrees it made that say so themselves by now (claimMade), by their entry, when they were made and how sure. */
+    private claimed = new Set<string>();
+    /** How much its calls say it made each one (by folder and when; MadeRank). Not kept over a restart: its note is. */
+    private madeRank = new Map<string, MadeRank>();
+
+    /**
+     * Each worktree the session made says it's this session's (worktree-owners.ts claim), once: another session's turn
+     * that works there then counts only what its own edits wrote (anothersWorktrees). Not one from before a fork: the
+     * original's.
+     */
+    async claimMade() {
+        if (!this.session.made.length) return;
+        const forked = this.session.meta.forkOf?.at;
+        const made = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
+        for (const w of made) {
+            const rank = this.madeRank.get(`${w.path}\0${w.at}`) ?? 1;
+            const key = `${w.gitDir}\0${w.at}\0${rank}`;
+            if (this.claimed.has(key) || (forked !== undefined && w.at < forked) || !this.session.made.some((m) => sameMade(m, w))) continue;
+            this.claimed.add(key);
+            // A session that had taken it for its own (it printed its name) shows where its work is again.
+            if (await claim(w.gitDir, this.id, rank, this.keptIn)) this.engine.worktreeClaimed(this);
+        }
+    }
+
+    /** Another session's worktree says whose it is now: where this one's work is, read again. */
+    ownershipChanged() {
+        if (this.session.made.length) this.updateWorkedIn();
+    }
+
+    /**
+     * The worktrees it made, but those that say another session did (one whose calls said so as much or more: it asked
+     * for it by name, where this session's only printed it): what counts as its own. Such a one is off its record for
+     * good, so it isn't its own again once it's removed. One that's gone stays its own, as it was.
+     */
+    private async madeNow(): Promise<{ path: string; at: number }[]> {
+        if (!this.session.made.length) return [];
+        const there = await madeWorktrees(this.ws.cwd).catch((): MadeWorktree[] => []);
+        const out: { path: string; at: number }[] = [];
+        for (const m of [...this.session.made]) {
+            const w = there.find((x) => sameMade(m, x));
+            if (!w || !(await this.madeByAnother(w.gitDir, this.madeRank.get(`${m.path}\0${m.at}`)))) out.push(m);
+            else this.session.dropMade(m.path, m.at);
+        }
+        return out;
+    }
+
+    /** Of `places` (worktrees), the folders of those another session made: not this one, its side chat, or the session it's a side chat of. */
+    private async anothersWorktrees(places: readonly { path: string; gitDir: string }[]): Promise<Set<string>> {
+        const own = (await this.madeNow()).map((m) => m.path);
+        const out = new Set<string>();
+        await Promise.all(places.map(async (p) => {
+            if (!ownedPath(own, p.path) && (await this.madeByAnother(p.gitDir))) out.add(p.path);
+        }));
+        return out;
+    }
+
+    /** The folder the session's file is kept in, by name: what its worktrees' notes say (claim), and where a note that names none is looked for. */
+    private get keptIn(): string {
+        return basename(dirname(this.session.path));
+    }
+
+    /**
+     * The worktree whose entry is `gitDir` says another session made it; `rank`: how much this one's calls say it did.
+     * Not a session this Cavvy home doesn't have (deleted, or another home's): its note counts as none, so what a
+     * command does there is listed, as where no session made the worktree.
+     */
+    private async madeByAnother(gitDir: string, rank: MadeRank | 0 = 0): Promise<boolean> {
+        const by = await madeBySession(gitDir);
+        if (by === undefined || by.id === this.id || by.id === this.side?.of || this.engine.sideChatOf(by.id, this.id)) return false;
+        if (!(await this.engine.sessionHere(by.id, by.keptIn ?? this.keptIn))) return false;
+        // The first keeps it, unless this one's calls say more (it asked for it, where the other only printed its name).
+        return by.rank >= rank;
+    }
+
+    /**
+     * Of worktrees made as one of its calls ran and named by it (madeBy), those no other session made first: a call that
+     * ran as another session made one, and names it (a message about it, a long command), didn't make it.
+     */
+    private async notAnothers(made: { made: MadeWorktree; rank: MadeRank }[]): Promise<MadeWorktree[]> {
+        const theirs = await Promise.all(made.map((m) => this.madeByAnother(m.made.gitDir, m.rank)));
+        const mine = made.filter((_, i) => !theirs[i]);
+        for (const m of mine) this.madeRank.set(`${m.made.path}\0${m.made.at}`, m.rank);
+        return mine.map((m) => m.made);
+    }
+
+    /** Asked again since: an earlier answer is let go. */
+    private workedInAsked = 0;
+    /**
+     * The worktree at `path` was made for it (a new chat's own, recorded once it's started): counted as its own from
+     * now, not once a turn ends, though it was looked for as it started.
+     */
+    addOwnWorktree(path: string, at: number) {
+        this.session.addMade(path, at);
+        this.madeRank.set(`${path}\0${at}`, 3);
+        void this.claimMade();
+        this.updateWorkedIn();
+    }
+
+    /** SessionState.workedIn read again (as the header shows the branches), set once it's known. */
+    private updateWorkedIn() {
+        const asked = ++this.workedInAsked;
+        void this.workedIn().then(({ worked, ownBranch }) => {
+            if (asked !== this.workedInAsked || this.closed || !this.view) return;
+            if (JSON.stringify(worked) !== JSON.stringify(this.view.state.workedIn)) this.setState({ workedIn: worked });
+            if (ownBranch !== this.view.state.ownBranch) this.setState({ ownBranch });
+        });
+    }
+
+    /** The session's turn snapshots (none before it's saved). */
+    private turnSnapshots(): TurnSnapshots | undefined {
+        return TurnSnapshots.for(this.session, this.ws.cwd);
+    }
+
     /** The other worktree the agent works in (SessionState.workingIn), as last shown. */
     private workingIn?: WorkingIn;
+
+    /**
+     * Where this session's calls, and its sub-agents', may have written since `since` (Date.now()), by the calls that
+     * ran at some point since then (writesOf): another session's turn says so when it's where that turn worked too.
+     */
+    writesSince(since: number, until = Infinity): { own: { files: string[]; named: string[] }; agents: { id: string; label: string; files: string[]; named: string[] }[] } {
+        // Running at some point since then: begun since, still running, or ended since (a long command begun before).
+        const ran = (b: Block): b is ToolBlock => b.t === "tool" && b.startedAt !== undefined && b.startedAt <= until && (b.status === "running" || ((b.status === "ok" || b.status === "error") && (b.startedAt >= since || (b.durationMs !== undefined && b.startedAt + b.durationMs >= since))));
+        const own = { files: [] as string[], named: [] as string[] };
+        const here = this.workingIn?.path ?? this.ws.cwd;
+        for (let i = this.view.turns.length - 1; i >= 0; i--) {
+            const t = this.view.turns[i]!;
+            // Turns end in order: one that ended before then, and those before it, ran nothing since.
+            if (t.endedAt !== undefined && t.endedAt < since) break;
+            // A sub-agent's call is its work, counted from its own steps.
+            for (const b of t.blocks) {
+                if (!ran(b) || runsAgent(b.name)) continue;
+                const w = writesOf(b, here);
+                own.files.push(...w.files);
+                own.named.push(...w.named);
+            }
+        }
+        const agents: { id: string; label: string; files: string[]; named: string[] }[] = [];
+        for (const a of this.view.agents) {
+            if (a.replayed || (a.endedAt !== undefined && a.endedAt < since)) continue;
+            const w = a.blocks.map((b) => (ran(b) ? writesOf(b) : { files: [], named: [] }));
+            const files = w.flatMap((x) => x.files), named = w.flatMap((x) => x.named);
+            if (files.length || named.length) agents.push({ id: a.id, label: a.description || "Sub-agent", files, named });
+        }
+        return { own, agents };
+    }
 
     /** The folders the session is open in: its own, and the worktree its agent works in, if it moved to one. */
     get folders(): string[] {
@@ -2506,15 +3986,23 @@ export class Runtime {
         const branch = gitBranch(this.ws.cwd);
         if (branch !== this.view.state.branch) patch.branch = branch;
         if (Object.keys(patch).length) this.setState(patch);
+        this.updateWorkedIn();
     }
 
     // -----------------------------------------------------------------------
     // Interactions
 
-    private interact(interaction: Interaction): Promise<InteractionResponse | undefined> {
+    private interact(interaction: Interaction, attach?: AnswerAttach, attached?: (parts: AttachedPart[]) => void): Promise<InteractionResponse | undefined> {
         interaction.since ??= Date.now();
         return new Promise((resolve) => {
-            this.pending.set(interaction.id, { interaction, resolve });
+            this.pending.set(interaction.id, {
+                interaction,
+                resolve: (r, parts) => {
+                    if (parts?.length) attached?.(parts);
+                    resolve(r);
+                },
+                ...(attach ? { attach } : {}),
+            });
             this.setState({ interactions: [...this.pendingList()] });
             this.setStatus("waiting");
             if (interaction.kind === "secret") return this.engine.notify(this, "question", `Asks you for ${interaction.name}`);
@@ -2562,19 +4050,25 @@ export class Runtime {
             if (bad) throw new RpcError(bad, "bad_secret");
             r = { kind: "secret", value: r.value };
         }
+        // What's attached to an answer is checked (and what's saved, saved) before the card goes: a refusal stays in it.
+        if (r.kind === "question" && (r.images !== undefined || r.files !== undefined)) {
+            if (!p.attach) throw new RpcError("Nothing can be attached to this answer.");
+            const parts = answerAttachments(r, fileSaver(this.ws.cwd, this.id), p.attach);
+            return this.settle(interactionId, { kind: "question", answers: Array.isArray(r.answers) ? r.answers : undefined }, parts);
+        }
         // Only what was offered: "always" isn't, for a dangerous command.
         if (p.interaction.kind === "permission" && r.kind === "permission" && !p.interaction.options.some((o) => o.id === r.choice)) throw new RpcError("That isn't one of the choices offered.");
         this.settle(interactionId, r);
     }
 
-    private settle(id: string, r: InteractionResponse | undefined) {
+    private settle(id: string, r: InteractionResponse | undefined, attached?: AttachedPart[]) {
         const p = this.pending.get(id);
         if (!p) return;
         this.pending.delete(id);
         this.setState({ interactions: this.pendingList() });
         if (!this.pending.size) this.setStatus(this.busy ? "running" : "idle");
         else this.engine.sessionChanged(this);
-        p.resolve(r);
+        p.resolve(r, attached);
         // A question answered between turns (a plan handed off, say) may leave it idle.
         if (!this.pending.size) queueMicrotask(() => this.schedules.poke());
     }
@@ -2612,7 +4106,8 @@ export class Runtime {
         // about for the file or hosts it names (the rule is for every such command, and is matched before those are
         // looked at), or what auto mode says it asks about every time. The choice for the session stays.
         const suggestions = (isShellTool(tool.name) && (decision.sensitive || decision.listedHosts?.length)) || decision.everyTime ? [] : (decision.suggestions ?? []);
-        const projectName = basename(this.ws.cwd);
+        // Where the rule is saved: a worktree made for a session shares its main checkout's (localFolderOf).
+        const projectName = basename(localFolderOf(this.ws.cwd));
         const it: PermissionInteraction = {
             kind: "permission",
             id: this.newId(),
@@ -2663,7 +4158,9 @@ export class Runtime {
             it.heading = tool.name === "Write" ? (exists ? "Overwrite a file" : "Create a file") : tool.name === "NotebookEdit" ? "Edit a notebook" : "Edit a file";
             it.path = displayPath(abs, this.ws.cwd);
             const diff = req.preview?.diff;
-            if (diff) it.diff = fileDiff(it.path, diff.before === "" && !exists ? null : redact(diff.before), redact(diff.after));
+            const shown = diff && fileDiff(it.path, diff.before === "" && !exists ? null : redact(diff.before), redact(diff.after));
+            // Nothing that changes (a file written with what it already holds) leaves no empty diff in the card.
+            if (shown && (shown.hunks.length || shown.note)) it.diff = shown;
             if (decision.offerAcceptEdits) it.options.push({ id: "session-edits", label: "Allow all edits this session" });
             else if (suggestions.length) it.options.push({ id: "always", label: `Allow edits in ${suggestions[0]!.replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1")} this session` });
         } else if (tool.category === "read") {
@@ -2704,13 +4201,21 @@ export class Runtime {
             it.heading = req.preview?.summary ? redact(req.preview.summary) : tool.name === "StartSession" ? "Start a session" : "Send a message to another session";
             if (req.preview?.body) it.command = redact(req.preview.body);
             if (suggestions.length) it.options.push({ id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
+        } else if (tool.name === "Workflow") {
+            // An agent CLI's workflow (Antigravity's run_workflow): the script it would run, as a command's card shows it.
+            it.heading = "Run a workflow";
+            const script = [input.Script, input.script, input.ScriptPath, input.scriptPath].find((v) => typeof v === "string" && v.trim());
+            if (script) it.command = redact(String(script));
+            const what = [input.Description, input.description].find((v) => typeof v === "string" && v.trim());
+            if (what) it.description = redact(String(what));
         } else if (tool.category === "mcp") {
             // Its own name in words ("Create issue"), and the server it's from.
             const m = /^mcp__(.+?)__(.+)$/.exec(tool.name);
             const words = m ? m[2]!.replace(/[_-]+/g, " ").trim() : tool.name;
             it.heading = words.charAt(0).toUpperCase() + words.slice(1);
             if (m) it.where = `From ${m[1]}`;
-            it.json = redact(JSON.stringify(input, null, 2)).slice(0, 6000);
+            // Its arguments, when it has any (a CLI may not say them: Antigravity's asks don't).
+            if (Object.keys(input).length) it.json = redact(JSON.stringify(input, null, 2)).slice(0, 6000);
             if (suggestions.length) it.options.push({ id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
         }
         it.options.push({ id: "no", label: "Deny" });
@@ -2773,11 +4278,23 @@ export class Runtime {
     }
 
     private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined> {
+        const r = await this.askQuestionAttaching(question, options, multi);
+        return r?.answers.length ? r.answers : undefined;
+    }
+
+    /** `as`: what's attached to the answer comes with it, so; without it, nothing can be. */
+    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, as?: AnswerAttach): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
         const toolId = this.runningTool("AskUserQuestion");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
-        const r = await this.interact({ kind: "question", id: this.newId(), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi });
+        let attached: AttachedPart[] = [];
+        const r = await this.interact(
+            { kind: "question", id: this.newId(), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(as ? { attach: true } : {}) },
+            as,
+            (parts) => (attached = parts),
+        );
         if (toolId) this.patchBlock(toolId, { status: "running" });
-        return r?.kind === "question" && r.answers?.length ? r.answers : undefined;
+        const answers = r?.kind === "question" && Array.isArray(r.answers) ? r.answers.filter((a): a is string => typeof a === "string") : [];
+        return answers.length || attached.length ? { answers, attached } : undefined;
     }
 
     /** The value goes straight back to the tool, which keeps it in the session's store: nothing here holds on to it. */
@@ -2958,9 +4475,9 @@ export class Runtime {
         if (pending?.kind === "plan") return { id: pending.toolId ?? pending.id, text: pending.plan, at: Date.now(), interactionId: pending.id };
         const stored = this.session.plans.at(-1);
         if (stored) return stored;
-        const calls = this.session.messages.flatMap((m) => (m.role === "assistant" ? toolCallsOf(m) : [])).filter((c) => c.name === "ExitPlanMode" && typeof c.input?.plan === "string");
-        const last = calls.at(-1);
-        return last && { id: last.id, text: redact(String(last.input.plan)), at: 0 };
+        const digest = this.session.historyDigest;
+        const last = digest ? digest.plan : lastPlanCall(this.session.messages);
+        return last && { id: last.id, text: redact(last.text), at: 0 };
     }
 
     /**
@@ -2999,6 +4516,116 @@ export class Runtime {
     addPlanLink(link: PlanLink) {
         this.session.addPlanLink(link);
         this.setState({ planLinks: [...this.session.planLinks] });
+    }
+
+    // -----------------------------------------------------------------------
+    // Suggested tasks (src/agent/suggestions.ts)
+
+    /** Suggestions made since the turn started (startTurn), by id: the done notification's count. */
+    private turnSuggested: string[] = [];
+    /** SuggestTask's 3 a turn: how many in the turn shown now (a queued message the run takes up is a turn of its own). */
+    private suggestCap = { turn: undefined as string | undefined, n: 0 };
+
+    /** Pending suggestions: the sidebar's count. */
+    get suggestedCount(): number {
+        return pendingCount(this.session.suggestions.values());
+    }
+
+    private suggestTask(s: SuggestionInput, id: string): { ok: true } | { error: string } {
+        // A session that runs tools for one on another machine has no card of its own to show.
+        if (this.guestOf !== undefined) return { error: "Tasks can't be suggested from here. Mention the problem in your reply instead." };
+        // Turned off since this agent was given the tool (a CLI keeps its list for the session).
+        if (this.settings().suggestTasks === false) return { error: "The user has turned suggested tasks off. Mention the problem in your reply instead." };
+        // The same call again (a retry): it's there already.
+        const had = this.session.suggestions.get(id);
+        if (had && had.state !== "withdrawn") return { ok: true };
+        if (this.suggestCap.turn !== this.turnId) this.suggestCap = { turn: this.turnId, n: 0 };
+        // This session's own, then what the other sessions in its repository have put to the user.
+        const why = refusal(this.session.suggestions.values(), s.title, this.suggestCap.n) ?? knownRefusal(this.engine.suggestedIn(this.ws.cwd).filter((k) => k.session !== this.id), s.title);
+        if (why) return { error: why };
+        this.suggestCap.n++;
+        this.turnSuggested.push(id);
+        this.session.setSuggestion({ id, ...s, at: Date.now(), state: "pending", ...this.session.suggestionAt() });
+        // Its agent made it: it has the call in front of it.
+        this.toldSuggested.add(`${this.id}#${id}`);
+        this.suggestionsChanged();
+        return { ok: true };
+    }
+
+    private suggestionsChanged() {
+        this.setState({ suggestions: shownSuggestions(this.session.suggestions.values()) });
+        this.engine.suggestionsKept(this);
+        this.engine.sessionChanged(this);
+    }
+
+    /**
+     * What its agent knows is already suggested, as `session#id`: what it was told (tellSuggested) and what it made
+     * itself. Emptied by a compaction, its CLI's own too, which takes both out of its context.
+     */
+    private toldSuggested = new Set<string>();
+
+    /** Suggestions of `session`'s its agent already knows of, by another note (a started task's: engine.ts). */
+    knowsSuggestions(session: string, ids: string[]) {
+        for (const id of ids) this.toldSuggested.add(`${session}#${id}`);
+    }
+
+    /**
+     * Before a prompt goes to its agent: what's already suggested in its repository that it doesn't know of, as a note
+     * beside the prompt. The other sessions' (each once), and after a compaction or in a session opened again, its
+     * own. Nothing to tell, nothing sent.
+     */
+    private tellSuggested() {
+        if (!this.agent || !this.toolState.suggest || this.guestOf !== undefined || this.settings().suggestTasks === false) return;
+        // Its own are kept as they change; a session opened from its file says them again here (a compare, no write).
+        this.engine.suggestionsKept(this);
+        // Not the one this session was started to do.
+        const own = this.session.meta.suggestedBy?.key;
+        // As many as one note takes, the latest: the rest with the next prompt.
+        const news = this.engine
+            .suggestedIn(this.ws.cwd)
+            .filter((k) => own !== `${k.session}#${k.id}` && !this.toldSuggested.has(`${k.session}#${k.id}`))
+            .sort((a, b) => a.at - b.at)
+            .slice(-SUGGEST_LIMITS.told);
+        const note = knownNote(news, this.id);
+        if (!note) return;
+        for (const k of news) this.toldSuggested.add(`${k.session}#${k.id}`);
+        this.agent.addReminder(note);
+    }
+
+    /** A window's action on a suggestion's card (session.suggestion): the suggestion as it is after it. */
+    suggestionAction(suggestionId: string, a: SuggestionAction): SuggestionState {
+        const r = this.session.suggestions.get(suggestionId);
+        if (!r || r.state === "withdrawn") throw new RpcError("That suggestion is gone.", "not_found");
+        let next;
+        try {
+            next = applyAction(r, a);
+        } catch (e) {
+            if (e instanceof SuggestionError) throw new RpcError(e.message, e.code);
+            throw e;
+        }
+        if (next !== r) {
+            this.session.setSuggestion(next);
+            this.suggestionsChanged();
+        }
+        return shownSuggestions([next])[0]!;
+    }
+
+    /**
+     * Opened again: a start left halfway (a window that claimed one and was gone before it said how it went) is
+     * started where a session here took it (`startedHere`), and waits for the user again where none did.
+     */
+    settleStarting(startedHere: (key: string) => { sessionId: string; title: string; cwd: string } | "running" | undefined) {
+        let changed = false;
+        for (const r of [...this.session.suggestions.values()]) {
+            // A fresh claim's start may still be under way: only one gone quiet is settled (as claim takes it over then).
+            if (r.state !== "starting" || Date.now() - (r.claimedAt ?? 0) < SUGGEST_LIMITS.staleClaimMs) continue;
+            const s = startedHere(`${this.id}#${r.id}`);
+            // Still being made here: how it went is said when it's done.
+            if (s === "running") continue;
+            this.session.setSuggestion(s ? { ...r, state: "started", started: { ...s, at: Date.now() } } : { ...r, state: "pending" });
+            changed = true;
+        }
+        if (changed) this.suggestionsChanged();
     }
 
     // -----------------------------------------------------------------------
@@ -3160,7 +4787,7 @@ export class Runtime {
      */
     private drainedTurn(text: string, attachments?: AttachedPart[], own = false): Turn {
         // After tool calls they ride along with the results; otherwise they're a prompt of their own.
-        const last = this.session.messages[this.session.messages.length - 1];
+        const last = this.session.lastMessage;
         const steering = !own && last?.role === "assistant" && toolCallsOf(last).length > 0;
         this.closeOpen();
         const prev = this.turnId;
@@ -3172,15 +4799,15 @@ export class Runtime {
             this.stepsLogged.delete(prev);
         }
         this.turnSnapshotFloor = this.latestCheckpoint();
-        const turn: Turn = { id: this.newId(), prompt: { text, ...attachedPrompt(attachments), ...(steering ? {} : { index: this.session.messages.length }), ...(own ? {} : { steered: true }) }, blocks: [], status: "running", startedAt: Date.now(), pos: { seg: this.segment, index: this.session.messages.length } };
+        const turn: Turn = { id: this.newId(), prompt: { text, ...attachedPrompt(attachments), ...(steering ? {} : { index: this.session.messageCount }), ...(own ? {} : { steered: true }) }, blocks: [], status: "running", startedAt: Date.now(), pos: { seg: this.segment, index: this.session.messageCount } };
         this.op({ op: "turn", turn });
         if (prev && this.backendTurns.has(prev)) this.backendTurns.set(turn.id, this.segment);
         this.turnId = turn.id;
         // After a finished answer they start a turn of their own: the one before can be forked now. (Claude
         // Code and Codex take them in the middle of theirs, before its answer is recorded: it's still running.)
-        if (!steering && last?.role === "assistant") this.runStart = this.session.messages.length;
+        if (!steering && last?.role === "assistant") this.runStart = this.session.messageCount;
         // Where it starts: its own prompt, or the tool results it rides along with.
-        this.uiTurn = { seg: this.segment, index: this.session.messages.length, at: turn.startedAt! };
+        this.uiTurn = { seg: this.segment, index: this.session.messageCount, at: turn.startedAt! };
         this.ui.write({ t: "turn", ...this.uiTurn });
         this.worked(turn.startedAt!);
         this.engine.sessionChanged(this);
@@ -3238,7 +4865,7 @@ export class Runtime {
         if (!trimmed && !attachments?.length) return { queued: false };
         this.toolState.wakes?.resume();
         // These answer here and send nothing to the model, so what's attached would be lost: the message stays in the box.
-        const bare = literal || !attachments?.length ? undefined : trimmed.match(/^\/(compact|loop|schedules|trust)(?=\s|$)/i)?.[1]?.toLowerCase();
+        const bare = literal || !attachments?.length ? undefined : trimmed.match(/^\/(compact|loop|schedules|trust|btw)(?=\s|$)/i)?.[1]?.toLowerCase();
         if (bare) throw new RpcError(`/${bare} doesn't take attachments. Send them in a message of their own.`, "no_attachments");
         // A mistyped command isn't sent to the model; the GUI offers to send it as a message.
         const unknown = literal ? undefined : this.unknownCommand(text);
@@ -3252,7 +4879,13 @@ export class Runtime {
             await this.goalCommand(goal[1] ?? "", attachments);
             return { queued: false };
         }
-        if (!this.runsHere({ text, literal, attachments })) this.checkAgentTrust();
+        // /btw asks in the side chat, at once, even mid-turn: nothing of it comes here. Without a question, there's
+        // nothing to open one with: a window shows the side chat's tab, which asks for one.
+        const btw = literal || this.side ? undefined : trimmed.match(/^\/btw(?:\s+([\s\S]*))?$/i);
+        if (btw) {
+            if (btw[1]?.trim()) await this.engine.openSideChat(this, btw[1]);
+            return { queued: false };
+        }
         if (this.busy) {
             const q: Queued = { id: ++this.queueSeq, text, attachments, literal: literal || undefined, mode: mode ?? followUpDefault(this.settings().followUpBehavior) };
             this.queued.push(q);
@@ -3272,25 +4905,6 @@ export class Runtime {
         return { queued: false };
     }
 
-    /**
-     * An agent CLI that would run a folder's own hooks the user hasn't trusted (Antigravity's .agents/hooks.json) runs
-     * nothing: the message is refused before it's sent, so it stays in the box and the GUI offers to trust the folder.
-     */
-    private checkAgentTrust() {
-        const provider = this.model?.provider;
-        if (!provider) return;
-        const cwd = this.agent?.cliCwd ?? this.ws.cwd;
-        let trusted = false;
-        try {
-            // Not cliProject's: the user may have trusted it a moment ago.
-            trusted = this.agent ? this.agent.cliProjectTrusted() : trustedByUser(cwd);
-        } catch {
-            trusted = false;
-        }
-        const t = agentNeedsTrust(provider, cwd, trusted, this.settings().permissions?.additionalDirectories);
-        if (t) throw new RpcError(t.message, "needs_trust", t.folder);
-    }
-
     /** A PDF the session's model can't read is refused before it's sent. */
     private checkPdfs(attachments: AttachedPart[] | undefined) {
         const pdf = attachments?.find((p) => p.type === "file" && p.kind === "pdf");
@@ -3307,7 +4921,7 @@ export class Runtime {
         const provider = this.agent?.model.provider;
         const commands = this.engine.cliCommands(provider, this.ws.cwd);
         // Until this workspace has reported its skills, let Claude Code resolve them.
-        if ((provider === "claude-code" && commands === undefined) || commands?.has(c.name)) return undefined;
+        if ((baseCli(provider) === "claude-code" && commands === undefined) || commands?.has(c.name)) return undefined;
         return c.name;
     }
 
@@ -3348,8 +4962,9 @@ export class Runtime {
             if (custom?.source === "plugin" && runsPluginCommand(provider, custom.name, this.engine.cliCommands(provider, this.ws.cwd))) return this.startTurn(`/${custom.name}${args.trim() ? ` ${args.trim()}` : ""}`, { display: trimmed, attachments });
             if (custom) return this.startTurn(expandCommand(custom.body, args.trim()), { display: trimmed, kind: "command", attachments });
             const about = skill && `${skill.description}${args.trim() ? `: ${args.trim()}` : ""}`;
-            // Claude Code and Codex run skills themselves, with their own handling (allowed-tools and the rest): they're sent the /name.
-            if (skill && cliRunsSkills(provider)) return this.startTurn(trimmed, { attachments, about });
+            // Claude Code and Codex run skills themselves, with their own handling (allowed-tools and the rest): they're sent the
+            // /name, as a CLI with skills of its own is one it has of that name.
+            if (skill && cliRunsSkill(provider, cmd, this.engine.cliCommands(provider, this.ws.cwd))) return this.startTurn(trimmed, { attachments, about });
             if (skill) {
                 const body = formatSkill(skill, args.trim());
                 if (body === undefined) return this.notice(`The ${skill.name} skill is gone: ${skill.file} can't be read.`, "error");
@@ -3394,7 +5009,7 @@ export class Runtime {
     /** `mentionsIn`: the part of `text` the user wrote, whose @mentions attach files and MCP resources (a skill's or an MCP prompt's text is sent as written). */
     /** `goal`: a turn the goal started (src/agent/goal.ts). */
     /** `adopt`: a wake turn its agent CLI started by itself (AgentHost.wake): nothing is sent, the turn takes its events. */
-    async startTurn(text: string, opts: { display?: string; kind?: "prompt" | "command" | "wake"; attachments?: AttachedPart[]; about?: string; mentionsIn?: string; wakes?: Wake[]; goal?: boolean; adopt?: BackendWake; admitted?: { context?: string }; from?: { id: string; title: string } } = {}) {
+    async startTurn(text: string, opts: { display?: string; kind?: "prompt" | "command" | "wake"; attachments?: AttachedPart[]; about?: string; mentionsIn?: string; wakes?: Wake[]; goal?: boolean; adopt?: BackendWake; admitted?: { context?: string }; from?: { id: string; title: string }; /** How this prompt's run ended, said before what's queued runs; kept: whether the prompt was stored. True back: the prompt went back to its composer, so its turn comes off the transcript once it ends (as reopening the session would have it), what it said kept with the session. */ ran?: (reason: TurnEndReason, kept: boolean) => boolean | void; /** Its UserPromptSubmit hooks decided (RunOptions.admission). */ admission?: (blocked?: string) => void } = {}) {
         // The user's own turn overtakes a pending goal check, and a paused goal picks up after it. A scheduled prompt
         // leaves a paused goal paused; the resume after a usage limit is the exception, as in Claude Code.
         // A watch's events don't either: they aren't the user's.
@@ -3432,15 +5047,16 @@ export class Runtime {
         this.turnDone = new Promise<void>((r) => (settled = r));
         const ac = (this.abort = new AbortController());
         this.turnStartedAt = Date.now();
+        this.turnSuggested = [];
         this.worked(this.turnStartedAt);
         const display = opts.display ?? text;
-        const index = this.session.messages.length;
+        const index = this.session.messageCount;
         this.turnSnapshotFloor = this.latestCheckpoint();
         // No imagesKey yet: @mentioned images join the prompt's own once mentions are expanded below.
         const attached = attachedPrompt(opts.attachments, false);
         const turn: Turn = {
             id: this.newId(),
-            prompt: { text: display, ...attached, ...(opts.kind === "command" ? { command: true } : {}), ...(scheduled ? { scheduled } : {}), ...(opts.kind === "wake" ? { wake: true } : { index }), ...(opts.from ? { from: opts.from } : {}) },
+            prompt: { text: display, ...attached, ...(opts.kind === "command" ? { command: true } : {}), ...(scheduled ? { scheduled } : {}), ...(opts.kind === "wake" ? { wake: true, ...(opts.adopt ? { background: true as const } : {}) } : { index }), ...(opts.from ? { from: opts.from } : {}) },
             blocks: [],
             status: "running",
             startedAt: this.turnStartedAt,
@@ -3468,6 +5084,8 @@ export class Runtime {
         if (opts.kind !== "wake" && !this.session.title && !this.titleAsked && this.titleTries < TITLE_TRIES && titleWorthy(about)) void this.generateTitle(about);
 
         let reason: TurnEndReason | undefined;
+        /** The prompt went back to its composer (ran): its turn comes off the transcript once it ends. */
+        let withdraw = false;
         try {
             // An agent CLI (Claude Code, Codex) has its own, with its own git status: Cavvy's is built (git read for it,
             // MCP servers waited for) once a turn goes to a model Cavvy prompts itself.
@@ -3484,8 +5102,14 @@ export class Runtime {
                 // The images as they'll be kept, mentioned ones too: what promptImages returns, so what the key is of.
                 const images = parts.filter((p): p is AttachedPart => p.type === "image");
                 this.pendingPrompt = { seg: this.segment, index, attachments: images };
+                // Kept beside the session as it's sent: shown again (promptImages), they're read from there.
+                if (images.length) this.keepToolImages(images as ImagePart[]);
                 if (images.length) this.op({ op: "turn.patch", turnId: turn.id, patch: { prompt: { ...turn.prompt!, ...attachedPrompt(images) } } });
-                reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}) });
+                const before = this.session.messageCount;
+                // The user's own prompt, sent now (not an event's, nor a turn its CLI began by itself).
+                if (opts.kind !== "wake" && !opts.adopt) this.tellSuggested();
+                reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}), ...(opts.admission ? { admission: opts.admission } : {}) });
+                withdraw = opts.ran?.(reason, this.session.messageCount > before) === true;
             }
         } catch (e) {
             const message = `Unexpected error: ${redact((e as Error).message)}`;
@@ -3508,6 +5132,8 @@ export class Runtime {
             void TurnSnapshots.for(this.session, this.ws.cwd)?.settled().then(() => {
                 const filesChanged = this.filesChanged();
                 if (filesChanged !== this.view?.state.filesChanged) this.setState({ filesChanged });
+                // Where its changes were: the header names that worktree when it's not the session's own folder.
+                this.showWorkingIn(this.workingIn);
             });
             this.setStatus(reason === "error" ? "error" : this.pending.size ? "waiting" : "idle");
             // A CLI's goal shows as waiting for the user once its turn is over.
@@ -3516,10 +5142,14 @@ export class Runtime {
             this.engine.sessionChanged(this);
             settled();
         }
+        if (withdraw && !this.closed) this.withdrawTurn(turn.id);
         const elapsed = Date.now() - this.turnStartedAt;
         const notify = () => {
             if (reason && reason !== "aborted" && (reason === "error" || elapsed >= notifyAfterMs(this.settings()))) {
-                this.engine.notify(this, reason === "error" ? "error" : "done", reason === "error" ? "Stopped with an error" : `Finished in ${turnDuration(elapsed)}`);
+                // What it suggested this turn and still waits for the user, said with it.
+                const suggested = this.turnSuggested.filter((id) => this.session.suggestions.get(id)?.state === "pending").length;
+                const also = suggested ? ` · suggested ${suggested} task${suggested === 1 ? "" : "s"}` : "";
+                this.engine.notify(this, reason === "error" ? "error" : "done", reason === "error" ? `Stopped with an error${also}` : `Finished in ${turnDuration(elapsed)}${also}`);
             }
         };
         // While a goal keeps going its turns don't each notify: the goal says when it stops (GoalHost.alert).
@@ -3538,6 +5168,7 @@ export class Runtime {
         this.schedules.poke();
         // Nothing followed it: from here the conversation is idle.
         if (!this.busy && !this.closed) this.idleCompact.arm();
+        return reason;
     }
 
     /**
@@ -3844,7 +5475,7 @@ export class Runtime {
         // Redacted before it's cut or capitalized: then a key in it no longer looks like one.
         this.titleFrom ??= redact(prompt);
         let title: string | undefined;
-        const RULES = "2 to 6 words, sentence case, no quotes, no trailing punctuation. Describe the task, not the user.";
+        const RULES = TITLE_RULES;
         // Claude Code and Codex answer it as a one-off (backends/one-off.ts), on their light model: a CLI process of its
         // own each time. Sessions asking while one runs are asked about together after it (title-queue.ts).
         try {
@@ -3868,29 +5499,51 @@ export class Runtime {
                 return titlesByNumber(reply, prompts.length);
             });
             mine.throwIfAborted();
-            title = raw
-                ?.replace(/<[^>]*>/g, "")
-                .split("\n")
-                .map((l) => l.trim())
-                .find(Boolean)
-                ?.replace(/^(session\s+)?(title|name):\s*/i, "")
-                .replace(/^["'`*#\s]+|["'`*.\s]+$/g, "")
-                .slice(0, 60);
+            title = modelTitle(raw);
             // Not a title: the prompt said back, or a paragraph.
-            if (title && title.split(/\s+/).length > 10) {
-                this.engine.log(`session ${this.id}: the title it got was the prompt said back, or a paragraph`);
-                title = undefined;
-            }
+            if (raw && !title) this.engine.log(`session ${this.id}: the title it got was the prompt said back, or a paragraph`);
         } catch (e) {
             // Its model can't answer one at all (Antigravity, an ACP agent): the prompt names it now.
             if (e instanceof WholeTurnsOnly) this.titleTries = TITLE_TRIES;
-            else this.engine.log(`session ${this.id}: no title (try ${this.titleTries} of ${TITLE_TRIES}): ${(e as Error).message}`);
+            else this.engine.failed(`session ${this.id}: no title (try ${this.titleTries} of ${TITLE_TRIES}): ${(e as Error).message}`, e);
         }
         // The last try failed too: the first prompt that said something names it.
         if (!title && this.titleTries >= TITLE_TRIES) title = promptTitle(this.titleFrom);
         if (title && !this.session.title) this.rename(title);
         // Until one comes, the sidebar shows the first prompt; a later prompt asks again.
         else if (!title) this.titleAsked = false;
+    }
+
+    /**
+     * Named again from the conversation so far (the row's or the title bar's Regenerate title), by the model and rules
+     * the first title was made with. The new title, or an error: the old title stays.
+     */
+    async regenerateTitle(): Promise<string> {
+        await this.ready;
+        if (!this.client || this.closed) throw new RpcError("This session has no model to name it with.", "no_model");
+        const about = conversationGist(this.session.messages);
+        if (!about) throw new RpcError("Nothing to name it after yet.", "empty");
+        let raw: string;
+        let target: { model: ModelInfo; client: ProviderClient } | undefined;
+        try {
+            target = await this.smallTarget();
+            raw = await this.complete(`You name coding-assistant sessions for a sidebar, from the conversation so far: what it's about now, not only how it started. Reply with only the title: ${TITLE_RULES}`, redactPrefix(about, 4000), AbortSignal.timeout(60_000), { target });
+        } catch (e) {
+            const refused = target && this.oneOffRefused(e, target, "make a title");
+            if (refused) throw new RpcError(refused.message, "unsupported");
+            this.engine.failed(`session ${this.id}: no new title: ${(e as Error).message}`, e);
+            // The provider's own words (a timeout's "aborted") are in the log, as git drafts have it.
+            throw new RpcError("Couldn't make a title.", "failed");
+        }
+        const title = modelTitle(raw);
+        if (!title) {
+            // The prompt said back, or a paragraph: to the user, as any other failure.
+            this.engine.log(`session ${this.id}: no new title: the answer wasn't a title`);
+            throw new RpcError("Couldn't make a title.", "failed");
+        }
+        if (this.closed) throw new RpcError("The session was closed.", "closed");
+        this.rename(title);
+        return title;
     }
 
     /** `!command` from the input box: the user runs it themselves; the model sees it with the next prompt. */
@@ -3960,7 +5613,7 @@ export class Runtime {
         if (!idle) await this.yieldIdleCompaction();
         if (this.busy) throw new Error("Wait for the current response to finish, or interrupt it first.");
         if (!this.agent) throw new Error("No model is selected.");
-        if (this.session.messages.length < 2) throw new Error("Nothing to compact yet.");
+        if (this.session.messageCount < 2) throw new Error("Nothing to compact yet.");
         this.idleCompact.disarm();
         this.busy = true;
         this.idleCompacting = idle;
@@ -3997,11 +5650,34 @@ export class Runtime {
     // -----------------------------------------------------------------------
     // Rewind and changes
 
+    /** Whether the Rewind dialog offers to undo the last file restore. */
+    rewindCanUndo(): boolean {
+        return !!lastUndo(this.rewindSnapshots());
+    }
+
+    /** Once the turn just answered is recorded (its closing snapshot ends a moment after the reply): what rewindTargets counts has it. */
+    async rewindSettled(): Promise<void> {
+        await this.rewindSnapshots()?.settledSoon();
+    }
+
     rewindTargets(): RewindTargetInfo[] {
         const history = FileHistory.for(this.session);
+        const snapshots = this.rewindSnapshots();
+        // When each was sent, from its turn: the same prompt sent twice is told apart by it.
+        const sent = new Map<number, number>();
+        for (const turn of this.view.turns) if (turn.prompt?.index !== undefined && turn.startedAt) sent.set(turn.prompt.index, turn.startedAt);
         return rewindTargets(this.session.messages)
             .reverse()
-            .map((t) => ({ index: t.index, text: t.text, tracked: Boolean(history && t.checkpoint !== undefined), files: history && t.checkpoint !== undefined ? history.filesIn(t.checkpoint).length : 0, ...(t.backends.length ? { backends: t.backends } : {}), ...(this.beforeFork(t.index) ? { forked: true } : {}) }));
+            .map((t) => {
+                const { tracked, whole, files } = changedBy(snapshots, history, t.checkpoint);
+                const at = sent.get(t.index);
+                return { index: t.index, text: t.text, tracked, files, ...(whole ? { whole } : {}), ...(t.backends.length ? { backends: t.backends } : {}), ...(this.beforeFork(t.index) ? { forked: true } : {}), ...(at ? { at } : {}) };
+            });
+    }
+
+    /** The turn snapshots a rewind restores files from: only in a trusted folder, where they're recorded (they read the repository). */
+    private rewindSnapshots(): TurnSnapshots | undefined {
+        return this.ws.trusted ? TurnSnapshots.for(this.session, this.ws.cwd) : undefined;
     }
 
     /** A prompt this session was forked with: the files changed before the fork are in the original's history, not here. */
@@ -4012,19 +5688,34 @@ export class Runtime {
     // -----------------------------------------------------------------------
     // Forking
 
+    /** Whether the turn `id` is built here already (the window's, and those read since): forkPoint needs only it. */
+    hasTurn(id: string): boolean {
+        return this.view.turns.some((t) => t.id === id);
+    }
+
     /**
      * Where a fork from the turn of the prompt at `index` ends (session.fork),
      * checked against what the window showed: that turn (by id, which is new
      * once a rewind rebuilds the timeline) with this prompt and its text.
      */
     forkPoint(index: unknown, text: string, turnId: string): number {
+        this.canFork(index, text, turnId);
+        return Math.min(forkCut(this.session.messages, index as number), this.runStart ?? Infinity);
+    }
+
+    /**
+     * Whether a fork can be made there (forkPoint), throwing why not. `soon` (a fork shown before it's made): its
+     * messages not read for it where they aren't (35 ms, a Claude Code session of 100,000 items); making the fork
+     * checks that again, and fails as it would here.
+     */
+    canFork(index: unknown, text: string, turnId: string, soon = false) {
         if (typeof index !== "number" || !Number.isInteger(index)) throw new RpcError("index must be an integer");
-        if (!forkTargets(this.session.messages).some((t) => t.index === index)) throw new RpcError("That isn't one of this conversation's prompts (one from before a compaction can't be forked from).");
+        const digest = soon ? this.session.historyDigest : undefined;
+        if (!(digest && index < digest.from) && !isForkTarget(this.session.messageAt(index))) throw new RpcError("That isn't one of this conversation's prompts (one from before a compaction can't be forked from).");
         if (this.runStart !== undefined && index >= this.runStart) throw new RpcError("That turn is still running. Fork from it once it's done, or interrupt it first.", "busy");
         const shown = this.view.turns.find((t) => t.id === turnId);
         const shownIndex = shown?.imported ? shown.pos?.index : shown?.prompt?.index;
         if (!shown || shown.archived || shownIndex !== index || shown.prompt?.text !== text) throw new RpcError("The conversation changed since this was shown; nothing was forked.", "stale");
-        return Math.min(forkCut(this.session.messages, index), this.runStart ?? Infinity);
     }
 
     /** Notes that were pending at a fork's cut: they went out with the prompt there (as a rewind to it would queue them again). */
@@ -4049,23 +5740,29 @@ export class Runtime {
         return t;
     }
 
-    rewindPlan(index: number): RewindPlanInfo {
+    async rewindPlan(index: number, alongside: string[] = []): Promise<RewindPlanInfo> {
         const t = this.target(index);
-        const history = FileHistory.for(this.session);
-        const plan = history && t.checkpoint !== undefined ? history.plan(t.checkpoint) : undefined;
+        const message = this.session.messages[index]!, count = this.session.messageCount;
+        const plan = await planFileRestore({ snapshots: this.rewindSnapshots(), history: FileHistory.for(this.session), checkpoint: t.checkpoint, alongside });
         const root = canonical(this.ws.cwd);
         const rel = (p: string) => displayPath(p, root);
         const planId = this.newId();
-        this.rewindShown = { id: planId, index, message: this.session.messages[index]!, count: this.session.messages.length, plan };
+        // The conversation moved on while the files were read: what was planned is for another conversation.
+        if (this.session.messages[index] !== message || this.session.messageCount !== count) throw new Error("The conversation changed meanwhile. Open Rewind again.");
+        this.rewindShown = { id: planId, index, message, count, plan };
         const backends = backendsIn(this.session.messages, index);
         return {
             index,
             planId,
             ...(this.beforeFork(index) ? { forked: true } : {}),
             ...(backends.length ? { backends } : {}),
-            tracked: Boolean(plan),
-            restore: (plan ?? []).filter((i) => i.action !== "skip").map((i) => ({ path: rel(i.path), action: i.action as "write" | "delete", outside: Boolean(i.outside) })),
-            skipped: (plan ?? []).filter((i) => i.action === "skip").map((i) => ({ path: rel(i.path), reason: i.reason ?? "" })),
+            tracked: plan.whole || t.checkpoint !== undefined && !!FileHistory.for(this.session),
+            ...(plan.whole ? { whole: true } : {}),
+            ...(plan.refused ? { refused: plan.refused } : {}),
+            // A long list cut, outside changes first: they're the ones to look at.
+            restore: [...plan.items].sort((a, b) => Number(Boolean(b.outside && !b.undoable)) - Number(Boolean(a.outside && !a.undoable))).slice(0, REWIND_LISTED).map((i) => ({ path: rel(i.path), action: i.action, outside: Boolean(i.outside && !i.undoable) })),
+            ...(plan.items.length > REWIND_LISTED ? { more: plan.items.length - REWIND_LISTED } : {}),
+            skipped: plan.skipped.map((i) => ({ path: rel(i.path), reason: i.reason })),
         };
     }
 
@@ -4074,59 +5771,122 @@ export class Runtime {
      * a file changed since then is left alone (it fails, with the reason), and
      * nothing happens if the conversation moved on.
      */
-    rewind(index: number, planId: string, code: boolean, conversation: boolean): { restored: string[]; failed: { path: string; error: string }[]; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[] } {
+    async rewind(index: number, planId: string, code: boolean, conversation: boolean, alongside: string[] = []): Promise<RewindResult> {
         this.checkCommitting();
         if (this.busy) throw new Error("Wait for the current response to finish, or interrupt it first.");
         const t = this.target(index);
         const shown = this.rewindShown;
         // A turn since (one running when it was shown, say) may have changed files the plan doesn't know about.
-        if (!shown || shown.id !== planId || shown.index !== index || this.session.messages[index] !== shown.message || this.session.messages.length !== shown.count) {
+        if (!shown || shown.id !== planId || shown.index !== index || this.session.messages[index] !== shown.message || this.session.messageCount !== shown.count) {
             throw new Error("The conversation changed since this was shown; nothing was rewound. Open Rewind again.");
         }
         this.rewindShown = undefined;
         // What the prompt carried goes back to the box with its text: a pasted text exists nowhere else.
         const attached = shown.message.role === "user" ? shown.message.content.filter((p): p is AttachedPart => p.type === "image" || p.type === "file") : [];
-        const history = FileHistory.for(this.session);
         const plan = shown.plan;
         const backends = backendsIn(this.session.messages, index);
-        const restore = plan?.filter((i) => i.action !== "skip") ?? [];
-        const skipped = plan?.filter((i) => i.action === "skip") ?? [];
         const root = canonical(this.ws.cwd);
         const rel = (p: string) => displayPath(p, root);
         let restored: string[] = [];
         let failed: { path: string; error: string }[] = [];
+        let undo: string | undefined;
         let rewindConversation = conversation;
-        if (code && restore.length) {
-            const r = history!.restore(restore);
+        if (code && plan.items.length) {
+            this.restoring = true;
+            let r: Awaited<ReturnType<typeof restoreFiles>>;
+            try {
+                r = await restoreFiles(plan, { alongside });
+            } finally {
+                this.restoring = false;
+            }
             restored = r.done.map(rel);
             failed = r.failed.map((f) => ({ path: rel(f.path), error: f.error }));
-            const done = new Set(r.done);
-            for (const p of [...this.toolState.fileState.keys()]) if (done.has(canonical(p))) this.toolState.fileState.delete(p);
+            undo = r.undo;
+            if (!undo && r.done.length) dropUndo(FileHistory.for(this.session)?.dir);
+            this.forgetReads(r.done);
             if (conversation && failed.length) rewindConversation = false;
             if (!rewindConversation && r.done.length) this.agent?.addReminder(`The user restored these files to how they were before an earlier prompt (/rewind), undoing the changes made to them since. Read them again before editing them:\n${restored.map((p) => `- ${p}`).join("\n")}`);
         }
         if (rewindConversation) {
+            // The turns from this prompt on leave the review pane's list with the conversation (checkpoints are increasing times).
+            const from = this.session.messages.slice(index).flatMap((m) => (m.role === "user" && m.meta?.checkpoint !== undefined ? [m.meta.checkpoint] : []))[0];
+            if (from !== undefined) {
+                this.rewindSnapshots()?.rewound(from);
+                // Where the session's latest work is may be a turn that's gone now.
+                this.showWorkingIn(this.workingIn);
+            }
             if (this.agent) this.agent.rewind(index);
             else {
                 this.session.rewind(index);
                 resetToolState(this.toolState, this.session.messages);
                 this.classifier.clearCache();
             }
-            const kept = [...(code ? [] : restore), ...skipped];
+            const kept = [...(code ? [] : plan.items), ...plan.skipped];
             if (kept.length) this.agent?.addReminder(`The user rewound the conversation to an earlier point (/rewind), but these files weren't restored and still have changes made after that point:\n${kept.map((it) => `- ${rel(it.path)}`).join("\n")}`);
-            // What a backend changed was never tracked: all of it is still there.
-            if (backends.length) this.agent?.addReminder(untrackedChangesNote(backends, restored));
+            // What a backend changed wasn't tracked: what wasn't restored is still there.
+            if (backends.length && !(code && plan.whole)) this.agent?.addReminder(untrackedChangesNote(backends, restored));
             this.rebuild();
         }
-        this.setState({ filesChanged: this.filesChanged(), todos: this.toolState.todos.map((x) => ({ ...x })), contextTokens: 0 });
+        // Only a conversation rewound has less in it: files restored alone leave the context as it was.
+        this.setState({ filesChanged: this.filesChanged(), todos: this.toolState.todos.map((x) => ({ ...x })), ...(rewindConversation ? { contextTokens: this.contextRewound() } : {}), suggestions: shownSuggestions(this.session.suggestions.values()) });
         this.recordState();
         this.flush();
+        // What the rewind took away isn't suggested any more, for the other sessions in its repository either.
+        this.engine.suggestionsKept(this);
+        // It had a row (there was a prompt to rewind to): the row hears of it even when nothing is left in it.
+        this.engine.sessionChanged(this, true);
+        return { restored, failed, text: t.text, ...toWire(attached), ...(undo ? { undo } : {}) };
+    }
+
+    /** Read state forgotten for files changed under the model: it must read them again before editing them. */
+    private forgetReads(paths: string[]) {
+        const changed = new Set(paths);
+        for (const p of [...this.toolState.fileState.keys()]) if (changed.has(canonical(p))) this.toolState.fileState.delete(p);
+    }
+
+    /** Put the files a rewind restored (`undo`, its result's; without one, the session's last) back as they were before it. */
+    async rewindUndo(undo?: string): Promise<{ restored: string[]; failed: { path: string; error: string }[] }> {
+        this.checkCommitting();
+        if (this.busy) throw new Error("Wait for the response to finish, or stop it.");
+        const last = !undo;
+        if (last) undo = lastUndo(this.rewindSnapshots());
+        if (!undo || !canUndoRestore(this.rewindSnapshots(), undo)) throw new Error(last ? "There's no file restore to undo." : "That restore can't be undone any more.");
+        this.restoring = true;
+        let r: Awaited<ReturnType<typeof undoRestore>>;
+        try {
+            r = await undoRestore(this.rewindSnapshots(), undo, FileHistory.for(this.session));
+        } finally {
+            this.restoring = false;
+        }
+        const root = canonical(this.ws.cwd);
+        const restored = r.done.map((p) => displayPath(p, root));
+        this.forgetReads(r.done);
+        if (restored.length) this.agent?.addReminder(`The user undid a file restore (/rewind): these files are back as they were before it. Read them again before editing them:\n${restored.map((p) => `- ${p}`).join("\n")}`);
+        this.setState({ filesChanged: this.filesChanged() });
         this.engine.sessionChanged(this);
-        return { restored, failed, text: t.text, ...toWire(attached) };
+        return { restored, failed: r.failed.map((f) => ({ path: displayPath(f.path, root), error: f.error })) };
     }
 
     /** The timeline again from the transcript (after a rewind). */
     private rebuild() {
+        // Every step it logged, to build them from (a session opened from its store read only what it runs on).
+        this.ui.full();
+        // The turns kept as they are (rebuildSegment) are all of them, those not read from the store yet too.
+        try {
+            this.readStored();
+        } catch {
+            // All of them built from the logs instead.
+            this.store?.close();
+            this.store = undefined;
+            return this.rebuildAll();
+        }
+        if (this.rebuildSegment()) return;
+        this.rebuildAll();
+    }
+
+    private rebuildAll() {
+        // Every turn from the logs: the first prompt is theirs, whatever the store said.
+        this.storedFirst = undefined;
         const segments = readSegments(this.session.path);
         const turns = replay({ segments: segments.length ? segments : [{ messages: [] }], current: this.session.messages, currentNotices: this.session.notices, ui: this.ui, meta: (c) => this.toolMeta(c), newId: () => this.newId() });
         // Sub-agents whose calls are still there keep what was seen of them (their turns have new ids).
@@ -4134,28 +5894,83 @@ export class Runtime {
             const live = this.view.agents.find((a) => a.id === r.id && !a.replayed);
             // One still working goes on being logged under its turn's new id.
             if (live && this.backendTurns.has(live.turnId)) this.backendTurns.set(r.turnId, this.segment);
-            return live ? { ...live, turnId: r.turnId } : r;
+            return live ? { ...this.agentFull(live), turnId: r.turnId } : r;
         });
         // And the ones each kept one started of its own (its call is in that one's activity), in its turn.
         for (const a of this.view.agents) {
             const up = a.parentId ? agents.find((x) => x.id === a.parentId && !x.replayed) : undefined;
-            if (up && !agents.some((x) => x.id === a.id)) agents.push({ ...a, turnId: up.turnId });
+            if (up && !agents.some((x) => x.id === a.id)) agents.push({ ...this.agentFull(a), turnId: up.turnId });
         }
-        this.op({ op: "reset", turns, agents });
+        // The windows get its last turns, and how many came before (session.turns has them), as when it opens: a long
+        // session rebuilt isn't sent whole. The turns are new: this view takes them as they are, and what's sent is a copy.
+        const from = Math.max(0, turns.length - RESET_TURNS);
+        const sent = from ? agentsFor(agents, turns.slice(from), false) : undefined;
+        this.op({ op: "reset", turns, agents }, sent ? { op: "reset", turns: structuredClone(turns.slice(from)).map((t) => ((t.blocks = slimEdits(t.blocks)), t.status !== "running" && omitThinking(t.blocks), t)), agents: sent.agents, earlier: from, ...(sent.more ? { agentsMore: sent.more } : {}) } : undefined);
+        // Built anew: a long session's store starts again with them, and keeps all but the latest.
+        if (this.store || turns.length > KEEP_BUILT) this.storeOlderSoon(this.store ?? TurnStore.of(this.session.path, this.id, [this.session.path, this.ui.path]));
+    }
+
+    /**
+     * Only the current segment's turns built again (a rewind doesn't reach past the last compaction): those before, up
+     * to and with its compaction's turn, kept as they are (and where they are in the store). Rebuilding all of a 30,000-
+     * item session read its whole file and stored every turn again: 320 ms. False when it can't (no compaction, or the
+     * last one kept a prompt that began before it): then all of them are.
+     */
+    private rebuildSegment(): boolean {
+        const seg = this.segment;
+        if (seg === 0 || this.session.lastCompactKept) return false;
+        const at = this.view.turns.findIndex((t) => t.pos?.seg === seg && t.pos.index === -1);
+        if (at < 0) return false;
+        const keep = this.view.turns.slice(0, at + 1);
+        const fresh = replay({ segments: [{ messages: [] }], current: this.session.messages, currentNotices: this.session.notices, ui: this.ui, meta: (c) => this.toolMeta(c), newId: () => this.newId(), from: { segment: seg, marked: true } });
+        const kept = new Set(keep.map((t) => t.id));
+        // Sub-agents of the kept turns stay as they are; the rest as a rebuild makes them (rebuild).
+        const made = agentsFromTurns(fresh, this.model && modelRef(this.model), this.ui.agents).map((r) => {
+            const live = this.view.agents.find((a) => a.id === r.id && !a.replayed);
+            if (live && this.backendTurns.has(live.turnId)) this.backendTurns.set(r.turnId, this.segment);
+            return live ? { ...this.agentFull(live), turnId: r.turnId } : r;
+        });
+        for (const a of this.view.agents) {
+            const up = a.parentId ? made.find((x) => x.id === a.parentId && !x.replayed) : undefined;
+            if (up && !made.some((x) => x.id === a.id)) made.push({ ...this.agentFull(a), turnId: up.turnId });
+        }
+        const agents = [...this.view.agents.filter((a) => kept.has(a.turnId) && !made.some((m) => m.id === a.id)), ...made];
+        const turns = [...keep, ...fresh];
+        // The windows get its last turns, as when it opens, each whole (a kept one may be in the store).
+        const from = Math.max(0, turns.length - RESET_TURNS);
+        const shown = turns.slice(from);
+        const sent = agentsFor(agents, shown, !from, (a) => this.agentFull(a));
+        const reset: SessionOp = { op: "reset", turns: shown.map((t) => this.sent(t)), agents: sent.agents, ...(from ? { earlier: from } : {}), ...(sent.more ? { agentsMore: sent.more } : {}) };
+        this.op({ op: "reset", turns, agents }, reset);
+        if (this.store) {
+            // Those it had built that are gone: nothing to keep of them.
+            for (const t of this.built) if (!turns.includes(t)) this.built.delete(t);
+            // Fewer turns after it: one kept as its head may be among the latest now, which are built.
+            this.buildLatest();
+            // Those after the kept ones are new: looked at from there.
+            this.trimmedTo = Math.min(this.trimmedTo, keep.length);
+            this.trimBuilt();
+        } else if (turns.length > KEEP_BUILT) this.storeOlderSoon(TurnStore.of(this.session.path, this.id, [this.session.path, this.ui.path]));
+        return true;
     }
 
     /**
      * What git says changed in the session's folder, whoever changed it; or, with `worktree`, in another
      * worktree of its repository (only one `git worktree list` reports: never any other folder).
      */
-    async gitChanges(req: { scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string }): Promise<GitChangesInfo> {
-        const { worktree, pathToken, baseToken, ...rest } = req;
+    async gitChanges(req: { scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean; lines?: number; summary?: boolean }): Promise<GitChangesInfo> {
+        const { worktree, pathToken, baseToken, lines, summary, ...rest } = req;
         let other: { real: string; gitDir: string } | undefined;
+        let place: TurnPlace | undefined;
         if (worktree !== undefined) {
             const w = await sessionWorktree(this.ws.cwd, worktree);
             if (!w.current) {
-                // Turns are snapshots of the session's own folder.
-                if (rest.scope === "turn" || rest.scope === "last-turn") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
+                // A turn of this session's in another worktree: what it recorded doing there (TurnPlace). Turns' snapshots are of its own folder.
+                if (rest.scope === "last-turn") throw new RpcError("Turns are recorded for this session's own folder only.", "invalid");
+                if (rest.scope === "turn") {
+                    place = await TurnSnapshots.for(this.session, this.ws.cwd)?.placeOf(rest.turnId!, (path) => sameFolder(path, w.real));
+                    if (!place) throw new RpcError("That turn didn't work in this worktree.", "not_found");
+                }
                 other = w;
             }
         }
@@ -4164,8 +5979,59 @@ export class Runtime {
         if (pathToken !== undefined) rest.path = this.gitHandles.resolve("path", root, pathToken);
         if (baseToken !== undefined) rest.base = this.gitHandles.resolve("ref", root, baseToken);
         try {
-            const info = other ? await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path }, undefined, { gitDir: other.gitDir }) : await gitChanges(this.ws.cwd, rest, TurnSnapshots.for(this.session, this.ws.cwd));
-            return this.gitHandles.shown(info, root);
+            let info: GitChangesInfo;
+            if (other && place?.frozen) {
+                // As the turn left its files there, kept as it ended.
+                info = await TurnSnapshots.for(this.session, this.ws.cwd)!.placeDiff(place, rest.turnId!, other.real, { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full });
+            } else if (other && rest.scope === "session") {
+                // What the session changed there over its turns there, transported across any merges/pulls/rebases/checkouts/resets.
+                info = (await this.turnSnapshots()?.sessionInDiff(other, (path) => sameFolder(path, other.real), { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full })) ?? { repo: true, scope: "session", sessionShown: true, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0 };
+            } else if (other && place?.from) {
+                // Live fallback when the turn's place wasn't frozen: still transports across the turn's recorded reflog range.
+                info = await TurnSnapshots.for(this.session, this.ws.cwd)!.placeFallbackDiff(place, rest.turnId!, other, { path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full });
+            } else if (other && place) {
+                // A worktree the turn made (no `from`): its whole branch against `place.base`.
+                info = await gitChanges(other.real, { scope: "branch", base: place.base, ...(place.paths ? { only: place.paths } : {}), path: rest.path, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full }, undefined, { gitDir: other.gitDir });
+                info = turnInPlace(info, place, rest.turnId!);
+            } else if (other) {
+                // A new chat's own worktree against the main branch: from the commit it was made at, as its session counts it.
+                // Not one that took a branch already there (ownBranch false): that branch's earlier commits are its work too.
+                const shared = rest.scope === "branch" && rest.base === undefined ? sharedLocal(other.real) : undefined;
+                const since = shared && readMarker(shared.worktree)?.ownBranch !== false ? await startCommit(other) : undefined;
+                info = await gitChanges(other.real, { scope: rest.scope, base: rest.base, path: rest.path, commit: rest.commit, ignoreWhitespace: rest.ignoreWhitespace, full: rest.full, ...(since ? { since } : {}) }, undefined, { gitDir: other.gitDir });
+            }
+            else {
+                // Its own worktree, against the main branch: from the commit it was made at, when that's later (the main
+                // branch's commits not pushed yet aren't its work).
+                const home = rest.scope === "branch" && rest.base === undefined ? (await this.owned()).find((m) => m.ownBranch && this.isHome(m.path)) : undefined;
+                const since = home ? await startCommit(home.made) : undefined;
+                info = await gitChanges(this.ws.cwd, since ? { ...rest, since } : rest, this.turnSnapshots());
+            }
+            // Another worktree: the turns that changed files there, to pick among.
+            if (other && rest.path === undefined) {
+                const turns = await this.turnSnapshots()?.turnsIn((path) => sameFolder(path, other.real));
+                if (turns?.length) info = { ...info, turns };
+            }
+            // A turn of a session that made worktrees lists only those (and the main checkout, shared): another's it
+            // ran beside isn't its work.
+            // One it made and removed since was its own as the turn ran. One that's gone and that it has no record of
+            // (removed before an old session's calls were read for what they made) stays: who made it can't be told.
+            if (!other && info.places?.length) {
+                const made = (await this.madeNow()).map((m) => m.path);
+                info = applyVisiblePlaces(info, made.length ? (p) => p.main || ownedPath(made, p.path) || !existsSync(p.path) : undefined);
+            }
+            // Cut to what was asked for only as it's sent: the diff made (and kept, and shared) is the whole one.
+            return this.gitHandles.shown(rest.path === undefined ? replyLines(info, { lines, summary }) : info, root);
+        } catch (e) {
+            throw redactedError(e);
+        }
+    }
+
+    /** HEAD's recent commits, in the session's folder or another worktree of its repository: when the review pane's commit list opens. */
+    async gitLog(worktree?: string): Promise<{ commits: GitLogEntry[]; more: boolean }> {
+        const w = worktree !== undefined ? await sessionWorktree(this.ws.cwd, worktree) : undefined;
+        try {
+            return w && !w.current ? await gitLog(w.real, { gitDir: w.gitDir }) : await gitLog(this.ws.cwd);
         } catch (e) {
             throw redactedError(e);
         }
@@ -4191,6 +6057,7 @@ export class Runtime {
 
     private checkCommitting() {
         if (this.committing) throw new RpcError("Wait for the commit to finish before starting more work.", "busy");
+        if (this.restoring) throw new RpcError("Wait for the files to be restored before starting more work.", "busy");
     }
 
     private checkGitCommit(action = "committing") {
@@ -4199,7 +6066,31 @@ export class Runtime {
         if (!this.settled(false)) throw new RpcError(`This session is still working. Wait for its responses, questions, shells, and tasks to finish before ${action}.`, "busy");
     }
 
-    async gitCommit(paths: string[], message: string, expectedHead?: GitCommitHead, pathTokens?: string[]): Promise<GitCommitInfo> {
+    /** Still at work (a turn, a question, a shell, a task): its folder's branch and files mustn't change under it. */
+    async workingForGit(): Promise<boolean> {
+        await this.yieldIdleCompaction();
+        return !this.closed && !this.settled(false);
+    }
+
+    /** Holds the session (no turn starts) while `work` changes its folder's branch or files; the header's branch after. */
+    async holdForGit<T>(work: Promise<T>): Promise<T> {
+        this.committing = true;
+        this.commitDone = work;
+        try {
+            return await work;
+        } finally {
+            this.committing = false;
+            this.commitDone = undefined;
+            if (!this.closed) this.showWorkingIn(this.workingIn);
+        }
+    }
+
+    /** The folder's branch may have moved (engine.branchMoved): the header shows the one it's on now. */
+    branchMoved() {
+        if (!this.closed) this.showWorkingIn(this.workingIn);
+    }
+
+    async gitCommit(paths: string[], message: string, expectedHead?: GitCommitHead, pathTokens?: string[], newBranch?: string): Promise<GitCommitInfo> {
         await this.yieldIdleCompaction();
         this.checkGitCommit();
         const files = this.gitPaths(paths, pathTokens);
@@ -4210,10 +6101,12 @@ export class Runtime {
         }
         this.committing = true;
         this.commitAbort = new AbortController();
-        const done = gitCommit(this.ws.cwd, files, message, { expectedHead: head, signal: this.commitAbort.signal });
+        const done = gitCommit(this.ws.cwd, files, message, { expectedHead: head, signal: this.commitAbort.signal, newBranch });
         this.commitDone = done;
         try {
             const info = await done;
+            // On a new branch: so is every session open in this folder.
+            if (newBranch) this.engine.branchMoved(this.ws.cwd);
             return { ...info, subject: redact(info.subject), ...(info.branch !== undefined ? { branch: redact(info.branch) } : {}) };
         } catch (e) {
             throw redactedError(e);
@@ -4231,11 +6124,26 @@ export class Runtime {
         return gitPublishInfo(this.ws.cwd);
     }
 
-    private prRead?: { at: number; promise: Promise<{ pr?: GitPrInfo }> };
+    /** The branch's pull request, read at most once a minute for the branch checked out then. */
+    private prRead?: { at: number; branch?: string; promise: Promise<{ pr?: GitPrInfo }> };
     gitPrState() {
         if (!this.ws.trusted || this.closed) return Promise.resolve({});
-        if (!this.prRead || Date.now() - this.prRead.at >= 60_000) {
-            this.prRead = { at: Date.now(), promise: gitPrState(this.ws.cwd).then((pr) => ({ pr })) };
+        // The branch checked out now, from the HEAD file (a terminal's checkout may not have reached the header yet).
+        // When that can't say (a reftable repository, say), nothing read before is trusted.
+        const branch = headBranch(this.ws.cwd);
+        if (branch === undefined || !this.prRead || Date.now() - this.prRead.at >= 60_000 || this.prRead.branch !== branch) {
+            const read = {
+                at: Date.now(),
+                branch,
+                promise: gitPrState(this.ws.cwd).then((pr) => {
+                    // Another branch checked out while it was read: it may be that one's, so it isn't kept.
+                    if (headBranch(this.ws.cwd) !== branch && this.prRead === read) this.prRead = undefined;
+                    // Merged or closed: with auto-settle on, the session is done with (engine.ts prEnded).
+                    if ((pr?.state === "merged" || pr?.state === "closed") && !this.closed) this.engine.prEnded(this);
+                    return { pr };
+                }),
+            };
+            this.prRead = read;
         }
         return this.prRead.promise;
     }
@@ -4245,11 +6153,14 @@ export class Runtime {
         this.checkGitCommit("publishing");
         this.committing = true;
         this.commitAbort = new AbortController();
+        const branch = headBranch(this.ws.cwd);
         const done = gitPublish(this.ws.cwd, request, this.commitAbort.signal);
         this.commitDone = done;
         try {
             const result = await done;
-            this.prRead = { at: Date.now(), promise: Promise.resolve(result) };
+            // Kept for the branch it was published from, unless another was checked out meanwhile (its PR is then
+            // looked up for whichever that is).
+            this.prRead = branch !== undefined && headBranch(this.ws.cwd) === branch ? { at: Date.now(), branch, promise: Promise.resolve(result) } : undefined;
             return result;
         } finally {
             this.committing = false;
@@ -4262,14 +6173,72 @@ export class Runtime {
         await this.ready;
         this.checkGitCommit();
         const files = this.gitPaths(paths, pathTokens);
-        if (!this.model || !this.client) throw new RpcError("Set a small model in Settings to generate messages.", "no_model");
-        const target = await this.smallTarget();
-        if (isAgentBackend(target.client)) throw new RpcError("Set a small model from another provider in Settings to generate messages.", "no_model");
+        const target = await this.draftTarget("generate messages");
         // The prompt redacts what it shows the model, names included.
         const prompt = await gitCommitPrompt(this.ws.cwd, files).catch((e) => { throw redactedError(e); });
-        const message = await this.complete(COMMIT_MESSAGE_SYSTEM, prompt, AbortSignal.timeout(30_000), { target });
-        if (!message.trim()) throw new RpcError("The model returned an empty commit message. Try again or write your own.");
+        const message = await this.draft(target, "generate messages", COMMIT_MESSAGE_SYSTEM, prompt, 30_000);
+        if (!message.trim()) throw new RpcError(DRAFT_FAILED["generate messages"]);
         return { message, model: modelRef(target.model) };
+    }
+
+    /**
+     * The model that drafts git text, as titles pick theirs (smallTarget): the small model set in Settings on whichever
+     * provider, else the session's provider's small default, else the session's own model. Only with none of those is
+     * there nothing to ask.
+     */
+    private async draftTarget(what: DraftWhat): Promise<{ model: ModelInfo; client: ProviderClient }> {
+        if ((!this.model || !this.client) && !this.settings().smallModel) throw new RpcError(`Set a small model in Settings to ${what}.`, "no_model");
+        try {
+            return await this.smallTarget();
+        } catch {
+            // Only a session without a model gets here (a set small model whose provider is gone falls back to it).
+            throw new RpcError(`Set a small model in Settings to ${what}.`, "no_model");
+        }
+    }
+
+    /**
+     * A git draft on `target`. A CLI starts a process of its own for it, so it gets longer. The provider's own failure
+     * (a timeout, "aborted", an HTTP error) is logged; the user is told only that there's no draft.
+     */
+    private async draft(target: { model: ModelInfo; client: ProviderClient }, what: DraftWhat, system: string, prompt: string, ms: number, maxTokens?: number): Promise<string> {
+        try {
+            return await this.complete(system, prompt, AbortSignal.timeout(isAgentBackend(target.client) ? Math.max(ms, 60_000) : ms), { target, ...(maxTokens ? { maxTokens } : {}) });
+        } catch (e) {
+            const refused = this.oneOffRefused(e, target, what);
+            if (refused) throw refused;
+            this.engine.failed(`session ${this.id}: couldn't ${what}: ${(e as Error)?.message ?? e}`, e);
+            throw new RpcError(DRAFT_FAILED[what], "draft_failed");
+        }
+    }
+
+    /** A model that runs whole turns only (an ACP agent, Antigravity) can't answer one-off requests: what to change instead. */
+    private oneOffRefused(e: unknown, target: { model: ModelInfo }, what: string): RpcError | undefined {
+        if (!(e instanceof WholeTurnsOnly)) return undefined;
+        const set = this.settings().smallModel === modelRef(target.model);
+        return new RpcError(`${providerLabel(target.model.provider)} can't ${what}. Choose ${set ? "another" : "a"} small model in Settings.`, "no_model");
+    }
+
+    /** A pull request's title and description into `base`, from this branch's commits and diff and the repository's template. */
+    async gitPrText(base?: string): Promise<GitPrTextInfo> {
+        await this.ready;
+        this.checkGitCommit("publishing");
+        const target = await this.draftTarget("generate pull request text");
+        const prompt = await gitPrPrompt(this.ws.cwd, base).catch((e) => { throw redactedError(e); });
+        const reply = await this.draft(target, "generate pull request text", PR_TEXT_SYSTEM, prompt, 60_000, 2048);
+        const text = parsePrText(reply);
+        if (!text) throw new RpcError(DRAFT_FAILED["generate pull request text"]);
+        return { ...text, model: modelRef(target.model) };
+    }
+
+    /** A branch name for `text`, after the worktree.branchPrefix setting. */
+    async gitBranchName(text: string): Promise<GitBranchNameInfo> {
+        await this.ready;
+        if (!text.trim()) throw new RpcError("Write a commit message first.", "invalid");
+        const target = await this.draftTarget("suggest branch names");
+        const reply = await this.draft(target, "suggest branch names", BRANCH_NAME_SYSTEM, branchPrompt(text), 30_000, 100);
+        const branch = branchName(reply, worktreeSettings(this.settings()).branchPrefix);
+        if (!branch) throw new RpcError(DRAFT_FAILED["suggest branch names"]);
+        return { branch, model: modelRef(target.model) };
     }
 
     changes(): ChangesInfo {
@@ -4355,8 +6324,21 @@ export class Runtime {
 
     /** The images of the prompt at `pos` (Turn.pos), from before a compaction too. */
     promptImages(seg: number, index: number): { mediaType: string; data: string }[] {
-        const messages = seg === this.segment ? this.session.messages : readSegments(this.session.path)[seg]?.messages;
-        const m = messages?.[index];
+        // Opened from a digest of its messages (Session.read), an earlier prompt's from where they're kept, by the keys
+        // the digest has of them; not kept yet (from before, or the terminal), each prompt's are kept as they're read.
+        if (!Number.isInteger(index) || index < 0) throw new RpcError("That prompt is no longer in the conversation.", "not_found");
+        const digest = seg === this.segment ? this.session.historyDigest : undefined;
+        const keys = digest && index < digest.from ? digest.images?.find(([i]) => i === index)?.[1] : undefined;
+        if (keys) {
+            const dir = toolImagesDir(this.session.path, this.id);
+            const kept = keys.map((k) => readKept(dir, k));
+            if (kept.every((k) => k !== undefined)) return kept as { mediaType: string; data: string }[];
+            for (const m of this.session.messages) if (m.role === "user") this.keepToolImages(m.content.filter((p): p is ImagePart => p.type === "image"));
+        }
+        // The last turn's prompt without reading the rest.
+        const m = seg === this.segment ? this.session.messageAt(index) : readSegments(this.session.path)[seg]?.messages[index];
+        // Kept for next time (a prompt sent before they were kept as it was, or from the terminal).
+        if (seg === this.segment && m?.role === "user") this.keepToolImages(m.content.filter((p): p is ImagePart => p.type === "image"));
         const pending = this.pendingPrompt;
         const parts = m?.role === "user" ? m.content : pending && pending.seg === seg && pending.index === index ? (pending.attachments ?? []) : undefined;
         if (!parts) throw new RpcError("That prompt is no longer in the conversation.", "not_found");
@@ -4392,7 +6374,21 @@ export class Runtime {
     // -----------------------------------------------------------------------
     // Background shells
 
-    private syncShells() {
+    /** What the 2 s look at the background last saw: the shells' and delegated tasks' states (see syncShells). */
+    private shellsSeen?: string;
+
+    /**
+     * The shells as the views show them, and the background list. `tick`: the 2 s look while one runs, which only has to
+     * catch what nothing announces (a shell ending, a monitor's events): with none of that changed, it stops there.
+     * In full each time, it was 12% of the server's CPU with 150 sessions each running a command (profiled).
+     */
+    private syncShells(tick = false) {
+        const seen =
+            [...this.toolState.shells.values()].map((s) => `${s.id}:${s.exitCode}:${s.monitor ? `${s.monitor.events}:${s.monitor.expiresAt}` : ""}`).join(",") +
+            "|" +
+            (this.agent?.delegatedTasks ?? []).map((t) => `${t.id}:${t.status}:${t.delivered}`).join(",");
+        if (tick && seen === this.shellsSeen) return;
+        this.shellsSeen = seen;
         const shells = [...this.toolState.shells.values()].map((s) => ({
             id: s.id,
             command: redact(s.command).slice(0, 300),
@@ -4405,7 +6401,7 @@ export class Runtime {
         if (!same) this.setState({ shells });
         this.syncBackground();
         const running = shells.some((s) => s.running);
-        if (running && !this.shellTimer) this.shellTimer = setInterval(() => this.syncShells(), 2000);
+        if (running && !this.shellTimer) this.shellTimer = setInterval(() => this.syncShells(true), 2000);
         else if (!running && this.shellTimer) {
             clearInterval(this.shellTimer);
             this.shellTimer = undefined;
@@ -4528,6 +6524,11 @@ export class Runtime {
         return this.queued.length || this.goal.pending() ? "turn" : undefined;
     }
 
+    /** Messages waiting to go after the turn. */
+    get queuedCount(): number {
+        return this.queued.length;
+    }
+
     /** Nothing running, waiting for the user, or still to be delivered to the model: closing it loses nothing. */
     get idle(): boolean {
         return this.settled(true);
@@ -4565,6 +6566,18 @@ export class Runtime {
     get guest(): boolean {
         return this.lentTo !== undefined;
     }
+
+    /** A side chat's: whose it is, and that session's conversation as it sees it (src/agent/side-chat.ts). */
+    side?: SideChatOrigin;
+    /** This session's side chat, while it has one open. */
+    sideChat?: string;
+
+    /** The side chat's state, as its parent shows it (its tab's dot): undefined once it's gone. */
+    sideChatChanged(id: string | undefined, status?: SessionStatus) {
+        this.sideChat = id;
+        const now = id ? { id, ...(status && status !== "idle" ? { status } : {}) } : undefined;
+        if (JSON.stringify(now) !== JSON.stringify(this.view.state.sideChat)) this.setState({ sideChat: now });
+    }
     /** The session there this one lends to: its id, and its name in this machine's own words (Engine.guestFor). */
     guestSession?: { id: string; title: string };
 
@@ -4575,10 +6588,22 @@ export class Runtime {
     async lend(tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; isError?: boolean; images?: ImagePart[] }> {
         await this.ready.catch(() => undefined);
         const agent = this.agent;
-        if (!agent) return { text: "Cavvy on your Mac has no model set up yet, which it needs before it lends its Simulator. Ask the user to set one up there.", isError: true };
+        // The browser's answer begins as its other "not now" answers do: the session there then uses its own (browser-tools.ts).
+        if (!agent) return { text: tool.name.startsWith("Browser") ? "Your Mac's browser isn't available now: Cavvy there has no model set up yet." : "Cavvy on your Mac has no model set up yet, which it needs before it lends its Simulator. Ask the user to set one up there.", isError: true };
         this.lending++;
         this.lastLent = Date.now();
         try {
+            // This machine's rules as they are now: no turn of this session's own reads them again. A file that can't
+            // be read just now, or is blank, is being written: it isn't one with fewer rules, and nothing is taken from it.
+            // One that isn't valid stays so until the user mends it: said, so the model doesn't call again and again
+            // (each call asks its user first).
+            if (!this.ws.reloadReadable())
+                return {
+                    text: loadScopeChecked("user", this.ws.cwd).unreadable
+                        ? "Cavvy on your Mac can't use its settings file as it is (it can't be read, or isn't valid). Nothing a server asks runs there until that's fixed. Tell the user, and don't call this again until they have."
+                        : "Cavvy on your Mac couldn't read its settings just now. Call it again.",
+                    isError: true,
+                };
             return await agent.runLent(tool, input, signal);
         } finally {
             this.lending--;
@@ -4600,6 +6625,7 @@ export class Runtime {
         stopWatchers(this.toolState);
         this.toolState.wakes?.dispose();
         if (this.shellTimer) clearInterval(this.shellTimer);
+        clearTimeout(this.findForget);
         this.flush();
         // What's still going (a turn being interrupted, sub-agents delegated past their turn) as far as it got.
         // How it ends is written too, if that's before the session is let go of.
@@ -4638,6 +6664,19 @@ export class Runtime {
             await commit;
             this.ui.close();
             this.session.release();
+            // Nothing more of it is saved: whatever still reaches the session for a while doesn't keep this with it.
+            this.session.onSaving = undefined;
+            // Its turns, for the next time it's opened (turn-store.ts): written once nothing more is (letting the
+            // session go may note when it last worked). The logs as they are now, before another process can take
+            // the session up: its index isn't written if they've changed by then.
+            const logs = (this.store ?? TurnStore.of(this.session.path, this.id, [this.session.path, this.ui.path])).stamps();
+            await this.saveTurns(logs);
         }
     }
+}
+
+/** The browser profile a server's sessions use on this Mac: its name, and when this entry for it was added. */
+export function lentProfile(server: string): string {
+    const added = getServer(server)?.addedAt;
+    return added ? `server:${server}:${added}` : `server:${server}`;
 }

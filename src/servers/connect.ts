@@ -9,14 +9,17 @@
 // asleep or off the network.
 
 import { randomBytes } from "crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { connect, createServer } from "net";
+import { join } from "path";
+import { cavvyHome } from "../config/paths";
 import { childEnv } from "../util/env";
 import { NotSetUp, pairOverSsh, revokeOverSsh, StoppedThere, type Pairing } from "./service";
 import { hostOf, printable, sshFailure, SshError, sshTunnelArgv } from "./ssh";
 import { ServerError, thisDesktop, type ServerEntry } from "./store";
 
 /** A port on this machine nothing listens on right now. */
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
     return new Promise((resolve, reject) => {
         const s = createServer();
         s.once("error", reject);
@@ -28,6 +31,8 @@ function freePort(): Promise<number> {
     });
 }
 
+const NO_ANSWER = "no answer in time";
+
 /**
  * One HTTP request to this machine's own loopback, over a socket of its own.
  * Not `fetch`: with HTTP_PROXY set that would hand the request, sign-in code
@@ -38,7 +43,7 @@ function loopback(port: number, method: "GET" | "POST", path: string, body: stri
         const socket = connect(port, "127.0.0.1");
         const chunks: Buffer[] = [];
         let size = 0;
-        const timer = setTimeout(() => socket.destroy(new Error("no answer in time")), timeoutMs);
+        const timer = setTimeout(() => socket.destroy(new Error(NO_ANSWER)), timeoutMs);
         socket.on("connect", () => {
             const payload = body ?? "";
             const about = body === undefined ? "" : `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\n`;
@@ -77,6 +82,38 @@ function loopback(port: number, method: "GET" | "POST", path: string, body: stri
     });
 }
 
+/** Where the port the server's Cavvy last listened on is kept: a tunnel to it is made while signing in. */
+const portFile = (name: string) => join(cavvyHome(), "servers", `${encodeURIComponent(name)}.port`);
+
+/** The port the server's Cavvy listened on when this machine last signed in there, if it's known. */
+export function knownPort(name: string): number | undefined {
+    try {
+        const n = Number(readFileSync(portFile(name), "utf8").trim());
+        return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function rememberPort(name: string, port: number) {
+    if (knownPort(name) === port) return;
+    try {
+        mkdirSync(join(cavvyHome(), "servers"), { recursive: true });
+        writeFileSync(portFile(name), `${port}\n`);
+    } catch {
+        // Only a head start next time.
+    }
+}
+
+/** Forgets the port (the server is removed). */
+export function forgetPort(name: string) {
+    try {
+        rmSync(portFile(name), { force: true });
+    } catch {
+        // Only a head start, and a wrong one is found out.
+    }
+}
+
 const STDERR_TAIL = 8000;
 /** How long ssh has to connect, sign in and open the forward. */
 const OPEN_MS = 30_000;
@@ -85,13 +122,25 @@ const OPEN_MS = 30_000;
 export class Tunnel {
     private err = "";
     private stopped = false;
-    /** Settles when ssh is gone: why, unless it was stopped here. */
-    readonly closed: Promise<SshError | undefined>;
+    private ended?: Promise<SshError | undefined>;
+    /**
+     * Settles when ssh is gone: why, unless it was stopped here. Worked out only once it's asked for: a tunnel made
+     * ahead (ServerLink.open) that's never used goes without asking ssh what went wrong.
+     */
+    get closed(): Promise<SshError | undefined> {
+        return (this.ended ??= this.proc.exited.then(async () => {
+            if (this.stopped) return undefined;
+            // What it said last may still be on its way.
+            await Bun.sleep(50);
+            return sshFailure(this.err || "Connection closed by remote host", this.entry);
+        }));
+    }
 
     private constructor(
         private readonly entry: ServerEntry,
         private readonly proc: Bun.Subprocess<"ignore", "ignore", "pipe">,
         readonly localPort: number,
+        readonly remotePort: number,
     ) {
         void (async () => {
             const d = new TextDecoder();
@@ -101,20 +150,19 @@ export class Tunnel {
                 // gone
             }
         })();
-        this.closed = proc.exited.then(async () => {
-            if (this.stopped) return undefined;
-            // What it said last may still be on its way.
-            await Bun.sleep(50);
-            return sshFailure(this.err || "Connection closed by remote host", entry);
-        });
+    }
+
+    /** ssh started, making the tunnel; `ready` says when it's there. */
+    static async start(entry: ServerEntry, remotePort: number, localPort?: number): Promise<Tunnel> {
+        const port = localPort ?? (await freePort());
+        const proc = Bun.spawn(sshTunnelArgv(entry, port, remotePort), { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: childEnv() });
+        return new Tunnel(entry, proc, port, remotePort);
     }
 
     /** `run`: the server run it should lead to (the one just signed in to); what answers as anything else doesn't count. */
-    static async open(entry: ServerEntry, remotePort: number, o: { localPort?: number; signal?: AbortSignal; run?: string } = {}): Promise<Tunnel> {
+    static async open(entry: ServerEntry, remotePort: number, o: { localPort?: number; signal?: AbortSignal; run?: string; started?: Tunnel } = {}): Promise<Tunnel> {
         for (let attempt = 0; ; attempt++) {
-            const localPort = o.localPort ?? (await freePort());
-            const proc = Bun.spawn(sshTunnelArgv(entry, localPort, remotePort), { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: childEnv() });
-            const tunnel = new Tunnel(entry, proc, localPort);
+            const tunnel = attempt === 0 && o.started ? o.started : await Tunnel.start(entry, remotePort, o.localPort);
             const abort = () => void tunnel.stop();
             o.signal?.addEventListener("abort", abort, { once: true });
             try {
@@ -134,7 +182,7 @@ export class Tunnel {
     private async answers(run: string | undefined, signal?: AbortSignal): Promise<boolean> {
         const until = Date.now() + OPEN_MS;
         while (Date.now() < until && !this.stopped && !signal?.aborted) {
-            const now = await this.health();
+            const now = await this.health(Math.max(2000, until - Date.now()));
             if (now !== undefined && (run === undefined || now === run)) return true;
             await Bun.sleep(150);
         }
@@ -143,12 +191,22 @@ export class Tunnel {
 
     /** Which run of the server answers through it now ("" for one that doesn't say): undefined when nothing does. */
     async health(timeoutMs = 2000): Promise<string | undefined> {
+        const r = await this.probe(timeoutMs);
+        return typeof r === "object" ? r.run : undefined;
+    }
+
+    /**
+     * Asks the server's Cavvy through the tunnel which run it is. `refused`: nothing answered (nothing listens on the
+     * port there, or ssh can't carry it), said as soon as that's known. `slow`: no word either way in `timeoutMs`,
+     * which on a busy, slow link is only what's ahead of the answer still arriving.
+     */
+    async probe(timeoutMs: number): Promise<{ run: string } | "refused" | "slow"> {
         try {
             const r = await loopback(this.localPort, "GET", "/healthz", undefined, timeoutMs);
-            if (r.status !== 200) return undefined;
-            return r.body === "ok" ? "" : r.body.startsWith("ok ") ? r.body.slice(3) : undefined;
-        } catch {
-            return undefined;
+            if (r.status !== 200) return "refused";
+            return r.body === "ok" ? { run: "" } : r.body.startsWith("ok ") ? { run: r.body.slice(3) } : "refused";
+        } catch (e) {
+            return (e as Error).message === NO_ANSWER ? "slow" : "refused";
         }
     }
 
@@ -210,6 +268,12 @@ const BACKOFF_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
 const HEALTH_EVERY_MS = 5000;
 /** Checks in a row without an answer before the connection is made again. */
 const HEALTH_MISSES = 3;
+/**
+ * How long a check waits for its answer. Long: on a slow link the answer queues behind whatever the server is
+ * sending (a diff, a list of sessions), and a link that's busy isn't one that's gone. A server that restarted is told
+ * at once (nothing listens on its port, or another run answers); a link that died is ssh's to notice (ServerAlive).
+ */
+const HEALTH_WAIT_MS = 30_000;
 /** Failures nobody can name are tried this many times in a row, not for ever. */
 const UNKNOWN_TRIES = 5;
 
@@ -227,7 +291,7 @@ export class ServerLink {
     constructor(
         readonly entry: ServerEntry,
         /** `resume`: its first connection too is one coming back by itself, which leaves a server that was stopped on purpose stopped. */
-        private readonly o: { onState?: (s: LinkState) => void; backoffMs?: number[]; healthEveryMs?: number; resume?: boolean } = {},
+        private readonly o: { onState?: (s: LinkState) => void; backoffMs?: number[]; healthEveryMs?: number; healthWaitMs?: number; resume?: boolean } = {},
     ) {}
 
     get state(): LinkState {
@@ -259,9 +323,24 @@ export class ServerLink {
 
     private async open(resume = false): Promise<void> {
         const signal = this.stopping.signal;
-        const pairing = await pairOverSsh(this.entry, { ...thisDesktop(), client: this.client }, { signal, resume });
+        // The tunnel is made while signing in, to the port Cavvy there listened on last time: each is a connection of
+        // its own (a round trip after round trip to make, on a slow link seconds), and Cavvy mostly listens where it did.
+        // Only on a port of its own, before any window has been given one: a window coming back to the one it had is
+        // never led to whatever listens on that port there now, before signing in has said it's Cavvy's.
+        const guess = this.port === undefined ? knownPort(this.entry.name) : undefined;
+        const early = guess === undefined ? undefined : await Tunnel.start(this.entry, guess);
+        let pairing: Pairing;
+        try {
+            pairing = await pairOverSsh(this.entry, { ...thisDesktop(), client: this.client }, { signal, resume });
+        } catch (e) {
+            await early?.stop();
+            throw e;
+        }
         this.signedIn = true;
-        this.tunnel = await Tunnel.open(this.entry, pairing.port, { localPort: this.port, signal, run: pairing.run });
+        rememberPort(this.entry.name, pairing.port);
+        const started = early && !early.over && early.remotePort === pairing.port ? early : undefined;
+        if (early && !started) await early.stop();
+        this.tunnel = await Tunnel.open(this.entry, pairing.port, { localPort: this.port, signal, run: pairing.run, started });
         this.port = this.tunnel.localPort;
         this.set({ state: "connected", localPort: this.port, pairing });
     }
@@ -277,9 +356,11 @@ export class ServerLink {
             await Bun.sleep(every);
             // Its end is told another way (Tunnel.closed), and nothing is left to ask.
             if (tunnel.over) return new Promise<SshError>(() => {});
-            const now = await tunnel.health(Math.min(4000, Math.max(500, every)));
-            if (now !== undefined && (now === "" || now === run)) misses = 0;
-            else if (now !== undefined || ++misses >= HEALTH_MISSES) return new SshError("unreachable", `Cavvy on ${this.entry.name} restarted.`);
+            const now = await tunnel.probe(this.o.healthWaitMs ?? HEALTH_WAIT_MS);
+            if (tunnel.over) return new Promise<SshError>(() => {});
+            if (typeof now === "object" && (now.run === "" || now.run === run)) misses = 0;
+            else if (typeof now === "object") return new SshError("unreachable", `Cavvy on ${this.entry.name} restarted.`);
+            else if (++misses >= HEALTH_MISSES) return new SshError("unreachable", now === "slow" ? `${this.entry.name} stopped answering.` : `Cavvy on ${this.entry.name} restarted.`);
         }
     }
 

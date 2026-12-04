@@ -1,99 +1,160 @@
-/* ---- Runs: one prompt's sessions, together ------------------------------- */
+/* ---- Runs: one prompt's sessions, together (the rail's group is in sidebar.css) ---- */
 
-/* In the rail: the prompt as a heading like any other, its models' rows under it. */
-.run-group {
+/* In the title bar: the run's models (the mock's head.css .runs). */
+.runs {
+    position: relative;
     display: flex;
-    flex-direction: column;
-    margin: calc(6 * var(--sp)) 0 calc(4 * var(--sp));
+    flex: 0 1 auto;
+    /* Room for one model and an arrow, however narrow the bar. */
+    min-width: calc(132 * var(--sp));
+    height: calc(32 * var(--sp));
+    border-radius: var(--radius-m);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 
-.run-head {
-    display: flex;
-    align-items: center;
-    gap: calc(6 * var(--sp));
-    min-width: 0;
-    min-height: calc(26 * var(--sp));
-    padding: 0 var(--row-pad);
-    font-size: 0.857rem;
-    font-weight: 500;
-    color: var(--fg-3);
-}
-
-.run-head svg {
-    flex: none;
-}
-
-.run-count {
-    flex: none;
-    font-weight: 400;
-    opacity: 0.75;
-    font-variant-numeric: tabular-nums;
-}
-
-/* In the title bar: the run's models as a capsule of their own, beside the tools. */
-.run-switch {
+/* Each model keeps its name. When they don't all fit, the strip scrolls sideways, faded at an edge with more past
+   it, where an arrow shows (the model picker's tabs do the same). */
+.runs-list {
     display: flex;
     align-items: center;
     gap: 1px;
+    flex: 1 1 auto;
     min-width: 0;
-    max-width: calc(420 * var(--sp));
-    height: calc(34 * var(--sp));
-    padding: 0 calc(3 * var(--sp));
-    border-radius: var(--pill);
-    overflow: hidden;
+    padding: 0 calc(2 * var(--sp));
+    overflow-x: auto;
+    scrollbar-width: none;
+    /* Past the fade: the one you're on is shown whole. */
+    scroll-padding: 0 var(--shown);
 }
 
-.run-switch .rs {
-    display: flex;
+/* The fades' ends, from the edge: clear of the arrow, then whole. */
+.runs-list {
+    --fade: 18px;
+    --shown: 38px;
+}
+
+.runs-list.more-r {
+    mask-image: linear-gradient(90deg, #000 calc(100% - var(--shown)), transparent calc(100% - var(--fade)));
+}
+
+.runs-list.more-l {
+    mask-image: linear-gradient(90deg, transparent var(--fade), #000 var(--shown));
+}
+
+.runs-list.more-l.more-r {
+    mask-image: linear-gradient(90deg, transparent var(--fade), #000 var(--shown), #000 calc(100% - var(--shown)), transparent calc(100% - var(--fade)));
+}
+
+.runs-more {
+    position: absolute;
+    top: calc(50% - 11 * var(--sp));
+}
+
+/* A model past this edge is waiting on you. */
+.runs-more[data-needs] {
+    color: var(--amber-strong);
+}
+
+.runs-more.l {
+    left: calc(3 * var(--sp));
+}
+
+.runs-more.r {
+    right: calc(3 * var(--sp));
+}
+
+.runs-item {
+    display: inline-flex;
     align-items: center;
     gap: calc(6 * var(--sp));
+    flex: none;
     height: calc(28 * var(--sp));
-    min-width: 0;
-    max-width: calc(180 * var(--sp));
-    padding: 0 calc(10 * var(--sp));
-    border-radius: var(--pill);
-    font-size: 0.857rem;
+    padding: 0 calc(9 * var(--sp)) 0 calc(8 * var(--sp));
+    border-radius: var(--radius-s);
+    color: var(--text-2);
+    font-size: 0.893rem;
     font-weight: 500;
-    color: var(--fg-2);
-    transition: background 140ms, color 140ms;
+    white-space: nowrap;
+    transition: background 0.12s, color 0.12s;
 }
 
-.run-switch .rs svg {
-    flex: none;
+.runs-item:hover {
+    background: var(--fill-1);
+    color: var(--text);
 }
 
-.run-switch .rs:hover {
-    background: var(--hover);
-    color: var(--fg);
+.runs-item[aria-selected="true"] {
+    background: var(--fill-2);
+    color: var(--text);
 }
 
-.run-switch .rs.on {
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    color: var(--fg);
+.runs-name {
+    max-width: calc(170 * var(--sp));
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-.rs-st {
-    flex: none;
-    font-weight: 400;
-    color: var(--fg-3);
+.runs-item .status-icon {
+    width: calc(12 * var(--sp));
+    height: calc(14 * var(--sp));
 }
 
-.rs-st.st-running {
+/* ---- One prompt sent to several models: the sheet (RunSheet; the design's dialogs.css "compare run") ---- */
+
+.run-body {
+    display: flex;
+    flex-direction: column;
+}
+
+.run-pad {
+    display: flex;
+    flex-direction: column;
+    gap: calc(10 * var(--sp));
+    padding: calc(14 * var(--sp)) calc(20 * var(--sp)) calc(16 * var(--sp));
+}
+
+/* No list's indent (the design's base has none for lists). */
+.run-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+/* .row.run-row: over the kit's .row:not(…), as the design's .run-row is over its .row. */
+.row.run-row {
+    min-height: calc(52 * var(--sp));
+    padding-left: calc(20 * var(--sp));
+    padding-right: calc(16 * var(--sp));
+}
+
+.run-row .row-sub.mono {
+    font-size: calc(11.5 * var(--sp));
+}
+
+.run-error {
+    color: var(--red);
+}
+
+.run-spin {
+    margin-right: calc(6 * var(--sp));
     color: var(--accent);
 }
 
-.rs-st.st-waiting {
-    color: var(--warn);
+/* The narrowest title bar (a split's pane beside the side panel): no arrows, a short fade, and names cut to a few
+   letters, so the model you're on still shows whole. It scrolls by swipe or wheel. */
+.stage-pane[data-narrow~="360"] .runs {
+    min-width: calc(96 * var(--sp));
 }
 
-.rs-st.st-stopped {
-    color: var(--danger);
+.stage-pane[data-narrow~="360"] .runs-more {
+    display: none;
 }
 
-/* Local usage dashboard: all colors follow the active theme. */
-.usage-view { min-width: 0; }
-.usage-view .usage-bar { flex-wrap: wrap; }
-.usage-view h3 { margin: 0; font: inherit; }
-@media (max-width: 520px) {
-    .usage-view .usage-bar > .spacer { display: none; }
+.stage-pane[data-narrow~="360"] .runs-list {
+    --fade: 0px;
+    --shown: 14px;
+}
+
+.stage-pane[data-narrow~="360"] .runs-name {
+    max-width: calc(52 * var(--sp));
 }

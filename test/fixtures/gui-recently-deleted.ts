@@ -19,23 +19,24 @@ const TRASH = [
     { id: "a", title: "Why does the login test fail", deletedAt: 1 },
 ];
 
-function mount(answer: (method: string, params: any) => Promise<any>) {
+/** `there`: what the servers list as deleted (asked apart from this machine's own); none unless given. */
+function mount(answer: (method: string, params: any) => Promise<any>, there: () => Promise<any[]> = async () => []) {
     const [open, setOpen] = solid.createSignal(false);
-    const calls = { rpc: [] as [string, any][], opened: [] as string[], errors: [] as unknown[] };
+    const calls = { rpc: [] as [string, any][], opened: [] as string[], errors: [] as unknown[], from: [] as [string, string][] };
     const RecentlyDeleted = component(source, "RecentlyDeleted", {
         Dialog,
         Spinner: () => null,
-        ArchiveRestore: () => null,
         deletedOpen: open,
         setDeletedOpen: setOpen,
         ago: (ms: number) => (ms === 1 ? "now" : "5m"),
         activate: async (id: string) => void calls.opened.push(id),
         reportError: (e: unknown) => void calls.errors.push(e),
-        rpc: { call: (method: string, params: any) => (calls.rpc.push([method, params]), answer(method, params)) },
+        restoredFrom: (id: string, on: string) => void calls.from.push([id, on]),
+        rpc: { call: (method: string, params: any) => (method === "sessions.trash" && params?.servers ? there() : (calls.rpc.push([method, params]), answer(method, params))) },
     });
     const root = node("root");
     const dispose = renderer.render(() => RecentlyDeleted(), root);
-    return { root, dispose, open, setOpen, calls, rows: () => byClass(root, "deleted-row") };
+    return { root, dispose, open, setOpen, calls, rows: () => byClass(root, "row") };
 }
 
 test("opening it lists the trash, newest first, with where and when; nothing deleted says so", async () => {
@@ -46,8 +47,8 @@ test("opening it lists the trash, newest first, with where and when; nothing del
         d.setOpen(true);
         expect(d.calls.rpc).toEqual([["sessions.trash", {}]]);
         await settle();
-        expect(d.rows().map((r) => text(byClass(r, "deleted-title")[0]!))).toEqual(["Add a dark theme", "Why does the login test fail"]);
-        expect(d.rows().map((r) => text(byClass(r, "deleted-meta")[0]!))).toEqual(["acme · Deleted 5m ago", "Deleted just now"]);
+        expect(d.rows().map((r) => text(byClass(r, "row-title")[0]!))).toEqual(["Add a dark theme", "Why does the login test fail"]);
+        expect(d.rows().map((r) => text(byClass(r, "row-sub")[0]!))).toEqual(["acme · Deleted 5m ago", "Deleted just now"]);
         expect(d.rows().map((r) => button(r, "Restore") !== undefined)).toEqual([true, true]);
         // Opened again, it asks again.
         list = [];
@@ -56,7 +57,7 @@ test("opening it lists the trash, newest first, with where and when; nothing del
         await settle();
         expect(d.calls.rpc).toHaveLength(2);
         expect(d.rows()).toHaveLength(0);
-        expect(text(byClass(d.root, "deleted-empty")[0]!)).toBe("Nothing deleted in the past week.");
+        expect(text(byClass(d.root, "blank")[0]!)).toBe("Nothing deleted in the past week.");
     } finally {
         d.dispose();
     }
@@ -76,14 +77,14 @@ test("Restore puts it back and offers Open, which closes the dialog and opens it
         await settle();
         button(d.rows()[1]!, "Restore")!.props.onClick();
         expect(d.calls.rpc.at(-1)).toEqual(["session.restore", { id: "a" }]);
-        // One at a time: every Restore waits while one runs.
-        expect(d.rows().map((r) => button(r, "Restore")!.props.disabled)).toEqual([true, true]);
+        // One at a time: every Restore waits while one runs (the one restoring says "Restoring…").
+        expect(d.rows().map((r) => byClass(r, "rd-btn")[0]!.props.disabled)).toEqual([true, true]);
         release();
         await settle();
         await settle();
         const back = d.rows()[1]!;
         expect(has(back, "back")).toBe(true);
-        expect(text(byClass(back, "deleted-meta")[0]!)).toBe("Restored");
+        expect(text(byClass(back, "row-sub")[0]!)).toBe("Restored");
         expect(button(d.rows()[0]!, "Restore")!.props.disabled).toBe(false);
         button(back, "Open")!.props.onClick();
         expect(d.open()).toBe(false);
@@ -99,6 +100,38 @@ test("Restore puts it back and offers Open, which closes the dialog and opens it
         expect(d.calls.errors.map((e) => (e as Error).message)).toEqual(["Couldn't restore"]);
         expect(has(d.rows()[0]!, "back")).toBe(false);
         expect(button(d.rows()[0]!, "Restore")!.props.disabled).toBe(false);
+    } finally {
+        d.dispose();
+    }
+});
+
+test("what was deleted on a server is listed with this machine's, says where, and is restored and opened there", async () => {
+    let servers!: (rows: any[]) => void;
+    const d = mount(async (method) => (method === "sessions.trash" ? [] : null), () => new Promise((r) => (servers = r)));
+    try {
+        d.setOpen(true);
+        await settle();
+        // This machine has none, and the servers haven't said: not "Nothing deleted" yet.
+        expect(byClass(d.root, "blank").map(text)).toEqual(["Loading…"]);
+        servers([{ id: "b1", title: "On the server", projectName: "app", deletedAt: 5, machine: "box" }]);
+        await settle();
+        expect(d.rows().map((r) => text(byClass(r, "row-sub")[0]!))).toEqual(["box · app · Deleted 5m ago"]);
+        button(d.rows()[0]!, "Restore")!.props.onClick();
+        await settle();
+        expect(d.calls.rpc.at(-1)).toEqual(["servers.relay", { name: "box", method: "session.restore", params: { id: "b1" } }]);
+        button(d.rows()[0]!, "Open")!.props.onClick();
+        expect([d.calls.from, d.calls.opened]).toEqual([[["b1", "box"]], ["b1"]]);
+    } finally {
+        d.dispose();
+    }
+});
+
+test("a server that didn't say what's deleted there is named, not taken for none", async () => {
+    const d = mount(async (method) => (method === "sessions.trash" ? [] : null), async () => ({ rows: [], silent: ["box"] }) as any);
+    try {
+        d.setOpen(true);
+        await settle();
+        expect(byClass(d.root, "blank").map(text)).toEqual(["Not shown: box."]);
     } finally {
         d.dispose();
     }

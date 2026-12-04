@@ -13,6 +13,8 @@ const calls: { method: string; params: any }[] = [];
 const app = { activeId: "original" as string | undefined, homeCwd: "/project", settings: { model: "mock:model" as string | undefined }, homeMode: "default" };
 let failure: unknown = new RpcError("Unknown command /oops", "unknown_command");
 let created = 0;
+/** Where the last session made from Home was asked for, and in which mode (actions.ts send). */
+let createdAt: { mode?: string } | undefined;
 let commandFailure: unknown;
 let pendingSend: Promise<void> | undefined;
 const rpc = { call: async (method: string, params: any) => {
@@ -41,27 +43,27 @@ function submit() {
     }).then((ok) => { if (ok) draft.clearSent(submitted, ok === "command"); return ok; });
 }
 mock.module("../../gui/src/state/app", () => ({
-    app, rpc, reportError: (e: unknown) => errors.push(e),
+    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
     toast: (text: string, _level: string, action: any) => notices.push({ text, action }),
-    createSession: async () => { created++; return { id: "created" }; }, setApp: (key: string, value: any) => {
+    createSession: async (_cwd: string, at: { mode?: string }) => { created++; createdAt = at; return { id: "created" }; }, setApp: (key: string, value: any) => {
         Object.assign(app, { [key]: value });
         if (key === "activeId" && composer) {
             composer.dispose();
             composer = mount(value ?? "home");
         }
     },
-    activate: noop, dropHandle: noop, forkSession: noop, handleFor: noop, importCliSession: noop, markSeen: noop, noModel: () => false, refreshModels: noop, refreshProjects: noop,
+    activate: noop, agentReady: async () => {}, dropHandle: noop, forkMakingOf: () => undefined, forkSession: noop, handleFor: noop, importCliSession: noop, markSeen: noop, noModel: () => false, refreshModels: noop, refreshProjects: noop,
     refreshProviders: noop, refreshSessions: noop, refreshSettings: noop, requestTrust: noop, revealBackground: noop, serversUi: noop,
 }));
 // No servers here: the window is on this computer.
-mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined }));
+mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined, electron: undefined }));
 mock.module("../../gui/src/state/prefs", () => ({ prefs: {}, setPrefs: noop }));
 mock.module("../../gui/src/state/ui", () => ({
     setContextCardOpen: (open: boolean) => contextOpenings.push(open),
     setMcpOpen: (value: { focus?: string }) => mcpOpenings.push(value),
     ...Object.fromEntries([
         "requestComposerFocus", "setAgentFocus", "setArchiveRequest", "setFolderPickerOpen", "setModePickerOpen",
-        "setModelPickerOpen", "review", "setReview", "setRewindOpen", "setSettingsTab", "setTerminalMax", "railOpen", "setRailOpen", "freeRail",
+        "setModelPickerOpen", "review", "setReview", "setRewindOpen", "setInspectorPane", "setAskSideChat", "setSettingsTab", "setTerminalMax", "railOpen", "setRailOpen", "freeRail",
     ].map((name) => [name, noop])),
     shellLayout: () => ({ railMode: "dock" }),
     splitActions: {},
@@ -169,6 +171,8 @@ failure = new RpcError("Unknown command /oops", "unknown_command");
 const before = created;
 assert.equal(await submit(), false);
 assert.equal(created, before + 1);
+// Asked for in the mode Home shows (homeShownMode), not left to the server: it starts in it.
+assert.equal(createdAt?.mode, "plan");
 assert.equal(app.activeId, undefined);
 assert.equal(composer.text(), "/oops");
 assert.equal(composer.attachments(), attachments);

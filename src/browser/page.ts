@@ -8,7 +8,7 @@ import type { ImagePart } from "../providers/types";
 import { redact } from "../util/redact";
 import { domFacts, outlineOf, SNAPSHOT_CHARS, type AxNode } from "./ax";
 import { CdpClient, COMMAND_TIMEOUT_MS } from "./cdp";
-import type { ChromeIdentity } from "./chrome";
+import { BROWSER_SCALE, type ChromeIdentity } from "./chrome";
 import { TabControl, type Owner } from "./control";
 import { ConsoleLog, NetworkLog, type ConsoleLevel } from "./logs";
 import { RefTable } from "./refs";
@@ -85,6 +85,11 @@ const SETTLE_MS = 200;
 const STILL_ECHO_MS = 60;
 const EVAL_MAX_CHARS = 10_000;
 const SCREENSHOT_MAX_BASE64 = 4 * 1024 * 1024;
+/**
+ * The most a new size waits for screenshots under way (setViewport): one held up longer (a page busy, or held by a
+ * dialog) has the size set again once it's taken.
+ */
+const CAPTURE_WAIT_MS = 1500;
 const FULL_PAGE_MAX_HEIGHT = 8000;
 
 /** An object as JSON, with what JSON can't say named: elements, functions, big integers, a second visit to an object. */
@@ -134,9 +139,11 @@ function nowhere(url: string): boolean {
     return url === "" || url === "about:blank" || url.startsWith("chrome-error:");
 }
 
-function navigationFailure(url: string, error: string): string {
+/** `person`: the one at the pane typed or clicked the address, not the agent: no advice about the agent's tools. */
+function navigationFailure(url: string, error: string, person = false): string {
     const where = displayUrl(url);
-    if (/ERR_CONNECTION_REFUSED/.test(error)) return `Couldn't load ${where}: nothing is listening there (${error}). If it's a dev server, start it first (Bash with run_in_background) and wait for it to be ready.`;
+    if (/ERR_CONNECTION_REFUSED/.test(error)) return person ? `Nothing is running at ${where}.` : `Couldn't load ${where}: nothing is listening there (${error}). If it's a dev server, start it first (Bash with run_in_background) and wait for it to be ready.`;
+    if (/ERR_PROXY_CONNECTION_FAILED/.test(error)) return person ? `Can't reach the server right now. Try again in a moment.` : `Couldn't load ${where}: the browser tunnel to the server is temporarily down (${error}). It reconnects automatically; try again in a moment.`;
     if (/ERR_NAME_NOT_RESOLVED/.test(error)) return `Couldn't load ${where}: the host name doesn't resolve (${error}).`;
     if (/ERR_ABORTED/.test(error)) return `Couldn't load ${where}: the load was aborted (${error}). It may be a download (downloads are blocked here), or a page that redirected itself elsewhere.`;
     if (/ERR_BLOCKED_BY_CLIENT/.test(error)) return `Couldn't load ${where}: the browser here doesn't open that kind of address.`;
@@ -167,6 +174,8 @@ const PICK_OPTION = `function (i, label) {
 export interface PageOptions {
     /** The project: file: URLs must be inside it. */
     root: string;
+    /** Whether file: URLs inside `root` may open (false for a lent browser on another machine). */
+    allowFile?: boolean;
     /** Why the permission rules refuse a page to be at this address (a deny rule, an ask rule for its host), if they do. Asked of every document and file the page loads. */
     refuse?: (url: string, approved?: BrowserApproval) => string | undefined;
     viewport: Viewport;
@@ -241,6 +250,14 @@ export class Page {
     /** The host the agent was let open in this tab, or a person went to: its ask rules don't stop the page moving about on it. */
     private approvedHost?: string;
     private evaluation = 0;
+    /**
+     * Screenshots under way. Chrome sizes a page for one and, once it's taken, puts back the size the page had when it
+     * began: a size set meanwhile was undone, and the page stayed at the old one (measured with Chrome 157 on Linux:
+     * every time a size came during one). So a size waits for them (setViewport).
+     */
+    private captures = new Set<Promise<unknown>>();
+    /** A size was set while a screenshot was still under way: it's set again once they're all taken. */
+    private resizeAfterCapture = false;
 
     private constructor(
         readonly cdp: CdpClient,
@@ -540,7 +557,8 @@ export class Page {
 
     /** Why a page may not be at (or load) this address, if it may not: the URL policy, then the permission rules' deny rules. */
     private refusal(url: string): string | undefined {
-        if (!allowedPage(url, this.o.root)) return (checkUrl(url, this.o.root) as { error: string }).error;
+        const policy = { allowFile: this.o.allowFile };
+        if (!allowedPage(url, this.o.root, policy)) return (checkUrl(url, this.o.root, policy) as { error: string }).error;
         if (nowhere(url)) return undefined;
         const approved: BrowserApproval = { file: this.approvedFile, host: this.control.owner === "human" ? hostOf(url) : this.approvedHost };
         return this.o.refuse?.(url, approved);
@@ -631,13 +649,16 @@ export class Page {
         return loaded;
     }
 
-    /** Opens `url` (already checked by the URL policy) and waits for the load. False if it was still loading after `timeoutMs`. */
-    goto(url: string, signal?: AbortSignal, timeoutMs = LOAD_TIMEOUT_MS): Promise<boolean> {
+    /**
+     * Opens `url` (already checked by the URL policy) and waits for the load. False if it was still loading after
+     * `timeoutMs`. `person`: asked for at the pane, not by the agent.
+     */
+    goto(url: string, signal?: AbortSignal, timeoutMs = LOAD_TIMEOUT_MS, person = false): Promise<boolean> {
         this.ready();
         return this.navigate(async () => {
             if (signal) this.stillAgent(signal);
             const r = await this.send<{ errorText?: string }>("Page.navigate", { url });
-            if (r.errorText) throw new BrowserError(navigationFailure(url, r.errorText));
+            if (r.errorText) throw new BrowserError(navigationFailure(url, r.errorText, person));
         }, signal, timeoutMs);
     }
 
@@ -647,7 +668,11 @@ export class Page {
      */
     async gotoApproved(url: string, signal?: AbortSignal): Promise<boolean> {
         this.stillAgent(signal);
-        if (url.startsWith("file:")) this.approvedFile = realpathSync(fileURLToPath(url));
+        if (url.startsWith("file:")) {
+            const checked = checkUrl(url, this.o.root, { allowFile: this.o.allowFile });
+            if (!checked.ok) throw new BrowserError(checked.error);
+            this.approvedFile = realpathSync(fileURLToPath(url));
+        }
         const before = this.approvedHost;
         const documents = this.documents;
         this.approvedHost = hostOf(url);
@@ -690,7 +715,35 @@ export class Page {
         // A view in the desktop app is the size the window gives it (Cavvy.viewSize says what that is).
         if (this.o.hosted) return;
         this.viewport = v;
-        await this.send("Emulation.setDeviceMetricsOverride", { width: v.width, height: v.height, deviceScaleFactor: v.scale, mobile: false });
+        // After any screenshot under way, which would put the old size back (`captures`).
+        if (this.captures.size) {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([Promise.allSettled([...this.captures]), new Promise((r) => (timer = setTimeout(r, CAPTURE_WAIT_MS)))]);
+            clearTimeout(timer);
+        }
+        await this.applyViewport();
+    }
+
+    /** The page's size as Chrome lays it out: the latest one set, which another call may have set while this one waited. */
+    private applyViewport() {
+        const v = this.viewport;
+        // One still being taken (held up past the wait, or begun since) would put the old size back: set again after.
+        if (this.captures.size) this.resizeAfterCapture = true;
+        return this.send("Emulation.setDeviceMetricsOverride", { width: v.width, height: v.height, deviceScaleFactor: v.scale, mobile: false });
+    }
+
+    /** A screenshot of the page (Page.captureScreenshot), counted while it's taken (`captures`). */
+    private capture(params: Record<string, unknown>): Promise<{ data: string }> {
+        const shot = this.send<{ data: string }>("Page.captureScreenshot", params);
+        this.captures.add(shot);
+        const done = () => {
+            this.captures.delete(shot);
+            if (this.captures.size || !this.resizeAfterCapture) return;
+            this.resizeAfterCapture = false;
+            if (!this.closed && !this.o.hosted) void this.applyViewport().catch(() => undefined);
+        };
+        shot.then(done, done);
+        return shot;
     }
 
     // -----------------------------------------------------------------------
@@ -698,7 +751,7 @@ export class Page {
 
     /** The page's outline, with a ref for each element to act on. */
     async outline(): Promise<{ text: string; lines: number; shown: number }> {
-        if (!allowedPage(this.url, this.o.root)) throw new BrowserError(`This tab is at ${displayUrl(this.url)}, which the browser here doesn't show.`);
+        if (!allowedPage(this.url, this.o.root, { allowFile: this.o.allowFile })) throw new BrowserError(`This tab is at ${displayUrl(this.url)}, which the browser here doesn't show.`);
         const [tree, dom] = await Promise.all([this.send<{ nodes: AxNode[] }>("Accessibility.getFullAXTree"), this.send("DOMSnapshot.captureSnapshot", { computedStyles: [] })]);
         const outline = outlineOf(tree.nodes, { refs: this.refs, dom: domFacts(dom), maxChars: SNAPSHOT_CHARS });
         this.refs.replace(outline.entries);
@@ -731,7 +784,7 @@ export class Page {
         const v = m.cssVisualViewport;
         const region = o.fullPage ? { x: 0, y: 0, width: Math.ceil(m.cssContentSize.width), height: Math.min(Math.ceil(m.cssContentSize.height), FULL_PAGE_MAX_HEIGHT) } : o.clip ? { ...o.clip, x: o.clip.x + v.pageX, y: o.clip.y + v.pageY } : { x: v.pageX, y: v.pageY, width: v.clientWidth, height: v.clientHeight };
         const shoot = async (format: "png" | "jpeg") => {
-            const r = await this.send<{ data: string }>("Page.captureScreenshot", { format, ...(format === "jpeg" ? { quality: 80 } : {}), clip: { ...region, scale: 1 / this.viewport.scale }, captureBeyondViewport: o.fullPage === true });
+            const r = await this.capture({ format, ...(format === "jpeg" ? { quality: 80 } : {}), clip: { ...region, scale: 1 / this.viewport.scale }, captureBeyondViewport: o.fullPage === true });
             return r.data;
         };
         let data = await shoot("png");
@@ -813,10 +866,13 @@ export class Page {
     private far?: FarStream<{ data: string; width: number; height: number }>;
 
     /**
-     * Frames of the page go to the hooks, at the page's size and scale. `far`: its pane is watched over a network,
-     * so they're lighter while the page moves (FAR_QUALITY), and the still when it stops is the sharp one.
+     * Frames of the page go to the hooks, at the page's size and scale. `stillScale`: its pane is watched over a
+     * network, so they're lighter while the page moves (FAR_QUALITY, and the page drawn at 1x: BrowserSession.drawn),
+     * and the still when it stops is the sharp one, drawn again at the pane's scale, or the browser's if that's more
+     * (still).
      */
-    async startScreencast(far = false) {
+    async startScreencast(stillScale?: number) {
+        const far = stillScale !== undefined;
         const [width, height] = [this.viewport.width * this.viewport.scale, this.viewport.height * this.viewport.scale];
         this.streaming = true;
         this.streamEpoch++;
@@ -827,8 +883,9 @@ export class Page {
                   show: (frame) => this.streaming && !this.closed && this.o.hooks.frame(this, frame),
                   still: async () => {
                       if (!this.streaming || this.closed) return undefined;
-                      const { data } = await this.send<{ data: string }>("Page.captureScreenshot", { format: "jpeg", quality: STREAM_QUALITY, captureBeyondViewport: false });
-                      return { frame: { data, width: this.viewport.width, height: this.viewport.height }, key: Bun.hash(data) };
+                      const { width, height } = this.viewport;
+                      const data = await this.still(stillScale);
+                      return { frame: { data, width, height }, key: Bun.hash(data) };
                   },
               })
             : undefined;
@@ -865,7 +922,7 @@ export class Page {
         const seen = this.fullFrames;
         this.stillUntil = Infinity;
         try {
-            const { data } = await this.send<{ data: string }>("Page.captureScreenshot", { format: "jpeg", quality: STREAM_QUALITY, captureBeyondViewport: false });
+            const data = await this.still(this.viewport.scale);
             if (this.streaming && !this.closed && epoch === this.streamEpoch && this.fullFrames === seen) {
                 this.o.hooks.frame(this, { data, width: this.viewport.width, height: this.viewport.height });
             }
@@ -874,6 +931,26 @@ export class Page {
         } finally {
             this.stillUntil = Date.now() + STILL_ECHO_MS;
         }
+    }
+
+    /**
+     * The still of the pane's stream, drawn at `scale` (the pane's), or at the browser's own (chrome.ts BROWSER_SCALE)
+     * when that's more. Taken at a scale below the browser's, Chrome sent no frame of the stream for what the page drew
+     * a moment after, and the pane kept the old picture until the page changed again (#126): changed the moment a
+     * still came back, the page sent none for 24 changes of 32 at scale 1 and at 1.5 (Chrome 158 on Linux); drawn at
+     * the browser's scale, none of 32 was lost. The pane draws a picture at the page's size, whatever its pixels.
+     */
+    private async still(scale: number): Promise<string> {
+        const at = Math.max(scale, BROWSER_SCALE);
+        const { width, height, scale: drawn } = this.viewport;
+        // Drawn again at another scale: a clip, which is in the page's coordinates, so where it's scrolled to.
+        let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
+        if (at !== drawn) {
+            const { cssVisualViewport: v } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics");
+            clip = { x: v.pageX, y: v.pageY, width, height, scale: at / drawn };
+        }
+        const { data } = await this.capture({ format: "jpeg", quality: STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
+        return data;
     }
 
     async stopScreencast() {

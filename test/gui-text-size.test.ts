@@ -25,20 +25,19 @@ function at(value: string | undefined, size: number): string {
 // Rows, controls and icons people read and click: their px at 14 (as before the change), and the same at 18.
 const KEY: [file: string, selector: string, property: string, at14: string][] = [
     ["base.css", ".hb", "height", "28px"],
-    ["base.css", ".btn", "height", "32px"],
-    ["overlays.css", ".menu-item", "padding", "7px 10px"],
-    ["overlays.css", ".toggle.on .toggle-knob", "transform", "translateX(16px)"],
+    ["kit.css", ".btn", "height", "32px"],
+    ["kit.css", ".menu-item", "padding", "5px 9px"],
+    ["kit.css", ".switch[aria-checked=\"true\"] .switch-knob", "transform", "translateX(14px)"],
     ["sidebar.css", ".nav-row", "height", "32px"],
-    ["sidebar.css", ".card-hit", "min-height", "32px"],
-    ["composer.css", ".send", "width", "32px"],
-    ["composer.css", ".uq-row", "height", "34px"],
-    ["transcript.css", ".tool-line", "min-height", "26px"],
-    ["transcript.css", ".acts-h", "min-height", "26px"],
-    ["transcript.css", ".code-body", "padding", "10px 14px"],
-    ["overlays.css", ".pal-row", "min-height", "38px"],
-    ["toasts.css", ".toast", "min-height", "36px"],
-    ["terminal.css", ".terminal-tab", "height", "28px"],
-    ["tokens.css", ":root", "--radius-sm", "8px"],
+    ["composer.css", ".send-btn", "width", "28px"],
+    ["composer-trays.css", ".queue-row", "height", "30px"],
+    ["remix-conversation.css", ".tool-row", "height", "30px"],
+    ["remix-conversation.css", ".tools-head", "padding", "4px 7px"],
+    ["remix-conversation.css", ".codeblock-body", "padding", "12px 14px"],
+    ["overlays.css", ".pal-row", "min-height", "32px"],
+    ["kit.css", ".toast", "padding", "8px 8px 8px 14px"],
+    ["terminal.css", ".terminal-tab", "height", "26px"],
+    ["tokens.css", ":root", "--radius-sm", "6px"],
 ];
 
 test("--sp is a pixel at the text size: exactly 1px at 14", () => {
@@ -61,7 +60,7 @@ for (const [file, selector, property, at14] of KEY) {
 test("an icon drawn at size={14} is 14px at 14 and 18px at 18, but not on the window's top line", () => {
     // parseRules splits the selector at the comma inside :not().
     const rule = sheets["base.css"]!.find((r) => r.selectors[0] === ':where(svg[width="14"]:not(.side-top *');
-    expect(rule?.selectors).toEqual([':where(svg[width="14"]:not(.side-top *', ".header .hb *))"]);
+    expect(rule?.selectors).toEqual([':where(svg[width="14"]:not(.side-top *', ".header .icon-btn *))"]);
     expect([14, 18].map((size) => at(rule!.decls.get("width"), size))).toEqual(["14px", "18px"]);
     expect(at(rule!.decls.get("height"), 18)).toBe("18px");
 });
@@ -81,19 +80,21 @@ test("the terminal's text follows in whole pixels: 12px at 14", () => {
 
 // The window's frame, deliberately fixed: the traffic lights are native and don't scale.
 const FRAME: [file: string, selector: string, property: string, value: string][] = [
-    ["tokens.css", ":root", "--top-line", "34px"],
+    ["tokens.css", ":root", "--top-line", "26px"],
     ["tokens.css", ":root", "--header-h", "52px"],
     ["tokens.css", ":root", "--r-window", "16px"],
     ["tokens.css", ":root", "--r-sheet", "12px"],
     ["tokens.css", ":root", "--gutter", "8px"],
     ["shell.css", ".app", "--win-pad", "0px"],
-    ["header.css", ".header .hb", "height", "30px"],
+    ["header.css", ".header .icon-btn", "height", "28px"],
     ["sidebar.css", ".side-top .hb", "width", "28px"],
     ["sidebar.css", ".side-top .hb", "height", "28px"],
     ["sidebar.css", ".resize-handle", "width", "6px"],
-    ["overlays.css", ".find-bar.glass", "top", "58px"],
-    ["overlays.css", ".find-bar.glass", "height", "38px"],
-    ["base.css", "::-webkit-scrollbar", "width", "10px"],
+    ["remix-conversation.css", ".findbar", "top", "calc(var(--header-h) + 10px)"],
+    ["remix-conversation.css", ".findbar", "height", "36px"],
+    // The scrollbar's width is a token: the title bar stops short of it (shell.css), and the fade leaves it out (stage.css).
+    ["tokens.css", ":root", "--scrollbar-w", "10px"],
+    ["base.css", "::-webkit-scrollbar", "width", "var(--scrollbar-w)"],
 ];
 
 for (const [file, selector, property, value] of FRAME) {
@@ -107,13 +108,21 @@ const SIZING = /^(width|height|min-width|min-height|max-width|max-height|padding
 /** Selectors whose sizes are the window's frame, or depend on it, by file. */
 const FRAME_RULES: Record<string, RegExp> = {
     "base.css": /^(html|::-webkit-scrollbar.*)$/,
-    "header.css": /^(\.header|\.header::before|\.header\.rail-off|\.header\.traffic\.rail-off|\[data-rail="overlay"\] \.header(\.traffic)?|\.bar-rail.*|\.header \.hb(\.diffchip)?|\.insp-lead \.(hb|has-wait(::after)?)|\.cap( \.sep)?)$/,
+    // The bar and the controls in it (the rail's, the tools, the changes and scripts buttons) are the frame's fixed size.
+    "header.css": /^(\.main-head|\.header|\.header\.rail-off|\.header\.traffic\.rail-off|\[data-rail="overlay"\] \.header(\.traffic)?|\.bar-rail.*|\.header \.icon-btn|\.insp-lead \.icon-btn|(\.head-rail-btn )?\.rail-dot|\.head-tools( \.icon-btn)?|\.head-changes|\.scripts(-run|-more|-add)?)$/,
     // A floating or filling inspector is placed by lib/layout.ts's px (FLOAT_TOP, its gap, floatBottom).
     // Full screen with the sidebar hidden: the title bar's buttons and the rows after them clear the traffic lights.
-    "shell.css": /^(\[data-inspmode="(float|fill)"\] \.insp|(\.app\.electron )?\.insp-resizer|\[data-lead\] \.(insp-lead|insp-t|rv-h|br-bar|sim-bar))$/,
+    // The title bar over a session stops short of its scrollbar (its padding is the bar's, less the scrollbar's width).
+    "shell.css": /^(\[data-inspmode="(float|fill)"\] \.insp|(\.app\.electron )?\.insp-resizer|\[data-lead\] \.(insp-lead|inspector-head|rv-bar)|\.stage-pane > \.header)$/,
     "sidebar.css": /^(\.side-top( \.hb)?|\.resize-handle(\.left)?)$/,
-    "terminal.css": /^(\.terminal-resize|\.app\.tauri\.os-macos(\.rail-off|\[data-rail="overlay"\]) \.terminal-panel\.max \.terminal-toolbar)$/,
-    "overlays.css": /^\.find-bar\.glass$/,
+    // Settings' bar with the sidebar hidden: its start clears the traffic lights, as the title bar's does.
+    "settings.css": /^\.settings-sheet\.traffic(\.rail-off)? \.settings-top$/,
+    "terminal.css": /^(\.terminal-resizer(::after)?|\.app\.tauri\.os-macos(\.rail-off|\[data-rail="overlay"\]) \.terminal-panel\.max \.terminal-bar)$/,
+    "remix-conversation.css": /^\.findbar$/,
+    // A theme's stage: 1600 × 1000 units, the coordinates its layers are placed in, scaled whole to cover the window
+    // or a tile (--tb-scale, the tile's own scale). No text sits on it.
+    "theme-backdrop.css": /^\.tb-stage$/,
+    "theme-gallery.css": /^\.tg-stage$/,
     // The bar between two sessions side by side: a hairline in a band to press, as the inspector's edge is.
     "stage.css": /^\.split-bar(::before|::after)?$/,
 };

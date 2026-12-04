@@ -1,5 +1,7 @@
+import type { ThemeEntry } from "../themes/format";
+import type { ThemeReplaced, ThemeReport } from "../server/protocol";
 import type { SecretStore } from "../agent/secrets";
-import type { ImagePart, TodoItem } from "../providers/types";
+import type { AttachedPart, ImagePart, TodoItem } from "../providers/types";
 import type { Settings } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 import type { Sandbox } from "../permissions/sandbox";
@@ -14,6 +16,7 @@ import type { SimulatorSession } from "../simulator/session";
 import type { DesktopSession } from "../desktop/session";
 import type { Lends } from "./lent";
 import type { SessionPeers } from "../agent/peers";
+import type { SuggestHost } from "../agent/suggestions";
 import type { ServerSetup } from "./server-tools";
 import type { SignInAnswer, SignInRequest } from "../agent/sign-ins";
 import type { AccessCard } from "../desktop/access";
@@ -102,8 +105,18 @@ export interface ToolState {
     simulator?: SimulatorSession;
     /** The person's Mac apps the session may use (src/desktop): made when first needed, its grants kept until the session ends, shared with its sub-agents. */
     desktop?: DesktopSession;
-    /** The way to a machine that lends this one tools it hasn't got (the user's Mac and its simulators: src/tools/lent.ts). */
+    /** The way to a machine that lends this one tools (the user's Mac: simulators and browser: src/tools/lent.ts). */
     lends?: Lends;
+    /**
+     * On a server: whether this session's pages are on the user's Mac now, the last known address, and what the
+     * page's elements were called in what the Mac last sent back (`<tab>:<ref>` → `button "Save"`) and the tab it
+     * reported last, for the approval card.
+     */
+    lentBrowser?: { active: boolean; lastUrl?: string; names?: Map<string, string>; tab?: number };
+    /** On a server: the tab an approval card named an element of, by the call it asked about (lentPinKey), for when it runs. */
+    lentPins?: Map<string, number>;
+    /** On a server: set when the Mac went away while this session had pages there, until a new BrowserNavigate opens locally. */
+    lentBrowserLost?: string;
     /** This session runs tools for a session on another of the user's machines (Runtime.guestOf): nothing is kept here for it, and what's refused doesn't describe this machine. */
     forAnother?: boolean;
     /** Events that wake the session's agent (watched pull requests, monitors); the host starts a turn for them when idle. */
@@ -116,6 +129,8 @@ export interface ToolState {
     peers?: SessionPeers;
     /** The user's servers, for ServerKey, ServerAdd and ServerRemove: on their own machine, in a session that stays open. */
     servers?: ServerSetup;
+    /** Where a suggested task goes as a card (SuggestTask): the app's sessions; not given to sub-agents, one-shot runs or the terminal. */
+    suggest?: SuggestHost;
 }
 
 /** Something a tool left running that raises wakes (a pull request watch, a monitor). */
@@ -141,6 +156,12 @@ export interface UiBridge {
     /** Ask the user a multiple-choice question (AskUserQuestion tool). */
     askQuestion?(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined>;
     /**
+     * The same, where the user can attach images and files to the answer (`answers` can then be empty): as content
+     * for the model (`content`), or, for an answer that's text only, saved and named (`paths`: each a text or saved
+     * file). Missing where nothing can be attached: askQuestion then.
+     */
+    askQuestionAttaching?(question: string, options: { label: string; description?: string }[], multi: boolean, as: "content" | "paths"): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined>;
+    /**
      * Present a plan for approval (ExitPlanMode). Returns the chosen next mode or undefined if rejected.
      * `handoff`: not approved here because the user is carrying it out in another session; `feedback` says where.
      */
@@ -164,6 +185,15 @@ export interface UiBridge {
      * for the switch. Missing where there's no window: the agent is told what to turn on instead.
      */
     accessCard?(signal: AbortSignal): AccessCard;
+    /**
+     * Shows a theme (null: none) in the windows on the user's own computer (ThemeSet), and says how it came out.
+     * Missing where there are none to show it in (a server's session, the terminal): no theme tools are offered then.
+     */
+    showTheme?(id: string | null, entry?: ThemeEntry, replaced?: ThemeReplaced): Promise<{ sent: number; report?: ThemeReport }>;
+    /** How many of this machine's windows would show a theme now. */
+    themeWindows?(): number;
+    /** The theme those windows show (null: none) and in which scheme, where known; undefined with no window. */
+    themeShowing?(): { id: string | null; scheme?: "light" | "dark" } | undefined;
 }
 
 export interface ToolContext {
@@ -175,6 +205,8 @@ export interface ToolContext {
     /** Streams live progress text (e.g. command output) to the UI. */
     /** This call's own id, where it has one: what it shows is on that call's row, not on another of the same tool. */
     callId?: string;
+    /** For a call of a tool another machine lends: that machine's mode it was decided under here (Agent.prepare), sent with it. */
+    lentAs?: PermissionMode;
     onProgress?: (text: string) => void;
     ui: UiBridge;
     /** Runs a sub-agent (Task tool), on `model` (provider:model) when given. */

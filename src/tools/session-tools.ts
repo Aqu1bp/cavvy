@@ -5,18 +5,18 @@
 // sessions another process has open.
 
 import type { ServerTool, ServerToolResult } from "../mcp/server";
-import { checkMessage, deliveryText, listText, PEER_LIMITS, PeerError, readText, type Delivery, type SessionPeers, type StartChoice } from "../agent/peers";
+import { checkMessage, deliveryText, farId, farListText, listText, PEER_LIMITS, PeerError, readText, type Delivery, type SessionPeers, type StartChoice } from "../agent/peers";
 import { EFFORT_LEVELS } from "../config/settings";
 import { redactedLine } from "../util/redact";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
-const LIST_DESCRIPTION = `List the user's other Cavvy sessions: each one's id, title, whether it's working, waiting for the user or idle, when it was last active, and its model. Lists this project's (its repository, worktrees included) unless all is true. Use it to find the session the user means ("the one fixing the login bug") before reading it or sending it a message.`;
+const LIST_DESCRIPTION = `List the user's other Cavvy sessions: each one's id, title, whether it's working, waiting for the user or idle, when it was last active, and its model. Lists this project's (its repository, worktrees included) unless all is true; with all, also the sessions on the user's other machines (servers, their computer), whose ids name the machine (box/<id>) and which ReadSession and SendToSession take as they are. Use it to find the session the user means ("the one fixing the login bug") before reading it or sending it a message.`;
 
 const READ_DESCRIPTION = `Read what was said in another Cavvy session: its prompts and the assistant's replies, with the tools used as one line, from its last ${PEER_LIMITS.readTurns} turns unless turns says otherwise. Read a session before you answer about it or send it a message.`;
 
 const SEND_DESCRIPTION = `Send a message to the agent in another Cavvy session. If it's idle, it starts working on it; if it's working, it reads it at its next step. It's shown there as from this session, and that agent is told it came from another session's agent, not the user. An answer, if it sends one, arrives here later as a message: don't wait or poll for it, and end your turn if there's nothing else to do. Use it when the user asks you to hand work to, coordinate with or tell something to another session.`;
 
-const START_DESCRIPTION = `Start a new Cavvy session in this session's folder, with prompt as its first message (from this session). It works on its own, beside this one, and shows in the user's session list. Use it when the user asks for a new session, or for work to run in a session of its own. It runs in this session's permission mode or the folder's default, whichever asks the user more, and on this session's model and effort unless model (provider:model) or effort is given; a model or effort that isn't available is refused with the models there are, before anything starts. Returns its id, for ReadSession and SendToSession.`;
+const START_DESCRIPTION = `Start a new Cavvy session, with prompt as its first message (from this session). It works on its own, beside this one, and shows in the user's session list. In a Git repository it gets a worktree of its own, at this folder's commit, so the two sessions' changes stay apart: what isn't committed in this folder isn't in it. With here, it works in this session's folder itself and the two share its files: for work on changes that aren't committed. Outside a Git repository it's in this folder. Use it when the user asks for a new session, or for work to run in a session of its own. It runs in this session's permission mode or the folder's default, whichever asks the user more, and on this session's model and effort unless model (provider:model) or effort is given; a model or effort that isn't available is refused with the models there are, before anything starts. Returns its id, for ReadSession and SendToSession. With machine, it starts on another of the user's machines instead (their computer from a server, a server from their computer), in folder, a folder of that machine's: there it runs on that machine's own model unless model names one it has, in a mode that asks no less than this session's and, on the user's computer, no less than Auto; on the user's computer only in a folder they've opened in Cavvy there.`;
 
 const LIST_SCHEMA = {
     type: "object",
@@ -52,6 +52,9 @@ const START_SCHEMA = {
         title: { type: "string", description: "A short title for the session list (a few words). Default: the prompt's start." },
         model: { type: "string", description: "provider:model to run on, e.g. as ListSessions shows sessions'. Default: this session's model." },
         effort: { type: "string", enum: EFFORT_LEVELS, description: "Reasoning effort, one the model takes. Default: this session's, where the model takes it." },
+        machine: { type: "string", description: "Another of the user's machines to start it on, as ListSessions (all: true) names them before the / of an id: mac, or a server's name. Leave out for this machine." },
+        folder: { type: "string", description: "With machine: the folder on that machine to start in (an absolute path, or one from ~)." },
+        here: { type: "boolean", description: "true: in this session's folder itself, sharing its files. Default false: a worktree of its own." },
     },
     required: ["prompt"],
 };
@@ -65,16 +68,42 @@ const cannotDrive = () => fail("Sending to and starting sessions works in the Ca
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const unknownId = (id: string) => fail(`No session ${id || "(no id given)"}. ListSessions shows the ones there are (all: true for other projects').`);
 
-export function listSessions(peers: SessionPeers | undefined, input: Record<string, unknown>): R {
+export async function listSessions(peers: SessionPeers | undefined, input: Record<string, unknown>): Promise<R> {
     if (!peers) return unreachable();
-    const r = listText(peers, { all: input.all === true, query: typeof input.query === "string" ? input.query : undefined, limit: typeof input.limit === "number" ? input.limit : undefined });
-    return { text: r.text, summary: r.count ? `${r.count} session${r.count === 1 ? "" : "s"}` : "No other sessions" };
+    const all = input.all === true;
+    const query = typeof input.query === "string" ? input.query : undefined;
+    const limit = typeof input.limit === "number" ? input.limit : undefined;
+    const r = listText(peers, { all, query, limit });
+    const reach = peers.far;
+    if (!reach) return { text: r.text, summary: r.count ? `${r.count} session${r.count === 1 ? "" : "s"}` : "No other sessions" };
+    // The user's other machines' too, with every project's (their folders are another machine's).
+    if (!all) return { text: `${r.text}\nSessions on the user's other machines are listed with all: true.`, summary: r.count ? `${r.count} session${r.count === 1 ? "" : "s"}` : "No other sessions" };
+    // One limit for both: what's left of it after this machine's.
+    const left = Math.max(1, Math.min(Math.floor(limit ?? 20), PEER_LIMITS.maxList)) - r.count;
+    if (left <= 0) return { text: `${r.text}\nSessions on the user's other machines aren't listed: the limit is reached. Narrow it with query, or raise limit.`, summary: `${r.count} session${r.count === 1 ? "" : "s"}` };
+    let why: string | undefined;
+    const far = await reach.list({ query, limit: left }).catch((e) => ((why = e instanceof PeerError ? e.message : "they didn't answer."), []));
+    const count = r.count + far.length;
+    const note = why && `Sessions on the user's other machines couldn't be listed: ${why}`;
+    return { text: [r.text, note ?? farListText(far)].filter(Boolean).join("\n\n"), summary: count ? `${count} session${count === 1 ? "" : "s"}` : why ? "Other machines weren't listed" : "No other sessions" };
 }
 
-export function readSession(peers: SessionPeers | undefined, input: Record<string, unknown>): R {
+export async function readSession(peers: SessionPeers | undefined, input: Record<string, unknown>): Promise<R> {
     if (!peers) return unreachable();
     const id = str(input.id).trim();
     if (id === peers.self) return fail("That's this session.");
+    if (id && farId(id)) {
+        const reach = peers.far;
+        if (!reach) return unknownId(id);
+        try {
+            const read = await reach.read(id, typeof input.turns === "number" ? input.turns : undefined);
+            if (!read) return unknownId(id);
+            return { text: read.text, summary: `Read ${read.turns} turn${read.turns === 1 ? "" : "s"} of “${read.title}”` };
+        } catch (e) {
+            if (e instanceof PeerError) return fail(e.message);
+            throw e;
+        }
+    }
     const found = id ? peers.read(id) : undefined;
     if (!found) return unknownId(id);
     const r = readText(found, { turns: typeof input.turns === "number" ? input.turns : undefined });
@@ -91,6 +120,12 @@ export async function sendToSession(peers: SessionPeers | undefined, input: Reco
     if (id === peers.self) return fail("That's this session: a message to yourself goes nowhere.");
     try {
         const message = checkMessage(input.message);
+        if (farId(id)) {
+            const reach = peers.far;
+            if (!reach) return unknownId(id);
+            const sent = await reach.send(id, message);
+            return { text: sent.text, summary: SENT[sent.delivery] };
+        }
         const r = await peers.send(id, message);
         return { text: deliveryText(r.summary, r.delivery), summary: SENT[r.delivery] };
     } catch (e) {
@@ -117,9 +152,25 @@ export async function startSession(peers: SessionPeers | undefined, input: Recor
     try {
         const prompt = checkMessage(input.prompt, "prompt");
         const title = sessionTitle(input.title, prompt);
-        const s = await peers.start({ prompt, title, ...startChoice(input) });
+        const machine = str(input.machine).trim();
+        const folder = str(input.folder).trim();
+        if (folder && !machine) return fail("folder is for a session on another machine (machine): one started here is in a worktree of this session's folder, or in the folder itself with here.");
+        const here = input.here === true;
+        if (here && machine) return fail("here is for a session on this machine: one on another machine starts in folder.");
+        if (machine) {
+            const far = peers.far;
+            if (!far) return fail("No other machine of the user's can be reached from this session.");
+            if (!folder) return fail(`Say which folder on ${machine} the session starts in (folder).`);
+            const s = await far.start({ machine, cwd: folder, prompt, title, ...startChoice(input) });
+            const on = [s.model, s.effort ? `${s.effort} effort` : ""].filter(Boolean).join(" at ");
+            return { text: `Started session ${s.id} (“${s.title}”) on ${s.machine ?? machine}, in ${s.cwd}${on ? `, on ${on}` : ""}. It's working on the prompt now; it shows in the user's session list. An answer, if it sends one, arrives here as a message.`, summary: `Started “${s.title}” on ${s.machine ?? machine}` };
+        }
+        const s = await peers.start({ prompt, title, ...(here ? { here } : {}), ...startChoice(input) });
         const on = [s.model, s.effort ? `${s.effort} effort` : ""].filter(Boolean).join(" at ");
-        return { text: `Started session ${s.id} (“${s.title}”) in ${s.cwd}${on ? `, on ${on}` : ""}. It's working on the prompt now; it shows in the user's session list. An answer, if it sends one, arrives here as a message.`, summary: `Started “${s.title}”` };
+        // Where it works, when that's a worktree of its own: what this session hasn't committed isn't there.
+        // Where none could be made (not a Git repository, or one with no main checkout): said, as the two then share files.
+        const own = here ? "" : s.cwd !== peers.cwd ? ", a worktree of its own at this folder's commit" : ", this session's folder itself (no worktree could be made for it): the two share its files";
+        return { text: `Started session ${s.id} (“${s.title}”) in ${s.cwd}${own}${on ? `, on ${on}` : ""}. It's working on the prompt now; it shows in the user's session list. An answer, if it sends one, arrives here as a message.`, summary: `Started “${s.title}”` };
     } catch (e) {
         if (e instanceof PeerError) return fail(e.message);
         throw e;
@@ -137,7 +188,7 @@ export const ListSessionsTool: Tool<{ all?: boolean; query?: string; limit?: num
     category: "read",
     readOnly: true,
     title: (i) => `ListSessions(${[i.all === true ? "all" : "", typeof i.query === "string" ? i.query : ""].filter(Boolean).join(", ")})`.replace("()", ""),
-    run: async (input, ctx) => asResult(listSessions(ctx.state.peers, input)),
+    run: async (input, ctx) => asResult(await listSessions(ctx.state.peers, input)),
 };
 
 export const ReadSessionTool: Tool<{ id: string; turns?: number }> = {
@@ -147,22 +198,28 @@ export const ReadSessionTool: Tool<{ id: string; turns?: number }> = {
     category: "read",
     readOnly: true,
     title: (i) => `ReadSession(${idOf(i)})`,
-    run: async (input, ctx) => asResult(readSession(ctx.state.peers, input)),
+    run: async (input, ctx) => asResult(await readSession(ctx.state.peers, input)),
 };
 
 /** The permission prompt: which session it goes to, by its title, and the message. */
 const previewSend = async (input: { id?: unknown; message?: unknown }, ctx: ToolContext) => {
     const id = str(input.id).trim();
-    const title = id && id !== ctx.state.peers?.self ? ctx.state.peers?.read(id)?.summary.title : undefined;
-    return { summary: title ? `Send a message to “${title}”` : "Send a message to another session", body: str(input.message).trim() || undefined };
+    const title = id && id !== ctx.state.peers?.self && !farId(id) ? ctx.state.peers?.read(id)?.summary.title : undefined;
+    // One on another machine: which machine, at least (its title is that machine's to say).
+    const on = id && farId(id) ? id.slice(0, id.indexOf("/")) : undefined;
+    return { summary: title ? `Send a message to “${title}”` : on ? `Send a message to a session on ${on}` : "Send a message to another session", body: str(input.message).trim() || undefined };
 };
 
-const previewStart = async (input: { title?: unknown; prompt?: unknown; model?: unknown; effort?: unknown }) => {
+const previewStart = async (input: { title?: unknown; prompt?: unknown; model?: unknown; effort?: unknown; machine?: unknown; folder?: unknown; here?: unknown }) => {
     // The title the session gets, short enough that what it runs on stays in view after it.
     const title = str(input.title).trim() ? sessionTitle(input.title, "") : "";
     const { model, effort } = startChoice(input);
     const on = [model && redactedLine(model, 80), effort ? `${effort} effort` : ""].filter(Boolean).join(", ");
-    return { summary: `Start a session${title ? `: “${title}”` : ""}${on ? ` (${on})` : ""}`, body: str(input.prompt).trim() || undefined };
+    // On another machine: which, and in which folder there.
+    const machine = redactedLine(str(input.machine).trim(), 40);
+    const folder = redactedLine(str(input.folder).trim(), 200);
+    const body = [machine && folder ? `In ${folder}` : !machine && input.here === true ? "In this session's folder" : "", str(input.prompt).trim()].filter(Boolean).join("\n\n");
+    return { summary: `Start a session${machine ? ` on ${machine}` : ""}${title ? `: “${title}”` : ""}${on ? ` (${on})` : ""}`, body: body || undefined };
 };
 
 export const SendToSessionTool: Tool<{ id: string; message: string }> = {
@@ -176,7 +233,7 @@ export const SendToSessionTool: Tool<{ id: string; message: string }> = {
     run: async (input, ctx) => asResult(await sendToSession(ctx.state.peers, input)),
 };
 
-export const StartSessionTool: Tool<{ prompt: string; title?: string; model?: string; effort?: string }> = {
+export const StartSessionTool: Tool<{ prompt: string; title?: string; model?: string; effort?: string; machine?: string; folder?: string; here?: boolean }> = {
     name: "StartSession",
     description: START_DESCRIPTION,
     parameters: START_SCHEMA,
@@ -185,7 +242,8 @@ export const StartSessionTool: Tool<{ prompt: string; title?: string; model?: st
     title: (i) => `StartSession(${typeof i.title === "string" && i.title.trim() ? i.title.trim().slice(0, 60) : str(i.prompt).replace(/\s+/g, " ").slice(0, 60)})`,
     preview: previewStart,
     // A model or effort it can't start on is refused before the user is asked to allow it.
-    validate: (input, ctx) => ctx.state.peers?.checkStart?.(startChoice(input)),
+    // (On another machine, that machine says, when it's asked to start it: its models aren't known here.)
+    validate: (input, ctx) => (str(input.machine).trim() ? undefined : ctx.state.peers?.checkStart?.(startChoice(input))),
     run: async (input, ctx) => asResult(await startSession(ctx.state.peers, input)),
 };
 

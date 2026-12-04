@@ -1,6 +1,6 @@
 // The running turn's live line: one row at the end of the turn that says what's
 // happening now, with its own timer. A new state fades in where the old one
-// fades out, so the row never moves or changes height, and its one glyph spins
+// fades out, so the row never moves or changes height, and the light crossing its label goes
 // on through it. Each
 // state stays long enough to be read (DWELL_MS): a fast agent's states that
 // come and go sooner are skipped, the line going straight to the latest. A
@@ -11,7 +11,7 @@
 // is open too. What it says, and DWELL_MS, are in lib/live-line.ts.
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
-import { ChevronRight, Hand } from "lucide-solid";
+import { ChevronRight } from "lucide-solid";
 import { now } from "../lib/clock";
 import { turnDuration } from "../lib/format";
 import { dwellLeft, stepOf, urgent, type LiveLineState } from "../lib/live-line";
@@ -26,6 +26,8 @@ import { LiveCommandBody, useCardFolds } from "./blocks/Activity";
 const OUT_MS = 120;
 const IN_MS = 180;
 const IN_DELAY_MS = 60;
+/** Where the light stops as it crosses the label: 24 steps, the first (all of it before the label) dark. */
+const LIGHT_STEPS = Array.from({ length: 23 }, (_, i) => i + 1);
 
 /** A motion's duration as Settings → Motion and the system's reduced-motion setting have it: 0 for none. */
 export function motionMs(base: number): number {
@@ -48,8 +50,11 @@ type Layer = {
 };
 
 
-/** `state` undefined: the line steps aside (the answer is streaming; its caret says so). `hint`: what the user can do. */
-export function LiveLine(p: { state: LiveLineState | undefined; hint?: string }) {
+/**
+ * `state` undefined: the line steps aside (the answer is streaming; its caret says so). `hint`: what the user can do.
+ * `stop`: the turn's own line, so Esc stops what it says (the composer's Stop: aria-keyshortcuts there).
+ */
+export function LiveLine(p: { state: LiveLineState | undefined; hint?: string; stop?: boolean }) {
     const [layers, setLayers] = createSignal<Layer[]>([]);
     let seq = 0;
     const drop = (id: number) => setLayers((list) => list.filter((l) => l.id !== id));
@@ -134,9 +139,9 @@ export function LiveLine(p: { state: LiveLineState | undefined; hint?: string })
     };
     return (
         <Show when={layers().length}>
-            <div class="live-line" data-find-skip>
+            <div class="live live-line" data-find-skip>
                 <div
-                    class="live-stack"
+                    class="working live-stack"
                     role={command() ? "button" : undefined}
                     tabindex={command() ? 0 : undefined}
                     aria-expanded={command() ? Boolean(opened()) : undefined}
@@ -150,13 +155,12 @@ export function LiveLine(p: { state: LiveLineState | undefined; hint?: string })
                     {/* What the line says, for a screen reader: only the current state, not the one rolling away. A command's
                         line is a button, named by it: what it's for and the command. */}
                     <span class="sr-only">{command() ? [showing()?.label, showing()?.detail].filter(Boolean).join(": ") : (stepOf(showing()?.steps) ?? showing()?.label)}</span>
-                    {/* No spinner: the light sweeping the label says it's working. The hand when it waits on the user. */}
-                    <Show when={showing()?.kind === "wait"}>
-                        <span class="lic" aria-hidden="true">
-                            <Hand size={14} />
+                    <For each={layers()}>{(l) => <LayerRow layer={l} hint={p.hint} isOpen={isOpen} onGone={() => drop(l.id)} />}</For>
+                    <Show when={p.stop && showing()?.kind !== "wait"}>
+                        <span class="working-hint lstop" aria-hidden="true">
+                            <kbd class="kbd">Esc</kbd> Stop
                         </span>
                     </Show>
-                    <For each={layers()}>{(l) => <LayerRow layer={l} hint={p.hint} isOpen={isOpen} onGone={() => drop(l.id)} />}</For>
                 </div>
                 <Show when={opened()} keyed>
                     {(id) => {
@@ -214,19 +218,21 @@ function LayerRow(p: { layer: Layer; hint?: string; isOpen: (id: string) => bool
     );
     return (
         <div ref={el} class={`layer k-${s().kind} ${p.layer.leaving() ? "leaving" : ""}`} title={s().title} aria-hidden="true">
-            {/* A bright copy of the label in a soft-edged window: the window slides one way and the copy the other, so
-                the words hold still and only the light moves (transforms, on the stream clock's steps). */}
-            <Show when={s().kind !== "wait"} fallback={<span class="lbl">{s().label}</span>}>
+            {/* A soft light crosses the label and rests, the words holding still: a bright copy of the label for each place
+                the light stops at, each shown for its step (transcript.css). */}
+            <Show when={s().kind !== "wait"} fallback={<span class="lbl live-label">{s().label}</span>}>
                 <span class="lbl shim">
                     {label()}
-                    <span class="shim-win">
-                        <span class="shim-hi">{label()}</span>
+                    <span class="lights" data-find-skip>
+                        {LIGHT_STEPS.map((k) => (
+                            <span style={`--k:${k}`}>{label()}</span>
+                        ))}
                     </span>
                 </span>
             </Show>
             <Show when={!at() && s().detail}>
                 {/* Find counts a running call's argument (find.ts): it's here while the call runs. */}
-                <span class={`det ${s().mono ? "mono" : ""}`} data-find={!p.layer.leaving() && s().toolId ? s().toolId : undefined}>
+                <span class={`live-target det ${s().mono ? "mono" : ""}`} data-find={!p.layer.leaving() && s().toolId ? s().toolId : undefined}>
                     {s().detail}
                 </span>
             </Show>
@@ -236,7 +242,7 @@ function LayerRow(p: { layer: Layer; hint?: string; isOpen: (id: string) => bool
                 <Show when={p.hint}>{(h) => <span class="hint">{h()}</span>}</Show>
                 <Show when={time()}>
                     {(t) => (
-                        <span class="tm num">
+                        <span class="working-time num">
                             {t()}
                             <Show when={s().meta}>{(m) => ` ${m()}`}</Show>
                         </span>

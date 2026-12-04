@@ -617,8 +617,9 @@ describe("the agent", () => {
     test("an app is the user's to give: not a mode, a rule that allows the tool, or a hook", async () => {
         const run = async (settings: object, mode: "default" | "bypassPermissions", tool: any, input: Record<string, unknown>, answer = true) => {
             const { agent, asked, s } = await makeAgent(settings, mode, "anthropic", answer);
-            // The checks a call of the agent's own goes through (runLent is runServed: prepare, then run).
-            const r = await agent.runLent(tool, input, new AbortController().signal);
+            // The checks a call of the agent's own goes through (runServed: prepare, then run). Not runLent, which
+            // doesn't ask: a lent call was asked about on the machine that made it.
+            const r = await (agent as any).runServed(tool, input, new AbortController().signal);
             return { r, asked, s };
         };
         // Asked for in bypass mode, with a rule allowing the tool; the prompt reads "Use TextEdit".

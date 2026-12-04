@@ -62,8 +62,9 @@ function archiveDialog(removable: boolean, call: (method: string, params: any) =
         setArchiveRequest: () => { closes++; },
         archivedWithWorktree: (id: string, result: any) => results.push({ id, ...result }),
         errorOf: (e: Error) => ({ field: "general", message: e.message }),
-        Dialog: (p: any) => p.children,
-        AlertTriangle() {}, Info() {}, Spinner() {}, IgnoredFiles() {},
+        // The buttons are the dialog's foot.
+        Dialog: (p: any) => [p.children, p.footer],
+        Spinner() {},
     });
     solid.createRoot((d: () => void) => {
         dispose = d;
@@ -101,17 +102,19 @@ test("a rejected planInfo resource renders its inline error without throwing to 
 test("Trust and continue preserves the selected base when resuming the created worktree", async () => {
     const calls: any[] = [];
     const path = "/repo/.claude/worktrees/implementation";
+    const rpc = { call: async (method: string, params: any) => {
+        calls.push({ method, params });
+        if (method === "projects.trust") return null;
+        return calls.length === 1
+            ? { path, branch: "implementation", failed: { code: "needs_trust", folder: path, message: "Trust this folder" } }
+            : { path, branch: "implementation", sessionId: "destination" };
+    } };
     const c = component(planSource.slice(planSource.indexOf("function ImplementPlan(")), "ImplementPlan", {
-        rpc: { call: async (method: string, params: any) => {
-            calls.push({ method, params });
-            if (method === "projects.trust") return null;
-            return calls.length === 1
-                ? { path, branch: "implementation", failed: { code: "needs_trust", folder: path, message: "Trust this folder" } }
-                : { path, branch: "implementation", sessionId: "destination" };
-        } },
+        // The session's machine is the window's here: trusted over the same connection.
+        rpc, rpcFor: () => rpc,
         IMPLEMENT_MODES: ["default"], MODE_CHOICES: { default: { label: "Ask for edits", hint: "Ask" } },
         home: (path: string) => path, errorOf: (error: Error) => ({ field: "general", message: error.message }),
-        Dialog: (p: any) => p.children, Spinner() {}, AlertTriangle() {}, toast() {}, activate() {},
+        Dialog: (p: any) => p.children, Spinner() {}, toast() {}, activate() {},
     });
     let dispose!: () => void;
     solid.createRoot((d: () => void) => {
@@ -140,8 +143,8 @@ test("Archive only is focused by default, and an ineligible worktree has no remo
     const calls: any[] = [];
     const d = archiveDialog(false, async (method, params) => { calls.push({ method, params }); return null; });
     try {
-        expect(d.nodes.filter((n) => n.props.class === "btn danger")).toHaveLength(0);
-        const safe = d.nodes.find((n) => n.props.class === "btn primary");
+        expect(d.nodes.filter((n) => n.props.class === "btn btn-danger")).toHaveLength(0);
+        const safe = d.nodes.find((n) => n.props.class === "btn btn-primary");
         expect(safe.props.autofocus).toBe(true);
         safe.props.onClick();
         await settle();
@@ -155,7 +158,7 @@ test("Archive only prevents double submission and keeps the dialog on failure", 
     let calls = 0;
     const d = archiveDialog(true, () => { calls++; return pending.promise; });
     try {
-        const safe = d.nodes.find((n) => n.props.class === "btn primary");
+        const safe = d.nodes.find((n) => n.props.class === "btn btn-primary");
         safe.props.onClick();
         safe.props.onClick();
         expect(calls).toBe(1);
@@ -177,12 +180,12 @@ test("archive removal forwards an ignored-files token only after the second expl
             : { archived: true, removed: true, closed: true };
     });
     try {
-        d.nodes.find((n) => n.props.class === "btn danger").props.onClick();
+        d.nodes.find((n) => n.props.class === "btn btn-danger").props.onClick();
         await settle();
         expect(d.results).toHaveLength(0);
         expect(d.closes).toBe(0);
         expect(calls).toEqual([{ id: "session", archived: true, removeWorktree: true, deleteIgnored: undefined }]);
-        d.nodes.filter((n) => n.props.class === "btn danger").at(-1).props.onClick();
+        d.nodes.filter((n) => n.props.class === "btn btn-danger").at(-1).props.onClick();
         await settle();
         expect(calls[1].deleteIgnored).toBe("shown-files");
         expect(d.results).toEqual([{ id: "session", archived: true, removed: true, closed: true }]);

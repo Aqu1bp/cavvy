@@ -13,8 +13,10 @@ import * as commandRow from "../../gui/src/lib/command-row";
 import { backgroundOf } from "../../gui/src/lib/background";
 import * as turnPlaces from "../../gui/src/lib/turn-places";
 import * as agentMarks from "../../gui/src/lib/agent-marks";
+import * as cards from "../../gui/src/lib/cards";
 import { MarkdownRenderer } from "../../gui/src/lib/markdown";
-import { createReveal, DrawnAgain } from "../../gui/src/lib/reveal";
+import { BuiltFromEnd, createReveal, DrawnAgain } from "../../gui/src/lib/reveal";
+import { linesOf } from "../../gui/src/lib/code-metrics";
 import { applyOp } from "../../src/server/timeline";
 
 const source = (file: string) => readFileSync(new URL(`../../gui/src/components/${file}.tsx`, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
@@ -33,6 +35,9 @@ const row = (root: Node, id: string) => {
 };
 const liveLineOf = (root: Node) => all(root).find((n) => has(n, "live-line"));
 
+/** The turns a TurnView asked for whole (loadTurn: one sent with its work folded). */
+const turnLoads: string[] = [];
+
 /** `busy` false: a turn left running (no live line), whose calls under way are rows like the others. */
 function setup(blocks: any[], expanded = true, agents: any[] = [], session?: string, busy = true) {
     const [view, setView] = createStore<any>({ state: { id: "session", busy, interactions: [], shells: [] }, turns: [{ id: "turn", status: "running", startedAt: 1000, blocks }], agents });
@@ -42,16 +47,16 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     const stops: [string, string[]][] = [];
     const icon = () => { icons++; return node("icon"); };
     const scope = {
-        ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...commandRow, ...agentMarks, ...turnPlaces, backgroundOf, app: {}, RenderBoundary: boundary(), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
+        ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...commandRow, ...agentMarks, ...turnPlaces, ...cards, backgroundOf, app: {}, RenderBoundary: boundary(), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
         // The session the rows are in: its background tasks, and Stop on one (recorded).
-        handleFor: () => ({ view }), stopBackground: (id: string, ids: string[]) => { stops.push([id, ids]); }, now: clock, motionMs: () => 0, prefs: { expandActivity: expanded, showThinking: true }, findReveal: reveal,
+        handleFor: () => ({ view }), loadTurn: (_h: unknown, id: string) => { turnLoads.push(id); return Promise.resolve(); }, stopBackground: (id: string, ids: string[]) => { stops.push([id, ids]); }, now: clock, motionMs: () => 0, prefs: { expandActivity: expanded, showThinking: true }, findReveal: reveal,
         CodeBlock: (p: any) => { const n = node("code"); solid.createRenderEffect(() => n.text = p.code); return n; },
         DiffView: (p: any) => { const n = node("diff"); solid.createRenderEffect(() => n.text = `diff ${p.diff.path}`); return n; },
         Counts: (p: { added?: number; removed?: number }) => { const n = node("counts"); solid.createRenderEffect(() => n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" ")); return n; },
         Markdown: () => node("markdown"), Spinner: icon,
         // What a Copy would copy, read when it's pressed.
         CopyButton: (p: any) => { const n = icon(); n.props.label = p.label; n.props.copy = p.text; return n; }, openReview: () => {}, openInEditor: () => {},
-        ...Object.fromEntries(["AlertTriangle", "Bot", "Check", "ChevronDown", "ChevronRight", "ClipboardList", "FileDiff", "FilePen", "FilePlus2", "FileText", "FolderTree", "Globe", "Hand", "ListChecks", "MessageCircleQuestion", "Plug", "Radar", "Search", "ShieldCheck", "SquareArrowOutUpRight", "SquareTerminal", "Wrench", "X", "Brain"].map((name) => [name, icon])),
+        ...Object.fromEntries(["AlertTriangle", "Bot", "Check", "ChevronDown", "ChevronRight", "ClipboardList", "FileDiff", "FilePen", "FilePlus2", "FileText", "FolderTree", "Globe", "Hand", "ListChecks", "MessageCircleQuestion", "Plug", "Radar", "Search", "ShieldCheck", "SquareArrowOutUpRight", "SquareTerminal", "Wrench", "X", "Brain", "Ban", "ExternalLink"].map((name) => [name, icon])),
     };
     // One copy of the module, as the app has: its components share its state (the command cards' folds).
     // The live line opens a running command into the rows' block and folds (a historical source may have neither).
@@ -117,7 +122,7 @@ test("a call under way is the live line's; done, it's a row of its own, the same
         expect(row(h.root, "b")).toBeUndefined();
         // One line over the rows, the run's (the turn's "Worked for" folds them all once it ends).
         expect(all(h.root).filter((n) => n.tag === "button" && has(n, "run-h"))).toHaveLength(1);
-        all(first).find((n) => n.tag === "button" && has(n, "tool-line"))!.props.onClick();
+        all(first).find((n) => n.props.role === "button" && has(n, "tool-line"))!.props.onClick();
         const detail = all(first).find((n) => has(n, "tool-detail"));
         expect(detail).toBeDefined();
         h.op({ op: "block.patch", blockId: "b", patch: { status: "ok" } });
@@ -269,7 +274,7 @@ test("thinking lookahead stays linear", () => {
     const blocks = new Proxy([tool("a"), ...Array.from({ length: n }, (_, i) => ({ t: "thinking", id: `t${i}`, text: "thought" })), tool("b")], {
         get(target, key, receiver) { if (/^\d+$/.test(String(key))) accesses++; return Reflect.get(target, key, receiver); },
     });
-    const group = component(activity, "groupBlocks", {});
+    const group = component(activity, "groupBlocks", { ...cards });
     const result = group(blocks);
     expect(result).toHaveLength(1);
     expect(result[0].steps).toHaveLength(n + 2);
@@ -296,7 +301,7 @@ test("streaming Markdown retains code host, highlights finished lines at a bound
     let mounts = 0, highlights = 0, trailed = 0;
     const highlighted: string[] = [];
     const Code = component(source("blocks/CodeBlock"), "CodeBlock", {
-        RenderBoundary: boundary(), CopyButton: () => node("copy"), trailBlock: () => trailed++,
+        RenderBoundary: boundary(), CopyButton: () => node("copy"), trailBlock: () => trailed++, linesOf,
         highlight: async (code: string) => { highlights++; highlighted.push(code); return "highlighted"; },
         highlightMore: async (_writing: number, lines: string) => { highlights++; highlighted.push(lines); return "highlighted\n"; },
         newWriting: () => 1, endWriting() {}, growing: (el: Node) => (html: string) => { el.props.innerHTML = html; },
@@ -304,7 +309,7 @@ test("streaming Markdown retains code host, highlights finished lines at a bound
     // The DOM side (lib/stream-dom.ts) is a browser's: here a block just records what it was given.
     const painted: { html: string; live: boolean }[] = [];
     const Markdown = component(source("blocks/Markdown"), "Markdown", {
-        RenderBoundary: boundary(), MarkdownRenderer, createReveal, DrawnAgain,
+        RenderBoundary: boundary(), MarkdownRenderer, createReveal, DrawnAgain, BuiltFromEnd,
         paint: (el: Node, html: string, live: boolean) => { el.props.innerHTML = html; painted.push({ html, live }); },
         CodeBlock: (p: any) => { mounts++; return Code(p); },
     });
@@ -401,6 +406,24 @@ test("a group's sub-agents card follows its rows", () => {
     } finally { h.dispose(); }
 });
 
+test("several sub-agents are a row like a call's: icon, what they did, only what that doesn't say, how long", () => {
+    const run = (id: string, status: string, endedAt?: number) => ({ id, status, startedAt: 1000, endedAt, blocks: [] });
+    const h = setup([{ ...tool("x", "ok"), agent: true }, { ...tool("y", "ok"), agent: true }], true, [run("x", "done", 3000), run("y", "done", 2000)]);
+    try {
+        const head = () => all(h.root).find((n) => has(n, "ag-head"))!;
+        // The parts a call's row has, so each sits where theirs do (remix-conversation.css .agent-row).
+        expect(has(head(), "tool-line")).toBe(true);
+        expect(["tool-icon", "tool-verb", "tool-meta"].map((c) => all(head()).some((n) => has(n, c)))).toEqual([true, true, true]);
+        expect(text(head())).toBe("Ran 2 sub-agents 2s");
+        h.setView("agents", 1, { status: "running", endedAt: undefined });
+        expect(text(head())).toBe("Running 2 sub-agents 1 done · 1s");
+        h.setView("agents", 1, { status: "waiting" });
+        expect(text(head())).toBe("Running 2 sub-agents 1 needs you · 1 done · 1s");
+        h.setView("agents", 1, { status: "failed", endedAt: 2000 });
+        expect(text(head())).toBe("Ran 2 sub-agents 1 failed · 2s");
+    } finally { h.dispose(); }
+});
+
 test("commands and edits are cards of their own, kept through output, completion and the next call", async () => {
     const h = setup([tool("read", "ok"), command("cmd")], false);
     try {
@@ -457,11 +480,14 @@ test("commands and edits are cards of their own, kept through output, completion
         expect(row(h.root, "cmd")).toBe(card);
         const edit = row(h.root, "edit");
         expect(has(edit, "edit-card")).toBe(true);
-        expect(text(edit)).toContain("diff src/a.ts");
-        // Folding the card hides the change; the header stays. The header is the toggle, as a command's is.
+        // Folded until opened, as a command's row is (Settings' Expand tool activity is off): the header says what changed.
         const header = all(edit).find((n) => has(n, "tcard-h"))!;
         expect(header.props.role).toBe("button");
-        expect(header.props["aria-expanded"]).toBe(true);
+        expect(header.props["aria-expanded"]).toBe(false);
+        expect(text(edit)).not.toContain("diff src/a.ts");
+        // The header is the toggle, as a command's is: it opens the change, and folds it again.
+        header.props.onClick();
+        expect(text(edit)).toContain("diff src/a.ts");
         header.props.onClick();
         expect(text(edit)).not.toContain("diff src/a.ts");
         expect(text(edit)).toContain("+2");
@@ -665,7 +691,7 @@ test("a command running in the background says so, with Stop for its task; finis
     try {
         h.setView("state", "backgroundTasks", [{ id: "bash_1", provider: "cavvy", kind: "shell", label: "npm run dev", toolUseId: "bg", startedAt: 1000, status: "running", stoppable: true }]);
         const card = row(h.root, "bg");
-        expect(has(card, "bg")).toBe(true);
+        expect(has(card, "in-bg")).toBe(true);
         expect(text(head(card))).toContain("In the background");
         // Its tag doesn't repeat the command as a tooltip.
         expect(all(card).some((n) => typeof n.props.title === "string" && n.props.title.includes("npm run dev"))).toBe(false);
@@ -685,7 +711,7 @@ test("a command running in the background says so, with Stop for its task; finis
         head(card).props.onClick();
         // Cleared from the session's list: it says only where it was started.
         h.setView("state", "backgroundTasks", []);
-        expect(has(card, "bg")).toBe(false);
+        expect(has(card, "in-bg")).toBe(false);
         expect(text(head(card))).toContain("Started in the background");
         // A Cavvy shell isn't linked to its call: its result names it, and its summary isn't said twice.
         h.op({ op: "block", block: { ...finished("shell", "ok", "Started background shell bash_2 (pid 7)."), summary: "Running in background as bash_2", input: { command: "tail -f log", run_in_background: true } } });
@@ -766,4 +792,43 @@ test("with tool activity set to open, a command card starts open", () => {
         expect(head(row(h.root, "cmd")).props["aria-expanded"]).toBe(true);
         expect(text(row(h.root, "cmd"))).toContain("kiwi output");
     } finally { h.dispose(); }
+});
+
+test("a turn sent with its work folded shows its rows as it's opened, asks for it whole, and fills them in as it comes", () => {
+    turnLoads.length = 0;
+    const h = setup([command("c", "ok")], false, [], undefined, false);
+    try {
+        h.setView(produce((v: any) => Object.assign(v.turns[0], { status: "done", endedAt: 9000, folded: true })));
+        const worked = () => all(h.root).find((n) => n.tag === "button" && has(n, "worked"))!;
+        const work = () => all(h.root).find((n) => has(n, "wseg"));
+        // Folded: "Worked for", nothing asked for.
+        expect(worked().props["aria-expanded"]).toBe(false);
+        expect(turnLoads).toEqual([]);
+        // Opened: asked for, and its rows drawn at once (not a moment of nothing under "Worked for").
+        worked().props.onClick({ currentTarget: worked() });
+        expect(worked().props["aria-expanded"]).toBe(true);
+        expect(turnLoads).toEqual(["turn"]);
+        expect(work()).toBeDefined();
+        const drawnRow = row(h.root, "c");
+        // Whole: the same row, filled in.
+        h.setView(produce((v: any) => { v.turns[0].blocks = [{ ...command("c", "ok"), output: "all done" }]; delete v.turns[0].folded; }));
+        expect(row(h.root, "c")).toBe(drawnRow);
+        expect(turnLoads).toEqual(["turn"]);
+    } finally {
+        h.dispose();
+    }
+});
+
+test("a turn sent whole isn't asked for again as its work is opened", () => {
+    turnLoads.length = 0;
+    const h = setup([command("c", "ok")], false, [], undefined, false);
+    try {
+        h.setView(produce((v: any) => Object.assign(v.turns[0], { status: "done", endedAt: 9000 })));
+        const worked = () => all(h.root).find((n) => n.tag === "button" && has(n, "worked"))!;
+        worked().props.onClick({ currentTarget: worked() });
+        expect(all(h.root).some((n) => has(n, "wseg"))).toBe(true);
+        expect(turnLoads).toEqual([]);
+    } finally {
+        h.dispose();
+    }
 });

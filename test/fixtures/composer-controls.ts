@@ -37,9 +37,9 @@ const resolve = (v: any): any => typeof v === "function" ? resolve(v()) : v;
 const renderer = {
     ...solid, effect: solid.createRenderEffect, memo: solid.createMemo,
     createElement(tag: string) {
-        const node: any = { tag, props: {}, style: {}, children: [], selectionStart: 0, selectionEnd: 0, scrollHeight: 30, scrollTop: 0,
+        const node: any = { tag, props: {}, style: {}, children: [], selectionStart: 0, selectionEnd: 0, scrollHeight: 30, top: 0, topReads: 0, get scrollTop() { node.topReads++; return node.top; }, set scrollTop(v: number) { node.top = v; },
             focus() { focused = node; }, matches() { return tag === "textarea"; }, setSelectionRange(start: number, end: number) { this.selectionStart = start; this.selectionEnd = end; },
-            getBoundingClientRect: () => ({ top: 0, bottom: 100 }), closest: () => undefined,
+            getBoundingClientRect: () => ({ top: 0, bottom: 100 }), closest: () => undefined, attributes: new Set<string>(), toggleAttribute(name: string, on: boolean) { if (on) node.attributes.add(name); else node.attributes.delete(name); },
         };
         nodes.push(node);
         return node;
@@ -60,12 +60,18 @@ const runSheet = createRunSheet({
 });
 const replies: ReturnType<typeof Promise.withResolvers<string[]>>[] = [];
 let sends = 0;
+/** Files looked up over a session's own connection (rpcFor): the session asked for, and the one on screen then. */
+const askedFor: [string | undefined, string | undefined][] = [];
 let commandLists = 0;
 let holdCommands = false;
 let holdSend: Promise<void> | undefined;
 const commentStore = createReviewCommentStore(() => undefined);
 const noop = () => undefined;
-const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "InteractionTab", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2"].map((key) => [key, noop]));
+const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
+/** The box as the request card over it sees it (lib/card-answer.ts): the card stands in for the dock. */
+const ComposerBoxContext = solid.createContext<any>();
+let cardBox: any;
+const InteractionTab = () => void (cardBox = solid.useContext(ComposerBoxContext));
 /** What the Steps strip was given: the session it's in and that session's view (StepsTray.tsx decides when it shows). */
 const stepsTrays: { sessionId: string; view: any }[] = [];
 const StepsTray = (p: { sessionId: string; view: any }) => void stepsTrays.push(p);
@@ -89,20 +95,24 @@ const [homeCwd, setHomeCwd] = solid.createSignal("/workspace");
 const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [] };
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
-const deps = { ...solid, ...components, StepsTray, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
+const deps = { ...solid, ...components, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
     comparePicks, setComparePicks, startRun: runSheet.startRun,
     splitComments, takesComments, withComments, plural, setReview: noop,
     aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),
-    createLifetimeGuard: () => (fn: any) => fn, wasDeleted: () => false,
+    createLifetimeGuard: () => (fn: any) => fn, wasDeleted: () => false, showSending: () => () => undefined,
     fitComposerBar: () => noop,
     app: appState,
     handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack }) : undefined,
     contextCardOpen: () => false, setContextCardOpen: noop, contextView: () => ({ ring: false }),
-    usePane: () => ({ focused: () => true, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
+    usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd: () => undefined, setComposerAdd: () => {}, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
     setModelPickerOpen: noop, setModePickerOpen: noop, blockedBy: () => false,
     readAttachment: async (f: { name: string }) => ({ kind: "image", name: f.name, size: 3, mediaType: "image/png", data: "cG5n" }),
     prefs: { enterSends: true }, mod: "⌘", isMod: (e: any) => e.metaKey, interrupt: () => void interrupts++, far: {},
     send: async (text: string, attachments: unknown[], opts: { accepted: (id: string) => void; followUp?: string }) => { sends++; sent.push({ text, followUp: opts.followUp }); sentAttachments.push(attachments); if (holdSend) await holdSend; opts.accepted(session()); return true; }, toast: noop, reportError: noop,
+    // A session of another machine asks over its own connection (state/app.ts rpcFor): here, all are this one, and
+    // which asked through it is noted.
+    get rpcFor() { return (sessionId?: string) => ({ call: (method: string, params: unknown) => (askedFor.push([sessionId, session()]), this.rpc.call(method, params)) }); },
+    connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
     rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
     window: { innerHeight: 800, matchMedia: () => ({ matches: narrow }) },
     document: { get activeElement() { return focused; }, querySelector: () => modal ? {} : undefined, documentElement: { getBoundingClientRect: () => ({ top: 0, bottom: 800 }) } },
@@ -117,6 +127,16 @@ const input = (text: string) => { ta.selectionStart = text.length; ta.selectionE
 const key = (key: string, extra = {}) => { const event = { key, isComposing: false, keyCode: 0, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {}, ...extra }; ta.props.onKeyDown(event); return event; };
 tick();
 assert.equal(focused, ta);
+// Its top is faded only while it's scrolled (composer.css: [data-scrolled]); where it's scrolled to isn't read as it
+// mounts, when that would lay the page out.
+assert.equal(ta.topReads, 0);
+assert.equal(ta.attributes.has("data-scrolled"), false);
+ta.scrollTop = 12;
+ta.props.onScroll();
+assert.equal(ta.attributes.has("data-scrolled"), true);
+ta.scrollTop = 0;
+ta.props.onScroll();
+assert.equal(ta.attributes.has("data-scrolled"), false);
 // The Steps strip goes in the composer's stack, with this session's view.
 assert.equal(stepsTrays.length, 1);
 assert.equal(stepsTrays[0]!.sessionId, "a");
@@ -230,23 +250,23 @@ assert.equal(ta.props.value, "");
 {
     // A long draft stops at its modest height and scrolls (composer.css): the expand button shows. It, or Mod+Shift+E,
     // opens it large (here, as far down the page as there's room) and closes it again; sending closes it.
-    const root = nodes.find((n) => typeof n.props.class === "string" && n.props.class.startsWith("composer "));
+    const root = nodes.find((n) => typeof n.props.class === "string" && n.props.class.startsWith("composer-root "));
     const cls = () => String(root.props.class).split(/\s+/);
-    const expandButtons = () => nodes.filter((n) => n.props.class === "cb c-expand").length;
+    const expandButtons = () => nodes.filter((n) => n.props.class === "icon-btn icon-btn-sm composer-expand").length;
     Object.assign(ta, { scrollHeight: 400, clientHeight: 154, offsetHeight: 154 });
     input("a long draft");
     tick();
     assert.ok(cls().includes("expandable"), "past the modest height the expand button shows");
     assert.ok(!cls().includes("expanded"));
     assert.equal(expandButtons(), 1);
-    assert.match(nodes.findLast((n) => n.props.class === "cb c-expand").props.title, /^Expand \(/, "its tooltip names its key");
+    assert.match(nodes.findLast((n) => n.props.class === "icon-btn icon-btn-sm composer-expand").props.title, /^Expand \(/, "its tooltip names its key");
     const glidesBefore = dockGlides;
     assert.equal(key("E", { ...MOD, shiftKey: true, code: "KeyE" }).prevented, true);
     assert.ok(cls().includes("expanded"));
     assert.equal(ta.style.height, "830px", "from 154px down to 24px above the page's foot (800px), less what's under the text");
     assert.equal(dockGlides, glidesBefore + 1, "the conversation glides with the dock");
     assert.equal(focused, ta);
-    nodes.findLast((n) => n.props.class === "cb c-expand").props.onClick();
+    nodes.findLast((n) => n.props.class === "icon-btn icon-btn-sm composer-expand").props.onClick();
     assert.ok(!cls().includes("expanded"), "the button closes it");
     assert.ok(cls().includes("expandable"));
     key("E", { ...MOD, shiftKey: true, code: "KeyE" });
@@ -282,7 +302,7 @@ assert.equal(ta.props.value, "");
     tick();
     assert.equal(ta.props.value, "the next long draft", "the newer draft stays");
     assert.ok(cls().includes("expanded"), "and stays open large");
-    nodes.findLast((n) => n.props.class === "cb c-expand").props.onClick();
+    nodes.findLast((n) => n.props.class === "icon-btn icon-btn-sm composer-expand").props.onClick();
     Object.assign(ta, { scrollHeight: 30, clientHeight: 44 });
     input("");
     tick();
@@ -394,7 +414,7 @@ for (const state of ["checking", "waiting", "active"]) {
     assert.equal(key("Escape").prevented, true);
 }
 assert.equal(interrupts, stopsBefore + 3);
-const stop = nodes.findLast((n) => n.props.class === "send stop");
+const stop = nodes.findLast((n) => n.props.class === "send-btn send-stop");
 assert.equal(stop?.props["aria-label"], "Pause the goal");
 assert.ok(renderedText.includes("Pause the goal"), "its hint says so, with the key");
 for (const g of [{ state: "paused", judge: "model" }, { state: "active", judge: "native" }]) {
@@ -425,6 +445,11 @@ setSession(undefined);
     input("@READ");
     await Bun.sleep(80);
     assert.deepEqual(calls.slice(before).map((c) => [c.method, c.params]), [["fs.mentions", { cwd: "/workspace", query: "READ" }]]);
+    // Over the session's own connection: its machine's files, when it's another machine's.
+    assert.ok(askedFor.length > 0, "fs.mentions asked over rpcFor");
+    // Each over the connection of the session on screen, sessions' and Home's alike.
+    assert.ok(askedFor.some(([, on]) => on !== undefined), "asked in a session");
+    for (const [asked, on] of askedFor) assert.equal(asked, on, "over the connection of the session on screen");
     replies.at(-1)!.resolve(["README.md"]);
     await Bun.sleep(0);
     assert.equal(ta.props["aria-expanded"], true);
@@ -516,16 +541,22 @@ assert.equal(list.scrollTop, 20);
     ta.props.onPaste({ clipboardData: { files: [{ name: "one.png" }, { name: "two.png" }, { name: "three.png" }], getData: () => "" }, preventDefault: () => { pastePrevented = true; } });
     await Bun.sleep(0);
     assert.ok(pastePrevented);
-    const warnings = () => nodes.filter((n) => n.props.class === "cm-desc cm-warn truncate").length;
+    const warnings = () => nodes.filter((n) => n.props.class === "suggest-desc warn").length;
     const warned = warnings();
     input("/");
     assert.equal(ta.props["aria-expanded"], true, "the / menu opens with images attached");
     assert.ok(nodes.some((n) => n.props.role === "option" && n.props["aria-selected"]));
     assert.equal(warnings(), warned + 1, "/compact says it doesn't take attachments");
+    // Picked from part of its name, it's filled in and waits for what follows it; Enter again sends it.
+    const before = sent.length;
     input("/hel");
     key("Enter");
     await Bun.sleep(0);
-    assert.equal(sent.at(-1)!.text, "/help");
+    assert.equal(ta.props.value, "/help ");
+    assert.equal(sent.length, before, "picking a command doesn't send it");
+    key("Enter");
+    await Bun.sleep(0);
+    assert.equal(sent.at(-1)!.text.trim(), "/help");
     assert.deepEqual((sentAttachments.at(-1) as { name: string }[]).map((a) => a.name), ["one.png", "two.png", "three.png"], "the command goes with the images");
     assert.equal(ta.props.value, "");
 }
@@ -554,6 +585,46 @@ assert.equal(list.scrollTop, 20);
     assert.equal(ta.props.value, "left one", "the sent prompt cleared, then the steer");
     input("");
     tick();
+}
+// A card that takes the box's words (a question's own answer): Enter answers it, not the agent, and the box clears.
+{
+    input("half a prompt");
+    setAsks([{ kind: "question", id: "q1" }]);
+    await Bun.sleep(0);
+    assert.ok(cardBox, "the card gets the box");
+    const answered: string[] = [];
+    const offer = (id: string) => cardBox.offer({ id, placeholder: "Type your own answer…", send: "Answer", attach: false, answer: async (t: string) => (answered.push(t), true) });
+    let end = offer("q1");
+    assert.equal(ta.props.placeholder, "Type your own answer…");
+    assert.equal(ta.props.value, "", "an unfinished prompt waits under the card's answer");
+    // A review comment waiting for the next message is no answer: an empty box sends nothing.
+    commentStore.add("c", { id: "pending", path: "a.ts", start: { side: "new", line: 1 }, end: { side: "new", line: 1 }, text: "Later", snippet: "@@ -1,1 +1,1 @@\n+x", created: 1 });
+    key("Enter");
+    await Bun.sleep(0);
+    assert.deepEqual(answered, [], "nothing went to the card");
+    const before = sends;
+    input("!green tea");
+    key("Enter");
+    await Bun.sleep(0);
+    assert.deepEqual(answered, ["!green tea"], "a leading ! is part of the answer");
+    assert.equal(sends, before, "nothing went to the agent");
+    assert.equal(ta.props.value, "");
+    // Skipped with words typed: they don't come back for the next card, or as a message.
+    input("for q1 only");
+    setAsks([{ kind: "question", id: "q2" }]);
+    end();
+    end = offer("q2");
+    assert.equal(ta.props.value, "", "the next card starts empty");
+    // A queued message handed back to edit isn't put in the answer: it's in the session's draft, under the card's.
+    setHandedBack({ text: "queued one" });
+    await Bun.sleep(0);
+    assert.equal(ta.props.value, "", "not in the card's answer");
+    // Gone, the box sends to the agent again, with the prompt as it was.
+    end();
+    setAsks([]);
+    assert.notEqual(ta.props.placeholder, "Type your own answer…");
+    assert.equal(ta.props.value, "queued one\nhalf a prompt", "the prompt as it was, with the handed-back message");
+    input("");
 }
 // Home switches folders without replacing its draft or waiting for commands.list.
 setSession(undefined);

@@ -122,9 +122,9 @@ import { frameDrag } from "../gui/src/lib/drag";
 import { terminalFontSize } from "../gui/src/lib/text-size";
 import { fakeFrames } from "./helpers/frames";
 
-function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string; saved?: SavedTabs; script?: SavedTabs["tabs"][number]["script"]; fresh?: boolean; login?: { provider: string; accountId: string; name: string }; cwd?: string; terminalKey?: (e: KeyboardEvent) => string; setPrefs?: (key: string, value: unknown) => void; setTerminalDrag?: (h: number | undefined) => void; frames?: ReturnType<typeof fakeFrames>; visible?: boolean; panelHold?: () => unknown } = {}) {
+function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string; saved?: SavedTabs; script?: SavedTabs["tabs"][number]["script"]; fresh?: boolean; login?: { provider: string; accountId: string; name: string }; cwd?: string; terminalKey?: (e: KeyboardEvent) => string; quitsApp?: (e: KeyboardEvent) => boolean; setPrefs?: (key: string, value: unknown) => void; setTerminalDrag?: (h: number | undefined) => void; frames?: ReturnType<typeof fakeFrames>; visible?: boolean; panelHold?: () => unknown; props?: Record<string, unknown>; open?: boolean } = {}) {
     const [conn, setConn] = solid.createSignal(opts.conn ?? "open");
-    const [panelOpen, setPanelOpen] = solid.createSignal(false);
+    const [panelOpen, setPanelOpen] = solid.createSignal(opts.open ?? false);
     const calls: { method: string; params: any; resolve: (v: any) => void; reject: (e: any) => void }[] = [];
     const events = new Set<(e: any) => void>();
     const states = new Set<(s: any) => void>();
@@ -132,6 +132,8 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
     const terminals: Emulator[] = [];
     const closed: string[] = [];
     const saved: SavedTabs[] = [];
+    /** The machine each save was kept under (lib/terminal.ts tabsKey's `at`). */
+    const savedAt: (string | undefined)[] = [];
     /** What the fit addon fits the screen to (its container's size, in cells), its ResizeObservers, and the frames asked for. */
     const fitted = { cols: 80, rows: 24 };
     const resizes = new Set<() => void>();
@@ -142,7 +144,7 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
         writes: { data: string; done?: () => void }[] = [];
         constructor() { terminals.push(this); }
         keyHandler?: (e: KeyboardEvent) => boolean;
-        loadAddon() {} open() {} focus() {} dispose() {} attachCustomKeyEventHandler(fn: (e: KeyboardEvent) => boolean) { this.keyHandler = fn; }
+        loadAddon() {} open() {} focus() {} dispose() {} registerLinkProvider() { return { dispose() {} }; } hasSelection() { return false; } attachCustomKeyEventHandler(fn: (e: KeyboardEvent) => boolean) { this.keyHandler = fn; }
         onData(fn: (data: string) => void) { this.input = fn; return { dispose() {} }; }
         write(data: string, done?: () => void) { this.writes.push({ data, done }); }
         drain() { for (const w of this.writes.splice(0)) { if (w.data.includes("QUERY")) this.input("\x1b[?1;2c"); w.done?.(); } }
@@ -167,17 +169,20 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
         setProp(node: any, key: string, value: any) { node.props[key] = value; },
         insert(_node: any, value: any) { solid.createRenderEffect(() => resolve(value)); },
     };
-    const source = readFileSync(new URL("../gui/src/components/TerminalPanel.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
+    // The panel, its screen (a chunk of its own, lazy there: here as it is) and what they share, as one source.
+    const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+    let source = [read("../gui/src/lib/terminal-tabs.ts"), read("../gui/src/components/TerminalScreen.tsx"), read("../gui/src/components/TerminalPanel.tsx")].join("\n");
+    source = source.replace(/^import .*;\r?\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "").replace(/^const TerminalScreen = lazy\([\s\S]*?^\}\);\r?\n/m, "");
     const compiled = transformSync(source, { filename: "TerminalPanel.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
     const noop = () => ({});
     const deps = {
-        renderer, ...solid, rpc, app: { get conn() { return conn(); } }, RpcError, EarlyInput, TerminalClosures, terminalInputChunks, isTerminalReply,
-        loadTabs: () => opts.saved ?? { tabs: [], next: 1, open: false }, restoreTabs, saveTabs: (value: SavedTabs) => saved.push(value),
+        renderer, ...solid, rpc, app: { get conn() { return conn(); } }, connOn: () => conn(), machine: undefined, setTerminalLogin() {}, RpcError, EarlyInput, TerminalClosures, terminalInputChunks, isTerminalReply,
+        loadTabs: () => opts.saved ?? { tabs: [], next: 1, open: false }, restoreTabs, saveTabs: (value: SavedTabs, at?: string) => (saved.push(value), savedAt.push(at)),
         terminalOpen: panelOpen, setTerminalOpen: setPanelOpen, terminalActions: {}, prefs: { terminalHeight: 200, fontSize: 14 }, terminalFontSize, setPrefs: opts.setPrefs ?? (() => {}),
         setTerminalDrag: opts.setTerminalDrag ?? (() => {}), frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames: opts.frames ?? fakeFrames() }),
-        basename: (v: string) => v, tildify: (v: string) => v, withShortcut: (label: string) => label, terminalKey: opts.terminalKey ?? (() => "shell"), toast() {}, reportError() {}, refreshProviders() {}, setSettingsTab() {}, setupObscured: () => false, trustRequest: () => undefined,
-        Play: noop, Plus: noop, RotateCw: noop, TerminalIcon: noop, X: noop, ChevronDown: noop, Maximize2: noop, Minimize2: noop,
+        basename: (v: string) => v, tildify: (v: string) => v, withShortcut: (label: string) => label, terminalKey: opts.terminalKey ?? (() => "shell"), quitsApp: opts.quitsApp ?? (() => false), toast() {}, reportError() {}, refreshProviders() {}, setSettingsTab() {}, setupObscured: () => false, trustRequest: () => undefined,
+        Play: noop, Plus: noop, RotateCw: noop, TerminalIcon: noop, X: noop, ChevronDown: noop, PanelBottomClose: noop, KeyRound: noop, Maximize2: noop, Minimize2: noop,
         terminalMax: () => false, setTerminalMax() {}, setTerminalShown() {}, shellLayout: () => ({ terminal: { most: 560 } }), panelHold: opts.panelHold ?? (() => undefined), Terminal: Emulator,
         FitAddon: class { fit() { const t = terminals.at(-1)!; t.cols = fitted.cols; t.rows = fitted.rows; } },
         ResizeObserver: class { constructor(private cb: () => void) {} observe() { resizes.add(this.cb); } disconnect() { resizes.delete(this.cb); } }, MutationObserver: class { observe() {} disconnect() {} },
@@ -185,18 +190,23 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
         requestAnimationFrame: (fn: () => void) => frameQueue.push(fn), cancelAnimationFrame() {}, isMod: () => false, copyText() {},
         // Whose the keyboard is (lib/terminal-keys.ts, tested in gui-terminal-keys.test.ts): here the terminal always takes it.
         terminalAsked() {}, terminalTakesKeys: () => true, terminalUsed() {},
+        // Links and the context menu (tested in gui-terminal-links.test.ts): not what's tested here.
+        Menu: noop, MessageSquarePlus: noop, Copy: noop, ClipboardPaste: noop, TextSelect: noop, Eraser: noop, linkProvider: () => ({}), isLocalUrl: () => false,
+        awayMachine: () => undefined, handleFor: () => undefined, openInEditor() {}, adoptBrowserState() {}, browserState: () => undefined, loadBrowserState: async () => {}, showBrowser() {},
+        setComposerAdd() {}, mod: "Ctrl", openExternal() {}, isLongPaste: () => false, pastedText() {},
     };
-    const component = new Function(...Object.keys(deps), `${js}; return ${name};`)(...Object.values(deps));
+    const component = new Function(...Object.keys(deps), `${js}; return Object.assign(${name}, { early: terminalOpenedEarly });`)(...Object.values(deps));
     let dispose!: () => void;
     solid.createRoot((d: () => void) => {
         dispose = d;
-        component(name === "TerminalPanel" ? { cwd: opts.cwd ?? "/p" } : {
+        // Props as given, getters too (a prop that changes).
+        component(name === "TerminalPanel" ? Object.defineProperties({ cwd: opts.cwd ?? "/p" }, Object.getOwnPropertyDescriptors(opts.props ?? {})) : {
             tab: { id: "tab", terminal: "shell", cwd: "/p", number: 1, attach: !opts.fresh, script: opts.script, login: opts.login }, visible: !!opts.visible,
             onClose: (id: string) => closed.push(id),
             onRestart: async (_next: string, previous?: string) => { if (previous) await rpc.call("terminal.close", { id: previous }); },
         });
     });
-    return { calls, terminals, nodes, closed, saved, dispose, setPanelOpen, fitted,
+    return { calls, terminals, nodes, closed, saved, savedAt, dispose, setPanelOpen, fitted, early: component.early as (opened?: boolean) => void,
         /** The screen's container changing size, and the next frame. */
         resized() { for (const fn of resizes) fn(); },
         frame() { for (const fn of frameQueue.splice(0)) fn(); },
@@ -212,7 +222,7 @@ test("dragging the terminal's edge shows its height once a frame, within its bou
     const shown: (number | undefined)[] = [];
     const m = mounted("TerminalPanel", { setPrefs: (key, value) => saved.push([key, value]), setTerminalDrag: (h) => shown.push(h), frames });
     try {
-        const handle = m.nodes.find((n) => n.props.class === "terminal-resize")!;
+        const handle = m.nodes.find((n) => n.props.class === "terminal-resizer")!;
         const listeners: Record<string, ((e: any) => void) | undefined> = {};
         const target = { setPointerCapture() {}, addEventListener: (type: string, fn: any) => (listeners[type] = fn), removeEventListener: (type: string, fn: any) => listeners[type] === fn && delete listeners[type] };
         // From 260 (the panel's height when it has none to measure).
@@ -248,6 +258,62 @@ test("real panel waits for a connection and retries interrupted reconciliation",
         m.calls[1]!.resolve([{ id: "server-shell", cwd: "/p", script: { id: "dev", name: "Dev" } }]); await tick();
         expect(m.calls.map((c) => c.method)).toEqual(["terminal.list", "terminal.list", "terminal.attach"]);
         expect(m.saved.at(-1)?.tabs[0]?.script?.name).toBe("Dev");
+    } finally { m.dispose(); }
+});
+
+test("another machine's panel opens its shells over that machine's connection and keeps its tabs under it; one not in view opens none", async () => {
+    // The connection to the other machine: what's asked of it, answered at once.
+    const there: { method: string; params: any }[] = [];
+    const link = {
+        state: "open",
+        call(method: string, params: any) { there.push({ method, params }); return Promise.resolve(method === "terminal.list" ? [] : null); },
+        onEvent: () => () => {}, onState: () => () => {},
+    };
+    const m = mounted("TerminalPanel", { saved: { tabs: [], next: 1, open: false }, props: { on: "box", link, current: true } });
+    try {
+        await tick(); await tick();
+        m.setPanelOpen(true); await tick(); await tick();
+        expect(there.map((c) => c.method)).toEqual(["terminal.list", "terminal.open"]);
+        expect(there[1]!.params.cwd).toBe("/p");
+        // Nothing went to the window's own machine, and the tabs are kept under the other one.
+        expect(m.calls).toEqual([]);
+        expect(new Set(m.savedAt)).toEqual(new Set(["box"]));
+    } finally { m.dispose(); }
+    // The same panel while a session of another machine is in view: it lists its own shells, and opens none.
+    there.length = 0;
+    const hidden = mounted("TerminalPanel", { saved: { tabs: [], next: 1, open: false }, props: { on: "box", link, current: false } });
+    try {
+        await tick(); await tick();
+        hidden.setPanelOpen(true); await tick(); await tick();
+        expect(there.map((c) => c.method)).toEqual(["terminal.list"]);
+    } finally { hidden.dispose(); }
+    // Open already as it loads (this computer's tabs, back after a reload): no shell till the user opens the panel.
+    there.length = 0;
+    const late = mounted("TerminalPanel", { open: true, saved: { tabs: [], next: 1, open: false }, props: { on: "box", link, current: true } });
+    try {
+        await tick(); await tick();
+        expect(there.map((c) => c.method)).toEqual(["terminal.list"]);
+        late.setPanelOpen(false); late.setPanelOpen(true); await tick(); await tick();
+        expect(there.map((c) => c.method)).toEqual(["terminal.list", "terminal.open"]);
+    } finally { late.dispose(); }
+});
+
+test("opened while the session in view is still connecting: its machine's panel starts a shell once it's that one", async () => {
+    const there: string[] = [];
+    const link = { state: "open", call(method: string) { there.push(method); return Promise.resolve(method === "terminal.list" ? [] : null); }, onEvent: () => () => {}, onState: () => () => {} };
+    const [current, setCurrent] = solid.createSignal(false);
+    const [hidden, setHidden] = solid.createSignal(true);
+    const m = mounted("TerminalPanel", { saved: { tabs: [], next: 1, open: false }, props: { on: "box", link, get current() { return current(); }, get hidden() { return hidden(); } } });
+    try {
+        await tick(); await tick();
+        // As App.tsx does when the terminal opens with no panel current yet.
+        m.setPanelOpen(true); m.early(); await tick();
+        expect(there).toEqual(["terminal.list"]);
+        // Its session opened under Settings: not till Settings is left.
+        setCurrent(true); await tick(); await tick();
+        expect(there).toEqual(["terminal.list"]);
+        setHidden(false); await tick(); await tick();
+        expect(there).toEqual(["terminal.list", "terminal.open"]);
     } finally { m.dispose(); }
 });
 
@@ -307,7 +373,7 @@ test("real screen reattaches exited shells and waits for close before restarting
         m.connection("reconnecting"); m.connection("open");
         expect(m.calls.filter((c) => c.method === "terminal.attach")).toHaveLength(2);
         m.calls[1]!.resolve({ id: "shell", cwd: "/p", exitCode: 3 }); await tick();
-        const restart = m.nodes.find((n) => n.tag === "button" && n.props.class === "btn secondary sm");
+        const restart = m.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm");
         restart.props.onClick(); await tick();
         m.terminals[0]!.drain();
         expect(m.calls.some((c) => c.method === "terminal.open")).toBe(false);
@@ -359,7 +425,7 @@ test("a running login can explicitly restart for a new prompt after reconnect, c
         const attaching = m.calls.find((c) => c.method === "terminal.attach")!;
         expect(attaching.params).toEqual({ id: "shell" });
         attaching.resolve({ id: "shell", cwd: "/p", login }); await tick();
-        const restart = m.nodes.find((n) => n.tag === "button" && n.props.class === "btn secondary sm");
+        const restart = m.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm");
         expect(restart).toBeDefined();
         restart.props.onClick(); await tick();
         expect(m.calls.filter((c) => c.method === "terminal.open")).toHaveLength(1);
@@ -425,8 +491,49 @@ test("the terminal holds back the first key of a chord for the terminal toggle, 
     }
 });
 
+test("Ctrl+Q in the terminal is left to the app where it's the app's Quit (the desktop app on Linux), and is the shell's elsewhere", async () => {
+    // The menu's Quit runs only for a key the page leaves alone; xterm took Ctrl+Q for the shell, so it never quit.
+    const { quitsApp } = await import("../gui/src/lib/quit-key");
+    const key = (k: string, extra: Partial<KeyboardEvent> = {}) =>
+        ({ type: "keydown", key: k, code: `Key${k.toUpperCase()}`, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, isComposing: false, keyCode: 0, preventDefault() {}, ...extra }) as unknown as KeyboardEvent;
+    const q = key("q", { ctrlKey: true });
+    for (const [on, app] of [[{ os: "linux", desktop: true }, true], [{ os: "macos", desktop: true }, false], [{ os: "windows", desktop: true }, false], [{ os: "linux", desktop: false }, false]] as const) {
+        const m = mounted("TerminalScreen", { quitsApp: (e) => quitsApp(e, on) });
+        try {
+            const handler = m.terminals[0]!.keyHandler!;
+            // false: xterm leaves it alone, so the window's menu has it.
+            expect(handler(q)).toBe(!app);
+            // Ctrl+Shift+Q, Ctrl+Alt+Q and other Ctrl keys are the shell's.
+            expect(handler(key("Q", { ctrlKey: true, shiftKey: true }))).toBe(true);
+            expect(handler(key("q", { ctrlKey: true, altKey: true }))).toBe(true);
+            expect(handler(key("w", { ctrlKey: true }))).toBe(true);
+            expect(handler(key("q"))).toBe(true);
+        } finally { m.dispose(); }
+    }
+    // Where it runs as a browser tab (not the desktop app), Ctrl+Q stays the shell's.
+    expect(quitsApp(q)).toBe(false);
+});
+
 test("a window keeps each machine's terminal tabs apart: back from a server, this computer's are the ones it had", () => {
     expect(tabsKey(undefined)).toBe("cavvy.terminals");
     expect(tabsKey("box")).toBe("cavvy.terminals.box");
     expect(tabsKey("box")).not.toBe(tabsKey("lab"));
+    // In a window on a server, this computer's tabs ("" there, awayMachine's name for it) are kept under its own name,
+    // not the server's.
+    expect(tabsKey("")).toBe("cavvy.terminals");
+});
+
+test("the machines a window keeps terminal tabs for are read back from where they're kept", async () => {
+    const { tabMachines } = await import("../gui/src/lib/terminal");
+    const tabs = JSON.stringify({ tabs: [{ id: "t", cwd: "/p", number: 1, terminal: "t" }], next: 2, open: false });
+    // A machine visited with no tab left (none kept for it) isn't one.
+    const store = new Map<string, string>([["cavvy.terminals", tabs], ["cavvy.terminals.box", tabs], ["cavvy.terminals.lab", JSON.stringify({ tabs: [], next: 1, open: false })], ["cavvy.other", tabs]]);
+    const old = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { get length() { return store.size; }, key: (i: number) => [...store.keys()][i] ?? null, getItem: (k: string) => store.get(k) ?? null } });
+    try {
+        expect(tabMachines().sort()).toEqual(["", "box"]);
+    } finally {
+        if (old) Object.defineProperty(globalThis, "sessionStorage", old);
+        else Reflect.deleteProperty(globalThis, "sessionStorage");
+    }
 });

@@ -1,13 +1,11 @@
 // The diff reader's stacked files (components/ReviewPane): which files have one side (a new or
-// deleted file's diff gets one line-number column, and stays unified side by side), what the view
-// menu offers and calls each view, how tall a file not drawn yet is guessed to be, which file is
-// under the top of the view (its header is the stuck one), and how far the scroll moves to keep
-// what's in view in place when files above it change height.
+// deleted file's diff gets one line-number column, and stays unified side by side), which view it
+// opens on, how tall a file not drawn yet is guessed to be, which file is under the top of the view
+// (its header is the stuck one), and how far the scroll moves to keep what's in view in place when
+// files above it change height. Its view menu is review-menu.ts, loaded with the reader.
 
 import type { DiffHunk, GitFileDiff } from "@shared/protocol";
 import type { ReviewScope } from "../state/changes";
-import type { ReviewPlace } from "./worktree-work";
-import { OTHER_WORKTREE_SCOPES } from "./worktree-work";
 
 /**
  * One side: a new, untracked or deleted file, every line of it that side's. Git's change wins over the
@@ -19,66 +17,30 @@ export function oneSided(f: { status: "added" | "modified" | "deleted"; change?:
     return side !== undefined && f.hunks.every((h) => h.lines.every((l) => l.t === side));
 }
 
-/** The four views, by the names the menu and its button show. What each covers is in docs/git.md. */
-export const VIEWS: Record<Exclude<ReviewScope, "turn">, { label: string }> = {
-    uncommitted: { label: "Uncommitted" },
-    branch: { label: "Branch" },
-    "last-turn": { label: "Last turn" },
-    cavvy: { label: "Cavvy edits" },
-};
-
-/** A recorded turn as git's answer lists it, oldest first. */
-export type RecordedTurn = { id: number; prompt: string; startedAt: number; endedAt?: number };
-
-/** "Uncommitted", …, or "Turn 2": a turn by its place in the session (oldest first, as the list comes). */
-export function viewLabel(scope: ReviewScope, turnId?: number, turns?: readonly RecordedTurn[]): string {
-    if (scope !== "turn") return VIEWS[scope].label;
-    const i = turns?.findIndex((t) => t.id === turnId) ?? -1;
-    return i < 0 ? "Turn" : `Turn ${i + 1}`;
-}
-
-export interface ViewItem {
-    scope: Exclude<ReviewScope, "turn">;
-    label: string;
-    /** A second line when there's something to say: Branch's base ("vs main"), or why it can't be picked. */
-    desc?: string;
-    on: boolean;
-    /** Why it can't be picked here. */
-    disabled?: string;
-}
-
-export interface TurnItem {
-    id: number;
-    label: string;
-    prompt: string;
-    startedAt: number;
-    on: boolean;
-    disabled?: string;
+/**
+ * Whether This session has something to show, as the session's server said on its folder's last answer
+ * (GitChangesInfo.sessionShown); undefined when it hasn't: not yet, or never (an older server, which can't
+ * show it). Another worktree's answers, and failed ones, say nothing of it.
+ */
+export function sessionShownBy(answer: { sessionShown?: boolean; error?: string; worktree?: string } | undefined): boolean | undefined {
+    return answer && answer.worktree === undefined && !answer.error && typeof answer.sessionShown === "boolean" ? answer.sessionShown : undefined;
 }
 
 /**
- * The view menu's Changes and Recorded turns. Another worktree has Git's views only (turns and Cavvy
- * edits are the session's own folder's); outside a Git repository Cavvy edits is all there is. The
- * turn under way (the last, not ended, while the session works) shows its changes once it ends.
+ * A refusal of the "session" scope as an older server gives it (it checks the scope against the ones it knows): the
+ * session's server was rolled back since it said This session has something to show.
  */
-export function viewMenu(o: { place: ReviewPlace; turnId?: number; repo: boolean; reason?: string; turns?: readonly RecordedTurn[]; busy: boolean; branch?: string; base?: string }): { views: ViewItem[]; turns: TurnItem[] } {
-    const away = o.place.worktree !== undefined;
-    const shown: ReviewScope = !o.repo && !away ? "cavvy" : o.place.scope;
-    const views = (Object.keys(VIEWS) as ViewItem["scope"][]).map((scope): ViewItem => {
-        const v = VIEWS[scope];
-        const disabled = away && !OTHER_WORKTREE_SCOPES.has(scope) ? "Only in this session's folder" : !o.repo && !away && scope !== "cavvy" ? (o.reason ?? "Not a Git repository") : undefined;
-        const desc = disabled ?? (scope === "branch" && o.base ? `vs ${o.base}` : undefined);
-        return { scope, label: v.label, ...(desc ? { desc } : {}), on: shown === scope, ...(disabled ? { disabled } : {}) };
-    });
-    const list = !o.repo || away ? [] : (o.turns ?? []);
-    const turns = list
-        .map((t, i): TurnItem => {
-            const running = o.busy && i === list.length - 1 && t.endedAt === undefined;
-            return { id: t.id, label: `Turn ${i + 1}`, prompt: t.prompt, startedAt: t.startedAt, on: shown === "turn" && o.turnId === t.id, ...(running ? { disabled: "Still running" } : {}) };
-        })
-        .reverse();
-    return { views, turns };
+export function refusesScope(e: unknown): boolean {
+    const code = (e as { code?: string } | undefined)?.code;
+    const msg = (e as Error | undefined)?.message ?? "";
+    return code === "invalid" && /unknown changes scope/i.test(msg);
 }
+
+/** The view the diff reader opens on when none is asked for or remembered: This session once it has something to show, else Uncommitted. */
+export const defaultScope = (shown: boolean | undefined): "session" | "uncommitted" => (shown ? "session" : "uncommitted");
+
+/** The view shown for the one picked: This session, until it has something to show (or with a server that can't show it), is Uncommitted. */
+export const shownFor = (scope: ReviewScope, shown: boolean | undefined): ReviewScope => (scope === "session" && !shown ? "uncommitted" : scope);
 
 /**
  * The rows DiffView draws for a file: its lines, and a header for each hunk after the file's top. Hunks still
@@ -86,9 +48,28 @@ export function viewMenu(o: { place: ReviewPlace; turnId?: number; repo: boolean
  * when the list didn't count them: files waiting for theirs aren't all drawn (and fetched) at once.
  */
 export const DEFERRED_ROWS = 24;
-export function stackRows(f: { hunks: Pick<DiffHunk, "oldStart" | "lines">[]; added?: number; removed?: number; deferred?: boolean }): number {
+export function stackRows(f: { hunks: Pick<DiffHunk, "oldStart" | "lines">[]; added?: number; removed?: number; deferred?: boolean; pieces?: unknown[] }): number {
     if (!f.hunks.length) return f.added || f.removed ? (f.added ?? 0) + (f.removed ?? 0) + 6 : f.deferred ? DEFERRED_ROWS : 0;
-    return f.hunks.reduce((n, h, i) => n + h.lines.length + (i > 0 || h.oldStart > 1 ? 1 : 0), 0);
+    // A row for each piece's label too.
+    return f.hunks.reduce((n, h, i) => n + h.lines.length + (i > 0 || h.oldStart > 1 ? 1 : 0), f.pieces?.length ?? 0);
+}
+
+/** What a file's mark says (GitFileDiff.since): the folder no longer has it as the session left it. */
+export const SINCE: Record<NonNullable<GitFileDiff["since"]>, string> = { changed: "Changed since", gone: "Not in folder" };
+
+/**
+ * A file's pieces as diffs of their own (GitFileDiff.pieces), each under its label: its hunks out of the file's (one
+ * piece's after the other), its counts and its note. Undefined for a file drawn as one diff.
+ */
+export function pieceDiffs<T extends { hunks: DiffHunk[]; added: number; removed: number; note?: string; pieces?: GitFileDiff["pieces"] }>(f: T): { label: string; diff: T }[] | undefined {
+    if (!f.pieces?.length) return undefined;
+    let at = 0;
+    return f.pieces.map((p) => {
+        const { pieces: _, note: __, ...rest } = f;
+        const diff = { ...rest, hunks: f.hunks.slice(at, at + p.hunks), added: p.added, removed: p.removed, ...(p.note ? { note: p.note } : {}) } as T;
+        at += p.hunks;
+        return { label: p.label, diff };
+    });
 }
 
 /** Folding animates the file's height; past this many rows it's instant (each frame would lay out every row). */

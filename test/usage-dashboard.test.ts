@@ -6,7 +6,9 @@ const iso = isolate();
 const claude = process.env.CLAUDE_CONFIG_DIR!;
 const codex = process.env.CODEX_HOME!;
 const { usageSummary, usageDays, usageBounds, clearUsageCache } = await import("../src/server/usage");
-const { scanUsage } = await import("../src/server/usage-reader");
+const { scanUsage, resetUsageMemoryCache } = await import("../src/server/usage-reader");
+const { flushUsageCacheWrites } = await import("../src/server/usage-cache");
+const { paths } = await import("../src/config/paths");
 const { UsageJson } = await import("../src/server/usage-json");
 const { saveAgentConfig } = await import("../src/providers/registry");
 const { accountPlace } = await import("../src/providers/accounts");
@@ -450,7 +452,7 @@ test("RPC shape carries totals, all sources, accounts, buckets, 90 days, and unc
     const limits = [{ provider: "codex", accountId: "team", at: now, windows: [{ id: "primary", label: "5-hour", usedPercent: 30, resetsAt: now + 1000 }] }];
     const s = JSON.parse(JSON.stringify(await usageSummary(90, now, limits)));
     expect(s).toMatchObject({ days: 90, interval: "day", accounts: [], buckets: [], limits });
-    expect(s.sources.map((r: any) => r.source)).toEqual(["claude-code", "codex", "api"]);
+    expect(s.sources.map((r: any) => r.source)).toEqual(["claude-code", "codex", "plans", "api"]);
     expect(s.series).toHaveLength(91);
     expect(s.totals.costByType).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, unallocated: 0 });
 });
@@ -519,7 +521,8 @@ async function readerWith(overrides: Record<string, unknown> = {}) {
     const { createHash } = await import("crypto");
     const { paths } = await import("../src/config/paths");
     const { listAccounts } = await import("../src/providers/accounts");
-    const scope = { open, opendir, realpath, stat, join, resolve, createHash, paths, listAccounts, UsageJson, ...overrides };
+    const { loadUsageCache, saveUsageCache, removeUsageCache } = await import("../src/server/usage-cache");
+    const scope = { open, opendir, realpath, stat, join, resolve, createHash, paths, listAccounts, UsageJson, loadUsageCache, saveUsageCache, removeUsageCache, ...overrides };
     const source = readFileSync(new URL("../src/server/usage-reader.ts", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
     return new Function(...Object.keys(scope), `${js}; return { scanUsage, clearUsageCache, usageBounds, cache };`)(...Object.values(scope));
@@ -738,4 +741,146 @@ test("aggregation keeps its deadline after yielding between batches", async () =
         expect(summary.truncated).toContain("Aggregating the sessions took too long");
         expect(summary.totals.cost).toBe(2000);
     } finally { clock.mockRestore(); }
+});
+
+test("Codex's own reviewer has no price to find: its row says so, and the totals aren't marked as missing a price", async () => {
+    const lines = [
+        { timestamp: "2026-10-15T11:00:00Z", type: "session_meta", payload: { id: "review-thread" } },
+        { timestamp: "2026-10-15T11:00:01Z", type: "turn_context", payload: { model: "codex-auto-review", cwd: "/fixture" } },
+        { timestamp: "2026-10-15T12:00:00Z", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 19_000, cached_input_tokens: 5_000, output_tokens: 300 } } } },
+    ];
+    write(join(codex, "sessions/2026/10/15/rollout-review.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    write(join(codex, "sessions/2026/10/15/rollout-current.jsonl"), fixture("codex-current.jsonl"));
+    const s = await usageSummary(1, now);
+    const review = s.rows.find((r) => r.model === "codex-auto-review")!;
+    expect(review).toMatchObject({ unknown: true, unlisted: true, cost: 0 });
+    expect(review.inputTokens + review.cacheReadTokens).toBe(19_000);
+    // The model that is sold is priced, and nothing but the reviewer's own row says a price is missing.
+    expect(s.rows.find((r) => r.model === "gpt-6-astra")).toMatchObject({ unknown: false });
+    expect(s.totals.unknown).toBe(false);
+    expect(s.sources.find((x) => x.source === "codex")!.unknown).toBe(false);
+});
+
+test("persisted usage disk cache avoids re-reading unchanged transcripts across restarts, resumes appends, and ignores corrupt files", async () => {
+    const secret = "super-secret-prompt-text-never-cached";
+    const cavvyFile = write(join(iso.home, "projects/p/a.jsonl"), JSON.stringify({ t: "msg", m: { role: "user", content: secret } }) + "\n" + cavvyLine("anthropic:claude-opus-5-5", 2));
+    const claudeFile = write(join(claude, "projects/p/a.jsonl"), fixture("claude-current.jsonl"));
+    // Pre-context Codex record: tests unmodeled index serialization across restart.
+    const preCtx = JSON.stringify({ timestamp: "2026-10-15T12:00:01Z", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 100, output_tokens: 10 } } } }) + "\n";
+    const codexFile = write(join(codex, "sessions/rollout-persist.jsonl"), preCtx);
+
+    const first = await usageSummary(1, now);
+    await flushUsageCacheWrites();
+    const cacheFile = paths.usageCache();
+    const rawCache = readFileSync(cacheFile, "utf8");
+    expect(rawCache).not.toContain(secret);
+    const mode = (await import("fs")).statSync(cacheFile).mode & 0o777;
+    expect(mode).toBe(0o600);
+
+    // Simulated restart: clear in-memory cache only, reload from disk cache with 0 transcript bytes read.
+    resetUsageMemoryCache();
+    const warmScan = await scanUsage(now - 86_400_000);
+    expect(warmScan.bytesRead).toBe(0);
+    const second = await usageSummary(1, now);
+    expect(second.totals).toEqual(first.totals);
+    expect(second.rows).toEqual(first.rows);
+
+    // Appending after restart resumes from persisted offset+guard and resolves pre-context Codex model.
+    resetUsageMemoryCache();
+    const ctxLine = JSON.stringify({ timestamp: "2026-10-15T12:00:02Z", type: "turn_context", payload: { model: "gpt-6-astra" } }) + "\n";
+    appendFileSync(codexFile, ctxLine);
+    const appendedScan = await scanUsage(now - 86_400_000);
+    expect(appendedScan.bytesRead).toBeLessThan(64 + Buffer.byteLength(ctxLine) + 5);
+    const resolved = await usageSummary(1, now);
+    expect(resolved.rows.find((r) => r.model === "gpt-6-astra")).toMatchObject({ inputTokens: 100, outputTokens: 10, unknown: false });
+
+    // Rewriting a file after restart invalidates its persisted entry.
+    await flushUsageCacheWrites();
+    resetUsageMemoryCache();
+    writeFileSync(cavvyFile, cavvyLine("anthropic:claude-opus-5-5", 7));
+    expect((await usageSummary(1, now)).sources.find((x) => x.source === "api")!.cost).toBe(7);
+
+    // Corrupt disk cache falls back cleanly to cold scan.
+    await flushUsageCacheWrites();
+    resetUsageMemoryCache();
+    writeFileSync(cacheFile, "{not valid json");
+    const recovered = await usageSummary(1, now);
+    expect(recovered.sources.find((x) => x.source === "api")!.cost).toBe(7);
+    expect(recovered.sources.find((x) => x.source === "claude-code")!.inputTokens).toBe(150);
+    expect(claudeFile).toBeTruthy();
+
+    // clearUsageCache removes the disk cache and forces a cold scan.
+    await flushUsageCacheWrites();
+    clearUsageCache();
+    expect((await scanUsage(now - 86_400_000)).bytesRead).toBeGreaterThan(0);
+});
+
+test("paused scan carries dirty state to the final slice that only finishes discovery", async () => {
+    let elapsed = 0;
+    const { opendir } = await import("fs/promises");
+    const { existsSync } = await import("fs");
+    write(join(iso.home, "projects/a.jsonl"), cavvyLine());
+    const old = write(join(iso.home, "projects/z-old.jsonl"), cavvyLine());
+    utimesSync(old, (now - 10 * 86_400_000) / 1000, (now - 10 * 86_400_000) / 1000);
+    const reader = await readerWith({
+        Date: { now: () => elapsed, parse: Date.parse },
+        listAccounts: () => [],
+        opendir: async (dir: string) => ({
+            async *[Symbol.asyncIterator]() {
+                const entries = [];
+                for await (const e of await opendir(dir)) entries.push(e);
+                entries.sort((a, b) => a.name.localeCompare(b.name));
+                for (const entry of entries) { elapsed += 25; yield entry; }
+            },
+        }),
+    });
+    reader.usageBounds.maxMs = 40;
+    try {
+        // Slice 1 discovers and parses a.jsonl, then pauses before finishing discovery (`more: true`).
+        const first = await reader.scanUsage(now - 86_400_000);
+        expect(first.more).toBe(true);
+        expect(first.bytesRead).toBeGreaterThan(0);
+        await flushUsageCacheWrites();
+        expect(existsSync(paths.usageCache())).toBe(false);
+        // Remaining slice(s) only finish discovery (z-old.jsonl is out of range; a.jsonl is unchanged in cache).
+        let final = first;
+        while (final.more) {
+            final = await reader.scanUsage(now - 86_400_000);
+            expect(final.bytesRead).toBe(0);
+        }
+        await flushUsageCacheWrites();
+        expect(existsSync(paths.usageCache())).toBe(true);
+    } finally { reader.clearUsageCache(); }
+});
+
+test("discovery skips Cavvy non-transcript subdirs and Claude tool-results/memory without missing subagents", async () => {
+    write(join(iso.home, "projects/p/real.jsonl"), cavvyLine("anthropic:claude-opus-5-5", 3));
+    write(join(iso.home, "projects/p/ui/real.jsonl"), cavvyLine("anthropic:claude-opus-5-5", 99));
+    write(join(iso.home, "projects/p/turns/real.jsonl"), cavvyLine("anthropic:claude-opus-5-5", 99));
+    write(join(iso.home, "projects/p/file-history/s1/index.jsonl"), cavvyLine("anthropic:claude-opus-5-5", 99));
+    write(join(iso.home, "projects/p/browser/Default/fake.jsonl"), cavvyLine("anthropic:claude-opus-5-5", 99));
+    write(join(claude, "projects/p/sess/subagents/agent-1.jsonl"), fixture("claude-older.jsonl"));
+    write(join(claude, "projects/p/sess/tool-results/ignored.jsonl"), fixture("claude-current.jsonl"));
+    write(join(claude, "projects/p/memory/ignored.jsonl"), fixture("claude-current.jsonl"));
+    const s = await usageSummary(7, now);
+    expect(s.sources.find((x) => x.source === "api")!.cost).toBe(3);
+    expect(s.sources.find((x) => x.source === "claude-code")!.sessions).toBe(1);
+});
+
+test("fast line prefilter handles huge skipped Cavvy messages, non-standard key orders, and brief summaries", async () => {
+    const hugeMsg = JSON.stringify({ t: "msg", m: { role: "user", content: "usage ".repeat(60_000) } }) + "\n";
+    const reorderedApi = JSON.stringify({ cost: 4, usage: { inputTokens: 10, outputTokens: 5 }, model: "openrouter:m", at: now - 1000, t: "usage" }) + "\n";
+    write(join(iso.home, "projects/p/mixed.jsonl"), hugeMsg + reorderedApi);
+    const spacedClaude = `{ "message" : { "id" : "m1", "model" : "claude-opus-5-5", "usage" : { "input_tokens" : 42, "output_tokens" : 8 } }, "type" : "assistant", "timestamp" : "${new Date(now - 1000).toISOString()}", "sessionId" : "s1" }\n`;
+    write(join(claude, "projects/p/spaced.jsonl"), spacedClaude);
+    const full = await usageSummary(1, now);
+    const brief = await usageSummary(1, now, [], { brief: true });
+    expect(full.sources.find((x) => x.source === "api")!.cost).toBe(4);
+    expect(full.sources.find((x) => x.source === "claude-code")!.inputTokens).toBe(42);
+    expect(full.buckets.length).toBeGreaterThan(0);
+    expect(brief.buckets).toEqual([]);
+    expect(brief.totals).toEqual(full.totals);
+    expect(brief.rows).toEqual(full.rows);
+    expect(brief.accounts).toEqual(full.accounts);
+    expect(brief.series).toEqual(full.series);
 });

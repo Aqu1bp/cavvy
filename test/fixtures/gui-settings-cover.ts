@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
-import { all, component, node, noSplit, renderer, singlePane } from "../helpers/gui-render";
+import { all, component, node, noSplit, renderer, singlePane, noTerminal } from "../helpers/gui-render";
 import { boundary } from "../helpers/render-boundary";
 import { columnSteps, COLUMN_NARROW, COLUMN_SHORT } from "../../gui/src/lib/layout";
 
@@ -17,10 +17,13 @@ test("opening and leaving Settings keeps the session view, rail and inspector mo
     let blurred = 0;
     const composer = { closest: (sel: string) => (sel.includes("[data-covered]") && settingsTab() ? composer : null), blur: () => { blurred++; } };
     const App = component(appSource.slice(appSource.indexOf("export function App")), "App", {
+        ...noTerminal,
         RenderBoundary: boundary(), app: { conn: "open", activeId: "session" }, handleFor: () => handle,
         prefs: { sidebar: true, panel: true }, isTauri: false, isDesktop: false, isElectron: false, machine: undefined, connNote: () => undefined, serversUi: () => new Promise(() => {}), document: { activeElement: composer }, onMount() {}, setEnterSends() {}, actionOf: () => undefined, skipCovered() {},
         railDrag: () => undefined, inspectorDocking: () => false, tracksSliding: () => false, columnSteps, COLUMN_NARROW, COLUMN_SHORT, shellLayout: () => ({ railMode: "dock", railShown: true, sheet: { w: 1100, h: 860 }, column: { w: 740, h: 860 }, inspector: { open: true, mode: "dock", width: 360, short: false, bottom: 8 }, terminal: { shown: false, height: 0, maximized: false, most: 560 } }),
-        settingsTab, following: () => false, agentFocus: () => undefined, review: () => undefined, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, attentionCount: () => 0,
+        gitDialog: () => undefined,
+        settingsTab, following: () => false, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined, agentFocus: () => undefined, review: () => undefined, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, attentionCount: () => 0,
+        deletedOpen: () => false,
         ...Object.fromEntries(tags.map((tag) => [tag, () => { mounts[tag] = (mounts[tag] ?? 0) + 1; return node(tag); }])),
         ...noSplit, Panes: singlePane((tag) => { mounts[tag] = (mounts[tag] ?? 0) + 1; return node(tag); }),
     });
@@ -66,10 +69,10 @@ test("a menu of the covered session opened while Settings is up (a shortcut, say
     let closes = 0;
     const doc = { addEventListener() {}, removeEventListener() {} };
     const Popover = component(source, "Popover", {
-        settingsTab: tab, document: doc, window: doc, requestAnimationFrame() {}, mountMenu: () => () => {}, placePopover: () => undefined, sp: (n: number) => n,
+        settingsTab: tab, usePane: () => ({ parked: () => false }), document: doc, window: doc, requestAnimationFrame() {}, mountMenu: () => () => {}, placePopover: () => undefined, sp: (n: number) => n,
         renderer: { ...solid, ...renderer, Portal: (p: any) => p.children },
     });
-    const covered = { closest: (sel: string) => (sel.includes(".settings-page") ? null : covered) };
+    const covered = { closest: (sel: string) => (sel.includes(".settings-sheet") ? null : covered) };
     const root = node("root");
     const dispose = renderer.render(() => Popover({ get open() { return open(); }, onClose: () => { closes++; setOpen(false); }, anchor: () => covered, children: "menu" }), root);
     try {
@@ -94,12 +97,15 @@ test("⌘F under Settings does nothing: neither the conversation's find nor the 
     let finds = 0;
     let dialogOpen = false;
     const App = component(appSource.slice(appSource.indexOf("export function App")), "App", {
+        ...noTerminal,
         RenderBoundary: boundary(), app: { conn: "open", activeId: "session" }, handleFor: () => ({ view: { state: { cwd: "/project" }, agents: [] } }),
         prefs: { sidebar: true }, isTauri: false, isDesktop: false, isElectron: false, machine: undefined, connNote: () => undefined, serversUi: () => new Promise(() => {}), document: { activeElement: null, querySelector: (sel: string) => (dialogOpen && sel === ".dialog-backdrop" ? {} : null) }, setEnterSends() {}, skipCovered() {}, warmUp() {}, warmMarkdown() {}, setTimeout() {},
         window: { addEventListener: (type: string, fn: (e: any) => void) => type === "keydown" && keys.push(fn), removeEventListener() {} },
         actionOf: (e: any) => (e.key === "f" && e.metaKey ? "app:find" : undefined), openFind: () => { finds++; }, blocked: () => false, railOpen: () => false,
         railDrag: () => undefined, inspectorDocking: () => false, tracksSliding: () => false, columnSteps, COLUMN_NARROW, COLUMN_SHORT, shellLayout: () => ({ railMode: "dock", railShown: true, sheet: { w: 1100, h: 860 }, column: { w: 740, h: 860 }, inspector: { open: false, mode: "dock", width: 360, short: false, bottom: 8 }, terminal: { shown: false, height: 0, maximized: false, most: 560 } }),
-        settingsTab, following: () => false, agentFocus: () => undefined, review: () => undefined, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, attentionCount: () => 0,
+        gitDialog: () => undefined,
+        settingsTab, following: () => false, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined, agentFocus: () => undefined, review: () => undefined, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, attentionCount: () => 0,
+        deletedOpen: () => false,
         ...Object.fromEntries(tags.map((tag) => [tag, () => node(tag)])),
         ...noSplit, Panes: singlePane(),
     });

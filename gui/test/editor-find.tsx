@@ -54,14 +54,14 @@ export async function checkEditorFind(root: HTMLElement) {
     let col!: HTMLDivElement;
     const dispose = render(() => <>
         <Show when={findOpen()}>
-            <FindBar turns={() => [turn]} scroller={() => scroller} col={() => col} dock={() => 0} show={() => {}} anchor={() => undefined} clearAnchor={() => {}} />
+            <FindBar earlier={() => 0} gap={() => undefined} elsewhere={async () => []} bring={async () => {}} turns={() => [turn]} scroller={() => scroller} col={() => col} dock={() => 0} show={() => {}} anchor={() => undefined} clearAnchor={() => {}} />
         </Show>
         <div ref={scroller} style={{ height: "460px", overflow: "auto" }}>
             <div ref={col}><TurnView turn={turn} state={state} last /></div>
         </div>
     </>, root);
     const scope = (id: string) => col.querySelector<HTMLElement>(`[data-find="${id}"]`)!;
-    const count = () => root.querySelector(".find-count")?.textContent;
+    const count = () => root.querySelector(".findbar-count")?.textContent;
     const current = () => [...CSS.highlights.get("find-current")!][0] as Range;
     const key = (target: HTMLElement, key: string, shiftKey = false) => {
         const event = new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true });
@@ -74,7 +74,7 @@ export async function checkEditorFind(root: HTMLElement) {
         // before that timer runs (especially on a fast display or a busy suite).
         for (let i = 0; i < 100 && !finishLookup; i++) await new Promise((r) => setTimeout(r, 20));
         // Above the bubble, in its row (the bubble is what find searches; the chips are skipped).
-        check(scope("prompt").closest(".user-row")!.querySelectorAll(".prompt-attachments .chip").length === 3, "prompt displays image, text and PDF attachment chips");
+        check(scope("prompt").closest(".msg-user")!.querySelectorAll(".msg-images > *, .msg-files > *").length === 3, "prompt displays image, text and PDF attachment chips");
         check(findMatches([turn], "files").length === 1 && textRanges(scope("prompt"), "files").length === 1, "attachment names do not duplicate a prompt match");
         for (const label of ["files.pdf", "1 KB", "1 image"]) {
             check(findMatches([turn], label).length === 0 && textRanges(col, label).length === 0, "attachment-only labels have no counted or painted matches");
@@ -121,7 +121,7 @@ export async function checkEditorFind(root: HTMLElement) {
         setFindQuery("edited.ts");
         await settle();
         check(count() === "1 of 1" && textRanges(col, "edited.ts").length === 1, "changed-files card doesn't add another match");
-        const changedAction = col.querySelector<HTMLButtonElement>(".files-card .row-open")!;
+        const changedAction = col.querySelector<HTMLButtonElement>(".chg .open-editor")!;
         check(changedAction.closest("[data-find-skip]"), "changed-files editor action is excluded from find");
         changedAction.click();
         check(opened.at(-1)?.path === "src/edited.ts" && opened.at(-1)?.line === 9 && opened.at(-1)?.sessionId === sessionId, "changed-files action keeps its session, path and line");
@@ -136,7 +136,7 @@ export async function checkEditorFind(root: HTMLElement) {
         key(input, "Enter");
         await settle();
         check(count() === "1 of 1" && current().startContainer.parentElement?.closest(".compacted-summary"), "stepping wraps to the body, never the header");
-        compact.querySelector<HTMLButtonElement>(".compacted-rule button")!.click();
+        compact.querySelector<HTMLButtonElement>(".rule-line button")!.click();
         check(!compact.querySelector(".compacted-summary"), "summary can be folded again");
         setFindQuery("Important summary");
         await settle(350);
@@ -145,7 +145,7 @@ export async function checkEditorFind(root: HTMLElement) {
         check(textRanges(col, "hide summary").length === 0 && textRanges(col, "Conversation compacted").length === 0, "compaction controls never enter highlight ranges");
 
         const shell = scope("shell");
-        const command = shell.querySelector<HTMLElement>(".shell-head code")!;
+        const command = shell.querySelector<HTMLElement>(".youran-head code")!;
         check(command.scrollWidth > command.clientWidth, "long shell command begins clipped");
         const hidden = textRanges(command, "needle")[0]!.getBoundingClientRect();
         check(hidden.left > command.getBoundingClientRect().right, "shell fixture match starts beyond the visible header");
@@ -167,7 +167,7 @@ export async function checkEditorFind(root: HTMLElement) {
 
         setFindQuery("exit");
         await settle(350);
-        const output = scope("shell-exit").querySelector(".tcard-out")!;
+        const output = scope("shell-exit").querySelector(".youran-out")!;
         check(findMatches([turn], "exit").length === 1 && textRanges(col, "exit").length === 1, "shell status badges do not add output matches");
         check(count() === "1 of 1" && current().toString() === "exit" && current().startContainer.parentElement === output, "find selects shell output instead of its exit-status badge");
         key(input, "Enter");
@@ -176,7 +176,7 @@ export async function checkEditorFind(root: HTMLElement) {
 
         setFindQuery("foobar");
         await settle(350);
-        const ansiOutput = scope("shell-ansi").querySelector(".tcard-out")!;
+        const ansiOutput = scope("shell-ansi").querySelector(".youran-out")!;
         const ansiMatches = findMatches([turn], "foobar");
         const ansiRanges = textRanges(scope("shell-ansi"), "foobar");
         check(ansiMatches.length === 2 && ansiMatches.every((m, i) => m.part === "shell-ansi" && m.n === i), "ANSI escapes do not split displayed matches");

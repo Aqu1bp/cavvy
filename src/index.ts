@@ -11,6 +11,7 @@
 //   cavvy gui | serve          the desktop/browser GUI (see src/server/)
 //   cavvy servers …            servers Cavvy runs on, reached over SSH (see src/servers/)
 //   cavvy host …               what such a server runs (started by `servers`, not by hand)
+//   cavvy problems             what Cavvy noticed going wrong (see src/util/problems.ts)
 
 import { basename, dirname, join, resolve } from "path";
 import { existsSync, readFileSync } from "fs";
@@ -21,11 +22,13 @@ import { EFFORT_LEVELS, loadScope, loadSettings, worktreeSettings, readJson, rea
 import { isTrusted, projectConfigSummary, trustFolder, trustForSession } from "./config/trust";
 import { MODE_INFO, parseMode, startMode, type PermissionMode } from "./permissions/modes";
 import { onServer as thisIsAServer } from "./servers/role";
-import { allProviders, getProvider, readAgentConfig, readVertexConfig, removeAgentConfig, removeVertexConfig, saveAgentConfig, saveVertexConfig, SEARCH_PROVIDERS, validGoogleAccount, validVertexLocation, validVertexProject } from "./providers/registry";
+import { allProviders, getProvider, readAgentConfig, readVertexConfig, removeVertexConfig, saveAgentConfig, saveVertexConfig, SEARCH_PROVIDERS, validGoogleAccount, validVertexLocation, validVertexProject } from "./providers/registry";
 import { checkAgentCli, vendorOf } from "./backends/index";
 import { agentCli } from "./backends/defs";
 import { checkVertex, gcloudAccounts } from "./auth/gcloud";
 import { listAllModels, forgetClient } from "./providers/models";
+import { forgetRemovedProvider, resetNote } from "./providers/model-refs";
+import { turnOffAgent } from "./providers/agent-env";
 import { formatPrice, formatTokens } from "./providers/pricing";
 import { modelRef } from "./providers/types";
 import { findSession, listSessions } from "./agent/session";
@@ -62,6 +65,7 @@ ${bold("Usage")}
   ${APP_NAME} servers add <name> <user@host>   set Cavvy up on a server you reach with ssh (${APP_NAME} servers --help)
   ${APP_NAME} --server <name>[:<folder>]   the terminal app, running on that server
   ${APP_NAME} gui --server <name>          that server's GUI in your browser
+  ${APP_NAME} problems                     what went wrong in Cavvy itself, from the log it keeps here (${APP_NAME} problems --help)
 
 ${bold("Options")}
   -p, --print                    non-interactive: print the response and exit
@@ -426,12 +430,14 @@ async function authCommand(args: string[]): Promise<number> {
         const id = arg.toLowerCase();
         let removed = false;
         try {
-            removed = removeAgentConfig(id);
+            removed = await turnOffAgent(id);
         } catch (e) {
             die(redact((e as Error).message));
         }
         forgetClient(id);
         process.stdout.write(removed ? `Turned off ${getProvider(id)!.name} (it stays signed in; ${agentCli(id)?.cli.signOut} signs it out)\n` : `${getProvider(id)!.name} isn't turned on\n`);
+        const note = removed ? resetNote(await forgetRemovedProvider(process.cwd(), id).catch(() => [])) : "";
+        if (note) process.stdout.write(`${note}\n`);
         return removed ? 0 : 1;
     }
     if ((sub === "remove" || sub === "rm" || sub === "logout") && arg?.toLowerCase() === "vertex") {
@@ -480,6 +486,8 @@ async function authCommand(args: string[]): Promise<number> {
         const removed = await removeKey(arg);
         forgetClient(arg);
         process.stdout.write(removed ? `Removed the ${arg} key\n` : `No stored key for ${arg}\n`);
+        const note = removed ? resetNote(await forgetRemovedProvider(process.cwd(), arg).catch(() => [])) : "";
+        if (note) process.stdout.write(`${note}\n`);
         return removed ? 0 : 1;
     }
     die(`unknown auth command "${sub}" (add, list, remove)`);
@@ -691,6 +699,8 @@ async function main() {
     const installDir = dirname(import.meta.dir);
     const env = loadCavvyEnv([join(cavvyHome(), ".env"), join(installDir, ".env")]);
     const sub = argv[0];
+    // Reads a file, or a server's: no keys, and its own --server.
+    if (sub === "problems") process.exit(await (await import("./problems-cli")).problemsCommand(argv.slice(1)));
     // What a server runs for others keeps its keys in the 0600 file: a keyring there is only reachable while someone
     // is signed in to the machine, and this runs when nobody is. Decided before the first key is looked up.
     if (sub === "host") process.env.CAVVY_NO_KEYCHAIN ??= "1";
@@ -835,9 +845,7 @@ async function main() {
 
     if (mode === "bypassPermissions")
         notes.push(
-            thisIsAServer()
-                ? `${MODE_INFO.bypassPermissions.label} is on: tools run without asking (deny rules still apply).`
-                : `${MODE_INFO.bypassPermissions.label} is on: tools run without asking (deny rules and catastrophic-command guards still apply).`,
+            `${MODE_INFO.bypassPermissions.label} is on: tools run without asking (deny rules still apply).`,
         );
     const { App } = await import("./ui/app");
     const app = new App({

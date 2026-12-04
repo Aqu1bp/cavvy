@@ -11,12 +11,14 @@ import { FAKE, isolate, tempDir } from "./helpers/isolate";
 const iso = isolate();
 const { startServer } = await import("../src/server/server");
 const { applyOp } = await import("../src/server/timeline");
+const { slimEdits } = await import("../src/server/runtime");
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { createDemoProject } = await import("../scripts/demo-project");
 const { gitArgv, gitEnv } = await import("../src/util/git");
-import type { AgentRun, Block, CliSessionsList, InteractionResponse, McpListInfo, McpStatus, ProjectScript, ServerEvent, SessionSearchResult, SessionSnapshot, SessionState, ToolBlock, Turn } from "../src/server/protocol";
+import type { AgentRun, Block, CliSessionsList, GuiSettings, InteractionResponse, McpListInfo, McpStatus, ProjectScript, ServerEvent, SessionSearchResult, SessionSnapshot, SessionState, ToolBlock, Turn } from "../src/server/protocol";
 import type { AgentEvent } from "../src/agent/agent";
 import type { SnapshotTurn } from "../src/agent/turn-snapshots";
+import { fakeLog } from "./helpers/fake-env";
 
 const TOKEN = "test-token-0123456789";
 const mock = startMockLlm({ delayMs: 0 });
@@ -452,6 +454,9 @@ describe("connecting", () => {
             expect(live.state.filesChanged).toBe(2);
             expect((await rt.gitChanges({ scope: "turn", turnId: snapshotIds[0] })).files.map((f) => f.path)).toEqual(["first.txt"]);
             expect((await rt.gitChanges({ scope: "last-turn" })).files.map((f) => f.path)).toEqual(["second.txt"]);
+            // The session's view: both turns, and every answer of its folder says it has something to show.
+            expect((await rt.gitChanges({ scope: "session" })).files.map((f) => f.path)).toEqual(["first.txt", "second.txt"]);
+            expect((await rt.gitChanges({ scope: "uncommitted" })).sessionShown).toBe(true);
 
             await engine.handle(c, "session.close", { id });
             const reopened = (await engine.handle(c, "session.open", { id })) as SessionSnapshot;
@@ -463,6 +468,36 @@ describe("connecting", () => {
             resumed.model = undefined;
             expect((await resumed.gitChanges({ scope: "turn", turnId: snapshotIds[0] })).files.map((f) => f.path)).toEqual(["first.txt"]);
         } finally { await engine.stop(); }
+    });
+
+    test("Rewind's list, opened as a turn ends, waits for the turn's closing snapshot to count what it changed", async () => {
+        const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
+        const { engine, c, cwd, id, rt } = await engineWithSession();
+        let release = () => {};
+        try {
+            await snapshotRepo(cwd);
+            await engine.handle(c, "projects.trust", { path: cwd, trust: true });
+            // Written as a shell command would: Cavvy's own copies don't have it, only the turn's snapshots.
+            rt.agent!.setModel(rt.model!, { stream: async () => {
+                writeFileSync(join(cwd, "shell.txt"), "made by a shell\n");
+                return { role: "assistant", provider: "mock", model: "mock-opus", stopReason: "end_turn", content: [{ type: "text", text: "Done" }] };
+            } } as any);
+            // The closing snapshot's comparing held back, as on a busy computer.
+            const snapshots = TurnSnapshots.for(rt.session, cwd)! as any;
+            const compare = snapshots.compare.bind(snapshots);
+            const held = new Promise<void>((r) => (release = r));
+            snapshots.compare = async (...args: unknown[]) => { await held; return compare(...args); };
+            await rt.startTurn("make a file with the shell");
+            let answered = false;
+            const listed = (engine.handle(c, "session.rewindTargets", { id }) as Promise<{ text: string; whole?: boolean; files: number }[]>).finally(() => (answered = true));
+            await Bun.sleep(150);
+            expect(answered).toBe(false);
+            release();
+            expect((await listed).find((t) => t.text === "make a file with the shell")).toMatchObject({ whole: true, files: 1 });
+        } finally {
+            release();
+            await engine.stop();
+        }
     });
 
     for (const noAgent of [false, true]) test(`closing ${noAgent ? "a review-only" : "a normal"} session reloads snapshots written by another process before reopening`, async () => {
@@ -717,36 +752,61 @@ describe("connecting", () => {
         }
     });
 
-    test("agent backends explain the small-model setting and generate messages with another provider", async () => {
+    test("agent backends generate messages on their own small model, or on the small model set", async () => {
         const { engine, c, cwd, id, rt } = await engineWithSession();
         const git = commitRepo(cwd);
         writeFileSync(join(cwd, "selected.txt"), "selected\n");
         const head = git("rev-parse", "HEAD");
         const original = rt.complete;
-        let calls = 0;
+        const asked: string[] = [];
         rt.complete = async (_system, _prompt, _signal, opts) => {
-            calls++;
-            expect(opts?.target?.model).toMatchObject({ provider: "mock", id: "mock-haiku" });
-            expect((opts?.target?.client as { agentBackend?: boolean }).agentBackend).not.toBe(true);
+            asked.push(`${opts?.target?.model.provider}:${opts?.target?.model.id}`);
             return "feat: add selected file";
         };
         try {
             await rt.ready;
-            // The same capability flag exposed by both Claude Code and Codex clients.
+            // The same capability flag exposed by both Claude Code and Codex clients: they answer one-offs, as titles.
             rt.client = Object.assign({}, rt.client, { agentBackend: true });
             for (const provider of ["claude-code", "codex"]) {
                 rt.model = { ...rt.model!, provider, id: "default" };
                 rt.ws.settings = { ...rt.ws.settings, smallModel: undefined };
-                const before = calls;
-                await expect(engine.handle(c, "session.gitCommitMessage", { id, paths: ["selected.txt"] })).rejects.toMatchObject({ code: "no_model", message: "Set a small model from another provider in Settings to generate messages." });
-                expect(calls).toBe(before);
+                expect(await engine.handle(c, "session.gitCommitMessage", { id, paths: ["selected.txt"] })).toMatchObject({ message: "feat: add selected file" });
+                expect(asked.at(-1)!.startsWith(`${provider}:`)).toBe(true);
                 rt.ws.settings = { ...rt.ws.settings, smallModel: "mock:mock-haiku" };
                 expect(await engine.handle(c, "session.gitCommitMessage", { id, paths: ["selected.txt"] })).toEqual({ message: "feat: add selected file", model: "mock:mock-haiku" });
-                expect(calls).toBe(before + 1);
+                expect(asked.at(-1)).toBe("mock:mock-haiku");
             }
             expect(git("rev-parse", "HEAD")).toBe(head);
         } finally {
             rt.complete = original;
+            await engine.stop();
+        }
+    });
+
+    test("drafted pull request text and branch names come from the small model, after the branch prefix", async () => {
+        const { engine, c, cwd, id, rt } = await engineWithSession();
+        const git = commitRepo(cwd);
+        git("switch", "-q", "-c", "feat/sso");
+        writeFileSync(join(cwd, "sso.ts"), "export const sso = true;\n");
+        git("add", "-A");
+        git("commit", "-q", "-m", "Add the SSO flag");
+        mkdirSync(join(cwd, ".github"), { recursive: true });
+        writeFileSync(join(cwd, ".github", "pull_request_template.md"), "## Summary\n\n## Testing\n");
+        try {
+            await rt.ready;
+            // Through the mock model: its draft from the branch's first commit, with the template's sections.
+            const pr = await engine.handle(c, "session.gitPrText", { id, base: "main" }) as { title: string; body: string; model: string };
+            expect(pr.title).toBe("Add the SSO flag");
+            expect(pr.body).toContain("## Summary");
+            expect(pr.body).toContain("`sso.ts`");
+            expect(pr.model).toMatch(/^mock:/);
+            const named = await engine.handle(c, "session.gitBranchName", { id, text: "Fix the login redirect" }) as { branch: string };
+            expect(named.branch).toBe("cavvy/fix-login-redirect");
+            // From Home, with the project's prefix.
+            const home = await engine.handle(c, "projects.suggestBranch", { path: cwd, text: "Add dark mode to settings" }) as { branch: string };
+            expect(home.branch).toBe("cavvy/add-dark-mode-settings");
+            await expect(engine.handle(c, "projects.suggestBranch", { path: cwd, text: "  " })).rejects.toThrow(/Describe the work first/);
+        } finally {
             await engine.stop();
         }
     });
@@ -955,6 +1015,31 @@ describe("connecting", () => {
         }
     });
 
+    test("each edit counts, to a file already changed too: what shows the changes reads again on it", async () => {
+        const { engine, c, id, rt } = await engineWithSession();
+        try {
+            await engine.handle(c, "session.send", { id, text: "Hi" });
+            await whenIdle(rt);
+            const call = (n: string) => ({ type: "tool_call" as const, id: n, name: "Write", input: { file_path: "a.txt", content: n } });
+            const edit = (n: string) => {
+                (rt as any).onEvent({ type: "tool_start", call: call(n), title: "Write(a.txt)", tool: { category: "edit" } });
+                (rt as any).onEvent({ type: "tool_end", call: call(n), result: { content: "Wrote a.txt", isError: false }, durationMs: 5 });
+                return rt.snapshot().state.edits;
+            };
+            const before = rt.snapshot().state.edits ?? 0;
+            expect(edit("one")).toBe(before + 1);
+            // The same file again: the count of changed files stays, this one doesn't.
+            expect(edit("two")).toBe(before + 2);
+            // A command isn't an edit.
+            const bash = { type: "tool_call" as const, id: "b", name: "Bash", input: { command: "true" } };
+            (rt as any).onEvent({ type: "tool_start", call: bash, title: "Bash(true)", tool: { category: "execute" } });
+            (rt as any).onEvent({ type: "tool_end", call: bash, result: { content: "", isError: false }, durationMs: 5 });
+            expect(rt.snapshot().state.edits).toBe(before + 2);
+        } finally {
+            await engine.stop();
+        }
+    });
+
     test("once a call ends, the activity says the model is thinking, not the call's title", async () => {
         const { engine, c, id, rt } = await engineWithSession();
         try {
@@ -1142,7 +1227,7 @@ describe("connecting", () => {
             await engine.handle(c, "session.send", { id, text: "map the auth module" });
             for (let k = 0; k < 250 && !rt.session.title; k++) await Bun.sleep(20);
             expect(rt.session.title).toBe("Sign-in strategy registry");
-            const oneOffs = readFileSync(process.env.FAKE_LOG!, "utf-8").trim().split("\n").map((l) => JSON.parse(l)).flatMap((l) => ("oneOffConfigDir" in l ? [l.oneOffConfigDir] : l.oneOffThread ? [l.oneOffThread.codexHome] : []));
+            const oneOffs = fakeLog(process.env.FAKE_LOG!).flatMap((l) => ("oneOffConfigDir" in l ? [l.oneOffConfigDir] : l.oneOffThread ? [l.oneOffThread.codexHome] : []));
             const home = accountEnv(provider, work.id)[provider === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"];
             expect(home).toBeTruthy();
             expect(oneOffs).toEqual([home]);
@@ -1743,10 +1828,13 @@ describe("sessions", () => {
         const id = await c.open("session.create", { cwd: dir, mode: "acceptEdits" });
         await c.call("session.send", { id, text: "first prompt" });
         await c.until(id, done);
+        const contextThen = c.view(id).state.contextTokens;
+        expect(contextThen).toBeGreaterThan(0);
         await c.call("session.send", { id, text: "demo" });
         await c.answer(id, { kind: "permission", choice: "yes" }); // the shell command
         await c.until(id, done, 15_000);
         expect(existsSync(join(dir, "src/auth/sso.ts"))).toBe(true);
+        expect(c.view(id).state.contextTokens).toBeGreaterThan(contextThen);
 
         const targets = await c.call("session.rewindTargets", { id });
         expect(targets.map((t: { text: string }) => t.text)).toEqual(["demo", "first prompt"]);
@@ -1760,6 +1848,85 @@ describe("sessions", () => {
         expect(existsSync(join(dir, "src/auth/sso.ts"))).toBe(false);
         expect(readFileSync(join(dir, "src/auth/index.ts"), "utf-8")).toBe(before);
         await c.until(id, (v) => v.turns.filter((t) => t.prompt).length === 1);
+        // The context as it was after the first prompt's reply, not 0 until the next reply.
+        await c.until(id, (v) => v.state.contextTokens === contextThen);
+        c.close();
+    }, 30_000);
+
+    test("in a trusted Git folder, rewind restores what shell commands changed too, and Undo (or /rewind undo) puts it back", async () => {
+        const dir = project();
+        await snapshotRepo(dir);
+        const before = readFileSync(join(dir, "src/auth/index.ts"), "utf-8");
+        const c = await client();
+        await c.call("projects.trust", { path: dir, trust: true });
+        const id = await c.open("session.create", { cwd: dir, mode: "acceptEdits" });
+        await c.call("session.send", { id, text: "demo" });
+        await c.answer(id, { kind: "permission", choice: "yes" });
+        await c.until(id, done, 15_000);
+        await c.call("session.send", { id, text: "justrun: echo made by a shell > shell.txt" });
+        await c.answer(id, { kind: "permission", choice: "yes" });
+        await c.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 2, 15_000);
+        expect(existsSync(join(dir, "shell.txt"))).toBe(true);
+
+        const targets = await c.call("session.rewindTargets", { id });
+        const demo = targets.find((t: { text: string }) => t.text === "demo");
+        expect(demo.whole).toBe(true);
+        const plan = await c.call("session.rewindPlan", { id, index: demo.index });
+        expect(plan.whole).toBe(true);
+        const listed = plan.restore.map((r: { path: string; action: string }) => `${r.path}:${r.action}`);
+        expect(listed).toContain("shell.txt:delete");
+        expect(listed).toContain("src/auth/sso.ts:delete");
+        expect(listed).toContain("src/auth/index.ts:write");
+        const r = await c.call("session.rewind", { id, index: demo.index, planId: plan.planId, code: true, conversation: false });
+        expect(r.failed).toEqual([]);
+        expect(r.undo).toBeString();
+        expect(existsSync(join(dir, "shell.txt"))).toBe(false);
+        expect(existsSync(join(dir, "src/auth/sso.ts"))).toBe(false);
+        expect(readFileSync(join(dir, "src/auth/index.ts"), "utf-8")).toBe(before);
+
+        // Without the toast's id (`/rewind undo` in the window): the session's last restore.
+        const u = await c.call("session.rewindUndo", { id });
+        expect(u.failed).toEqual([]);
+        expect(readFileSync(join(dir, "shell.txt"), "utf-8")).toBe("made by a shell\n");
+        expect(existsSync(join(dir, "src/auth/sso.ts"))).toBe(true);
+        const again = await c.call("session.rewindUndo", { id, undo: r.undo }).then(() => "ok", (e: unknown) => e);
+        expect((again as Error).message).toMatch(/can't be undone/);
+        const none = await c.call("session.rewindUndo", { id }).then(() => "ok", (e: unknown) => e);
+        expect((none as Error).message).toBe("There's no file restore to undo.");
+        c.close();
+    }, 30_000);
+
+    test("rewind: each prompt says when it was sent; files alone keep the context; a rewound turn leaves Recorded turns", async () => {
+        const dir = project();
+        await snapshotRepo(dir);
+        const c = await client();
+        await c.call("projects.trust", { path: dir, trust: true });
+        const id = await c.open("session.create", { cwd: dir, mode: "acceptEdits" });
+        for (const n of [1, 2]) {
+            await c.call("session.send", { id, text: "justrun: echo made > shell.txt" });
+            // Allowed once: the same command asks again the second time.
+            await c.answer(id, { kind: "permission", choice: "yes" });
+            await c.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === n, 15_000);
+        }
+        const targets = await c.call("session.rewindTargets", { id });
+        expect(targets.length).toBe(2);
+        // The same prompt twice: told apart by when it was sent.
+        for (const t of targets) expect(t.at).toBeNumber();
+        expect(targets[0].at).toBeGreaterThanOrEqual(targets[1].at);
+        const context = c.view(id).state.contextTokens;
+        expect(context).toBeGreaterThan(0);
+        const turnsListed = async () => ((await c.call("session.gitChanges", { id, scope: "uncommitted" })).turns ?? []).length;
+        expect(await turnsListed()).toBe(2);
+
+        const first = targets[1];
+        let plan = await c.call("session.rewindPlan", { id, index: first.index });
+        await c.call("session.rewind", { id, index: first.index, planId: plan.planId, code: true, conversation: false });
+        expect(c.view(id).state.contextTokens).toBe(context);
+
+        const second = (await c.call("session.rewindTargets", { id }))[0];
+        plan = await c.call("session.rewindPlan", { id, index: second.index });
+        await c.call("session.rewind", { id, index: second.index, planId: plan.planId, code: false, conversation: true });
+        expect(await turnsListed()).toBe(1);
         c.close();
     }, 30_000);
 
@@ -2027,6 +2194,13 @@ describe("sessions", () => {
         expect(b.base.ref).toBe("main");
         await expect(c.call("session.gitChanges", { id, scope: "branch", base: "--output=x" })).rejects.toThrow(/isn't a branch/);
         await expect(c.call("session.gitChanges", { id, scope: "sideways" })).rejects.toThrow(/scope/);
+        // The Commit view and its list: the last commit by default; a commit id and the flags checked.
+        const log = await c.call("session.gitLog", { id });
+        expect(log.commits.map((x: { subject: string }) => x.subject)).toEqual(["Initial commit"]);
+        const one = await c.call("session.gitChanges", { id, scope: "commit" });
+        expect([one.scope, one.commit.sha]).toEqual(["commit", log.commits[0].sha]);
+        await expect(c.call("session.gitChanges", { id, scope: "commit", commit: "HEAD~1" })).rejects.toThrow(/commit id/);
+        await expect(c.call("session.gitChanges", { id, scope: "uncommitted", ignoreWhitespace: "yes" })).rejects.toThrow(/boolean/);
 
         const plain = await c.open("session.create", { cwd: project() });
         const p = await c.call("session.gitChanges", { id: plain, scope: "uncommitted" });
@@ -2157,7 +2331,9 @@ describe("forking", () => {
         const c = await client();
         const { id, dir } = await threeTurns(c);
         const [first, demo] = prompted(c.view(id));
-        const fork = (p: Record<string, unknown>) => c.call("session.fork", { id, text: "demo", index: demo!.prompt!.index, turn: demo!.id, ...p });
+        // As shown now: a compaction below takes the shown turn's prompt index away (the turn patched in place).
+        const shown = { text: "demo", index: demo!.prompt!.index, turn: demo!.id };
+        const fork = (p: Record<string, unknown>) => c.call("session.fork", { id, ...shown, ...p });
         await expect(fork({ id: "20200101-000000-abcdef" })).rejects.toThrow(/isn't open/);
         await expect(fork({ index: "3" })).rejects.toThrow(/must be an integer/);
         await expect(fork({ index: 1.5 })).rejects.toThrow(/must be an integer/);
@@ -2177,6 +2353,18 @@ describe("forking", () => {
         expect(sessionFiles(dir)).toEqual([id]);
         c.close();
     }, 45_000);
+
+    test("a fork answers with the turns the window asked for, and the earlier ones on request", async () => {
+        const c = await client();
+        const { id } = await threeTurns(c);
+        const third = prompted(c.view(id))[2]!;
+        const snap = await c.call<SessionSnapshot>("session.fork", { id, index: third.prompt!.index, text: "third prompt", turn: third.id, last: 1 });
+        expect(snap.turns.filter((t) => t.prompt).map((t) => t.prompt!.text)).toEqual(["third prompt"]);
+        expect(snap.earlier).toBe(2);
+        const all = await c.call<{ turns: Turn[] }>("session.turns", { id: snap.state.id, before: snap.turns[0]!.id, all: true });
+        expect(all.turns.filter((t) => t.prompt).map((t) => t.prompt!.text)).toEqual(["first prompt", "demo"]);
+        c.close();
+    }, 30_000);
 
     test("the running turn can't be forked; an earlier, finished one can", async () => {
         const c = await client();
@@ -2340,20 +2528,61 @@ describe("using a plan through an installed CLI", () => {
         pr = await claudeCode(c);
         expect(pr).toMatchObject({ configured: true, source: "your plan" });
 
-        await c.call("providers.removeKey", { provider: "claude-code" });
+        // Defaults that name it go back to unset as it's turned off, and the window is told which.
+        const was = await c.call<GuiSettings>("settings.get", {});
+        await c.call("settings.update", { patch: { model: "claude-code:default", smallModel: "claude-code:sonnet" } });
+        expect(await c.call("providers.removeKey", { provider: "claude-code" })).toEqual({ reset: ["model", "smallModel"] });
         expect((await claudeCode(c)).configured).toBe(false);
+        const s = await c.call<GuiSettings>("settings.get", {});
+        expect([s.model ?? null, s.smallModel ?? null]).toEqual([null, null]);
+        // As the other tests expect them.
+        await c.call("settings.update", { patch: { model: was.model, smallModel: was.smallModel } });
+        c.close();
+    });
+
+    test("removing an instance resets the defaults that name it, and its sessions' refusal names it as the user did", async () => {
+        const c = await client();
+        process.env.PATH = `${bin}:${PATH}`;
+        await c.call("providers.connectCli", { provider: "claude-code" });
+        const was = await c.call<GuiSettings>("settings.get", {});
+        const { id } = await c.call<{ id: string }>("providers.addInstance", { base: "claude-code", name: "My Router", models: ["router/model-a", "router/model-b"] });
+        expect(id).toBe("claude-code@my-router");
+        expect((await claudeCode(c)).agentCli.path).toBe(join(bin, "claude"));
+        // A model taken off its list resets what was set to it; one still there stays.
+        await c.call("settings.update", { patch: { model: `${id}:router/model-a`, smallModel: `${id}:router/model-b` } });
+        expect(await c.call("providers.updateInstance", { id, name: "My Router", models: ["router/model-a"] })).toEqual({ reset: ["smallModel"] });
+        expect((await c.call<GuiSettings>("settings.get", {})).model).toBe(`${id}:router/model-a`);
+        expect(await c.call("providers.removeInstance", { id })).toEqual({ reset: ["model"] });
+        expect((await c.call<GuiSettings>("settings.get", {})).model ?? null).toBeNull();
+        const { clientFor } = await import("../src/providers/models");
+        await expect(clientFor(id)).rejects.toThrow(/^Claude Code · My Router was removed\. Pick another model\.$/);
+        await c.call("providers.removeKey", { provider: "claude-code" });
+        await c.call("settings.update", { patch: { model: was.model, smallModel: was.smallModel } });
         c.close();
     });
 
     test("a CLI that isn't installed says how to get it", async () => {
         const c = await client();
+        // A home of its own: the lookup also reads ~/.local/bin, where a developer's Mac may have the real CLI.
+        const HOME = process.env.HOME;
+        const home = tempDir("no-cli-home-");
         process.env.PATH = "/nonexistent";
-        expect((await claudeCode(c)).agentCli.installed).toBe(false);
-        await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
-        await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
-        await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
-        process.env.PATH = PATH;
-        c.close();
+        process.env.HOME = home;
+        try {
+            expect((await claudeCode(c)).agentCli.installed).toBe(false);
+            await expect(c.call("providers.connectCli", { provider: "claude-code" })).rejects.toThrow(/isn't installed. Install Claude Code/);
+            await expect(c.call("providers.connectCli", { provider: "openai" })).rejects.toThrow(/isn't used through a CLI/);
+            await expect(c.call("providers.setKey", { key: " " })).rejects.toThrow(/Paste a key first/);
+            // Off PATH but in ~/.local/bin, where its installer puts it, it's found.
+            mkdirSync(join(home, ".local", "bin"), { recursive: true });
+            writeFileSync(join(home, ".local", "bin", "claude"), "#!/bin/sh\n");
+            chmodSync(join(home, ".local", "bin", "claude"), 0o755);
+            expect((await claudeCode(c)).agentCli).toMatchObject({ installed: true, path: join(home, ".local", "bin", "claude") });
+        } finally {
+            process.env.PATH = PATH;
+            process.env.HOME = HOME;
+            c.close();
+        }
     });
 });
 
@@ -3045,13 +3274,20 @@ describe("reopening a Claude Code session", () => {
             const c2 = new Client(TOKEN, {}, restarted.port);
             await c2.opened();
             const snap = await c2.call<SessionSnapshot>("session.open", { id });
+            // A finished turn's thoughts come without their text: each as the window asks for it, opened.
+            for (const t of snap.turns) {
+                for (const [i, b] of t.blocks.entries()) {
+                    if (b.t === "thinking" && b.omitted) t.blocks[i] = await c2.call<Block>("session.block", { id, turnId: t.id, blockId: b.id });
+                }
+            }
             c2.close();
             return snap;
         } finally {
             await restarted.stop();
         }
     }
-    const step = (b: Block) => (b.t === "tool" ? [b.id, b.name, b.title, b.status, b.summary, b.output, b.agent, b.startedAt, b.durationMs, b.input] : b.t === "text" || b.t === "thinking" ? [b.t, b.text] : [b.t]);
+    // Its input as a window is sent it whole (an edit's change once, in its diff: runtime.ts slimEdits).
+    const step = (b: Block) => (b.t === "tool" ? [b.id, b.name, b.title, b.status, b.summary, b.output, b.agent, b.startedAt, b.durationMs, (slimEdits([structuredClone(b)])[0] as ToolBlock).input] : b.t === "text" || b.t === "thinking" ? [b.t, b.text] : [b.t]);
 
     test("its turns come back as they were shown: the steps, the sub-agents and what they did, the mode, model and context", async () => {
         try {
@@ -3270,7 +3506,7 @@ describe("reopening a Claude Code session", () => {
             process.env.FAKE_LOG = log;
             await c.call("session.send", { id, text: "and now?" });
             await c.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 1, 30_000);
-            const sent = readFileSync(log, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.received?.type === "user").map((l) => JSON.stringify(l.received.message.content));
+            const sent = fakeLog(log).filter((l) => l.received?.type === "user").map((l) => JSON.stringify(l.received.message.content));
             expect(sent.at(-1)).toContain("weren't undone (rewind can't restore them), except in these files, which were restored to how they were then:\\n- src/auth/index.ts\\n- src/auth/sso.ts");
             c.close();
         } finally {
@@ -3294,7 +3530,7 @@ describe("reopening a Claude Code session", () => {
             process.env.FAKE_LOG = log;
             await c.call("session.send", { id, text: "and now?" });
             await c.until(id, (v) => done(v) && v.turns.length === 1 && v.turns[0]!.prompt?.text === "and now?", 30_000);
-            const sent = readFileSync(log, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.received?.type === "user").map((l) => JSON.stringify(l.received.message.content));
+            const sent = fakeLog(log).filter((l) => l.received?.type === "user").map((l) => JSON.stringify(l.received.message.content));
             expect(sent.at(-1)).toContain("changes Claude Code made to files after that point weren't undone");
             c.close();
         } finally {
@@ -3314,7 +3550,9 @@ describe("reopening a Claude Code session", () => {
         return out;
     }
     /** What a fake CLI was started with and sent (FAKE_LOG). */
-    const logged = (log: string) => readFileSync(log, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const logged = (log: string) => fakeLog(log);
+    /** The argv a fake Claude Code was started with for a session (not a sign-in check's, `auth status`). */
+    const launches = (log: string): string[][] => logged(log).flatMap((l) => (l.argv?.includes("--input-format") ? [l.argv] : []));
     const sentPrompts = (log: string) => logged(log).filter((l) => l.received?.type === "user").map((l) => JSON.stringify(l.received.message.content));
     const working = (v: { turns: Turn[] }) => v.turns.length > 0 && tools(lastTurn(v)).map((b) => `${b.name}:${b.status}`).join() === "Write:ok,Bash:running";
     const shown = (t: Turn) => t.blocks.filter((b) => b.t !== "notice").map((b) => (b.t === "tool" ? `${b.name}:${b.status}` : b.t === "text" ? b.text : b.t));
@@ -3402,7 +3640,7 @@ describe("reopening a Claude Code session", () => {
             await d.open("session.open", { id: working });
             expect(d.view(working).turns.map((t) => [t.prompt?.text, t.status])).toEqual([
                 ["hangforever please", "aborted"],
-                ["Cavvy restarted while you were working, which cut your last turn off. Continue where you left off.", "done"],
+                ["Cavvy restarted while you were working, which cut your last turn off. A tool call that shows as declined at that moment was dropped by the restart, not refused by the user: make it again if you still need it. Continue where you left off.", "done"],
             ]);
             // Its turn ended: it's off the list, and a restart now starts nothing.
             expect(kept()).toEqual([]);
@@ -3555,14 +3793,16 @@ describe("reopening a Claude Code session", () => {
                 await c2.call("session.send", { id, text: "and now?" });
                 await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 2, 30_000);
                 expect(sentPrompts(log).at(-1)).not.toContain("switched the permission mode");
-                // The effort it runs with is the one it was left at.
-                expect(logged(log).filter((l) => l.argv).at(-1).argv.join(" ")).toContain("--effort high");
+                // The effort it runs with is the one it was left at: in the session's own launch (a sign-in check may
+                // be logged after it).
+                expect(launches(log).at(-1)?.join(" ")).toContain("--effort high");
                 // Another mode is news.
                 await c2.call("session.setMode", { id, mode: "default" });
                 await c2.call("session.send", { id, text: "and then?" });
                 await c2.answer(id, { kind: "permission", choice: "yes" }); // its Write, in Manual
                 await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 3, 30_000);
-                expect(sentPrompts(log).at(-1)).toContain("switched the permission mode");
+                // By name only: Claude Code runs in its own Manual, which isn't Cavvy's to describe.
+                expect(sentPrompts(log).at(-1)).toContain(String.raw`switched the permission mode to \"Manual\".\n`);
                 c2.close();
             } finally {
                 await again.stop();
@@ -4173,7 +4413,7 @@ describe("CLI accounts over RPC", () => {
                     if (Date.now() > deadline) throw new Error("Login fixture did not exit");
                     await Bun.sleep(10);
                 }
-                const starts = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((v) => v.argv);
+                const starts = fakeLog(log).filter((v) => v.argv);
                 const login = starts.find((v) => v.argv.includes("login"));
                 expect(login.argv).toEqual(provider === "codex" ? ["login"] : ["auth", "login"]);
                 expect(login[provider === "codex" ? "codexHome" : "claudeConfigDir"]).toBe(a.folder);

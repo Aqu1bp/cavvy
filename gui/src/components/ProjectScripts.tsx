@@ -5,9 +5,10 @@
 
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { ArrowUp, Bug, ChevronDown, FlaskConical, Hammer, ListChecks, Pencil, Play, Plus, Trash2, Wrench } from "lucide-solid";
+import { ArrowUp, Bug, Check, ChevronDown, Download, FlaskConical, Hammer, ListChecks, Pencil, Play, Plus, Trash2 } from "lucide-solid";
 import { SCRIPT_ICONS, SCRIPT_LIMITS, type ProjectScript, type ProjectScripts as ScriptList, type ScriptIcon } from "@shared/protocol";
-import { app, reportError, rpc } from "../state/app";
+import { app, connFor, reportError, rpcFor } from "../state/app";
+import type { Rpc } from "../lib/rpc";
 import { terminalActions } from "../state/ui";
 import { Popover } from "./ui/Popover";
 import { Dialog } from "./ui/Dialog";
@@ -18,7 +19,7 @@ const ICONS: Record<ScriptIcon, { icon: typeof Play; label: string }> = {
     test: { icon: FlaskConical, label: "Test" },
     lint: { icon: ListChecks, label: "Lint" },
     build: { icon: Hammer, label: "Build" },
-    setup: { icon: Wrench, label: "Setup" },
+    setup: { icon: Download, label: "Setup" },
     debug: { icon: Bug, label: "Debug" },
 };
 
@@ -26,7 +27,10 @@ const ScriptGlyph = (p: { icon?: ScriptIcon; size: number }) => <Dynamic compone
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function ProjectScripts(p: { cwd: string }) {
+/** `sessionId`: the session in view, whose machine the scripts are kept and run on (another machine's, opened here: rpcFor). */
+export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
+    const link = () => rpcFor(p.sessionId);
+    const online = () => connFor(p.sessionId) === "open";
     const [list, setList] = createSignal<ScriptList>();
     const [failed, setFailed] = createSignal<string>();
     const [open, setOpen] = createSignal(false);
@@ -36,22 +40,25 @@ export function ProjectScripts(p: { cwd: string }) {
     let loads = 0;
 
     const load = async () => {
-        if (app.conn !== "open") return;
+        if (!online()) return;
         const n = ++loads;
         try {
-            const result = await rpc.call("scripts.list", { cwd: p.cwd });
+            const result = await link().call("scripts.list", { cwd: p.cwd });
             if (n === loads) (setList(result), setFailed(undefined));
         } catch (e) {
             if (n === loads) (setList(undefined), setFailed(message(e)));
         }
     };
-    createEffect(on(() => p.cwd, () => (setList(undefined), void load())));
+    createEffect(on([() => p.cwd, link], () => (setList(undefined), void load())));
     // Other windows' edits: told by the server, and caught up on after a reconnect or on coming back to the window.
-    const offEvent = rpc.onEvent((e) => { if (e.type === "scripts.changed" && (!list() || list()!.project === e.project)) void load(); });
-    const offState = rpc.onState((s) => { if (s === "open") void load(); });
+    createEffect(on(link, (l) => {
+        const offEvent = l.onEvent((e) => { if (e.type === "scripts.changed" && (!list() || list()!.project === e.project)) void load(); });
+        const offState = l.onState((s) => { if (s === "open") void load(); });
+        onCleanup(() => (offEvent(), offState()));
+    }));
     const onFocus = () => void load();
     window.addEventListener("focus", onFocus);
-    onCleanup(() => (offEvent(), offState(), window.removeEventListener("focus", onFocus)));
+    onCleanup(() => window.removeEventListener("focus", onFocus));
 
     const scripts = () => list()?.scripts ?? [];
     const main = () => scripts().find((s) => s.id === list()?.lastUsed) ?? scripts()[0];
@@ -67,7 +74,7 @@ export function ProjectScripts(p: { cwd: string }) {
     const remove = async (script: ProjectScript) => {
         setConfirming(undefined);
         try {
-            await rpc.call("scripts.delete", { cwd: p.cwd, id: script.id });
+            await link().call("scripts.delete", { cwd: p.cwd, id: script.id });
         } catch (e) {
             reportError(e);
         }
@@ -78,111 +85,113 @@ export function ProjectScripts(p: { cwd: string }) {
         if (index < 1) return;
         [ids[index - 1], ids[index]] = [ids[index]!, ids[index - 1]!];
         try {
-            setList(await rpc.call("scripts.reorder", { cwd: p.cwd, ids }));
+            setList(await link().call("scripts.reorder", { cwd: p.cwd, ids }));
         } catch (e) {
             reportError(e);
             await load();
         }
     };
-    const offline = () => app.conn !== "open";
+    const offline = () => !online();
 
     return (
         <>
-            <div ref={anchor} class={`script-split ${open() ? "open" : ""}`}>
+            <div ref={anchor} class="scripts" data-open={open() || undefined}>
                 <Show
                     when={main()}
                     fallback={
-                        <button class="hb" title="Project scripts" aria-label="Project scripts" aria-haspopup="menu" aria-expanded={open()} onClick={() => (open() ? close() : openMenu())}>
-                            <Play size={15} />
-                        </button>
+                        // None yet, and nothing to say about the file: adding one is all the menu would offer.
+                        <Show
+                            when={list() && !failed() && !list()!.setAside}
+                            fallback={
+                                <button class="scripts-run solo" title="Project scripts" aria-label="Project scripts" aria-haspopup="menu" aria-expanded={open()} onClick={() => (open() ? close() : openMenu())}>
+                                    <Play size={14} />
+                                </button>
+                            }
+                        >
+                            <button class="scripts-add" title="Add script" disabled={offline()} onClick={() => edit()}>
+                                <Plus size={14} /> <span class="scripts-add-word">Add script</span>
+                            </button>
+                        </Show>
                     }
                 >
                     {(s) => (
                         <>
-                            <button class="hb script-split-main" title={`Run “${s().name}”: ${s().command}`} aria-label={`Run script ${s().name}`} disabled={offline()} onClick={() => run(s())}>
+                            <button class="scripts-run" title={`Run “${s().name}”: ${s().command}`} aria-label={`Run script ${s().name}`} disabled={offline()} onClick={() => run(s())}>
                                 <ScriptGlyph icon={s().icon} size={14} />
-                                <span class="script-split-label truncate">{s().name}</span>
                             </button>
-                            <button class="hb script-split-more" title="Project scripts" aria-label="Project scripts" aria-haspopup="menu" aria-expanded={open()} onClick={() => (open() ? close() : openMenu())}>
+                            <button class="scripts-more" title="Project scripts" aria-label="Project scripts" aria-haspopup="menu" aria-expanded={open()} onClick={() => (open() ? close() : openMenu())}>
                                 <ChevronDown size={13} />
                             </button>
                         </>
                     )}
                 </Show>
             </div>
-            <Popover open={open()} anchor={() => anchor} onClose={close} align="end" width={320} class="scripts-menu">
-                <div class="menu-head">Project scripts</div>
+            <Popover open={open()} anchor={() => anchor} onClose={close} align="end" width={284} class="menu scripts-menu">
+                <div class="menu-label">Project scripts</div>
                 <Show when={failed()}>
                     <div class="menu-note tone-err scripts-note">{failed()}</div>
                 </Show>
                 <Show when={list()?.setAside}>
                     {(aside) => (
                         <div class="menu-note scripts-note" title={aside().file}>
-                            {aside().count === 1 ? "1 entry" : `${aside().count} entries`} in {tildify(aside().file, app.hello?.homeDir)} can't be used. Fix {aside().count === 1 ? "it" : "them"} in the file.
+                            {aside().count === 1 ? "1 broken entry" : `${aside().count} broken entries`} in {tildify(aside().file, app.hello?.homeDir)}
                         </div>
                     )}
                 </Show>
                 <Show when={list() && !scripts().length}>
                     <div class="menu-note scripts-note">
-                        Run commands like <code>bun run dev</code> or <code>npm test</code> in one click.
+                        Run <code>bun run dev</code> or <code>npm test</code> in one click.
                     </div>
                 </Show>
                 <For each={scripts()}>
                     {(s, i) => (
-                        <div class={`script-row ${confirming() === s.id ? "confirming" : ""}`}>
-                            <button class="menu-item compact script-run" title={`Run in a new terminal: ${s.command}`} disabled={offline()} onClick={() => run(s)}>
-                                <ScriptGlyph icon={s.icon} size={14} />
-                                <span class="menu-text">
-                                    <span class="script-name">
-                                        <span class="menu-label truncate">{s.name}</span>
+                        <Show
+                            when={confirming() === s.id}
+                            fallback={
+                                <div class="scripts-row">
+                                    <button class="scripts-row-main" title={s.command} disabled={offline()} onClick={() => run(s)}>
+                                        <span class="scripts-row-icon"><ScriptGlyph icon={s.icon} size={14} /></span>
+                                        <span class="scripts-row-name truncate">{s.name}</span>
                                         <Show when={s.runOnWorktreeCreate}>
-                                            <span class="dbadge script-badge" title="Runs in each worktree you create from Cavvy">Setup</span>
+                                            <span class="tag" title="Runs in each new worktree">Setup</span>
                                         </Show>
-                                    </span>
-                                    <span class="menu-desc mono truncate">{s.command}</span>
-                                </span>
-                            </button>
-                            <span class="script-acts">
-                                <Show
-                                    when={confirming() === s.id}
-                                    fallback={
-                                        <>
-                                            <Show when={i() > 0}>
-                                                <button class="hb sm" title="Move up" aria-label={`Move ${s.name} up`} disabled={offline()} onClick={() => void moveUp(i())}>
-                                                    <ArrowUp size={13} />
-                                                </button>
-                                            </Show>
-                                            <button class="hb sm" title="Edit" aria-label={`Edit ${s.name}`} disabled={offline()} onClick={() => edit(s)}>
-                                                <Pencil size={13} />
-                                            </button>
-                                            <button class="hb sm" title="Delete" aria-label={`Delete ${s.name}`} disabled={offline()} onClick={() => setConfirming(s.id)}>
-                                                <Trash2 size={13} />
-                                            </button>
-                                        </>
-                                    }
-                                >
-                                    <button class="btn danger sm" onClick={() => void remove(s)}>Delete</button>
-                                    <button class="btn ghost sm" onClick={() => setConfirming(undefined)}>Keep</button>
-                                </Show>
-                            </span>
-                        </div>
+                                    </button>
+                                    <button class="icon-btn icon-btn-sm" title="Move up" aria-label={`Move ${s.name} up`} disabled={offline() || i() === 0} onClick={() => void moveUp(i())}>
+                                        <ArrowUp size={13} />
+                                    </button>
+                                    <button class="icon-btn icon-btn-sm" title="Edit" aria-label={`Edit ${s.name}`} disabled={offline()} onClick={() => edit(s)}>
+                                        <Pencil size={13} />
+                                    </button>
+                                    <button class="icon-btn icon-btn-sm" title="Delete" aria-label={`Delete ${s.name}`} disabled={offline()} onClick={() => setConfirming(s.id)}>
+                                        <Trash2 size={13} />
+                                    </button>
+                                </div>
+                            }
+                        >
+                            <div class="scripts-row scripts-row-confirm">
+                                <span class="scripts-confirm truncate">Delete “{s.name}”?</span>
+                                <button class="btn btn-sm btn-danger" ref={(el) => requestAnimationFrame(() => el.focus())} onClick={() => void remove(s)}>Delete</button>
+                                <button class="btn btn-sm" onClick={() => setConfirming(undefined)}>Keep</button>
+                            </div>
+                        </Show>
                     )}
                 </For>
                 <Show when={list()}>
                     <Show when={scripts().length}>
                         <div class="menu-sep" />
                     </Show>
-                    <button class="menu-item compact" disabled={offline() || scripts().length >= SCRIPT_LIMITS.perProject} title={scripts().length >= SCRIPT_LIMITS.perProject ? `A project can have at most ${SCRIPT_LIMITS.perProject} scripts` : undefined} onClick={() => edit()}>
-                        <Plus size={14} /> {scripts().length ? "Add script…" : "Add your first script…"}
+                    <button class="menu-item" disabled={offline() || scripts().length >= SCRIPT_LIMITS.perProject} title={scripts().length >= SCRIPT_LIMITS.perProject ? `At most ${SCRIPT_LIMITS.perProject} scripts` : undefined} onClick={() => edit()}>
+                        <Plus size={14} />
+                        <span class="menu-item-name">{scripts().length ? "Add script…" : "Add your first script…"}</span>
                     </button>
                 </Show>
             </Popover>
-            <ScriptDialog cwd={p.cwd} scripts={scripts()} editing={editing()} onClose={() => setEditing(undefined)} onSaved={() => void load()} />
+            <ScriptDialog cwd={p.cwd} link={link()} online={online()} scripts={scripts()} editing={editing()} onClose={() => setEditing(undefined)} onSaved={() => void load()} />
         </>
     );
 }
 
-function ScriptDialog(p: { cwd: string; scripts: ProjectScript[]; editing?: { script?: ProjectScript }; onClose: () => void; onSaved: () => void }) {
+function ScriptDialog(p: { cwd: string; link: Rpc; online: boolean; scripts: ProjectScript[]; editing?: { script?: ProjectScript }; onClose: () => void; onSaved: () => void }) {
     const [name, setName] = createSignal("");
     const [command, setCommand] = createSignal("");
     const [icon, setIcon] = createSignal<ScriptIcon>();
@@ -206,7 +215,7 @@ function ScriptDialog(p: { cwd: string; scripts: ProjectScript[]; editing?: { sc
         setBusy(true);
         setError(undefined);
         try {
-            await rpc.call("scripts.save", { cwd: p.cwd, id: p.editing?.script?.id, name: name(), command: command(), icon: icon() ?? null, runOnWorktreeCreate: setup() });
+            await p.link.call("scripts.save", { cwd: p.cwd, id: p.editing?.script?.id, name: name(), command: command(), icon: icon() ?? null, runOnWorktreeCreate: setup() });
             p.onSaved();
             p.onClose();
         } catch (e) {
@@ -216,62 +225,56 @@ function ScriptDialog(p: { cwd: string; scripts: ProjectScript[]; editing?: { sc
             setBusy(false);
         }
     };
-    const onKey = (e: KeyboardEvent) => {
-        if (e.key === "Enter" && !e.isComposing) (e.preventDefault(), void save());
-    };
     return (
         <Dialog
             open={!!p.editing}
             onClose={p.onClose}
-            width={480}
+            width={420}
             title={p.editing?.script ? "Edit script" : "Add script"}
-            subtitle="Runs in the session's folder when you click it."
+            subtitle="Runs in the session’s folder when you click it."
+            footer={
+                <>
+                    <button class="btn" onClick={p.onClose}>Cancel</button>
+                    <button type="submit" form="script-form" class="btn btn-primary" disabled={!ready() || !p.online}>
+                        {p.editing?.script ? "Save" : "Add script"}
+                    </button>
+                </>
+            }
         >
-            <label class="script-field">
-                <span class="script-field-label">Name</span>
-                <input class="input" value={name()} maxLength={SCRIPT_LIMITS.name} placeholder="dev" spellcheck={false} autofocus onInput={(e) => setName(e.currentTarget.value)} onKeyDown={onKey} />
-            </label>
-            <label class="script-field">
-                <span class="script-field-label">Command</span>
-                <input class="input mono" value={command()} maxLength={SCRIPT_LIMITS.command} placeholder="bun run dev" spellcheck={false} autocomplete="off" autocapitalize="off" onInput={(e) => setCommand(e.currentTarget.value)} onKeyDown={onKey} />
-                <span class="script-field-hint">One line. Join commands with && or ;.</span>
-            </label>
-            <div class="script-field">
-                <span class="script-field-label">Icon</span>
-                <div class="script-icons" role="group" aria-label="Icon">
-                    <For each={SCRIPT_ICONS}>
-                        {(id) => {
-                            return (
-                                <button class="hb" title={icon() === id ? `${ICONS[id].label} (click again for none)` : ICONS[id].label} aria-label={ICONS[id].label} aria-pressed={icon() === id} onClick={() => setIcon(icon() === id ? undefined : id)}>
-                                    <ScriptGlyph icon={id} size={15} />
-                                </button>
-                            );
-                        }}
-                    </For>
-                </div>
-            </div>
-            <div class="script-field">
-                <label class="check-row">
-                    <input type="checkbox" checked={setup()} onChange={(e) => setSetup(e.currentTarget.checked)} />
-                    <span>Run when a worktree is created</span>
+            <form id="script-form" class="script-form" onSubmit={(e) => (e.preventDefault(), void save())}>
+                <label class="field">
+                    <span class="field-label">Name</span>
+                    <input class="input" value={name()} maxLength={SCRIPT_LIMITS.name} placeholder="dev" spellcheck={false} autofocus onInput={(e) => setName(e.currentTarget.value)} />
                 </label>
-                <span class="script-field-hint">
-                    Only in projects you trust. You can skip it when creating a worktree.
-                </span>
-                <Show when={setup() && replaced()}>
-                    {(r) => <span class="script-field-hint">A project has one setup script: this replaces “{r().name}”.</span>}
+                <label class="field">
+                    <span class="field-label">Command</span>
+                    <input class="input mono" value={command()} maxLength={SCRIPT_LIMITS.command} placeholder="bun run dev" spellcheck={false} autocomplete="off" autocapitalize="off" onInput={(e) => setCommand(e.currentTarget.value)} />
+                </label>
+                <div class="field">
+                    <span class="field-label" id="script-icon-label">Icon</span>
+                    <div class="script-icons" role="radiogroup" aria-labelledby="script-icon-label">
+                        <For each={SCRIPT_ICONS}>
+                            {(id) => (
+                                <button type="button" role="radio" class="script-icon" aria-checked={(icon() ?? "play") === id} onClick={() => setIcon(id)}>
+                                    <ScriptGlyph icon={id} size={14} />
+                                    {ICONS[id].label}
+                                </button>
+                            )}
+                        </For>
+                    </div>
+                </div>
+                <div class="field">
+                    <label class="check">
+                        <input type="checkbox" checked={setup()} onChange={(e) => setSetup(e.currentTarget.checked)} />
+                        <span class="check-box" aria-hidden="true"><Check size={11} stroke-width={3} /></span>
+                        <span class="check-label">Run when a worktree is created</span>
+                    </label>
+                    <span class="field-hint">{setup() && replaced() ? `Replaces “${replaced()!.name}”. Only in projects you trust.` : "Only in projects you trust."}</span>
+                </div>
+                <Show when={error()}>
+                    <span class="field-hint field-error" role="alert">{error()}</span>
                 </Show>
-            </div>
-            <Show when={error()}>
-                <div class="script-field-error" role="alert">{error()}</div>
-            </Show>
-            <div class="dialog-actions">
-                <button class="btn ghost" onClick={p.onClose}>Cancel</button>
-                <span class="grow" />
-                <button class="btn primary" disabled={!ready() || app.conn !== "open"} onClick={() => void save()}>
-                    {p.editing?.script ? "Save" : "Add script"}
-                </button>
-            </div>
+            </form>
         </Dialog>
     );
 }

@@ -226,3 +226,13 @@ test("copy destinations and archive outputs do not recursively read account ance
         "tar -cf../personal/copy.tar src", "tar --create --file=../personal/copy.tar src", "zip -r ../personal/copy.zip src",
     ]) expect({ command, blocked: accountTarget(command, project) }).toEqual({ command, blocked: true });
 });
+
+test("Claude Code's plan is named from its tier: the one that was Max 20x is Ultra", async () => {
+    const { claudePlan } = await import("../src/backends/claude-code");
+    // `claude auth status --json` on 2.1.325: subscriptionType "max", planTier "max_20x".
+    expect(claudePlan("max", "max_20x")).toBe("ultra");
+    expect(claudePlan("max", "max_5x")).toBe("max");
+    expect(claudePlan("max", undefined)).toBe("max");
+    expect(claudePlan("pro", undefined)).toBe("pro");
+    expect(claudePlan(undefined, "max_20x")).toBeUndefined();
+});

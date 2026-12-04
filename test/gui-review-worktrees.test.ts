@@ -6,8 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "url";
 import type { AgentRun, Block } from "../src/server/protocol";
 import { agentsByWorktree, agentWorktree, commandPaths, normalPath, shellWords, toolPaths, worktreeOf } from "../src/server/worktree-agents";
-import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, workingBranch, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
-import { viewMenu } from "../gui/src/lib/review-stack";
+import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, whereWorks, workingBranch, worktreeStanding, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
+import { viewLabel, viewMenu } from "../gui/src/lib/review-menu";
 
 const HOME = "/Users/me";
 const MAIN = "/Users/me/repo";
@@ -161,6 +161,26 @@ describe("what works in each worktree", () => {
     });
 });
 
+describe("where a worktree is against the main branch", () => {
+    const base = "origin/main";
+
+    test("ahead, behind, both, or even", () => {
+        expect(worktreeStanding({ base, ahead: 2, behind: 0 })).toBe("2 commits ahead of origin/main");
+        expect(worktreeStanding({ base, ahead: 1, behind: 0 })).toBe("1 commit ahead of origin/main");
+        expect(worktreeStanding({ base, ahead: 0, behind: 6 })).toBe("6 commits behind origin/main");
+        expect(worktreeStanding({ base, ahead: 0, behind: 1 })).toBe("1 commit behind origin/main");
+        expect(worktreeStanding({ base, ahead: 2, behind: 6 })).toBe("2 ahead, 6 behind origin/main");
+        expect(worktreeStanding({ base, ahead: 0, behind: 0 })).toBe("Even with origin/main");
+    });
+
+    test("a side that wasn't counted isn't taken for none: no \"Even with\" on the ahead count alone", () => {
+        expect(worktreeStanding({ base, ahead: 0 })).toBe("");
+        expect(worktreeStanding({ base, ahead: 3 })).toBe("3 commits ahead of origin/main");
+        expect(worktreeStanding({ base })).toBe("");
+        expect(worktreeStanding({ ahead: 0, behind: 0 })).toBe("");
+    });
+});
+
 describe("the reader's choice of worktree", () => {
     const own: ReviewPlace = { scope: "last-turn", base: "origin/main" };
 
@@ -200,32 +220,66 @@ describe("the reader's choice of worktree", () => {
         const onTurn = pickScope(own, "turn");
         expect(menu(onTurn, 1).turns[0]!.on).toBe(true);
         expect(menu(onTurn, 1).views.some((v) => v.on)).toBe(false);
-        // Another worktree from the menu: its branch, the turns gone, a turn picked there changes nothing.
+        // Another worktree from the menu: its branch, and the turns its answer lists (those that worked there), by
+        // their number in the session; none from a server that lists none.
         const there = pickWorktree(onTurn, TMP);
         expect(menu(there).views.find((v) => v.on)?.scope).toBe("branch");
-        expect(menu(there).turns).toEqual([]);
+        expect(viewMenu({ place: there, repo: true, busy: false }).turns).toEqual([]);
+        const second = { place: { ...there, scope: "turn" as const }, turnId: 7, repo: true, turns: [{ id: 7, prompt: "There", startedAt: 3, endedAt: 4, n: 2 }], busy: false };
+        expect(viewMenu(second).turns.map((t) => [t.label, t.on])).toEqual([["Turn 2", true]]);
+        expect(viewLabel("turn", 7, second.turns)).toBe("Turn 2");
         expect(pickScope(there, "turn")).toBe(there);
-        expect(menu(there).views.filter((v) => v.disabled).map((v) => v.scope)).toEqual(["last-turn", "cavvy"]);
+        expect(menu(there).views.map((v) => v.scope)).toEqual(["uncommitted", "branch"]);
         // Back to This session: the turn it was on.
         const home = pickWorktree(pickScope(there, "uncommitted"), undefined);
         expect(home).toEqual({ scope: "turn", base: "origin/main" });
         expect(menu(home, 1).turns[0]!.on).toBe(true);
     });
 
-    test("follows the agent: into the worktree it moved to, on its branch; back home when it leaves that one, not from one the user picked", () => {
+    test("follows the session: into the worktree it works in, on what it changed there; back home when it leaves that one, not from one the user picked", () => {
         const there = followAgent(own, TMP, undefined);
-        expect(there).toEqual({ worktree: TMP, scope: "branch", own: { scope: "last-turn", base: "origin/main" } });
-        // Already there (the reader opened on it): unchanged, whatever view the user moved to.
+        expect(there).toEqual({ worktree: TMP, scope: "session", base: undefined, own: { scope: "last-turn", base: "origin/main" } });
+        // Already there (the reader opened on it): unchanged, whatever view the user moved to; This session can be picked again.
         const uncommitted = pickScope(there, "uncommitted");
         expect(followAgent(uncommitted, TMP, undefined)).toBe(uncommitted);
+        expect(pickScope(uncommitted, "session")).toEqual(there);
         // Moving on to another: that one.
         expect(followAgent(there, NESTED, TMP).worktree).toBe(NESTED);
         // Leaving it: home, with the session's own view.
         expect(followAgent(there, undefined, TMP)).toEqual({ scope: "last-turn", base: "origin/main" });
-        // The user looks at another worktree than the one the agent left: it stays.
+        // The user looks at another worktree than the one the session left: it stays.
         const picked = pickWorktree(own, NESTED);
         expect(followAgent(picked, undefined, TMP)).toBe(picked);
         expect(followAgent(own, undefined, undefined)).toBe(own);
+    });
+
+    test("what's counted where the session works: what it changed there, nothing until it changes something; its branch only in a worktree it made that no turn recorded; the reader follows that", async () => {
+        const { workView } = await import("../gui/src/lib/working-in");
+        const a = { path: TMP, branch: "feat/web" };
+        // The agent moved into a worktree the session changed nothing in (one already there, another session's): not that
+        // branch's earlier work, nor what a pull brought in there.
+        expect(workView({ workingIn: a })).toBe("session");
+        expect(workView({ workingIn: a, workedIn: a })).toBe("session");
+        // Back in its own folder, its latest changes still in the worktree.
+        expect(workView({ workedIn: a })).toBe("session");
+        // A worktree it made on a branch of its own, with no turn's record of its work there (WorkingIn.owned): that branch.
+        expect(workView({ workingIn: a, workedIn: { ...a, owned: true } })).toBe("branch");
+        const moved = followAgent(own, TMP, undefined, "branch");
+        expect(moved.scope).toBe("branch");
+        // A turn records its changes there: the reader moves from the branch to them, and back if they go (a rewind).
+        expect(followAgent(moved, TMP, TMP, "session").scope).toBe("session");
+        expect(followAgent({ ...moved, scope: "session" }, TMP, TMP, "branch").scope).toBe("branch");
+        // A view the user picked there stays.
+        expect(followAgent(pickScope(moved, "uncommitted"), TMP, TMP, "session").scope).toBe("uncommitted");
+    });
+
+    test("the header puts the session where its latest changes are, else where the agent works", () => {
+        const a = { path: TMP, branch: "feat/web" }, b = { path: NESTED, branch: "feat/api" };
+        expect(whereWorks({})).toBeUndefined();
+        expect(whereWorks({ workedIn: a })).toBe(a);
+        expect(whereWorks({ workingIn: a, workedIn: a })).toBe(a);
+        // Moved to another worktree (where the server sends no workedIn till the session changes something there).
+        expect(whereWorks({ workingIn: b })).toBe(b);
     });
 
     test("the header's name for where the agent works: its branch, else its commit", () => {

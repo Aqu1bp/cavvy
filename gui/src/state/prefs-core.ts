@@ -14,15 +14,15 @@ export type ContrastId = "standard" | "high";
 export type TintId = "clear" | "ocean" | "accent";
 
 export const ACCENTS: { id: AccentId; name: string; color: string }[] = [
-    { id: "blue", name: "Blue", color: "#2a6bff" },
+    { id: "blue", name: "Blue", color: "#2f55e8" },
     { id: "indigo", name: "Indigo", color: "#4f46e5" },
     { id: "violet", name: "Violet", color: "#7c3aed" },
-    { id: "pink", name: "Pink", color: "#db2777" },
-    { id: "red", name: "Red", color: "#dc2626" },
-    { id: "orange", name: "Orange", color: "#ea580c" },
-    { id: "green", name: "Green", color: "#16a34a" },
-    { id: "teal", name: "Teal", color: "#0d9488" },
-    { id: "graphite", name: "Graphite", color: "#52525b" },
+    { id: "pink", name: "Pink", color: "#d6336c" },
+    { id: "red", name: "Red", color: "#d93a2b" },
+    { id: "orange", name: "Orange", color: "#d9660b" },
+    { id: "green", name: "Green", color: "#1c8651" },
+    { id: "teal", name: "Teal", color: "#0c8a8a" },
+    { id: "graphite", name: "Graphite", color: "#6b675f" },
 ];
 
 export interface Prefs {
@@ -43,6 +43,8 @@ export interface Prefs {
     collapsedProjects: string[];
     /** Listed by date: the days (Pinned, Today…) whose sessions are folded under their heading. */
     foldedDays: DayLabel[];
+    /** The compare runs (by id) whose sessions are folded under their prompt. */
+    foldedRuns: string[];
     /** Enter sends (shift+enter for a newline); otherwise mod+enter sends. */
     enterSends: boolean;
     notifications: boolean;
@@ -53,11 +55,17 @@ export interface Prefs {
     terminalHeight: number;
     /** The docked review pane. */
     reviewWidth: number;
+    /** The review pane's diffs leave out changes of whitespace alone. */
+    reviewIgnoreWhitespace: boolean;
     /** Model refs, in the order they were starred. */
     favoriteModels: string[];
     chatWidth: "narrow" | "default" | "wide";
     /** How panels and menus open and close. */
     motion: "instant" | "quick" | "smooth";
+    /** Settings → Appearance → Theme: a built-in's id or one of ~/.cavvy/themes; unset, none. */
+    themeId?: string;
+    /** A theme's scene moves (the system's reduced motion always stops it). */
+    themeMotion: boolean;
 }
 
 /** The column's widths at text size 14: it widens and narrows with the text (--sp, tokens.css). */
@@ -65,7 +73,8 @@ export const CHAT_WIDTHS: Record<Prefs["chatWidth"], number> = { narrow: 640, de
 
 export const PREF_DEFAULTS: Prefs = {
     scheme: "system",
-    glass: "glass",
+    // The design's opaque window; Glass and Tinted let the desktop through the rail.
+    glass: "solid",
     tint: "clear",
     contrast: "standard",
     density: "comfortable",
@@ -76,19 +85,24 @@ export const PREF_DEFAULTS: Prefs = {
     settledOpen: true,
     collapsedProjects: [],
     foldedDays: [],
+    foldedRuns: [],
     enterSends: true,
     notifications: true,
     expandActivity: false,
     showThinking: true,
-    sidebarWidth: 260,
+    sidebarWidth: 280,
     terminalHeight: 260,
-    reviewWidth: 720,
+    reviewWidth: 704,
+    reviewIgnoreWhitespace: true,
     favoriteModels: [],
     chatWidth: "default",
     // "instant" came from t3code; new installs get quick panels. Saved prefs keep their value (they're stored whole).
     motion: "quick",
+    themeMotion: true,
 };
 
+/** A theme's id (src/themes/format.ts ID). */
+const THEME_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const SCHEMES: readonly string[] = ["system", "light", "dark"];
 const GLASSES: readonly string[] = ["glass", "tinted", "solid"];
 const TINTS: readonly string[] = ["clear", "ocean", "accent"];
@@ -118,8 +132,10 @@ export function migratePrefs(saved: unknown): Partial<Prefs> {
     if (!GLASSES.includes(out.glass as string)) delete out.glass;
     if (!TINTS.includes(out.tint as string)) delete out.tint;
     if (!ACCENTS.some((a) => a.id === out.accent)) delete out.accent;
+    if ("themeId" in out && !(typeof out.themeId === "string" && THEME_ID.test(out.themeId))) delete out.themeId;
     // Folded projects: a list of paths, or the default (none).
     if ("collapsedProjects" in out && !(Array.isArray(out.collapsedProjects) && out.collapsedProjects.every((c) => typeof c === "string"))) delete out.collapsedProjects;
+    if ("foldedRuns" in out && !(Array.isArray(out.foldedRuns) && out.foldedRuns.every((c) => typeof c === "string"))) delete out.foldedRuns;
     if ("foldedDays" in out && !(Array.isArray(out.foldedDays) && out.foldedDays.every((d) => DAYS.includes(d as DayLabel)))) delete out.foldedDays;
     return out as Partial<Prefs>;
 }
@@ -137,8 +153,9 @@ export interface Appearance {
     style: Record<string, string>;
 }
 
-export function appearanceOf(p: Prefs, systemDark: boolean): Appearance {
-    const theme = p.scheme === "system" ? (systemDark ? "dark" : "light") : p.scheme;
+/** `forced`: the one scheme the theme showing is made for, which the window follows while it shows. */
+export function appearanceOf(p: Prefs, systemDark: boolean, forced?: "light" | "dark"): Appearance {
+    const theme = forced ?? (p.scheme === "system" ? (systemDark ? "dark" : "light") : p.scheme);
     return {
         theme,
         dataset: { theme, scheme: theme, glass: p.glass, tint: p.tint, contrast: p.contrast, accent: p.accent, density: p.density, motion: p.motion },

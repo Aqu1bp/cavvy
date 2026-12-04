@@ -5,6 +5,7 @@ import { rpc, setApp, type SessionHandle } from "../src/state/app";
 import { adoptBrowserState } from "../src/state/browser";
 import "../src/styles/tokens.css";
 import "../src/styles/base.css";
+import "../src/styles/kit.css";
 import "../src/styles/shell.css";
 import "../src/styles/sidebar.css";
 import "../src/styles/header.css";
@@ -21,7 +22,6 @@ import "../src/styles/usage.css";
 import "../src/styles/runs.css";
 import "../src/styles/transcript.css";
 import "../src/styles/composer.css";
-import "../src/styles/plan.css";
 import "../src/styles/overlays.css";
 import "../src/styles/markdown.css";
 const result = document.getElementById("result")!;
@@ -56,7 +56,7 @@ async function run() {
     await until(() => rpc.state === "open", "main connection failed");
     adoptBrowserState(id, await rpc.call("browser.state", { id }));
     const root = document.getElementById("root")!;
-    const dispose = render(() => <div class="insp-body br-body" style="width:100%"><div class="pane"><BrowserPane handle={{ id } as SessionHandle}/></div></div>, root);
+    const dispose = render(() => <div class="insp-body br-body" style="width:100%"><div class="pane"><BrowserPane handle={{ id, ready: () => true } as SessionHandle}/></div></div>, root);
     try {
         await until(() => decoded > 1, "no decoded pictures from the real stream");
         const canvas = root.querySelector("canvas")!;

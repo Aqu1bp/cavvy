@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import type { Block, NoticeBlock, ScheduleInfo } from "../src/server/protocol";
 
-const { codeRuns, errorParts, hasErrorCard, leadingNotices, limitTitle, listedSchedules, noticeKind, noticeReads, plainOf, shownBlocks, switchLine, waitingResume, warnParts } = await import("../gui/src/lib/notices");
+const { codeRuns, errorParts, hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, limitTitle, listedSchedules, noticeKind, noticeReads, plainOf, quietBlocks, quietWake, shownBlocks, switchLine, waitingResume, warnParts } = await import("../gui/src/lib/notices");
 
 const at = (h: number, m = 0) => new Date(2026, 9, 23, h, m).getTime();
 const NOW = at(13, 35);
@@ -73,6 +73,45 @@ test("a limit's card takes the place of the turn's earlier warning; one on credi
     expect(hasErrorCard([reached])).toBe(false);
 });
 
+test("wake turns fold into the work log with no row of their own; another session's message keeps its card", () => {
+    expect(quietWake({ wake: true, background: true })).toBe(true);
+    expect(quietWake({ wake: true })).toBe(true);
+    expect(quietWake({ wake: true, from: { id: "s", title: "Other" } })).toBe(false);
+    expect(quietWake({ wake: true, background: true, from: { id: "s", title: "Other" } })).toBe(false);
+    expect(quietWake({})).toBe(false);
+    expect(quietWake(undefined)).toBe(false);
+});
+
+test("hasCompactSummary rejects empty summaries (the server clears the old CLI placeholder)", () => {
+    expect(hasCompactSummary("")).toBe(false);
+    expect(hasCompactSummary("   \n")).toBe(false);
+    expect(hasCompactSummary("Summarized 14 turns about authentication.")).toBe(true);
+});
+
+test("a quiet turn's limit reached goes once something comes after it; the last turn's, and one on credits, stay", () => {
+    const reached = n({ id: "w", level: "warn", text: "reached", limit });
+    const credits = n({ id: "c", level: "warn", text: "credits", limit: { ...limit, credits: true } });
+    const card = n({ id: "e", level: "error", text: "stopped", limit });
+    const ids = (bs: Block[]) => bs.map((b) => b.id);
+    expect(ids(quietBlocks([reached, credits, card], true, false))).toEqual(["c", "e"]);
+    expect(ids(quietBlocks([reached, credits], true, true))).toEqual(["w", "c"]);
+    expect(ids(quietBlocks([reached, credits], false, false))).toEqual(["w", "c"]);
+});
+
+test("a limit's card says when it resets once: its title leaves the time to the line under it", () => {
+    const card = n({ level: "error", text: "stopped", limit });
+    expect(errorParts(card, NOW, true).title).toBe("Second is out of its 5-hour limit");
+    expect(errorParts(card, NOW).title).toStartWith("Second is out of its 5-hour limit until ");
+});
+
+test("steps and thoughts are work; what's said, a notice and a plan's card aren't", () => {
+    expect(isWorkRow({ kind: "activity" })).toBe(true);
+    expect(isWorkRow({ kind: "activity", card: "plan" })).toBe(false);
+    expect(isWorkRow({ kind: "block", block: { t: "thinking" } })).toBe(true);
+    expect(isWorkRow({ kind: "block", block: { t: "text" } })).toBe(false);
+    expect(isWorkRow({ kind: "block", block: { t: "notice" } })).toBe(false);
+});
+
 test("notices from before the first step sit above Worked for; later ones stay where they are", () => {
     const item = (t: string) => ({ kind: "item", item: { kind: "block", block: { t } } });
     const work = { kind: "work" };
@@ -114,8 +153,8 @@ test("the waiting resume shows on the last turn's latest limit card only, and th
 test("only the latest limit card offers another account or the resume: earlier ones from the same stretch offer nothing", () => {
     const src = readFileSync(new URL("../gui/src/components/blocks/Notices.tsx", import.meta.url), "utf8");
     // `live` gates both, and the account list is only asked for while it holds.
-    expect(src).toContain("const live = () => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now());");
+    expect(src).toContain("const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));");
     expect(src).toContain("const others = () => (live() ? limitAlternatives(accounts(), p.accountId) : []);");
     expect(src).toContain("const canResume = () => !p.resume && live() && p.resetsAt !== undefined;");
-    expect(src).toContain("on(live, (on) => {");
+    expect(src).toContain("on(() => live() && listed(), (on) => {");
 });

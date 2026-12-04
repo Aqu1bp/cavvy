@@ -1,123 +1,77 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
-import { planLimitKey, type AccountInfo, type PlanLimits } from "@shared/protocol";
-import { app, handleFor, reportError, rpc, toast } from "../state/app";
+import { createEffect, createMemo, createUniqueId, on, Show } from "solid-js";
+import { planLimitKey } from "@shared/protocol";
+import { app, handleFor, limitsFor, providersFor, reportError, rpc, servedFor } from "../state/app";
 import { contextCardOpen, setContextCardOpen } from "../state/ui";
-import { usePane } from "../state/split";
+import { keysHere, usePane } from "../state/split";
 import { now } from "../lib/clock";
-import { Gauge, Shrink } from "lucide-solid";
-import { limitAlternatives, meterOf, windowLine, type Meter, type MeterWindow } from "../lib/limits";
+import { limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn } from "../lib/limits";
 import { contextView } from "../lib/context";
 import { tokens } from "../lib/format";
 import { Popover } from "./ui/Popover";
-/**
- * Home's limit pill: the plan's fullest window once it's at 80% or more, or a limit is reached ("94%",
- * "5-hour"), and when it resets. Below that Home shows nothing there: a new session has no context to put
- * in a ring. A window that has reset since the report says nothing now (as in the rail's footer), so it's skipped.
- */
-export function nearLimit(m: Meter | undefined, l?: PlanLimits, at = Date.now()): { pct: number; window?: string; resets?: string } | undefined {
-    if (!m) return undefined;
-    const live = m.windows.filter((_, i) => (l?.windows[i]?.resetsAt ?? Infinity) > at);
-    const used = (w: MeterWindow) => w.pct ?? (w.reached ? 100 : 0);
-    // A reached window is the one to name, whatever another's percentage.
-    const rank = (w: MeterWindow) => (w.reached ? 1000 : 0) + used(w);
-    const w = live.reduce<MeterWindow | undefined>((a, b) => (!a || rank(b) > rank(a) ? b : a), undefined);
-    // Reached with no window reached (a plain rate-limit stop): the plan's limit, not whichever window is fullest.
-    if (m.reached && !w?.reached) return { pct: 100, ...(m.resets ? { resets: m.resets } : {}) };
-    const pct = w ? used(w) : 0;
-    if (pct < 80 && !m.reached) return undefined;
-    // "of weekly limit", but "of GPT-5 5-hour limit": only the plain words lose their capital.
-    const resets = w?.resets ?? m.resets;
-    return { pct: Math.min(100, Math.round(pct)), window: w?.label.replace(/^(Weekly|Primary|Secondary)\b/, (x) => x.toLowerCase()), ...(resets ? { resets } : {}) };
-}
-
 /** `home`: a new session's composer, which shows the limit pill (nearLimit) in place of the ring. */
-export function ComposerMeter(p: { provider?: string; sessionId?: string; home?: boolean }) {
+export function ComposerMeter(p: { provider?: string; sessionId?: string; home?: boolean; /** A side chat: nothing until there's a figure (no lone "Context"). */ aside?: boolean; /** The model a turn would use (Home's chosen one): a model's limit counts only for the models it covers. */ model?: { id: string; resolvedModel?: string; resolvedFor?: string } }) {
     let btn: HTMLButtonElement | undefined;
     // The focused pane's in a split (/context opens it).
     const pane = usePane();
-    const [open, setOpen] = [() => contextCardOpen() && pane.focused(), setContextCardOpen];
+    const [open, setOpen] = [() => contextCardOpen() && keysHere(pane), setContextCardOpen];
+    // Another session picked (by a key, say: a click elsewhere already closes it): the card was this one's.
+    createEffect(on(() => app.activeId, () => setOpen(false), { defer: true }));
     const panelId = `composer-usage-${createUniqueId()}`;
     let panel: HTMLDivElement | undefined;
-    const [accounts, setAccounts] = createSignal<AccountInfo[]>([]);
-    const [checking, setChecking] = createSignal(false);
-    const [switching, setSwitching] = createSignal(false);
     const state = () => p.sessionId ? handleFor(p.sessionId)?.view.state : undefined;
     const provider = () => state()?.model?.provider ?? p.provider;
-    const providerInfo = () => app.providers.find((x) => x.id === provider());
+    const providerInfo = () => providersFor(p.sessionId).find((x) => x.id === provider());
     const accountId = () => state()?.accounts?.[provider() ?? ""] ?? providerInfo()?.agentCli?.defaultAccount ?? "default";
-    const limits = () => app.limits[planLimitKey(provider() ?? "", accountId())];
+    // The plan limits of the session's machine's accounts: another machine's session opened here has that machine's.
+    const limits = () => limitsFor(p.sessionId)[planLimitKey(provider() ?? "", accountId())];
     const meter = createMemo(() => meterOf(limits(), now()));
-    const name = () => `${providerInfo()?.agentCli?.plan ?? providerInfo()?.name ?? "Plan"} · ${providerInfo()?.agentCli?.accounts?.find((a) => a.id === accountId())?.name ?? (accountId() === "default" ? "Default" : accountId())}`;
-    const alternatives = () => limitAlternatives(accounts(), accountId());
-    // A limit can arrive before Settings has ever checked account status.
-    const refreshKey = createMemo(() => {
-        const others = providerInfo()?.agentCli?.accounts?.filter((a) => a.id !== accountId()).map((a) => a.id);
-        return p.sessionId && meter()?.reached && others?.length ? JSON.stringify([provider(), accountId(), limits()?.at, others]) : undefined;
-    });
-    createEffect(on(refreshKey, (key) => {
-        setAccounts([]);
-        setChecking(false);
-        if (!key) return;
-        let active = true;
-        setChecking(true);
-        void rpc.call("accounts.list", { provider: provider()!, refresh: true }).then((items) => {
-            if (active) setAccounts(items);
-        }).catch((error) => { if (active) reportError(error); }).finally(() => { if (active) setChecking(false); });
-        onCleanup(() => { active = false; });
-    }));
-    async function switchTo(id: string) {
-        const selectedProvider = provider();
-        if (!selectedProvider || !p.sessionId) return;
-        setSwitching(true);
-        try {
-            await rpc.call("session.setAccount", { id: p.sessionId, provider: selectedProvider, accountId: id });
-            close();
-            // On credits the turn didn't stop: there's nothing to send again.
-            toast(meter()?.usingCredits ? "Account switched. Your next message uses it." : "Account switched. Send your message again.", "info");
-        } catch (error) { reportError(error); }
-        finally { setSwitching(false); }
-    }
-    const view = () => contextView(state(), open());
-    // The ring is the context, measured to where it compacts: plan limits are in the rail's footer. With no
-    // size known it stays empty and neutral rather than implying a share.
-    const urgency = () => view().pct ?? 0;
-    // A reached limit is the one plan state shown here, since it stops this session: red while it blocks,
-    // amber past it on credits, where nothing is blocked but it costs (#426).
-    const tone = (): "danger" | "warning" | "normal" => {
-        const ctx = view().pct ?? 0, credits = Boolean(meter()?.usingCredits);
-        if (ctx >= 0.85 || (meter()?.reached && !credits)) return "danger";
-        if (ctx >= 0.7 || (meter()?.reached && credits)) return "warning";
-        return "normal";
+    // What stops this session's turns: the plan's limit, or a model's (Fable's) that covers its model. Another
+    // model's limit says nothing here.
+    // The model by the one its CLI served (this session's, else last on this account), or listed it as for this
+    // account; else by its id.
+    const model = () => {
+        const m = state()?.model ?? p.model;
+        if (!m) return undefined;
+        const listed = { provider: provider() ?? "", resolvedModel: m.resolvedModel, resolvedFor: m.resolvedFor, id: m.id };
+        return { id: m.id, resolved: state()?.servedModel ?? resolvedOn(listed, accountId(), servedFor(p.sessionId)) };
     };
-    const planLine = () => (meter() ? `${name()} usage: ${meter()!.windows.map(windowLine).join("; ") || "limit reached"}${meter()!.usingCredits ? " · using credits" : ""}` : undefined);
-    const label = () => [
-        view().pct === undefined ? "Context window: size not known yet" : `Context: ${Math.round(view().pct! * 100)}% used`,
-        meter()?.reached ? planLine() : undefined,
-    ].filter(Boolean).join(". ");
+    const stop = createMemo(() => limitFor(meter(), model()));
+    const name = () => planTitle(providerInfo(), accountId(), "Plan").title;
+    const view = () => contextView(state(), open());
+    // The context alone, measured to where it compacts: plan limits are in the rail's footer and Settings → Usage, a
+    // reached one in the conversation's card (with the accounts to switch to). With no size known it stays neutral
+    // rather than implying a share.
+    const urgency = () => view().pct ?? 0;
+    const tone = (): "danger" | "warning" | "normal" => {
+        const ctx = view().pct ?? 0;
+        return ctx >= 0.85 ? "danger" : ctx >= 0.7 ? "warning" : "normal";
+    };
+    // The limit that stops this model, in words: "Fable limit reached, resets Mon 9:00 AM".
+    const stopWords = () => {
+        const st = stop();
+        return st && `${st.window ? `${limitName(st.window)} limit reached` : "Limit reached"}${st.credits ? ", using credits" : ""}${st.resets ? `, resets ${st.resets}` : ""}`;
+    };
+    const label = () => (view().pct === undefined ? "Context: size unknown" : `Context: ${Math.round(view().pct! * 100)}% used`);
     const cli = () => Boolean(providerInfo()?.agentCli);
     const autoOff = () => !cli() && app.settings.autoCompact === false;
     /** Where "full" comes from, on the numbers' tooltip. */
     const fullWhy = () => {
-        const v = view(), whole = v.window ? ` The model holds up to ${tokens(v.window)}.` : "";
-        if (autoOff()) return `Automatic compaction is off, so this is the model's whole window.`;
-        if (cli()) return v.early ? `${providerInfo()?.name ?? "The CLI"} compacts at ${tokens(v.full!)}, your auto-compact setting.${whole}` : `${providerInfo()?.name ?? "The CLI"} decides when to compact.${whole}`;
-        return `Compacts on its own at ${tokens(v.full!)}, leaving room for the answer.${whole}`;
+        const v = view(), whole = v.window ? ` The model holds ${tokens(v.window)}.` : "";
+        if (autoOff()) return `Auto-compact is off.${whole}`;
+        if (cli()) return v.early ? `${providerInfo()?.name ?? "The CLI"} compacts at ${tokens(v.full!)}, your setting.${whole}` : `${providerInfo()?.name ?? "The CLI"} decides when to compact.${whole}`;
+        return `Compacts at ${tokens(v.full!)}.${whole}`;
     };
-    const reachedWindow = () => meter()?.windows.find((w) => w.reached);
     const busy = () => !state() || Boolean(state()?.busy && !state()?.activity?.idle);
-    const near = createMemo(() => (p.home ? nearLimit(meter(), limits(), now()) : undefined));
-    const width = () => (meter()?.reached ? 280 : 256);
+    const near = createMemo(() => (p.home ? nearLimit(meter(), model()) : undefined));
+    const width = 280;
     // Unavailable, not disabled: the tooltip still says why, to the pointer and the keyboard.
     const compactTitle = () => (!state() ? "Available in a session" : busy() ? "Available when the reply finishes" : undefined);
     const compactItem = () => (
-        <button class="menu-item compact" aria-disabled={busy() || undefined} title={compactTitle()} onClick={() => {
+        <button class="btn btn-sm ctx-compact" aria-disabled={busy() || undefined} title={compactTitle()} onClick={() => {
             if (busy() || !p.sessionId) return;
             close();
             void rpc.call("session.compact", { id: p.sessionId }).catch(reportError);
-        }}>
-            <Shrink size={15} aria-hidden="true" />
-            <span>Compact now</span>
-        </button>
+        }}>Compact now</button>
     );
     // Opened by a click (or ArrowDown, or /context), above what opened it; closed by another, Escape, or a click or
     // focus elsewhere. Closing from inside gives the focus back to the words.
@@ -134,24 +88,36 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
     const shownPct = () => (view().pct === undefined ? undefined : Math.round(Math.min(1, urgency()) * 100));
     const ctxTone = () => ((view().pct ?? 0) >= 0.85 ? "danger" : (view().pct ?? 0) >= 0.7 ? "warning" : "");
     // Home has no session: no context to show, nothing to compact or switch. The pill says it all; when it resets is its tooltip.
+    // Home: the chosen model's limit reached ("Fable limit reached"), else its fullest window from 80% ("94% of weekly
+    // limit"); its words, tooltip and label all of that one.
     if (p.home)
         return (
-            <Show when={near()}>
-                {(n) => (
-                    <span class="ctx-limit" role="status" aria-label={planLine()} title={n().resets ? `Resets ${n().resets}` : undefined}>
-                        <Gauge size={14} stroke-width={2} aria-hidden="true" />
-                        <b class="num" aria-hidden="true">{n().pct}%</b>
-                        <span class="lbl" aria-hidden="true">of {n().window ?? "plan"} limit</span>
+            <Show
+                when={stop()}
+                fallback={
+                    <Show when={near()}>
+                        {(n) => (
+                            <span class="meter meter-static num" data-tone={n().pct >= 90 ? "red" : n().pct >= 70 ? "amber" : undefined} role="status" aria-label={`${name()}: ${n().pct}% of ${n().window ?? "plan"} limit${n().resets ? `, resets ${n().resets}` : ""}`} title={n().resets ? `Resets ${n().resets}` : undefined}>
+                                <span aria-hidden="true">{n().pct}% of {n().window ?? "plan"} limit</span>
+                            </span>
+                        )}
+                    </Show>
+                }
+            >
+                {(st) => (
+                    <span class="meter meter-static" data-tone="amber" role="status" aria-label={`${name()}: ${stopWords()}`} title={st().resets ? `Resets ${st().resets}` : undefined}>
+                        <span aria-hidden="true">{st().window ? limitName(st().window!) : "Plan"} limit reached</span>
                     </span>
                 )}
             </Show>
         );
     return (
-        <Show when={state() || meter()}>
+        <Show when={(state() || meter()) && !(p.aside && shownPct() === undefined)}>
             <button
                 ref={btn}
                 type="button"
-                class={`ctx-btn tone-${tone()} ${open() ? "open" : ""}`}
+                class={`meter tone-${tone()}`}
+                data-tone={tone() === "danger" ? "red" : tone() === "warning" ? "amber" : undefined}
                 aria-haspopup="dialog"
                 aria-expanded={open()}
                 aria-controls={open() ? panelId : undefined}
@@ -162,45 +128,28 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
                 }}
             >
                 {/* Under the composer, in words: "4% context". */}
-                <span class="ctx-num num" aria-hidden="true">{shownPct() === undefined ? "Context" : `${shownPct()}% context`}</span>
+                <span class="num" aria-hidden="true">{shownPct() === undefined ? "Context" : `${shownPct()}% context`}</span>
             </button>
-            <Popover open={open()} anchor={() => btn} onClose={close} placement="top" align="end" width={width()} class="ctx-card">
-                <div ref={panel} id={panelId} class="cx" role="dialog" aria-label="Context and session" tabIndex={-1}
+            <Popover open={open()} anchor={() => btn} onClose={close} placement="top" align="start" offset={6} width={width} class="menu ctx-card">
+                <div ref={panel} id={panelId} style={{ outline: "none" }} role="dialog" aria-label="Context" tabIndex={-1}
                     onFocusOut={(e) => {
                         const to = e.relatedTarget as Node | null;
                         if (to && !panel?.contains(to) && to !== btn) close();
                     }}>
-                    {/* A reached limit stops this session, so it's the one plan state said here, with the accounts to switch to. */}
-                    <Show when={meter()?.reached}>
-                        <section class={`cx-limit ${meter()!.usingCredits ? "credits" : ""}`} aria-label="Plan limit">
-                            <Gauge size={15} aria-hidden="true" />
-                            <div>
-                                <b>{meter()!.usingCredits ? "Limit reached, using credits" : "Limit reached"}</b>
-                                <span>{name()}{reachedWindow() ? `, ${reachedWindow()!.label.replace(/^(Weekly|Primary|Secondary)\b/, (x) => x.toLowerCase())} limit` : ""}.<Show when={meter()!.resets ?? reachedWindow()?.resets}>{(r) => <> Resets {r()}.</>}</Show></span>
-                                <Show when={p.sessionId}>
-                                    <div class="cx-switches">
-                                        <Show when={checking()}><span class="plan-account-hint" role="status">Checking accounts…</span></Show>
-                                        <For each={alternatives()}>{(a) => <button class="cbtn" disabled={busy() || switching()} onClick={() => void switchTo(a.id)} title="Send your message again after switching">Switch to {a.name}</button>}</For>
-                                    </div>
-                                </Show>
-                            </div>
-                        </section>
-                    </Show>
-                    {/* What the context holds, the bar under it, then the one thing to do. (What the session has used is
-                        Settings → Usage's.) */}
-                    <div class="cx-info">
-                        <div class="cx-head">
-                            <h3>Context</h3>
-                            <span class="num" title={view().pct !== undefined ? fullWhy() : undefined}>
+                    {/* What the context holds, the bar under it, then the one thing to do. (Plan limits: the rail's foot and
+                        Settings → Usage; a reached one, with other accounts to use, is the conversation's limit card.) */}
+                    <section class="ctx-block">
+                        <div class="ctx-line">
+                            <span class="ctx-name">Context</span>
+                            <span class="ctx-dim num" title={view().pct !== undefined ? fullWhy() : undefined}>
                                 {state() ? view().line : "Send a message first"}{view().pct !== undefined && autoOff() ? ", auto-compact off" : ""}
                             </span>
                         </div>
                         <Show when={view().pct !== undefined}>
-                            <div class={`cx-bar ${ctxTone()}`} aria-hidden="true"><i style={{ width: `${Math.max(0, Math.min(100, view().pct! * 100))}%` }} /></div>
+                            <span class={`bar ${ctxTone()}`} data-tone={ctxTone() === "danger" ? "red" : ctxTone() === "warning" ? "amber" : undefined} aria-hidden="true"><i style={{ width: `${Math.max(0, Math.min(100, view().pct! * 100))}%` }} /></span>
                         </Show>
-                    </div>
-                    <div class="menu-sep" />
-                    {compactItem()}
+                        {compactItem()}
+                    </section>
                 </div>
             </Popover>
         </Show>

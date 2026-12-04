@@ -1,18 +1,18 @@
 // First: other modules read their saved state as they load (legacy-storage.ts).
 import "./lib/legacy-storage";
+// Second: what fails from here on is kept (lib/problems.ts).
+import "./lib/problems-watch";
 import { render } from "solid-js/web";
-import "@fontsource-variable/inter/index.css";
-import "@fontsource-variable/jetbrains-mono/index.css";
+import "./styles/fonts.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/kit.css";
 import "./styles/shell.css";
 import "./styles/sidebar.css";
 import "./styles/header.css";
 import "./styles/stage.css";
 import "./styles/panel.css";
 import "./styles/browser.css";
-import "./styles/simulator.css";
-import "./styles/review.css";
 import "./styles/agent-view.css";
 import "./styles/home.css";
 import "./styles/toasts.css";
@@ -22,15 +22,21 @@ import "./styles/usage.css";
 import "./styles/runs.css";
 import "./styles/transcript.css";
 import "./styles/composer.css";
-import "./styles/plan.css";
 import "./styles/overlays.css";
+// After overlays.css: its lists open in popovers, and their own padding and width are the design's.
+import "./styles/composer-trays.css";
 import "./styles/markdown.css";
+import "./styles/remix-conversation.css";
+import "./styles/theme.css";
 import "./state/prefs";
 import { start } from "./state/app";
 import { alignAnimations } from "./lib/stream-clock";
+import { gateLoops } from "./lib/loops";
 import { RenderBoundary } from "./components/ui/ErrorBoundary";
+import { Tooltips } from "./components/ui/Tooltip";
 import { App } from "./App";
 
 alignAnimations();
+gateLoops();
 start();
-render(() => <RenderBoundary app><App /></RenderBoundary>, document.getElementById("root")!);
+render(() => <RenderBoundary app><Tooltips /><App /></RenderBoundary>, document.getElementById("root")!);

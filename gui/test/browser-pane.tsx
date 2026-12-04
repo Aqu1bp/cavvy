@@ -6,6 +6,7 @@ import { adoptBrowserState, browserState } from "../src/state/browser";
 import type { BrowserState, ServerEvent } from "@shared/protocol";
 import "../src/styles/tokens.css";
 import "../src/styles/base.css";
+import "../src/styles/kit.css";
 import "../src/styles/shell.css";
 import "../src/styles/sidebar.css";
 import "../src/styles/header.css";
@@ -22,7 +23,6 @@ import "../src/styles/usage.css";
 import "../src/styles/runs.css";
 import "../src/styles/transcript.css";
 import "../src/styles/composer.css";
-import "../src/styles/plan.css";
 import "../src/styles/overlays.css";
 import "../src/styles/markdown.css";
 
@@ -30,7 +30,7 @@ const root = document.getElementById("root")!;
 const result = document.getElementById("result")!;
 const calls: { method: string; params: any }[] = [];
 const id = "pane-fixture";
-const handle = { id } as SessionHandle;
+const handle = { id, ready: () => true } as SessionHandle;
 const state = (active: number): BrowserState => ({ status: "ready", active, tabs: [1, 2].map(id => ({ id, title: `Page ${id}`, url: "http://localhost/", loading: false, owner: "agent", canGoBack: false, canGoForward: false, crashed: false })) });
 rpc.call = (async (method: string, params: any) => { calls.push({ method, params }); return browserState(id); }) as typeof rpc.call;
 rpc.browserStream = () => rpc;
@@ -90,10 +90,10 @@ async function run() {
         // and an idle page sends no new frame: the pane said "Loading page…" until reloaded.
         adoptBrowserState(id, { ...state(1), tabs: state(1).tabs.filter(t => t.id === 1) });
         await tick();
-        check(centre()[0] > 240 && !root.querySelector(".br-connection"), `the shown tab's picture went when another tab closed: ${centre()}`);
+        check(centre()[0] > 240 && !root.querySelector(".br-status"), `the shown tab's picture went when another tab closed: ${centre()}`);
         adoptBrowserState(id, state(1));
         await tick();
-        check(centre()[0] > 240 && !root.querySelector(".br-connection"), `the shown tab's picture went when another tab opened: ${centre()}`);
+        check(centre()[0] > 240 && !root.querySelector(".br-status"), `the shown tab's picture went when another tab opened: ${centre()}`);
 
         // Pause decoding across a tab change and then across unmount.
         const decode = window.createImageBitmap.bind(window);
