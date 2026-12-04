@@ -310,6 +310,8 @@ export interface EngineClient {
     signedInAs?: string;
     /** The session on its screen (null: none). Undefined until it says, and then all count. */
     shown?: string | null;
+    /** Whether `shown` can be read there (session.shown's `seen`): what it has to see is seen only then. */
+    seeing?: boolean;
     /** The theme its window shows (null: none), as it last said, and when. */
     theme?: { id: string | null; scheme: "light" | "dark"; at: number };
     /** The server its window is on (it asked this Cavvy to connect it there): what that server says, it hears itself. */
@@ -1113,7 +1115,7 @@ export class Engine {
         if (rt.status === "running") {
             // Past the slack a window allows a row's time (isUnread: 1.5 s), so a quick turn's end is new too.
             if (storeLists(readStore()).seen[rt.id] === undefined) this.recordSeen(rt.id, (rt.sidebarTurnStartedAt ?? this.now()) - 1501);
-        } else if ([...this.clients].some((c) => c.shown === rt.id)) this.noteSeen(rt, false);
+        } else if (this.seenOn(rt.id)) this.noteSeen(rt, false);
         // Not again as it was last sent (a turn's end told twice: its status, then its notice).
         const session = this.summaryOf(rt);
         const said = JSON.stringify(session);
@@ -2411,7 +2413,8 @@ export class Engine {
             for (const key of STORE_FLAGS) if (s[key]) s[key] = s[key]!.filter((x) => x !== id);
             forget(s, id);
             forgetPlay(s, id);
-            if (s.seen?.[id] !== undefined) delete s.seen[id];
+            // Its read state stays while Undo can bring it back (MAX_SEEN bounds it); one never saved can't come back.
+            if (!trashed && s.seen?.[id] !== undefined) delete s.seen[id];
         });
         this.broadcast({ type: "sessions.remove", id });
         return trashed;
@@ -2455,6 +2458,11 @@ export class Engine {
         if (summary.seenAt !== undefined && summary.updatedAt <= summary.seenAt) return;
         if (!this.recordSeen(rt.id, Math.max(this.now(), summary.updatedAt))) return;
         if (tell) this.sessionChanged(rt);
+    }
+
+    /** A window shows session `id` where it can be read. */
+    private seenOn(id: string): boolean {
+        return [...this.clients].some((c) => c.shown === id && c.seeing !== false);
     }
 
     /** Session `id` seen as of `at` (GuiStore.seen). False when it couldn't be saved. */
@@ -4930,7 +4938,7 @@ export class Engine {
                     clearTimeout(timer);
                 }
                 // Shown before it was open (a window says what it shows as it goes to it): seen now, for every window.
-                if ([...this.clients].some((c) => c.shown === rt.id)) this.noteSeen(rt);
+                if (this.seenOn(rt.id)) this.noteSeen(rt);
                 // Search can open a session beyond the sidebar list window. A side chat isn't listed.
                 if (!rt.side) client.send(this.numbered({ type: "sessions.upsert", session: this.summaryOf(rt) }));
                 // Open in this window before its connection dropped: only what it missed, when that's all still here.
@@ -5025,6 +5033,7 @@ export class Engine {
                 return { id: this.reopenSideChat(this.runtime(p.id)) };
             case "session.shown": {
                 client.shown = typeof p.id === "string" ? p.id : null;
+                client.seeing = p.seen !== false;
                 // Opened: it no longer says it woke.
                 if (client.shown && readStore().woke?.includes(client.shown)) {
                     const id = client.shown;
@@ -5032,7 +5041,7 @@ export class Engine {
                     this.upsertRow(id);
                 }
                 const rt = client.shown ? this.runtimes.get(client.shown) : undefined;
-                if (rt) this.noteSeen(rt);
+                if (rt && client.seeing) this.noteSeen(rt);
                 rt?.flush();
                 // On screen, it's likely to be sent to: its folder's first snapshot taken now, not as the prompt waits.
                 rt?.warmSnapshots();

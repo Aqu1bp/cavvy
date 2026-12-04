@@ -23,7 +23,7 @@ export type { Toast } from "../lib/toasts";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
-import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setJumpTarget, setSettingsTab } from "./ui";
+import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
 import { applyKeybindingsFile, keymap } from "./keybindings";
 import { orderSessions } from "../lib/session-order";
 import { composerStorage } from "../lib/drafts";
@@ -362,8 +362,13 @@ function tellShown() {
     const shown = id === undefined ? [] : [id, ...onScreen.beside().filter((x) => x !== id)];
     // One not linked yet is the window's only if it's on the window's machine.
     const on = (link: Rpc) => shown.find((x) => (away.get(x) ?? ((machineOf(x) ?? "") === (machine ?? "") ? rpc : undefined)) === link);
-    if (app.conn === "open") void rpc.call("session.shown", { id: on(rpc) }).catch(() => undefined);
-    for (const link of new Set([...allLinks(), ...away.values()])) if (link.state === "open") void link.call("session.shown", { id: on(link) }).catch(() => undefined);
+    // And whether it can be read: not under Settings, its transcript in. Only then is it seen, for every window.
+    const tell = (link: Rpc) => {
+        const id = on(link);
+        void link.call("session.shown", { id, ...(id ? { seen: !settingsTab() && handles.get(id)?.ready() === true } : {}) }).catch(() => undefined);
+    };
+    if (app.conn === "open") tell(rpc);
+    for (const link of new Set([...allLinks(), ...away.values()])) if (link.state === "open") tell(link);
 }
 /** Connections already listened to: what each says of its sessions comes to the window's handling of its own. */
 const heard = new WeakSet<Rpc>();
@@ -2150,7 +2155,11 @@ export function start() {
     document.addEventListener("visibilitychange", () => setHidden(document.hidden));
     shownNow = () => (hidden() ? undefined : app.activeId);
     createRoot(() => createEffect(() => {
-        shownNow();
+        const id = shownNow();
+        // Whether it can be read changes as Settings covers it and as its transcript comes.
+        settingsTab();
+        handleVersion();
+        if (id) handles.get(id)?.ready();
         onScreen.beside();
         // Each connection that's open hears it, the window's own or not (tellShown checks each). Only on these changes:
         // not each time a row it looks a machine up in changes.

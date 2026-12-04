@@ -2919,7 +2919,8 @@ export interface Methods {
     /** The side chat closed a moment ago, back (Undo). Fails once it's been discarded. */
     "session.reopenSideChat": { params: { id: string }; result: { id: string } };
     /** The session this window has on screen, or none: the others' words can come less often. */
-    "session.shown": { params: { id?: string }; result: null };
+    /** `seen`: it can be read there (not covered, its transcript in): only then is it seen (SessionSummary.seenAt). Undefined: yes. */
+    "session.shown": { params: { id?: string; seen?: boolean }; result: null };
     /** `literal`: send a leading /word as a message. Unknown commands fail with `unknown_command`, so clients keep the draft. */
     /** `mode`: what it does if a turn is running (default: the followUpBehavior setting). */
     "session.send": { params: { id: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };

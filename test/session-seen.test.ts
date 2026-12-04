@@ -77,9 +77,22 @@ test("a window showing a session sees it for every window; a turn that ends out 
     await again.handle(c, "session.shown", { id });
     await again.handle(c, "session.open", { id });
     const told = heard.filter((e): e is Extract<ServerEvent, { type: "sessions.upsert" }> => e.type === "sessions.upsert" && e.session.id === id).at(-1)?.session;
-    expect(unread(told)).toBe(false);
-    // Deleted: forgotten.
+    expect(told?.seenAt).toBeGreaterThanOrEqual(told!.updatedAt);
+    // Shown where it can't be read (under Settings, its transcript not in yet): not seen.
+    const before = stored()[id];
+    await again.handle(c, "session.shown", { id, seen: false });
+    await Bun.sleep(1600);
+    await again.handle(c, "session.send", { id, text: "fourth prompt" });
+    const rt2 = again.runtimes.get(id)!;
+    for (let i = 0; i < 200 && !(rt2.idle && rt2.session.messages.length >= 8); i++) await Bun.sleep(25);
+    await Bun.sleep(1600);
+    expect(stored()[id]).toBe(before!);
+    await again.handle(c, "session.shown", { id, seen: true });
+    expect(stored()[id]).toBeGreaterThan(before!);
+    // Deleted, then brought back: read as it was.
+    const seen = stored()[id];
     await again.handle(c, "session.delete", { id });
-    expect(stored()[id]).toBeUndefined();
+    await again.handle(c, "session.restore", { id });
+    expect(stored()[id]).toBe(seen!);
     await again.stop();
 }, 60_000);
