@@ -451,6 +451,8 @@ export function SidebarTop(p: { tools?: JSX.Element }) {
 
 /** A project's ⋯ in its heading (its pull requests and issues): loaded a moment after the window, as the plans' chips are. */
 const ProjectMenu = lazy(() => import("./github/ProjectMenu"));
+/** For the window's idle fetching (App.tsx): there before a project's heading first needs it, as a session starts. */
+export const preloadProjectMenu = () => ProjectMenu.preload();
 
 /** The entries that head a group of the list (the design's section.sgroup). */
 const HEADS = new Set<SidebarEntry["kind"]>(["needs", "day", "project", "settled", "snoozed", "archived"]);
