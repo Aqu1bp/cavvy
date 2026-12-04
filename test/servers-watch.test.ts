@@ -590,6 +590,12 @@ test("a session at work when its server went away is said to be away: being reac
     // Written down as away, so the next launch says so too.
     await until("written down", () => Array.isArray(kept) && (kept as { away?: string }[]).some((s) => s.away));
     expect(Object.fromEntries((kept as { id: string; away?: string }[]).map((s) => [s.id, s.away]))).toEqual({ busy: "offline", asks: "offline", quiet: undefined });
+    // The next launch, the server still away: the rows say so from the start.
+    const relaunched = new MachineWatch("box", { reach: async () => ({ status: "failed", problem: { message: "no route" } }) as never, changed: () => {}, notice: () => {}, retryMs: [60_000], kept: { read: () => JSON.parse(JSON.stringify(kept)), write: () => {} } });
+    stops.push(() => relaunched.stop());
+    relaunched.start();
+    await until("it can't be reached, after the relaunch", () => relaunched.overview().state === "unreachable");
+    expect(Object.fromEntries(relaunched.overview().sessions.map((s) => [s.id, s.away]))).toEqual({ busy: "offline", asks: "offline", quiet: undefined });
     // Back: as the server says now.
     listing = [row("busy"), row("asks"), row("quiet")];
     up = true;
