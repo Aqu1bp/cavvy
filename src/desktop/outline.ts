@@ -21,6 +21,8 @@ export interface DesktopNode {
     selected?: boolean;
     focused?: boolean;
     minimized?: boolean;
+    /** On a window, where the app has others: the one the agent works in (the one it opened or last acted in). */
+    mine?: boolean;
     children?: DesktopNode[];
 }
 
@@ -210,7 +212,7 @@ export function outlineApp(root: DesktopNode, pid: number, firstRef = 0): Deskto
             continue;
         }
         const where = f ? ` at ${Math.round(f[0])},${Math.round(f[1])}, ${Math.round(f[2])}×${Math.round(f[3])}` : "";
-        if (!add(`- ${roleOf(top)}${title ? ` ${quoted(title)}` : ""}${where}${top.focused ? " (focused)" : ""}`)) break;
+        if (!add(`- ${roleOf(top)}${title ? ` ${quoted(title)}` : ""}${where}${top.focused ? " (focused)" : ""}${top.mine ? " (yours)" : ""}`)) break;
         for (const k of top.children ?? []) visit(k, 1, f);
     }
     const body = lines.length ? lines.join("\n") : "(no windows)";

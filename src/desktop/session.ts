@@ -46,10 +46,14 @@ const STOPPED = "Stopped: the user used the mouse or keyboard while this action 
 const STOPPED_BACKGROUND = "Stopped: the user is using this app, so the action is unfinished. Take a new snapshot before going on.";
 /** The app didn't answer an action in time: it's usually showing a dialog the action opened. */
 const UNSURE = " The app didn't confirm it: it may be showing a dialog.";
-/** After an action in the background that left the app as it was. */
+/** After a mouse click, a drag, a scroll or keys in the background that left the app as it was: in front is what's left. */
 const UNCHANGED = "Nothing in the app changed. If it should have, repeat the action with front true.";
-/** `front` asked for with nothing tried in the background first: it would take the person's pointer and keyboard for nothing. */
-const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard, so it's only for an action that changed nothing in the background. Do it without front first.";
+/** After an element pressed by its ref left the app as it was: a mouse click at its place comes before the front. */
+const unchangedPressed = (x: number, y: number) => `Nothing in the app changed. If it should have, click its place instead (x=${Math.round(x)}, y=${Math.round(y)}): a mouse click from your own pointer, still in the background.`;
+/** `front` asked for before the background's own mouse or keys went nowhere: it would take the person's pointer and keyboard for nothing. */
+const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard. It's only for a click by x and y, a drag, a scroll or keys that just changed nothing in the background: do that first.";
+/** The ways the helper uses an element through accessibility, without mouse events or keys. */
+const PRESSED = new Set(["press", "select", "open", "menu", "focus", "found"]);
 
 // ---------------------------------------------------------------------------
 // The helper, shared.
@@ -302,6 +306,10 @@ interface Acting {
     did: (pid: number) => void;
     /** The app as it was read right before the action (a ref's own look), to tell whether the action changed it. */
     was: (tree: unknown) => void;
+    /** How the helper did it ("press", "mouse", …), and where: what to say when nothing changed. */
+    went: (how: unknown, at?: { x: number; y: number }) => void;
+    /** Nothing was meant to change: no word about it. */
+    quiet: () => void;
 }
 
 export interface Target {
@@ -564,6 +572,7 @@ export class DesktopSession {
             let pid: number | undefined;
             let before: string | undefined;
             let front = false;
+            let pressed: { x: number; y: number } | undefined;
             try {
                 stopped(signal);
                 const r = await this.running(h);
@@ -582,7 +591,17 @@ export class DesktopSession {
                     stopped(signal);
                     return call(h, { ...command, pids: r.pids, token }, timeoutMs);
                 };
-                const a: Acting = { h, r, app, front, send, did: (p) => (pid = p), was: (tree) => (before = sameKeys(stripRead(tree ?? null))) };
+                const a: Acting = {
+                    h,
+                    r,
+                    app,
+                    front,
+                    send,
+                    did: (p) => (pid = p),
+                    was: (tree) => (before = sameKeys(stripRead(tree ?? null))),
+                    went: (how, at) => (pressed = at && typeof how === "string" && PRESSED.has(how) ? at : undefined),
+                    quiet: () => (before = undefined),
+                };
                 // The app before the action, where the action didn't read it itself (a ref's look): one read more.
                 if (!front && opts?.changes) {
                     const look = await call(h, { op: "look", pid: app.pid, pids: r.pids }).catch(() => undefined);
@@ -615,9 +634,11 @@ export class DesktopSession {
             // doesn't go on as if it had.
             const same = !front && before !== undefined && read !== undefined && sameKeys(stripRead(read.reply.tree ?? null)) === before;
             const acted = read?.app.bundleId ?? this.current;
-            if (same && acted) this.stuck.add(acted.toLowerCase());
+            // Pressed by its ref, the next thing to try is a mouse click at its place, in the background still: only
+            // once the background's own mouse or keys went nowhere is the front allowed.
+            if (same && acted && !pressed) this.stuck.add(acted.toLowerCase());
             const screen = await this.look(h, undefined, read).catch((e) => `The app couldn't be read: ${(e as Error).message}`);
-            return `${done}${same ? `\n${UNCHANGED}` : ""}\n\n${screen}`;
+            return `${done}${same ? `\n${pressed ? unchangedPressed(pressed.x, pressed.y) : UNCHANGED}` : ""}\n\n${screen}`;
         }, this.asker);
     }
 
@@ -658,6 +679,13 @@ export class DesktopSession {
         return this.act(signal, where, async (a) => {
             const p = await this.at(a, target);
             const r = await a.send({ op: "click", ...this.place(a, p), button: o.button ?? "left", count: o.count ?? 1 });
+            // A field in a window behind the one the person is in isn't given the focus (it would come forward): it's
+            // there to type into, and nothing was meant to change.
+            if (r.how === "found") {
+                a.quiet();
+                return `${p.name} is there to type into (action=type with its ref). It wasn't given the focus: the user is in another window of this app.`;
+            }
+            a.went(r.how, target.ref !== undefined ? { x: p.x, y: p.y } : undefined);
             return `${o.button === "right" ? "Right-clicked" : o.count === 2 ? "Double-clicked" : "Clicked"} ${p.name}.${r.unsure === true ? UNSURE : ""}`;
         }, { changes: target.ref === undefined });
     }
@@ -823,7 +851,7 @@ function stripRead(v: unknown): unknown {
     if (Array.isArray(v)) return v.map(stripRead);
     if (!v || typeof v !== "object") return v;
     const o: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v)) if (k !== "n" && k !== "gen") o[k] = stripRead(x);
+    for (const [k, x] of Object.entries(v)) if (k !== "n" && k !== "gen" && k !== "mine") o[k] = stripRead(x);
     return o;
 }
 

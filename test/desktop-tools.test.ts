@@ -115,7 +115,7 @@ class FakeHelper implements DesktopHelperLike {
             case "press":
             case "scroll":
             case "drag":
-                return { how: c.front ? "front" : c.node !== undefined ? "element" : "events", human: this.human, used: this.used };
+                return { how: c.front ? "front" : op === "click" ? (c.node !== undefined ? "press" : "mouse") : c.node !== undefined ? "element" : "events", human: this.human, used: this.used };
             case "screenshot":
                 if (!this.screen) throw new DesktopError("Screen Recording isn't on.", "screen");
                 return { png: Buffer.from("png").toString("base64"), x: 0, y: 0, width: 800, height: 600, human: this.human, used: this.used };
@@ -347,9 +347,10 @@ describe("what reaches the Mac", () => {
         const nothing = await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s));
         expect(nothing.content).toStartWith("Clicked 20,20.\nNothing in the app changed. If it should have, repeat the action with front true.\n\nApps you may use: TextEdit.");
         expect(nothing.display).toEqual({ summary: "Clicked 20,20." });
-        // By ref, the same (the ref's own look is the app before).
+        // By ref (the ref's own look is the app before) the element was pressed, not clicked: a mouse click at its
+        // place is what's next, still in the background.
         const ref = /"Bold" \[(e\d+)\]/.exec(nothing.content)![1]!;
-        expect((await DesktopActTool.run({ action: "click", ref }, ctxWith(s))).content).toContain("Nothing in the app changed.");
+        expect((await DesktopActTool.run({ action: "click", ref }, ctxWith(s))).content).toStartWith('Clicked "Bold" [' + ref + "].\nNothing in the app changed. If it should have, click its place instead (x=40, y=20): a mouse click from your own pointer, still in the background.\n\nApps");
         // It changed: nothing is added.
         helper.answers.type = () => ((helper.tree = tree("Hello there")), { how: "value" });
         const typed = await DesktopActTool.run({ action: "type", text: " there" }, ctxWith(s));
@@ -357,6 +358,28 @@ describe("what reaches the Mac", () => {
         // In front the person saw it happen: nothing is said.
         allowFront(s);
         expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).content).toStartWith("Clicked 20,20.\n\nApps");
+    });
+
+    test("a field in a window behind the user's own isn't given the focus: that's said, with no word about nothing changing", async () => {
+        const s = new DesktopSession({ settleMs: 700 });
+        await s.grant("TextEdit");
+        const ref = /textarea[^\n]*\[(e\d+)\]/.exec(await s.snapshot())![1]!;
+        helper.answers.click = { how: "found" };
+        const r = await DesktopActTool.run({ action: "click", ref }, ctxWith(s));
+        expect(r.content).toContain("is there to type into (action=type with its ref). It wasn't given the focus: the user is in another window of this app.");
+        expect(r.content).not.toContain("Nothing in the app changed");
+    });
+
+    test("which window is the agent's isn't a change in the app", async () => {
+        const s = new DesktopSession({ settleMs: 700 });
+        await s.grant("TextEdit");
+        // The click makes the window the agent's: the read after it marks it, and nothing else differs.
+        helper.answers.click = () => {
+            const win = helper.tree.children!.find((n) => n.role === "AXWindow")!;
+            (win as DesktopNode).mine = true;
+            return { how: "mouse" };
+        };
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s))).content).toContain("Nothing in the app changed.");
     });
 
     test("an app that didn't answer an action in time: it's said, not sent again another way", async () => {
@@ -381,9 +404,15 @@ describe("what reaches the Mac", () => {
         const s = new DesktopSession({ settleMs: 700 });
         await s.grant("TextEdit");
         const refused = await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s));
-        expect(refused).toMatchObject({ isError: true, content: "Not done: front takes the user's pointer and keyboard, so it's only for an action that changed nothing in the background. Do it without front first." });
+        const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard. It's only for a click by x and y, a drag, a scroll or keys that just changed nothing in the background: do that first.";
+        expect(refused).toMatchObject({ isError: true, content: FRONT_FIRST });
         expect(helper.sent("click")).toHaveLength(0);
         expect(helper.sent("open")).toHaveLength(0);
+        // An element pressed by its ref that changed nothing doesn't open the front: its place is clicked first.
+        const ref = /"Bold" \[(e\d+)\]/.exec(await s.snapshot())![1]!;
+        expect((await DesktopActTool.run({ action: "click", ref }, ctxWith(s))).content).toContain("click its place instead");
+        expect(await DesktopActTool.run({ action: "click", x: 40, y: 20, front: true }, ctxWith(s))).toMatchObject({ isError: true, content: FRONT_FIRST });
+        expect(helper.sent("click").filter((c) => c.front)).toHaveLength(0);
         // In the background it changes nothing: now it may go in front, once.
         expect((await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s))).content).toContain("Nothing in the app changed.");
         expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).content).toStartWith("Clicked 20,20.");

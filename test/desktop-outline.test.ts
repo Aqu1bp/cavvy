@@ -97,6 +97,20 @@ describe("the outline", () => {
         expect(outlineApp(TEXTEDIT, 42, 8).refs.has("e9")).toBe(true);
     });
 
+    test("the window the agent works in is marked, where the app has others", () => {
+        const two: DesktopNode = {
+            role: "AXApplication",
+            title: "Browser",
+            children: [
+                { role: "AXWindow", title: "Mine", frame: [40, 40, 800, 600], mine: true, children: [{ role: "AXButton", title: "Go", frame: [60, 60, 40, 20] }] },
+                { role: "AXWindow", title: "Theirs", frame: [20, 20, 800, 600] },
+            ],
+        };
+        const text = outlineApp(two, 1).text;
+        expect(text).toContain('- window "Mine" at 40,40, 800×600 (yours)');
+        expect(text).toEndWith('- window "Theirs" at 20,20, 800×600');
+    });
+
     test("an app with no windows says so; a huge one is cut and says so", () => {
         expect(outlineApp({ role: "AXApplication", title: "Calculator", children: [] }, 1).text).toBe("App: Calculator\n(no windows)");
         const many: DesktopNode = { role: "AXApplication", title: "Big", children: [{ role: "AXWindow", title: "W", frame: [0, 0, 1000, 1000], children: Array.from({ length: 2000 }, (_, i) => ({ role: "AXButton", title: `Button number ${i}`, frame: [0, i % 900, 50, 20] })) }] };

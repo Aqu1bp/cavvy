@@ -158,7 +158,7 @@ export const DesktopActTool: Tool<ActInput> = {
     category: "execute",
     readOnly: (i) => i.action === "wait" || i.action === "menu",
     description: `Acts in an app you may use, in the background: the app stays where it is, and the user keeps their pointer and keyboard. action:
-- click, double_click, right_click: at ref (from a snapshot; preferred) or at x and y in screen points.
+- click, double_click, right_click: at ref (from a snapshot; preferred: the element is pressed directly) or at x and y in screen points (a mouse click from your own pointer).
 - drag: from ref or x,y to toX,toY.
 - scroll: direction (up, down, left, right) by amount lines (default 5), at ref or x,y (default: the window's middle).
 - type: text into ref (a field), or where the app's focus is; clear replaces what's in it; submit then presses Enter.
@@ -166,7 +166,7 @@ export const DesktopActTool: Tool<ActInput> = {
 - menu: lists what's in a menu, by path like "File > Export" (no path: the menus), without opening it.
 - choose: the menu command at path, like "File > Export > PDF". The surest way to use an app's commands.
 - wait: for text to show (timeoutMs, default 10000); with no text, for the app to be still.
-Returns the app once it's still, as a new outline. Never bring an app to the front yourself. Only when a result says nothing in the app changed may that action be repeated with front true, which takes the user's pointer and keyboard.`,
+Returns the app once it's still, as a new outline. Where the app has several windows, the one marked (yours) is the one you opened or last acted in: work there, and leave the user's own windows as they are. Never bring an app to the front yourself. Only when a result says to may an action be repeated with front true, which takes the user's pointer and keyboard.`,
     parameters: {
         type: "object",
         properties: {
@@ -186,7 +186,7 @@ Returns the app once it's still, as a new outline. Never bring an app to the fro
             path: { type: "string", description: "menu, choose: the menu, then what's in it, like File > Save" },
             timeoutMs: { type: "integer", description: "wait: how long to wait (at most 60000)" },
             app: { type: "string", description: "Which app you may use (default: the one you last read or used)" },
-            front: { type: "boolean", description: "Last resort, refused unless the same action just changed nothing: takes the user's pointer and keyboard" },
+            front: { type: "boolean", description: "Last resort, refused unless a result just said to: takes the user's pointer and keyboard" },
         },
         required: ["action"],
     },
@@ -284,7 +284,7 @@ export const DesktopScreenshotTool: Tool<{ app?: string }> = {
     name: "DesktopScreenshot",
     category: "read",
     readOnly: true,
-    description: `Takes a picture of an app you may use, wherever its windows are, and nothing else on the screen. Use it when how an app looks matters; to read it or find what to click, DesktopSnapshot is cheaper.`,
+    description: `Takes a picture of an app you may use, wherever its windows are, and nothing else on the screen: of the window marked (yours), where the app has several. Use it when how an app looks matters; to read it or find what to click, DesktopSnapshot is cheaper.`,
     parameters: { type: "object", properties: { app: { type: "string", description: "Which app you may use (default: the one you last read or used)" } } },
     title: (i) => `DesktopScreenshot(${i.app ? short(i.app, 40) : ""})`,
     enabled: ({ settings }) => desktopAvailable(settings),
