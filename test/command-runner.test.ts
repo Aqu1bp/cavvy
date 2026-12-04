@@ -237,7 +237,7 @@ describe("worktrees of one repository", () => {
         }
     }, 60_000);
 
-    test("one with Claude Code commands of its own (.claude/commands) isn't judged by another worktree's list, and how a command runs goes by its own", async () => {
+    test("one with Claude Code commands of its own (.claude/commands) has them beside another worktree's list, and how a command runs goes by its own", async () => {
         const { main, worktree } = repo();
         const engine = new Engine({ listModels });
         try {
@@ -246,6 +246,8 @@ describe("worktrees of one repository", () => {
             mkdirSync(join(main, ".claude", "commands"), { recursive: true });
             writeFileSync(join(main, ".claude", "commands", "ship.md"), "Ship it.\n");
             await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })).resolves.toBeArray();
+            // A typo is still one there.
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "frobnicate" })).rejects.toMatchObject(unknown("frobnicate"));
             rmSync(join(main, ".claude"), { recursive: true });
             await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })).rejects.toMatchObject(unknown("ship"));
             // A session there runs commands by what its CLI lists there, none yet.

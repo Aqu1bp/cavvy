@@ -2,8 +2,8 @@
 // (Runtime.unknownCommand), session.create's check before it makes anything, and Home's (commands.list) all go by
 // this, so none of them lets through what another refuses.
 
-import { readFileSync, realpathSync, statSync } from "fs";
-import { join, resolve } from "path";
+import { readdirSync, readFileSync, realpathSync, statSync } from "fs";
+import { join, relative, resolve } from "path";
 import { cliRunsSkill } from "../backends/native-skills";
 import { baseCli } from "../backends/defs";
 import { pluginCommandFor } from "../commands/custom";
@@ -88,4 +88,33 @@ export function repositoryOf(folder: string): string | undefined {
     } catch {
         return undefined;
     }
+}
+
+/**
+ * Claude Code's commands of the folder's own (.claude/commands/**.md), by the names it may give them (file name, and
+ * folder:name for one in a subfolder): what another worktree's list can't say for it. At most 1000 names.
+ */
+export function claudeProjectCommands(folder: string): string[] {
+    const root = join(folder, ".claude", "commands");
+    const names: string[] = [];
+    const walk = (dir: string, depth: number) => {
+        let entries;
+        try {
+            entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+            return;
+        }
+        for (const e of entries) {
+            if (names.length >= 1000) return;
+            if (e.isDirectory() && depth < 4) walk(join(dir, e.name), depth + 1);
+            else if (e.isFile() && e.name.endsWith(".md")) {
+                const rel = relative(root, join(dir, e.name)).replace(/\.md$/, "");
+                const parts = rel.split(/[\\/]/).map((x) => x.toLowerCase());
+                names.push(parts.at(-1)!);
+                if (parts.length > 1) names.push(parts.join(":"));
+            }
+        }
+    };
+    walk(root, 0);
+    return names;
 }

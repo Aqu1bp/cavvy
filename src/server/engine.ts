@@ -77,7 +77,7 @@ import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files
 import { maskKey, redact, redactPrefix } from "../util/redact";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
-import { commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
+import { claudeProjectCommands, commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -892,18 +892,21 @@ export class Engine {
 
     /**
      * What the agent CLI last listed for the folder; with none and `others`, what it listed for another worktree of the
-     * same repository (Home's folder, when its sessions each work in a worktree of their own), unless the folder has
-     * Claude Code commands of its own (.claude/commands), which that list may not have. `others` only to say whether
-     * anyone runs a command: how one runs goes by the folder's own list.
+     * same repository (Home's folder, when its sessions each work in a worktree of their own), with the folder's own
+     * Claude Code commands (.claude/commands), which that list may not have. `others` only to say whether anyone runs
+     * a command: how one runs goes by the folder's own list.
      */
     cliCommands(provider: string | undefined, cwd: string, others = false): ReadonlySet<string> | undefined {
         if (!provider) return undefined;
         const folder = realFolder(cwd);
         const own = this.cliCommandNames.get(`${provider}:${folder}`);
-        if (own || !others || existsSync(join(folder, ".claude", "commands"))) return own;
+        if (own || !others) return own;
         const repo = repositoryOf(folder);
         const sibling = repo && this.cliCommandsInRepo.get(`${provider}:${repo}`);
-        return sibling ? this.cliCommandNames.get(sibling) : undefined;
+        const listed = sibling ? this.cliCommandNames.get(sibling) : undefined;
+        if (!listed || baseCli(provider) !== "claude-code") return listed;
+        const mine = claudeProjectCommands(folder);
+        return mine.length ? new Set([...listed, ...mine]) : listed;
     }
 
     /** What Claude Code listed predates a plugin change: it runs the plugins' commands now enabled too. */
