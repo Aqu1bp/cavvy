@@ -289,6 +289,9 @@ export function Files(p: {
         const folded = closed().has(k);
         const hand = byHand.get(k);
         const put = (to: GhViewedState) => (marked.set(f.path, Date.now()), setMarks((m) => ({ ...m, [f.path]: to })));
+        // What it was before this change, to go back to if GitHub refuses: a mark set here earlier, as old as it
+        // was (a read since may have GitHub's newer word), or none (the diff's own).
+        const before = f.path in marks() ? { to: was, at: marked.get(f.path) ?? 0 } : undefined;
         put(viewed ? "viewed" : "unviewed");
         // Viewed folds it away; not viewed after all, it's open again.
         setFold([k], viewed);
@@ -296,7 +299,8 @@ export function Files(p: {
         void setViewed(view.number, f.path, viewed).finally(() => saving.set(f.path, saving.get(f.path)! - 1)).then(
             (now) => put(now),
             (e) => {
-                put(was);
+                if (before) (marked.set(f.path, before.at), setMarks((m) => ({ ...m, [f.path]: before.to })));
+                else (marked.delete(f.path), setMarks(({ [f.path]: _, ...rest }) => rest));
                 // Refused: folded or open as it was, unless it was folded or opened by hand meanwhile.
                 if (hand === byHand.get(k)) setFold([k], folded);
                 toast(failureOf(e).message, "error");
