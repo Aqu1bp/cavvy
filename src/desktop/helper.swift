@@ -1588,7 +1588,9 @@ func wouldSteal(_ pid: pid_t, _ w: Win) -> Bool {
 /// what it says; a field's contents are never given.
 func called(_ e: AXUIElement) -> String {
     let role = roleOf(e)
-    let kind = role.hasPrefix("AX") ? String(role.dropFirst(2)).lowercased() : role.lowercased()
+    // The outline's own words for the common kinds.
+    let words = ["AXStaticText": "text", "AXRadioButton": "radio", "AXPopUpButton": "popup", "AXTextField": "textfield", "AXTextArea": "textarea", "AXCheckBox": "checkbox"]
+    let kind = words[role] ?? (role.hasPrefix("AX") ? String(role.dropFirst(2)).lowercased() : role.lowercased())
     var name = text(attribute(e, kAXTitleAttribute)) ?? ""
     if name.isEmpty { name = text(attribute(e, kAXDescriptionAttribute)) ?? "" }
     if name.isEmpty, role == "AXStaticText" { name = text(attribute(e, kAXValueAttribute)) ?? "" }
