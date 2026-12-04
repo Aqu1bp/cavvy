@@ -676,7 +676,7 @@ func windows(_ pids: Set<pid_t>) -> [[String: Any]] {
         guard layer >= 0, layer < 1000, alpha > 0.05 else { return nil }
         let frame = [b["X"], b["Y"], b["Width"], b["Height"]].map { ($0 as? Double) ?? 0 }
         guard frame[2] > 1, frame[3] > 1 else { return nil }
-        return ["pid": Int(pid), "frame": frame, "layer": layer]
+        return ["pid": Int(pid), "frame": frame, "layer": layer, "n": w[kCGWindowNumber as String] as? Int ?? 0]
     }
 }
 
@@ -701,14 +701,14 @@ let PANEL_SERVICES: Set<String> = ["com.apple.appkit.xpc.openAndSavePanelService
 /// app's, inside one of its windows (or one of its own menus), and isn't the Apple menu.
 func clickable(_ x: Double, _ y: Double, _ pids: Set<pid_t>) throws {
     let p = CGPoint(x: x, y: y)
-    guard NSScreen.screens.contains(where: { globalFrame($0).contains(p) }) else { throw Refusal("\(Int(x)),\(Int(y)) is off the screen.", "outside") }
+    guard NSScreen.screens.contains(where: { globalFrame($0).contains(p) }) else { throw Refusal("Not done: that place is off the screen.", "outside") }
     let sys = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(sys, 1)
     var hit: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(sys, Float(x), Float(y), &hit) == .success, let e = hit else { throw Refusal("Not done: what's at \(Int(x)),\(Int(y)) can't be read.", "outside") }
+    guard AXUIElementCopyElementAtPosition(sys, Float(x), Float(y), &hit) == .success, let e = hit else { throw Refusal("Not done: what's at that place can't be read.", "outside") }
     var pid: pid_t = 0
     AXUIElementGetPid(e, &pid)
-    guard pids.contains(pid) else { throw Refusal("Not done: \(Int(x)),\(Int(y)) isn't on an app you may use.", "outside") }
+    guard pids.contains(pid) else { throw Refusal("Not done: that place isn't on an app you may use.", "outside") }
     if cavvyPage(windowTitle(of: e)) { throw Refusal("Not done: that's Cavvy's own page.", "outside") }
     // The Apple menu (shut down, log out, System Settings) is in every app's menu bar.
     var el: AXUIElement? = e
@@ -730,7 +730,7 @@ func clickable(_ x: Double, _ y: Double, _ pids: Set<pid_t>) throws {
         let f = w["frame"] as! [Double]
         return CGRect(x: f[0], y: f[1], width: f[2], height: f[3]).contains(p)
     }
-    if !inside { throw Refusal("Not done: \(Int(x)),\(Int(y)) isn't on a window of an app you may use.", "outside") }
+    if !inside { throw Refusal("Not done: that place isn't on a window of an app you may use.", "outside") }
 }
 
 /// The focused app's menu bar items, the Apple menu first.
@@ -1441,7 +1441,7 @@ func windowAt(_ pid: pid_t, _ p: CGPoint) -> Win? {
 
 /// A point must be in one of the app's windows.
 func inWindow(_ pid: pid_t, _ p: CGPoint) throws -> Win {
-    guard let w = windowAt(pid, p) else { throw Refusal("Not done: \(Int(p.x)),\(Int(p.y)) isn't on a window of the app.", "outside") }
+    guard let w = windowAt(pid, p) else { throw Refusal("Not done: that place isn't on a window of the app. Take a new screenshot: its windows may have moved.", "outside") }
     return w
 }
 
@@ -1639,7 +1639,7 @@ func backgroundDrag(_ pid: pid_t, from: CGPoint, to: CGPoint, durationMs: Int, _
     try g.check()
     try needBackgroundMouse()
     let w = try windowFor(pid, element: nil, at: from)
-    guard w.frame.contains(to) else { throw Refusal("Not done: a drag in the background stays in one window, and \(Int(to.x)),\(Int(to.y)) is outside it.", "outside") }
+    guard w.frame.contains(to) else { throw Refusal("Not done: a drag in the background stays in one window, and where it ends is outside it.", "outside") }
     if wouldSteal(pid, w) { throw Refusal("Not done: the user is in another window of this app, and a drag here would bring this window over theirs. Try again when they've left the app.", "busy") }
     for p in [from, to] { _ = try checked(pid, w, p) }
     showPointer(at: from, above: w.number, onScreen: w.onScreen, click: false)
@@ -2367,6 +2367,8 @@ func screenshot(_ pids: Set<pid_t>) throws -> [String: Any] {
             config.showsCursor = false
             var filter: SCContentFilter
             var origin: CGPoint
+            // The biggest window in the picture: where it is now, so a place in the picture can follow it if it moves.
+            var anchor: SCWindow?
             if wins.isEmpty {
                 // None on the screen: the biggest titled one (untitled ones off the screen are an app's spare panels).
                 guard let w = mine.filter({ !($0.title ?? "").isEmpty && $0.frame.height > 60 }).max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) else { throw Refusal("The app has no window to picture.", "nowindow") }
@@ -2374,6 +2376,7 @@ func screenshot(_ pids: Set<pid_t>) throws -> [String: Any] {
                 config.width = Int(w.frame.width.rounded())
                 config.height = Int(w.frame.height.rounded())
                 origin = w.frame.origin
+                anchor = w
             } else {
                 func area(_ d: SCDisplay) -> CGFloat { wins.reduce(0) { a, w in let r = w.frame.intersection(d.frame); return a + (r.isNull ? 0 : r.width * r.height) } }
                 guard let display = content.displays.max(by: { area($0) < area($1) }) else { throw Refusal("No display.") }
@@ -2384,11 +2387,14 @@ func screenshot(_ pids: Set<pid_t>) throws -> [String: Any] {
                 config.width = Int(union.width.rounded())
                 config.height = Int(union.height.rounded())
                 origin = union.origin
+                anchor = on.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height })
             }
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             let rep = NSBitmapImageRep(cgImage: image)
             guard let png = rep.representation(using: .png, properties: [:]) else { throw Refusal("The picture couldn't be made.") }
-            result = .success(["png": png.base64EncodedString(), "x": Double(origin.x), "y": Double(origin.y), "width": image.width, "height": image.height])
+            var o: [String: Any] = ["png": png.base64EncodedString(), "x": Double(origin.x), "y": Double(origin.y), "width": image.width, "height": image.height]
+            if let a = anchor { o["anchor"] = [Int(a.windowID), Double(a.frame.minX), Double(a.frame.minY)] }
+            result = .success(o)
         } catch {
             result = .failure(error)
         }

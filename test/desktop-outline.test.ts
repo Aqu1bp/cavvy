@@ -71,7 +71,7 @@ describe("the outline", () => {
     });
 
     test("a window with where it is; its elements with a ref on what can be clicked", () => {
-        expect(lines).toContain('- window "Untitled" at 100,100, 600×400 (focused)');
+        expect(lines).toContain('- window "Untitled", 600×400 (focused)');
         expect(lines).toContain('  - textarea value="Hello there" (focused) [e6]');
         expect(lines).toContain('  - checkbox "Wrap" (on) [e7]');
         // What's typed in a password field isn't shown.
@@ -107,8 +107,8 @@ describe("the outline", () => {
             ],
         };
         const text = outlineApp(two, 1).text;
-        expect(text).toContain('- window "Mine" at 40,40, 800×600 (yours)');
-        expect(text).toEndWith('- window "Theirs" at 20,20, 800×600');
+        expect(text).toContain('- window "Mine", 800×600 (yours)');
+        expect(text).toEndWith('- window "Theirs", 800×600');
     });
 
     test("an app with no windows says so; a huge one is cut and says so", () => {

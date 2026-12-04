@@ -213,7 +213,8 @@ export function outlineApp(root: DesktopNode, pid: number, firstRef = 0): Deskto
             add(`- window${title ? ` ${quoted(title)}` : ""} (minimized)`);
             continue;
         }
-        const where = f ? ` at ${Math.round(f[0])},${Math.round(f[1])}, ${Math.round(f[2])}×${Math.round(f[3])}` : "";
+        // Its size, not where it is on the screen: a place the agent gives is one in a screenshot.
+        const where = f ? `, ${Math.round(f[2])}×${Math.round(f[3])}` : "";
         if (!add(`- ${roleOf(top)}${title ? ` ${quoted(title)}` : ""}${where}${top.focused ? " (focused)" : ""}${top.mine ? (top.covered ? " (yours; wholly behind the window the user is in, where this browser shows no page: wait until they've left the app)" : " (yours)") : ""}`)) break;
         for (const k of top.children ?? []) visit(k, 1, f);
     }

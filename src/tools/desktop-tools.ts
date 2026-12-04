@@ -112,7 +112,7 @@ export const DesktopSnapshotTool: Tool<{ app?: string; screenshot?: boolean }> =
     name: "DesktopSnapshot",
     category: "read",
     readOnly: true,
-    description: `Reads an app you may use as a text outline of its windows and menu bar: buttons, text, fields, rows with their labels and values, and a ref like [e12] on each that DesktopAct can use. Wherever the app is: it needn't be in front. Refs last until your next action, which returns a new outline. If the app has changed since, or the user has used it, a ref is refused and you get the new outline. Coordinates are screen points. Pass screenshot only when how it looks matters.`,
+    description: `Reads an app you may use as a text outline of its windows and menu bar: buttons, text, fields, rows with their labels and values, and a ref like [e12] on each that DesktopAct can use. Wherever the app is: it needn't be in front. Refs last until your next action, which returns a new outline. If the app has changed since, or the user has used it, a ref is refused and you get the new outline. Pass screenshot only when how it looks matters.`,
     parameters: {
         type: "object",
         properties: {
@@ -151,6 +151,7 @@ interface ActInput {
     timeoutMs?: number;
     app?: string;
     front?: boolean;
+    mouse?: boolean;
 }
 
 export const DesktopActTool: Tool<ActInput> = {
@@ -158,8 +159,8 @@ export const DesktopActTool: Tool<ActInput> = {
     category: "execute",
     readOnly: (i) => i.action === "wait" || i.action === "menu",
     description: `Acts in an app you may use, in the background: the app stays where it is, and the user keeps their pointer and keyboard. action:
-- click, double_click, right_click: at ref (from a snapshot; preferred: the element is pressed directly) or at x and y in screen points (a mouse click from your own pointer).
-- drag: from ref or x,y to toX,toY.
+- click, double_click, right_click: at ref (from a snapshot; preferred: the element is pressed directly; with mouse true it's clicked with the mouse instead), or at x and y, a place in your last screenshot of the app (a mouse click from your own pointer).
+- drag: from ref or x,y to toX,toY, places in your last screenshot.
 - scroll: direction (up, down, left, right) by amount lines (default 5), at ref or x,y (default: the window's middle).
 - type: text into ref (a field), or where the app's focus is; clear replaces what's in it; submit then presses Enter.
 - press: a key such as Enter, Tab, Escape, ArrowDown, or a combination like Meta+S.
@@ -172,10 +173,11 @@ Returns the app once it's still, as a new outline. Where the app has several win
         properties: {
             action: { type: "string", enum: [...ACTIONS] },
             ref: { type: "string", description: "An element's ref from a snapshot, like e12" },
-            x: { type: "number", description: "Horizontal screen position in points" },
-            y: { type: "number", description: "Vertical screen position in points" },
-            toX: { type: "number", description: "drag: where it ends" },
-            toY: { type: "number", description: "drag: where it ends" },
+            x: { type: "number", description: "A place in your last screenshot of the app: pixels from its left" },
+            y: { type: "number", description: "A place in your last screenshot of the app: pixels from its top" },
+            mouse: { type: "boolean", description: "click with a ref: a mouse click at the element, when pressing it changed nothing" },
+            toX: { type: "number", description: "drag: where it ends, in your last screenshot" },
+            toY: { type: "number", description: "drag: where it ends, in your last screenshot" },
             direction: { type: "string", enum: [...DIRECTIONS], description: "scroll: which way" },
             amount: { type: "integer", description: "scroll: how many lines" },
             text: { type: "string", description: "type: what to type; wait: text to wait for" },
@@ -253,13 +255,14 @@ Returns the app once it's still, as a new outline. Where the app has several win
         guarded(ctx, async (s) => {
             const target = { ref: input.ref, x: input.x, y: input.y };
             const where = { app: input.app, front: input.front === true };
+            const mouse = input.mouse === true && input.ref !== undefined;
             switch (input.action) {
                 case "click":
-                    return done(await s.click(target, {}, ctx.signal, where));
+                    return done(await s.click(target, { mouse }, ctx.signal, where));
                 case "double_click":
-                    return done(await s.click(target, { count: 2 }, ctx.signal, where));
+                    return done(await s.click(target, { count: 2, mouse }, ctx.signal, where));
                 case "right_click":
-                    return done(await s.click(target, { button: "right" }, ctx.signal, where));
+                    return done(await s.click(target, { button: "right", mouse }, ctx.signal, where));
                 case "drag":
                     return done(await s.drag(target, { x: input.toX!, y: input.toY! }, undefined, ctx.signal, where));
                 case "scroll":
@@ -295,7 +298,7 @@ export const DesktopScreenshotTool: Tool<{ app?: string }> = {
             const file = await saveScreenshot({ ...image, width: shot.width });
             const show = file ? ` Saved as ${file}: to show it to the user, put ${imageMarkdown(file)} in your last message.` : "";
             return {
-                content: `Screenshot of ${shot.apps}, ${shot.width}×${shot.height}, a pixel a point: its top left is ${Math.round(shot.x)},${Math.round(shot.y)} on the screen, so a place x,y in it is ${Math.round(shot.x)}+x,${Math.round(shot.y)}+y for DesktopAct.${show}`,
+                content: `Screenshot of ${shot.apps}, ${shot.width}×${shot.height}. A place in it is x and y for DesktopAct, as it is.${show}`,
                 images: [image],
                 display: { summary: `${shot.width}×${shot.height}` },
             };

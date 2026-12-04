@@ -49,9 +49,11 @@ const UNSURE = " The app didn't confirm it: it may be showing a dialog.";
 /** After a mouse click, a drag, a scroll or keys in the background that left the app as it was: in front is what's left. */
 const UNCHANGED = "Nothing in the app changed. If it should have, repeat the action with front true.";
 /** After an element pressed by its ref left the app as it was: a mouse click at its place comes before the front. */
-const unchangedPressed = (x: number, y: number) => `Nothing in the app changed. If it should have, click its place instead (x=${Math.round(x)}, y=${Math.round(y)}): a mouse click from your own pointer, still in the background.`;
+const UNCHANGED_PRESSED = "Nothing in the app changed. If it should have, click it with the mouse instead: its ref from the outline below, with mouse true. That's still in the background.";
+/** A place is a place in a picture the agent took: the place a model reads off a screenshot, as it reads it. */
+const noShot = (app: string) => `Not done: x and y are a place in your last screenshot of ${app}, and you haven't taken one. Take it with DesktopScreenshot, or use a ref from the outline.`;
 /** `front` asked for before the background's own mouse or keys went nowhere: it would take the person's pointer and keyboard for nothing. */
-const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard. It's only for a click by x and y, a drag, a scroll or keys that just changed nothing in the background: do that first.";
+const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard. It's only for a mouse click (by x and y, or a ref with mouse true), a drag, a scroll or keys that just changed nothing in the background: do that first.";
 /** After anything else that left the app as it was (text put in a field, a command chosen): nothing more to try. */
 const UNCHANGED_PLAIN = "Nothing in the app changed.";
 /** The ways the helper acts with mouse events or keys of its own: what the front can do instead. */
@@ -314,6 +316,8 @@ interface Acting {
     went: (how: unknown, ref?: { x: number; y: number }) => void;
     /** Nothing was meant to change: no word about it. */
     quiet: () => void;
+    /** The apps' windows as last read in this action, by window number: where each is now. */
+    windows?: Map<number, [number, number]>;
 }
 
 export interface Target {
@@ -341,6 +345,15 @@ interface Place {
 }
 
 const appList = (apps: AppInfo[]) => apps.map((a) => a.name).join(", ");
+
+/** Where each window a read lists is on the screen, by its number. */
+function windowsOf(reply: Reply): Map<number, [number, number]> {
+    const out = new Map<number, [number, number]>();
+    for (const w of Array.isArray(reply.windows) ? (reply.windows as { n?: number; frame?: number[] }[]) : []) {
+        if (typeof w.n === "number" && w.frame?.length === 4) out.set(w.n, [w.frame[0]!, w.frame[1]!]);
+    }
+    return out;
+}
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export class DesktopSession {
@@ -348,8 +361,11 @@ export class DesktopSession {
     readonly grants = new DesktopGrants();
     private refs = new Map<string, DesktopRef>();
     private lastRef = 0;
-    /** The agent's last screenshot: whose, and where on the screen. */
-    private shot?: { pid: number; x: number; y: number; width: number; height: number };
+    /**
+     * The agent's last screenshot of each app (by bundle id): where its top left was on the screen, and its biggest
+     * window then, by which the picture is followed if the window has moved since.
+     */
+    private shots = new Map<string, { x: number; y: number; width: number; height: number; anchor?: { n: number; x: number; y: number } }>();
     /** Where the person's use of the session's apps stood when the agent last looked: the helper it was counted by, and the count. */
     private seen?: { helper: number; used: number };
     /** Names the agent asked for, found (validate, then the prompt and the run, look them up once). */
@@ -632,7 +648,10 @@ export class DesktopSession {
                 // The app before the action, where the action didn't read it itself (a ref's look): one read more.
                 if (!front && opts?.changes) {
                     const look = await call(h, { op: "look", pid: app.pid, pids: r.pids }).catch(() => undefined);
-                    if (look) a.was(look.tree);
+                    if (look) {
+                        a.was(look.tree);
+                        a.windows = windowsOf(look);
+                    }
                 }
                 done = await fn(a);
                 this.current = r.apps.find((x) => x.pid === pid)?.bundleId ?? app.bundleId;
@@ -670,7 +689,7 @@ export class DesktopSession {
             const events = EVENTS.has(how);
             if (same && acted && events) this.stuck.add(acted.toLowerCase());
             const screen = await this.look(h, undefined, read).catch((e) => `The app couldn't be read: ${(e as Error).message}`);
-            return `${done}${same ? `\n${events ? UNCHANGED : pressed ? unchangedPressed(pressed.x, pressed.y) : UNCHANGED_PLAIN}` : ""}\n\n${screen}`;
+            return `${done}${same ? `\n${events ? UNCHANGED : pressed ? UNCHANGED_PRESSED : UNCHANGED_PLAIN}` : ""}\n\n${screen}`;
         }, this.asker);
     }
 
@@ -682,7 +701,8 @@ export class DesktopSession {
     private async at(a: Acting, target: Target): Promise<Place> {
         if (target.ref === undefined) {
             if (typeof target.x !== "number" || typeof target.y !== "number") throw new DesktopError("Give a ref, or both x and y.");
-            return { x: target.x, y: target.y, name: `${Math.round(target.x)},${Math.round(target.y)}`, pid: a.app.pid! };
+            const p = this.onScreen(a, target.x, target.y);
+            return { ...p, name: `${Math.round(target.x)},${Math.round(target.y)}`, pid: a.app.pid! };
         }
         const key = target.ref.replace(/^\[|\]$/g, "");
         const ref = this.refs.get(key);
@@ -701,11 +721,17 @@ export class DesktopSession {
         return { x: ref.x, y: ref.y, name: `${JSON.stringify(still.name)} [${target.ref}]`, pid: ref.pid, ref, ...(still.n !== undefined && tree?.gen !== undefined ? { node: still.n, gen: tree.gen } : {}) };
     }
 
-    /** Where a place on the screen is in the agent's last screenshot of that app, if it's in it. */
-    private inShot(p: Place): string {
-        const s = this.shot;
-        if (!s || s.pid !== p.pid || p.x < s.x || p.y < s.y || p.x >= s.x + s.width || p.y >= s.y + s.height) return "";
-        return ` (${Math.round(p.x - s.x)},${Math.round(p.y - s.y)} in your last screenshot)`;
+    /**
+     * A place in the agent's last screenshot of the app, as a point on the screen: the picture's top left then, moved
+     * with the window if that has moved since. Refused without a picture, or outside it.
+     */
+    private onScreen(a: Acting, x: number, y: number): { x: number; y: number } {
+        const shot = this.shots.get(a.app.bundleId.toLowerCase());
+        if (!shot) throw new DesktopError(noShot(a.app.name));
+        if (x < 0 || y < 0 || x >= shot.width || y >= shot.height) throw new DesktopError(`Not done: ${Math.round(x)},${Math.round(y)} isn't in your last screenshot of ${a.app.name}, which is ${shot.width}×${shot.height}.`);
+        const now = shot.anchor ? a.windows?.get(shot.anchor.n) : undefined;
+        const [dx, dy] = now && shot.anchor ? [now[0] - shot.anchor.x, now[1] - shot.anchor.y] : [0, 0];
+        return { x: shot.x + dx + x, y: shot.y + dy + y };
     }
 
     /** What names a place to the helper: in front a point, in the background the app and (from a ref) the element. */
@@ -714,9 +740,12 @@ export class DesktopSession {
         return { pid: p.pid, x: p.x, y: p.y, ...(p.node !== undefined ? { node: p.node, gen: p.gen } : {}) };
     }
 
-    async click(target: Target, o: { button?: "left" | "right"; count?: number } = {}, signal?: AbortSignal, where?: Where): Promise<string> {
+    /** `mouse`: an element named by ref is clicked at its place with the mouse, not used through accessibility. */
+    async click(target: Target, o: { button?: "left" | "right"; count?: number; mouse?: boolean } = {}, signal?: AbortSignal, where?: Where): Promise<string> {
+        const byMouse = target.ref === undefined || o.mouse === true;
         return this.act(signal, where, async (a) => {
-            const p = await this.at(a, target);
+            const found = await this.at(a, target);
+            const p: Place = o.mouse === true ? { ...found, node: undefined, gen: undefined } : found;
             const r = await a.send({ op: "click", ...this.place(a, p), button: o.button ?? "left", count: o.count ?? 1 });
             // A field in a window behind the one the person is in isn't given the focus (it would come forward): it's
             // there to type into, and nothing was meant to change.
@@ -725,17 +754,17 @@ export class DesktopSession {
                 return `${target.ref !== undefined ? `${p.name} is` : `There's a field at ${p.name}`} there to type into (action=type with ${target.ref !== undefined ? "its" : "the field's"} ref). It wasn't given the focus: the user is in another window of this app.`;
             }
             a.went(r.how, target.ref !== undefined ? { x: p.x, y: p.y } : undefined);
-            // A place is told back as what was there, and as where that is in the picture the agent last took: a
-            // place read off a screenshot and used as it is (seen with a real model) lands somewhere else in the window.
-            const there = target.ref === undefined ? `${this.inShot(p)}${typeof r.on === "string" && r.on ? `, on ${r.on}` : ""}` : "";
-            return `${o.button === "right" ? "Right-clicked" : o.count === 2 ? "Double-clicked" : "Clicked"} ${p.name}${there}.${r.unsure === true ? UNSURE : ""}`;
-        }, { changes: target.ref === undefined });
+            // A place is told back as what was there: a click that landed on something else shows at once.
+            const there = target.ref === undefined && typeof r.on === "string" && r.on ? `, on ${r.on}` : "";
+            return `${o.button === "right" ? "Right-clicked" : o.count === 2 ? "Double-clicked" : "Clicked"} ${p.name}${there}${o.mouse === true && target.ref !== undefined ? " with the mouse" : ""}.${r.unsure === true ? UNSURE : ""}`;
+        }, { changes: byMouse });
     }
 
     async drag(from: Target, to: { x: number; y: number }, durationMs = 300, signal?: AbortSignal, where?: Where): Promise<string> {
         return this.act(signal, where, async (a) => {
             const p = await this.at(a, from);
-            const r = await a.send({ op: "drag", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, toX: to.x, toY: to.y, durationMs }, durationMs + 10_000);
+            const end = this.onScreen(a, to.x, to.y);
+            const r = await a.send({ op: "drag", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, toX: end.x, toY: end.y, durationMs }, durationMs + 10_000);
             a.went(r.how);
             return `Dragged from ${p.name} to ${Math.round(to.x)},${Math.round(to.y)}.`;
         }, { changes: from.ref === undefined });
@@ -874,7 +903,8 @@ export class DesktopSession {
             const app = this.pick(r, name);
             const shot = await call(h, { op: "screenshot", pids: [app.pid] }, 20_000);
             this.current = app.bundleId;
-            this.shot = { pid: app.pid!, x: Number(shot.x), y: Number(shot.y), width: Number(shot.width), height: Number(shot.height) };
+            const anchor = Array.isArray(shot.anchor) && shot.anchor.length === 3 ? { n: Number(shot.anchor[0]), x: Number(shot.anchor[1]), y: Number(shot.anchor[2]) } : undefined;
+            this.shots.set(app.bundleId.toLowerCase(), { x: Number(shot.x), y: Number(shot.y), width: Number(shot.width), height: Number(shot.height), ...(anchor ? { anchor } : {}) });
             return { png: new Uint8Array(Buffer.from(String(shot.png), "base64")), x: Number(shot.x), y: Number(shot.y), width: Number(shot.width), height: Number(shot.height), apps: app.name };
         }, this.asker);
     }

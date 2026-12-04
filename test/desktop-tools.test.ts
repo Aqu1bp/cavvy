@@ -163,7 +163,12 @@ afterEach(() => {
     setDesktopAccess(undefined);
 });
 
-const session = () => new DesktopSession({ settleMs: 0 });
+/** As after a screenshot of each app, with its top left at the screen's: a place in it is that place on the screen. */
+const seen = <T>(s: T): T => {
+    for (const a of APPS) (s as any).shots.set(a.bundleId.toLowerCase(), { x: 0, y: 0, width: 800, height: 600 });
+    return s;
+};
+const session = () => seen(new DesktopSession({ settleMs: 0 }));
 /** As after an action in the background that left TextEdit as it was: the next action there may be in front. */
 const allowFront = (s: InstanceType<typeof DesktopSession>) => (s as any).stuck.add("com.apple.textedit");
 const ctxWith = (s = session(), signal = new AbortController().signal) => ({ state: { cwd: W, projectRoot: W, desktop: s }, settings: { desktop: { enabled: true } }, signal }) as any;
@@ -260,7 +265,7 @@ describe("what reaches the Mac", () => {
     };
 
     test("an action ends once the app is still, though the helper lists each element's fields in any order", async () => {
-        const s = new DesktopSession({ settleMs: 1500 });
+        const s = seen(new DesktopSession({ settleMs: 1500 }));
         await s.grant("TextEdit");
         // As Swift's dictionaries come out: the same tree, its keys in another order each read.
         let reads = 0;
@@ -327,9 +332,9 @@ describe("what reaches the Mac", () => {
 
     test("a click outside an approved app's window is refused by the helper, and the agent is told", async () => {
         const s = await granted("TextEdit");
-        helper.answers.click = { error: "Not done: 900,700 isn't on a window of an app you may use.", code: "outside" };
-        const r = await DesktopActTool.run({ action: "click", x: 900, y: 700 }, ctxWith(s));
-        expect(r).toMatchObject({ isError: true, content: "Not done: 900,700 isn't on a window of an app you may use." });
+        helper.answers.click = { error: "Not done: 700,500 isn't on a window of an app you may use.", code: "outside" };
+        const r = await DesktopActTool.run({ action: "click", x: 700, y: 500 }, ctxWith(s));
+        expect(r).toMatchObject({ isError: true, content: "Not done: 700,500 isn't on a window of an app you may use." });
     });
 
     test("while the user works in another app, an action goes to the given app where it is: nothing comes to the front", async () => {
@@ -354,7 +359,7 @@ describe("what reaches the Mac", () => {
     });
 
     test("an action in the background that left the app as it was says so, and how to go on; one that changed it doesn't", async () => {
-        const s = new DesktopSession({ settleMs: 700 });
+        const s = seen(new DesktopSession({ settleMs: 700 }));
         await s.grant("TextEdit");
         // Nothing changed: a click at a point that went nowhere.
         const nothing = await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s));
@@ -363,7 +368,14 @@ describe("what reaches the Mac", () => {
         // By ref (the ref's own look is the app before) the element was pressed, not clicked: a mouse click at its
         // place is what's next, still in the background.
         const ref = /"Bold" \[(e\d+)\]/.exec(nothing.content)![1]!;
-        expect((await DesktopActTool.run({ action: "click", ref }, ctxWith(s))).content).toStartWith('Clicked "Bold" [' + ref + "].\nNothing in the app changed. If it should have, click its place instead (x=40, y=20): a mouse click from your own pointer, still in the background.\n\nApps");
+        const pressed = await DesktopActTool.run({ action: "click", ref }, ctxWith(s));
+        expect(pressed.content).toStartWith('Clicked "Bold" [' + ref + "].\nNothing in the app changed. If it should have, click it with the mouse instead: its ref from the outline below, with mouse true. That's still in the background.\n\nApps");
+        // With the mouse, the element isn't named to the helper: its place is clicked. That went nowhere too: the front is what's left.
+        const again = [...pressed.content.matchAll(/"Bold" \[(e\d+)\]/g)].at(-1)![1]!;
+        const moused = await DesktopActTool.run({ action: "click", ref: again, mouse: true }, ctxWith(s));
+        expect(moused.content).toStartWith('Clicked "Bold" [' + again + "] with the mouse.\nNothing in the app changed. If it should have, repeat the action with front true.");
+        expect(helper.sent("click").at(-1)).toMatchObject({ x: 40, y: 20, pid: 100 });
+        expect(helper.sent("click").at(-1)!.node).toBeUndefined();
         // It changed: nothing is added.
         helper.answers.type = () => ((helper.tree = tree("Hello there")), { how: "value" });
         const typed = await DesktopActTool.run({ action: "type", text: " there" }, ctxWith(s));
@@ -374,7 +386,7 @@ describe("what reaches the Mac", () => {
     });
 
     test("a field in a window behind the user's own isn't given the focus: that's said, with no word about nothing changing", async () => {
-        const s = new DesktopSession({ settleMs: 700 });
+        const s = seen(new DesktopSession({ settleMs: 700 }));
         await s.grant("TextEdit");
         const ref = /textarea[^\n]*\[(e\d+)\]/.exec(await s.snapshot())![1]!;
         helper.answers.click = { how: "found" };
@@ -384,7 +396,7 @@ describe("what reaches the Mac", () => {
     });
 
     test("only mouse events or keys that went nowhere open the front: text put in by value or a command chosen doesn't", async () => {
-        const s = new DesktopSession({ settleMs: 700 });
+        const s = seen(new DesktopSession({ settleMs: 700 }));
         await s.grant("TextEdit");
         const typed = await DesktopActTool.run({ action: "type", text: "" , clear: true }, ctxWith(s));
         expect(typed.content).toContain("\nNothing in the app changed.\n\nApps");
@@ -402,7 +414,7 @@ describe("what reaches the Mac", () => {
     });
 
     test("which window is the agent's isn't a change in the app", async () => {
-        const s = new DesktopSession({ settleMs: 700 });
+        const s = seen(new DesktopSession({ settleMs: 700 }));
         await s.grant("TextEdit");
         // The click makes the window the agent's: the read after it marks it, and nothing else differs.
         helper.answers.click = () => {
@@ -432,16 +444,16 @@ describe("what reaches the Mac", () => {
     });
 
     test("front is never a first resort: refused until an action in the background went nowhere, then good for one action", async () => {
-        const s = new DesktopSession({ settleMs: 700 });
+        const s = seen(new DesktopSession({ settleMs: 700 }));
         await s.grant("TextEdit");
         const refused = await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s));
-        const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard. It's only for a click by x and y, a drag, a scroll or keys that just changed nothing in the background: do that first.";
+        const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard. It's only for a mouse click (by x and y, or a ref with mouse true), a drag, a scroll or keys that just changed nothing in the background: do that first.";
         expect(refused).toMatchObject({ isError: true, content: FRONT_FIRST });
         expect(helper.sent("click")).toHaveLength(0);
         expect(helper.sent("open")).toHaveLength(0);
         // An element pressed by its ref that changed nothing doesn't open the front: its place is clicked first.
         const ref = /"Bold" \[(e\d+)\]/.exec(await s.snapshot())![1]!;
-        expect((await DesktopActTool.run({ action: "click", ref }, ctxWith(s))).content).toContain("click its place instead");
+        expect((await DesktopActTool.run({ action: "click", ref }, ctxWith(s))).content).toContain("with mouse true");
         expect(await DesktopActTool.run({ action: "click", x: 40, y: 20, front: true }, ctxWith(s))).toMatchObject({ isError: true, content: FRONT_FIRST });
         expect(helper.sent("click").filter((c) => c.front)).toHaveLength(0);
         // In the background it changes nothing: now it may go in front, once.
@@ -685,17 +697,30 @@ describe("what reaches the Mac", () => {
         expect(helper.sent("back")).toHaveLength(1);
     });
 
-    test("a click at a place says what was there, and where that is in the last screenshot", async () => {
-        const s = await granted("TextEdit");
-        helper.answers.screenshot = { png: Buffer.from("png").toString("base64"), x: 100, y: 50, width: 800, height: 600, human: 0, used: 0 };
-        await DesktopScreenshotTool.run({}, ctxWith(s));
-        // A place read off the picture and used as it is: the result shows it's somewhere else in the picture.
-        helper.answers.click = { how: "mouse", on: 'button "Explorer"', human: 0, used: 0 };
-        const off = await DesktopActTool.run({ action: "click", x: 400, y: 152 }, ctxWith(s));
-        expect(off.content).toStartWith('Clicked 400,152 (300,102 in your last screenshot), on button "Explorer".');
-        // Outside the picture, and by ref: only the place, or the element.
-        const out = await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s));
-        expect(out.content).toStartWith("Clicked 20,20.");
+    test("a place is a place in the agent's last screenshot of the app", async () => {
+        const s = new DesktopSession({ settleMs: 0 });
+        await s.grant("TextEdit");
+        // No picture yet: a place means nothing.
+        const none = await DesktopActTool.run({ action: "click", x: 300, y: 102 }, ctxWith(s));
+        expect(none).toMatchObject({ isError: true, content: "Not done: x and y are a place in your last screenshot of TextEdit, and you haven't taken one. Take it with DesktopScreenshot, or use a ref from the outline." });
+        expect(helper.sent("click")).toHaveLength(0);
+        // The picture's top left is at 100,50 on the screen: a place read off it is used as it is.
+        helper.answers.screenshot = { png: Buffer.from("png").toString("base64"), x: 100, y: 50, width: 800, height: 600, anchor: [7, 100, 50] };
+        expect((await DesktopScreenshotTool.run({}, ctxWith(s))).content).toStartWith("Screenshot of TextEdit, 800×600. A place in it is x and y for DesktopAct, as it is.");
+        helper.answers.click = { how: "mouse", on: 'button "Explorer"' };
+        const hit = await DesktopActTool.run({ action: "click", x: 300, y: 102 }, ctxWith(s));
+        expect(hit.content).toStartWith('Clicked 300,102, on button "Explorer".');
+        expect(helper.sent("click").at(-1)).toMatchObject({ x: 400, y: 152 });
+        // Outside the picture: not sent.
+        const out = await DesktopActTool.run({ action: "click", x: 900, y: 20 }, ctxWith(s));
+        expect(out).toMatchObject({ isError: true, content: "Not done: 900,20 isn't in your last screenshot of TextEdit, which is 800×600." });
+        // The window has moved since the picture: the place moves with it.
+        helper.answers.look = (c) => ({ front: 100, windows: [{ pid: 100, n: 7, frame: [130, 90, 800, 600] }], ...(c.pid !== undefined ? { tree: helper.read() } : {}) });
+        await DesktopActTool.run({ action: "click", x: 300, y: 102 }, ctxWith(s));
+        expect(helper.sent("click").at(-1)).toMatchObject({ x: 430, y: 192 });
+        // A drag ends at a place in the picture too.
+        await DesktopActTool.run({ action: "drag", x: 10, y: 10, toX: 50, toY: 60 }, ctxWith(s));
+        expect(helper.sent("drag").at(-1)).toMatchObject({ x: 110, y: 60, toX: 150, toY: 110 });
     });
 
     test("a screenshot has only the given apps' windows; without Screen Recording, one line says what to turn on", async () => {
