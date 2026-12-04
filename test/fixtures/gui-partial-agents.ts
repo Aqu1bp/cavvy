@@ -26,6 +26,7 @@ class ServerSocket extends Socket {
         else if (method === "session.agent") reply(params.agentId === "early" ? whole("early", "t5") : null);
         else if (method === "hello" || method === "settings.get") reply({});
         else if (method === "session.close" || method === "session.shown") reply(null);
+        else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
         else reply([]);
     }
 }

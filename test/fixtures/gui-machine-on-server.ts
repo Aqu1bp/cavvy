@@ -51,7 +51,7 @@ class ServerSocket extends Socket {
         const reply = (result: unknown) => queueMicrotask(() => this.message({ id, result }));
         const onBox = this.url.includes("box");
         if (method === "hello") reply({});
-        else if (method === "sessions.list") reply(params?.archived ? [] : onBox ? [summary("b1", { status: "running", live: true })] : [summary("l1")]);
+        else if (method === "sessions.lists") reply({ sessions: onBox ? [summary("b1", { status: "running", live: true })] : [summary("l1")], archived: [], seq: 0 });
         else if (method === "servers.overview") reply({ machines: [{ name: "box", state: "connected", sessions: [summary("b1", { status: "running", live: true })] }] });
         else if (method === "servers.connect") reply({ status: "connected", url: "ws://box.test/ws", token: "box-token" });
         else if (method === "session.open") {

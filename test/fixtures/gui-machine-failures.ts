@@ -61,7 +61,7 @@ class ServerSocket extends Socket {
         const onBox = this.url.includes("box");
         calls.push({ on: onBox ? "box" : "here", method, params });
         if (method === "hello") reply({});
-        else if (method === "sessions.list") reply(params?.archived ? [] : onBox ? [summary("b1")] : [summary("l1")]);
+        else if (method === "sessions.lists") reply({ sessions: onBox ? [summary("b1")] : [summary("l1")], archived: [], seq: 0 });
         else if (method === "servers.connect") {
             const answer = () => reply(reach === "failed" ? { status: "failed", problem: { message: "Can't reach box.example." } } : { status: "connected", url: "ws://box.test/ws", token: "box-token" });
             if (reach === "hold") release = answer;

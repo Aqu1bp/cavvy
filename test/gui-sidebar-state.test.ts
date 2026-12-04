@@ -1,5 +1,6 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { app, refreshSessions, rpc, setApp, start, upsertsFirst } from "../gui/src/state/app";
+import { RpcError } from "../gui/src/lib/rpc";
 import type { ServerEvent, SessionSummary } from "../src/server/protocol";
 
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -47,9 +48,19 @@ test("real upserts sort activity/status, clear omitted optional fields, and move
     expect(app.archived.map((s) => s.id)).toEqual(["old"]);
 });
 
+/** A server's answer to the lists (sessions.lists), or, `old`, a Cavvy from before it: each list asked for. */
+const lists = (rows: (archived: boolean) => SessionSummary[] | Promise<SessionSummary[]>, old = false, seq = 0) => async (method: string, params: any) => {
+    if (method === "sessions.lists") {
+        if (old) throw new RpcError("Unknown method sessions.lists", "unknown_method");
+        const [sessions, archived] = await Promise.all([rows(false), rows(true)]);
+        return { sessions, archived, seq };
+    }
+    return rows(!!params.archived);
+};
+
 test("refresh retains an open summary outside the server window but respects deletion", async () => {
     setApp({ sessions: [s("open")], activeId: "open", seen: { open: 1 } });
-    const call = spyOn(rpc, "call").mockImplementation(async (_method: any, params: any) => params.archived ? [] : [s("new", { updatedAt: 10 })]);
+    const call = spyOn(rpc, "call").mockImplementation(lists((archived) => archived ? [] : [s("new", { updatedAt: 10 })]) as any);
     try {
         await refreshSessions();
         expect(app.sessions.map((s) => s.id)).toEqual(["new", "open"]);
@@ -59,40 +70,49 @@ test("refresh retains an open summary outside the server window but respects del
     } finally { call.mockRestore(); }
 });
 
-test("sessions become loaded only after both lists apply and stay loaded while refreshing", async () => {
-    setApp("sessionsLoaded", false);
-    const pending: Array<(rows: SessionSummary[]) => void> = [];
-    const call = spyOn(rpc, "call").mockImplementation(() => new Promise((resolve) => pending.push(resolve)) as any);
-    try {
-        const first = refreshSessions();
-        expect(app.sessionsLoaded).toBe(false);
-        pending[0]!([s("existing")]);
-        await Promise.resolve();
-        expect(app.sessionsLoaded).toBe(false);
-        pending[1]!([]);
-        await first;
-        expect(app.sessionsLoaded).toBe(true);
-        expect(app.sessions.map((s) => s.id)).toEqual(["existing"]);
-        const reconnect = refreshSessions();
-        expect(app.sessionsLoaded).toBe(true);
-        expect(app.sessions.map((s) => s.id)).toEqual(["existing"]);
-        pending[2]!([]);
-        pending[3]!([]);
-        await reconnect;
-        expect(app.sessionsLoaded).toBe(true);
-        expect(app.sessions).toEqual([]);
-    } finally { call.mockRestore(); }
-});
+for (const old of [false, true]) {
+    test(`sessions become loaded only after the lists apply and stay loaded while refreshing${old ? " (a Cavvy from before sessions.lists)" : ""}`, async () => {
+        setApp("sessionsLoaded", false);
+        const pending: Array<(rows: SessionSummary[]) => void> = [];
+        const ask = () => new Promise<SessionSummary[]>((resolve) => pending.push(resolve));
+        const call = spyOn(rpc, "call").mockImplementation(lists(ask, old) as any);
+        /** Answers the active list, then the archived one: loaded or not (`loaded`) until both are in. */
+        const settle = async (active: SessionSummary[], loaded: boolean) => {
+            // An old Cavvy is asked for each list once sessions.lists is refused: a few turns later.
+            for (let i = 0; i < 20 && pending.length < 2; i++) await Promise.resolve();
+            expect(pending.length).toBe(2);
+            pending.shift()!(active);
+            await Promise.resolve();
+            expect(app.sessionsLoaded).toBe(loaded);
+            pending.shift()!([]);
+        };
+        try {
+            const first = refreshSessions();
+            expect(app.sessionsLoaded).toBe(false);
+            await settle([s("existing")], false);
+            await first;
+            expect(app.sessionsLoaded).toBe(true);
+            expect(app.sessions.map((s) => s.id)).toEqual(["existing"]);
+            const reconnect = refreshSessions();
+            expect(app.sessionsLoaded).toBe(true);
+            expect(app.sessions.map((s) => s.id)).toEqual(["existing"]);
+            await settle([], true);
+            await reconnect;
+            expect(app.sessionsLoaded).toBe(true);
+            expect(app.sessions).toEqual([]);
+        } finally { call.mockRestore(); }
+    });
+}
 
-for (const archived of [false, true]) {
-    test(`failure of the ${archived ? "archived" : "active"} list is recorded and a successful retry clears it`, async () => {
+for (const [old, archived] of [[true, false], [true, true], [false, false]] as const) {
+    test(`failure of the ${old ? (archived ? "archived list" : "active list") : "lists"} is recorded and a successful retry clears it`, async () => {
         setApp("conn", "open");
         let fail = true;
         const error = new Error("List failed");
-        const call = spyOn(rpc, "call").mockImplementation(async (_method: any, params: any) => {
-            if (fail && !!params.archived === archived) throw error;
-            return [s(params.archived ? "archived" : "active", { archived: !!params.archived })];
-        });
+        const call = spyOn(rpc, "call").mockImplementation(lists((a) => {
+            if (fail && a === archived) throw error;
+            return [s(a ? "archived" : "active", { archived: a })];
+        }, old) as any);
         try {
             await expect(refreshSessions()).rejects.toBe(error);
             expect(app.conn).toBe("open");
@@ -115,3 +135,55 @@ for (const archived of [false, true]) {
         } finally { call.mockRestore(); }
     });
 }
+
+/** Refreshes the lists with `heard` coming in while they're on their way; the lists hold `rows`, made at `seq`. */
+async function refreshHearing(rows: SessionSummary[], heard: ServerEvent[], seq?: number) {
+    let answer!: () => void;
+    const call = spyOn(rpc, "call").mockImplementation(async (method: any) => {
+        if (method !== "sessions.lists") return [];
+        await new Promise<void>((r) => (answer = r));
+        return { sessions: rows, archived: [], ...(seq === undefined ? {} : { seq }) };
+    });
+    try {
+        const refresh = refreshSessions();
+        await Promise.resolve();
+        for (const e of heard) event(e);
+        answer();
+        await refresh;
+        upsertsFirst();
+    } finally { call.mockRestore(); }
+}
+const status = (id: string) => app.sessions.find((x) => x.id === id)?.status;
+
+test("a turn that ends or starts while the lists are on their way shows as it is now", async () => {
+    setApp({ sessions: [s("a", { status: "running" }), s("b")], seen: { a: 1, b: 1 } });
+    await refreshHearing([s("a", { status: "running", updatedAt: 5 }), s("b", { updatedAt: 5 })], [
+        { type: "sessions.upsert", session: s("a", { updatedAt: 6 }), seq: 8 },
+        { type: "sessions.upsert", session: s("b", { status: "running", updatedAt: 6, turnStartedAt: 6 }), seq: 9 },
+    ], 7);
+    expect(status("a")).toBe("idle");
+    expect(status("b")).toBe("running");
+});
+
+test("a change the lists already have doesn't undo them", async () => {
+    setApp({ sessions: [s("a")], seen: { a: 1 } });
+    // Heard while the lists were on their way, but sent before they were made: they're newer.
+    await refreshHearing([s("a", { updatedAt: 6 })], [{ type: "sessions.upsert", session: s("a", { status: "running", updatedAt: 5 }), seq: 3 }], 7);
+    expect(status("a")).toBe("idle");
+});
+
+test("a session made, or made and removed, while the lists are on their way", async () => {
+    setApp({ sessions: [s("a")], seen: { a: 1 } });
+    await refreshHearing([s("a")], [
+        { type: "sessions.upsert", session: s("made", { updatedAt: 6 }), seq: 8 },
+        { type: "sessions.upsert", session: s("gone", { updatedAt: 6 }), seq: 9 },
+        { type: "sessions.remove", id: "gone", seq: 10 },
+    ], 7);
+    expect(app.sessions.map((x) => x.id).sort()).toEqual(["a", "made"]);
+});
+
+test("from a Cavvy that doesn't number its changes, every change heard meanwhile goes on top", async () => {
+    setApp({ sessions: [s("a", { status: "running" })], seen: { a: 1 } });
+    await refreshHearing([s("a", { status: "running", updatedAt: 5 })], [{ type: "sessions.upsert", session: s("a", { updatedAt: 6 }) }]);
+    expect(status("a")).toBe("idle");
+});

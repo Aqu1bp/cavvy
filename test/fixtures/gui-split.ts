@@ -28,7 +28,7 @@ class ServerSocket extends Socket {
         if (method === "hello") reply({ startCwd: "/startup" });
         else if (method === "session.open" && (params.id === "broken" || params.id === "gone")) held.set(params.id, (error) => this.message({ id, error }));
         else if (method === "session.open") reply({ seq: 0, state: { id: params.id, cwd: `/${params.id}`, busy: false, interactions: [] }, turns: [], agents: [] });
-        else if (method === "sessions.list") reply(sessions);
+        else if (method === "sessions.lists") reply({ sessions, archived: [], seq: 0 });
         else if (method === "settings.get") reply({});
         else if (method === "projects.recent") reply([]);
         else if (["providers.list", "models.list", "limits.get"].includes(method)) reply([]);

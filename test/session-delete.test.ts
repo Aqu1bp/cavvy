@@ -133,7 +133,7 @@ describe("session.delete", () => {
             expect(store().pinned ?? []).not.toContain(id);
             expect(store().archived ?? []).not.toContain(id);
             expect(store().neverSettle ?? []).not.toContain(id);
-            expect(events).toContainEqual({ type: "sessions.remove", id });
+            expect(events).toContainEqual(expect.objectContaining({ type: "sessions.remove", id }));
             for (const archived of [false, true]) expect(((await engine.handle(c, "sessions.list", { archived })) as SessionSummary[]).some((s) => s.id === id)).toBe(false);
             expect((await fails(engine.handle(c, "session.open", { id }))).code).toBe("not_found");
             expect(git(cwd, "status", "--porcelain")).toBe(before.status);

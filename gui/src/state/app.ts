@@ -15,6 +15,7 @@ import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
 import { backgroundOf, COALESCE_MS, combineEnded, noticeRoute, tabOf, workTabFor } from "../lib/background";
 import { mayCreateFiles } from "../lib/pathcache";
+import { listChanges } from "../lib/list-changes";
 // filelinks imports rpc from here: used only once events arrive, so the cycle is harmless.
 import { paths } from "./filelinks";
 import { repeatedToast, ToastLifetime, toastMs, type Toast, type ToastAction } from "../lib/toasts";
@@ -1701,17 +1702,43 @@ const own = (s: SessionSummary): SessionSummary => {
     return others.shown?.(row) ?? row;
 };
 
+/** Changes to the window's own sessions heard while their lists are on their way (refreshSessions). */
+const ownChanges = listChanges<Extract<ServerEvent, { type: "sessions.upsert" | "sessions.remove" }>>();
+
+/**
+ * `link`'s sessions and its archived ones, with the last change to them it sent before they were made (undefined
+ * from a Cavvy before sessions.lists, which is asked for each list).
+ */
+export async function listsOf(link: Rpc): Promise<{ sessions: SessionSummary[]; archived: SessionSummary[]; seq?: number }> {
+    try {
+        return await link.call("sessions.lists", { limit: 300 });
+    } catch (e) {
+        if (!(e instanceof RpcError) || e.code !== "unknown_method") throw e;
+    }
+    const [sessions, archived] = await Promise.all([link.call("sessions.list", { limit: 300 }), link.call("sessions.list", { limit: 300, archived: true })]);
+    return { sessions, archived };
+}
+
 export async function refreshSessions() {
     const markers = new Map(deleted);
-    const lists = await Promise.all([rpc.call("sessions.list", { limit: 300 }), rpc.call("sessions.list", { limit: 300, archived: true })]).catch((e) => {
+    const [lists, after] = await ownChanges.during(() => listsOf(rpc), (l) => l.seq).catch((e) => {
         setApp("sessionsError", true);
         throw e;
     });
     // With rows to check against the session on screen, the check that they agree starts (lib/row-check.ts: once, as it loads).
     void import("../lib/row-check");
+    // What changed after the lists were made, each session as it was last heard of: in their place. (One removed
+    // meanwhile is out already: it's in `deleted`.)
+    const newer = new Map<string, SessionSummary>();
+    for (const ev of after) {
+        if (ev.type === "sessions.upsert") newer.set(ev.session.id, ev.session);
+        else newer.delete(ev.id);
+    }
+    const heard = [lists.sessions, lists.archived].map((rows) => rows.filter((s) => !newer.has(s.id)));
+    for (const s of newer.values()) heard[s.archived ? 1 : 0]!.push(s);
     // A list confirms a missed restore, but cannot undo a deletion that happened
     // while either request was in flight (including a second deletion after Undo).
-    const [list, archived] = lists.map((rows) => rows.filter((s) => !deleted.has(s.id) || deleted.get(s.id) === markers.get(s.id)).map(own)) as typeof lists;
+    const [list, archived] = heard.map((rows) => rows.filter((s) => !deleted.has(s.id) || deleted.get(s.id) === markers.get(s.id)).map(own)) as [SessionSummary[], SessionSummary[]];
     // The other machines' sessions go on being listed: none in the place of one of this machine's own.
     const mine = new Set([...list, ...archived].map((s) => s.id));
     for (const s of others.list?.() ?? []) if (!mine.has(s.id)) (s.archived ? archived : list).push(s);
@@ -1997,9 +2024,11 @@ function onEvent(ev: ServerEvent) {
             return;
         }
         case "sessions.upsert":
+            ownChanges.heard(ev);
             upsertSoon(own(ev.session));
             return;
         case "sessions.remove":
+            ownChanges.heard(ev);
             forgetSession(ev.id);
             return;
         case "session.reload":

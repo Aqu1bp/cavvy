@@ -886,7 +886,21 @@ export class Engine {
 
     broadcast(ev: ServerEvent) {
         if (ev.type === "sessions.remove") this.summarySent.delete(ev.id);
-        for (const c of this.clients) c.send(ev);
+        const out = this.numbered(ev);
+        for (const c of this.clients) c.send(out);
+    }
+
+    /**
+     * The last change sent to the lists a window keeps: its sessions (sessions.upsert, sessions.remove) and the other
+     * machines' (servers.overview, servers.session). A list is made with the number it was made at (sessions.lists,
+     * servers.overview), and a window that heard changes while it waited for one puts back those after it: they can
+     * reach it before the list does, and the list doesn't have them.
+     */
+    private listSeq = 0;
+
+    /** A change to a window's lists, numbered (listSeq); any other event as it is. */
+    private numbered<E extends ServerEvent>(ev: E): E {
+        return ev.type === "sessions.upsert" || ev.type === "sessions.remove" || ev.type === "servers.overview" || ev.type === "servers.session" ? { ...ev, seq: ++this.listSeq } : ev;
     }
 
     cliCommandsReported(provider: string, cwd: string, names: string[]) {
@@ -1906,7 +1920,7 @@ export class Engine {
         if (!rt.side) return;
         const parent = this.runtimes.get(rt.side.of);
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
-        for (const c of this.clients) if (c.subs.delete(rt.id)) c.send({ type: "sessions.remove", id: rt.id });
+        for (const c of this.clients) if (c.subs.delete(rt.id)) c.send(this.numbered({ type: "sessions.remove", id: rt.id }));
         if (this.runtimes.get(rt.id) === rt) {
             rt.interrupt();
             await this.unload(rt);
@@ -4036,10 +4050,12 @@ export class Engine {
                 onProgress: (e) => this.serverAskers.get(e.name)?.send({ type: "servers.progress", ...e }),
                 onLink: (e) => this.broadcast({ type: "servers.link", ...e }),
                 onOverview: (machine) => {
-                    for (const c of this.clients) if (c.watching) c.send({ type: "servers.overview", machine });
+                    const ev = this.numbered({ type: "servers.overview", machine });
+                    for (const c of this.clients) if (c.watching) c.send(ev);
                 },
                 onSession: (name, change) => {
-                    for (const c of this.clients) if (c.watching) c.send({ type: "servers.session", name, ...change });
+                    const ev = this.numbered({ type: "servers.session", name, ...change });
+                    for (const c of this.clients) if (c.watching) c.send(ev);
                 },
                 lends: () => this.lendsNow(),
                 browsing: (name) => [...this.guestBrowsing].flatMap((k) => (k.startsWith(`${name}\0`) ? [k.slice(name.length + 1)] : [])),
@@ -4820,6 +4836,11 @@ export class Engine {
                 // The timer held back by a laptop's sleep: what's due wakes before it's listed.
                 if (this.alarm.due()) this.sweep();
                 return this.listSessions(num(p.limit, 200), Boolean(p.archived));
+            case "sessions.lists": {
+                if (this.alarm.due()) this.sweep();
+                const seq = this.listSeq;
+                return { sessions: this.listSessions(num(p.limit, 200), false), archived: this.listSessions(num(p.limit, 200), true), seq };
+            }
             case "sessions.trash": {
                 // `servers`: what was deleted on the servers this machine is connected to instead (the user's own
                 // computer, for its windows). Asked apart, so a slow server doesn't hold this machine's own list.
@@ -4871,7 +4892,7 @@ export class Engine {
                     clearTimeout(timer);
                 }
                 // Search can open a session beyond the sidebar list window. A side chat isn't listed.
-                if (!rt.side) client.send({ type: "sessions.upsert", session: this.summaryOf(rt) });
+                if (!rt.side) client.send(this.numbered({ type: "sessions.upsert", session: this.summaryOf(rt) }));
                 // Open in this window before its connection dropped: only what it missed, when that's all still here.
                 const since = p.since && typeof p.since === "object" ? (p.since as { epoch?: unknown; seq?: unknown }) : undefined;
                 const resumed = loaded && since && typeof since.epoch === "string" && typeof since.seq === "number" ? rt.resume(since.epoch, since.seq) : undefined;
@@ -5619,7 +5640,9 @@ export class Engine {
             case "servers.overview": {
                 const servers = await this.servers(client);
                 client.watching = true;
-                return { machines: servers.watchAll() };
+                // Taken first: a change sent while the list is made is put back on top of it.
+                const seq = this.listSeq;
+                return { machines: servers.watchAll(), seq };
             }
             case "servers.add": {
                 const servers = await this.servers(client, str(p.name, "name"));
