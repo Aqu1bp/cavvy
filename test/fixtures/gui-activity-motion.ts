@@ -18,6 +18,7 @@ import * as cards from "../../gui/src/lib/cards";
 import { MarkdownRenderer } from "../../gui/src/lib/markdown";
 import { BuiltFromEnd, createReveal, DrawnAgain } from "../../gui/src/lib/reveal";
 import { linesOf } from "../../gui/src/lib/code-metrics";
+import { codeLabel } from "../../gui/src/lib/code-label";
 import { applyOp } from "../../src/server/timeline";
 
 const source = (file: string) => readFileSync(new URL(`../../gui/src/components/${file}.tsx`, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
@@ -302,7 +303,7 @@ test("streaming Markdown retains code host, highlights finished lines at a bound
     let mounts = 0, highlights = 0, trailed = 0;
     const highlighted: string[] = [];
     const Code = component(source("blocks/CodeBlock"), "CodeBlock", {
-        RenderBoundary: boundary(), CopyButton: () => node("copy"), trailBlock: () => trailed++, linesOf,
+        RenderBoundary: boundary(), CopyButton: () => node("copy"), trailBlock: () => trailed++, linesOf, codeLabel,
         highlight: async (code: string) => { highlights++; highlighted.push(code); return "highlighted"; },
         highlightMore: async (_writing: number, lines: string) => { highlights++; highlighted.push(lines); return "highlighted\n"; },
         newWriting: () => 1, endWriting() {}, growing: (el: Node) => (html: string) => { el.props.innerHTML = html; },

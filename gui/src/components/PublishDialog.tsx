@@ -8,6 +8,7 @@ import { draftedBy } from "../lib/model-name";
 import { Dialog } from "./ui/Dialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { takeFocus } from "../lib/focus-trap";
+import { publishBlocked } from "../lib/commit-dialog";
 
 /** Where the branch stands with its upstream: "Up to date", else only the counts that aren't zero. */
 export const syncWords = (ahead: number, behind: number) => [ahead ? `${ahead} ahead` : "", behind ? `${behind} behind` : ""].filter(Boolean).join(" · ") || "Up to date";
@@ -85,7 +86,7 @@ export function PublishDialog(p: { id?: string; onClose: () => void; onPublished
     /** The protected-branch box (Push waits on it), else the pull request's title, else Push. Marked autofocus too, for the dialog's own first pick. */
     const first = () => (view()?.protected ? "confirm" : prs() ? "title" : "push");
     const firstNeeded = () => ({ confirm: confirmEl, title: titleEl, push: pushEl })[first()];
-    const blocked = () => commitUnavailable(handleFor(p.id))?.replace(/committing/g, "publishing").replace("Git runs the repository's hooks", "Git transports can run configured programs");
+    const blocked = () => publishBlocked(commitUnavailable(handleFor(p.id)));
     const ready = () => Boolean(view()) && !loading() && !busy() && !blocked() && (!view()!.protected || confirmed());
     /** The base typed, else the remote's default the field shows greyed (left empty). */
     const baseOr = () => base().trim() || view()?.base || "";

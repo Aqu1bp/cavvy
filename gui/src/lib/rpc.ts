@@ -6,6 +6,7 @@ import type { Method, ParamsOf, ResultOf, ServerEvent, ServerMessage } from "@sh
 import { decodeBrowserFrame, decodeSimulatorFrame, type BrowserImageFrame, type SimulatorImageFrame } from "../../../src/server/browser-wire";
 import { reportProblem } from "./problems";
 import { RequestAges } from "./request-age";
+import { RpcError } from "./rpc-error";
 
 export interface Credentials {
     /** ws:// URL of the server's /ws endpoint. */
@@ -15,16 +16,7 @@ export interface Credentials {
 
 export type ConnectionState = "connecting" | "open" | "reconnecting" | "unauthorized" | "unavailable";
 
-export class RpcError extends Error {
-    constructor(
-        message: string,
-        readonly code?: string,
-        /** With "needs_trust": the folder to trust. */
-        readonly folder?: string,
-    ) {
-        super(message);
-    }
-}
+export { RpcError };
 
 interface Pending {
     resolve: (v: unknown) => void;

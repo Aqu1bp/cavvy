@@ -4,7 +4,6 @@
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { SimulatorState } from "@shared/protocol";
-import type { Rpc } from "../lib/rpc";
 import { AGENT_ACTIVE_MS } from "../lib/simulator";
 import { app, rpc, toast } from "./app";
 import { setPrefs } from "./prefs";
@@ -38,8 +37,8 @@ export function adoptSimulatorState(id: string, state: SimulatorState) {
     changed(id, state);
 }
 
-/** What the Simulator pane uses of its connection. */
-export type SimStream = Pick<Rpc, "state" | "connect" | "close" | "onState" | "onEvent" | "onSimulatorFrame" | "notify" | "call">;
+export type { SimStream } from "../lib/streams";
+import type { SimStream } from "../lib/streams";
 
 /**
  * Where a session's simulator is asked of: the window's own Cavvy. In a window on a server, the servers code puts
