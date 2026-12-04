@@ -399,31 +399,34 @@ export function App() {
     onMount(() => {
         for (const on of tabMachines()) if (on !== (machine ?? "")) void machineLink(on).then((link) => addTerminalMachine(on, link), () => undefined);
     });
-    // The chunks of what opens later (Settings, the diff reader, the GitHub page, the palette, the dialogs, the
-    // terminal), fetched once nothing more pressing is left to do after the window opened: there by the time each is
-    // first opened, so it's drawn in the frame that shows it, not one later. One at a time, each when the window is
-    // idle and no reply is streaming on screen: fetching and compiling a chunk takes frames, and the conversation
-    // glides on those while a reply streams.
+    // The chunks of what opens later (Settings, the diff reader, the GitHub page, the palette, the dialogs), fetched
+    // once nothing more pressing is left to do after the window opened: there by the time each is first opened, so
+    // it's drawn in the frame that shows it, not one later. One at a time, each when the window is idle and no reply
+    // is streaming on screen: fetching and compiling a chunk takes frames, and the conversation glides on those while
+    // a reply streams. The terminal's goes first whatever is streaming: opened cold from the keyboard, what's typed
+    // next would go to the message box (TerminalPanel.tsx).
     onMount(() => {
-        const left: (() => Promise<unknown>)[] = [CommandPalette, SettingsNav, SettingsPage, GitHubPage, ReviewPane, McpDialog, PlanDialogs, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])].map((c) => () => c.preload());
-        left.push(() => preloadTerminal(), () => preloadProjectMenu());
-        const streaming = () => (splitIds() ?? [app.activeId]).some((id) => handleFor(id)?.view.state.busy);
+        const left: (() => Promise<unknown>)[] = [() => preloadTerminal(), ...[CommandPalette, SettingsNav, SettingsPage, GitHubPage, ReviewPane, McpDialog, PlanDialogs, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])].map((c) => () => c.preload()), () => preloadProjectMenu()];
+        // The sessions on screen: both of a split, else the one shown (which trails the one picked while it opens).
+        const streaming = () => (splitIds()?.map(handleFor) ?? [stage() ?? handleFor(app.activeId)]).some((h) => h?.view.state.busy);
         const idle = typeof requestIdleCallback === "function";
         let waiting = 0;
+        let fetching = false;
         let first = true;
         let off = false;
         const next = () => {
             waiting = 0;
-            // A reply began meanwhile: taken up again when it's done (the effect below).
-            if (off || untrack(streaming)) return;
-            void left.shift()!().catch(() => undefined).then(soon);
+            // A reply began meanwhile: taken up again when it's done (the effect below). Not the first, the terminal's.
+            if (off || (!first && untrack(streaming))) return;
+            first = false;
+            fetching = true;
+            void left.shift()!().catch(() => undefined).then(() => ((fetching = false), soon()));
         };
         const soon = () => {
-            if (off || waiting || !left.length) return;
+            if (off || waiting || fetching || !left.length || (!first && untrack(streaming))) return;
             waiting = idle ? requestIdleCallback(next, { timeout: 4000 }) : (setTimeout(next, first ? 2000 : 50) as unknown as number);
-            first = false;
         };
-        createEffect(() => !streaming() && soon());
+        createEffect(() => (streaming(), soon()));
         onCleanup(() => {
             off = true;
             if (waiting) (idle ? cancelIdleCallback : clearTimeout)(waiting);
