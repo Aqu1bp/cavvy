@@ -268,6 +268,8 @@ export interface AppInfo {
     front?: boolean;
     hidden?: boolean;
     running?: boolean;
+    /** What the running app calls itself, where that isn't the name it was given by ("Code", for Visual Studio Code). */
+    alias?: string;
 }
 
 interface Running {
@@ -346,6 +348,8 @@ export class DesktopSession {
     readonly grants = new DesktopGrants();
     private refs = new Map<string, DesktopRef>();
     private lastRef = 0;
+    /** The agent's last screenshot: whose, and where on the screen. */
+    private shot?: { pid: number; x: number; y: number; width: number; height: number };
     /** Where the person's use of the session's apps stood when the agent last looked: the helper it was counted by, and the count. */
     private seen?: { helper: number; used: number };
     /** Names the agent asked for, found (validate, then the prompt and the run, look them up once). */
@@ -379,7 +383,15 @@ export class DesktopSession {
         const r = await call(h, { op: "apps" });
         const ancestors = Array.isArray(r.ancestors) ? (r.ancestors as number[]) : [];
         const all = (Array.isArray(r.apps) ? (r.apps as AppInfo[]) : []).filter((a) => !neverOffered({ name: a.name, bundleId: a.bundleId, own: a.pid !== undefined && ancestors.includes(a.pid) }));
-        const apps = all.filter((a) => a.bundleId && this.grants.has(a.bundleId));
+        // A running app may call itself something else than the app the person gave ("Code", for Visual Studio
+        // Code): it goes by the name it was given by, and answers to both.
+        const given = this.approved();
+        const apps = all
+            .filter((a) => a.bundleId && this.grants.has(a.bundleId))
+            .map((a) => {
+                const g = given.find((x) => sameId(x.bundleId, a.bundleId));
+                return g && g.name !== a.name ? { ...a, name: g.name, alias: a.name } : a;
+            });
         const front = all.find((a) => a.front)?.pid ?? (r.apps as AppInfo[] | undefined)?.find((a) => a.front)?.pid;
         return { apps, pids: apps.map((a) => a.pid!).filter((p) => typeof p === "number"), front, all, ancestors };
     }
@@ -497,7 +509,7 @@ export class DesktopSession {
         if (!this.grants.size) throw new DesktopError(NO_APPS);
         if (name) {
             const want = name.trim().replace(/\.app\/?$/i, "").toLowerCase();
-            const app = r.apps.find((a) => a.name.toLowerCase() === want || a.bundleId.toLowerCase() === want);
+            const app = r.apps.find((a) => a.name.toLowerCase() === want || a.alias?.toLowerCase() === want || a.bundleId.toLowerCase() === want);
             if (app) return app;
             const known = this.approved().find((g) => g.name.toLowerCase() === want || g.bundleId.toLowerCase() === want);
             throw new DesktopError(known ? `${known.name} isn't running: DesktopControl action=open starts it.` : `${name} isn't an app you may use: ask with DesktopControl action=request_access app=${name}.`);
@@ -526,7 +538,7 @@ export class DesktopSession {
         this.current = app.bundleId;
         const head = `Apps you may use: ${appList(r.apps)}${r.apps.length < this.grants.size ? `; not running: ${this.approved().filter((g) => !r.apps.some((a) => sameId(a.bundleId, g.bundleId))).map((g) => g.name).join(", ")}` : ""}.`;
         const big = tree.truncated ? "\n(The app has more than the outline could read: a screenshot shows the rest.)" : "";
-        return `${head}${note}${big}\n${o.text}`;
+        return `${head}${note}${big}\n${app.alias ? o.text.replace(/^App: .*/, `App: ${app.name}`) : o.text}`;
     }
 
     /**
@@ -576,6 +588,12 @@ export class DesktopSession {
             let front = false;
             let how = "";
             let pressed: { x: number; y: number } | undefined;
+            // An action in front borrows the front and the pointer: the person gets both back when it's done.
+            let took = false;
+            const back = async () => {
+                if (took) await call(h, { op: "back" }).catch(() => undefined);
+                took = false;
+            };
             try {
                 stopped(signal);
                 const r = await this.running(h);
@@ -589,7 +607,10 @@ export class DesktopSession {
                 if (front && !this.stuck.has(id)) throw new DesktopError(FRONT_FIRST);
                 this.stuck.delete(id);
                 // In front, the app is brought there first: the real pointer and keys go to what's in front.
-                if (front && r.front !== app.pid) await call(h, { op: "open", bundleId: app.bundleId, front: true, token }, 30_000);
+                if (front && r.front !== app.pid) {
+                    took = true;
+                    await call(h, { op: "open", bundleId: app.bundleId, front: true, borrow: true, token }, 30_000);
+                }
                 const send = (command: Record<string, unknown>, timeoutMs?: number) => {
                     stopped(signal);
                     return call(h, { ...command, pids: r.pids, token }, timeoutMs);
@@ -620,6 +641,8 @@ export class DesktopSession {
                 const [kind, count] = code.split(":");
                 // Gone quiet: whatever it's still doing for this action stops.
                 if (kind === "timeout") h.cancel(token);
+                // Not when the person took over: they're in the app now, and it's theirs to leave.
+                if (kind !== "human") await back();
                 if (signal?.aborted || kind === "cancelled") throw new DesktopError("Interrupted by user.", "cancelled");
                 const typed = count ? ` (${count} characters were typed.)` : "";
                 if (kind === "human") {
@@ -636,6 +659,7 @@ export class DesktopSession {
                 signal?.removeEventListener("abort", cancel);
             }
             const read = await this.settle(h, pid, undefined, signal).catch(() => undefined);
+            await back();
             // In the background an action can go nowhere (an app that takes events only in front): said, so the agent
             // doesn't go on as if it had.
             const same = !front && before !== undefined && read !== undefined && sameKeys(stripRead(read.reply.tree ?? null)) === before;
@@ -677,6 +701,13 @@ export class DesktopSession {
         return { x: ref.x, y: ref.y, name: `${JSON.stringify(still.name)} [${target.ref}]`, pid: ref.pid, ref, ...(still.n !== undefined && tree?.gen !== undefined ? { node: still.n, gen: tree.gen } : {}) };
     }
 
+    /** Where a place on the screen is in the agent's last screenshot of that app, if it's in it. */
+    private inShot(p: Place): string {
+        const s = this.shot;
+        if (!s || s.pid !== p.pid || p.x < s.x || p.y < s.y || p.x >= s.x + s.width || p.y >= s.y + s.height) return "";
+        return ` (${Math.round(p.x - s.x)},${Math.round(p.y - s.y)} in your last screenshot)`;
+    }
+
     /** What names a place to the helper: in front a point, in the background the app and (from a ref) the element. */
     private place(a: Acting, p: Place): Record<string, unknown> {
         if (a.front) return { front: true, x: p.x, y: p.y };
@@ -694,7 +725,10 @@ export class DesktopSession {
                 return `${target.ref !== undefined ? `${p.name} is` : `There's a field at ${p.name}`} there to type into (action=type with ${target.ref !== undefined ? "its" : "the field's"} ref). It wasn't given the focus: the user is in another window of this app.`;
             }
             a.went(r.how, target.ref !== undefined ? { x: p.x, y: p.y } : undefined);
-            return `${o.button === "right" ? "Right-clicked" : o.count === 2 ? "Double-clicked" : "Clicked"} ${p.name}.${r.unsure === true ? UNSURE : ""}`;
+            // A place is told back as what was there, and as where that is in the picture the agent last took: a
+            // place read off a screenshot and used as it is (seen with a real model) lands somewhere else in the window.
+            const there = target.ref === undefined ? `${this.inShot(p)}${typeof r.on === "string" && r.on ? `, on ${r.on}` : ""}` : "";
+            return `${o.button === "right" ? "Right-clicked" : o.count === 2 ? "Double-clicked" : "Clicked"} ${p.name}${there}.${r.unsure === true ? UNSURE : ""}`;
         }, { changes: target.ref === undefined });
     }
 
@@ -840,6 +874,7 @@ export class DesktopSession {
             const app = this.pick(r, name);
             const shot = await call(h, { op: "screenshot", pids: [app.pid] }, 20_000);
             this.current = app.bundleId;
+            this.shot = { pid: app.pid!, x: Number(shot.x), y: Number(shot.y), width: Number(shot.width), height: Number(shot.height) };
             return { png: new Uint8Array(Buffer.from(String(shot.png), "base64")), x: Number(shot.x), y: Number(shot.y), width: Number(shot.width), height: Number(shot.height), apps: app.name };
         }, this.asker);
     }

@@ -116,6 +116,8 @@ class FakeHelper implements DesktopHelperLike {
             case "scroll":
             case "drag":
                 return { how: c.front ? "front" : op === "click" ? (c.node !== undefined ? "press" : "mouse") : op === "type" ? "value" : op === "press" ? "key" : op === "scroll" ? "wheel" : "mouse", human: this.human, used: this.used };
+            case "back":
+                return { back: true, human: this.human, used: this.used };
             case "screenshot":
                 if (!this.screen) throw new DesktopError("Screen Recording isn't on.", "screen");
                 return { png: Buffer.from("png").toString("base64"), x: 0, y: 0, width: 800, height: 600, human: this.human, used: this.used };
@@ -284,6 +286,17 @@ describe("what reaches the Mac", () => {
         expect(act.isError).toBe(true);
         expect(helper.sent("click")).toHaveLength(0);
         expect(helper.sent("look").filter((c) => c.pid !== undefined)).toHaveLength(0);
+    });
+
+    test("an app that calls itself something else while running is still the app that was given", async () => {
+        // As Visual Studio Code does: the app is found by its name, and its running process is called "Code".
+        helper.answers.find = { found: true, app: { pid: 500, name: "Ghostly Editor", bundleId: "com.example.ghostly", running: true }, ancestors: [] };
+        const s = session();
+        await s.grant("Ghostly Editor");
+        expect(await s.list()).toContain("Apps you may use: Ghostly Editor (running).");
+        expect(await s.snapshot("Ghostly Editor")).toStartWith("Apps you may use: Ghostly Editor.\nApp: Ghostly Editor");
+        expect(await s.snapshot("Ghostly")).toStartWith("Apps you may use: Ghostly Editor.");
+        expect(helper.sent("look").filter((c) => c.pid !== undefined).map((c) => c.pid)).toEqual([500, 500]);
     });
 
     test("only the given apps' pids go with a read or an action, never another app's (Notes, the terminal, Cavvy)", async () => {
@@ -650,6 +663,39 @@ describe("what reaches the Mac", () => {
         const ok = await DesktopActTool.run({ action: "click", ref }, ctxWith(s));
         expect(ok.content).toStartWith(`Clicked "Italic" [${ref}].`);
         expect(helper.sent("click")[0]).toMatchObject({ x: 40, y: 20, pid: 100, node: 2, pids: [100] });
+    });
+
+    test("an action in front gives the front back when it's done, unless the person took over", async () => {
+        const s = await granted("TextEdit");
+        // The person is in Notes: TextEdit is brought forward for the one action, then they get Notes back.
+        helper.front = 400;
+        allowFront(s);
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).content).toStartWith("Clicked 20,20.");
+        expect(helper.sent("open").at(-1)).toMatchObject({ front: true, borrow: true });
+        expect(helper.calls.map((c) => c.op).filter((op) => op === "open" || op === "click" || op === "back")).toEqual(["open", "click", "back"]);
+        // They took over while it ran: they're in the app now, and it isn't taken from under them.
+        allowFront(s);
+        helper.answers.click = { error: "Stopped.", code: "human" };
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).isError).toBe(true);
+        expect(helper.sent("back")).toHaveLength(1);
+        // Already in front (the person is in the app): nothing was borrowed.
+        helper.front = 100;
+        allowFront(s);
+        await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s));
+        expect(helper.sent("back")).toHaveLength(1);
+    });
+
+    test("a click at a place says what was there, and where that is in the last screenshot", async () => {
+        const s = await granted("TextEdit");
+        helper.answers.screenshot = { png: Buffer.from("png").toString("base64"), x: 100, y: 50, width: 800, height: 600, human: 0, used: 0 };
+        await DesktopScreenshotTool.run({}, ctxWith(s));
+        // A place read off the picture and used as it is: the result shows it's somewhere else in the picture.
+        helper.answers.click = { how: "mouse", on: 'button "Explorer"', human: 0, used: 0 };
+        const off = await DesktopActTool.run({ action: "click", x: 400, y: 152 }, ctxWith(s));
+        expect(off.content).toStartWith('Clicked 400,152 (300,102 in your last screenshot), on button "Explorer".');
+        // Outside the picture, and by ref: only the place, or the element.
+        const out = await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s));
+        expect(out.content).toStartWith("Clicked 20,20.");
     });
 
     test("a screenshot has only the given apps' windows; without Screen Recording, one line says what to turn on", async () => {

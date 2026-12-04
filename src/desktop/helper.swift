@@ -763,10 +763,33 @@ func globalFrame(_ s: NSScreen) -> CGRect {
 
 let source = CGEventSource(stateID: .privateState)
 
+/// What an action in front took from the person, to give back when it's done: the app they were in, and where their
+/// pointer was. `left`: where the action's own mouse events last put the pointer.
+var borrowed: (app: NSRunningApplication, pointer: CGPoint?, by: pid_t)?
+var left: CGPoint?
+
 func post(_ e: CGEvent?) {
     guard let e else { return }
     e.setIntegerValueField(.eventSourceUserData, value: OURS)
+    if ![.keyDown, .keyUp, .flagsChanged, .scrollWheel].contains(e.type) { left = e.location }
     e.post(tap: .cghidEventTap)
+}
+
+/// After an action in front: the app the person was in comes back to the front, and their pointer goes back where it
+/// was. Not when they've gone somewhere else themselves meanwhile, and the pointer only if they haven't moved it.
+func giveBack() -> [String: Any] {
+    guard let b = borrowed else { return ["back": false] }
+    borrowed = nil
+    defer { left = nil }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == b.by, !b.app.isTerminated else { return ["back": false] }
+    if let to = b.pointer, let at = left, let now = CGEvent(source: nil)?.location, abs(now.x - at.x) < 2, abs(now.y - at.y) < 2 {
+        post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: to, mouseButton: .left))
+        left = nil
+    }
+    b.app.activate()
+    let end = Date().addingTimeInterval(1)
+    while Date() < end, NSWorkspace.shared.frontmostApplication?.processIdentifier == b.by { usleep(30_000) }
+    return ["back": NSWorkspace.shared.frontmostApplication?.processIdentifier != b.by]
 }
 
 func pause(_ ms: Int, _ g: Guard) throws {
@@ -1561,6 +1584,19 @@ func wouldSteal(_ pid: pid_t, _ w: Win) -> Bool {
     return ownWindows(pid).contains(where: { windowNumber($0) == w.number })
 }
 
+/// What's at a place, as the agent is told it clicked it: its kind and what it's called (`button "Save"`). Text is
+/// what it says; a field's contents are never given.
+func called(_ e: AXUIElement) -> String {
+    let role = roleOf(e)
+    let kind = role.hasPrefix("AX") ? String(role.dropFirst(2)).lowercased() : role.lowercased()
+    var name = text(attribute(e, kAXTitleAttribute)) ?? ""
+    if name.isEmpty { name = text(attribute(e, kAXDescriptionAttribute)) ?? "" }
+    if name.isEmpty, role == "AXStaticText" { name = text(attribute(e, kAXValueAttribute)) ?? "" }
+    name = name.replacingOccurrences(of: "\n", with: " ")
+    if name.count > 60 { name = String(name.prefix(60)) + "…" }
+    return name.isEmpty ? kind : "\(kind) \"\(name)\""
+}
+
 let BUSY_CLICK = "Not done: the user is in another window of this app, and a click here would bring this window over theirs. Use a ref for something that can be pressed, or try again when they've left the app."
 
 /// A click in the background, at an element (`e`) or a place. An element is used through accessibility where it can
@@ -1589,14 +1625,14 @@ func backgroundClick(_ pid: pid_t, element e: AXUIElement?, at p: CGPoint?, butt
     if steal || setWindowLocation == nil {
         if let under, let did = use(under, button: button, count: count) {
             if let own { aim(pid, own) }
-            return went(did)
+            return went(did).merging(["on": called(under)]) { a, _ in a }
         }
         if steal { throw Refusal(BUSY_CLICK, "busy") }
     }
     if let own { aim(pid, own) }
     // An app that isn't the active one drops a click in its text (the caret stays put: measured in TextEdit).
     try asIfActive(pid) { try mouse(under.map(pidOf) ?? e.map(pidOf) ?? pid, where_, in: w, button: button, count: count, g) }
-    return ["how": "mouse"]
+    return under.map { ["how": "mouse", "on": called($0)] } ?? ["how": "mouse"]
 }
 
 func backgroundDrag(_ pid: pid_t, from: CGPoint, to: CGPoint, durationMs: Int, _ g: Guard) throws {
@@ -2246,7 +2282,7 @@ func find(_ name: String) -> [String: Any]? {
 
 /// Starts an app if it isn't running, where it is: behind what the person is using. `front`: brought to the front
 /// too, and waited for until it has focus (5 seconds at most).
-func open(_ bundleId: String, front wanted: Bool) throws -> [String: Any] {
+func open(_ bundleId: String, front wanted: Bool, borrow: Bool = false) throws -> [String: Any] {
     let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId)
     let named = installed.map { FileManager.default.displayName(atPath: $0.path) } ?? ""
     if neverOffered(name: named, bundleId: bundleId) { throw Refusal("Not done: that app is never offered.", "never") }
@@ -2256,6 +2292,7 @@ func open(_ bundleId: String, front wanted: Bool) throws -> [String: Any] {
     var started = false
     if let a = app {
         if wanted {
+            if borrow, let b = before, b.processIdentifier != a.processIdentifier { borrowed = (b, CGEvent(source: nil)?.location, a.processIdentifier) }
             if a.isHidden { a.unhide() }
             AXUIElementSetAttributeValue(AXUIElementCreateApplication(a.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
             a.activate()
@@ -2422,7 +2459,9 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
         return ["found": true, "app": found, "ancestors": ancestors()]
     case "open":
         try needAccessibility()
-        return try open(cmd["bundleId"] as? String ?? "", front: cmd["front"] as? Bool == true)
+        return try open(cmd["bundleId"] as? String ?? "", front: cmd["front"] as? Bool == true, borrow: cmd["borrow"] as? Bool == true)
+    case "back":
+        return giveBack()
     case "look":
         try needAccessibility()
         let front = focusedPid()
