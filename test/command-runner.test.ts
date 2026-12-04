@@ -237,6 +237,24 @@ describe("worktrees of one repository", () => {
         }
     }, 60_000);
 
+    test("one with Claude Code commands of its own (.claude/commands) isn't judged by another worktree's list, and how a command runs goes by its own", async () => {
+        const { main, worktree } = repo();
+        const engine = new Engine({ listModels });
+        try {
+            const c = client(engine);
+            engine.cliCommandsReported("claude-code", worktree, ["code-review"]);
+            mkdirSync(join(main, ".claude", "commands"), { recursive: true });
+            writeFileSync(join(main, ".claude", "commands", "ship.md"), "Ship it.\n");
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })).resolves.toBeArray();
+            rmSync(join(main, ".claude"), { recursive: true });
+            await expect(engine.handle(c, "commands.list", { cwd: main, provider: "claude-code", command: "ship" })).rejects.toMatchObject(unknown("ship"));
+            // A session there runs commands by what its CLI lists there, none yet.
+            expect(engine.cliCommands("claude-code", main)).toBeUndefined();
+        } finally {
+            await engine.stop();
+        }
+    });
+
     test("a folder's own list comes first; the other way round too", async () => {
         const { main, worktree } = repo();
         const engine = new Engine({ listModels });

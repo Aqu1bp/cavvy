@@ -891,14 +891,16 @@ export class Engine {
     }
 
     /**
-     * What the agent CLI last listed for the folder; with none, what it listed for another worktree of the same
-     * repository (Home's folder, when its sessions each work in a worktree of their own).
+     * What the agent CLI last listed for the folder; with none and `others`, what it listed for another worktree of the
+     * same repository (Home's folder, when its sessions each work in a worktree of their own), unless the folder has
+     * Claude Code commands of its own (.claude/commands), which that list may not have. `others` only to say whether
+     * anyone runs a command: how one runs goes by the folder's own list.
      */
-    cliCommands(provider: string | undefined, cwd: string): ReadonlySet<string> | undefined {
+    cliCommands(provider: string | undefined, cwd: string, others = false): ReadonlySet<string> | undefined {
         if (!provider) return undefined;
         const folder = realFolder(cwd);
         const own = this.cliCommandNames.get(`${provider}:${folder}`);
-        if (own) return own;
+        if (own || !others || existsSync(join(folder, ".claude", "commands"))) return own;
         const repo = repositoryOf(folder);
         const sibling = repo && this.cliCommandsInRepo.get(`${provider}:${repo}`);
         return sibling ? this.cliCommandNames.get(sibling) : undefined;
@@ -925,7 +927,7 @@ export class Engine {
             commands: ws?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)),
             skills: ws?.freshSkills() ?? this.homeSkills(cwd),
             prompts: name.startsWith("mcp__") ? (ws?.mcp.promptCommands() ?? []).map((p) => p.command) : [],
-            cli: this.cliCommands(provider, cwd),
+            cli: this.cliCommands(provider, cwd, true),
         });
     }
 
@@ -4633,7 +4635,7 @@ export class Engine {
         const name = provider ? (getProvider(provider)?.name ?? provider) : "";
         // All Codex reports are its skills (skills/list), for the $ menu too.
         const skill = baseCli(provider) === "codex";
-        const cli = [...(this.cliCommands(provider, cwd) ?? [])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
+        const cli = [...(this.cliCommands(provider, cwd, true) ?? [])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
         return [...builtin, ...custom, ...skills, ...prompts, ...cli];
     }
 
