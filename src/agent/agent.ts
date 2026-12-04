@@ -1834,9 +1834,9 @@ export class Agent {
         const browsing = offered(BrowserNavigateTool, this.o.settings());
         // Nor a simulator: its tools go to all, on a Mac with Xcode.
         const simulating = offered(SimulatorControlTool, this.o.settings());
-        // The user's Mac apps, once the user has turned them on: for Claude Code, which has no computer use of its own,
-        // and for a Codex session that fell back from its own (src/backends/codex-computer-use.ts).
-        const desktop = offered(DesktopControlTool, this.o.settings()) && (baseCli(caller) === "claude-code" || (baseCli(caller) === "codex" && codexFallsBack(this.session.meta.id, this.session.accountId(caller)) !== undefined));
+        // The user's Mac apps, once the user has turned them on: for every CLI but a Codex that uses the ChatGPT app's
+        // computer use, which gets them once its session has fallen back from that (src/backends/codex-computer-use.ts).
+        const desktop = offered(DesktopControlTool, this.o.settings()) && (baseCli(caller) !== "codex" || codexFallsBack(this.session.meta.id, this.session.accountId(caller)) !== undefined);
         // Claude Code has EnterWorktree and ExitWorktree of its own; the others get Cavvy's.
         const worktrees = baseCli(caller) === "codex" || acp;
         // The user's other sessions: where the host reaches them (not a -p run's).
