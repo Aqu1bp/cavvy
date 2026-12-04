@@ -182,9 +182,25 @@ describe("drafts handed back are kept", () => {
             await phone.call("session.close", { id });
             // Handed back with no window on it (the runtime as it was: only its id is used).
             engine.draft(rtOf(id), "kept");
-            await desktop.call("session.close", { id });
             await desktop.call("session.open", { id });
             expect(desktop.drafts(id).map((d) => d.text)).toEqual(["steer"]);
+            // Still kept for the phone.
+            await desktop.call("session.close", { id });
+            await phone.call("session.open", { id });
+            expect(phone.drafts(id).map((d) => d.text)).toContain("kept");
+        });
+    });
+
+    test("a draft over the limit by itself is sent, not kept, and pushes out none kept before it", async () => {
+        await withSession(async (engine, id) => {
+            engine.draft(rtOf(id), "small");
+            const phone = await keeper(engine);
+            await phone.call("session.open", { id });
+            engine.draft(rtOf(id), "x".repeat(64 * 1024 * 1024 + 1));
+            const live = phone.drafts(id).at(-1)!;
+            expect(live.text.length).toBe(64 * 1024 * 1024 + 1);
+            expect(live.draftId).toBeUndefined();
+            expect((engine as unknown as { keptDrafts: { text: string }[] }).keptDrafts.map((d) => d.text)).toEqual(["small"]);
         });
     });
 
