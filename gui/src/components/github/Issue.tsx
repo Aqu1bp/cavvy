@@ -153,6 +153,25 @@ function Loaded(p: { issue: GhIssueDetail }) {
         orToast(close(reason));
     };
 
+    /**
+     * A new session in the issue's worktree, its message box naming the issue. A worktree with project configuration
+     * of its own is asked about first (as a pull request's is, openPrSession): trusted or opened without it, the
+     * session; dismissed, nothing (the worktree stays, and Work on it asks again).
+     */
+    const startIn = async (made: { path: string; issue: { number: number; title: string; url: string } }, at: ReturnType<typeof folderAt>, author: string): Promise<void> => {
+        try {
+            const h = await createSession(made.path, at);
+            setApp("activeId", h.id);
+            // The description isn't put there as your words: the agent reads it with GetIssue, which marks it as someone else's.
+            h.addDraft({ text: `Issue #${made.issue.number}: ${made.issue.title} (opened by @${author})\n${made.issue.url}\n\n` });
+            uncover();
+            requestComposerFocus();
+        } catch (e) {
+            if (failureOf(e).code !== "needs_trust") throw e;
+            askTrust(made.path, () => void startIn(made, at, author).catch((e) => toast(failureOf(e).message, "error")));
+        }
+    };
+
     /** A session on the issue: a worktree on a new branch (one already on it is opened as it is), its message box naming the issue. */
     const workOn = async (trust?: string) => {
         if (working()) return;
@@ -166,16 +185,10 @@ function Loaded(p: { issue: GhIssueDetail }) {
             if (there) {
                 uncover();
                 await activate(there.id);
-            } else {
-                const h = await createSession(made.path, at);
-                setApp("activeId", h.id);
-                // The description isn't put there as your words: the agent reads it with GetIssue, which marks it as someone else's.
-                h.addDraft({ text: `Issue #${made.issue.number}: ${made.issue.title} (opened by @${issue().author})\n${made.issue.url}\n\n` });
-                uncover();
-            }
-            requestComposerFocus();
+                requestComposerFocus();
+            } else await startIn(made, at, issue().author);
         } catch (e) {
-            // The folder has project configuration of its own: trusted first, then again. (However the refusal
+            // The repository's folder isn't trusted (Git runs its configured programs): trusted first, then again. (However the refusal
             // came: the page's calls hand on a plain failure, the window's own an RpcError.)
             const f = failureOf(e);
             if (f.code === "needs_trust" && f.folder && !trust) askTrust(f.folder, () => void workOn(f.folder));
