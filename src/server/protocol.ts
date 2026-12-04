@@ -51,9 +51,9 @@ export interface SessionCreateParams {
      */
     effort?: EffortLevel;
     /**
-     * (feature "session.create.intent") Its first message, sent as session.send sends one. A /command no one has is
-     * refused before anything is made (unknown_command, "Unknown command /<name>"), as commands.list refuses it;
-     * `literal` sends it as a message. Refused once made (a session.send error), the session is discarded, its
+     * (feature "session.create.intent") Its first message, sent as session.send sends one. A /command no one runs for
+     * a session (an app's own, /settings, included) is refused before anything is made (unknown_command, "Unknown
+     * command /<name>"), as commands.list refuses it; `literal` sends it as a message. Refused once made (a session.send error), the session is discarded, its
      * worktree too, and the error is the reply. The snapshot returned has the message in it.
      */
     text?: string;
@@ -3212,7 +3212,11 @@ export interface Methods {
     "fs.searchCancel": { params: { sessionId?: string }; result: null };
     /** A file inside the session's folders, for the file viewer: refused ("outside") past them, links followed included. */
     "fs.read": { params: { sessionId?: string; cwd?: string; path: string }; result: FileContent };
-    /** Uses the cwd's default provider unless given; an optional command name is checked before creating a session. */
+    /**
+     * Uses the cwd's default provider unless given; an optional command name is checked before creating a session:
+     * unknown_command when neither the server nor the agent CLI runs it. The apps' own (/settings, …) are listed for
+     * the menus but refused there: an app runs those itself.
+     */
     "commands.list": { params: { cwd: string; provider?: string; command?: string }; result: CommandInfo[] };
     /** Plugins and marketplaces, with each plugin's state for `cwd`'s folder (without one: the user's own settings only). */
     "plugins.list": { params: { cwd?: string }; result: PluginsInfo };

@@ -39,7 +39,7 @@ import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
 import { isFollowUp } from "../agent/queue-store";
-import { loadCustomCommands, pluginCommandFor, slashCommand, type CustomCommand } from "../commands/custom";
+import { loadCustomCommands, slashCommand, type CustomCommand } from "../commands/custom";
 import { loadSkills, sameSkills, type Skill } from "../agent/skills";
 import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
@@ -79,6 +79,7 @@ import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
 import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
+import { appOnly, claudeProjectCommands, commandRunner, realFolder, repositoryOf, type CommandRunner } from "./command-runner";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -681,6 +682,8 @@ export class Engine {
     }
     /** The commands each agent CLI last said it runs itself, so a new session's first message can be one. */
     private cliCommandNames = new Map<string, Set<string>>();
+    /** By provider and repository (repositoryOf): the cliCommandNames key of the folder in it that listed last. */
+    private cliCommandsInRepo = new Map<string, string>();
 
     private readonly unregisterAccountRoots: () => void;
     private stopKeybindings?: () => void;
@@ -891,12 +894,56 @@ export class Engine {
         for (const c of this.clients) c.send(ev);
     }
 
+    /** By the folder's real path: the same list whichever path it was opened by. */
     cliCommandsReported(provider: string, cwd: string, names: string[]) {
-        this.cliCommandNames.set(`${provider}:${resolve(cwd)}`, new Set(names));
+        const folder = realFolder(cwd);
+        this.cliCommandNames.set(`${provider}:${folder}`, new Set(names));
+        const repo = repositoryOf(folder);
+        if (repo) this.cliCommandsInRepo.set(`${provider}:${repo}`, `${provider}:${folder}`);
     }
 
-    cliCommands(provider: string | undefined, cwd: string): ReadonlySet<string> | undefined {
-        return provider ? this.cliCommandNames.get(`${provider}:${resolve(cwd)}`) : undefined;
+    /**
+     * What the agent CLI last listed for the folder; with none and `others`, what it listed for another worktree of the
+     * same repository (Home's folder, when its sessions each work in a worktree of their own), less the apps' own
+     * names (one there is a command of that worktree's). `others` only to say whether anyone runs a command: how one
+     * runs goes by the folder's own list.
+     */
+    cliCommands(provider: string | undefined, cwd: string, others = false): ReadonlySet<string> | undefined {
+        if (!provider) return undefined;
+        const folder = realFolder(cwd);
+        const own = this.cliCommandNames.get(`${provider}:${folder}`);
+        if (own || !others) return own;
+        const repo = repositoryOf(folder);
+        const sibling = repo && this.cliCommandsInRepo.get(`${provider}:${repo}`);
+        const listed = sibling ? this.cliCommandNames.get(sibling) : undefined;
+        return listed && new Set([...listed].filter((n) => !appOnly(n)));
+    }
+
+    /** What Claude Code listed predates a plugin change: it runs the plugins' commands now enabled too. */
+    private relistPluginCommands() {
+        const byFolder = new Map([...this.workspaces.values()].map((ws) => [realFolder(ws.cwd), ws]));
+        for (const [key, names] of this.cliCommandNames) {
+            const ws = byFolder.get(key.slice(key.indexOf(":") + 1));
+            if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
+        }
+    }
+
+    /**
+     * Who runs /`name` for a session in `where` (its workspace, or a folder no session has open) on `provider`
+     * (commandRunner): a session's send, session.create and Home's check all go by it.
+     */
+    commandRunner(where: Workspace | string, provider: string | undefined, name: string): CommandRunner | undefined {
+        const cwd = typeof where === "string" ? resolve(where) : where.cwd;
+        const ws = typeof where === "string" ? this.workspaces.get(cwd) : where;
+        return commandRunner(name, {
+            provider,
+            commands: ws?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)),
+            skills: ws?.freshSkills() ?? this.homeSkills(cwd),
+            prompts: name.startsWith("mcp__") ? (ws?.mcp.promptCommands() ?? []).map((p) => p.command) : [],
+            cli: this.cliCommands(provider, cwd, true),
+            // Its own, which another worktree's list may not have.
+            ...(baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? { local: claudeProjectCommands(realFolder(cwd)) } : {}),
+        });
     }
 
     /** The session's simulator changed: the windows that have it open hear of it. */
@@ -1150,10 +1197,7 @@ export class Engine {
                                 .catch(() => undefined),
                         ),
                     );
-                    for (const [key, names] of this.cliCommandNames) {
-                        const ws = this.workspaces.get(key.slice(key.indexOf(":") + 1));
-                        if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
-                    }
+                    this.relistPluginCommands();
                 }
                 if (!nothing && (!r || r.providersChanged || r.keysChanged || r.accountsAdded)) {
                     forgetCachedKeys();
@@ -1233,11 +1277,7 @@ export class Engine {
                     .then(() => restart && ws.mcp.restartWhere(restart))
                     .catch(() => undefined);
             }
-            // What Claude Code listed predates the change: it runs the plugins' commands now enabled too.
-            for (const [key, names] of this.cliCommandNames) {
-                const ws = this.workspaces.get(key.slice(key.indexOf(":") + 1));
-                if (ws) this.cliCommandNames.set(key, withPluginCommands(names, ws.commands));
-            }
+            this.relistPluginCommands();
         }
         const message = r.lines.map((l) => l.trim()).filter(Boolean).join("\n");
         if (!r.ok) throw new RpcError(message || "That didn't work.", "plugin");
@@ -4562,16 +4602,13 @@ export class Engine {
         return usable(model && modelRef(model));
     }
 
-    /** The commands there are in `cwd` for `provider`'s sessions; `command` among them, or unknown_command. */
+    /**
+     * The commands the menus list in `cwd` for `provider`'s sessions, the apps' own among them; unknown_command when
+     * `command` is one nobody would run for a session there (commandRunner), as its send would say.
+     */
     private checkCommand(cwd: string, provider: string | undefined, command: string | undefined): CommandInfo[] {
-        const commands = this.commandsFor(cwd, provider);
-        // An uninitialized Claude Code workspace resolves its own skills, just as session.send does.
-        // A bare /name may be a plugin's command (/plugin:name) when only one plugin has it.
-        const plugin = () => pluginCommandFor(this.workspaces.get(cwd)?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)), command!);
-        if (command && !commands.some((c) => c.name === command) && !(baseCli(provider) === "claude-code" && this.cliCommands(provider, cwd) === undefined) && !plugin()) {
-            throw new RpcError(`Unknown command /${command}`, "unknown_command");
-        }
-        return commands;
+        if (command && !this.commandRunner(cwd, provider, command)) throw new RpcError(`Unknown command /${command}`, "unknown_command");
+        return this.commandsFor(cwd, provider);
     }
 
     private homeSkillCache = new Map<string, { at: number; skills: Skill[] }>();
@@ -4625,7 +4662,9 @@ export class Engine {
         const name = provider ? (getProvider(provider)?.name ?? provider) : "";
         // All Codex reports are its skills (skills/list), for the $ menu too.
         const skill = baseCli(provider) === "codex";
-        const cli = [...(this.cliCommands(provider, cwd) ?? [])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
+        // Before Claude Code lists the folder's commands: another worktree's, and the folder's own (.claude/commands).
+        const local = baseCli(provider) === "claude-code" && !this.cliCommands(provider, cwd) ? claudeProjectCommands(realFolder(cwd)) : [];
+        const cli = [...new Set([...(this.cliCommands(provider, cwd, true) ?? []), ...local])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
         return [...builtin, ...custom, ...skills, ...prompts, ...cli];
     }
 
