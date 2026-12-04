@@ -153,6 +153,8 @@ var humanCount = 0
 /// Their clicks, keys and scrolls, by the app they went to: what makes what the agent last read of an app suspect.
 /// Moving the mouse doesn't count, and nor does anything aimed at another app (Cavvy, wherever it runs).
 var usedBy: [pid_t: Int] = [:]
+/// When they last did, by app: someone who clicked or typed in an app a moment ago is still in it.
+var usedAt: [pid_t: Date] = [:]
 /// Actions Cavvy stopped, by the token their commands carry (a session's turn).
 var cancelled = Set<String>()
 /// Cavvy has gone: whatever is under way stops.
@@ -192,7 +194,10 @@ func watch() -> Bool {
             let target = pid_t(truncatingIfNeeded: event.getIntegerValueField(.eventTargetUnixProcessID))
             humanLock.lock()
             humanCount += 1
-            if type != .mouseMoved { usedBy[target, default: 0] += 1 }
+            if type != .mouseMoved {
+                usedBy[target, default: 0] += 1
+                usedAt[target] = Date()
+            }
             humanLock.unlock()
         }
         return Unmanaged.passUnretained(event)
@@ -937,6 +942,75 @@ func perform(_ e: AXUIElement, _ action: String) -> Did {
     }
 }
 
+/// Some actions make an app bring itself forward (a new window in Chrome does; so does Chrome starting). That isn't
+/// what the background is for: for a moment after one, the app the person was in is given the front back, unless
+/// they went to the other app themselves meanwhile.
+func keepBehind(_ pid: pid_t, was: NSRunningApplication?, seconds: Double = 1.6) {
+    guard let was, was.processIdentifier != pid, !was.isTerminated else { return }
+    let since = Date()
+    DispatchQueue.global(qos: .userInitiated).async {
+        let end = since.addingTimeInterval(seconds)
+        while Date() < end {
+            usleep(50_000)
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
+            humanLock.lock()
+            let theirs = usedAt[pid].map { $0 > since } ?? false
+            humanLock.unlock()
+            if theirs { return }
+            was.activate()
+            usleep(150_000)
+        }
+    }
+}
+
+/// The window an element is in (itself, when it's one).
+func windowOf(_ e: AXUIElement) -> AXUIElement? {
+    if roleOf(e) == "AXWindow" { return e }
+    guard let w = attribute(e, kAXWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
+    return (w as! AXUIElement)
+}
+
+/// The window the agent last acted in, by app: where its keys go when a command names no element.
+var aimed: [pid_t: AXUIElement] = [:]
+
+func noteWindow(_ pid: pid_t, _ e: AXUIElement?) {
+    guard let e, let w = windowOf(e) else { return }
+    handleLock.lock()
+    aimed[pid] = w
+    handleLock.unlock()
+}
+
+/// Keys sent to an app's process go to its main window, whichever that is: not to the window an element is in
+/// (measured with Chrome: Enter for a field in one window went to another, the person's). So before keys go, the
+/// window the agent is working in is made the app's main one, which doesn't bring the app forward. Not while the
+/// person is in the app themselves, in another window or a moment ago: their keys and the agent's would mix.
+func aimKeys(_ pid: pid_t, at e: AXUIElement?) throws {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 1)
+    handleLock.lock()
+    let last = aimed[pid]
+    handleLock.unlock()
+    func main() -> AXUIElement? {
+        guard let w = attribute(app, kAXFocusedWindowAttribute) ?? attribute(app, kAXMainWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
+        return (w as! AXUIElement)
+    }
+    let inFront = focusedPid() == pid
+    humanLock.lock()
+    let recent = usedAt[pid].map { Date().timeIntervalSince($0) < 3 } ?? false
+    humanLock.unlock()
+    if inFront && recent { throw Refusal("Stopped: the user is using the app.", "human") }
+    guard let want = e.flatMap(windowOf) ?? last else { return }
+    if let cur = main(), CFEqual(cur, want) { return }
+    if inFront { throw Refusal("Not done: the user has another window of this app in front, and keys would go there. Use what can be pressed or set (buttons, links, fields), or try again when they've left the app.", "busy") }
+    AXUIElementSetAttributeValue(want, kAXMainAttribute as CFString, kCFBooleanTrue)
+    for i in 0..<12 {
+        if let cur = main(), CFEqual(cur, want) { return }
+        if i == 5 { AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, want) }
+        usleep(30_000)
+    }
+    throw Refusal("Not done: keys can't reach that window while the app is in the background.", "nofield")
+}
+
 /// Whether keys may go to an app in the background: not while its Apple menu is open (they'd choose in it), nor a
 /// key that moves between open menus, round to it.
 func keysAllowed(_ pid: pid_t, between: Bool = false) throws {
@@ -1062,6 +1136,7 @@ func backgroundClick(_ pid: pid_t, element e: AXUIElement?, at p: CGPoint?, butt
     let w = try inWindow(pid, where_)
     showPointer(at: where_, above: w.number, onScreen: w.onScreen, click: true)
     try g.check()
+    noteWindow(pid, target)
     if let t = target, let did = use(t, button: button, count: count) { return did.sure ? ["how": did.how] : ["how": did.how, "unsure": true] }
     try mouse(pidOf(target ?? AXUIElementCreateApplication(pid)), where_, window: w.number, button: button, count: count, g)
     return ["how": "mouse"]
@@ -1143,6 +1218,31 @@ func insert(_ e: AXUIElement, _ s: String, clear: Bool) -> Bool {
         return false
     }
     let before = value()
+    // A one-line field holds plain text: its whole value is set, with the text where the insertion point is. (Chrome's
+    // address bar takes text put in at the insertion point without counting it as typed: Enter then goes to the page
+    // it was on. Measured.) A text area may hold a document with its own styles: there the text is inserted.
+    if role != "AXTextArea", settable(e, kAXValueAttribute as String) {
+        var next = s
+        if !clear {
+            var range = CFRange(location: (before as NSString).length, length: 0)
+            if let v = attribute(e, kAXSelectedTextRangeAttribute), CFGetTypeID(v) == AXValueGetTypeID() { AXValueGetValue(v as! AXValue, .cfRange, &range) }
+            let ns = before as NSString
+            let at = max(0, min(ns.length, range.location))
+            let len = max(0, min(ns.length - at, range.length))
+            next = ns.replacingCharacters(in: NSRange(location: at, length: len), with: s)
+            if next == before { return s.isEmpty }
+            if AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, next as CFString) == .success, becomes({ $0 == next }) {
+                var caret = CFRange(location: at + (s as NSString).length, length: 0)
+                if let r = AXValueCreate(.cfRange, &caret) { AXUIElementSetAttributeValue(e, kAXSelectedTextRangeAttribute as CFString, r) }
+                return true
+            }
+        } else if next == before {
+            return true
+        } else if AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, next as CFString) == .success, becomes({ $0 == next }) {
+            return true
+        }
+        if value() != before { return false }
+    }
     if clear && !before.isEmpty {
         guard settable(e, kAXValueAttribute as String), AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, "" as CFString) == .success else { return false }
         if !becomes({ $0.isEmpty }) { return false }
@@ -1178,6 +1278,7 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
     let textual = TEXT_ROLES.contains(roleOf(field))
     // Select-all and delete anywhere else would empty something else (a list of messages).
     if clear && !textual { throw Refusal("Not done: clear empties a text field, and the app's focus isn't in one. Name a field with ref.", "nofield") }
+    noteWindow(pid, field)
     var how = "value"
     var sent = s.count
     if !insert(field, s, clear: clear) {
@@ -1185,6 +1286,7 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
         sent = 0
         let target = pidOf(field)
         try keysAllowed(pid)
+        try aimKeys(pid, at: field)
         if clear {
             refreshLayout()
             if let a = keysOfLayout["a"]?.0 { keys(target, code: a, flags: .maskCommand) }
@@ -1211,6 +1313,10 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
         try g.check()
         if actionsOf(field).contains(kAXConfirmAction as String), perform(field, kAXConfirmAction as String) != .no {} else {
             try keysAllowed(pid)
+            // Enter goes to what has the focus in the app's main window: this field, in its own.
+            try aimKeys(pid, at: field)
+            AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            usleep(40_000)
             keys(pidOf(field), code: 36, flags: [])
         }
     }
@@ -1259,8 +1365,9 @@ func backgroundPress(_ pid: pid_t, _ key: String, modifiers: [String], _ g: Guar
     if systemShortcut(code, f) || appleMenuShortcut(code, f, pid) { throw Refusal("Not done: that shortcut is the system's, not the app's.", "system") }
     try g.check()
     if let focus = focusedElement(pid) { try usable(focus, pid) }
-    if let item = menuItem(pid, code: code, flags: flags(modifiers)) {
-        if let off = attribute(item, kAXEnabledAttribute), CFGetTypeID(off) == CFBooleanGetTypeID(), !(off as! Bool) { throw Refusal("Not done: \(text(attribute(item, kAXTitleAttribute)) ?? "that command") is turned off in the app right now.", "disabled") }
+    // A command the app shows as turned off isn't chosen: in the background an app turns off what needs its window
+    // in front (Select All, Bold; measured in TextEdit), and the key itself is sent instead, for what it's worth.
+    if let item = menuItem(pid, code: code, flags: flags(modifiers)), !(attribute(item, kAXEnabledAttribute).map { CFGetTypeID($0) == CFBooleanGetTypeID() && !($0 as! Bool) } ?? false) {
         // Once tried, the key isn't sent as well: an app still busy with the command would get it twice.
         let did = perform(item, kAXPressAction as String)
         if did != .no {
@@ -1270,6 +1377,7 @@ func backgroundPress(_ pid: pid_t, _ key: String, modifiers: [String], _ g: Guar
         }
     }
     try keysAllowed(pid, between: code == 123 || code == 124)
+    try aimKeys(pid, at: nil)
     keys(focusedElement(pid).map(pidOf) ?? pid, code: code, flags: f)
     return ["how": "key"]
 }
@@ -1628,6 +1736,7 @@ func open(_ bundleId: String, front wanted: Bool) throws -> [String: Any] {
     if neverOffered(name: named, bundleId: bundleId) { throw Refusal("Not done: that app is never offered.", "never") }
     var app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first
     if let a = app, neverOffered(a.processIdentifier) { throw Refusal("Not done: that app is never offered.", "never") }
+    let before = NSWorkspace.shared.frontmostApplication
     var started = false
     if let a = app {
         if wanted {
@@ -1660,6 +1769,15 @@ func open(_ bundleId: String, front wanted: Bool) throws -> [String: Any] {
         windows = !elements(attribute(AXUIElementCreateApplication(a.processIdentifier), kAXWindowsAttribute)).isEmpty
         if wanted ? front : (!started || windows) { break }
         usleep(100_000)
+    }
+    // Some apps bring themselves forward as they start, whatever they're told (Chrome does): back behind what the
+    // person was in. Hiding it hands the front back; showing it again doesn't take it.
+    if started && !wanted {
+        keepBehind(a.processIdentifier, was: before, seconds: 4)
+        let until = Date().addingTimeInterval(1.2)
+        while Date() < until && !a.isActive { usleep(100_000) }
+        if a.isActive { usleep(350_000) }
+        front = focusedPid() == a.processIdentifier
     }
     var o = appInfo(a)
     o["front"] = front
@@ -1807,6 +1925,8 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
         try needAccessibility()
         guard let target = int(cmd["pid"]).map({ pid_t(truncatingIfNeeded: $0) }), pids.contains(target) else { throw Refusal("Not done: that app isn't one this command may use.", "outside") }
         let bg = g.background(target)
+        // Whatever the action makes the app do, it stays behind what the person is in.
+        keepBehind(target, was: NSWorkspace.shared.frontmostApplication)
         let at: CGPoint? = num(cmd["x"]).flatMap { x in num(cmd["y"]).map { CGPoint(x: x, y: $0) } }
         switch op {
         case "click":
