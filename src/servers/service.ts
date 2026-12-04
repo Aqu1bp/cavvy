@@ -331,7 +331,7 @@ exit 45
  * (exit 47): only someone asking to connect does. $4, when there is one, names which of the machine's
  * connections asks.
  */
-const CONNECT = `${LIB}
+const CONNECT_BODY = `
 [ -x "$bin" ] || exit 46
 if ! status >/dev/null; then
     if [ "$3" = "resume" ] && [ -f "$d/stopped" ]; then exit 47; fi
@@ -342,6 +342,86 @@ fi
 if [ -n "$4" ]; then p=$("$bin" host pair --machine "$1" --label "$2" --client "$4") || exit 45
 else p=$("$bin" host pair --machine "$1" --label "$2") || exit 45; fi
 echo "pair=$p"
+`;
+const CONNECT = `${LIB}${CONNECT_BODY}`;
+
+/**
+ * The one command a phone's key runs on a server (docs/mobile.md): the forced command of its line in
+ * authorized_keys runs this as `sh .cavvy/server/phone.sh <phone id> <its name>`, and the phone asks for
+ * `pair start` (it's connecting) or `pair resume` (its connection coming back by itself). The rest is what
+ * a machine's own connection does (CONNECT).
+ */
+export const phoneConnectScript = () =>
+    timed(`#!/bin/sh
+# Written by Cavvy on the computer this phone paired with. See authorized_keys: a phone's key runs only this.
+${LIB}
+case "$SSH_ORIGINAL_COMMAND" in
+    "pair start") mode=start ;;
+    "pair resume") mode=resume ;;
+    # The port on this server's loopback that reaches the phone's computer, while that computer keeps it open (PHONE_DOOR).
+    "door") cat "$d/door/$1" 2>/dev/null || exit 48; exit 0 ;;
+    *) echo "This key only connects a phone to Cavvy." >&2; exit 2 ;;
+esac
+set -- "$1" "$2" "$mode" ""
+${CONNECT_BODY}`);
+
+/**
+ * Puts phone.sh ($1) in the server folder and the phone's line ($2) in authorized_keys, replacing an earlier
+ * line of the same phone ($3: the comment that ends its line) and leaving every other line as it was.
+ * Prints `phone=ok`.
+ */
+export const PHONE_ADD = `umask 077
+d="${REMOTE_DIR}"
+mkdir -p "$d" || exit 3
+printf '%s' "$1" > "$d/phone.sh.$$" && mv -f "$d/phone.sh.$$" "$d/phone.sh" || exit 3
+k="$HOME/.ssh"
+if [ ! -d "$k" ]; then mkdir -p "$k" && chmod 700 "$k" || exit 4; fi
+f="$k/authorized_keys"
+if [ -f "$f" ] && grep -qxF -- "$2" "$f"; then echo "phone=ok"; exit 0; fi
+if [ -f "$f" ] && grep -q -- " $3\$" "$f"; then
+    grep -v -- " $3\$" "$f" > "$f.cavvy.$$"
+    cat "$f.cavvy.$$" > "$f" || { rm -f "$f.cavvy.$$"; exit 4; }
+    rm -f "$f.cavvy.$$"
+fi
+if [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ]; then echo >> "$f"; fi
+printf '%s\n' "$2" >> "$f" || exit 4
+chmod 600 "$f"
+echo "phone=ok"
+`;
+
+/**
+ * Where the phones given ($2…: their ids) reach this computer from the server: $1, a port on the server's own
+ * loopback that this computer's reverse tunnel holds, or `-` once it doesn't. A phone's `door` reads its own.
+ * Prints `door=ok`.
+ */
+export const PHONE_DOOR = `umask 077
+d="${REMOTE_DIR}"
+port="$1"
+shift
+mkdir -p "$d/door" || exit 3
+for id in "$@"; do
+    if [ "$port" = "-" ]; then rm -f "$d/door/$id"
+    else printf '%s\n' "$port" > "$d/door/$id.$$" && mv -f "$d/door/$id.$$" "$d/door/$id" || exit 3; fi
+done
+echo "door=ok"
+`;
+
+/**
+ * Takes the lines of the phones given ($@: their ids) out of authorized_keys, and their sign-ins out of the
+ * Cavvy there. Prints `phone=ok`.
+ */
+export const PHONE_REMOVE = `${LIB}
+f="$HOME/.ssh/authorized_keys"
+for id in "$@"; do
+    rm -f "$d/door/$id"
+    if [ -f "$f" ] && grep -q -- " cavvy-phone:$id\$" "$f"; then
+        grep -v -- " cavvy-phone:$id\$" "$f" > "$f.cavvy.$$"
+        cat "$f.cavvy.$$" > "$f" || { rm -f "$f.cavvy.$$"; exit 4; }
+        rm -f "$f.cavvy.$$"
+    fi
+    if [ -x "$bin" ]; then "$bin" host revoke --machine "$id" >/dev/null 2>&1; fi
+done
+echo "phone=ok"
 `;
 
 const STATUS = `${LIB}

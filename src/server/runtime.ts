@@ -602,7 +602,7 @@ export class Runtime {
         plan: (now) => this.agent?.idleCompactPlan(now) ?? null,
         // Not on a CLI account that was removed (#410): nothing runs there.
         ready: () => this.idle && !this.closed && !this.drafting.size && !this.queued.length && !this.needsAccount(),
-        run: () => void this.compact(undefined, { idle: true }).catch((e) => this.engine.log(`session ${this.id}: idle compaction: ${(e as Error).message}`)),
+        run: () => void this.compact(undefined, { idle: true }).catch((e) => this.engine.failed(`session ${this.id}: idle compaction: ${(e as Error).message}`, e)),
     });
     /** The compaction running is an idle one: a message sent meanwhile cancels it and runs. */
     private idleCompacting = false;
@@ -5435,7 +5435,7 @@ export class Runtime {
         } catch (e) {
             // Its model can't answer one at all (Antigravity, an ACP agent): the prompt names it now.
             if (e instanceof WholeTurnsOnly) this.titleTries = TITLE_TRIES;
-            else this.engine.log(`session ${this.id}: no title (try ${this.titleTries} of ${TITLE_TRIES}): ${(e as Error).message}`);
+            else this.engine.failed(`session ${this.id}: no title (try ${this.titleTries} of ${TITLE_TRIES}): ${(e as Error).message}`, e);
         }
         // The last try failed too: the first prompt that said something names it.
         if (!title && this.titleTries >= TITLE_TRIES) title = promptTitle(this.titleFrom);
@@ -5461,7 +5461,7 @@ export class Runtime {
         } catch (e) {
             const refused = target && this.oneOffRefused(e, target, "make a title");
             if (refused) throw new RpcError(refused.message, "unsupported");
-            this.engine.log(`session ${this.id}: no new title: ${(e as Error).message}`);
+            this.engine.failed(`session ${this.id}: no new title: ${(e as Error).message}`, e);
             // The provider's own words (a timeout's "aborted") are in the log, as git drafts have it.
             throw new RpcError("Couldn't make a title.", "failed");
         }
@@ -6136,7 +6136,7 @@ export class Runtime {
         } catch (e) {
             const refused = this.oneOffRefused(e, target, what);
             if (refused) throw refused;
-            this.engine.log(`session ${this.id}: couldn't ${what}: ${(e as Error)?.message ?? e}`);
+            this.engine.failed(`session ${this.id}: couldn't ${what}: ${(e as Error)?.message ?? e}`, e);
             throw new RpcError(DRAFT_FAILED[what], "draft_failed");
         }
     }
