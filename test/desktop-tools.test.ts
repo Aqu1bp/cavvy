@@ -56,6 +56,11 @@ class FakeHelper implements DesktopHelperLike {
     front = 100;
     accessibility = true;
     screen = true;
+    /** macOS puts its own dialog up when asked for a grant. */
+    dialog = false;
+    /** The app's menus: what a path lists, as the helper answers. */
+    menus: Record<string, { title: string; menu?: boolean; disabled?: boolean; checked?: boolean; shortcut?: string }[]> = { "": [{ title: "File", menu: true }, { title: "Edit", menu: true }], File: [{ title: "New", shortcut: "⌘N" }, { title: "Export", menu: true }, { title: "Revert", disabled: true }] };
+    gen = 0;
     tree = tree();
     /** What the next call of an op answers, instead of what it would. */
     answers: Record<string, Reply | ((c: Record<string, unknown>) => Reply)> = {};
@@ -85,12 +90,12 @@ class FakeHelper implements DesktopHelperLike {
             if (r.error) throw Object.assign(new (await import("../src/desktop/helper")).DesktopError(String(r.error), r.code as string | undefined));
             return { ...r, human: this.human, used: this.used };
         }
-        const needAx = ["look", "open", "click", "drag", "scroll", "press", "type"].includes(op);
+        const needAx = ["look", "open", "click", "drag", "scroll", "press", "type", "menu"].includes(op);
         const { DesktopError } = await import("../src/desktop/helper");
         if (needAx && !this.accessibility) throw new DesktopError("Accessibility isn't on.", "accessibility");
         switch (op) {
             case "status":
-                return { accessibility: this.accessibility, screen: this.screen, human: this.human, used: this.used };
+                return { accessibility: this.accessibility, screen: this.screen, ...(c.ask ? { dialog: this.dialog } : {}), human: this.human, used: this.used };
             case "apps":
                 return { apps: APPS.map((a) => ({ ...a, front: a.pid === this.front })), ancestors: [300, 1234], human: this.human, used: this.used };
             case "find": {
@@ -99,13 +104,30 @@ class FakeHelper implements DesktopHelperLike {
                 return app ? { found: true, app: { ...app, running: "pid" in app }, ancestors: [300, 1234], human: this.human, used: this.used } : { found: false, ancestors: [], human: this.human, used: this.used };
             }
             case "look":
-                return { front: this.front, windows: [{ pid: 100, frame: [0, 0, 800, 600] }], ...(c.pid !== undefined ? { tree: this.tree } : {}), human: this.human, used: this.used };
+                return { front: this.front, windows: [{ pid: 100, frame: [0, 0, 800, 600] }], ...(c.pid !== undefined ? { tree: this.read() } : {}), human: this.human, used: this.used };
+            case "menu": {
+                const path = (c.path as string[]).join(" > ");
+                if (c.pick) return { picked: (c.path as string[]).at(-1), how: "menu", human: this.human, used: this.used };
+                return { items: this.menus[path] ?? [], human: this.human, used: this.used };
+            }
+            case "click":
+            case "type":
+            case "press":
+            case "scroll":
+            case "drag":
+                return { how: c.front ? "front" : c.node !== undefined ? "element" : "events", human: this.human, used: this.used };
             case "screenshot":
                 if (!this.screen) throw new DesktopError("Screen Recording isn't on.", "screen");
                 return { png: Buffer.from("png").toString("base64"), x: 0, y: 0, width: 800, height: 600, human: this.human, used: this.used };
             default:
                 return { human: this.human, used: this.used };
         }
+    }
+    /** The tree as a read gives it: each element numbered, and the read too. */
+    read(): DesktopNode {
+        let n = 0;
+        const number = (x: DesktopNode): DesktopNode => ({ ...x, n: n++, ...(x.children ? { children: x.children.map(number) } : {}) });
+        return { ...number(this.tree), gen: ++this.gen };
     }
     cancel(token: string) {
         this.cancelled.push(token);
@@ -265,13 +287,17 @@ describe("what reaches the Mac", () => {
     test("only the given apps' pids go with a read or an action, never another app's (Notes, the terminal, Cavvy)", async () => {
         const s = await granted("TextEdit");
         const snap = await s.snapshot();
-        expect(snap).toStartWith("Apps you may use: TextEdit (in front).\nApp: TextEdit");
+        expect(snap).toStartWith("Apps you may use: TextEdit.\nApp: TextEdit");
         await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s));
         await DesktopActTool.run({ action: "type", text: "hi" }, ctxWith(s));
         await DesktopActTool.run({ action: "press", key: "Meta+S" }, ctxWith(s));
-        for (const op of ["click", "type", "press"]) {
+        await DesktopActTool.run({ action: "scroll", direction: "down" }, ctxWith(s));
+        await DesktopActTool.run({ action: "drag", x: 20, y: 20, toX: 60, toY: 60 }, ctxWith(s));
+        for (const op of ["click", "type", "press", "scroll", "drag"]) {
             expect(helper.sent(op).length, op).toBeGreaterThan(0);
-            for (const c of helper.sent(op)) expect(c.pids, op).toEqual([100]);
+            // To the app itself, never to whatever is in front.
+            for (const c of helper.sent(op)) expect(c, op).toMatchObject({ pids: [100], pid: 100 });
+            for (const c of helper.sent(op)) expect(c.front, op).toBeUndefined();
         }
         for (const c of helper.sent("look")) expect(c.pid === undefined || c.pid === 100).toBe(true);
         expect(helper.sent("press")[0]).toMatchObject({ key: "s", modifiers: ["cmd"] });
@@ -291,22 +317,79 @@ describe("what reaches the Mac", () => {
         expect(r).toMatchObject({ isError: true, content: "Not done: 900,700 isn't on a window of an app you may use." });
     });
 
-    test("a keystroke while another app is in front is refused, and a snapshot says to bring one forward", async () => {
+    test("while the user works in another app, an action goes to the given app where it is: nothing comes to the front", async () => {
         const s = await granted("TextEdit");
         helper.front = 400;
-        helper.answers.type = { error: "Not done: an app you may use isn't in front, so keys would go elsewhere.", code: "front" };
-        const r = await DesktopActTool.run({ action: "type", text: "secret" }, ctxWith(s));
-        expect(r).toMatchObject({ isError: true, content: "Not done: an app you may use isn't in front, so keys would go elsewhere." });
-        expect(await s.snapshot()).toContain("Another app is in front: keys reach only an app you may use, so bring one to the front first (DesktopControl action=open)");
+        const ref = /"Bold" \[(e\d+)\]/.exec(await s.snapshot())![1]!;
+        const r = await DesktopActTool.run({ action: "click", ref }, ctxWith(s));
+        expect(r.content).toStartWith(`Clicked "Bold" [${ref}].`);
+        // The element itself, by its number in the read made right before (and the point, for what has no action).
+        const click = helper.sent("click")[0]!;
+        expect(click).toMatchObject({ pid: 100, pids: [100], node: 2, x: 40, y: 20, button: "left", count: 1 });
+        // The read the number is from is the one made for this click: the last before it.
+        const reads = helper.calls.slice(0, helper.calls.indexOf(click)).filter((c) => c.op === "look" && c.pid !== undefined).length;
+        expect(click.gen).toBe(reads);
+        await DesktopActTool.run({ action: "type", text: "secret", clear: true, submit: true }, ctxWith(s));
+        // One command: the helper puts the text in the field itself.
+        expect(helper.sent("type")).toEqual([expect.objectContaining({ pid: 100, pids: [100], text: "secret", clear: true, submit: true })]);
+        expect(helper.sent("press")).toHaveLength(0);
+        expect(helper.sent("open")).toHaveLength(0);
+        // The outline doesn't tell the agent to bring anything forward.
+        expect(await s.snapshot()).not.toContain("in front");
     });
 
-    test("when the user uses the Mac during an action, it stops and says so, with the app as it is", async () => {
+    test("front: the app is brought forward first, and the real pointer and keyboard are used", async () => {
+        const s = await granted("TextEdit");
+        helper.front = 400;
+        await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s));
+        expect(helper.sent("open")).toEqual([expect.objectContaining({ bundleId: "com.apple.TextEdit", front: true })]);
+        const click = helper.sent("click")[0]!;
+        expect(click).toMatchObject({ front: true, x: 20, y: 20, pids: [100] });
+        expect(click.pid).toBeUndefined();
+        // Already in front: not opened again.
+        helper.front = 100;
+        await DesktopActTool.run({ action: "press", key: "Enter", front: true }, ctxWith(s));
+        expect(helper.sent("open")).toHaveLength(1);
+        expect(helper.sent("press")[0]).toMatchObject({ front: true, key: "enter" });
+    });
+
+    test("when the user uses the Mac during an action in front, it stops and says so, with the app as it is", async () => {
         const s = await granted("TextEdit");
         helper.answers.type = { error: "Stopped: the user used the Mac.", code: "human:3" };
-        const r = await DesktopActTool.run({ action: "type", text: "hello world" }, ctxWith(s));
+        const r = await DesktopActTool.run({ action: "type", text: "hello world", front: true }, ctxWith(s));
         expect(r.isError).toBe(true);
-        expect(r.content).toStartWith("Stopped: the user used the Mac (the mouse or keyboard) during this action, so it's unfinished. Take a new snapshot before going on. (3 characters were typed.)");
+        expect(r.content).toStartWith("Stopped: the user used the mouse or keyboard while this action had them (front), so it's unfinished. Take a new snapshot before going on. (3 characters were typed.)");
         expect(r.content).toContain("App: TextEdit");
+    });
+
+    test("with several apps, an action goes to the one named, else the one last read or used", async () => {
+        const s = await granted("TextEdit", "Notes");
+        // Notes was given last: it's the one in hand.
+        await DesktopActTool.run({ action: "press", key: "Enter" }, ctxWith(s));
+        expect(helper.sent("press").at(-1)).toMatchObject({ pid: 400, pids: [100, 400] });
+        await DesktopActTool.run({ action: "press", key: "Enter", app: "TextEdit" }, ctxWith(s));
+        expect(helper.sent("press").at(-1)).toMatchObject({ pid: 100 });
+        // And stays the one in hand.
+        await DesktopActTool.run({ action: "press", key: "Tab" }, ctxWith(s));
+        expect(helper.sent("press").at(-1)).toMatchObject({ pid: 100 });
+        expect(await DesktopActTool.preview!({ action: "press", key: "Tab" }, ctxWith(s))).toEqual({ summary: "Press Tab in TextEdit" });
+        expect(await DesktopActTool.preview!({ action: "press", key: "Tab", app: "notes" }, ctxWith(s))).toEqual({ summary: "Press Tab in Notes" });
+        expect(await DesktopActTool.run({ action: "press", key: "Tab", app: "Calculator" }, ctxWith(s))).toMatchObject({ isError: true, content: "Calculator isn't an app you may use: ask with DesktopControl action=request_access app=Calculator." });
+    });
+
+    test("a menu is listed without opening it; a command is chosen by its item, and the app comes back as it is after", async () => {
+        const s = await granted("TextEdit");
+        const all = await DesktopActTool.run({ action: "menu" }, ctxWith(s));
+        expect(all.content).toBe("TextEdit's menus:\n- File >\n- Edit >");
+        const file = await DesktopActTool.run({ action: "menu", path: "File" }, ctxWith(s));
+        expect(file.content).toBe("File in TextEdit:\n- New  ⌘N\n- Export >\n- Revert (disabled)");
+        expect(helper.sent("menu").every((c) => c.pick === undefined)).toBe(true);
+        const chose = await DesktopActTool.run({ action: "menu", path: "File > New" }, ctxWith(s));
+        expect(chose.content).toStartWith("Chose File > New.\n\nApps you may use: TextEdit.");
+        expect(helper.sent("menu").at(-1)).toMatchObject({ pid: 100, pids: [100], path: ["File", "New"], pick: true });
+        expect(await DesktopActTool.preview!({ action: "menu", path: "File > New" }, ctxWith(s))).toEqual({ summary: "Choose File > New in TextEdit" });
+        helper.answers.menu = { error: "Not done: there's no Nope in File.", code: "menu" };
+        expect(await DesktopActTool.run({ action: "menu", path: "File > Nope" }, ctxWith(s))).toMatchObject({ isError: true, content: "Not done: there's no Nope in File." });
     });
 
     test("Esc stops an action under way: the helper is told to stop", async () => {
@@ -372,7 +455,7 @@ describe("what reaches the Mac", () => {
             ac.abort();
             return {};
         };
-        const r = await DesktopActTool.run({ action: "type", text: "hello", clear: true, submit: true }, ctxWith(s, ac.signal));
+        const r = await DesktopActTool.run({ action: "type", text: "hello", clear: true, submit: true, front: true }, ctxWith(s, ac.signal));
         expect(r.content).toBe("Interrupted by user");
         expect(helper.sent("press")).toHaveLength(1);
         expect(helper.sent("type")).toHaveLength(0);
@@ -380,7 +463,7 @@ describe("what reaches the Mac", () => {
 
     test("each action's commands carry a token of its own; a stop with a count is still a stop", async () => {
         const s = await granted("TextEdit");
-        await DesktopActTool.run({ action: "type", text: "a", clear: true }, ctxWith(s));
+        await DesktopActTool.run({ action: "type", text: "a", clear: true, front: true }, ctxWith(s));
         const tokens = new Set([...helper.sent("press"), ...helper.sent("type")].map((c) => c.token));
         expect(tokens.size).toBe(1);
         await DesktopActTool.run({ action: "press", key: "Enter" }, ctxWith(s));
@@ -392,7 +475,7 @@ describe("what reaches the Mac", () => {
     test("a refusal partway through typing says how much went; one that can't watch says what to check", async () => {
         const s = await granted("TextEdit");
         helper.answers.type = { error: "Not done: an app you may use isn't in front, so keys would go elsewhere.", code: "front:3" };
-        expect((await DesktopActTool.run({ action: "type", text: "hello" }, ctxWith(s))).content).toBe("Not done: an app you may use isn't in front, so keys would go elsewhere. (3 characters were typed.)");
+        expect((await DesktopActTool.run({ action: "type", text: "hello", front: true }, ctxWith(s))).content).toBe("Not done: an app you may use isn't in front, so keys would go elsewhere. (3 characters were typed.)");
         helper.answers.click = { error: "Not done: Cavvy Desktop Control can't watch for the user's mouse and keyboard, so it won't act.", code: "watch" };
         expect((await DesktopActTool.run({ action: "click", x: 1, y: 1 }, ctxWith(s))).content).toBe(`Not done: Cavvy Desktop Control can't watch for the user's mouse and keyboard, so it won't act. ${WATCH_LINE}`);
     });
@@ -421,9 +504,13 @@ describe("what reaches the Mac", () => {
         const r = await DesktopActTool.run({ action: "type", ref: display, text: "6*7=", clear: true }, ctxWith(s));
         expect(r).toMatchObject({ isError: true, content: `Not done: clear empties a text field, and "Edit field" [${display}] isn't one. Type without clear, or clear it the app's own way.` });
         expect([...helper.sent("click"), ...helper.sent("press"), ...helper.sent("type")]).toHaveLength(0);
-        // A text field is cleared as before.
-        const memo = /textfield "Memo"[^\n]*\[(e\d+)\]/.exec(await s.snapshot())![1]!;
+        // A text field is cleared: its own text replaced, in the background; by select-all and delete, in front.
+        let memo = /textfield "Memo"[^\n]*\[(e\d+)\]/.exec(await s.snapshot())![1]!;
         await DesktopActTool.run({ action: "type", ref: memo, text: "x", clear: true }, ctxWith(s));
+        expect(helper.sent("type").at(-1)).toMatchObject({ pid: 100, node: 3, text: "x", clear: true });
+        expect(helper.sent("press")).toHaveLength(0);
+        memo = /textfield "Memo"[^\n]*\[(e\d+)\]/.exec(await s.snapshot())![1]!;
+        await DesktopActTool.run({ action: "type", ref: memo, text: "x", clear: true, front: true }, ctxWith(s));
         expect(helper.sent("press").map((c) => c.key)).toEqual(["a", "backspace"]);
     });
 
@@ -438,13 +525,13 @@ describe("what reaches the Mac", () => {
         ref = /"Italic" \[(e\d+)\]/.exec(r.content)![1]!;
         const ok = await DesktopActTool.run({ action: "click", ref }, ctxWith(s));
         expect(ok.content).toStartWith(`Clicked "Italic" [${ref}].`);
-        expect(helper.sent("click")[0]).toMatchObject({ x: 40, y: 20, pids: [100] });
+        expect(helper.sent("click")[0]).toMatchObject({ x: 40, y: 20, pid: 100, node: 2, pids: [100] });
     });
 
     test("a screenshot has only the given apps' windows; without Screen Recording, one line says what to turn on", async () => {
         const s = await granted("TextEdit");
         const shot = await DesktopScreenshotTool.run({}, ctxWith(s));
-        expect(shot.content).toStartWith("Screenshot of TextEdit (in front), 800×600");
+        expect(shot.content).toStartWith("Screenshot of TextEdit, 800×600");
         expect(helper.sent("screenshot")[0]).toMatchObject({ pids: [100] });
         helper.screen = false;
         const none = await DesktopScreenshotTool.run({}, ctxWith(s));
@@ -811,13 +898,15 @@ class FakeCard implements AccessCard {
 describe("asking for macOS's grants with a card", () => {
     const fast = { everyMs: { accessibility: 5, screen: 5 }, freshEvery: 1000, limitMs: 2000 };
     let opened: string[];
+    let revealed: string[];
     let card: FakeCard | undefined;
     let cards: number;
     beforeEach(() => {
         opened = [];
+        revealed = [];
         card = undefined;
         cards = 0;
-        setDesktopAccess({ open: async (g) => (opened.push(g), true), timing: fast });
+        setDesktopAccess({ open: async (g) => (opened.push(g), true), reveal: async (p) => (revealed.push(p), true), timing: fast });
     });
     const ctxCard = (s: InstanceType<typeof DesktopSession>, signal = new AbortController().signal) => ({ ...ctxWith(s, signal), ui: { accessCard: () => (cards++, (card = new FakeCard())) } });
     const until = async (ok: () => boolean) => {
@@ -826,25 +915,30 @@ describe("asking for macOS's grants with a card", () => {
     };
     const checks = () => helper.calls.filter((c) => c.op === "status" && c.ask === undefined).length;
 
-    test("Open Settings opens the page and asks macOS; the card notices the switch by itself, and the action carries on", async () => {
+    test("macOS's own dialog is up: the card says to use it, and System Settings isn't opened over it", async () => {
         const s = session();
         await DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxWith(s));
         helper.accessibility = false;
+        helper.dialog = true;
         const snap = DesktopSnapshotTool.run({}, ctxCard(s));
         await until(() => Boolean(card?.views.length));
-        expect(card!.last).toEqual({ grant: "accessibility", title: "Let Cavvy control apps on this Mac?", step: "ask", name: "Cavvy Desktop Control" });
-        // Nothing is checked until the person has something to switch on.
-        const before = checks();
-        await Bun.sleep(30);
-        expect(checks()).toBe(before);
+        // macOS is asked at once (that's what lists the helper), and its dialog opens the page itself.
+        expect(helper.calls.filter((c) => c.op === "status" && c.ask === "accessibility")).toHaveLength(1);
+        expect(card!.last).toEqual({ grant: "accessibility", title: "Let Cavvy control apps on this Mac?", step: "dialog", name: "Cavvy Desktop Control" });
+        await until(() => checks() > 2);
+        expect(opened).toEqual([]);
+        // The dialog was dismissed: Open Settings is there for that.
         card!.press("open");
         await until(() => card!.last?.step === "waiting");
         expect(opened).toEqual(["accessibility"]);
-        // macOS is asked once Open Settings is pressed: that lists the helper for its switch.
-        expect(helper.calls.filter((c) => c.op === "status" && c.ask === "accessibility")).toHaveLength(1);
         expect(card!.last).toEqual({ grant: "accessibility", title: ACCESS_TITLES.accessibility, step: "waiting", name: "Cavvy Desktop Control" });
-        await until(() => checks() > before + 2);
+        // The helper isn't in the list: Show in Finder gives the person something to drag there.
+        card!.press("reveal");
+        await until(() => card!.last?.revealed === true);
+        expect(revealed).toEqual([join(paths.home(), "desktop", "Cavvy Desktop Control.app")]);
         expect(card!.closed).toBe(false);
+        // macOS isn't asked again by the buttons.
+        expect(helper.calls.filter((c) => c.op === "status" && c.ask === "accessibility")).toHaveLength(1);
         helper.accessibility = true;
         const r = await snap;
         expect(r.isError).toBeUndefined();
@@ -857,29 +951,83 @@ describe("asking for macOS's grants with a card", () => {
         expect(cards).toBe(1);
     });
 
+    test("no dialog (macOS shows it once): the page is opened, the card notices the switch by itself, and the action carries on", async () => {
+        const s = session();
+        await DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxWith(s));
+        helper.accessibility = false;
+        const snap = DesktopSnapshotTool.run({}, ctxCard(s));
+        await until(() => Boolean(card?.views.length));
+        expect(card!.last).toEqual({ grant: "accessibility", title: ACCESS_TITLES.accessibility, step: "waiting", name: "Cavvy Desktop Control" });
+        expect(opened).toEqual(["accessibility"]);
+        expect(helper.calls.filter((c) => c.op === "status" && c.ask === "accessibility")).toHaveLength(1);
+        const before = checks();
+        await until(() => checks() > before + 2);
+        expect(card!.closed).toBe(false);
+        helper.accessibility = true;
+        expect((await snap).isError).toBeUndefined();
+        expect(card!.closed).toBe(true);
+        expect(cards).toBe(1);
+    });
+
     test("when the link can't open the page, the card names it", async () => {
         setDesktopAccess({ open: async () => false, timing: fast });
         const s = session();
         await DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxWith(s));
         helper.accessibility = false;
         const snap = DesktopSnapshotTool.run({}, ctxCard(s));
-        await until(() => Boolean(card?.views.length));
-        card!.press("open");
-        await until(() => card!.last?.step === "waiting");
+        await until(() => card?.last?.step === "waiting");
         expect(card!.last?.page).toBe("System Settings → Privacy & Security → Accessibility (on newer macOS, Device Control and Data Access)");
         helper.accessibility = true;
         expect((await snap).isError).toBeUndefined();
     });
 
-    test("asked at request_access: the yes holds, and once the switch is on the result says the app is ready", async () => {
+    test("asked at request_access, while the person is there: control first, then pictures; the result says the app is ready", async () => {
         helper.accessibility = false;
+        helper.screen = false;
+        const fresh: FakeHelper[] = [];
+        let screenOn = false;
+        setDesktopHelperStarter(async () => {
+            started++;
+            if (started === 1) return helper;
+            const h = new FakeHelper();
+            h.screen = screenOn;
+            h.ready = Promise.resolve({ accessibility: true, screen: screenOn });
+            fresh.push(h);
+            return h;
+        });
         const s = session();
         const asked = DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxCard(s));
-        await until(() => Boolean(card?.views.length));
-        card!.press("open");
-        await until(() => card!.last?.step === "waiting");
+        await until(() => card?.last?.grant === "accessibility");
         helper.accessibility = true;
+        await until(() => cards === 2 && card?.last?.grant === "screen");
+        expect(card!.last).toMatchObject({ title: "Let Cavvy take screenshots of apps?", step: "waiting" });
+        screenOn = true;
         expect((await asked).content).toBe("You can use TextEdit until this session ends.");
+        expect(cards).toBe(2);
+    });
+
+    test("pictures can be left: the app is given, and the result says to read it instead", async () => {
+        helper.screen = false;
+        setDesktopHelperStarter(async () => {
+            started++;
+            if (started === 1) return helper;
+            const h = new FakeHelper();
+            h.screen = false;
+            h.ready = Promise.resolve({ accessibility: true, screen: false });
+            return h;
+        });
+        const s = session();
+        const asked = DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxCard(s));
+        await until(() => card?.last?.grant === "screen");
+        card!.press("close");
+        expect(await asked).toMatchObject({ content: "You can use TextEdit until this session ends. Screenshots aren't available (Screen Recording is off): read apps with DesktopSnapshot." });
+        expect(s.approved().map((a) => a.name)).toEqual(["TextEdit"]);
+        // Stopping the turn at that card stops the call.
+        const stop = new AbortController();
+        const again = DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxCard(s, stop.signal));
+        await until(() => cards === 2 && card?.last?.grant === "screen");
+        stop.abort();
+        expect(await again).toMatchObject({ isError: true, content: "Interrupted by user" });
     });
 
     test("closed, or the turn stopped, the card goes and the agent is told", async () => {
@@ -887,9 +1035,7 @@ describe("asking for macOS's grants with a card", () => {
         const s = session();
         await DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxWith(s));
         const snap = DesktopSnapshotTool.run({}, ctxCard(s));
-        await until(() => Boolean(card?.views.length));
-        card!.press("open");
-        await until(() => card!.last?.step === "waiting");
+        await until(() => card?.last?.step === "waiting");
         card!.press("close");
         expect(await snap).toMatchObject({ isError: true, content: `The user didn't turn on Cavvy Desktop Control. ${ACCESSIBILITY_LINE}` });
         expect(card!.closed).toBe(true);
@@ -899,9 +1045,7 @@ describe("asking for macOS's grants with a card", () => {
         // Stopped: the turn's signal closes it.
         const stop = new AbortController();
         const again = DesktopSnapshotTool.run({}, ctxCard(s, stop.signal));
-        await until(() => cards === 2 && Boolean(card?.views.length));
-        card!.press("open");
-        await until(() => card!.last?.step === "waiting");
+        await until(() => cards === 2 && card?.last?.step === "waiting");
         stop.abort();
         card!.press("close");
         expect(await again).toMatchObject({ isError: true, content: "Interrupted by user" });
@@ -914,8 +1058,6 @@ describe("asking for macOS's grants with a card", () => {
         const s = session();
         await DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxWith(s));
         const snap = DesktopSnapshotTool.run({}, ctxCard(s));
-        await until(() => Boolean(card?.views.length));
-        card!.press("open");
         const r = await snap;
         expect(r).toMatchObject({ isError: true });
         expect(r.content).toEndWith(ACCESSIBILITY_LINE);
@@ -936,8 +1078,6 @@ describe("asking for macOS's grants with a card", () => {
         await DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxWith(s));
         helper.accessibility = false;
         const snap = DesktopSnapshotTool.run({}, ctxCard(s));
-        await until(() => Boolean(card?.views.length));
-        card!.press("open");
         const r = await snap;
         expect(r.isError).toBeUndefined();
         // Checked with a new helper on the second check, then the snapshot ran on the next one started.
@@ -965,9 +1105,7 @@ describe("asking for macOS's grants with a card", () => {
         helper.screen = false;
         const shot = DesktopScreenshotTool.run({}, ctxCard(s));
         await until(() => Boolean(card?.views.length));
-        expect(card!.last).toMatchObject({ grant: "screen", title: "Let Cavvy take screenshots of apps?", step: "ask" });
-        card!.press("open");
-        await until(() => card!.last?.step === "waiting");
+        expect(card!.last).toMatchObject({ grant: "screen", title: "Let Cavvy take screenshots of apps?", step: "waiting" });
         expect(opened).toEqual(["screen"]);
         expect(helper.calls.filter((c) => c.op === "status" && c.ask === "screen")).toHaveLength(1);
         // Each check starts a helper and stops it.
@@ -997,12 +1135,12 @@ test("a window's card: presses wait to be asked for, it shows and goes once, and
     let hidden = 0;
     const stop = new AbortController();
     const { card, press } = windowCard({ show: (v, first) => shown.push([v.step, first]), hide: () => hidden++ }, stop.signal);
-    const view = { grant: "accessibility" as const, title: ACCESS_TITLES.accessibility, step: "ask" as const, name: "Cavvy Desktop Control" };
+    const view = { grant: "accessibility" as const, title: ACCESS_TITLES.accessibility, step: "dialog" as const, name: "Cavvy Desktop Control" };
     card.show(view);
     press("open");
     expect(await card.next()).toBe("open");
     card.show({ ...view, step: "waiting" });
-    expect(shown).toEqual([["ask", true], ["waiting", false]]);
+    expect(shown).toEqual([["dialog", true], ["waiting", false]]);
     const next = card.next();
     stop.abort();
     expect(await next).toBe("close");
@@ -1032,13 +1170,13 @@ describe("Reset access, for a switch macOS no longer counts", () => {
         g[REAL_HELPER_REFUSED] = 0;
     });
 
-    test("the card offers Reset access; once it's done, it asks as the first time, and the action carries on", async () => {
+    test("a switch macOS no longer counts is taken out before asking, without the person; the action carries on", async () => {
         const record = join(paths.home(), "desktop", "build.json");
         mkdirSync(dirname(record), { recursive: true });
         const resets: [string, string][] = [];
         let fail: string | undefined = "tccutil: No such bundle identifier";
         const opened: string[] = [];
-        setDesktopAccess({ open: async (g) => (opened.push(g), true), reset: async (g, id) => (resets.push([g, id]), fail), timing: { everyMs: { accessibility: 5, screen: 5 }, freshEvery: 1000, limitMs: 2000 } });
+        setDesktopAccess({ open: async (g) => (opened.push(g), true), reset: async (g, id) => (resets.push([g, id]), fail), timing: { everyMs: { accessibility: 5, screen: 5 }, freshEvery: 1000, limitMs: 80 } });
         let card: FakeCard | undefined;
         const ctx = (s: InstanceType<typeof DesktopSession>) => ({ ...ctxWith(s), ui: { accessCard: () => (card = new FakeCard()) } });
         const until = async (ok: () => boolean) => {
@@ -1050,24 +1188,19 @@ describe("Reset access, for a switch macOS no longer counts", () => {
             const s = session();
             await DesktopControlTool.run({ action: "request_access", app: "TextEdit" }, ctxWith(s));
             helper.accessibility = false;
-            const snap = DesktopSnapshotTool.run({}, ctx(s));
-            await until(() => Boolean(card?.views.length));
-            expect(card!.last).toMatchObject({ grant: "accessibility", step: "stale", name: "Cavvy Desktop Control" });
-            // It didn't work: said on the card, which still offers it.
-            card!.press("reset");
-            await until(() => card!.views.length === 2);
-            expect(card!.last).toMatchObject({ step: "stale", error: "tccutil: No such bundle identifier" });
+            // It couldn't be taken out: the person is asked all the same, and told how to do it by hand if that doesn't work.
+            const failed = await DesktopSnapshotTool.run({}, ctx(s));
+            expect(resets).toEqual([["accessibility", "dev.cavvy.desktop.control"]]);
+            expect(card!.views.map((v) => v.step)).toEqual(["waiting"]);
+            expect(failed.content).toEndWith(staleLine("accessibility"));
+            expect(JSON.parse(readFileSync(record, "utf8")).trusted).toBe("old");
+            // Taken out: asked as the first time, with nothing for the person to do but the switch.
             fail = undefined;
-            card!.press("reset");
-            await until(() => card!.views.length === 3);
-            expect(card!.last).toMatchObject({ step: "ask" });
-            expect(card!.last?.error).toBeUndefined();
-            expect(resets).toEqual([["accessibility", "dev.cavvy.desktop.control"], ["accessibility", "dev.cavvy.desktop.control"]]);
-            // A first time again: this build's lack of it isn't a stale switch any more.
+            const snap = DesktopSnapshotTool.run({}, ctx(s));
+            await until(() => resets.length === 2 && card?.last?.step === "waiting");
+            expect(card!.last).toEqual({ grant: "accessibility", title: ACCESS_TITLES.accessibility, step: "waiting", name: "Cavvy Desktop Control" });
             expect(JSON.parse(readFileSync(record, "utf8")).trusted).toBeUndefined();
-            card!.press("open");
-            await until(() => card!.last?.step === "waiting");
-            expect(opened).toEqual(["accessibility"]);
+            expect(helper.calls.filter((c) => c.op === "status" && c.ask === "accessibility")).toHaveLength(2);
             helper.accessibility = true;
             expect((await snap).isError).toBeUndefined();
         } finally {

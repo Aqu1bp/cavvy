@@ -88,8 +88,14 @@ test("the Mac's apps are said in words, by the app's name, whether Cavvy's model
     expect(toolLabel(call({ name: "DesktopControl", input: { action: "list" } }))).toEqual({ verb: "List apps", arg: undefined });
     expect(toolLabel(call({ name: "DesktopSnapshot", input: { app: "Calculator" } }))).toEqual({ verb: "Read", arg: "Calculator" });
     expect(toolLabel(call({ name: "mcp__cavvy__desktop_snapshot", input: {} }))).toEqual({ verb: "Read the app", arg: undefined });
-    expect(toolLabel(call({ name: "DesktopScreenshot", input: {} }))).toEqual({ verb: "Screenshot the apps", arg: undefined });
-    const click = call({ name: "DesktopAct", input: { action: "click", ref: "e115" }, output: 'Clicked "New Document" [e115].\n\nApps you may use: TextEdit (in front).' });
+    expect(toolLabel(call({ name: "DesktopScreenshot", input: {} }))).toEqual({ verb: "Screenshot the app", arg: undefined });
+    expect(toolLabel(call({ name: "mcp__cavvy__desktop_screenshot", input: { app: "Notes" } }))).toEqual({ verb: "Screenshot", arg: "Notes" });
+    // A menu: listed, read, or a command chosen from it (which its result says).
+    expect(toolLabel(call({ name: "DesktopAct", input: { action: "menu" } }))).toEqual({ verb: "List menus", arg: undefined });
+    expect(toolLabel(call({ name: "DesktopAct", input: { action: "menu", path: "File" }, output: "File in TextEdit:\n- New" }))).toEqual({ verb: "Read menu", arg: "File" });
+    expect(toolLabel(call({ name: "DesktopAct", input: { action: "menu", path: "File > New" }, output: "Chose File > New.\n\nApps you may use: TextEdit." }))).toEqual({ verb: "Choose", arg: "File > New" });
+    expect(runningVerb(call({ name: "DesktopAct", status: "running", input: { action: "menu", path: "File > New" } }))).toBe("Choosing");
+    const click = call({ name: "DesktopAct", input: { action: "click", ref: "e115" }, output: 'Clicked "New Document" [e115].\n\nApps you may use: TextEdit.' });
     expect(toolLabel(click)).toEqual({ verb: "Click", arg: '"New Document"' });
     expect(resultEchoes(click)).toBe(true);
     expect(toolLabel(call({ name: "DesktopAct", input: { action: "type", text: "Hello from Cavvy.\nMore" } }))).toEqual({ verb: "Type", arg: "Hello from Cavvy." });

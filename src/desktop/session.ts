@@ -42,7 +42,7 @@ export function staleLine(g: "accessibility" | "screen"): string {
 const NO_APPS = "No app is yours to use yet: ask with DesktopControl action=request_access app=<name>.";
 export const WATCH_LINE = `In ${PANE}, check that ${HELPER_NAME} is on under Accessibility (on newer macOS, Device Control and Data Access) and Input Monitoring, then try again.`;
 export const USED_NOTE = "The user used this app since you last looked: it may not be where you left it.";
-const STOPPED = "Stopped: the user used the Mac (the mouse or keyboard) during this action in front, so it's unfinished. Take a new snapshot before going on.";
+const STOPPED = "Stopped: the user used the mouse or keyboard while this action had them (front), so it's unfinished. Take a new snapshot before going on.";
 
 // ---------------------------------------------------------------------------
 // The helper, shared.

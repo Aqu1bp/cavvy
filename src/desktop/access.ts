@@ -165,7 +165,7 @@ export async function obtain(g: Grant, card: AccessCard, deps: AccessDeps, o: { 
             const seen = await untilGranted(g, deps, timing, pressed, o.signal);
             if (seen === "timeout") throw new DesktopError(`The switch wasn't turned on in ${Math.round(timing.limitMs / 60_000)} minutes. ${o.line()}`, g);
             if (seen !== "pressed") return seen;
-            const action = await pressed;
+            const action = o.signal?.aborted ? "close" : await pressed;
             if (action === "open") shown = await paged(g, view, deps, o.page);
             else if (action === "reveal") shown = { ...shown, step: "waiting", revealed: await deps.reveal().catch(() => false) };
             else break;

@@ -97,8 +97,8 @@ describe("the outline", () => {
         expect(outlineApp(TEXTEDIT, 42, 8).refs.has("e9")).toBe(true);
     });
 
-    test("an app with no windows says how to bring it up; a huge one is cut and says so", () => {
-        expect(outlineApp({ role: "AXApplication", title: "Calculator", children: [] }, 1).text).toBe("App: Calculator\n(no windows: DesktopControl action=open brings the app to the front)");
+    test("an app with no windows says so; a huge one is cut and says so", () => {
+        expect(outlineApp({ role: "AXApplication", title: "Calculator", children: [] }, 1).text).toBe("App: Calculator\n(no windows)");
         const many: DesktopNode = { role: "AXApplication", title: "Big", children: [{ role: "AXWindow", title: "W", frame: [0, 0, 1000, 1000], children: Array.from({ length: 2000 }, (_, i) => ({ role: "AXButton", title: `Button number ${i}`, frame: [0, i % 900, 50, 20] })) }] };
         const big = outlineApp(many, 1);
         expect(big.text.length).toBeLessThan(MAX_OUTLINE + 100);
@@ -111,7 +111,7 @@ describe("finding a ref again", () => {
 
     test("the same element where it was is found; one that moved, changed or went isn't", () => {
         const wrap = o.refs.get("e7")!;
-        expect(refStill(wrap, TEXTEDIT)).toBe("Wrap");
+        expect(refStill(wrap, TEXTEDIT)).toEqual({ name: "Wrap" });
         const moved = structuredClone(TEXTEDIT);
         moved.children![1]!.children![3]!.frame = [400, 160, 60, 20];
         expect(refStill(wrap, moved)).toBeUndefined();
@@ -121,12 +121,16 @@ describe("finding a ref again", () => {
         const gone = structuredClone(TEXTEDIT);
         gone.children![1]!.children!.splice(3, 1);
         expect(refStill(wrap, gone)).toBeUndefined();
+        // In a new read it has that read's number, which is how an action names it to the helper.
+        const numbered = structuredClone(TEXTEDIT);
+        numbered.children![1]!.children![3]!.n = 17;
+        expect(refStill(wrap, numbered)).toEqual({ name: "Wrap", n: 17 });
     });
 
     test("a field whose text changed is still the field", () => {
         const area = o.refs.get("e6")!;
         const typed = structuredClone(TEXTEDIT);
         typed.children![1]!.children![1]!.children![0]!.value = "Hello there, and more";
-        expect(refStill(area, typed)).toBe("Hello there, and more");
+        expect(refStill(area, typed)).toEqual({ name: "Hello there, and more" });
     });
 });
