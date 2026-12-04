@@ -16,6 +16,11 @@ const [at, setAt] = createSignal<Place>();
 export const place = at;
 /** The list the page was last on, in this window: where a request that names none opens it. */
 let lastKind: Kind = "pr";
+/**
+ * Where Open pull request… was asked for: the place the page was on, or "out" when it wasn't open. Esc goes back
+ * there. Undefined when that isn't known (a reload brought the box back): Esc goes to the list.
+ */
+let askedFrom: Place | "out" | undefined;
 
 /**
  * What was asked for, as a place. The folder: the one named; else the one the page is on already; else the
@@ -52,11 +57,16 @@ export function arrive(ask: GithubPlace | undefined) {
         toast("Choose a project folder first", "warn");
         return void setGithubPage(undefined);
     }
-    lastKind = next.kind;
-    setAt(next);
+    const was = at();
+    let kept = false;
     try {
+        kept = sessionStorage.getItem(GITHUB_KEY) !== null;
         sessionStorage.setItem(GITHUB_KEY, JSON.stringify(next));
     } catch { /* private mode: not kept over a reload */ }
+    // (With no place and one kept, the page is coming back after a reload: where it was asked from is gone.)
+    if (next.ask && !was?.ask) askedFrom = was ?? (kept ? undefined : "out");
+    lastKind = next.kind;
+    setAt(next);
 }
 
 /** The page closed: the next request starts from what's in front then. */
@@ -86,11 +96,15 @@ export function go(to: Partial<Pick<GithubPlace, "kind" | "number" | "tab" | "cr
     });
 }
 
-/** Esc: from a pull request or an issue (or New issue) to its list; from the list, out of the page. */
+/**
+ * Esc: from a pull request or an issue (or New issue) to its list; from the list, out of the page; from Open pull
+ * request…, back to where it was asked for.
+ */
 export function back() {
     const p = at();
     if (!p) return;
-    if (p.number !== undefined || p.create || p.ask) go({ number: undefined });
+    if (p.ask && askedFrom) setGithubPage(askedFrom === "out" ? undefined : askedFrom);
+    else if (p.number !== undefined || p.create || p.ask) go({ number: undefined });
     else setGithubPage(undefined);
 }
 

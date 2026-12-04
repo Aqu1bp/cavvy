@@ -930,7 +930,7 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
         { title: "Where it's wired in", why: "One route, and the two settings it reads. The defaults point at production's identity provider.", spots: [{ path: "src/auth/routes.ts", start: 10 }, { path: "src/config.ts", start: 8, end: 11 }] },
         { title: "What's removed", why: "The shared-secret shim goes. Nothing calls it, but it's the one deletion that could break an old integration.", spots: [{ path: "src/auth/legacy-sso.ts", side: "old", start: 1, end: 6 }] },
     ];
-    const guideFor = (p: Pr, stops: GhGuideStop[]): GhGuide => ({ repo: REPO, number: p.number, head: p.head.sha, base: p.base.sha, model: "mock:mock-opus", createdAt: Date.now(), overview: "Adds sign-in through a company's identity provider (SAML): one new route, a checked assertion, and a session that remembers how it started. The risk is in what's trusted from the provider's answer, so the tour starts there.", stops, rest: p.files.map((f) => f.path).filter((path) => !stops.some((s) => s.spots.some((x) => x.path === path))), cost: 0.07, ...(p.files.length > 100 ? { unread: 140 } : {}) });
+    const guideFor = (p: Pr, stops: GhGuideStop[]): GhGuide => ({ repo: REPO, number: p.number, head: p.head.sha, base: p.base.sha, model: "mock:mock-opus", createdAt: Date.now(), overview: "Adds sign-in through a company's identity provider (SAML): one new route, a checked assertion, and a session that remembers how it started. The risk is in what's trusted from the provider's answer, so the tour starts there.", stops, rest: p.files.map((f) => f.path).filter((path) => !stops.some((s) => s.spots.some((x) => x.path === path))), cost: 0.07, ...(p.files.length > 100 ? { unread: 140, partly: [...new Set([...stops.flatMap((s) => s.spots.filter((x) => x.partly).map((x) => x.path)), p.files[0]!.path])] } : {}) });
     const guideEvent = (p: Pr, state: GhGuideState) => (guides.set(p.number, state), emit({ type: "github.guide", cwd, repo: REPO, number: p.number, head: p.head.sha, state }));
 
     /** True when it merged and left the branch it was to delete. */
@@ -1281,7 +1281,9 @@ export function demoGithub(asked: string): { call(method: string, params: unknow
                 // (so a long one's stops reach the files that aren't drawn until they're gone to).
                 const own = STOPS[i]!.spots.filter((s) => x.files.some((f) => f.path === s.path));
                 const far = x.files[Math.min(x.files.length - 1, Math.round(((i + 1) * (x.files.length - 1)) / STOPS.length))];
-                partial.push({ ...STOPS[i]!, id: `s${i + 1}`, spots: own.length || !far ? own : [{ path: far.path, start: 2, end: 3 }] });
+                // (A long one's files are read in part, some of them.)
+                const cut = x.files.length > 100 && i % 2 === 0 && i < 4 ? { partly: true as const } : {};
+                partial.push({ ...STOPS[i]!, id: `s${i + 1}`, spots: own.length || !far ? own : [{ path: far.path, start: 2, end: 3, ...cut }] });
                 guideEvent(x, { ...base, partial: [...partial] });
                 setTimeout(() => next(i + 1), 1300);
             };

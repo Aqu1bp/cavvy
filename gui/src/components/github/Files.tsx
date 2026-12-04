@@ -15,6 +15,7 @@ import { Spinner } from "../ui/bits";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { dirOf, nameOf } from "../../lib/inspector";
+import { spotTop } from "../../lib/github-format";
 import { findLines, pickedOf, inDiff, placeByLine, placedComments, placedId, placeOlder, samePlaces, spotOf, threadCounts, type LocalDraft, type Picked } from "../../lib/github-drafts";
 import type { ReviewComment } from "../../lib/review-comments";
 import { prefs } from "../../state/prefs";
@@ -214,6 +215,8 @@ function RangeMenu(p: { range: GhDiffRange; onPick: (r: GhDiffRange) => void; re
 export interface FileJump {
     path: string;
     line?: number;
+    /** The last line of a range gone to (a guide's stop). */
+    end?: number;
     side?: GhDiffSide;
     /** Bumped for each request, so the same place asked for twice is gone to twice. */
     n: number;
@@ -361,7 +364,7 @@ export function Files(p: {
     );
     const [flash, setFlash] = createSignal<{ k: string; n: number }>();
     /** The line being gone to: its file's diff draws it wherever the view is, so it's there to scroll to. */
-    const [spot, setSpot] = createSignal<{ k: string; side: GhDiffSide; line: number }>();
+    const [spot, setSpot] = createSignal<{ k: string; side: GhDiffSide; line: number; end?: number }>();
     const [current, setCurrent] = createSignal<string>();
     /**
      * The file last gone to (a guide's stop, J and K, a thread's or the list's link), until the view is scrolled by
@@ -394,13 +397,13 @@ export function Files(p: {
         }
         return undefined;
     };
-    const jumpTo = (k: string, smooth: boolean, at?: { line?: number; side?: GhDiffSide }) => {
+    const jumpTo = (k: string, smooth: boolean, at?: { line?: number; end?: number; side?: GhDiffSide }) => {
         setFold([k], false);
         const i = keys().indexOf(k);
         if (i < 0) return;
         wentTo = k;
         setCurrent(k);
-        setSpot(at?.line === undefined ? undefined : { k, side: at.side ?? "new", line: at.line });
+        setSpot(at?.line === undefined ? undefined : { k, side: at.side ?? "new", line: at.line, end: at.end });
         if (i >= made()) setMade(i + 1);
         // (Still waiting for its lines when another place is gone to, or another diff is drawn: it gives up.)
         const mine = ++going;
@@ -453,10 +456,18 @@ export function Files(p: {
                 tall = scroller.scrollHeight;
                 if (calm < 2) return void (++tries < 240 && requestAnimationFrame(go));
             }
-            // To the middle, and again until it stays there: the lines drawn around it come in at their own heights,
-            // where there were guesses.
+            // To its place (a line in the middle; a range as spotTop has it, measured as it's drawn: its first and
+            // last lines are both there), and again until it stays there: the lines drawn around it come in at their
+            // own heights, where there were guesses.
             const was = scroller.scrollTop;
-            to.scrollIntoView({ block: "center" });
+            const view = scroller.getBoundingClientRect();
+            const box = to.getBoundingClientRect();
+            const endRow = row && at.end !== undefined && at.end !== at.line ? rowOf(el, at.side ?? "new", at.end) : undefined;
+            const span = Math.max(box.height, (endRow ?? to).getBoundingClientRect().bottom - box.top);
+            const head = el.firstElementChild instanceof HTMLElement ? el.firstElementChild.offsetHeight : 0;
+            const next = scroller.scrollTop + box.top - view.top - spotTop(view.height, span, box.height, head);
+            // (A range longer than the view from the file's first lines: its header at the top, not the end of the file before it.)
+            scroller.scrollTop = span > view.height - head ? Math.max(next, el.offsetTop) : next;
             still = Math.abs(scroller.scrollTop - was) < 1 ? still + 1 : 0;
             if (row && !flashed) {
                 flashed = true;
@@ -491,7 +502,7 @@ export function Files(p: {
             if (!j || j.n === jumped || !keys().length) return;
             jumped = j.n;
             const f = files().find((x) => x.path === j.path);
-            if (f) jumpTo(fileKey(f), false, { line: j.line, side: j.side });
+            if (f) jumpTo(fileKey(f), false, { line: j.line, end: j.end, side: j.side });
             else toast(`${nameOf(j.path)} isn't in these changes`, "warn");
         }),
     );

@@ -63,7 +63,7 @@ Lists are read when the page opens, when you pick a view or search, when you com
 
 **Open pull request…** and an issue's **Close as duplicate…** don't ask for a number: they list the repository's open pull requests (or issues), newest updated first, each with its title, number, author and state. 20 rows, and 20 more as you scroll to the end.
 
-- Typing narrows the list by title (every word, any part of it) or by number. ↑ ↓ move, Enter or a click picks, Esc closes.
+- Typing narrows the list by title (every word, any part of it) or by number. ↑ ↓ move, Enter or a click picks, Esc closes. From **Open pull request…**, Esc goes back to where it was opened: the pull request or issue on screen, the list, or out of the page when the page wasn't open.
 - `#123`, `123` or a github.com link to one is offered by itself, first, as **Open #123** (**Close as duplicate of #123**): this is how a closed one is picked. From **Open pull request…** a number that's an issue opens the issue.
 - A link to another repository: **That isn't in owner/name.** A link to something else: **That link isn't a pull request or an issue.**
 - Nothing open: **No open pull requests**. Nothing matches: **No open pull requests match**. Not read: GitHub's reason in the list's place, with **Try again**; a number or a link can still be picked.
@@ -187,7 +187,7 @@ Pull requests stack when one's base is another's head branch. Cavvy takes the st
 
 ### Review guide
 
-The **Guide** tab: an ordered tour of the pull request, written by a model. An overview in a few sentences, then stops, each with a title, a sentence or two on why to read it there, and the files and lines it points at; then **Everything else**, the changed files no stop covered, so nothing is left out of the tour. Clicking a stop's file opens it in Files at those lines; **J**/**K** move through the stops, and Files shows **Stop 3 of 8** with ← →.
+The **Guide** tab: an ordered tour of the pull request, written by a model. An overview in a few sentences, then stops, each with a title, a sentence or two on why to read it there, and the files and lines it points at; then **Everything else**, the changed files no stop covered, so nothing is left out of the tour. Clicking a stop's file opens it in Files at those lines: a single line in the middle of the view, a range in the middle as a whole, and a range longer than the view from near the top, with a couple of lines over it. **J**/**K** move through the stops, and Files shows **Stop 3 of 8** with ← →.
 
 It's written only when you ask: **Write a guide**, its tooltip naming the model. While it's written, the stops appear as they come, under **Writing the guide…** with the time so far and **Stop**. It's then kept for that head commit: opening the pull request again, on any window of this machine, shows it at once. The guide names its model, when it was written and, when the price is known, what it cost.
 
@@ -199,6 +199,7 @@ It's written only when you ask: **Write a guide**, its tooltip naming the model.
 | The model failed or timed out | **Couldn't write the guide.** and **Try again**; the stops written so far stay, marked as unfinished |
 | You pressed Stop | The stops so far, **Unfinished**, and **Write again** |
 | The diff is larger than the model is shown | The guide covers what it read, and **Everything else** begins with **Not read: 140 files** |
+| The model was shown only the first changes of some files (each file gets a share of what it's shown) | Those files say **Partly read**, on a stop and in **Everything else**, which counts them: **Partly read: 12 files** |
 | A model's stop names lines that aren't in the diff | The stop points at the file only |
 
 ### When the pull request changes while you look

@@ -207,7 +207,7 @@ class GuideWriter implements GuideRpc {
             const files = await Promise.race([aborted, this.fillDeferred(t, job, diff.files, rules)]);
             const input = selectInput(files, rules);
             const skipped = (budget: boolean) => new Set(input.files.filter((e) => e.skip && (e.skip === "budget") === budget).map((e) => e.file.path));
-            const index = new DiffIndex(files, skipped(false), skipped(true));
+            const index = new DiffIndex(files, skipped(false), skipped(true), new Set(input.partly));
             const prompt = guidePrompt(pr, commits, input);
             const take = (l: GuideLine) => {
                 if (l.kind === "overview") {
@@ -245,7 +245,7 @@ class GuideWriter implements GuideRpc {
             reader.end().forEach(take);
             const done = Date.now();
             this.host.log(
-                `guide ${job.repo}#${job.number}: ${stops.length} stops, ${files.length} files (${input.unread} unread, ${input.chars} chars shown), ` +
+                `guide ${job.repo}#${job.number}: ${stops.length} stops, ${files.length} files (${input.unread} unread, ${input.partly.length} in part, ${input.chars} chars shown), ` +
                     `model ${res.model}, first stop ${firstStop ? `${((firstStop - modelStarted) / 1000).toFixed(1)}s` : "-"}${streamed ? "" : " (not streamed)"}, ` +
                     `model ${((done - modelStarted) / 1000).toFixed(1)}s, total ${((done - started) / 1000).toFixed(1)}s` +
                     `${res.tokens ? `, ${res.tokens.input} in / ${res.tokens.output} out` : ""}${res.cost !== undefined ? `, $${res.cost.toFixed(4)}` : ""}${reader.bad ? `, ${reader.bad} lines unread` : ""}`,
@@ -268,6 +268,7 @@ class GuideWriter implements GuideRpc {
                 stops,
                 rest: index.rest(stops),
                 ...(input.unread ? { unread: input.unread } : {}),
+                ...(input.partly.length ? { partly: input.partly } : {}),
                 ...(res.cost !== undefined ? { cost: res.cost } : {}),
                 ...(res.tokens ? { tokens: res.tokens } : {}),
             };

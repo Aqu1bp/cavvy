@@ -294,6 +294,23 @@ test("files the diff left out for their size are read one by one when there's ro
     expect(end.guide!.stops[0]!.spots).toEqual([{ path: "src/huge.ts", start: 3, end: 4 }]);
 });
 
+test("a file the model was shown only part of is marked in the guide, on its stop and in the list of those", async () => {
+    const f = fake();
+    // One file far over a file's share; the others read whole.
+    f.files = [file("src/core.ts", 1, 5), file("src/long.ts", 1, 4000), file("src/other.ts", 1, 3)];
+    f.reply = { lines: ['{"overview": "Long."}', '{"title": "Both", "why": "", "spots": [{"path": "src/long.ts", "start": 3, "end": 9}, {"path": "src/core.ts", "start": 1, "end": 2}]}'] };
+    await guideRpc(f.host).write({ ...where, head: H1 });
+    // While it's written, the stop says so already.
+    const end = await settled(f);
+    expect(f.events[0]!.partial![0]!.spots).toEqual([{ path: "src/long.ts", partly: true, start: 3, end: 9 }, { path: "src/core.ts", start: 1, end: 2 }]);
+    expect(end.guide!.partly).toEqual(["src/long.ts"]);
+    expect(end.guide!.stops[0]!.spots[0]).toEqual({ path: "src/long.ts", partly: true, start: 3, end: 9 });
+    expect(end.guide!.unread).toBeUndefined();
+    expect(f.prompts[0]).toContain("src/long.ts  +4000 -0  (shown in part)");
+    // Kept with the guide: shown again as it was.
+    expect((await guideRpc(f.host).guide({ ...where, head: H1 })).guide!.partly).toEqual(["src/long.ts"]);
+});
+
 test("the store keeps five heads a pull request, refuses names that aren't a repository, and drops closed pull requests' guides", async () => {
     const dir = tmp();
     const store = new GuideStore(dir);
