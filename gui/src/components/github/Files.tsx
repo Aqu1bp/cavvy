@@ -317,11 +317,12 @@ export function Files(p: {
     let section!: HTMLElement;
     let listEl!: HTMLDivElement;
     onMount(() => stack.attach(scroller, listEl));
-    // Scrolled by hand (the wheel, a touch, the keys that scroll, the scrollbar): the list follows the view again.
+    // Scrolled by hand (the wheel, a touch, the keys that scroll, the scrollbar): the list follows the view again,
+    // and a place still being gone to is left.
     onMount(() => {
-        const byHand = () => void (wentTo = undefined);
+        const byHand = () => void ((wentTo = undefined), going++);
         // (Tab too, from the file list as well: the focus it moves brings its file into view.)
-        const keys = (e: KeyboardEvent) => /^(Arrow(Up|Down)|Page(Up|Down)|Home|End| |Tab)$/.test(e.key) && byHand();
+        const keys = (e: KeyboardEvent) => (e.key === "Tab" || (scroller.contains(e.target as Node) && /^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key))) && byHand();
         const bar = (e: PointerEvent) => e.target === scroller && byHand();
         scroller.addEventListener("wheel", byHand, { passive: true });
         scroller.addEventListener("touchmove", byHand, { passive: true });
