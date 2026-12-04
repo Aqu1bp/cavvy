@@ -199,4 +199,10 @@ export const CASES: CardCase[] = [
         blocks: [edit("c1", "src/a.ts", 1, 1)],
         expect: undefined,
     },
+    {
+        name: "notes and nothing else (a path not captured, the snapshot complete): the note, with no head",
+        snapshotId: 119,
+        view: answer({ notes: ["Not captured: big.bin"] }),
+        expect: { title: "", review: false, notes: ["1 path not captured (Not captured: big.bin)"] },
+    },
 ];

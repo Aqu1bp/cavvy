@@ -35,6 +35,8 @@ function decided(c: CardCase): CardSummary {
             notes,
         });
     if (card.part === "none") return { title: card.head!.title, review: false, notes };
+    // Notes only: no head.
+    if (card.part === undefined) return { title: card.head?.title ?? "", review: false, notes };
     if (card.part === "worktree") {
         const one = card.places[0]!;
         const top = one.top ?? [];
