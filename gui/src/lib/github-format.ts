@@ -328,13 +328,69 @@ export function moveRow(at: number, n: number, key: "ArrowUp" | "ArrowDown" | "H
     return Math.max(0, Math.min(n - 1, at + (key === "ArrowDown" ? 1 : -1)));
 }
 
+/** A link to a pull request or an issue on github.com, with or without `https://`: its repository and number. */
+const ONE_URL = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+\/[^/\s]+)\/(?:pull|issues)\/(\d{1,9})(?:[/?#]\S*)?$/i;
+
 /** `#123`, `123`, or this repository's pull request or issue URL: its number. Another repository's URL is none. */
 export function numberIn(text: string, repo: string): number | undefined {
     const t = text.trim();
-    const plain = /^#?(\d{1,9})$/.exec(t);
-    if (plain) return Number(plain[1]);
-    const url = /^https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/(?:pull|issues)\/(\d{1,9})(?:[/?#].*)?$/i.exec(t);
-    return url && url[1]!.toLowerCase() === repo.toLowerCase() ? Number(url[2]) : undefined;
+    const url = ONE_URL.exec(t);
+    const n = Number(/^#?(\d{1,9})$/.exec(t)?.[1] ?? (url && url[1]!.toLowerCase() === repo.toLowerCase() ? url[2] : undefined));
+    // Numbers start at 1.
+    return n > 0 ? n : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Picking one from a list (components/github/PickNumber.tsx)
+
+const isLink = (t: string) => /^(?:https?:\/\/|(?:www\.)?github\.com\/)/i.test(t);
+
+/** The rows that match what's typed: every word in the title, or the number starting with the digits typed (`#12`: the number only). */
+export function pickMatches<T extends { number: number; title: string }>(rows: readonly T[], text: string): T[] {
+    const t = text.trim().toLowerCase();
+    if (!t) return [...rows];
+    const digits = /^#?(\d+)$/.exec(t)?.[1];
+    const words = t.startsWith("#") && digits !== undefined ? undefined : t.split(/\s+/);
+    return rows.filter((r) => (digits !== undefined && String(r.number).startsWith(digits)) || Boolean(words?.every((w) => r.title.toLowerCase().includes(w))));
+}
+
+/**
+ * GitHub's search for what's typed, among the open ones: each word, in the title. Quoted, so that nothing typed is
+ * read as a qualifier. Undefined when there's nothing to search for: nothing typed, a `#number`, a link.
+ */
+export function pickQuery(text: string): string | undefined {
+    const t = text.trim().slice(0, 200);
+    if (!t || /^#\d+$/.test(t) || isLink(t)) return undefined;
+    const words = t.replace(/["\\]/g, " ").split(/\s+/).filter(Boolean);
+    return words.length ? `is:open in:title ${words.map((w) => `"${w}"`).join(" ")}` : undefined;
+}
+
+export interface PickList<T> {
+    /** A number typed (or a link's) that isn't among the rows: offered by itself, first. */
+    direct?: number;
+    rows: T[];
+    /** Why what's typed can't be picked: a link to another repository, a link to neither a pull request nor an issue, `not` itself. */
+    note?: "elsewhere" | "link" | "itself";
+}
+
+/**
+ * What a picker offers for what's typed. `read` is the repository's open ones as far as they've been read, newest
+ * updated first; `found`, what GitHub's search added (older than those, so they follow). `not` (the issue being
+ * closed as a duplicate) is never offered. A number typed comes first: its row when it's among them, else by itself.
+ */
+export function pickList<T extends { number: number; title: string }>(o: { text: string; repo: string; read: readonly T[]; found?: readonly T[]; not?: number }): PickList<T> {
+    const t = o.text.trim();
+    const n = numberIn(t, o.repo);
+    const link = isLink(t);
+    if (link && n === undefined) return { rows: [], note: ONE_URL.test(t) ? "elsewhere" : "link" };
+    const matches = pickMatches(o.read, t);
+    const seen = new Set(matches.map((r) => r.number));
+    const rows = [...matches, ...(link ? [] : (o.found ?? []).filter((r) => !seen.has(r.number)))].filter((r) => r.number !== o.not);
+    if (n === undefined) return { rows };
+    // Its own number, typed in full: nothing to pick, rather than whichever other row happens to match it.
+    if (n === o.not) return { rows: [], note: "itself" };
+    const exact = rows.find((r) => r.number === n) ?? o.read.find((r) => r.number === n);
+    return exact ? { rows: [exact, ...rows.filter((r) => r !== exact)] } : { direct: n, rows };
 }
 
 /** "owner/name" of a pull request's or an issue's link: which of a folder's repositories it's in (a fork's, or its parent's). */

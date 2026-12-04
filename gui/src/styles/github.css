@@ -115,16 +115,94 @@
     font-size: calc(12.5 * var(--sp));
 }
 
-.gh-ask {
+/* ---------- picking one from a list (Open pull request…, Close as duplicate…) ---------- */
+
+.gh-pick-pane {
     display: flex;
-    align-items: flex-end;
+    flex-direction: column;
+    align-items: center;
     gap: calc(8 * var(--sp));
-    width: min(100%, calc(360 * var(--sp)));
-    text-align: left;
+    flex: 1;
+    min-height: 0;
+    padding: calc(28 * var(--sp)) calc(24 * var(--sp)) 0;
 }
 
-.gh-ask .field {
+.gh-pick-title,
+.gh-pick-pane .gh-pick {
+    width: min(100%, calc(560 * var(--sp)));
+}
+
+.gh-pick-title {
+    margin: 0;
+    color: var(--text-2);
+    font-size: calc(12 * var(--sp));
+    font-weight: 500;
+}
+
+.gh-pick {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.gh-pick-pane .gh-pick {
     flex: 1;
+}
+
+.gh-pick .gh-pick-box {
+    height: calc(34 * var(--sp));
+    padding: 0 calc(10 * var(--sp));
+    border: 0;
+    border-radius: var(--radius-m);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.gh-pick .gh-pick-box:focus-within {
+    box-shadow: inset 0 0 0 1px var(--focus), 0 0 0 3px color-mix(in srgb, var(--focus) 20%, transparent);
+}
+
+.gh-pick-rows {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: calc(8 * var(--sp)) 0 calc(10 * var(--sp));
+}
+
+/* In a dialog the list keeps its height: the buttons under it don't move as it's narrowed. */
+.gh-pick-dialog .gh-pick-rows {
+    flex: none;
+    height: min(calc(320 * var(--sp)), 50vh);
+    padding-bottom: 0;
+}
+
+/* One row is marked, the one Enter picks: the pointer moves the mark as the arrows do, and a pointer left resting
+   on another row marks nothing. */
+.gh-pick .gh-pick-row:hover {
+    background: none;
+}
+
+.gh-pick .gh-pick-row.sel {
+    background: var(--fill-2);
+}
+
+.gh-pick-row .gh-row-sub {
+    flex-wrap: nowrap;
+}
+
+.gh-pick-note {
+    margin: 0;
+    padding: calc(16 * var(--sp)) calc(8 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(12.5 * var(--sp));
+    line-height: 1.45;
+    text-align: center;
+}
+
+.gh-pick-failed {
+    color: var(--red);
 }
 
 /* ---------- the list ---------- */

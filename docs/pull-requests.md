@@ -12,7 +12,7 @@ Pull requests and issues live on one page, **GitHub**, for one project (a folder
 |---|---|
 | The sidebar's foot, the pull request icon beside Settings | The page for the project of the session on screen (Home's folder on Home), on the last list you looked at |
 | A project's ⋯ menu in the sidebar | **Pull requests** or **Issues** for that project |
-| The command palette | **Pull requests**, **Issues**, **Open pull request…** (`#123` or a URL), **New issue…** |
+| The command palette | **Pull requests**, **Issues**, **Open pull request…** ([picks one](#picking-one-from-a-list)), **New issue…** |
 | Home's worktree menu | **Pull requests**, **Issues**, beside **Work on a pull request…** |
 | Changes (Branch view): the pull request row | **Review** opens that pull request; **Open** still opens github.com |
 | The branch dialog's **Pull request #n** | That pull request |
@@ -58,6 +58,19 @@ The search box takes GitHub's syntax (`label:bug -author:app/dependabot`, `is:me
 A pull request's row: its number and title; author; branch into base, when the base isn't the default branch; draft; checks (✓, ✕, ●); review (Approved, Changes requested, Review required); a stack's place (**2 of 3**); labels; comment count; when it was updated. 50 rows a page; scrolling to the end reads the next. An issue's row: number, title, author, labels, assignees, linked pull requests, comments, updated.
 
 Lists are read when the page opens, when you pick a view or search, when you come back to the window after 30 seconds or more, after you do something on the page, and on **R**. Never on a timer. What was read last shows at once while the new read is under way.
+
+### Picking one from a list
+
+**Open pull request…** and an issue's **Close as duplicate…** don't ask for a number: they list the repository's open pull requests (or issues), newest updated first, each with its title, number, author and state. 20 rows, and 20 more as you scroll to the end.
+
+- Typing narrows the list by title (every word, any part of it) or by number. ↑ ↓ move, Enter or a click picks, Esc closes.
+- `#123`, `123` or a github.com link to one is offered by itself, first, as **Open #123** (**Close as duplicate of #123**): this is how a closed one is picked. From **Open pull request…** a number that's an issue opens the issue.
+- A link to another repository: **That isn't in owner/name.** A link to something else: **That link isn't a pull request or an issue.**
+- Nothing open: **No open pull requests**. Nothing matches: **No open pull requests match**. Not read: GitHub's reason in the list's place, with **Try again**; a number or a link can still be picked.
+- **Close as duplicate…** leaves out the issue being closed (its own number: **That's this issue.**), and picking closes it at once: **Closed #45** with **Undo**.
+- **Open pull request…** is there to type in from the page's first frame, before the repository is read. What's typed meanwhile is kept, and Enter pressed after it, before there's anything to pick, opens the first match once there is. Otherwise Enter picks the marked row, and only while it's in sight: **Close as duplicate…** never closes against a row you haven't seen.
+
+It reads the page's own **All open** list, once as it opens (what was read before shows meanwhile). GitHub is searched as you type only when the repository has more open ones than were read (over 50): the words typed, in open titles, a quarter of a second after typing rests, a point each. GitHub matches whole words, so one of those is found once its word is typed in full; found, it stays as the rows read do.
 
 | Case | What you see |
 |---|---|
@@ -196,7 +209,7 @@ While it's on screen, Cavvy looks each minute for a change (a light read: when i
 
 An issue shows its title, number, state (Open, Closed as completed, Closed as not planned, Duplicate), author, description, then comments and events, oldest first, with the same Markdown and **Edit** / **Delete** on your own. On the side: assignees, labels, milestone, and linked pull requests (those that close it, and those that mention it), each opening here.
 
-- **Comment** at the end. **Close** has a menu: **Close as completed**, **Close as not planned**, **Close as duplicate…** (asks which). Toast **Closed #45** with **Undo** (reopens). **Reopen** on a closed one.
+- **Comment** at the end. **Close** has a menu: **Close as completed**, **Close as not planned**, **Close as duplicate…** ([asks which](#picking-one-from-a-list)). Toast **Closed #45** with **Undo** (reopens). **Reopen** on a closed one.
 - **Label** and **Assign** as on a pull request.
 - Title and description are editable where you may.
 - **Work on it** starts a session on it: a worktree on a new branch, `<your branch prefix><number>-<a few words of the title>`, from the commit a new worktree starts from (`worktree.baseRef`), and a session there with `Issue #45: <title> (opened by @kim)` and its URL in the message box, for you to say what to do. The description isn't put there as your words: the agent reads it with `GetIssue`, which marks it as someone else's. A worktree already on that branch is opened as it is.

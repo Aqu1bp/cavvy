@@ -4,23 +4,25 @@
 // way out of it.
 
 import { createEffect, createSignal, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
+import type { GhPrSummary } from "@shared/protocol";
 import { ChevronDown, CircleDot, Check, GitPullRequest, Plus, RefreshCw, X } from "lucide-solid";
 import { Menu } from "../ui/Menu";
 import { CopyButton, Spinner } from "../ui/bits";
 import { isDesktop, openExternal, os } from "../../lib/platform";
-import { failureLine, numberIn, offlineLine, timeAt } from "../../lib/github-format";
+import { failureLine, offlineLine, timeAt } from "../../lib/github-format";
 import { actionOf, withShortcut } from "../../state/keybindings";
 import { prefs } from "../../state/prefs";
 import { app } from "../../state/app";
 import { githubPage, setRailOpen, setSettingsTab, settingsTab } from "../../state/ui";
-import { demo, enter, gh, leave, loadContext, pickRepo, rateLow, readOnly, repoRef, signIn } from "../../state/github";
+import { demo, enter, gh, leave, loadContext, pickRepo, rateLow, readOnly, repoRef, resolveNumber, signIn } from "../../state/github";
 import { Refused } from "./bits";
 import { Issue } from "./Issue";
 import { pageKeys } from "./keys";
 import { Lists } from "./Lists";
-import { arrive, back, close, go, left, openNumber, place } from "./nav";
+import { arrive, back, close, go, left, place } from "./nav";
 import { NewIssue } from "./NewIssue";
-import { PullRequest } from "./PullRequest";
+import { PickNumber, type PickItem } from "./PickNumber";
+import { PullRequest, StateIcon } from "./PullRequest";
 import "../../styles/github.css";
 
 /** What stops the page, in its place: the reason, and what to do about it. */
@@ -93,58 +95,47 @@ function Blocked() {
  * once it is, with what was typed meanwhile.
  */
 const [text, setText] = createSignal("");
-/** Enter came before the repository was known: it's opened once it is (by the box as drawn then). */
+/** Enter came before there was anything to pick: the first is opened once there is (by the box as drawn then). */
 const [waiting, setWaiting] = createSignal(false);
+/** A number typed is being looked up: a pull request or an issue. */
+const [opening, setOpening] = createSignal(false);
+/** Which lookup is the one waited on: one left behind opens nothing. */
+let lookups = 0;
+const forget = () => (lookups++, setText(""), setWaiting(false), setOpening(false));
 
-/** Open pull request…: `#123` or a link to one in this repository. */
-function AskNumber() {
-    const [failure, setFailure] = createSignal<string>();
-    const open = () => {
-        if (!gh.repo) return void setWaiting(true);
-        setWaiting(false);
-        const n = numberIn(text(), gh.repo);
-        if (n === undefined) return void setFailure(/github\.com/i.test(text()) ? `That isn't in ${gh.repo}.` : "Enter a number or a link.");
-        setText("");
-        openNumber(n);
+/** Open pull request…: the open ones to pick from; `#123` or a link opens any other, and an issue too. */
+function OpenPicker() {
+    const open = async (n: number, item?: PickItem) => {
+        if (item) return void (forget(), go({ kind: "pr", number: n }));
+        // Typed, not picked from the list: GitHub says which it is.
+        const repo = gh.repo;
+        const mine = ++lookups;
+        setOpening(true);
+        const kind = await resolveNumber(n).catch(() => undefined);
+        // Left meanwhile (Esc, another page): it isn't opened after all.
+        if (mine !== lookups) return;
+        setOpening(false);
+        if (kind && gh.repo === repo && place()?.ask) (forget(), go({ kind, number: n }));
     };
-    createEffect(() => waiting() && gh.repo && untrack(open));
-    // The keys are the box's from the moment it's drawn: at once (drawn again as the lists come in, it takes over
-    // from the one before it with no key between them), and again a frame later, after whatever opened it (the
-    // palette) has given the focus back to where it was.
-    let input: HTMLInputElement | undefined;
-    onMount(() => {
-        const take = () => {
-            if (!input?.isConnected || document.activeElement === input) return;
-            input.focus({ preventScroll: true });
-            input.setSelectionRange(input.value.length, input.value.length);
-        };
-        take();
-        requestAnimationFrame(take);
-    });
     // Left without opening one: the next time starts empty. (Drawn again as the repository's lists come in, it doesn't.)
-    onCleanup(() => place()?.ask || (setText(""), setWaiting(false)));
+    onCleanup(() => place()?.ask || forget());
     return (
-        <div class="blank gh-detail-blank">
-            <form class="gh-ask" onSubmit={(e) => (e.preventDefault(), open())}>
-                <label class="field">
-                    <span class="field-label">Open pull request</span>
-                    <input
-                        class="input"
-                        ref={input}
-                        value={text()}
-                        placeholder="#123 or a link"
-                        spellcheck={false}
-                        onInput={(e) => (setText(e.currentTarget.value), setFailure(undefined), setWaiting(false))}
-                    />
-                </label>
-                <button type="submit" class="btn btn-primary" disabled={!text().trim()} aria-busy={waiting()}>
-                    <Show when={waiting()}>
-                        <Spinner size={12} />
-                    </Show>
-                    Open
-                </button>
-            </form>
-            <Refused message={failure()} />
+        <div class="gh-pick-pane">
+            <h2 class="gh-pick-title">Open pull request</h2>
+            <PickNumber
+                kind="pr"
+                label="Open pull request"
+                text={text}
+                setText={(t) => (setWaiting(false), setText(t))}
+                waiting={waiting}
+                setWaiting={setWaiting}
+                byNumber={(n) => `Open #${n}`}
+                icon={(pr) => <StateIcon state={(pr as GhPrSummary).state} size={14} />}
+                onPick={(n, item) => void open(n, item)}
+                busy={opening()}
+                onEscape={back}
+                onPage
+            />
         </div>
     );
 }
@@ -162,8 +153,7 @@ export function GitHubPage(p: { rail: () => JSX.Element }) {
         leave();
         left();
         // (What was being typed in Open pull request…, and an Enter still waiting, go with the page.)
-        setText("");
-        setWaiting(false);
+        forget();
     });
     return (
         <Show when={place()}>
@@ -262,7 +252,7 @@ function Page(p: { rail: () => JSX.Element }) {
         });
     });
 
-    const refresh = () => (gh.block || !gh.ctx ? void loadContext().catch(() => undefined) : pageKeys.r?.());
+    const refresh = () => (gh.block || !gh.ctx ? void loadContext().catch(() => undefined) : (pageKeys.r?.(), pageKeys.pick?.()));
     /** The offline banner's Try again: everything on screen, the list beside an open one too. */
     const again = () => {
         refresh();
@@ -339,8 +329,8 @@ function Page(p: { rail: () => JSX.Element }) {
                 <Show
                     when={gh.ctx}
                     fallback={
-                        // Asked for one by its number: the box is there at once, to type in while the repository is read.
-                        <Show when={!(gh.ctxLoading && at().ask)} fallback={<AskNumber />}>
+                        // Open pull request…: the box is there at once, to type in while the repository is read.
+                        <Show when={!(gh.ctxLoading && at().ask)} fallback={<OpenPicker />}>
                         <div class="blank selectable gh-blocked" role={gh.ctxLoading ? undefined : "alert"}>
                             <Show when={!gh.ctxLoading} fallback={<Spinner size={16} class="blank-spinner" />}>
                                 {/* Nothing was read: why, in the lists' place. */}
@@ -378,7 +368,7 @@ function Page(p: { rail: () => JSX.Element }) {
                                 <div class="gh-detail">
                                     <Switch fallback={<div class="blank gh-detail-blank"><p class="blank-title">{kind() === "pr" ? "Pick a pull request" : "Pick an issue"}</p></div>}>
                                         <Match when={at().ask}>
-                                            <AskNumber />
+                                            <OpenPicker />
                                         </Match>
                                         <Match when={at().create && !readOnly()}>
                                             <NewIssue />

@@ -13,12 +13,14 @@ import type {
     GhIssueAction,
     GhIssueDetail,
     GhIssueForms,
+    GhIssueListPage,
     GhIssueSummary,
     GhNewIssue,
     GhPrAction,
     GhPrCommit,
     GhPrDetail,
     GhPrDiff,
+    GhPrListPage,
     GhPrSummary,
     GhRate,
     GhSavedView,
@@ -404,6 +406,23 @@ export async function loadList(kind: Kind, query: string, o: { more?: boolean; v
         // rows' own while there are none to show.
         const search = f.code === "invalid" || f.code === "gh";
         setGh("lists", key, (s) => ({ ...(s ?? { query: q, items: [] }), loading: false, paging: false, error: search ? f : s?.error, failed: search ? undefined : f }));
+    }
+}
+
+/** How many rows a picker's search reads at a time. */
+export const PICK_STEP = 20;
+
+/**
+ * A search for a picker (components/github/PickNumber.tsx): a page of what matches, not kept with the lists.
+ * Undefined when the page has moved on to another folder meanwhile.
+ */
+export async function findRows(kind: Kind, query: string, after?: string): Promise<GhPrListPage | GhIssueListPage | undefined> {
+    if (!gh.repo) return undefined;
+    try {
+        return await call(kind === "pr" ? "github.prs" : "github.issues", { ...repoParam(), query, limit: PICK_STEP, ...(after ? { after } : {}) });
+    } catch (e) {
+        if (e instanceof Gone) return undefined;
+        throw e;
     }
 }
 
