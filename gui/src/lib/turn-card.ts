@@ -52,24 +52,26 @@ export function folderEdits(turn: Turn, cwd: string, ok: TurnAnswer | undefined,
 }
 
 /**
- * The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
- * the repository): then those edits.
+ * The snapshot was read and found nothing where the turn's edits wrote, and may not have read them (a file Git
+ * ignores): they're shown from the edits themselves, with no view of them to review, so a file opens in the editor.
+ * Where it read them all (editsSeen), nothing is what they left: an edit and its undo.
  */
-export function showsSnapshot(ok: TurnAnswer | undefined, edits: readonly Changed[]): boolean {
-    return !!ok?.snapshotAvailable && !(ok.files.length === 0 && !ok.more && edits.length > 0);
+export function showsEditsOnly(ok: TurnAnswer | undefined, edits: readonly Changed[]): boolean {
+    return !!ok?.snapshotAvailable && !ok.files.length && !ok.more && edits.length > 0 && !ok.editsSeen;
 }
 
-/** The files the card lists for its own folder. */
-export function cardFiles(ok: TurnAnswer | undefined, edits: Changed[]): CardFile[] {
-    return showsSnapshot(ok, edits) ? ok!.files : edits;
+/** The snapshot's files, unless only the edits can say what the turn did. */
+export function showsSnapshot(ok: TurnAnswer | undefined, edits: readonly Changed[]): boolean {
+    return !!ok?.snapshotAvailable && !showsEditsOnly(ok, edits);
 }
 
 /**
- * The snapshot was read and found nothing of the turn's edits (they're where Git doesn't look): they're shown from
- * the edits themselves, with no view of them to review, so a file opens in the editor.
+ * The files the card lists for its own folder. `answered`: the server's answer for the turn is in (an error counts).
+ * None until it is: drawn from the edits first, the card would come and go for an edit and its undo, and change its
+ * counts for the rest. A turn with no snapshot (ids start at 1), or an error for answer: the edits.
  */
-export function showsEditsOnly(ok: TurnAnswer | undefined, edits: readonly Changed[]): boolean {
-    return !!ok?.snapshotAvailable && !showsSnapshot(ok, edits);
+export function cardFiles(ok: TurnAnswer | undefined, edits: Changed[], answered: boolean, snapshotId: number | undefined): CardFile[] {
+    return showsSnapshot(ok, edits) ? ok!.files : answered || !snapshotId ? edits : [];
 }
 
 export function filesTotal(files: readonly CardFile[]): { added: number; removed: number } {
@@ -165,7 +167,7 @@ export function turnCard(o: { turn: Turn; cwd: string; answer?: TurnAnswer; home
     const ok = goodAnswer(o.answer, o.turn.snapshotId);
     const edits = folderEdits(o.turn, o.cwd, ok, o.home);
     const snapshot = showsSnapshot(ok, edits);
-    const files = cardFiles(ok, edits);
+    const files = cardFiles(ok, edits, o.answer !== undefined, o.turn.snapshotId);
     const places = cardPlaces(ok);
     const own = ownPlace(files, ok, snapshot);
     const setAside = ok?.setAside;

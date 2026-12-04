@@ -67,7 +67,7 @@ export const CASES: CardCase[] = [
         clicks: ["review(-, turn, 101)", "review(src/gen.ts, turn, 101)", "editor(src/gen.ts)"],
     },
     {
-        name: "an edit then its undo (the snapshot found nothing): the edits' sum, opened in the editor",
+        name: "an edit then its undo, from a server that doesn't say what its snapshot read: the edits' sum, opened in the editor",
         snapshotId: 102,
         blocks: [edit("c1", "src/a.ts", 1, 1), edit("c2", "src/a.ts", 1, 1)],
         view: answer(),
@@ -184,6 +184,19 @@ export const CASES: CardCase[] = [
         snapshotId: 116,
         blocks: [bash("c1", "ls")],
         view: { error: "git failed", repo: true, files: [] } as never,
+        expect: undefined,
+    },
+    {
+        name: "an edit then its undo, the snapshot having read the file: no card",
+        snapshotId: 117,
+        blocks: [edit("c1", "src/a.ts", 1, 1), edit("c2", "src/a.ts", 1, 1)],
+        view: answer({ editsSeen: true }),
+        expect: undefined,
+    },
+    {
+        name: "the turn's edits before the server has answered: no card yet",
+        snapshotId: 118,
+        blocks: [edit("c1", "src/a.ts", 1, 1)],
         expect: undefined,
     },
 ];

@@ -390,9 +390,9 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const ok = () => goodAnswer(recorded(), p.turn.snapshotId);
     // What the card shows is decided in lib/turn-card.ts, as any front end decides it.
     const edits = createMemo(() => folderEdits(p.turn, p.cwd, ok(), app.hello?.homeDir));
-    const snapshotDiff = () => showsSnapshot(ok(), edits());
-    const files = (): CardFile[] => cardFiles(ok(), edits());
     const editsOnly = () => showsEditsOnly(ok(), edits());
+    const snapshotDiff = () => showsSnapshot(ok(), edits());
+    const files = (): CardFile[] => cardFiles(ok(), edits(), recorded() !== undefined, p.turn.snapshotId);
     const openFile = (f: CardFile) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
     const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
     const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));

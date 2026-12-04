@@ -15,7 +15,8 @@ let answer: CardCase["view"];
 const opened: string[] = [];
 const arg = (a: unknown) => (a === undefined ? "-" : String(a));
 const said = (what: string) => (...args: unknown[]) => void opened.push(`${what}(${args.map(arg).join(", ").replace(/(, -)+$/, "")})`);
-const fetchGitChanges = async (...args: unknown[]) => ({ turnId: args[4], ...answer });
+// No answer for the case: the call waits, as one still on its way does.
+const fetchGitChanges = (...args: unknown[]) => (answer ? Promise.resolve({ turnId: args[4], ...answer }) : new Promise(() => {}));
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
     RenderBoundary: boundary(), fetchGitChanges, plural, basename, tildify,

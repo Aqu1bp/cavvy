@@ -1875,6 +1875,12 @@ export interface GitChangesInfo extends ChangesInfo {
     turnId?: number;
     /** Both snapshot trees were available for comparison; an empty diff is authoritative. */
     snapshotAvailable?: boolean;
+    /**
+     * A turn's: every file its edit tools wrote in the folder is one its snapshot reads, so `files` has what they did,
+     * and none listed means they left nothing changed (an edit and its undo). Unset: some may be where Git doesn't look
+     * (ignored), or it isn't known (an older server, a turn recorded before).
+     */
+    editsSeen?: true;
     incomplete?: boolean;
     notes?: string[];
     /** Short disclosure when external Git history (merges, pulls, rebases, branch switches, resets) was excluded. */
@@ -3152,6 +3158,12 @@ export interface Methods {
     "app.update.check": { params: { maxAgeMs?: number }; result: AppUpdateInfo };
     /** Build and install main (scripts/update-desktop.ts), then restart the app. It runs on its own: progress comes as app.update events. */
     "app.update.start": { params: Record<string, never>; result: AppUpdateInfo };
+    /**
+     * Something went wrong in the window's own code, in a browser: kept in this server's problems log
+     * (src/util/problems.ts). The desktop app's window tells the app instead, which keeps it without a server.
+     * `message`: what, and on the lines after it where it was thrown, when `stack` doesn't say.
+     */
+    "problem.report": { params: { message: string; stack?: string; session?: string }; result: null };
     /**
      * The session's folder's MCP servers, read again from settings and
      * .mcp.json (so what the terminal's /mcp did shows), each with what it
