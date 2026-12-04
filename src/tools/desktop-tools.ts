@@ -55,7 +55,6 @@ export function desktopAvailable(settings: Settings): boolean {
 interface ControlInput {
     action: (typeof CONTROLS)[number];
     app?: string;
-    front?: boolean;
 }
 
 export const DesktopControlTool: Tool<ControlInput> = {
@@ -65,13 +64,12 @@ export const DesktopControlTool: Tool<ControlInput> = {
     description: `The user's Mac apps, which you can use only once the user says so, each for this session. action:
 - list: the apps running, and which you may use.
 - request_access: ask the user for an app by name (app). Terminals, password managers and Cavvy are never offered.
-- open: start an app you may use. It stays behind what the user is doing unless front is true.`,
+- open: start an app you may use. It stays behind what the user is doing.`,
     parameters: {
         type: "object",
         properties: {
             action: { type: "string", enum: [...CONTROLS] },
             app: { type: "string", description: "request_access, open: the app's name, like Notes" },
-            front: { type: "boolean", description: "open: also bring it to the front" },
         },
         required: ["action"],
     },
@@ -103,7 +101,7 @@ export const DesktopControlTool: Tool<ControlInput> = {
                 case "request_access":
                     return done(await s.grant(input.app!));
                 case "open":
-                    return done(await s.open(input.app!, ctx.signal, { front: input.front === true }));
+                    return done(await s.open(input.app!, ctx.signal));
             }
         }),
 };
@@ -168,7 +166,7 @@ export const DesktopActTool: Tool<ActInput> = {
 - menu: lists what's in a menu, by path like "File > Export" (no path: the menus), without opening it.
 - choose: the menu command at path, like "File > Export > PDF". The surest way to use an app's commands.
 - wait: for text to show (timeoutMs, default 10000); with no text, for the app to be still.
-Returns the app once it's still, as a new outline. If an action changed nothing, repeat it with front true: the app comes to the front and the user's own pointer and keyboard are used, which interrupts them.`,
+Returns the app once it's still, as a new outline. Never bring an app to the front yourself. Only when a result says nothing in the app changed may that action be repeated with front true, which takes the user's pointer and keyboard.`,
     parameters: {
         type: "object",
         properties: {
@@ -188,7 +186,7 @@ Returns the app once it's still, as a new outline. If an action changed nothing,
             path: { type: "string", description: "menu, choose: the menu, then what's in it, like File > Save" },
             timeoutMs: { type: "integer", description: "wait: how long to wait (at most 60000)" },
             app: { type: "string", description: "Which app you may use (default: the one you last read or used)" },
-            front: { type: "boolean", description: "Bring the app to the front and use the real pointer and keyboard" },
+            front: { type: "boolean", description: "Last resort, refused unless the same action just changed nothing: takes the user's pointer and keyboard" },
         },
         required: ["action"],
     },
@@ -224,7 +222,8 @@ Returns the app once it's still, as a new outline. If an action changed nothing,
         // What it does to what, as one would say it ('Click button "Bold" (e12) in TextEdit'): it heads the prompt.
         const s = desktopOf(ctx);
         const app = s.appName(input.app);
-        const where = app ? ` in ${app}` : "";
+        // In front is the person's to know before they say yes: it takes their pointer and keyboard.
+        const where = `${app ? ` in ${app}` : ""}${input.front === true ? ", in front" : ""}`;
         const named = (ref: string) => {
             const what = s.refName(ref);
             return what ? `${what} (${ref})` : ref;
@@ -350,4 +349,4 @@ export function servedDesktopTool(server: string | undefined, toolName: unknown)
 
 export const DESKTOP_INSTRUCTIONS = `# Mac apps (cavvy)
 
-This is computer use on this Mac. When the user asks for computer use, or for something done in an app, use these tools, not another computer-use skill or app. desktop_control, desktop_snapshot, desktop_act and desktop_screenshot use apps on the user's Mac, each only once the user says so: ask with desktop_control action=request_access app=<name>, start it with action=open if it isn't running, and read it with desktop_snapshot: its refs (e12) name elements for desktop_act. You work in the background, with a pointer of your own: the app needn't be in front, and the user goes on using their Mac. Use an app's commands with desktop_act action=choose path="File > Save" (action=menu lists a menu), and take a screenshot only when how it looks matters.`;
+This is computer use on this Mac. When the user asks for computer use, or for something done in an app, use these tools, not another computer-use skill or app. desktop_control, desktop_snapshot, desktop_act and desktop_screenshot use apps on the user's Mac, each only once the user says so: ask with desktop_control action=request_access app=<name>, start it with action=open if it isn't running, and read it with desktop_snapshot: its refs (e12) name elements for desktop_act. You work in the background, with a pointer of your own: the app needn't be in front, and the user goes on using their Mac. Never drive an app with osascript, AppleScript, open or another shell command: those take the user's screen and keyboard. Use an app's commands with desktop_act action=choose path="File > Save" (action=menu lists a menu), and take a screenshot only when how it looks matters.`;

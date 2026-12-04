@@ -162,6 +162,8 @@ afterEach(() => {
 });
 
 const session = () => new DesktopSession({ settleMs: 0 });
+/** As after an action in the background that left TextEdit as it was: the next action there may be in front. */
+const allowFront = (s: InstanceType<typeof DesktopSession>) => (s as any).stuck.add("com.apple.textedit");
 const ctxWith = (s = session(), signal = new AbortController().signal) => ({ state: { cwd: W, projectRoot: W, desktop: s }, settings: { desktop: { enabled: true } }, signal }) as any;
 
 // ---------------------------------------------------------------------------
@@ -353,6 +355,7 @@ describe("what reaches the Mac", () => {
         const typed = await DesktopActTool.run({ action: "type", text: " there" }, ctxWith(s));
         expect(typed.content).toStartWith('Typed " there".\n\nApps you may use: TextEdit.');
         // In front the person saw it happen: nothing is said.
+        allowFront(s);
         expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).content).toStartWith("Clicked 20,20.\n\nApps");
     });
 
@@ -374,9 +377,29 @@ describe("what reaches the Mac", () => {
         expect(r.content).toStartWith("Stopped: the user is using this app, so the action is unfinished. Take a new snapshot before going on. (2 characters were typed.)");
     });
 
+    test("front is never a first resort: refused until an action in the background went nowhere, then good for one action", async () => {
+        const s = new DesktopSession({ settleMs: 700 });
+        await s.grant("TextEdit");
+        const refused = await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s));
+        expect(refused).toMatchObject({ isError: true, content: "Not done: front takes the user's pointer and keyboard, so it's only for an action that changed nothing in the background. Do it without front first." });
+        expect(helper.sent("click")).toHaveLength(0);
+        expect(helper.sent("open")).toHaveLength(0);
+        // In the background it changes nothing: now it may go in front, once.
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s))).content).toContain("Nothing in the app changed.");
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).content).toStartWith("Clicked 20,20.");
+        expect(helper.sent("click").at(-1)).toMatchObject({ front: true });
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).isError).toBe(true);
+        // The person is told before they say yes that it's in front; opening an app never brings it there.
+        expect(await DesktopActTool.preview!({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).toEqual({ summary: "Click at 20,20 in TextEdit, in front" });
+        expect(Object.keys((DesktopControlTool.parameters as any).properties)).toEqual(["action", "app"]);
+        await DesktopControlTool.run({ action: "open", app: "TextEdit", front: true } as any, ctxWith(s));
+        expect(helper.sent("open").at(-1)!.front).toBeUndefined();
+    });
+
     test("front: the app is brought forward first, and the real pointer and keyboard are used", async () => {
         const s = await granted("TextEdit");
         helper.front = 400;
+        allowFront(s);
         await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s));
         expect(helper.sent("open")).toEqual([expect.objectContaining({ bundleId: "com.apple.TextEdit", front: true })]);
         const click = helper.sent("click")[0]!;
@@ -384,6 +407,7 @@ describe("what reaches the Mac", () => {
         expect(click.pid).toBeUndefined();
         // Already in front: not opened again.
         helper.front = 100;
+        allowFront(s);
         await DesktopActTool.run({ action: "press", key: "Enter", front: true }, ctxWith(s));
         expect(helper.sent("open")).toHaveLength(1);
         expect(helper.sent("press")[0]).toMatchObject({ front: true, key: "enter" });
@@ -392,6 +416,7 @@ describe("what reaches the Mac", () => {
     test("when the user uses the Mac during an action in front, it stops and says so, with the app as it is", async () => {
         const s = await granted("TextEdit");
         helper.answers.type = { error: "Stopped: the user used the Mac.", code: "human:3" };
+        allowFront(s);
         const r = await DesktopActTool.run({ action: "type", text: "hello world", front: true }, ctxWith(s));
         expect(r.isError).toBe(true);
         expect(r.content).toStartWith("Stopped: the user used the mouse or keyboard while this action had them (front), so it's unfinished. Take a new snapshot before going on. (3 characters were typed.)");
@@ -503,6 +528,7 @@ describe("what reaches the Mac", () => {
             ac.abort();
             return {};
         };
+        allowFront(s);
         const r = await DesktopActTool.run({ action: "type", text: "hello", clear: true, submit: true, front: true }, ctxWith(s, ac.signal));
         expect(r.content).toBe("Interrupted by user");
         expect(helper.sent("press")).toHaveLength(1);
@@ -511,6 +537,7 @@ describe("what reaches the Mac", () => {
 
     test("each action's commands carry a token of its own; a stop with a count is still a stop", async () => {
         const s = await granted("TextEdit");
+        allowFront(s);
         await DesktopActTool.run({ action: "type", text: "a", clear: true, front: true }, ctxWith(s));
         const tokens = new Set([...helper.sent("press"), ...helper.sent("type")].map((c) => c.token));
         expect(tokens.size).toBe(1);
@@ -523,6 +550,7 @@ describe("what reaches the Mac", () => {
     test("a refusal partway through typing says how much went; one that can't watch says what to check", async () => {
         const s = await granted("TextEdit");
         helper.answers.type = { error: "Not done: an app you may use isn't in front, so keys would go elsewhere.", code: "front:3" };
+        allowFront(s);
         expect((await DesktopActTool.run({ action: "type", text: "hello", front: true }, ctxWith(s))).content).toBe("Not done: an app you may use isn't in front, so keys would go elsewhere. (3 characters were typed.)");
         helper.answers.click = { error: "Not done: Cavvy Desktop Control can't watch for the user's mouse and keyboard, so it won't act.", code: "watch" };
         expect((await DesktopActTool.run({ action: "click", x: 1, y: 1 }, ctxWith(s))).content).toBe(`Not done: Cavvy Desktop Control can't watch for the user's mouse and keyboard, so it won't act. ${WATCH_LINE}`);
@@ -558,6 +586,7 @@ describe("what reaches the Mac", () => {
         expect(helper.sent("type").at(-1)).toMatchObject({ pid: 100, node: 3, text: "x", clear: true });
         expect(helper.sent("press")).toHaveLength(0);
         memo = /textfield "Memo"[^\n]*\[(e\d+)\]/.exec(await s.snapshot())![1]!;
+        allowFront(s);
         await DesktopActTool.run({ action: "type", ref: memo, text: "x", clear: true, front: true }, ctxWith(s));
         expect(helper.sent("press").map((c) => c.key)).toEqual(["a", "backspace"]);
     });

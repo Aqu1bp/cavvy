@@ -48,6 +48,8 @@ const STOPPED_BACKGROUND = "Stopped: the user is using this app, so the action i
 const UNSURE = " The app didn't confirm it: it may be showing a dialog.";
 /** After an action in the background that left the app as it was. */
 const UNCHANGED = "Nothing in the app changed. If it should have, repeat the action with front true.";
+/** `front` asked for with nothing tried in the background first: it would take the person's pointer and keyboard for nothing. */
+const FRONT_FIRST = "Not done: front takes the user's pointer and keyboard, so it's only for an action that changed nothing in the background. Do it without front first.";
 
 // ---------------------------------------------------------------------------
 // The helper, shared.
@@ -340,6 +342,8 @@ export class DesktopSession {
     private found = new Map<string, { app?: AppInfo; error?: string; at: number }>();
     /** The app last read or used, by bundle id: where an action goes that names none. */
     private current?: string;
+    /** Apps (by bundle id) where an action in the background just went nowhere: the next action there may be in front. */
+    private stuck = new Set<string>();
 
     /** How this session asks the person for macOS's grants: set by the tool call under way (desktopOf). */
     private asker: SessionAsker = {};
@@ -568,6 +572,10 @@ export class DesktopSession {
                 const app = this.pick(r, where?.app);
                 pid = app.pid;
                 front = where?.front === true;
+                // In front only once the background has been tried there and went nowhere: never as a first resort.
+                const id = app.bundleId.toLowerCase();
+                if (front && !this.stuck.has(id)) throw new DesktopError(FRONT_FIRST);
+                this.stuck.delete(id);
                 // In front, the app is brought there first: the real pointer and keys go to what's in front.
                 if (front && r.front !== app.pid) await call(h, { op: "open", bundleId: app.bundleId, front: true, token }, 30_000);
                 const send = (command: Record<string, unknown>, timeoutMs?: number) => {
@@ -595,6 +603,8 @@ export class DesktopSession {
                     throw new DesktopError(`${front ? STOPPED : STOPPED_BACKGROUND}${typed}${screen ? `\n\n${screen}` : ""}`, "human");
                 }
                 if (kind === "watch") throw new DesktopError(`${(e as Error).message} ${WATCH_LINE}`, kind);
+                // Nothing in the app takes it in the background: in front may.
+                if (kind === "nofield" && this.current) this.stuck.add(this.current.toLowerCase());
                 if (typed) throw new DesktopError(`${(e as Error).message}${typed}`, kind);
                 throw e;
             } finally {
@@ -604,6 +614,8 @@ export class DesktopSession {
             // In the background an action can go nowhere (an app that takes events only in front): said, so the agent
             // doesn't go on as if it had.
             const same = !front && before !== undefined && read !== undefined && sameKeys(stripRead(read.reply.tree ?? null)) === before;
+            const acted = read?.app.bundleId ?? this.current;
+            if (same && acted) this.stuck.add(acted.toLowerCase());
             const screen = await this.look(h, undefined, read).catch((e) => `The app couldn't be read: ${(e as Error).message}`);
             return `${done}${same ? `\n${UNCHANGED}` : ""}\n\n${screen}`;
         }, this.asker);
