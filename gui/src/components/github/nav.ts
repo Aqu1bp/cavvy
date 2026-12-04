@@ -21,6 +21,12 @@ let lastKind: Kind = "pr";
  * there. Undefined when that isn't known (a reload brought the box back): Esc goes to the list.
  */
 let askedFrom: Place | "out" | undefined;
+const [kept, setKept] = createSignal<Place>();
+/**
+ * The pull request, issue or New issue that Open pull request… was asked for over, in the same folder: it stays as it
+ * is under the box (its tab, where it's scrolled to, what's being written in it), for Esc to come back to.
+ */
+export const under = () => (at()?.ask ? kept() : undefined);
 
 /**
  * What was asked for, as a place. The folder: the one named; else the one the page is on already; else the
@@ -58,13 +64,16 @@ export function arrive(ask: GithubPlace | undefined) {
         return void setGithubPage(undefined);
     }
     const was = at();
-    let kept = false;
+    let stored = false;
     try {
-        kept = sessionStorage.getItem(GITHUB_KEY) !== null;
+        stored = sessionStorage.getItem(GITHUB_KEY) !== null;
         sessionStorage.setItem(GITHUB_KEY, JSON.stringify(next));
     } catch { /* private mode: not kept over a reload */ }
     // (With no place and one kept, the page is coming back after a reload: where it was asked from is gone.)
-    if (next.ask && !was?.ask) askedFrom = was ?? (kept ? undefined : "out");
+    if (next.ask && !was?.ask) {
+        askedFrom = was ?? (stored ? undefined : "out");
+        setKept(was && (was.number !== undefined || was.create) && was.cwd === next.cwd && was.sessionId === next.sessionId && was.repo === next.repo ? was : undefined);
+    }
     lastKind = next.kind;
     setAt(next);
 }

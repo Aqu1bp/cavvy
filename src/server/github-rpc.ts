@@ -117,6 +117,7 @@ export async function githubRpc(host: GithubRpcHost, client: unknown, method: Me
                     full: p.full === true || undefined,
                     lines: optInt(p.lines, "lines", 0),
                     ignoreWhitespace: p.ignoreWhitespace === true || undefined,
+                    whole: p.whole === true || undefined,
                 });
             case "github.prWatch": {
                 const t = target();

@@ -159,6 +159,16 @@ function withViewed(files: GitFileDiff[], info: PrFilesInfo): GhPrFile[] {
     return files.map((f) => ({ ...f, viewed: info.viewed.get(f.path) ?? (f.from ? info.viewed.get(f.from) : undefined) ?? "unviewed" }));
 }
 
+/**
+ * How much of one file's diff is made (GhDiffOptions.whole): all of it for a file asked for by itself. In a list cut
+ * to `lines`, a file with more than that is left for its own request whatever it has (cut, below), so one line past
+ * the budget says as much as all of them, without making tens of thousands of lines to throw away.
+ */
+export function fileLines(o: Pick<GhDiffOptions, "whole" | "path" | "lines">): number | undefined {
+    if (!o.whole) return undefined;
+    return o.path !== undefined || o.lines === undefined ? Number.MAX_SAFE_INTEGER : o.lines + 1;
+}
+
 function cut(files: GitFileDiff[], o: GhDiffOptions): GitFileDiff[] {
     if (o.lines === undefined || o.path !== undefined) return files;
     return replyLines({ repo: true, scope: "commit", files, added: 0, removed: 0, tracked: true, bases: [], more: 0 } as GitChangesInfo, { lines: o.lines }).files;
@@ -189,7 +199,7 @@ async function localDiff(t: GhTarget, number: number, o: GhDiffOptions, info: Pr
         base = from;
     }
     const to = range.kind === "commit" ? range.sha : o.head;
-    const r = await gitRangeChanges(t.cwd, { from, to, path: o.path }, { ignoreWhitespace: o.ignoreWhitespace, full: o.full });
+    const r = await gitRangeChanges(t.cwd, { from, to, path: o.path }, { ignoreWhitespace: o.ignoreWhitespace, full: o.full, maxLines: fileLines(o) });
     const files = cut(r.files, o);
     return {
         repo: t.repo,

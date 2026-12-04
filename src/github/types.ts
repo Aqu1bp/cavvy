@@ -771,6 +771,12 @@ export interface GhDiffOptions {
     /** At most this many diff lines; files past them come `deferred`. */
     lines?: number;
     ignoreWhitespace?: boolean;
+    /**
+     * Each file's diff whole, however long (Files draws it a part at a time, and asks before drawing a very large
+     * one). Unset, a file's diff stops at the review pane's lines and says `truncated`. Git's diff only: GitHub's
+     * copy sends what GitHub does.
+     */
+    whole?: boolean;
 }
 
 /** A failure from GitHubApi. */

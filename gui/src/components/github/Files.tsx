@@ -249,7 +249,7 @@ export function Files(p: {
             const of = JSON.stringify([a.head, a.base, a.range, a.ws]);
             const asked = { head: a.head, base: a.base, all: a.range.kind === "all", range: a.range, ws: a.ws, at: ++turn };
             try {
-                return { of, asked, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
+                return { of, asked, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, whole: true, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
             } catch (e) {
                 const error = failureOf(e);
                 // The version you last reviewed can't be had any more (a force push since): the item greys.
@@ -772,7 +772,7 @@ export function Files(p: {
             // Of the diff its card is of (the one drawn: its version, its range, its whitespace view), not one
             // chosen since and still being read: its lines are numbered as the rest of the card's.
             const of = got.latest?.asked;
-            const r = await prDiff(view.number, { head: drawnHead(), range: of?.range ?? range(), path: f.path, ...(full ? { full: true } : {}), ...((of ? of.ws : prefs.reviewIgnoreWhitespace) ? { ignoreWhitespace: true } : {}) });
+            const r = await prDiff(view.number, { head: drawnHead(), range: of?.range ?? range(), path: f.path, whole: true, ...(full ? { full: true } : {}), ...((of ? of.ws : prefs.reviewIgnoreWhitespace) ? { ignoreWhitespace: true } : {}) });
             const one = r.files[0];
             return { file: one && !one.deferred ? one : undefined, error: one ? "Couldn't load this diff." : "No longer changed. Read the diff again." };
         } catch (e) {

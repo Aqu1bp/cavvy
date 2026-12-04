@@ -3037,7 +3037,7 @@ export interface Methods {
      * The pull request's diff at `head` (stale if it can't be had). As session.gitChanges: `lines` caps the reply
      * (later files come `deferred`), `path` is one file, `full` that file with every line as context.
      */
-    "github.prDiff": { params: GhWhere & { number: number; head: string; range?: GhDiffRange; path?: string; full?: boolean; lines?: number; ignoreWhitespace?: boolean }; result: GhPrDiff };
+    "github.prDiff": { params: GhWhere & { number: number; head: string; range?: GhDiffRange; path?: string; full?: boolean; lines?: number; ignoreWhitespace?: boolean; whole?: boolean }; result: GhPrDiff };
     /**
      * While a window shows the pull request (`on`), `github.pr` events bring it up to date: a light read each minute,
      * and the whole pull request again when that shows a change. Off when it's hidden or left.
