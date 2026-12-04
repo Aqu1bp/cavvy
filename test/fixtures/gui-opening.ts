@@ -18,7 +18,7 @@ class ServerSocket extends Socket {
         super.send(raw);
         const { id, method, params } = JSON.parse(raw);
         if (method !== "session.open") {
-            const result = method === "hello" ? {} : method === "settings.get" ? {} : [];
+            const result = method === "hello" ? {} : method === "settings.get" ? {} : method === "sessions.lists" ? { sessions: [], archived: [], seq: 0 } : [];
             queueMicrotask(() => this.message({ id, result }));
             return;
         }

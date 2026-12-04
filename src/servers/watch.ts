@@ -729,6 +729,11 @@ export class MachineWatch {
         let peersBusy = 0;
         /** The lists asked for when the connection opens: those in play, then the archived. */
         let archivedListed = false;
+        /**
+         * Changes to its sessions heard before its lists came: those after the lists were made go on top of them, as
+         * the lists don't have them (every one, from a Cavvy that doesn't number them). Only so many are kept.
+         */
+        let early: Extract<ServerEvent, { type: "sessions.upsert" | "sessions.remove" }>[] = [];
         const list = (rows: unknown, archived: boolean) => {
             for (const v of Array.isArray(rows) ? rows.slice(0, HEARD) : []) {
                 const s = heardSession(v);
@@ -756,6 +761,22 @@ export class MachineWatch {
             this.lentSaid = `${kinds.join()} ${sentMode}`;
         };
         const timeout = setTimeout(() => ws.close(), FIRST_REPLY_MS);
+        /** A session there changed, or went. */
+        const sessionChanged = (ev: Extract<ServerEvent, { type: "sessions.upsert" | "sessions.remove" }>) => {
+            if (ev.type === "sessions.upsert") {
+                const s = heardSession(ev.session);
+                if (!s) return;
+                this.sessions.delete(s.id);
+                this.sessions.set(s.id, s);
+                if (!this.deleting(s.id)) this.say({ session: this.shown(s) });
+                // Bounded, whatever the server sends.
+                this.bound(true);
+                this.keepSoon();
+            } else if (typeof ev.id === "string" && this.sessions.delete(ev.id)) {
+                this.say({ remove: ev.id });
+                this.keepSoon();
+            }
+        };
         const heard = (text: string) => {
             if (this.ws !== ws) return;
             let msg: { id?: unknown; result?: unknown; event?: ServerEvent } | null;
@@ -766,20 +787,35 @@ export class MachineWatch {
             }
             // Whatever it is, it's a server's to choose: anything that isn't what's expected is passed over.
             if (!msg || typeof msg !== "object") return;
-            if (msg.id === 1) {
+            if (msg.id === 1 || msg.id === 3) {
                 if (listed) return;
+                // A Cavvy from before sessions.lists: each list asked for (3, then 2), as before.
+                if (msg.id === 1 && (msg as { error?: { code?: unknown } }).error?.code === "unknown_method") return void ws.send(JSON.stringify({ id: 3, method: "sessions.list", params: { limit: HEARD } }));
                 clearTimeout(timeout);
                 listed = true;
                 this.tries = 0;
                 this.sessions.clear();
-                list(msg.result, false);
+                const both = msg.id === 1 && msg.result && typeof msg.result === "object" ? (msg.result as { sessions?: unknown; archived?: unknown; seq?: unknown }) : undefined;
+                list(both ? both.sessions : msg.result, false);
+                if (both) {
+                    list(both.archived, true);
+                    archivedListed = true;
+                }
                 this.state = "connected";
                 this.settleWs?.(true);
                 this.settleWs = undefined;
-                // Told once the archived are in too (they come at once), so a window's archived rows aren't dropped and put back.
-                told = setTimeout(() => this.ws === ws && this.o.changed(), ARCHIVED_MS);
-                (told as { unref?: () => void }).unref?.();
-                ws.send(JSON.stringify({ id: 2, method: "sessions.list", params: { limit: HEARD, archived: true } }));
+                const seq = typeof both?.seq === "number" ? both.seq : undefined;
+                for (const ev of early) if (seq === undefined || typeof ev.seq !== "number" || ev.seq > seq) sessionChanged(ev);
+                early = [];
+                if (both) {
+                    this.o.changed();
+                    this.keepSoon();
+                } else {
+                    // Told once the archived are in too (they come at once), so a window's archived rows aren't dropped and put back.
+                    told = setTimeout(() => this.ws === ws && this.o.changed(), ARCHIVED_MS);
+                    (told as { unref?: () => void }).unref?.();
+                    ws.send(JSON.stringify({ id: 2, method: "sessions.list", params: { limit: HEARD, archived: true } }));
+                }
                 const kinds = this.o.lends?.() ?? [];
                 if (kinds.length && this.o.lend) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
                 this.lentSaid = kinds.length && this.o.lend ? `${kinds.join()} ${sentMode}` : ` ${this.o.lendMode?.() ?? "default"}`;
@@ -808,22 +844,13 @@ export class MachineWatch {
                 return call.done(msg as { result?: unknown; error?: unknown });
             }
             const ev = msg.event;
-            if (!ev || typeof ev !== "object" || !listed) return;
-            if (ev.type === "sessions.upsert") {
-                const s = heardSession(ev.session);
-                if (!s) return;
-                this.sessions.delete(s.id);
-                this.sessions.set(s.id, s);
-                if (!this.deleting(s.id)) this.say({ session: this.shown(s) });
-                // Bounded, whatever the server sends.
-                this.bound(true);
-                this.keepSoon();
-            } else if (ev.type === "sessions.remove") {
-                if (typeof ev.id === "string" && this.sessions.delete(ev.id)) {
-                    this.say({ remove: ev.id });
-                    this.keepSoon();
-                }
-            } else if (ev.type === "notify") {
+            if (!ev || typeof ev !== "object") return;
+            if (!listed) {
+                if ((ev.type === "sessions.upsert" || ev.type === "sessions.remove") && early.length < HEARD) early.push(ev);
+                return;
+            }
+            if (ev.type === "sessions.upsert" || ev.type === "sessions.remove") sessionChanged(ev);
+            else if (ev.type === "notify") {
                 const kind = KINDS.find((k) => k === ev.kind);
                 if (!kind || typeof ev.sessionId !== "string" || !/^[\w.-]{1,120}$/.test(ev.sessionId)) return;
                 // Turns ending and sessions asking are counted apart: a run of the first can't use up the second,
@@ -923,7 +950,7 @@ export class MachineWatch {
             // What this machine lends is answered with what was asked for, a picture of a screen among it: that may
             // wait to go out, where otherwise this end says next to nothing.
             ...(this.o.lend ? { maxUnsent: LENT_UNSENT } : {}),
-            onOpen: () => ws.send(JSON.stringify({ id: 1, method: "sessions.list", params: { limit: HEARD } })),
+            onOpen: () => ws.send(JSON.stringify({ id: 1, method: "sessions.lists", params: { limit: HEARD } })),
             onMessage: (text) => {
                 try {
                     heard(text);

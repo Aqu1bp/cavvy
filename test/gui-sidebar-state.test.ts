@@ -136,19 +136,24 @@ for (const [old, archived] of [[true, false], [true, true], [false, false]] as c
     });
 }
 
-/** Refreshes the lists with `heard` coming in while they're on their way; the lists hold `rows`, made at `seq`. */
+/**
+ * Refreshes the lists with `heard` coming in while they're on their way; the lists hold `rows`, made at `seq`. With
+ * no `seq`, a Cavvy from before sessions.lists: `heard` comes between the answers to its two lists.
+ */
 async function refreshHearing(rows: SessionSummary[], heard: ServerEvent[], seq?: number) {
-    let answer!: () => void;
-    const call = spyOn(rpc, "call").mockImplementation(async (method: any) => {
-        if (method !== "sessions.lists") return [];
+    let answer: (() => void) | undefined;
+    const call = spyOn(rpc, "call").mockImplementation(async (method: any, params: any) => {
+        if (method === "sessions.lists" && seq === undefined) throw new RpcError("Unknown method sessions.lists", "unknown_method");
+        if (method === "sessions.list" && !params.archived) return rows;
         await new Promise<void>((r) => (answer = r));
-        return { sessions: rows, archived: [], ...(seq === undefined ? {} : { seq }) };
+        return method === "sessions.lists" ? { sessions: rows, archived: [], seq } : [];
     });
     try {
         const refresh = refreshSessions();
-        await Promise.resolve();
+        for (let i = 0; i < 20 && !answer; i++) await Promise.resolve();
+        expect(answer).toBeDefined();
         for (const e of heard) event(e);
-        answer();
+        answer!();
         await refresh;
         upsertsFirst();
     } finally { call.mockRestore(); }

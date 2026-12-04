@@ -22,6 +22,10 @@ function serverSaying(list: unknown, then: Sent = () => {}, archived: unknown = 
         websocket: {
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") {
+                    ws.send(JSON.stringify({ id: m.id, result: { sessions: list, archived, seq: 0 } }));
+                    return void then((v) => ws.send(JSON.stringify(v)), (text) => ws.send(text));
+                }
                 if (m.method !== "sessions.list") {
                     asked.push({ method: m.method, params: m.params });
                     const a = answer(m);
@@ -372,6 +376,8 @@ test("a server's sessions as last heard stay listed, none at work, where it can'
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
                 const row = (id: string, o: object) => ({ id, title: id, cwd: "/srv/app", projectName: "app", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, settled: false, ...o });
+                // A Cavvy from before sessions.lists.
+                if (m.method === "sessions.lists") return void ws.send(JSON.stringify({ id: m.id, error: { message: "Unknown method sessions.lists", code: "unknown_method" } }));
                 if (m.method === "sessions.list") ws.send(JSON.stringify({ id: m.id, result: m.params?.archived ? [row("old", { status: "idle", archived: true, live: false })] : [row("busy", { status: "running", archived: false, live: true })] }));
             },
         },
@@ -431,6 +437,7 @@ test("what a row offers is done here while the server can't be reached, kept thr
         websocket: {
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") return void ws.send(JSON.stringify({ id: m.id, error: { message: "Unknown method sessions.lists", code: "unknown_method" } }));
                 if (m.method === "sessions.list") return void ws.send(JSON.stringify({ id: m.id, result: m.params?.archived ? [] : [row("s1"), row("s2", { updatedAt: 1 }), row("s3", { updatedAt: 0 })] }));
                 if (!m.method.startsWith("session.")) return;
                 asked.push({ method: m.method, params: m.params });
@@ -485,6 +492,7 @@ test("a delete sent without an answer, then undone, is brought back there too: t
         websocket: {
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") return void ws.send(JSON.stringify({ id: m.id, error: { message: "Unknown method sessions.lists", code: "unknown_method" } }));
                 if (m.method === "sessions.list") return void ws.send(JSON.stringify({ id: m.id, result: m.params?.archived ? [] : [row] }));
                 if (m.method === "session.delete") ws.close();
             },
@@ -498,4 +506,51 @@ test("a delete sent without an answer, then undone, is brought back there too: t
     expect(await watch.call("session.restore", { id: "s1" })).toBeNull();
     expect(pending).toEqual([{ method: "session.restore", params: { id: "s1" } }]);
     expect(watch.overview().sessions.map((s) => s.id)).toEqual(["s1"]);
+});
+
+test("a change heard before the lists come goes on top of them when they don't have it, and not when they do", async () => {
+    const row = (id: string, o: object = {}) => ({ id, title: id, cwd: "/srv/app", projectName: "app", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, archived: false, settled: false, live: true, status: "idle", ...o });
+    const srv = Bun.serve({
+        port: 0,
+        fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
+        websocket: {
+            message(ws, raw) {
+                const m = JSON.parse(String(raw));
+                if (m.method !== "sessions.lists") return;
+                // Sent ahead of the lists' answer: one made before them (they have it, and newer), one after them.
+                ws.send(JSON.stringify({ event: { type: "sessions.upsert", session: row("ended", { status: "running", updatedAt: 1 }), seq: 3 } }));
+                ws.send(JSON.stringify({ event: { type: "sessions.upsert", session: row("began", { status: "running", updatedAt: 3 }), seq: 5 } }));
+                ws.send(JSON.stringify({ id: m.id, result: { sessions: [row("ended"), row("began")], archived: [], seq: 4 } }));
+            },
+        },
+    });
+    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, retryMs: [60_000] });
+    stops.push(() => (watch.stop(), void srv.stop(true)));
+    watch.start();
+    await until("the lists", () => watch.overview().state === "connected");
+    const status = (id: string) => watch.overview().sessions.find((s) => s.id === id)?.status;
+    expect([status("ended"), status("began")]).toEqual(["idle", "running"]);
+});
+
+test("a Cavvy from before sessions.lists is asked for each list, and every change heard before them goes on top", async () => {
+    const row = (id: string, o: object = {}) => ({ id, title: id, cwd: "/srv/app", projectName: "app", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, archived: false, settled: false, live: true, status: "idle", ...o });
+    const srv = Bun.serve({
+        port: 0,
+        fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
+        websocket: {
+            message(ws, raw) {
+                const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") return void ws.send(JSON.stringify({ id: m.id, error: { message: "Unknown method sessions.lists", code: "unknown_method" } }));
+                if (m.method !== "sessions.list") return;
+                if (m.params?.archived) return void ws.send(JSON.stringify({ id: m.id, result: [row("old", { archived: true, live: false })] }));
+                ws.send(JSON.stringify({ event: { type: "sessions.upsert", session: row("began", { status: "running", updatedAt: 3 }) } }));
+                ws.send(JSON.stringify({ id: m.id, result: [row("began")] }));
+            },
+        },
+    });
+    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, retryMs: [60_000] });
+    stops.push(() => (watch.stop(), void srv.stop(true)));
+    watch.start();
+    await until("both lists", () => watch.overview().sessions.some((s) => s.id === "old"));
+    expect(watch.overview().sessions.find((s) => s.id === "began")?.status).toBe("running");
 });
