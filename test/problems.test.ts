@@ -503,6 +503,8 @@ describe("the desktop app's own process", () => {
             expect(printed[0]).toBe("[cavvy] the server keeps stopping; not restarting it again");
         } finally {
             console.error = error;
+            // problemsReady keeps the token out of what's written for as long as the process runs: not the next file's.
+            unregisterSecret("f".repeat(64));
             if (was === undefined) delete process.env.CAVVY_HOME;
             else process.env.CAVVY_HOME = was;
         }
