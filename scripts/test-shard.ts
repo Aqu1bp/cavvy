@@ -27,7 +27,7 @@ function testFiles(): string[] {
         const name = parts.at(-1)!;
         if (!testName.test(name.toLowerCase())) continue;
         // The phone's tests need its own packages: CI's phone job runs them.
-        if (dirs.length === 0 && name.startsWith("mobile-")) continue;
+        if (dirs.length === 0 && /^mobile-.*\.test\.ts$/.test(name)) continue;
         // Bun runs `x.test.TS` in a full run but not when named by path, so
         // the shards would skip it without failing.
         const ext = name.slice(name.lastIndexOf("."));
