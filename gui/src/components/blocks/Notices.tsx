@@ -271,7 +271,7 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     const [switching, setSwitching] = createSignal(false);
     const [toggling, setToggling] = createSignal(false);
     // A memo: it reads the clock, and what follows should run when its answer changes, not at each tick.
-    const live = createMemo(() => limitCardLive(p, p.state, now));
+    const live = createMemo(() => p.latest && limitCardLive(p, p.state, now));
     // The CLI's accounts as the app lists them, once it has (a named instance, codex@work, has its CLI's): one added or
     // signed in while the card is up (Settings) is offered too.
     // (JSON.stringify gives undefined for a list not there yet.)

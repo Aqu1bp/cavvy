@@ -23,7 +23,7 @@ function mount(props: Record<string, unknown>, accounts = ACCOUNTS) {
     const calls: unknown[][] = [], toasts: unknown[][] = [];
     const icon = () => ({ tag: "icon", props: {}, children: [] });
     const LimitActions = component(source, "LimitActions", {
-        ...protocol, ...libs, now: () => NOW, app: { providers: [] }, handleFor: () => undefined, findReveal() {}, copyText: async () => true, openExternal() {},
+        ...protocol, ...libs, now: () => NOW, app: { providers: [{ id: "codex", agentCli: { accounts: ACCOUNTS } }] }, handleFor: () => undefined, findReveal() {}, copyText: async () => true, openExternal() {},
         reportError(e: unknown) { throw e; }, toast: (...a: unknown[]) => void toasts.push(a),
         rpc: { call: async (method: string, params: unknown) => (calls.push([method, params]), method === "accounts.list" ? accounts : null) },
         ProviderIcon: icon, AlertCircle: icon, AlertTriangle: icon, BellRing: icon, ChevronRight: icon, CircleStop: icon, ExternalLink: icon, Hourglass: icon, Info: icon,
