@@ -541,9 +541,12 @@ describe("what reaches the Mac", () => {
         expect(helper.running).toBe(false);
     });
 
-    test("a rebuilt helper whose switches macOS no longer counts: each line says to take it out and add it again", async () => {
+    test("a rebuilt helper whose switches macOS no longer counts: taken out and asked for afresh; where that fails, each line says to take it out and add it again", async () => {
         const record = join(paths.home(), "desktop", "build.json");
         mkdirSync(dirname(record), { recursive: true });
+        const resets: string[] = [];
+        let fail: string | undefined = "tccutil failed";
+        setDesktopAccess({ reset: async (g) => (resets.push(g), fail) });
         try {
             // A screenshot that works notes the build that had Screen Recording, as a snapshot does Accessibility.
             writeFileSync(record, JSON.stringify({ hash: "old" }));
@@ -559,6 +562,11 @@ describe("what reaches the Mac", () => {
             helper.accessibility = false;
             expect(await DesktopSnapshotTool.run({}, ctxWith(s))).toMatchObject({ isError: true, content: staleLine("accessibility") });
             expect(staleLine("accessibility")).toContain("in System Settings → Privacy & Security → Accessibility (on newer macOS, Device Control and Data Access), remove it with −");
+            expect(resets).toEqual(["screen", "accessibility"]);
+            // Taken out: it's a first time again, and the line says only what to turn on.
+            fail = undefined;
+            expect(await DesktopSnapshotTool.run({}, ctxWith(s))).toMatchObject({ isError: true, content: ACCESSIBILITY_LINE });
+            expect(JSON.parse(readFileSync(record, "utf8")).trusted).toBeUndefined();
         } finally {
             rmSync(record, { force: true });
         }

@@ -179,6 +179,8 @@ function grantLine(g: Grant): string {
 async function access(g: Grant, ask?: SessionAsker): Promise<void> {
     if (!ask?.card) {
         const h = await helper();
+        // A switch macOS shows on but no longer counts is taken out first, so that asking lists the helper afresh.
+        if (trustedBefore(g)) await accessDeps.reset(g).catch(() => undefined);
         if (g === "accessibility" && !promptedAccessibility) {
             promptedAccessibility = true;
             await h.call({ op: "status", ask: g }).catch(() => undefined);
