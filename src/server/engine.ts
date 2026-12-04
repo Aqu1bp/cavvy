@@ -1027,7 +1027,9 @@ export class Engine {
         const ev: Extract<ServerEvent, { type: "draft" }> = { type: "draft", sessionId: rt.id, text, ...back, ...(after ? { after: true as const } : {}) };
         const open = [...this.clients].filter((c) => c.subs.has(rt.id));
         // One over the limit by itself is only sent, as to a client that didn't ask: it would push out every other.
-        const kept = keep && !this.discarding.has(rt.id) && (text.trim() || back.images?.length || back.files?.length) && !open.some((c) => !keepsDrafts(c)) && draftChars(ev) <= MAX_KEPT_DRAFT_CHARS ? { ...ev, draftId: randomUUID() } : undefined;
+        // A side chat being discarded, or gone: nothing of it is kept (a command of its can end after it's let go of).
+        const gone = this.discarding.has(rt.id) || (rt.side !== undefined && this.runtimes.get(rt.id) !== rt);
+        const kept = keep && !gone && (text.trim() || back.images?.length || back.files?.length) && !open.some((c) => !keepsDrafts(c)) && draftChars(ev) <= MAX_KEPT_DRAFT_CHARS ? { ...ev, draftId: randomUUID() } : undefined;
         for (const c of open) c.send(kept && keepsDrafts(c) ? kept : ev);
         if (!kept) return;
         this.keptDrafts.push(kept);
