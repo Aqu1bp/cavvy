@@ -1142,7 +1142,7 @@ describe("asking for macOS's grants with a card", () => {
         const snap = DesktopSnapshotTool.run({}, ctxCard(s));
         await until(() => card?.last?.step === "waiting");
         card!.press("close");
-        expect(await snap).toMatchObject({ isError: true, content: `The user didn't turn on Cavvy Desktop Control. ${ACCESSIBILITY_LINE}` });
+        expect(await snap).toMatchObject({ isError: true, content: "The user closed the request without turning on Cavvy Desktop Control (System Settings → Privacy & Security → Accessibility (on newer macOS, Device Control and Data Access)). Say it's needed and stop there: try again only when they ask." });
         expect(card!.closed).toBe(true);
         const after = checks();
         await Bun.sleep(30);

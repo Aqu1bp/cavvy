@@ -182,7 +182,8 @@ export async function obtain(g: Grant, card: AccessCard, deps: AccessDeps, o: { 
             else if (action === "reveal") shown = { ...shown, step: "waiting", revealed: await deps.reveal().catch(() => false) };
             else break;
         }
-        throw new DesktopError(o.signal?.aborted ? "Interrupted by user." : `The user didn't turn on ${o.name}. ${o.line()}`, o.signal?.aborted ? "cancelled" : g);
+        // Closed by the person: asking again at once would only put the card back up.
+        throw new DesktopError(o.signal?.aborted ? "Interrupted by user." : `The user closed the request without turning on ${o.name} (${o.page}). Say it's needed and stop there: try again only when they ask.`, o.signal?.aborted ? "cancelled" : g);
     } finally {
         card.close();
         void deps.guide(false).catch(() => undefined);
