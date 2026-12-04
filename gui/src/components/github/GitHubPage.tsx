@@ -108,6 +108,19 @@ function AskNumber() {
         openNumber(n);
     };
     createEffect(() => waiting() && gh.repo && untrack(open));
+    // The keys are the box's from the moment it's drawn: at once (drawn again as the lists come in, it takes over
+    // from the one before it with no key between them), and again a frame later, after whatever opened it (the
+    // palette) has given the focus back to where it was.
+    let input: HTMLInputElement | undefined;
+    onMount(() => {
+        const take = () => {
+            if (!input?.isConnected || document.activeElement === input) return;
+            input.focus({ preventScroll: true });
+            input.setSelectionRange(input.value.length, input.value.length);
+        };
+        take();
+        requestAnimationFrame(take);
+    });
     // Left without opening one: the next time starts empty. (Drawn again as the repository's lists come in, it doesn't.)
     onCleanup(() => place()?.ask || (setText(""), setWaiting(false)));
     return (
@@ -117,7 +130,7 @@ function AskNumber() {
                     <span class="field-label">Open pull request</span>
                     <input
                         class="input"
-                        ref={(el) => requestAnimationFrame(() => el.isConnected && (el.focus({ preventScroll: true }), el.setSelectionRange(el.value.length, el.value.length)))}
+                        ref={input}
                         value={text()}
                         placeholder="#123 or a link"
                         spellcheck={false}
@@ -148,6 +161,9 @@ export function GitHubPage(p: { rail: () => JSX.Element }) {
     onCleanup(() => {
         leave();
         left();
+        // (What was being typed in Open pull request…, and an Enter still waiting, go with the page.)
+        setText("");
+        setWaiting(false);
     });
     return (
         <Show when={place()}>

@@ -234,12 +234,12 @@ export function Files(p: {
     const [sinceGone, setSinceGone] = createSignal(false);
     const [again, setAgain] = createSignal(0);
 
-    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean; range: GhDiffRange; ws: boolean } };
+    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean; range: GhDiffRange; ws: boolean; at: number } };
     const [got] = createResource(
         () => ({ head: head(), base: pr().base.ref, range: range(), ws: prefs.reviewIgnoreWhitespace, n: again() }),
         async (a): Promise<Got> => {
             const of = JSON.stringify([a.head, a.base, a.range, a.ws]);
-            const asked = { head: a.head, base: a.base, all: a.range.kind === "all", range: a.range, ws: a.ws };
+            const asked = { head: a.head, base: a.base, all: a.range.kind === "all", range: a.range, ws: a.ws, at: Date.now() };
             try {
                 return { of, asked, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
             } catch (e) {
@@ -278,6 +278,9 @@ export function Files(p: {
             for (const k of ks) fold ? next.add(k) : next.delete(k);
             return next;
         });
+    /** When each file's mark was last set here, and how many of its changes are still being saved. */
+    const marked = new Map<string, number>();
+    const saving = new Map<string, number>();
     /** Counts each file's folds and unfolds done by hand (its header), by its key. */
     const byHand = new Map<string, number>();
     const mark = (f: GhPrFile, viewed: boolean) => {
@@ -285,13 +288,15 @@ export function Files(p: {
         const k = fileKey(f);
         const folded = closed().has(k);
         const hand = byHand.get(k);
-        setMarks((m) => ({ ...m, [f.path]: viewed ? "viewed" : "unviewed" }));
+        const put = (to: GhViewedState) => (marked.set(f.path, Date.now()), setMarks((m) => ({ ...m, [f.path]: to })));
+        put(viewed ? "viewed" : "unviewed");
         // Viewed folds it away; not viewed after all, it's open again.
         setFold([k], viewed);
-        void setViewed(view.number, f.path, viewed).then(
-            (now) => setMarks((m) => ({ ...m, [f.path]: now })),
+        saving.set(f.path, (saving.get(f.path) ?? 0) + 1);
+        void setViewed(view.number, f.path, viewed).finally(() => saving.set(f.path, saving.get(f.path)! - 1)).then(
+            (now) => put(now),
             (e) => {
-                setMarks((m) => ({ ...m, [f.path]: was }));
+                put(was);
                 // Refused: folded or open as it was, unless it was folded or opened by hand meanwhile.
                 if (hand === byHand.get(k)) setFold([k], folded);
                 toast(failureOf(e).message, "error");
@@ -398,7 +403,8 @@ export function Files(p: {
         }),
     );
     // Read again (R, the bar's button): the viewed marks are GitHub's as it now has them, one ticked elsewhere too.
-    createEffect(on(() => got.latest, () => setMarks({}), { defer: true }));
+    // But for one set here since that read began, or still being saved: the read may not have it yet.
+    createEffect(on(() => got.latest, (g) => g && setMarks((m) => Object.fromEntries(Object.entries(m).filter(([path]) => saving.get(path) || (marked.get(path) ?? 0) >= g.asked.at))), { defer: true }));
 
     // ---- Keys: J and K move between files, V marks the one in view and goes to the next not viewed.
     const step = (by: 1 | -1) => {
