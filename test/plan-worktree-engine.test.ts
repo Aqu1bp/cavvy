@@ -372,6 +372,17 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
             } finally { await s.engine.stop(); }
         });
 
+        test("another session working there: archived, kept, and that's why", async () => {
+            const s = await own("if-shared");
+            try {
+                const other = (await s.engine.handle(s.client, "session.create", { cwd: s.wt })) as SessionSnapshot;
+                s.engine.runtimes.get(other.state.id)!.session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
+                expect(await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: "ifUnused" })).toMatchObject({ archived: true, removed: false, code: "shared" });
+                expect(existsSync(s.wt)).toBe(true);
+                expect(archived(s)).toBe(true);
+            } finally { await s.engine.stop(); }
+        });
+
         test("in no managed worktree: archived; plain archive of an unused one keeps it, as before", async () => {
             const s = await own("if-plain");
             try {

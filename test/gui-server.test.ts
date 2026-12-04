@@ -1669,6 +1669,19 @@ describe("sessions", () => {
         c.close();
     });
 
+    test("a plan approved into Bypass where Bypass is off goes on in Manual, and says so", async () => {
+        const c = await client();
+        const id = await c.open("session.create", { cwd: project() });
+        expect(c.view(id).state.bypassAllowed).toBe(false);
+        await c.call("session.setMode", { id, mode: "plan" });
+        await c.call("session.send", { id, text: "make a plan" });
+        await c.answer(id, { kind: "plan", approved: true, mode: "bypassPermissions" });
+        await c.until(id, done);
+        expect(c.view(id).state.mode).toBe("default");
+        expect(JSON.stringify(c.view(id).turns)).toContain("Bypass mode is off");
+        c.close();
+    });
+
     test("a plan approved without a mode goes on in Manual, as before the card named its modes", async () => {
         const c = await client();
         const id = await c.open("session.create", { cwd: project() });
