@@ -178,12 +178,13 @@
     padding-bottom: 0;
 }
 
-/* The row the keys are on: the pointer moves it too, so hovering shows the same. */
-.gh-pick-row:hover {
+/* One row is marked, the one Enter picks: the pointer moves the mark as the arrows do, and a pointer left resting
+   on another row marks nothing. */
+.gh-pick .gh-pick-row:hover {
     background: none;
 }
 
-.gh-pick-row.sel {
+.gh-pick .gh-pick-row.sel {
     background: var(--fill-2);
 }
 

@@ -295,7 +295,7 @@ export function PickNumber(p: PickNumberProps) {
                         const s = () => stateOf(p.kind, item);
                         const on = () => current() === item.number;
                         return (
-                            <button type="button" id={optionId(item.number)} class="gh-row gh-pick-row" classList={{ sel: on() }} role="option" aria-selected={on()} tabIndex={-1} disabled={p.busy} title={item.title} onMouseMove={() => setSel(item.number)} onMouseDown={(e) => e.preventDefault()} onClick={() => choose(item.number)}>
+                            <button type="button" id={optionId(item.number)} class="gh-row gh-pick-row" classList={{ sel: on() }} role="option" aria-selected={on()} tabIndex={-1} disabled={p.busy} onMouseMove={() => setSel(item.number)} onMouseDown={(e) => e.preventDefault()} onClick={() => choose(item.number)}>
                                 <span class="gh-row-icon" data-state={s().icon}>
                                     {p.icon(item)}
                                 </span>
