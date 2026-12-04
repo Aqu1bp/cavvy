@@ -75,6 +75,13 @@ export function parseMode(s: string | undefined): PermissionMode | undefined {
     return aliases[norm];
 }
 
+/**
+ * What approving a plan offers to go on in, in the order offered, and the one to go on in (`primary`): Accept
+ * edits, Manual, Auto, on every machine (Bypass isn't offered, even where it's on). The backends that ask for a
+ * plan's approval (Cavvy's own agent, Claude Code) each take all three.
+ */
+export const PLAN_APPROVAL: { readonly modes: readonly PermissionMode[]; readonly primary: PermissionMode } = { modes: ["acceptEdits", "default", "auto"], primary: "acceptEdits" };
+
 /** Next mode for shift+tab. Bypass is only part of the cycle when allowed. */
 export function nextMode(current: PermissionMode, allowBypass: boolean): PermissionMode {
     const cycle: PermissionMode[] = ["default", "acceptEdits", "plan", "auto"];

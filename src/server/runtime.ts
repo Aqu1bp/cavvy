@@ -38,7 +38,7 @@ import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt } from "../commands/index";
 import { expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
 import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
-import { MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
+import { MODE_INFO, modeAllowed, PERMISSION_MODES, PLAN_APPROVAL, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
@@ -4391,7 +4391,7 @@ export class Runtime {
         // Kept in the session file, so it can still be saved or taken to a worktree once the card is gone.
         const stored = this.session.addPlan(toolId ?? id, plan);
         this.setState({ plan: this.planRef(stored) });
-        const r = await this.interact({ kind: "plan", id, toolId, plan: stored.text });
+        const r = await this.interact({ kind: "plan", id, toolId, plan: stored.text, modes: [...PLAN_APPROVAL.modes], primary: PLAN_APPROVAL.primary });
         if (toolId) this.patchBlock(toolId, { status: "running" });
         if (this.handoffs.delete(id)) {
             // Stop the source turn for every backend, and return queued input to the

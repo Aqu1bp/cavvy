@@ -567,6 +567,13 @@ export interface PlanInteraction {
     id: string;
     toolId?: string;
     plan: string;
+    /**
+     * The modes approving it offers to go on in, in order, and the one to offer first (`primary`): the answer's
+     * `mode`. An answer without one goes on in Manual. Not sent by servers before these fields: offer Accept edits
+     * (first), Manual and Auto there.
+     */
+    modes?: PermissionModeId[];
+    primary?: PermissionModeId;
 }
 
 /** The agent asks the user to type in a secret (RequestSecret). `name` and `purpose` are the model's words. */
