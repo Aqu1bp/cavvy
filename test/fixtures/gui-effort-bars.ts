@@ -4,6 +4,7 @@ import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import { effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort } from "../../gui/src/lib/effort";
+import { modelName } from "../../gui/src/lib/model-label";
 
 const key = (k: string) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false });
 const source = () => readFileSync(new URL("../../gui/src/components/ModelPicker.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
@@ -143,7 +144,7 @@ test("the model picker's effort: a change the server refuses goes back to the le
     // The model picker holds the effort now: it opens on the slider, under the model's name, and the level in force
     // follows the name on the button ("Opus 5.5 xhigh").
     const Picker = component(source(), "ModelPicker", {
-        pickerSlot: {},
+        pickerSlot: {}, modelName,
         app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
         Menu: (p: { open: boolean; children: unknown }) => solid.createMemo(() => (p.open ? p.children : null)),
         menuIndex: () => 0, menuTypeahead: () => () => -1, comparePicks: () => undefined, setComparePicks: stub, planLimitKey: () => "", meterOf: () => undefined, nearLimit: () => undefined, limitBadge: () => "", planTitle: () => ({ title: "", plan: "" }), limitFor: () => undefined, limitName: () => "", covers: () => false, resolvedOn: () => undefined, servedFor: () => ({}),
