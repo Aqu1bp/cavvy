@@ -90,6 +90,16 @@ for (const provider of ["test", "claude-code"]) {
     });
 }
 
+test("the plan card says which modes approving it offers, Accept edits first; an answer without one is approved with none", async () => {
+    const rt = planningRuntime();
+    const answer = rt.approvePlan("# Offer the modes");
+    const card = [...rt.pending.values()][0].interaction;
+    expect(card).toMatchObject({ kind: "plan", modes: ["acceptEdits", "default", "auto"], primary: "acceptEdits" });
+    // As before these fields: no mode in the answer, none passed on (the backends go on in Manual).
+    rt.respond("plan-request", { kind: "plan", approved: true });
+    expect(await answer).toEqual({ approved: true, mode: undefined, feedback: undefined });
+});
+
 test("ordinary plan rejection keeps planning without aborting", async () => {
     const rt = planningRuntime();
     const answer = rt.approvePlan("# Refine a plan");

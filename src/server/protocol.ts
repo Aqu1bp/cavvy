@@ -22,6 +22,49 @@ import type { Scheme as ThemeScheme, ThemeEntry } from "../themes/format";
 export const PROTOCOL_VERSION = 1;
 
 /**
+ * Additions a client checks for in `hello` (HelloResult.features) before using them: a server that doesn't list one
+ * refuses it or ignores it. A Mac and its servers can run different versions.
+ * - "session.create.intent": session.create takes `worktree: "auto"`, `effort`, and a first message (`text`, `images`,
+ *   `literal`). See SessionCreateParams.
+ * - "session.drafts.kept": asked for in hello's `features`, text handed back to a session's composer is kept for it
+ *   until this client takes it. See the `draft` event's `draftId`.
+ */
+export const SERVER_FEATURES = ["session.create.intent", "session.drafts.kept"] as const;
+export type ServerFeature = (typeof SERVER_FEATURES)[number];
+
+/** A new session (session.create). */
+export interface SessionCreateParams {
+    cwd: string;
+    /** "provider:model". */
+    model?: string;
+    mode?: PermissionModeId;
+    /**
+     * `{ about }`: in a worktree of its own, on no branch (its agent makes one), named from `about` (its first message),
+     * where the folder is in a Git repository; outside one, in the folder itself. A repository without a commit yet, or
+     * Git failing to make it: refused (worktree_failed). An older server ignores it. See ProjectInfo.ownWorktree.
+     * "auto" (feature "session.create.intent"): as the app's Home does by default, its own worktree, named from `text`,
+     * where the folder is in a Git repository that has a commit; else the folder itself. Git failing to make it:
+     * worktree_failed. An older server refuses it ("worktree must be an object").
+     */
+    worktree?: { about: string } | "auto";
+    /**
+     * (feature "session.create.intent") Its effort, checked against its model (`model`, else the one a new session there
+     * starts on) before anything is made: effort_unavailable, or model_unavailable for a `model` this machine lacks.
+     */
+    effort?: EffortLevel;
+    /**
+     * (feature "session.create.intent") Its first message, sent as session.send sends one. A /command no one runs for
+     * a session (an app's own, /settings, included) is refused before anything is made (unknown_command, "Unknown
+     * command /<name>"), as commands.list refuses it; `literal` sends it as a message. Refused once made (a session.send error), the session is discarded, its
+     * worktree too, and the error is the reply. The snapshot returned has the message in it.
+     */
+    text?: string;
+    /** With `text` (or alone): images, as session.send takes them. */
+    images?: { mediaType: string; data: string }[];
+    literal?: boolean;
+}
+
+/**
  * What a message can carry besides images. The composer refuses a file over
  * these before sending; the server checks every one again. The total keeps a
  * message's base64 (4/3 of the bytes, about 27 MB) well inside the
@@ -526,6 +569,13 @@ export interface PlanInteraction {
     id: string;
     toolId?: string;
     plan: string;
+    /**
+     * The modes approving it offers to go on in, in order, and the one to offer first (`primary`): the answer's
+     * `mode`. An answer without one goes on in Manual. Not sent by servers before these fields: offer Accept edits
+     * (first), Manual and Auto there.
+     */
+    modes?: PermissionModeId[];
+    primary?: PermissionModeId;
 }
 
 /** The agent asks the user to type in a secret (RequestSecret). `name` and `purpose` are the model's words. */
@@ -1887,8 +1937,12 @@ export interface GitChangesInfo extends ChangesInfo {
     notes?: string[];
     /** Short disclosure when external Git history (merges, pulls, rebases, branch switches, resets) was excluded. */
     setAside?: string;
-    /** `branchToken`: the branch's name hides a registered value; send it (GitCommitHead) instead of the name. */
-    head?: { branch?: string; sha?: string; branchToken?: string };
+    /**
+     * `branchToken`: the branch's name hides a registered value; send it (GitCommitHead) instead of the name.
+     * `onDefault`: on the main branch (`defaultBase`, else main or master). `detached`: on no branch. Both are left out
+     * for a commit's own changes (scope `commit`) and by servers before them.
+     */
+    head?: { branch?: string; sha?: string; branchToken?: string; onDefault?: boolean; detached?: boolean };
     /** Branch scope: the base branch and the commit this branch left it at. */
     base?: { ref: string; sha: string; refToken?: string };
     /** Branches to compare with, most recently changed first (local and remote, capped). */
@@ -2587,7 +2641,12 @@ export type ServerEvent =
     | { type: "toast"; level: "info" | "warn" | "error"; message: string }
     /** What goes back into the session's input box (unsent messages after an interrupt, a rewound prompt). */
     /** `after`: after what's typed in the composer (a steer handed back), not before it. */
-    | { type: "draft"; sessionId: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; after?: true }
+    /**
+     * `draftId` (feature "session.drafts.kept", to a connection that asked for it): no other client has it, so it's kept
+     * and sent again with each session.open of this session, until a client says it took it (session.draftTaken). A
+     * client that already has one with that id ignores it.
+     */
+    | { type: "draft"; sessionId: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; after?: true; draftId?: string }
     | { type: "models.changed" }
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
@@ -2680,6 +2739,8 @@ export interface ThemeReport {
 export interface HelloResult {
     version: string;
     protocol: number;
+    /** What this server takes that an older one at the same `protocol` doesn't (SERVER_FEATURES). None: an older server. */
+    features?: ServerFeature[];
     home: string;
     platform: string;
     homeDir: string;
@@ -2882,7 +2943,8 @@ export interface Methods {
      */
     /** Login terminals clear the screen and never replay output, regardless of `have`. */
     "terminal.attach": { params: { id: string; have?: number }; result: TerminalInfo };
-    hello: { params: { client?: string }; result: HelloResult };
+    /** `features`: the SERVER_FEATURES this connection takes part in (an older server ignores them). */
+    hello: { params: { client?: string; features?: ServerFeature[] }; result: HelloResult };
     "keybindings.get": { params: Record<string, never>; result: KeybindingsFile };
     /** The user's themes in ~/.cavvy/themes, each checked. */
     "themes.list": { params: Record<string, never>; result: ThemeEntry[] };
@@ -2914,11 +2976,8 @@ export interface Methods {
     "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
-    /**
-     * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
-     * a Git repository; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
-     */
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
+    /** See SessionCreateParams. */
+    "session.create": { params: SessionCreateParams; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */
@@ -2959,6 +3018,8 @@ export interface Methods {
     "session.setFastMode": { params: { id: string; enabled: boolean }; result: null };
     /** The window's input box for the session has an unsent message (`present`), or no longer has: one being written holds off compacting while idle. */
     "session.draft": { params: { id: string; present: boolean; /** The Rewind dialog open on it, rather than a message being written. */ dialog?: boolean }; result: null };
+    /** (feature "session.drafts.kept") A kept draft (its `draftId`) is in a composer: not sent again. One already taken: nothing. */
+    "session.draftTaken": { params: { id: string; draftId: string }; result: null };
     "session.setEffort": { params: { id: string; effort: EffortLevel }; result: null };
     "session.rename": { params: { id: string; title: string }; result: null };
     "session.compact": { params: { id: string; instructions?: string }; result: null };
@@ -3172,7 +3233,11 @@ export interface Methods {
     "fs.searchCancel": { params: { sessionId?: string }; result: null };
     /** A file inside the session's folders, for the file viewer: refused ("outside") past them, links followed included. */
     "fs.read": { params: { sessionId?: string; cwd?: string; path: string }; result: FileContent };
-    /** Uses the cwd's default provider unless given; an optional command name is checked before creating a session. */
+    /**
+     * Uses the cwd's default provider unless given; an optional command name is checked before creating a session:
+     * unknown_command when neither the server nor the agent CLI runs it. The apps' own (/settings, …) are listed for
+     * the menus but refused there: an app runs those itself.
+     */
     "commands.list": { params: { cwd: string; provider?: string; command?: string }; result: CommandInfo[] };
     /** Plugins and marketplaces, with each plugin's state for `cwd`'s folder (without one: the user's own settings only). */
     "plugins.list": { params: { cwd?: string }; result: PluginsInfo };
