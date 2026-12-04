@@ -371,6 +371,7 @@ export function Files(p: {
     let wentTo: string | undefined;
     /** Counts the goings-to, and the diffs drawn: one still on its way when the next begins stops. */
     let going = 0;
+    onCleanup(() => void going++);
     /** The file at the top of the view: the list marks it, and J, K and V start from it. */
     const noteCurrent = () => {
         if (wentTo !== undefined) return;
