@@ -43,6 +43,11 @@ const NO_APPS = "No app is yours to use yet: ask with DesktopControl action=requ
 export const WATCH_LINE = `In ${PANE}, check that ${HELPER_NAME} is on under Accessibility (on newer macOS, Device Control and Data Access) and Input Monitoring, then try again.`;
 export const USED_NOTE = "The user used this app since you last looked: it may not be where you left it.";
 const STOPPED = "Stopped: the user used the mouse or keyboard while this action had them (front), so it's unfinished. Take a new snapshot before going on.";
+const STOPPED_BACKGROUND = "Stopped: the user is using this app, so the action is unfinished. Take a new snapshot before going on.";
+/** The app didn't answer an action in time: it's usually showing a dialog the action opened. */
+const UNSURE = " The app didn't confirm it: it may be showing a dialog.";
+/** After an action in the background that left the app as it was. */
+const UNCHANGED = "Nothing in the app changed. If it should have, repeat the action with front true.";
 
 // ---------------------------------------------------------------------------
 // The helper, shared.
@@ -288,6 +293,8 @@ interface Acting {
     send: (command: Record<string, unknown>, timeoutMs?: number) => Promise<Reply>;
     /** Which app the action turned out to be in: the one read afterwards. */
     did: (pid: number) => void;
+    /** The app as it was read right before the action (a ref's own look), to tell whether the action changed it. */
+    was: (tree: unknown) => void;
 }
 
 export interface Target {
@@ -539,13 +546,15 @@ export class DesktopSession {
      * goes on). What the helper says when the person took over (in front) becomes the result. Returns what was done
      * and the app after it.
      */
-    private act(signal: AbortSignal | undefined, where: Where | undefined, fn: (a: Acting) => Promise<string>): Promise<string> {
+    private act(signal: AbortSignal | undefined, where: Where | undefined, fn: (a: Acting) => Promise<string>, opts?: { changes?: boolean }): Promise<string> {
         return withHelper(async (h) => {
             const token = randomBytes(8).toString("hex");
             const cancel = () => h.cancel(token);
             signal?.addEventListener("abort", cancel, { once: true });
             let done: string;
             let pid: number | undefined;
+            let before: string | undefined;
+            let front = false;
             try {
                 stopped(signal);
                 const r = await this.running(h);
@@ -553,14 +562,19 @@ export class DesktopSession {
                 if (!r.pids.length) throw new DesktopError(`None of the apps you may use is running (${this.approved().map((g) => g.name).join(", ")}). DesktopControl action=open starts one.`);
                 const app = this.pick(r, where?.app);
                 pid = app.pid;
-                const front = where?.front === true;
+                front = where?.front === true;
                 // In front, the app is brought there first: the real pointer and keys go to what's in front.
                 if (front && r.front !== app.pid) await call(h, { op: "open", bundleId: app.bundleId, front: true, token }, 30_000);
                 const send = (command: Record<string, unknown>, timeoutMs?: number) => {
                     stopped(signal);
                     return call(h, { ...command, pids: r.pids, token }, timeoutMs);
                 };
-                const a: Acting = { h, r, app, front, send, did: (p) => (pid = p) };
+                const a: Acting = { h, r, app, front, send, did: (p) => (pid = p), was: (tree) => (before = sameKeys(stripRead(tree ?? null))) };
+                // The app before the action, where the action didn't read it itself (a ref's look): one read more.
+                if (!front && opts?.changes) {
+                    const look = await call(h, { op: "look", pid: app.pid, pids: r.pids }).catch(() => undefined);
+                    if (look) a.was(look.tree);
+                }
                 done = await fn(a);
                 this.current = r.apps.find((x) => x.pid === pid)?.bundleId ?? app.bundleId;
             } catch (e) {
@@ -573,7 +587,7 @@ export class DesktopSession {
                 if (kind === "human") {
                     // What it saw, so the agent knows where things are; the refs are new, the person's use is said.
                     const screen = await this.look(h).catch(() => "");
-                    throw new DesktopError(`${STOPPED}${typed}${screen ? `\n\n${screen}` : ""}`, "human");
+                    throw new DesktopError(`${front ? STOPPED : STOPPED_BACKGROUND}${typed}${screen ? `\n\n${screen}` : ""}`, "human");
                 }
                 if (kind === "watch") throw new DesktopError(`${(e as Error).message} ${WATCH_LINE}`, kind);
                 if (typed) throw new DesktopError(`${(e as Error).message}${typed}`, kind);
@@ -582,8 +596,11 @@ export class DesktopSession {
                 signal?.removeEventListener("abort", cancel);
             }
             const read = await this.settle(h, pid, undefined, signal).catch(() => undefined);
+            // In the background an action can go nowhere (an app that takes events only in front): said, so the agent
+            // doesn't go on as if it had.
+            const same = !front && before !== undefined && read !== undefined && sameKeys(stripRead(read.reply.tree ?? null)) === before;
             const screen = await this.look(h, undefined, read).catch((e) => `The app couldn't be read: ${(e as Error).message}`);
-            return `${done}\n\n${screen}`;
+            return `${done}${same ? `\n${UNCHANGED}` : ""}\n\n${screen}`;
         }, this.asker);
     }
 
@@ -607,6 +624,7 @@ export class DesktopSession {
         });
         if (this.touched(a.h, now)) throw new DesktopError(`Not done: ${target.ref} may not be what it was.\n\n${await this.look(a.h)}`);
         const tree = now?.tree as DesktopNode | undefined;
+        if (tree) a.was(tree);
         const still = tree ? refStill(ref, tree) : undefined;
         if (still === undefined) throw new DesktopError(`Not done: ${target.ref} isn't there any more: the app has changed.\n\n${await this.look(a.h)}`);
         a.did(ref.pid);
@@ -622,9 +640,9 @@ export class DesktopSession {
     async click(target: Target, o: { button?: "left" | "right"; count?: number } = {}, signal?: AbortSignal, where?: Where): Promise<string> {
         return this.act(signal, where, async (a) => {
             const p = await this.at(a, target);
-            await a.send({ op: "click", ...this.place(a, p), button: o.button ?? "left", count: o.count ?? 1 });
-            return `${o.button === "right" ? "Right-clicked" : o.count === 2 ? "Double-clicked" : "Clicked"} ${p.name}.`;
-        });
+            const r = await a.send({ op: "click", ...this.place(a, p), button: o.button ?? "left", count: o.count ?? 1 });
+            return `${o.button === "right" ? "Right-clicked" : o.count === 2 ? "Double-clicked" : "Clicked"} ${p.name}.${r.unsure === true ? UNSURE : ""}`;
+        }, { changes: target.ref === undefined });
     }
 
     async drag(from: Target, to: { x: number; y: number }, durationMs = 300, signal?: AbortSignal, where?: Where): Promise<string> {
@@ -632,7 +650,7 @@ export class DesktopSession {
             const p = await this.at(a, from);
             await a.send({ op: "drag", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, toX: to.x, toY: to.y, durationMs }, durationMs + 10_000);
             return `Dragged from ${p.name} to ${Math.round(to.x)},${Math.round(to.y)}.`;
-        });
+        }, { changes: from.ref === undefined });
     }
 
     async scroll(target: Target, direction: "up" | "down" | "left" | "right", amount = 5, signal?: AbortSignal, where?: Where): Promise<string> {
@@ -652,7 +670,7 @@ export class DesktopSession {
             const dx = direction === "left" ? lines : direction === "right" ? -lines : 0;
             await a.send({ op: "scroll", ...(a.front ? { front: true } : { pid: p.pid }), x: p.x, y: p.y, dx, dy });
             return `Scrolled ${direction} ${lines} lines at ${p.name}.`;
-        });
+        }, { changes: target.ref === undefined });
     }
 
     async type(text: string, o: { ref?: string; submit?: boolean; clear?: boolean } = {}, signal?: AbortSignal, where?: Where): Promise<string> {
@@ -684,7 +702,7 @@ export class DesktopSession {
             }
             const what = secure ? `${[...text].length} characters` : JSON.stringify(text.length > 200 ? `${text.slice(0, 200)}…` : text);
             return !text && o.clear ? `Cleared${into || " the field"}.` : `Typed ${what}${into}${o.submit ? " and pressed Enter" : ""}.`;
-        });
+        }, { changes: o.ref === undefined });
     }
 
     async press(key: string, modifiers: string[] = [], signal?: AbortSignal, where?: Where): Promise<string> {
@@ -693,8 +711,8 @@ export class DesktopSession {
         return this.act(signal, where, async (a) => {
             const r = await a.send({ op: "press", ...(a.front ? { front: true } : { pid: a.app.pid }), key: k.key, modifiers: k.modifiers });
             const chose = r.how === "menu" && typeof r.item === "string" && r.item ? ` (${r.item})` : "";
-            return `Pressed ${key}${modifiers.length ? ` with ${modifiers.join("+")}` : ""}${chose}.`;
-        });
+            return `Pressed ${key}${modifiers.length ? ` with ${modifiers.join("+")}` : ""}${chose}.${r.unsure === true ? UNSURE : ""}`;
+        }, { changes: true });
     }
 
     /**
@@ -721,7 +739,9 @@ export class DesktopSession {
                 text ??
                 this.act(signal, where, async (a) => {
                     const r = await a.send({ op: "menu", pid: a.app.pid, path: parts, pick: true });
-                    return `Chose ${parts.slice(0, -1).concat(String(r.picked ?? parts.at(-1))).join(" > ")}.`;
+                    // A menu after all (it gained items since it was listed): nothing was chosen.
+                    if (typeof r.picked !== "string") throw new DesktopError(`Not done: ${parts.join(" > ")} is a menu now, not a command. List it with action=menu.`);
+                    return `Chose ${parts.slice(0, -1).concat(r.picked).join(" > ")}.${r.unsure === true ? UNSURE : ""}`;
                 }),
         );
     }

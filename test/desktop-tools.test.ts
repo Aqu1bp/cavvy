@@ -338,6 +338,50 @@ describe("what reaches the Mac", () => {
         expect(await s.snapshot()).not.toContain("in front");
     });
 
+    test("an action in the background that left the app as it was says so, and how to go on; one that changed it doesn't", async () => {
+        const s = new DesktopSession({ settleMs: 700 });
+        await s.grant("TextEdit");
+        // Nothing changed: a click at a point that went nowhere.
+        const nothing = await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s));
+        expect(nothing.content).toStartWith("Clicked 20,20.\nNothing in the app changed. If it should have, repeat the action with front true.\n\nApps you may use: TextEdit.");
+        expect(nothing.display).toEqual({ summary: "Clicked 20,20." });
+        // By ref, the same (the ref's own look is the app before).
+        const ref = /"Bold" \[(e\d+)\]/.exec(nothing.content)![1]!;
+        expect((await DesktopActTool.run({ action: "click", ref }, ctxWith(s))).content).toContain("Nothing in the app changed.");
+        // It changed: nothing is added.
+        helper.answers.type = () => ((helper.tree = tree("Hello there")), { how: "value" });
+        const typed = await DesktopActTool.run({ action: "type", text: " there" }, ctxWith(s));
+        expect(typed.content).toStartWith('Typed " there".\n\nApps you may use: TextEdit.');
+        // In front the person saw it happen: nothing is said.
+        expect((await DesktopActTool.run({ action: "click", x: 20, y: 20, front: true }, ctxWith(s))).content).toStartWith("Clicked 20,20.\n\nApps");
+    });
+
+    test("an app that didn't answer an action in time: it's said, not sent again another way", async () => {
+        const s = await granted("TextEdit");
+        helper.answers.click = { how: "press", unsure: true };
+        const r = await DesktopActTool.run({ action: "click", x: 20, y: 20 }, ctxWith(s));
+        expect(r.content).toStartWith("Clicked 20,20. The app didn't confirm it: it may be showing a dialog.");
+        expect(helper.sent("click")).toHaveLength(1);
+        // (An answer is for one call: these stay for the listing and the pick.)
+        const print = (c: Record<string, unknown>): Reply => ((helper.answers.menu = print), c.pick ? { picked: "Print…", unsure: true } : { items: [] });
+        helper.answers.menu = print;
+        expect((await DesktopActTool.run({ action: "menu", path: "File > Print" }, ctxWith(s))).content).toStartWith("Chose File > Print…. The app didn't confirm it: it may be showing a dialog.");
+        // A menu where a command was expected: nothing was chosen, and it isn't said to have been.
+        const recent = (c: Record<string, unknown>): Reply => ((helper.answers.menu = recent), c.pick ? { items: [{ title: "a.txt" }], title: "Open Recent" } : { items: [] });
+        helper.answers.menu = recent;
+        const menu = await DesktopActTool.run({ action: "menu", path: "File > Open Recent" }, ctxWith(s));
+        expect(helper.sent("menu").at(-1)).toMatchObject({ pick: true });
+        expect(menu).toMatchObject({ isError: true, content: "Not done: File > Open Recent is a menu now, not a command. List it with action=menu." });
+    });
+
+    test("the user using the very app an action in the background is in stops it, and that's said", async () => {
+        const s = await granted("TextEdit");
+        helper.answers.type = { error: "Stopped: the user is using the app.", code: "human:2" };
+        const r = await DesktopActTool.run({ action: "type", text: "hello" }, ctxWith(s));
+        expect(r.isError).toBe(true);
+        expect(r.content).toStartWith("Stopped: the user is using this app, so the action is unfinished. Take a new snapshot before going on. (2 characters were typed.)");
+    });
+
     test("front: the app is brought forward first, and the real pointer and keyboard are used", async () => {
         const s = await granted("TextEdit");
         helper.front = 400;

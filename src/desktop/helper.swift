@@ -215,17 +215,33 @@ struct Guard {
     /// In front, the action uses the person's own pointer and keyboard: their input stops it. In the background it
     /// doesn't: they're working elsewhere.
     var front = true
+    /// In the background: the app acted in, and the person's clicks, keys and scrolls into it when the action started.
+    /// Their using that very app meanwhile stops it (their typing and the agent's would mix).
+    private var app: pid_t?
+    private var appUsed = 0
     init(_ token: String?) {
         self.token = token
         human = humans()
+    }
+    /// The same guard for an action in the background, in this app.
+    func background(_ pid: pid_t) -> Guard {
+        var g = self
+        g.front = false
+        g.app = pid
+        humanLock.lock()
+        g.appUsed = usedBy[pid] ?? 0
+        humanLock.unlock()
+        return g
     }
     func check() throws {
         humanLock.lock()
         let stop = closing || (token.map { cancelled.contains($0) } ?? false)
         let now = humanCount
+        let usedNow = app.map { usedBy[$0] ?? 0 } ?? 0
         humanLock.unlock()
         if stop { throw Refusal("Stopped.", "cancelled") }
         if front && now != human { throw Refusal("Stopped: the user used the Mac.", "human") }
+        if !front && usedNow != appUsed { throw Refusal("Stopped: the user is using the app.", "human") }
     }
 }
 
@@ -243,13 +259,26 @@ let GRANT_DIALOG_OWNERS: Set<String> = ["universalAccessAuthWarn"]
 
 /// Whether macOS has one of its grant dialogs on the screen, looked for up to `seconds` (it comes up a moment after
 /// it's asked for). By its owner alone: a window's title takes Screen Recording to read.
-func grantDialogUp(within seconds: Double) -> Bool {
+func grantDialogs() -> Set<Int> {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return Set(list.filter { GRANT_DIALOG_OWNERS.contains($0[kCGWindowOwnerName as String] as? String ?? "") }.compactMap { $0[kCGWindowNumber as String] as? Int })
+}
+
+/// The dialog macOS put up for the grant last asked for: its window, while it's there.
+var grantDialog: Int?
+
+/// Waits for a dialog that wasn't there `before` the grant was asked for (one left from another grant, or another
+/// app's, isn't this one).
+func grantDialogUp(since before: Set<Int>, within seconds: Double) -> Bool {
     let end = Date().addingTimeInterval(seconds)
     repeat {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        if list.contains(where: { GRANT_DIALOG_OWNERS.contains($0[kCGWindowOwnerName as String] as? String ?? "") }) { return true }
+        if let new = grantDialogs().subtracting(before).first {
+            grantDialog = new
+            return true
+        }
         usleep(100_000)
     } while Date() < end
+    grantDialog = nil
     return false
 }
 
@@ -326,15 +355,25 @@ func describe(_ pid: pid_t) -> [String: Any] {
     AXUIElementSetMessagingTimeout(app, 2)
     wakeAccessibility(app, pid)
     var count = 0
+    // An app that answers slowly, or has stopped answering, is read for this long at most: every session waits on it.
+    var deadline = Date().addingTimeInterval(8)
+    var cut = false
     // Each element read is kept under its number ("n"), for an action to name it (elementOf).
     var kept: [AXUIElement] = []
     func node(_ e: AXUIElement, _ depth: Int, menus: Bool) -> [String: Any]? {
         if count >= NODES_MAX || depth > 50 { return nil }
+        if Date() > deadline {
+            cut = true
+            return nil
+        }
         count += 1
         let number = kept.count
         kept.append(e)
         var values: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(e, NAMES as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success, let v = values as? [AnyObject] else { return nil }
+        let got = AXUIElementCopyMultipleAttributeValues(e, NAMES as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &values)
+        // Not answering: nothing more is asked of it.
+        if got == .cannotComplete { deadline = Date() }
+        guard got == .success, let v = values as? [AnyObject] else { return nil }
         func at(_ i: Int) -> CFTypeRef? {
             guard i < v.count else { return nil }
             let x = v[i] as CFTypeRef
@@ -371,7 +410,7 @@ func describe(_ pid: pid_t) -> [String: Any] {
     if let bar = attribute(app, kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID(), let n = node(bar as! AXUIElement, 1, menus: true) { kids.append(n) }
     for w in elements(attribute(app, kAXWindowsAttribute)) where !cavvyPage(text(attribute(w, kAXTitleAttribute))) { if let n = node(w, 1, menus: false) { kids.append(n) } }
     root["children"] = kids
-    root["truncated"] = count >= NODES_MAX
+    root["truncated"] = count >= NODES_MAX || cut
     root["gen"] = keep(kept, pid)
     return root
 }
@@ -380,7 +419,8 @@ func describe(_ pid: pid_t) -> [String: Any] {
 
 let handleLock = NSLock()
 var handleSeq = 0
-/// The elements of an app's last few reads, by the read's number ("gen"): a ref is used against the read it came from.
+/// The elements of an app's last reads, by the read's number ("gen"): a ref is used against the read it came from.
+/// Enough of them that another session reading the same app meanwhile doesn't push that read out.
 var handles: [pid_t: [(gen: Int, elements: [AXUIElement])]] = [:]
 
 func keep(_ elements: [AXUIElement], _ pid: pid_t) -> Int {
@@ -389,7 +429,7 @@ func keep(_ elements: [AXUIElement], _ pid: pid_t) -> Int {
     handleSeq += 1
     var list = handles[pid] ?? []
     list.append((handleSeq, elements))
-    if list.count > 4 { list.removeFirst(list.count - 4) }
+    if list.count > 16 { list.removeFirst(list.count - 16) }
     handles[pid] = list
     // Apps that have gone.
     if handles.count > 12 { for p in handles.keys where p != pid && NSRunningApplication(processIdentifier: p) == nil { handles[p] = nil } }
@@ -398,7 +438,7 @@ func keep(_ elements: [AXUIElement], _ pid: pid_t) -> Int {
 
 /// The element a command names by "gen" and "node" (from the read the agent's ref came from), if it names one.
 func elementOf(_ cmd: [String: Any], _ pid: pid_t) throws -> AXUIElement? {
-    guard let gen = num(cmd["gen"]).map({ Int($0) }), let n = num(cmd["node"]).map({ Int($0) }) else { return nil }
+    guard let gen = int(cmd["gen"]), let n = int(cmd["node"]) else { return nil }
     handleLock.lock()
     let found = handles[pid]?.first(where: { $0.gen == gen })?.elements
     handleLock.unlock()
@@ -848,11 +888,72 @@ func inAppleMenu(_ e: AXUIElement) -> Bool {
     return false
 }
 
+/// Whether an element of another process (an open or save panel's service) is shown for this app: it's inside one of
+/// the app's own windows, or under an element of the app's. Each sandboxed app has such a service of its own, so the
+/// process alone doesn't say whose panel it is.
+func shownFor(_ e: AXUIElement, _ pid: pid_t) -> Bool {
+    let app = AXUIElementCreateApplication(pid)
+    let mine = elements(attribute(app, kAXWindowsAttribute))
+    for name in [kAXWindowAttribute, kAXTopLevelUIElementAttribute] {
+        if let w = attribute(e, name as String), CFGetTypeID(w) == AXUIElementGetTypeID(), mine.contains(where: { CFEqual($0, w) }) { return true }
+    }
+    var el = parentOf(e)
+    for _ in 0..<60 {
+        guard let cur = el else { return false }
+        if pidOf(cur) == pid { return true }
+        el = parentOf(cur)
+    }
+    return false
+}
+
+/// Whether an element is a command in the Services menu (in the app's own menu, the menu bar's second): those run
+/// other apps' commands (a new terminal at a folder, a shell script of the person's), which no app's yes covers.
+func inServices(_ e: AXUIElement) -> Bool {
+    var el = parentOf(e)
+    var submenu = false
+    for _ in 0..<12 {
+        guard let cur = el else { return false }
+        let role = roleOf(cur)
+        if role == "AXMenuItem" { submenu = true }
+        if role == "AXMenuBarItem" {
+            guard submenu, let bar = parentOf(cur) else { return false }
+            let items = elements(attribute(bar, kAXChildrenAttribute))
+            return items.count > 1 && CFEqual(items[1], cur)
+        }
+        el = parentOf(cur)
+    }
+    return false
+}
+
+/// How an accessibility action went. An app that doesn't answer in time (the action opened a dialog that waits) may
+/// well have done it: it's never tried again another way, which could do it twice.
+enum Did { case yes, no, unsure }
+
+func perform(_ e: AXUIElement, _ action: String) -> Did {
+    switch AXUIElementPerformAction(e, action as CFString) {
+    case .success: return .yes
+    case .cannotComplete: return .unsure
+    default: return .no
+    }
+}
+
+/// Whether keys may go to an app in the background: not while its Apple menu is open (they'd choose in it), nor a
+/// key that moves between open menus, round to it.
+func keysAllowed(_ pid: pid_t, between: Bool = false) throws {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 1)
+    let items = menuBarItems(app)
+    if let apple = items.first, flag(attribute(apple, kAXSelectedAttribute)) { throw Refusal("Not done: the Apple menu is open, and it isn't an app's.", "outside") }
+    if between && items.contains(where: { flag(attribute($0, kAXSelectedAttribute)) }) { throw Refusal("Not done: with a menu open, moving between menus could reach the Apple menu. Use action=menu instead.", "outside") }
+}
+
 /// What an action in the background may use: an element of the app it names (or of a panel shown for it), not in the
 /// Apple menu, not in Cavvy's own page.
 func usable(_ e: AXUIElement, _ pid: pid_t) throws {
-    guard owners(pid).contains(pidOf(e)) else { throw Refusal("Not done: that isn't in the app you may use.", "outside") }
+    let own = pidOf(e)
+    guard own == pid || (owners(pid).contains(own) && shownFor(e, pid)) else { throw Refusal("Not done: that isn't in the app you may use.", "outside") }
     if inAppleMenu(e) { throw Refusal("Not done: the Apple menu isn't an app's.", "outside") }
+    if inServices(e) { throw Refusal("Not done: Services run other apps' commands, not this app's.", "outside") }
     if cavvyPage(windowTitle(of: e)) { throw Refusal("Not done: that's Cavvy's own page.", "outside") }
 }
 
@@ -887,25 +988,30 @@ func inWindow(_ pid: pid_t, _ p: CGPoint) throws -> (number: Int, onScreen: Bool
 }
 
 /// Events for one process only: they reach that app, wherever it is on the screen, and nothing else.
-func post(_ e: CGEvent?, to pid: pid_t) {
+func post(_ e: CGEvent?, to pid: pid_t, window: Int? = nil) {
     guard let e else { return }
     e.setIntegerValueField(.eventSourceUserData, value: OURS)
+    // A mouse event goes to a window: the app's own, named here since nothing on the screen decides it.
+    if let window {
+        e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
+        e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window))
+    }
     e.postToPid(pid)
 }
 
-func mouse(_ pid: pid_t, _ p: CGPoint, button: String, count: Int, _ g: Guard) throws {
+func mouse(_ pid: pid_t, _ p: CGPoint, window: Int, button: String, count: Int, _ g: Guard) throws {
     let (down, up, _, b) = mouseTypes(button)
-    post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: b), to: pid)
+    post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: b), to: pid, window: window)
     usleep(30_000)
-    for i in 1...max(1, count) {
+    for i in 1...max(1, min(3, count)) {
         try g.check()
         let d = CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: p, mouseButton: b)
         d?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
-        post(d, to: pid)
+        post(d, to: pid, window: window)
         usleep(50_000)
         let u = CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: p, mouseButton: b)
         u?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
-        post(u, to: pid)
+        post(u, to: pid, window: window)
         if i < count { usleep(40_000) }
     }
 }
@@ -915,23 +1021,25 @@ let ROW_ROLES: Set<String> = ["AXRow", "AXOutlineRow"]
 
 /// Presses, focuses or selects an element the way its kind is used; nil when it has none (a mouse click is sent
 /// instead). What's clicked may be the text or picture inside a button or a row: its parents are tried, a few up.
-func use(_ e: AXUIElement, button: String, count: Int) -> String? {
+/// `sure` is false when the app didn't answer the action in time: it has gone, as far as can be told.
+func use(_ e: AXUIElement, button: String, count: Int) -> (how: String, sure: Bool)? {
+    func went(_ d: Did, _ how: String) -> (how: String, sure: Bool)? { d == .no ? nil : (how, d == .yes) }
     var el: AXUIElement? = e
     for depth in 0..<4 {
         guard let cur = el else { return nil }
         let role = roleOf(cur)
         let acts = actionsOf(cur)
         if button == "right" {
-            if acts.contains(kAXShowMenuAction as String), AXUIElementPerformAction(cur, kAXShowMenuAction as CFString) == .success { return "menu" }
+            if acts.contains(kAXShowMenuAction as String), let r = went(perform(cur, kAXShowMenuAction as String), "menu") { return r }
         } else if count >= 2 {
-            if acts.contains("AXOpen"), AXUIElementPerformAction(cur, "AXOpen" as CFString) == .success { return "open" }
+            if acts.contains("AXOpen"), let r = went(perform(cur, "AXOpen"), "open") { return r }
         } else {
             if TEXT_ROLES.contains(role) {
-                return AXUIElementSetAttributeValue(cur, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success ? "focus" : nil
+                return AXUIElementSetAttributeValue(cur, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success ? ("focus", true) : nil
             }
-            if acts.contains(kAXPressAction as String), AXUIElementPerformAction(cur, kAXPressAction as CFString) == .success { return "press" }
-            if ROW_ROLES.contains(role), settable(cur, kAXSelectedAttribute as String), AXUIElementSetAttributeValue(cur, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success { return "select" }
-            if acts.contains(kAXPickAction as String), AXUIElementPerformAction(cur, kAXPickAction as CFString) == .success { return "press" }
+            if acts.contains(kAXPressAction as String), let r = went(perform(cur, kAXPressAction as String), "press") { return r }
+            if ROW_ROLES.contains(role), settable(cur, kAXSelectedAttribute as String), AXUIElementSetAttributeValue(cur, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success { return ("select", true) }
+            if acts.contains(kAXPickAction as String), let r = went(perform(cur, kAXPickAction as String), "press") { return r }
         }
         // Only what's inside something used whole: a window or a page isn't the thing clicked.
         guard depth < 3, let parent = parentOf(cur) else { return nil }
@@ -946,7 +1054,7 @@ func use(_ e: AXUIElement, button: String, count: Int) -> String? {
 /// be, else mouse events to the app's process. Returns how it went, and where (for the pointer shown).
 func backgroundClick(_ pid: pid_t, element e: AXUIElement?, at p: CGPoint?, button: String, count: Int, _ g: Guard) throws -> [String: Any] {
     try g.check()
-    let target = try e ?? p.flatMap { hit(pid, $0) }
+    let target = e ?? p.flatMap { hit(pid, $0) }
     if let t = target { try usable(t, pid) }
     // Where it is now (an element may have moved since it was read).
     let frame = e.flatMap(frameOf)
@@ -954,8 +1062,8 @@ func backgroundClick(_ pid: pid_t, element e: AXUIElement?, at p: CGPoint?, butt
     let w = try inWindow(pid, where_)
     showPointer(at: where_, above: w.number, onScreen: w.onScreen, click: true)
     try g.check()
-    if let t = target, let how = use(t, button: button, count: count) { return ["how": how] }
-    try mouse(pidOf(target ?? AXUIElementCreateApplication(pid)), where_, button: button, count: count, g)
+    if let t = target, let did = use(t, button: button, count: count) { return did.sure ? ["how": did.how] : ["how": did.how, "unsure": true] }
+    try mouse(pidOf(target ?? AXUIElementCreateApplication(pid)), where_, window: w.number, button: button, count: count, g)
     return ["how": "mouse"]
 }
 
@@ -967,27 +1075,27 @@ func backgroundDrag(_ pid: pid_t, from: CGPoint, to: CGPoint, durationMs: Int, _
     _ = try inWindow(pid, to)
     showPointer(at: from, above: w.number, onScreen: w.onScreen, click: false)
     let (down, up, dragged, b) = mouseTypes("left")
-    post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: from, mouseButton: b), to: pid)
+    post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: from, mouseButton: b), to: pid, window: w.number)
     usleep(30_000)
-    post(CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: from, mouseButton: b), to: pid)
+    post(CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: from, mouseButton: b), to: pid, window: w.number)
     var dropped = false
     defer {
         if !dropped {
-            post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: from, mouseButton: b), to: pid)
-            post(CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: from, mouseButton: b), to: pid)
+            post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: from, mouseButton: b), to: pid, window: w.number)
+            post(CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: from, mouseButton: b), to: pid, window: w.number)
         }
     }
     let steps = max(4, durationMs / 16)
     for i in 1..<steps {
         let t = Double(i) / Double(steps)
         let at = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
-        post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: at, mouseButton: b), to: pid)
+        post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: at, mouseButton: b), to: pid, window: w.number)
         movePointer(to: at)
         try pause(max(1, durationMs / steps), g)
     }
     try g.check()
-    post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: to, mouseButton: b), to: pid)
-    post(CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: to, mouseButton: b), to: pid)
+    post(CGEvent(mouseEventSource: source, mouseType: dragged, mouseCursorPosition: to, mouseButton: b), to: pid, window: w.number)
+    post(CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: to, mouseButton: b), to: pid, window: w.number)
     dropped = true
 }
 
@@ -1003,7 +1111,7 @@ func backgroundScroll(_ pid: pid_t, at p: CGPoint, dx: Int, dy: Int, _ g: Guard)
         let sy = max(-3, min(3, left.1))
         let e = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: Int32(sy), wheel2: Int32(sx), wheel3: 0)
         e?.location = p
-        post(e, to: pid)
+        post(e, to: pid, window: w.number)
         left = (left.0 - sx, left.1 - sy)
         try pause(30, g)
     }
@@ -1024,20 +1132,29 @@ func insert(_ e: AXUIElement, _ s: String, clear: Bool) -> Bool {
     guard TEXT_ROLES.contains(role) else { return false }
     // A password field doesn't say what it holds: whether it took the text can't be told, so it's typed.
     if role == "AXSecureTextField" || text(attribute(e, kAXSubroleAttribute)) == "AXSecureTextField" { return false }
-    let before = text(attribute(e, kAXValueAttribute)) ?? ""
+    func value() -> String { text(attribute(e, kAXValueAttribute)) ?? "" }
+    /// Some apps show a new value a moment after they take it (a browser's fields): it's waited for, so that text
+    /// taken isn't put in again another way.
+    func becomes(_ ok: (String) -> Bool) -> Bool {
+        for _ in 0..<8 {
+            if ok(value()) { return true }
+            usleep(50_000)
+        }
+        return false
+    }
+    let before = value()
     if clear && !before.isEmpty {
         guard settable(e, kAXValueAttribute as String), AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, "" as CFString) == .success else { return false }
-        if !(text(attribute(e, kAXValueAttribute)) ?? "").isEmpty { return false }
+        if !becomes({ $0.isEmpty }) { return false }
     }
     if s.isEmpty { return true }
     let start = clear ? "" : before
     if settable(e, kAXSelectedTextAttribute as String), AXUIElementSetAttributeValue(e, kAXSelectedTextAttribute as CFString, s as CFString) == .success {
-        let after = text(attribute(e, kAXValueAttribute)) ?? ""
-        if after != start && after.contains(s) { return true }
+        if becomes({ $0 != start && $0.contains(s) }) { return true }
     }
     // The whole value, when it takes no insertion: what it held, then the text.
-    guard settable(e, kAXValueAttribute as String), AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, (start + s) as CFString) == .success else { return false }
-    return (text(attribute(e, kAXValueAttribute)) ?? "") == start + s
+    guard value() == start, settable(e, kAXValueAttribute as String), AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, (start + s) as CFString) == .success else { return false }
+    return becomes({ $0 == start + s })
 }
 
 /// Key events for the app's process: a key by its code, or text as characters.
@@ -1056,14 +1173,18 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
     if let e, let f = frameOf(e), let w = windowAt(pid, CGPoint(x: f.midX, y: f.midY)) { showPointer(at: CGPoint(x: f.midX, y: f.midY), above: w.number, onScreen: w.onScreen, click: true) }
     // Keys go to what has the app's focus: the element named is given it first.
     if let e { AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
-    guard let field = e ?? focusedElement(pid) else { throw Refusal("Not done: nothing in the app takes typing now. Name a field with ref.", "front") }
+    guard let field = e ?? focusedElement(pid) else { throw Refusal("Not done: nothing in the app takes typing now. Name a field with ref.", "nofield") }
     try usable(field, pid)
+    let textual = TEXT_ROLES.contains(roleOf(field))
+    // Select-all and delete anywhere else would empty something else (a list of messages).
+    if clear && !textual { throw Refusal("Not done: clear empties a text field, and the app's focus isn't in one. Name a field with ref.", "nofield") }
     var how = "value"
     var sent = s.count
     if !insert(field, s, clear: clear) {
         how = "keys"
         sent = 0
         let target = pidOf(field)
+        try keysAllowed(pid)
         if clear {
             refreshLayout()
             if let a = keysOfLayout["a"]?.0 { keys(target, code: a, flags: .maskCommand) }
@@ -1088,7 +1209,10 @@ func backgroundType(_ pid: pid_t, element e: AXUIElement?, _ s: String, clear: B
     }
     if submit {
         try g.check()
-        if actionsOf(field).contains(kAXConfirmAction as String), AXUIElementPerformAction(field, kAXConfirmAction as CFString) == .success {} else { keys(pidOf(field), code: 36, flags: []) }
+        if actionsOf(field).contains(kAXConfirmAction as String), perform(field, kAXConfirmAction as String) != .no {} else {
+            try keysAllowed(pid)
+            keys(pidOf(field), code: 36, flags: [])
+        }
     }
     return ["sent": sent, "how": how]
 }
@@ -1106,7 +1230,7 @@ func menuItem(_ pid: pid_t, code: CGKeyCode, flags f: CGEventFlags) -> AXUIEleme
             if let ch = text(attribute(item, kAXMenuItemCmdCharAttribute))?.lowercased(), !ch.isEmpty, keysOfLayout[ch]?.0 == code || commandOfKey[code] == ch {
                 // kAXMenuItemModifier: Shift 1, Option 2, Control 4, no Command 8.
                 let m = Int(text(attribute(item, kAXMenuItemCmdModifiersAttribute)) ?? "0") ?? 0
-                if f.contains(.maskCommand) == (m & 8 == 0) && f.contains(.maskShift) == (m & 1 != 0) && f.contains(.maskAlternate) == (m & 2 != 0) && f.contains(.maskControl) == (m & 4 != 0) { return item }
+                if f.contains(.maskCommand) == (m & 8 == 0) && f.contains(.maskShift) == (m & 1 != 0) && f.contains(.maskAlternate) == (m & 2 != 0) && f.contains(.maskControl) == (m & 4 != 0), !inServices(item) { return item }
             }
             if let found = search(item, depth + 1) { return found }
         }
@@ -1137,14 +1261,21 @@ func backgroundPress(_ pid: pid_t, _ key: String, modifiers: [String], _ g: Guar
     if let focus = focusedElement(pid) { try usable(focus, pid) }
     if let item = menuItem(pid, code: code, flags: flags(modifiers)) {
         if let off = attribute(item, kAXEnabledAttribute), CFGetTypeID(off) == CFBooleanGetTypeID(), !(off as! Bool) { throw Refusal("Not done: \(text(attribute(item, kAXTitleAttribute)) ?? "that command") is turned off in the app right now.", "disabled") }
-        if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { return ["how": "menu", "item": text(attribute(item, kAXTitleAttribute)) ?? ""] }
+        // Once tried, the key isn't sent as well: an app still busy with the command would get it twice.
+        let did = perform(item, kAXPressAction as String)
+        if did != .no {
+            var o: [String: Any] = ["how": "menu", "item": text(attribute(item, kAXTitleAttribute)) ?? ""]
+            if did == .unsure { o["unsure"] = true }
+            return o
+        }
     }
+    try keysAllowed(pid, between: code == 123 || code == 124)
     keys(focusedElement(pid).map(pidOf) ?? pid, code: code, flags: f)
     return ["how": "key"]
 }
 
 /// A menu by its path ("File", "Export"): what's in it, or (`pick`) its last item chosen. Nothing opens on the screen.
-func menu(_ pid: pid_t, path: [String], pick: Bool) throws -> [String: Any] {
+func menu(_ pid: pid_t, path: [String], pick: Bool, _ g: Guard) throws -> [String: Any] {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 2)
     func title(_ e: AXUIElement) -> String { (text(attribute(e, kAXTitleAttribute)) ?? "").trimmingCharacters(in: .whitespaces) }
@@ -1185,8 +1316,14 @@ func menu(_ pid: pid_t, path: [String], pick: Bool) throws -> [String: Any] {
     try usable(item, pid)
     if !pick || !level.isEmpty { return ["items": level.compactMap(line), "title": title(item)] }
     if let on = attribute(item, kAXEnabledAttribute), CFGetTypeID(on) == CFBooleanGetTypeID(), !(on as! Bool) { throw Refusal("Not done: \(title(item)) is turned off in the app right now.", "disabled") }
-    guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { throw Refusal("\(title(item)) couldn't be chosen.") }
-    return ["picked": title(item)]
+    // Stopped meanwhile (Esc, or Cavvy gave up waiting): not chosen after all.
+    try g.check()
+    let name = title(item)
+    switch perform(item, kAXPressAction as String) {
+    case .yes: return ["picked": name]
+    case .unsure: return ["picked": name, "unsure": true]
+    case .no: throw Refusal("\(name) couldn't be chosen.")
+    }
 }
 
 // MARK: - The agent's pointer
@@ -1489,7 +1626,12 @@ func pidsOf(_ cmd: [String: Any]) -> Set<pid_t> {
     Set((cmd["pids"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.int32Value }.filter { !neverOffered($0) })
 }
 
-func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+/// A number from a command, if it's one a place, a count or a time could be (converting any other would stop the helper).
+func num(_ v: Any?) -> Double? {
+    guard let d = (v as? NSNumber)?.doubleValue, d.isFinite, abs(d) <= 1_000_000 else { return nil }
+    return d
+}
+func int(_ v: Any?) -> Int? { num(v).map { Int($0) } }
 
 func handle(_ cmd: [String: Any]) throws -> [String: Any] {
     let op = cmd["op"] as? String ?? ""
@@ -1502,13 +1644,14 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
         // opens the page there: "dialog" says whether it came up (it doesn't for an app it has asked about before).
         let ask = cmd["ask"] as? String
         var asked = false
+        let before = ask == nil ? [] : grantDialogs()
         if ask == "accessibility" && !AXIsProcessTrusted() { _ = trusted(prompt: true); asked = true }
         if ask == "screen" && !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess(); asked = true }
         let ax = AXIsProcessTrusted()
         var o: [String: Any] = ["accessibility": ax, "screen": CGPreflightScreenCaptureAccess(), "watching": ax && watch(), "pid": Int(getpid()), "path": Bundle.main.executablePath ?? ""]
-        if ask != nil { o["dialog"] = asked && grantDialogUp(within: 1.5) }
+        if ask != nil { o["dialog"] = asked && grantDialogUp(since: before, within: 1.5) }
         // While a card waits on that dialog: whether it's still there (answered or dismissed, the card says what's next).
-        else if cmd["dialog"] as? Bool == true { o["dialog"] = grantDialogUp(within: 0) }
+        else if cmd["dialog"] as? Bool == true { o["dialog"] = grantDialog.map { grantDialogs().contains($0) } ?? false }
         return o
     case "apps":
         let front = focusedPid()
@@ -1523,7 +1666,7 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
         try needAccessibility()
         let front = focusedPid()
         var o: [String: Any] = ["front": Int(front ?? 0), "windows": windows(pids)]
-        if let pid = num(cmd["pid"]) {
+        if let pid = int(cmd["pid"]) {
             guard pids.contains(pid_t(pid)) else { throw Refusal("Not done: that app isn't one this command may read.", "outside") }
             o["tree"] = describe(pid_t(pid))
         }
@@ -1534,42 +1677,45 @@ func handle(_ cmd: [String: Any]) throws -> [String: Any] {
         // Whether an app would be refused, by its name and bundle id: asks macOS nothing.
         return ["offered": !neverOffered(name: cmd["name"] as? String ?? "", bundleId: cmd["bundleId"] as? String)]
     case "click", "drag", "scroll", "press", "type", "menu":
+        // A place a command names that isn't a number a screen could have isn't one.
+        for k in ["x", "y", "toX", "toY"] where cmd[k] != nil && !(cmd[k] is NSNull) && num(cmd[k]) == nil { throw Refusal("Not done: \(k) isn't a place on the screen.", "outside") }
         // In front: as the person would, with the real pointer and keyboard, watched so they can take over.
         if cmd["front"] as? Bool == true {
             try needAccessibility(acting: true)
+            // The agent's own pointer goes first: it isn't what's clicked.
+            DispatchQueue.main.sync { pointerHide?.cancel(); pointerWindow?.orderOut(nil) }
             switch op {
-            case "click": try click(num(cmd["x"]) ?? 0, num(cmd["y"]) ?? 0, button: cmd["button"] as? String ?? "left", count: Int(num(cmd["count"]) ?? 1), holdMs: Int(num(cmd["holdMs"]) ?? 50), pids: pids, g)
-            case "drag": try drag(from: CGPoint(x: num(cmd["x"]) ?? 0, y: num(cmd["y"]) ?? 0), to: CGPoint(x: num(cmd["toX"]) ?? 0, y: num(cmd["toY"]) ?? 0), durationMs: Int(num(cmd["durationMs"]) ?? 300), pids: pids, g)
-            case "scroll": try scroll(num(cmd["x"]) ?? 0, num(cmd["y"]) ?? 0, dx: Int(num(cmd["dx"]) ?? 0), dy: Int(num(cmd["dy"]) ?? 0), pids: pids, g)
+            case "click": try click(num(cmd["x"]) ?? 0, num(cmd["y"]) ?? 0, button: cmd["button"] as? String ?? "left", count: (int(cmd["count"]) ?? 1), holdMs: (int(cmd["holdMs"]) ?? 50), pids: pids, g)
+            case "drag": try drag(from: CGPoint(x: num(cmd["x"]) ?? 0, y: num(cmd["y"]) ?? 0), to: CGPoint(x: num(cmd["toX"]) ?? 0, y: num(cmd["toY"]) ?? 0), durationMs: (int(cmd["durationMs"]) ?? 300), pids: pids, g)
+            case "scroll": try scroll(num(cmd["x"]) ?? 0, num(cmd["y"]) ?? 0, dx: (int(cmd["dx"]) ?? 0), dy: (int(cmd["dy"]) ?? 0), pids: pids, g)
             case "press": try press(cmd["key"] as? String ?? "", modifiers: cmd["modifiers"] as? [String] ?? [], pids: pids, g)
-            case "type": return ["sent": try typeText(cmd["text"] as? String ?? "", gapMs: Int(num(cmd["gapMs"]) ?? 8), pids: pids, g), "how": "front"]
+            case "type": return ["sent": try typeText(cmd["text"] as? String ?? "", gapMs: (int(cmd["gapMs"]) ?? 8), pids: pids, g), "how": "front"]
             default: throw Refusal("A menu is used in the background.")
             }
             return ["how": "front"]
         }
         // In the background: the app it names, which must be one the command may use.
         try needAccessibility()
-        guard let target = num(cmd["pid"]).map({ pid_t($0) }), pids.contains(target) else { throw Refusal("Not done: that app isn't one this command may use.", "outside") }
-        var bg = g
-        bg.front = false
+        guard let target = int(cmd["pid"]).map({ pid_t(truncatingIfNeeded: $0) }), pids.contains(target) else { throw Refusal("Not done: that app isn't one this command may use.", "outside") }
+        let bg = g.background(target)
         let at: CGPoint? = num(cmd["x"]).flatMap { x in num(cmd["y"]).map { CGPoint(x: x, y: $0) } }
         switch op {
         case "click":
-            return try backgroundClick(target, element: try elementOf(cmd, target), at: at, button: cmd["button"] as? String ?? "left", count: Int(num(cmd["count"]) ?? 1), bg)
+            return try backgroundClick(target, element: try elementOf(cmd, target), at: at, button: cmd["button"] as? String ?? "left", count: (int(cmd["count"]) ?? 1), bg)
         case "drag":
             guard let from = at else { throw Refusal("A drag needs where it starts.") }
-            try backgroundDrag(target, from: from, to: CGPoint(x: num(cmd["toX"]) ?? 0, y: num(cmd["toY"]) ?? 0), durationMs: Int(num(cmd["durationMs"]) ?? 300), bg)
+            try backgroundDrag(target, from: from, to: CGPoint(x: num(cmd["toX"]) ?? 0, y: num(cmd["toY"]) ?? 0), durationMs: (int(cmd["durationMs"]) ?? 300), bg)
             return ["how": "mouse"]
         case "scroll":
             guard let p = at else { throw Refusal("A scroll needs a place.") }
-            try backgroundScroll(target, at: p, dx: Int(num(cmd["dx"]) ?? 0), dy: Int(num(cmd["dy"]) ?? 0), bg)
+            try backgroundScroll(target, at: p, dx: (int(cmd["dx"]) ?? 0), dy: (int(cmd["dy"]) ?? 0), bg)
             return ["how": "wheel"]
         case "press":
             return try backgroundPress(target, cmd["key"] as? String ?? "", modifiers: cmd["modifiers"] as? [String] ?? [], bg)
         case "type":
-            return try backgroundType(target, element: try elementOf(cmd, target), cmd["text"] as? String ?? "", clear: cmd["clear"] as? Bool == true, submit: cmd["submit"] as? Bool == true, gapMs: Int(num(cmd["gapMs"]) ?? 8), bg)
+            return try backgroundType(target, element: try elementOf(cmd, target), cmd["text"] as? String ?? "", clear: cmd["clear"] as? Bool == true, submit: cmd["submit"] as? Bool == true, gapMs: (int(cmd["gapMs"]) ?? 8), bg)
         default:
-            return try menu(target, path: cmd["path"] as? [String] ?? [], pick: cmd["pick"] as? Bool == true)
+            return try menu(target, path: cmd["path"] as? [String] ?? [], pick: cmd["pick"] as? Bool == true, bg)
         }
     case "screenshot":
         return try screenshot(pids)
