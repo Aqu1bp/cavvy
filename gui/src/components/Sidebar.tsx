@@ -865,9 +865,9 @@ export function Sidebar() {
                         const open = () => !group().collapsed;
                         // Folded, a session in it that needs you still shows: the amber dot, on the heading.
                         const needsYou = () => !open() && (group().ids ?? []).some((id) => sessions().get(id)?.status === "waiting");
-                        // (Its ⋯ menu's chunk, if the window hasn't fetched it yet: asked for as the heading is pointed at or focused.)
-                        return <section class="sgroup" aria-label={group().name} onPointerEnter={() => projectMenuIn() || void preloadProjectMenu().catch(() => undefined)} onFocusIn={() => projectMenuIn() || void preloadProjectMenu().catch(() => undefined)}>
-                            <div class="sgroup-head" data-head={gkey}>
+                        // (Its ⋯ menu's chunk, if the window hasn't fetched it yet: asked for as the heading, not its rows, is pointed at or focused.)
+                        return <section class="sgroup" aria-label={group().name}>
+                            <div class="sgroup-head" data-head={gkey} onPointerEnter={() => projectMenuIn() || void preloadProjectMenu().catch(() => undefined)} onFocusIn={() => projectMenuIn() || void preloadProjectMenu().catch(() => undefined)}>
                                 <button class="sgroup-toggle" aria-expanded={open()} title={(group().machine ? `${group().machine}: ` : "") + folderOf(group().cwd)} onClick={() => toggleFold(group().cwd)}>
                                     <Show when={open()} fallback={<Folder size={13} class="sgroup-folder" />}><FolderOpen size={13} class="sgroup-folder" /></Show>
                                     <span class="sgroup-label sgroup-label-project">{group().name}</span>
