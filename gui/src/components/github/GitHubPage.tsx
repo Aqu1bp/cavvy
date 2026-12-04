@@ -14,7 +14,7 @@ import { prefs } from "../../state/prefs";
 import { app } from "../../state/app";
 import { githubPage, setRailOpen, setSettingsTab, settingsTab } from "../../state/ui";
 import { demo, enter, gh, leave, loadContext, pickRepo, rateLow, readOnly, repoRef, signIn } from "../../state/github";
-import { focusSoon, Refused } from "./bits";
+import { Refused } from "./bits";
 import { Issue } from "./Issue";
 import { pageKeys } from "./keys";
 import { Lists } from "./Lists";
@@ -87,23 +87,60 @@ function Blocked() {
     );
 }
 
+/**
+ * What's typed in Open pull request…, kept outside its box: the box is there from the page's first frame, before the
+ * folder's repository is read (the better part of a second on a fresh window), and drawn again beside the lists
+ * once it is, with what was typed meanwhile.
+ */
+const [text, setText] = createSignal("");
+/** Enter came before the repository was known: it's opened once it is (by the box as drawn then). */
+const [waiting, setWaiting] = createSignal(false);
+
 /** Open pull request…: `#123` or a link to one in this repository. */
 function AskNumber() {
-    const [text, setText] = createSignal("");
     const [failure, setFailure] = createSignal<string>();
     const open = () => {
-        const n = numberIn(text(), gh.repo ?? "");
+        if (!gh.repo) return void setWaiting(true);
+        setWaiting(false);
+        const n = numberIn(text(), gh.repo);
         if (n === undefined) return void setFailure(/github\.com/i.test(text()) ? `That isn't in ${gh.repo}.` : "Enter a number or a link.");
+        setText("");
         openNumber(n);
     };
+    createEffect(() => waiting() && gh.repo && untrack(open));
+    // The keys are the box's from the moment it's drawn: at once (drawn again as the lists come in, it takes over
+    // from the one before it with no key between them), and again a frame later, after whatever opened it (the
+    // palette) has given the focus back to where it was.
+    let input: HTMLInputElement | undefined;
+    onMount(() => {
+        const take = () => {
+            if (!input?.isConnected || document.activeElement === input) return;
+            input.focus({ preventScroll: true });
+            input.setSelectionRange(input.value.length, input.value.length);
+        };
+        take();
+        requestAnimationFrame(take);
+    });
+    // Left without opening one: the next time starts empty. (Drawn again as the repository's lists come in, it doesn't.)
+    onCleanup(() => place()?.ask || (setText(""), setWaiting(false)));
     return (
         <div class="blank gh-detail-blank">
             <form class="gh-ask" onSubmit={(e) => (e.preventDefault(), open())}>
                 <label class="field">
                     <span class="field-label">Open pull request</span>
-                    <input class="input" ref={focusSoon} value={text()} placeholder="#123 or a link" spellcheck={false} onInput={(e) => (setText(e.currentTarget.value), setFailure(undefined))} />
+                    <input
+                        class="input"
+                        ref={input}
+                        value={text()}
+                        placeholder="#123 or a link"
+                        spellcheck={false}
+                        onInput={(e) => (setText(e.currentTarget.value), setFailure(undefined), setWaiting(false))}
+                    />
                 </label>
-                <button type="submit" class="btn btn-primary" disabled={!text().trim()}>
+                <button type="submit" class="btn btn-primary" disabled={!text().trim()} aria-busy={waiting()}>
+                    <Show when={waiting()}>
+                        <Spinner size={12} />
+                    </Show>
                     Open
                 </button>
             </form>
@@ -124,6 +161,9 @@ export function GitHubPage(p: { rail: () => JSX.Element }) {
     onCleanup(() => {
         leave();
         left();
+        // (What was being typed in Open pull request…, and an Enter still waiting, go with the page.)
+        setText("");
+        setWaiting(false);
     });
     return (
         <Show when={place()}>
@@ -299,6 +339,8 @@ function Page(p: { rail: () => JSX.Element }) {
                 <Show
                     when={gh.ctx}
                     fallback={
+                        // Asked for one by its number: the box is there at once, to type in while the repository is read.
+                        <Show when={!(gh.ctxLoading && at().ask)} fallback={<AskNumber />}>
                         <div class="blank selectable gh-blocked" role={gh.ctxLoading ? undefined : "alert"}>
                             <Show when={!gh.ctxLoading} fallback={<Spinner size={16} class="blank-spinner" />}>
                                 {/* Nothing was read: why, in the lists' place. */}
@@ -308,6 +350,7 @@ function Page(p: { rail: () => JSX.Element }) {
                                 </button>
                             </Show>
                         </div>
+                        </Show>
                     }
                 >
                     <div class="gh-banners">

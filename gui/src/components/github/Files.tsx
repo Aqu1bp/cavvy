@@ -234,12 +234,14 @@ export function Files(p: {
     const [sinceGone, setSinceGone] = createSignal(false);
     const [again, setAgain] = createSignal(0);
 
-    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean; range: GhDiffRange; ws: boolean } };
+    /** Orders the marks set here and the reads begun: each takes the next number (a clock can give two the same). */
+    let turn = 0;
+    type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean; range: GhDiffRange; ws: boolean; at: number } };
     const [got] = createResource(
         () => ({ head: head(), base: pr().base.ref, range: range(), ws: prefs.reviewIgnoreWhitespace, n: again() }),
         async (a): Promise<Got> => {
             const of = JSON.stringify([a.head, a.base, a.range, a.ws]);
-            const asked = { head: a.head, base: a.base, all: a.range.kind === "all", range: a.range, ws: a.ws };
+            const asked = { head: a.head, base: a.base, all: a.range.kind === "all", range: a.range, ws: a.ws, at: ++turn };
             try {
                 return { of, asked, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
             } catch (e) {
@@ -278,14 +280,9 @@ export function Files(p: {
             for (const k of ks) fold ? next.add(k) : next.delete(k);
             return next;
         });
-    // Another diff (another version, another range): its own viewed marks; what you viewed starts folded.
-    createEffect(
-        on(() => got.latest?.of, () => {
-            setMarks({});
-            setClosed(new Set(files().filter((f) => f.viewed === "viewed").map(fileKey)));
-            setMade(0);
-        }),
-    );
+    /** When (in that order) each file's mark was last set here, and how many of its changes are still being saved. */
+    const marked = new Map<string, number>();
+    const saving = new Map<string, number>();
     /** Counts each file's folds and unfolds done by hand (its header), by its key. */
     const byHand = new Map<string, number>();
     const mark = (f: GhPrFile, viewed: boolean) => {
@@ -293,13 +290,20 @@ export function Files(p: {
         const k = fileKey(f);
         const folded = closed().has(k);
         const hand = byHand.get(k);
-        setMarks((m) => ({ ...m, [f.path]: viewed ? "viewed" : "unviewed" }));
+        const put = (to: GhViewedState) => (marked.set(f.path, ++turn), setMarks((m) => ({ ...m, [f.path]: to })));
+        // What it was before this change, to go back to if GitHub refuses: a mark set here earlier, as old as it
+        // was (a read since may have GitHub's newer word), or none (the diff's own).
+        const before = f.path in marks() ? { to: was, at: marked.get(f.path) ?? 0 } : undefined;
+        put(viewed ? "viewed" : "unviewed");
         // Viewed folds it away; not viewed after all, it's open again.
         setFold([k], viewed);
-        void setViewed(view.number, f.path, viewed).then(
-            (now) => setMarks((m) => ({ ...m, [f.path]: now })),
+        saving.set(f.path, (saving.get(f.path) ?? 0) + 1);
+        void setViewed(view.number, f.path, viewed).finally(() => saving.set(f.path, saving.get(f.path)! - 1)).then(
+            (now) => put(now),
             (e) => {
-                setMarks((m) => ({ ...m, [f.path]: was }));
+                // (An earlier mark only if no read has begun since it was set: one that has says what GitHub holds.)
+                if (before && before.at >= (got.latest?.asked.at ?? 0)) (marked.set(f.path, before.at), setMarks((m) => ({ ...m, [f.path]: before.to })));
+                else (marked.delete(f.path), setMarks(({ [f.path]: _, ...rest }) => rest));
                 // Refused: folded or open as it was, unless it was folded or opened by hand meanwhile.
                 if (hand === byHand.get(k)) setFold([k], folded);
                 toast(failureOf(e).message, "error");
@@ -385,16 +389,29 @@ export function Files(p: {
         };
         requestAnimationFrame(go);
     };
-    // A place asked for (a thread's file, a guide's stop): gone to once the files are listed.
+
+    // Another diff (another version, another range): its own viewed marks; what you viewed starts folded.
+    // And then the place asked for (a thread's file, a guide's stop), once the files are listed: after the folding,
+    // in one pass, so a file gone to isn't folded again for being viewed.
+    let jumped: number | undefined;
     createEffect(
-        on([() => p.jump?.n, () => keys().length > 0], () => {
+        on([() => got.latest?.of, () => p.jump?.n, () => keys().length > 0], ([of], was) => {
+            if (!was || of !== was[0]) {
+                setMarks({});
+                setClosed(new Set(files().filter((f) => f.viewed === "viewed").map(fileKey)));
+                setMade(0);
+            }
             const j = p.jump;
-            if (!j || !keys().length) return;
+            if (!j || j.n === jumped || !keys().length) return;
+            jumped = j.n;
             const f = files().find((x) => x.path === j.path);
             if (f) jumpTo(fileKey(f), false, { line: j.line, side: j.side });
             else toast(`${nameOf(j.path)} isn't in these changes`, "warn");
         }),
     );
+    // Read again (R, the bar's button): the viewed marks are GitHub's as it now has them, one ticked elsewhere too.
+    // But for one set here since that read began, or still being saved: the read may not have it yet.
+    createEffect(on(() => got.latest, (g) => g && setMarks((m) => Object.fromEntries(Object.entries(m).filter(([path]) => saving.get(path) || (marked.get(path) ?? 0) >= g.asked.at))), { defer: true }));
 
     // ---- Keys: J and K move between files, V marks the one in view and goes to the next not viewed.
     const step = (by: 1 | -1) => {
@@ -405,6 +422,16 @@ export function Files(p: {
         jumpTo(to, true);
     };
     onMount(() => {
+        // R reads the pull request (PullRequest.tsx) and, with Files on screen, its diff: the viewed marks come with it.
+        const outer = pageKeys.r;
+        const read = () => {
+            outer?.();
+            setAgain((n) => n + 1);
+        };
+        pageKeys.r = read;
+        onCleanup(() => {
+            if (pageKeys.r === read) pageKeys.r = outer;
+        });
         pageKeys.j = () => (p.tour && p.onTour ? p.onTour(1) : step(1));
         pageKeys.k = () => (p.tour && p.onTour ? p.onTour(-1) : step(-1));
         pageKeys.v = () => {
