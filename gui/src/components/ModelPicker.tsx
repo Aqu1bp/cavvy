@@ -19,7 +19,6 @@ import { modelName } from "../lib/model-label";
 import { pickerSlot } from "../lib/picker-slot";
 import "../styles/model-picker.css";
 
-export { modelName };
 
 function fuzzy(q: string, s: string): boolean {
     q = q.toLowerCase();
