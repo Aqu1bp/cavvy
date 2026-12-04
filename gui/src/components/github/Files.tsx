@@ -234,12 +234,14 @@ export function Files(p: {
     const [sinceGone, setSinceGone] = createSignal(false);
     const [again, setAgain] = createSignal(0);
 
+    /** Orders the marks set here and the reads begun: each takes the next number (a clock can give two the same). */
+    let turn = 0;
     type Got = { data?: Awaited<ReturnType<typeof prDiff>>; error?: Failure; of: string; asked: { head: string; base: string; all: boolean; range: GhDiffRange; ws: boolean; at: number } };
     const [got] = createResource(
         () => ({ head: head(), base: pr().base.ref, range: range(), ws: prefs.reviewIgnoreWhitespace, n: again() }),
         async (a): Promise<Got> => {
             const of = JSON.stringify([a.head, a.base, a.range, a.ws]);
-            const asked = { head: a.head, base: a.base, all: a.range.kind === "all", range: a.range, ws: a.ws, at: Date.now() };
+            const asked = { head: a.head, base: a.base, all: a.range.kind === "all", range: a.range, ws: a.ws, at: ++turn };
             try {
                 return { of, asked, data: await prDiff(view.number, { head: a.head, range: a.range, lines: FIRST_LINES, ...(a.ws ? { ignoreWhitespace: true } : {}) }) };
             } catch (e) {
@@ -278,7 +280,7 @@ export function Files(p: {
             for (const k of ks) fold ? next.add(k) : next.delete(k);
             return next;
         });
-    /** When each file's mark was last set here, and how many of its changes are still being saved. */
+    /** When (in that order) each file's mark was last set here, and how many of its changes are still being saved. */
     const marked = new Map<string, number>();
     const saving = new Map<string, number>();
     /** Counts each file's folds and unfolds done by hand (its header), by its key. */
@@ -288,7 +290,7 @@ export function Files(p: {
         const k = fileKey(f);
         const folded = closed().has(k);
         const hand = byHand.get(k);
-        const put = (to: GhViewedState) => (marked.set(f.path, Date.now()), setMarks((m) => ({ ...m, [f.path]: to })));
+        const put = (to: GhViewedState) => (marked.set(f.path, ++turn), setMarks((m) => ({ ...m, [f.path]: to })));
         // What it was before this change, to go back to if GitHub refuses: a mark set here earlier, as old as it
         // was (a read since may have GitHub's newer word), or none (the diff's own).
         const before = f.path in marks() ? { to: was, at: marked.get(f.path) ?? 0 } : undefined;
