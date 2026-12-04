@@ -1,0 +1,26 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.cavvy'
+version = '1.0.0'
+
+expoModule {
+  v2 true
+}
+
+android {
+  namespace "app.cavvy.link"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+dependencies {
+  // SSH (a maintained fork of JSch), with Bouncy Castle for ed25519: Android's own providers don't have it.
+  implementation 'com.github.mwiede:jsch:2.28.8'
+  implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+}

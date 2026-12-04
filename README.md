@@ -95,6 +95,7 @@ In the terminal app, `/login` adds an API key (or `/login claude-code`, `/login 
 | [MCP](docs/mcp.md) · [Plugins](docs/plugins.md) · [Hooks](docs/hooks.md) | Extending it |
 | [Diagnostics after edits](docs/lsp.md) | Language servers checking each edit |
 | [Headless runs and the SDK](docs/headless.md) | `cavvy -p` in scripts and CI, and the TypeScript SDK |
+| [The problems log](docs/problems.md) | What Cavvy records of its own failures, on your machine only, and `cavvy problems` to read it |
 | [Development](docs/development.md) | Building, testing, and how the code is laid out |
 
 ## Contributing

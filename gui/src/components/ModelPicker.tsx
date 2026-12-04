@@ -15,8 +15,11 @@ import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
 import { covers } from "@shared/plan-meter";
 import { now } from "../lib/clock";
+import { modelName } from "../lib/model-label";
 import { pickerSlot } from "../lib/picker-slot";
 import "../styles/model-picker.css";
+
+export { modelName };
 
 function fuzzy(q: string, s: string): boolean {
     q = q.toLowerCase();
@@ -30,20 +33,6 @@ function fuzzy(q: string, s: string): boolean {
 export function shortModel(m?: ModelSummary | { name?: string; id: string }): string {
     if (!m) return "No model";
     return (m.name ?? m.id).replace(/^claude-/i, "Claude ");
-}
-
-/** What a parenthesis holds when it's an id ("claude-opus-5-5", "openai/gpt-6"), not words ("recommended"). */
-const ID_LIKE = /^[\w.:/@-]*[\d/-][\w.:/@-]*$/;
-
-/**
- * A model's name as the picker shows it, without ids. Claude Code names an alias with what it resolves
- * to, "Opus 5.5 (claude-opus-5-5)": that's "Opus 5.5". A model with no name goes by its id. Search
- * still matches the full name and the id.
- */
-export function modelName(m: { name?: string; id: string }): string {
-    const full = m.name || m.id;
-    const paren = full.match(/^(.*\S)\s+\(([^()\s]+)\)$/);
-    return paren && ID_LIKE.test(paren[2]!) ? paren[1]! : full;
 }
 
 /** What a saved model that can't be found is called: its provider was removed or turned off. Never its id. */

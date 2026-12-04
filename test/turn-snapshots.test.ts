@@ -1823,3 +1823,99 @@ describe("per-turn snapshots", () => {
         expect(existsSync(dir)).toBe(false);
     });
 });
+
+// Whether a turn's snapshot read every file its edits wrote (editsSeen): its card trusts an answer with no files
+// then (an edit and its undo), and otherwise shows the edits themselves.
+describe("a turn's edits, as its snapshot read them", () => {
+    async function turn(files: Record<string, string>, work: (cwd: string, edit: (path: string) => void) => void, o: { untracked?: boolean } = {}) {
+        const { cwd, dir, snapshots } = setup(files, "sha1", o);
+        await snapshots.begin(1, "Edit");
+        work(cwd, (path) => snapshots.reach([join(cwd, path)], "file"));
+        await snapshots.end();
+        const answer = await snapshots.changes({ scope: "turn", turnId: 1 });
+        await snapshots.stop();
+        return { cwd, dir, answer };
+    }
+
+    test("an edit and its undo: no files, and its edits were read", async () => {
+        const { cwd, dir, answer } = await turn({ "a.txt": "one\n" }, (cwd, edit) => {
+            write(cwd, "a.txt", "two\n");
+            edit("a.txt");
+            write(cwd, "a.txt", "one\n");
+            edit("a.txt");
+        });
+        expect(answer.snapshotAvailable).toBe(true);
+        expect(answer.files).toEqual([]);
+        expect(answer.editsSeen).toBe(true);
+        // Kept with the turn.
+        const again = new TurnSnapshots(dir, cwd);
+        expect((await again.changes({ scope: "turn", turnId: 1 })).editsSeen).toBe(true);
+        await again.stop();
+    });
+
+    test("an untracked file put back as it was: read too", async () => {
+        const { answer } = await turn({ "notes.txt": "one\n" }, (cwd, edit) => {
+            write(cwd, "notes.txt", "two\n");
+            write(cwd, "notes.txt", "one\n");
+            edit("notes.txt");
+        }, { untracked: true });
+        expect(answer.files).toEqual([]);
+        expect(answer.editsSeen).toBe(true);
+    });
+
+    test("a file made and removed during the turn: nothing, and read had it been there", async () => {
+        const { answer } = await turn({ "a.txt": "one\n" }, (cwd, edit) => {
+            write(cwd, "scratch/try.py", "print(1)\n");
+            edit("scratch/try.py");
+            rmSync(join(cwd, "scratch"), { recursive: true });
+        });
+        expect(answer.files).toEqual([]);
+        expect(answer.editsSeen).toBe(true);
+    });
+
+    test("a file Git ignores: not read, so not said", async () => {
+        const { answer } = await turn({ ".gitignore": "*.log\n", "a.txt": "one\n" }, (cwd, edit) => {
+            write(cwd, "run.log", "written\n");
+            edit("run.log");
+        });
+        expect(answer.files).toEqual([]);
+        expect(answer.editsSeen).toBeUndefined();
+    });
+
+    test("an ignored file made and removed: not said either", async () => {
+        const { answer } = await turn({ ".gitignore": "*.log\n", "a.txt": "one\n" }, (cwd, edit) => {
+            write(cwd, "run.log", "written\n");
+            edit("run.log");
+            rmSync(join(cwd, "run.log"));
+        });
+        expect(answer.editsSeen).toBeUndefined();
+    });
+
+    test("one edit Git reads and one it ignores: not said", async () => {
+        const { answer } = await turn({ ".gitignore": "*.log\n", "a.txt": "one\n" }, (cwd, edit) => {
+            write(cwd, "a.txt", "two\n");
+            edit("a.txt");
+            write(cwd, "run.log", "written\n");
+            edit("run.log");
+        });
+        expect(answer.files.map((f) => f.path)).toEqual(["a.txt"]);
+        expect(answer.editsSeen).toBeUndefined();
+    });
+
+    test("in the .git folder: not read, so not said", async () => {
+        const { answer } = await turn({ "a.txt": "one\n" }, (cwd, edit) => {
+            write(cwd, ".git/description", "edited\n");
+            edit(".git/description");
+        });
+        expect(answer.editsSeen).toBeUndefined();
+    });
+
+    test("a turn with no file edits: not said", async () => {
+        const { answer } = await turn({ "a.txt": "one\n" }, (cwd) => {
+            write(cwd, "a.txt", "two\n");
+            write(cwd, "a.txt", "one\n");
+        });
+        expect(answer.files).toEqual([]);
+        expect(answer.editsSeen).toBeUndefined();
+    });
+});
