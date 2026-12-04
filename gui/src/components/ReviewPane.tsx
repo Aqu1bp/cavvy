@@ -478,7 +478,10 @@ export function createStack() {
             if (!root) return;
             const still = prefs.motion === "instant" || matchMedia("(prefers-reduced-motion: reduce)").matches;
             const far = Math.abs(el.offsetTop - root.scrollTop) > 2 * root.clientHeight;
-            root.scrollTo({ top: el.offsetTop, behavior: smooth && !still && !far ? "smooth" : "auto" });
+            const glides = smooth && !still && !far;
+            root.scrollTo({ top: el.offsetTop, behavior: glides ? "smooth" : "auto" });
+            // (There at once: a file that changes height before the scroll event comes is placed against here.)
+            if (!glides) seen = [root.scrollTop, root.scrollTop];
         },
     };
 }
