@@ -27,21 +27,21 @@ function decided(c: CardCase): CardSummary {
     const out = (s: NonNullable<CardSummary>): CardSummary => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as CardSummary;
     if (card.part === "files")
         return out({
-            title: card.title,
-            stat: card.files.length ? stat(card.total) : undefined,
+            title: card.head.title,
+            stat: card.head.stat && stat(card.head.stat),
             review: !card.editsOnly,
             files: card.files.length ? card.files.slice(0, FILES_SHOWN).map((f) => [f.path, ...fileTags(f).map((t) => `[${t.text}${t.title ? `: ${t.title}` : ""}]`), stat(f), f.status !== "deleted" ? "editor" : undefined].filter(Boolean).join(" ")) : undefined,
             more: card.files.length > FILES_SHOWN ? plural(card.files.length - FILES_SHOWN, "more file") : undefined,
             notes,
         });
-    if (card.part === "none") return { title: "No changed files", review: false, notes };
+    if (card.part === "none") return { title: card.head.title, review: false, notes };
     if (card.part === "worktree") {
         const one = card.places[0]!;
         const top = one.top ?? [];
         return out({
-            title: worktreeTitle(one),
+            title: card.head.title,
             sub: one.commits ? [`· ${plural(one.commits, "commit")}`] : undefined,
-            stat: one.files !== undefined ? stat(one) : undefined,
+            stat: card.head.stat && stat(card.head.stat),
             branch: one.branch ?? basename(one.path),
             review: placeReviewable(one),
             files: top.length ? top.map((f) => [f.path, f.change === "added" ? "[new]" : undefined, stat(f)].filter(Boolean).join(" ")) : undefined,
@@ -52,9 +52,9 @@ function decided(c: CardCase): CardSummary {
     const who = workers(card.places, { turnId: turn.id, agents: c.agents, blocks: turn.blocks, home: HOME, own: "anthropic" });
     const total = placesTotal(card.rows);
     return out({
-        title: `Changes in ${card.rows.length} places`,
+        title: card.head.title,
         sub: [plural(total.files, "file")],
-        stat: stat(total),
+        stat: card.head.stat && stat(card.head.stat),
         review: false,
         rows: card.rows.map((r) =>
             r.own

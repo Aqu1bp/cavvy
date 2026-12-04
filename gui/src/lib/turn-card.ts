@@ -5,7 +5,7 @@
 import type { FileDiff, GitChangesInfo, Turn, TurnPlace } from "@shared/protocol";
 import { editInFolder } from "./edit-folder";
 import { firstChangedLine, plural } from "./format";
-import { cardShape, incompleteLine, placeRows, sharedLine, type OwnPlace, type PlaceRow } from "./turn-places";
+import { cardShape, incompleteLine, placeRows, placesTotal, sharedLine, type OwnPlace, type PlaceRow } from "./turn-places";
 
 /** The server's answer for the turn, or its error. */
 export type TurnAnswer = GitChangesInfo & { error?: string };
@@ -158,6 +158,8 @@ export interface TurnCard {
     rows: PlaceRow[];
     /** The "files" card's title. */
     title: string;
+    /** The card's head, whichever part it is: its title, and the "+a −d" beside it (none: no counts to show). */
+    head: { title: string; stat?: { added?: number; removed?: number } };
     setAside?: string;
     shared?: string;
     incomplete?: { text: string; detail: string };
@@ -172,18 +174,31 @@ export function turnCard(o: { turn: Turn; cwd: string; answer?: TurnAnswer; home
     const own = ownPlace(files, ok, snapshot);
     const setAside = ok?.setAside;
     const incomplete = incompleteNote(ok);
+    const part = cardPart(cardShape(own, places), files, ok, setAside);
+    const rows = placeRows(own, places);
+    const title = filesTitle(snapshot, files, own);
+    const total = filesTotal(files);
+    const head: TurnCard["head"] =
+        part === "worktree"
+            ? { title: worktreeTitle(places[0]!), stat: places[0]!.files !== undefined ? places[0] : undefined }
+            : part === "places"
+              ? { title: `Changes in ${rows.length} places`, stat: placesTotal(rows) }
+              : part === "none"
+                ? { title: "No changed files" }
+                : { title, stat: files.length ? total : undefined };
     return {
         shown: cardShown(files, places, incomplete, setAside),
-        part: cardPart(cardShape(own, places), files, ok, setAside),
+        part,
         ok,
         snapshot,
         editsOnly: showsEditsOnly(ok, edits),
         files,
-        total: filesTotal(files),
+        total,
         own,
         places,
-        rows: placeRows(own, places),
-        title: filesTitle(snapshot, files, own),
+        rows,
+        title,
+        head,
         setAside,
         shared: sharedNote(places, o.titleOf ?? (() => undefined), ok, snapshot),
         incomplete,
