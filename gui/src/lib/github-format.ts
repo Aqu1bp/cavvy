@@ -423,3 +423,13 @@ export function settledIssue(d: GhIssueDetail, a: GhIssueAction): GhIssueDetail 
     if (a.kind === "state" && (d.state === "open") !== a.open) return { ...d, state: a.open ? "open" : "closed", reason: a.open ? undefined : a.reason };
     return d;
 }
+
+/**
+ * Where the first line of a place gone to in Files goes, px under the view's top. One line: the middle. A range that
+ * fits (`lines` of them, each `row` tall, as its first is): in the middle as a whole. A longer one: started under the
+ * file's header (`head`, which stays at the top), with two lines over it.
+ */
+export function spotTop(view: number, row: number, lines: number, head: number): number {
+    const mid = (view - lines * row) / 2;
+    return lines > 1 ? Math.max(mid, head + 2 * row) : mid;
+}

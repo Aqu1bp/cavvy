@@ -181,6 +181,8 @@ export interface GuideInput {
     texts: Map<string, string>;
     /** Files left out for the budget. */
     unread: number;
+    /** Files read in part: cut for the budget here, or their diff cut short before it got here. */
+    partly: string[];
     chars: number;
 }
 
@@ -233,7 +235,8 @@ export function selectInput(files: GhPrFile[], rules: AttrRule[] = [], budget = 
         if (cut) e.cut = true;
         left -= text.length + 2;
     }
-    return { files: out, texts, unread: out.filter((e) => e.skip === "budget").length, chars: budget - left };
+    const partly = out.filter((e) => !e.skip && (e.cut || e.file.truncated)).map((e) => e.file.path);
+    return { files: out, texts, unread: out.filter((e) => e.skip === "budget").length, partly, chars: budget - left };
 }
 
 export const GUIDE_SYSTEM = `You write review guides for GitHub pull requests: an ordered tour that tells a reviewer which changes to read, in what order, and what to check in each.
@@ -369,6 +372,8 @@ export class DiffIndex {
         private unread = new Set<string>(),
         /** Files left out for the budget: the model knows only their names, so a spot there is dropped. */
         private dropped = new Set<string>(),
+        /** Files the model was shown only part of: a spot there says so. */
+        private partly = new Set<string>(),
     ) {
         for (const f of files) this.byPath.set(f.path, f);
         for (const f of files) if (f.from && !this.byPath.has(f.from)) this.byPath.set(f.from, f);
@@ -378,7 +383,7 @@ export class DiffIndex {
     spot(s: RawSpot): GhGuideSpot | undefined {
         const f = this.byPath.get(s.path) ?? this.byPath.get(s.path.replace(/^\.?\//, "").replace(/^[ab]\//, ""));
         if (!f || this.dropped.has(f.path)) return undefined;
-        const spot: GhGuideSpot = { path: f.path };
+        const spot: GhGuideSpot = { path: f.path, ...(this.partly.has(f.path) ? { partly: true as const } : {}) };
         if (s.start === undefined || this.unread.has(f.path) || !f.hunks.length) return spot;
         const side = s.side ?? (f.status === "deleted" ? "old" : "new");
         let start = Math.min(s.start, s.end ?? s.start);

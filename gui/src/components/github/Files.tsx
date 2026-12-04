@@ -15,6 +15,7 @@ import { Spinner } from "../ui/bits";
 import { copyText, openExternal } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { dirOf, nameOf } from "../../lib/inspector";
+import { spotTop } from "../../lib/github-format";
 import { findLines, pickedOf, inDiff, placeByLine, placedComments, placedId, placeOlder, samePlaces, spotOf, threadCounts, type LocalDraft, type Picked } from "../../lib/github-drafts";
 import type { ReviewComment } from "../../lib/review-comments";
 import { prefs } from "../../state/prefs";
@@ -214,6 +215,8 @@ function RangeMenu(p: { range: GhDiffRange; onPick: (r: GhDiffRange) => void; re
 export interface FileJump {
     path: string;
     line?: number;
+    /** The last line of a range gone to (a guide's stop). */
+    end?: number;
     side?: GhDiffSide;
     /** Bumped for each request, so the same place asked for twice is gone to twice. */
     n: number;
@@ -394,7 +397,7 @@ export function Files(p: {
         }
         return undefined;
     };
-    const jumpTo = (k: string, smooth: boolean, at?: { line?: number; side?: GhDiffSide }) => {
+    const jumpTo = (k: string, smooth: boolean, at?: { line?: number; end?: number; side?: GhDiffSide }) => {
         setFold([k], false);
         const i = keys().indexOf(k);
         if (i < 0) return;
@@ -453,10 +456,17 @@ export function Files(p: {
                 tall = scroller.scrollHeight;
                 if (calm < 2) return void (++tries < 240 && requestAnimationFrame(go));
             }
-            // To the middle, and again until it stays there: the lines drawn around it come in at their own heights,
-            // where there were guesses.
+            // To its place (a line in the middle; a range as spotTop has it), and again until it stays there: the lines
+            // drawn around it come in at their own heights, where there were guesses.
             const was = scroller.scrollTop;
-            to.scrollIntoView({ block: "center" });
+            const view = scroller.getBoundingClientRect();
+            const box = to.getBoundingClientRect();
+            const lines = row && at.end !== undefined ? Math.abs(at.end - at.line) + 1 : 1;
+            const head = el.firstElementChild instanceof HTMLElement ? el.firstElementChild.offsetHeight : 0;
+            const want = spotTop(view.height, box.height, lines, head);
+            const next = scroller.scrollTop + box.top - view.top - want;
+            // (A long range from the file's first lines: its header at the top, not the end of the file before it.)
+            scroller.scrollTop = lines > 1 && want === head + 2 * box.height ? Math.max(next, el.offsetTop) : next;
             still = Math.abs(scroller.scrollTop - was) < 1 ? still + 1 : 0;
             if (row && !flashed) {
                 flashed = true;
@@ -491,7 +501,7 @@ export function Files(p: {
             if (!j || j.n === jumped || !keys().length) return;
             jumped = j.n;
             const f = files().find((x) => x.path === j.path);
-            if (f) jumpTo(fileKey(f), false, { line: j.line, side: j.side });
+            if (f) jumpTo(fileKey(f), false, { line: j.line, end: j.end, side: j.side });
             else toast(`${nameOf(j.path)} isn't in these changes`, "warn");
         }),
     );

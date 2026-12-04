@@ -288,7 +288,7 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
         const to = spot ?? s?.spots[0];
         if (!s || !to) return;
         setTourAt(i);
-        setJump({ path: to.path, line: to.start, side: to.side, n: ++jumps });
+        setJump({ path: to.path, line: to.start, end: to.end, side: to.side, n: ++jumps });
         go({ tab: "files" });
     };
     const moveTour = (by: 1 | -1) => {

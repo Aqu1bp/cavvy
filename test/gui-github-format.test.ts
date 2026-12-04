@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { DiffLine, GhIssueDetail, GhIssueFormField, GhPrDetail, GhThread } from "../src/github/types";
-import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, pickList, pickMatches, pickQuery, quoteCheck, quoteThread, repoOfUrl, repoQuery, settledIssue, settledPr, showSuggestions, threadText, timeAt, took } from "../gui/src/lib/github-format";
+import { checkCounts, checksInOrder, checksLine, checkStatus, countLine, failureLine, formBody, formMissing, formStart, hunkTail, linkNumbers, moveRow, numberIn, numberLink, offlineLine, ordinal, parseHunk, pickList, pickMatches, pickQuery, quoteCheck, quoteThread, repoOfUrl, repoQuery, settledIssue, settledPr, showSuggestions, spotTop, threadText, timeAt, took } from "../gui/src/lib/github-format";
 import { findLines, inDiff, pickedOf, placeByLine, placedComments, placedId, placeOlder, samePlaces, spotOf, threadCounts, type LocalDraft } from "../gui/src/lib/github-drafts";
 
 describe("an answer read right after a change, when GitHub hasn't caught up", () => {
@@ -351,6 +351,21 @@ describe("review threads on a diff's lines", () => {
         expect(inDiff(thread("4", { subject: "file" }), true)).toBe(false);
         expect(placedComments("src/a.ts", [draft], [], true).map((c) => [c.id, c.end.line])).toEqual([["t:1", 12]]);
         expect(placedComments("src/a.ts", [draft], [])).toEqual([]);
+    });
+
+    test("a line gone to is put in the middle; a range in the middle as a whole, or from near the top when it's longer than the view", () => {
+        // A view 600 tall, rows of 20, a file header of 38.
+        // One line: its middle is the view's.
+        expect(spotTop(600, 20, 1, 38)).toBe(290);
+        // Ten lines (200): 200 over them, 200 under.
+        expect(spotTop(600, 20, 10, 38)).toBe(200);
+        // 110 lines don't fit: from under the header, with two lines over them.
+        expect(spotTop(600, 20, 110, 38)).toBe(78);
+        // Fitting only just: not pushed under the header either.
+        expect(spotTop(600, 20, 28, 38)).toBe(78);
+        expect(spotTop(600, 20, 26, 38)).toBe(78);
+        expect(spotTop(600, 20, 24, 38)).toBe(78);
+        expect(spotTop(600, 20, 22, 38)).toBe(80);
     });
 
     test("a file's count is its threads still open", () => {

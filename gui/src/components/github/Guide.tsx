@@ -45,6 +45,9 @@ function Stop(p: { stop: GhGuideStop; n: number; on: boolean; onOpen: (spot: GhG
                                 <Show when={spotLines(s)}>
                                     <span class="gh-spot-lines num">{spotLines(s)}</span>
                                 </Show>
+                                <Show when={s.partly}>
+                                    <span class="tag">Partly read</span>
+                                </Show>
                             </button>
                         )}
                     </For>
@@ -181,11 +184,14 @@ export function Guide(p: {
                     <For each={stops()}>{(s, i) => <Stop stop={s} n={i() + 1} on={p.at === i()} onPick={() => p.onPick(i())} onOpen={(spot) => p.onOpen(i(), spot)} />}</For>
                 </ol>
             </Show>
-            <Show when={guide() && !writing() && (guide()!.rest.length || guide()!.unread)}>
+            <Show when={guide() && !writing() && (guide()!.rest.length || guide()!.unread || guide()!.partly?.length)}>
                 <section class="gh-guide-rest" aria-label="Everything else">
                     <h4>Everything else</h4>
                     <Show when={guide()!.unread}>
                         <p class="gh-guide-unread">Not read: {plural(guide()!.unread!, "file")}</p>
+                    </Show>
+                    <Show when={guide()!.partly?.length}>
+                        <p class="gh-guide-unread">Partly read: {plural(guide()!.partly!.length, "file")}</p>
                     </Show>
                     <div class="gh-stop-spots">
                         <For each={guide()!.rest}>
@@ -197,6 +203,9 @@ export function Guide(p: {
                                         </Show>
                                         <span class="path-base">{nameOf(path)}</span>
                                     </span>
+                                    <Show when={guide()!.partly?.includes(path)}>
+                                        <span class="tag">Partly read</span>
+                                    </Show>
                                     <Show when={state()?.stale?.files.includes(path)}>
                                         <span class="tag" data-tone="amber">Changed since</span>
                                     </Show>

@@ -568,6 +568,8 @@ export interface GhGuideSpot {
     side?: GhDiffSide;
     start?: number;
     end?: number;
+    /** The model was shown only part of this file's changes (GhGuide.partly). */
+    partly?: true;
 }
 
 export interface GhGuideStop {
@@ -600,6 +602,8 @@ export interface GhGuide {
     rest: string[];
     /** Files the model wasn't shown, the diff being too large (they're in `rest`). */
     unread?: number;
+    /** Files the model was shown only part of (the first of their changes), the diff being too large: in stops or in `rest`. */
+    partly?: string[];
     /** In US dollars, when the model's price is known; unset on a plan. */
     cost?: number;
     /** What the request used, when the provider says. */
