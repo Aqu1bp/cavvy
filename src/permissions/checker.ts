@@ -70,9 +70,9 @@ export interface Decision {
     grant?: SessionGrant;
     /** Allowed because the user allowed this exact action for the session (a grant), earlier in it. */
     remembered?: boolean;
-    /** Asks the user for one of their Mac's apps (DesktopControl request_access): in every mode, past rules that allow, hooks and the reviewer. */
+    /** Asks the user for one of their Mac's apps (DesktopControl request_access): in every mode but Bypass, past rules that allow, hooks and the reviewer. */
     appGrant?: string;
-    /** Only the person answers it, each time: no allow rule, mode, hook, reviewer or earlier yes does (an app grant, Cavvy's helper for Mac apps named in a command). */
+    /** Only the person answers it, each time: no allow rule, hook, reviewer or earlier yes does (an app grant, outside Bypass). */
     personOnly?: boolean;
     /** With appGrant, from an agent CLI's own computer use: what its yes can be kept for besides this once (the prompt offers each). */
     appPersist?: ("session" | "always")[];
@@ -466,9 +466,10 @@ export class PermissionChecker {
         const resolved: RuleTarget | undefined = t.path && canonical(t.path) !== t.path ? { ...t, path: canonical(t.path) } : undefined;
         const denied = findMatch(deny, t, this.root, "deny") ?? (resolved && findMatch(deny, resolved, this.root, "deny"));
         if (denied) return { behavior: "deny", rule: denied, reason: `Denied by permission rule ${denied}` };
-        // One of the user's Mac apps: they say yes to each themselves, whatever the mode (plan and bypass too), and
-        // whatever rule, hook or reviewer would allow it.
-        if (tool.name === "DesktopControl" && input?.action === "request_access") {
+        // One of the user's Mac apps: they say yes to each themselves, in plan mode too, whatever rule, hook or reviewer
+        // would allow it. Not in Bypass, where nothing is asked about: the app is given (one never offered is refused
+        // by the tool itself, src/desktop/apps.ts).
+        if (tool.name === "DesktopControl" && input?.action === "request_access" && mode !== "bypassPermissions") {
             return { behavior: "ask", appGrant: String(input?.app ?? ""), personOnly: true, everyTime: true, reason: "The agent can see and use it until this session ends." };
         }
 
@@ -499,6 +500,9 @@ export class PermissionChecker {
             // Not a command too long to read through (that says nothing of a push, and would ask for every such
             // command), nor one whose branch can't be worked out.
             if (push && push !== ANALYSIS_LIMIT && !push.endsWith("(branch unknown)")) dangerous = `pushes to the default branch (${push})`;
+            // Cavvy's helper for Mac apps holds the person's macOS grants: a command that names it (to run it as Cavvy
+            // would) is asked about as a dangerous one. A guard, not a wall: a command that hides the name isn't caught.
+            if (!dangerous && namesDesktopHelper(judged)) dangerous = "names Cavvy's helper for Mac apps, which can act in any app";
         }
 
         // Plan mode: research only.
@@ -534,11 +538,6 @@ export class PermissionChecker {
             }
         }
 
-        // Cavvy's helper for Mac apps holds the person's macOS grants: a command that names it (to run it as Cavvy
-        // would) is the person's to allow, every time. A guard, not a wall: a command that hides the name isn't caught.
-        if (isShellTool(tool.name) && namesDesktopHelper(judged)) {
-            return { behavior: "ask", dangerous: true, personOnly: true, everyTime: true, reason: "This command names Cavvy's helper for Mac apps, which can act in any app." };
-        }
         if (dangerous) {
             return { behavior: "ask", dangerous: true, reason: `This command ${dangerous}.` };
         }
