@@ -1,5 +1,6 @@
 import { createEffect, createSignal, ErrorBoundary as SolidErrorBoundary, on, Show, type JSX } from "solid-js";
 import { copyText } from "../../lib/platform";
+import { reportProblem } from "../../lib/problems";
 import { rawRenderText, renderDetails } from "../../lib/render-error";
 
 type Props = {
@@ -11,8 +12,7 @@ type Props = {
 
 function RenderFallback(p: Omit<Props, "children"> & { error: unknown; reset: () => void }) {
     const details = renderDetails(p.error);
-    // Never pass the Error object to the console: browsers expand its unredacted stack.
-    console.error(details);
+    reportProblem(p.error, "Render");
     const [copied, setCopied] = createSignal("");
     const raw = () => rawRenderText(p.raw);
     // Only a changed input or an explicit Retry remounts a failed renderer.
