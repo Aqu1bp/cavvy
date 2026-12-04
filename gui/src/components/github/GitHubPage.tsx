@@ -14,7 +14,7 @@ import { prefs } from "../../state/prefs";
 import { app } from "../../state/app";
 import { githubPage, setRailOpen, setSettingsTab, settingsTab } from "../../state/ui";
 import { demo, enter, gh, leave, loadContext, pickRepo, rateLow, readOnly, repoRef, signIn } from "../../state/github";
-import { focusSoon, Refused } from "./bits";
+import { Refused } from "./bits";
 import { Issue } from "./Issue";
 import { pageKeys } from "./keys";
 import { Lists } from "./Lists";
@@ -87,23 +87,47 @@ function Blocked() {
     );
 }
 
+/**
+ * What's typed in Open pull request…, kept outside its box: the box is there from the page's first frame, before the
+ * folder's repository is read (the better part of a second on a fresh window), and drawn again beside the lists
+ * once it is, with what was typed meanwhile.
+ */
+const [text, setText] = createSignal("");
+
 /** Open pull request…: `#123` or a link to one in this repository. */
 function AskNumber() {
-    const [text, setText] = createSignal("");
     const [failure, setFailure] = createSignal<string>();
+    /** Enter came before the folder's repository was known: opened once it is. */
+    const [waiting, setWaiting] = createSignal(false);
     const open = () => {
-        const n = numberIn(text(), gh.repo ?? "");
+        if (!gh.repo) return void setWaiting(true);
+        setWaiting(false);
+        const n = numberIn(text(), gh.repo);
         if (n === undefined) return void setFailure(/github\.com/i.test(text()) ? `That isn't in ${gh.repo}.` : "Enter a number or a link.");
+        setText("");
         openNumber(n);
     };
+    createEffect(() => waiting() && gh.repo && untrack(open));
+    // Left without opening one: the next time starts empty. (Drawn again as the repository's lists come in, it doesn't.)
+    onCleanup(() => place()?.ask || setText(""));
     return (
         <div class="blank gh-detail-blank">
             <form class="gh-ask" onSubmit={(e) => (e.preventDefault(), open())}>
                 <label class="field">
                     <span class="field-label">Open pull request</span>
-                    <input class="input" ref={focusSoon} value={text()} placeholder="#123 or a link" spellcheck={false} onInput={(e) => (setText(e.currentTarget.value), setFailure(undefined))} />
+                    <input
+                        class="input"
+                        ref={(el) => requestAnimationFrame(() => el.isConnected && (el.focus({ preventScroll: true }), el.setSelectionRange(el.value.length, el.value.length)))}
+                        value={text()}
+                        placeholder="#123 or a link"
+                        spellcheck={false}
+                        onInput={(e) => (setText(e.currentTarget.value), setFailure(undefined), setWaiting(false))}
+                    />
                 </label>
-                <button type="submit" class="btn btn-primary" disabled={!text().trim()}>
+                <button type="submit" class="btn btn-primary" disabled={!text().trim()} aria-busy={waiting()}>
+                    <Show when={waiting()}>
+                        <Spinner size={12} />
+                    </Show>
                     Open
                 </button>
             </form>
@@ -299,6 +323,8 @@ function Page(p: { rail: () => JSX.Element }) {
                 <Show
                     when={gh.ctx}
                     fallback={
+                        // Asked for one by its number: the box is there at once, to type in while the repository is read.
+                        <Show when={!(gh.ctxLoading && at().ask)} fallback={<AskNumber />}>
                         <div class="blank selectable gh-blocked" role={gh.ctxLoading ? undefined : "alert"}>
                             <Show when={!gh.ctxLoading} fallback={<Spinner size={16} class="blank-spinner" />}>
                                 {/* Nothing was read: why, in the lists' place. */}
@@ -308,6 +334,7 @@ function Page(p: { rail: () => JSX.Element }) {
                                 </button>
                             </Show>
                         </div>
+                        </Show>
                     }
                 >
                     <div class="gh-banners">

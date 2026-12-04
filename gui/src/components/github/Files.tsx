@@ -278,14 +278,6 @@ export function Files(p: {
             for (const k of ks) fold ? next.add(k) : next.delete(k);
             return next;
         });
-    // Another diff (another version, another range): its own viewed marks; what you viewed starts folded.
-    createEffect(
-        on(() => got.latest?.of, () => {
-            setMarks({});
-            setClosed(new Set(files().filter((f) => f.viewed === "viewed").map(fileKey)));
-            setMade(0);
-        }),
-    );
     /** Counts each file's folds and unfolds done by hand (its header), by its key. */
     const byHand = new Map<string, number>();
     const mark = (f: GhPrFile, viewed: boolean) => {
@@ -385,16 +377,28 @@ export function Files(p: {
         };
         requestAnimationFrame(go);
     };
-    // A place asked for (a thread's file, a guide's stop): gone to once the files are listed.
+
+    // Another diff (another version, another range): its own viewed marks; what you viewed starts folded.
+    // And then the place asked for (a thread's file, a guide's stop), once the files are listed: after the folding,
+    // in one pass, so a file gone to isn't folded again for being viewed.
+    let jumped: number | undefined;
     createEffect(
-        on([() => p.jump?.n, () => keys().length > 0], () => {
+        on([() => got.latest?.of, () => p.jump?.n, () => keys().length > 0], ([of], was) => {
+            if (!was || of !== was[0]) {
+                setMarks({});
+                setClosed(new Set(files().filter((f) => f.viewed === "viewed").map(fileKey)));
+                setMade(0);
+            }
             const j = p.jump;
-            if (!j || !keys().length) return;
+            if (!j || j.n === jumped || !keys().length) return;
+            jumped = j.n;
             const f = files().find((x) => x.path === j.path);
             if (f) jumpTo(fileKey(f), false, { line: j.line, side: j.side });
             else toast(`${nameOf(j.path)} isn't in these changes`, "warn");
         }),
     );
+    // Read again (R, the bar's button): the viewed marks are GitHub's as it now has them, one ticked elsewhere too.
+    createEffect(on(() => got.latest, () => setMarks({}), { defer: true }));
 
     // ---- Keys: J and K move between files, V marks the one in view and goes to the next not viewed.
     const step = (by: 1 | -1) => {
@@ -405,6 +409,16 @@ export function Files(p: {
         jumpTo(to, true);
     };
     onMount(() => {
+        // R reads the pull request (PullRequest.tsx) and, with Files on screen, its diff: the viewed marks come with it.
+        const outer = pageKeys.r;
+        const read = () => {
+            outer?.();
+            setAgain((n) => n + 1);
+        };
+        pageKeys.r = read;
+        onCleanup(() => {
+            if (pageKeys.r === read) pageKeys.r = outer;
+        });
         pageKeys.j = () => (p.tour && p.onTour ? p.onTour(1) : step(1));
         pageKeys.k = () => (p.tour && p.onTour ? p.onTour(-1) : step(-1));
         pageKeys.v = () => {
