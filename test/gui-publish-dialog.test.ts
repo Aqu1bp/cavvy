@@ -1,16 +1,21 @@
 import { expect, test } from "bun:test";
 import { componentCode, elements } from "./gui-component-harness";
+import { libImports } from "./helpers/gui-imports";
+// What PublishDialog.tsx imports from gui/src/lib, by the names it uses; what a test passes stands in for it.
+const libs = await libImports(new URL("../gui/src/components/PublishDialog.tsx", import.meta.url), ["../lib/platform", "../lib/model-name"]);
 
 const node = (tag: string, props: object | null, ...children: unknown[]) => ({ tag, props: props ?? {}, children });
 const defaults = { fingerprint: "a".repeat(64), branch: "feature", remote: "origin", target: "feature", destination: "https://github.com/example/project.git", base: "main", protected: false, defaultUnknown: false, gh: true, title: "Prefilled", body: "Commits", hasUpstream: false };
 /** In a browser: the tab window.open gives, for the next dialog made. */
 const browserTab: { next?: { closed: boolean; opener: unknown; location: { href: string }; close(): void }; opens?: number } = {};
 
-function dialog(info = defaults, read?: () => Promise<unknown>, prText?: () => Promise<unknown>, publish?: () => Promise<unknown>) {
+/** `blockedAtFirst`: why the session can't commit (state/changes.ts commitUnavailable) as the dialog is drawn. */
+function dialog(info = defaults, read?: () => Promise<unknown>, prText?: () => Promise<unknown>, publish?: () => Promise<unknown>, blockedAtFirst?: string) {
     const effects: (() => unknown)[] = [], calls: { method: string; params: any }[] = [], toasts: any[][] = [], opened: string[] = [];
-    let closed = false, result: unknown, blocked: string | undefined;
+    let closed = false, result: unknown, blocked: string | undefined = blockedAtFirst;
     const props = { id: "one" as string | undefined, onClose: () => { closed = true; }, onPublished: (pr: unknown) => { result = pr; } };
     const render = componentCode("PublishDialog", {
+        ...libs,
         createSignal: (initial: unknown) => { let value = initial; return [() => value, (next: unknown) => { value = next; }]; },
         createEffect: (effect: () => unknown) => effects.push(effect),
         on: (read: () => unknown, effect: (value: unknown) => unknown) => () => effect(read()),
@@ -212,4 +217,13 @@ test("a refused push leads with what to do, in the dialog's type, and keeps git'
     // Other git failures are git's own words; anything else is Cavvy's sentence.
     expect(publishError("fatal: bad object", "git")).toEqual({ raw: "fatal: bad object" });
     expect(publishError("The branch or destination changed. Reopen the dialog.", "stale")).toEqual({ text: "The branch or destination changed. Reopen the dialog." });
+});
+
+test("pinned: why it can't publish is why it can't commit, said of publishing and of what a push can run", () => {
+    // The amber note the dialog draws for it, its last (this fixture draws every branch of the form).
+    const said = (why: string) => elements(elements(dialog(defaults, undefined, undefined, undefined, why).tree, "div").filter((n) => n.props.class === "note git-note" && n.props["data-tone"] === "amber").at(-1), "span")
+        .filter((n) => n.props.class === "note-body").map((n) => n.children.flat(Infinity).join(""));
+    expect(said("Wait for the session's responses, questions, shells, and tasks to finish before committing.")).toEqual(["Wait for the session's responses, questions, shells, and tasks to finish before publishing."]);
+    expect(said("Trust this folder before committing: Git runs the repository's hooks.")).toEqual(["Trust this folder before publishing: Git transports can run configured programs."]);
+    expect(said("This session is no longer open.")).toEqual(["This session is no longer open."]);
 });

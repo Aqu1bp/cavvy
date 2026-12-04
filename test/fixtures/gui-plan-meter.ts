@@ -6,8 +6,11 @@ import { planLimitKey, type AccountInfo } from "../../src/server/protocol";
 import { limitAlternatives, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowLine } from "../../gui/src/lib/limits";
 import { contextView } from "../../gui/src/lib/context";
 import { cost, tokens } from "../../gui/src/lib/format";
+import { libImports } from "../helpers/gui-imports";
 
 const source = (path: string) => readFileSync(new URL(`../../gui/src/${path}`, import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
+// What ComposerMeter.tsx imports from gui/src/lib, by the names it uses; the clock is the fixture's.
+const libs = await libImports(new URL("../../gui/src/components/ComposerMeter.tsx", import.meta.url), ["../lib/platform", "../lib/clock"]);
 const accounts: AccountInfo[] = ["default", "work"].map((id) => ({ id, name: id === "default" ? "Default" : "Work", folder: `/fake/${id}`, managed: id !== "default", signedIn: true }));
 const timestamp = Date.now();
 function mount(options: { plan?: number; reached?: boolean; unknown?: boolean; home?: boolean; current?: string; singleAccount?: boolean; autoCompact?: boolean; credits?: boolean; away?: string; machineProviders?: any[]; machineLimits?: Record<string, any> } = {}) {
@@ -35,6 +38,7 @@ function mount(options: { plan?: number; reached?: boolean; unknown?: boolean; h
     const Ring = component(source("components/ui/bits.tsx"), "Ring", {});
     let settingsTab: string | undefined;
     const Meter = component(source("components/ComposerMeter.tsx"), "ComposerMeter", {
+        ...libs,
         app: { settings: { autoCompact: options.autoCompact ?? false }, providers: [{ id: "cli", name: "CLI", agentCli: { plan: "Pro", defaultAccount: "work", get accounts() { return catalog(); } } }], get limits() { return limits(); }, get activeId() { return activeId(); } },
         handleFor: () => ({ view: { get state() { return state(); } } }), contextCardOpen: open, setContextCardOpen: setOpen, keysHere: (pane: { focused: () => boolean }) => pane.focused(), usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }),
         rpc: { call: (...args: any[]) => { calls.push(args); return args[0] === "accounts.list" ? pending.promise : Promise.resolve(); } },

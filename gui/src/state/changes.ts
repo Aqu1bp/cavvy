@@ -6,9 +6,10 @@ import type { SessionHandle } from "./app";
 import { app, connFor, overLink, reportError, rpc } from "./app";
 import { prefs } from "./prefs";
 import { defaultScope, refusesScope, sessionShownBy } from "../lib/review-stack";
+import { commitBlocked } from "../lib/commit";
 
-/** The review pane's views: what git says changed, or only what Cavvy's edit tools did. */
-export type ReviewScope = GitScope | "cavvy";
+import type { ReviewScope } from "../lib/review-scope";
+export type { ReviewScope } from "../lib/review-scope";
 
 /** A socket opens before its sessions reopen; keep resources paused until adoption. */
 export function sessionReadReady(handle: SessionHandle): boolean {
@@ -16,12 +17,9 @@ export function sessionReadReady(handle: SessionHandle): boolean {
     return connFor(handle.id) === "open" && handle.ready();
 }
 
-/** Visible work that can still edit the folder; the server also enforces idle. */
+/** Why the session can't commit now (lib/commit.ts commitBlocked), or undefined when it can. */
 export function commitUnavailable(handle: SessionHandle | undefined): string | undefined {
-    if (!handle) return "This session is no longer open.";
-    const state = handle.view.state;
-    if ((state.busy && !state.activity?.idle) || state.queued.length || state.interactions.length || state.shells.some((s) => s.running && !s.monitor) || handle.view.agents.some((a) => !a.replayed && (a.status === "running" || a.status === "waiting"))) return "Wait for the session's responses, questions, shells, and tasks to finish before committing.";
-    if (!state.trusted) return "Trust this folder before committing: Git runs the repository's hooks.";
+    return commitBlocked(handle?.view);
 }
 
 /** What the agent's edit tools changed in a session; fetched again as edits land and when a turn ends. */
