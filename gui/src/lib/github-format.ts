@@ -425,11 +425,11 @@ export function settledIssue(d: GhIssueDetail, a: GhIssueAction): GhIssueDetail 
 }
 
 /**
- * Where the first line of a place gone to in Files goes, px under the view's top. One line: the middle. A range that
- * fits (`lines` of them, each `row` tall, as its first is): in the middle as a whole. A longer one: started under the
- * file's header (`head`, which stays at the top), with two lines over it.
+ * Where the first line of a place gone to in Files goes, px under the view's top. One line (`span` no more than a
+ * `row`): the middle. A range, `span` tall as it's drawn from its first line to its last: in the middle of what's
+ * under the file's header (`head`, which stays at the top) when it fits there; else started two lines under it.
  */
-export function spotTop(view: number, row: number, lines: number, head: number): number {
-    const mid = (view - lines * row) / 2;
-    return lines > 1 ? Math.max(mid, head + 2 * row) : mid;
+export function spotTop(view: number, span: number, row: number, head: number): number {
+    if (span <= row) return (view - span) / 2;
+    return span <= view - head ? head + (view - head - span) / 2 : head + 2 * row;
 }

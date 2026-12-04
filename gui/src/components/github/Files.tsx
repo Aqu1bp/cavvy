@@ -364,7 +364,7 @@ export function Files(p: {
     );
     const [flash, setFlash] = createSignal<{ k: string; n: number }>();
     /** The line being gone to: its file's diff draws it wherever the view is, so it's there to scroll to. */
-    const [spot, setSpot] = createSignal<{ k: string; side: GhDiffSide; line: number }>();
+    const [spot, setSpot] = createSignal<{ k: string; side: GhDiffSide; line: number; end?: number }>();
     const [current, setCurrent] = createSignal<string>();
     /**
      * The file last gone to (a guide's stop, J and K, a thread's or the list's link), until the view is scrolled by
@@ -403,7 +403,7 @@ export function Files(p: {
         if (i < 0) return;
         wentTo = k;
         setCurrent(k);
-        setSpot(at?.line === undefined ? undefined : { k, side: at.side ?? "new", line: at.line });
+        setSpot(at?.line === undefined ? undefined : { k, side: at.side ?? "new", line: at.line, end: at.end });
         if (i >= made()) setMade(i + 1);
         // (Still waiting for its lines when another place is gone to, or another diff is drawn: it gives up.)
         const mine = ++going;
@@ -456,17 +456,18 @@ export function Files(p: {
                 tall = scroller.scrollHeight;
                 if (calm < 2) return void (++tries < 240 && requestAnimationFrame(go));
             }
-            // To its place (a line in the middle; a range as spotTop has it), and again until it stays there: the lines
-            // drawn around it come in at their own heights, where there were guesses.
+            // To its place (a line in the middle; a range as spotTop has it, measured as it's drawn: its first and
+            // last lines are both there), and again until it stays there: the lines drawn around it come in at their
+            // own heights, where there were guesses.
             const was = scroller.scrollTop;
             const view = scroller.getBoundingClientRect();
             const box = to.getBoundingClientRect();
-            const lines = row && at.end !== undefined ? Math.abs(at.end - at.line) + 1 : 1;
+            const endRow = row && at.end !== undefined && at.end !== at.line ? rowOf(el, at.side ?? "new", at.end) : undefined;
+            const span = Math.max(box.height, (endRow ?? to).getBoundingClientRect().bottom - box.top);
             const head = el.firstElementChild instanceof HTMLElement ? el.firstElementChild.offsetHeight : 0;
-            const want = spotTop(view.height, box.height, lines, head);
-            const next = scroller.scrollTop + box.top - view.top - want;
-            // (A long range from the file's first lines: its header at the top, not the end of the file before it.)
-            scroller.scrollTop = lines > 1 && want === head + 2 * box.height ? Math.max(next, el.offsetTop) : next;
+            const next = scroller.scrollTop + box.top - view.top - spotTop(view.height, span, box.height, head);
+            // (A range longer than the view from the file's first lines: its header at the top, not the end of the file before it.)
+            scroller.scrollTop = span > view.height - head ? Math.max(next, el.offsetTop) : next;
             still = Math.abs(scroller.scrollTop - was) < 1 ? still + 1 : 0;
             if (row && !flashed) {
                 flashed = true;

@@ -353,19 +353,21 @@ describe("review threads on a diff's lines", () => {
         expect(placedComments("src/a.ts", [draft], [])).toEqual([]);
     });
 
-    test("a line gone to is put in the middle; a range in the middle as a whole, or from near the top when it's longer than the view", () => {
+    test("a line gone to is put in the middle; a range in the middle of what's under the header, or from near the top when it's longer", () => {
         // A view 600 tall, rows of 20, a file header of 38.
         // One line: its middle is the view's.
-        expect(spotTop(600, 20, 1, 38)).toBe(290);
-        // Ten lines (200): 200 over them, 200 under.
-        expect(spotTop(600, 20, 10, 38)).toBe(200);
+        expect(spotTop(600, 20, 20, 38)).toBe(290);
+        // Ten lines (200): as much over them, under the header, as under them.
+        expect(spotTop(600, 200, 20, 38)).toBe(219);
+        expect(600 - (219 + 200)).toBe(219 - 38);
+        // 28 lines (560) fit under the header (562): all in sight, not started two lines down with their end cut off.
+        expect(spotTop(600, 560, 20, 38)).toBe(39);
+        expect(39 + 560).toBeLessThanOrEqual(600);
         // 110 lines don't fit: from under the header, with two lines over them.
-        expect(spotTop(600, 20, 110, 38)).toBe(78);
-        // Fitting only just: not pushed under the header either.
-        expect(spotTop(600, 20, 28, 38)).toBe(78);
-        expect(spotTop(600, 20, 26, 38)).toBe(78);
-        expect(spotTop(600, 20, 24, 38)).toBe(78);
-        expect(spotTop(600, 20, 22, 38)).toBe(80);
+        expect(spotTop(600, 2200, 20, 38)).toBe(78);
+        expect(spotTop(600, 580, 20, 38)).toBe(78);
+        // A range drawn shorter than its line numbers say (two hunks far apart) is placed by what's drawn.
+        expect(spotTop(600, 320, 20, 38)).toBe(159);
     });
 
     test("a file's count is its threads still open", () => {

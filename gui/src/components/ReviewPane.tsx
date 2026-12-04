@@ -514,8 +514,8 @@ export function FileCard(p: {
     split: boolean;
     /** Fixed for the card's life: the session's own folder's diff takes comments. */
     comments?: DiffComments;
-    /** A line of its diff being gone to: drawn wherever the view is. */
-    spot?: { side: "old" | "new"; line: number };
+    /** A line of its diff being gone to (and its range's last): drawn wherever the view is. */
+    spot?: { side: "old" | "new"; line: number; end?: number };
     count?: number;
     flash: number;
     onToggle: (all: boolean) => void;
