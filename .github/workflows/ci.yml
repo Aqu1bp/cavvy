@@ -152,14 +152,18 @@ jobs:
           retention-days: 14
 
   # The phone app (mobile/) against this pull request merged with its base. Runs for drafts too: the phone branch keeps
-  # a draft open so a change on main that breaks the phone shows here.
+  # a draft open so a change on main that breaks the phone shows here. The only job that runs test/mobile-*.
   phone:
     name: Phone typecheck and tests
-    if: github.event_name != 'pull_request' || github.event.action != 'closed'
+    if: >-
+      github.event_name != 'pull_request' || github.event.action != 'closed' ||
+      (github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.action == 'closed' && github.event.pull_request.merge_commit_sha || '' }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -198,7 +202,7 @@ jobs:
         (github.event.action != 'closed' && !github.event.pull_request.draft) ||
         (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
       )
-    needs: [checks, test]
+    needs: [checks, test, phone]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
