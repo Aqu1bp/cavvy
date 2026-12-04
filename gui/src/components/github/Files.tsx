@@ -787,7 +787,8 @@ export function Files(p: {
         if (d?.source !== "github") return undefined;
         return d.why === "fetch_failed" ? "From GitHub · Couldn't fetch" : "From GitHub";
     };
-    const trust = () => gh.where && askTrust(gh.where.cwd, () => setAgain((n) => n + 1));
+    // Only Git in the folder reads it from the repository: ignoring its configuration wouldn't, so that isn't offered.
+    const trust = () => gh.where && askTrust(gh.where.cwd, () => setAgain((n) => n + 1), "Git runs the repository's configured programs to read the changes here.");
 
     const card = (k: string) => {
         let last = byKey().get(k)!;

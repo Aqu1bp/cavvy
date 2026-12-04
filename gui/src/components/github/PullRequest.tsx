@@ -190,19 +190,17 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
     };
 
     /** The worktree the pull request is checked out in, made if there's none (the demo has no repository to make one in). */
-    const worktree = async (trust?: string): Promise<GitPrWorktree> => {
+    const worktree = async (): Promise<GitPrWorktree> => {
         const w = gh.where!;
         if (demo) return { path: w.cwd, branch: pr().head.ref, pr: { number: pr().number, title: pr().title, url: pr().url, state: pr().state } };
-        const link = folderLink();
-        if (trust) await link.call("projects.trust", { path: trust, trust: true });
-        return link.call("git.prWorktree", { cwd: w.cwd, ...(w.sessionId ? { sessionId: w.sessionId } : {}), pr: pr().url });
+        return folderLink().call("git.prWorktree", { cwd: w.cwd, ...(w.sessionId ? { sessionId: w.sessionId } : {}), pr: pr().url });
     };
     /** Work on it: a session in its worktree, the one already there if there is one; `more` goes in its message box. */
-    const workOn = async (more = "", trust?: string) => {
+    const workOn = async (more = "", asked?: string) => {
         if (working()) return;
         setWorking(true);
         try {
-            const made = await worktree(trust);
+            const made = await worktree();
             const there = app.sessions.filter((s) => s.cwd === made.path && !s.archived && onFolderMachine(s)).sort((a, b) => b.updatedAt - a.updatedAt)[0];
             if (there && !demo) {
                 uncover();
@@ -212,13 +210,14 @@ function Loaded(p: { number: number; tab: PrTab; pr: GhPrDetail }) {
                 if (more) handleFor(there.id)?.addDraft({ text: more, after: true });
                 requestComposerFocus();
             } else {
-                await openPrSession(made, folderAt(gh.where!.sessionId), more);
-                uncover();
+                // The page stays until the session opens: a dismissed trust prompt leaves it as it was.
+                await openPrSession(made, folderAt(gh.where!.sessionId), more, uncover);
             }
         } catch (e) {
-            // The folder has project configuration of its own: trusted first, then again.
+            // Git can't run in the folder it names until it's trusted: trusted (the prompt does it), then again; once a
+            // folder (refused again, it's said).
             const f = failureOf(e);
-            if (f.code === "needs_trust" && f.folder && !trust) askTrust(f.folder, () => void workOn(more, f.folder));
+            if (f.code === "needs_trust" && f.folder && f.folder !== asked) askTrust(f.folder, () => void workOn(more, f.folder), f.message);
             else toast(f.message, "error");
         } finally {
             setWorking(false);
