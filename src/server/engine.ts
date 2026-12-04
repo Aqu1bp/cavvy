@@ -4909,6 +4909,9 @@ export class Engine {
                 // back after a drop (since) is sent it in what it missed (resume), and would have it twice otherwise.
                 if (loaded) rt.flush();
                 this.watch(client, rt.id);
+                // Handed back while no window had it to take: once more, to one that keeps drafts, until one takes it.
+                // Now, as it's watched: one handed back while it loads comes after.
+                if (keepsDrafts(client)) for (const d of this.keptDrafts) if (d.sessionId === rt.id) client.send(d);
                 if (!loaded) {
                     let timer: ReturnType<typeof setTimeout> | undefined;
                     await Promise.race([rt.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
@@ -4922,8 +4925,6 @@ export class Engine {
                 // A refused first prompt kept for it goes back in its composer, in a window that wasn't sent it yet.
                 const kept = this.taskDraftFor(rt, client, Boolean(resumed));
                 if (kept !== undefined) client.send({ type: "draft", sessionId: rt.id, text: kept });
-                // Handed back while no window had it to take: once more, to one that keeps drafts, until one takes it.
-                if (keepsDrafts(client)) for (const d of this.keptDrafts) if (d.sessionId === rt.id) client.send(d);
                 if (resumed) return resumed;
                 // Its earlier turns waited for only when what's asked for reaches them (a first open builds them after).
                 const last = typeof p.last === "number" && Number.isInteger(p.last) && p.last >= 0 ? p.last : undefined;
