@@ -104,3 +104,14 @@ export function anchorShift(changes: readonly { top: number; before: number; aft
     }
     return shift;
 }
+
+/**
+ * Where the view was before files changed height. A page that gets shorter than the view's place is pulled up to its
+ * end at once, before the change is known: `scrollTop` is then the page's `max`, under where the view was at its last
+ * scroll event (`seen`), or at the one before (`before`) when the pull's own event has come by now. What ended above
+ * the view is told from where it was, not from there.
+ */
+export function viewBefore(scrollTop: number, seen: number, before: number, max: number): number {
+    if (scrollTop < max - 1) return scrollTop;
+    return seen > scrollTop ? seen : seen === scrollTop && before > seen ? before : scrollTop;
+}

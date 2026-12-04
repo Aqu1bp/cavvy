@@ -2,7 +2,7 @@
 // menu offers and calls each view, how tall a file not drawn yet is guessed to be, which file's header is
 // stuck, and how far the scroll moves when files above the view change height.
 import { describe, expect, test } from "bun:test";
-import { anchorShift, cardAt, defaultScope, foldsSmoothly, oneSided, pieceDiffs, refusesScope, sessionShownBy, shownFor, SINCE, stackRows } from "../gui/src/lib/review-stack";
+import { anchorShift, cardAt, defaultScope, foldsSmoothly, oneSided, pieceDiffs, refusesScope, sessionShownBy, shownFor, SINCE, stackRows, viewBefore } from "../gui/src/lib/review-stack";
 import { viewLabel, viewMenu, VIEWS } from "../gui/src/lib/review-menu";
 
 const line = (t: "add" | "del" | "ctx") => ({ t, text: "x" });
@@ -192,6 +192,24 @@ describe("the stack", () => {
         // Tops are taken after the change: a file below one that grew is still found above the view.
         expect(anchorShift([{ top: 0, before: 100, after: 400 }, { top: 400, before: 500, after: 520 }], 700)).toBe(320);
         expect(anchorShift([], 10)).toBe(0);
+    });
+
+    test("a page that got shorter than the view's place: files are placed against where the view was, not the page's end", () => {
+        // At 75,158 when a file over the view lost 18,012: the page now ends at 69,140, where the view was pulled to.
+        const from = viewBefore(69_140, 75_158, 75_150, 69_140);
+        expect(from).toBe(75_158);
+        // The file ended above where the view was (not above the page's new end): the view goes up by what it lost.
+        expect(from + anchorShift([{ top: 26_981, before: 48_166, after: 30_154 }], from)).toBe(57_146);
+        expect(anchorShift([{ top: 26_981, before: 48_166, after: 30_154 }], 69_140)).toBe(0);
+        // The pull's own scroll event came first: where the view was is the event before it.
+        expect(viewBefore(69_140, 69_140, 75_158, 69_140)).toBe(75_158);
+        // Not at the page's end: the view is where it says it is, whatever was seen (scrolled since, up or down).
+        expect(viewBefore(4_000, 5_000, 6_000, 69_140)).toBe(4_000);
+        expect(viewBefore(4_000, 4_000, 5_000, 69_140)).toBe(4_000);
+        // At the end, having come down to it or been there: nothing pulled it.
+        expect(viewBefore(69_140, 69_140, 69_140, 69_140)).toBe(69_140);
+        expect(viewBefore(69_140, 69_140, 60_000, 69_140)).toBe(69_140);
+        expect(viewBefore(69_140, 60_000, 50_000, 69_140)).toBe(69_140);
     });
 });
 

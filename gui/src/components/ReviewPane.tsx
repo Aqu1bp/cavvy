@@ -29,7 +29,7 @@ import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
-import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows } from "../lib/review-stack";
+import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows, viewBefore } from "../lib/review-stack";
 import { viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-menu";
 import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
@@ -411,6 +411,12 @@ export function createStack() {
     const onScroll = () => {
         if (!frame) frame = requestAnimationFrame(markStuck);
     };
+    /** Where the view was at its last two scroll events, the later last (review-stack.ts viewBefore). */
+    let seen: [number, number] = [0, 0];
+    const scrolled = () => {
+        seen = [seen[1], root!.scrollTop];
+        onScroll();
+    };
     return {
         /** The scroller and the files' list, once both are in the page. */
         attach(scroller: HTMLElement, files: HTMLElement) {
@@ -429,19 +435,21 @@ export function createStack() {
                     if (before !== undefined && before !== after) changes.push({ top: el.offsetTop, before, after });
                 }
                 if (changes.length && root) {
-                    const shift = anchorShift(changes.sort((a, b) => a.top - b.top), root.scrollTop);
-                    if (Math.abs(shift) >= 0.5) root.scrollTop += shift;
+                    const from = viewBefore(root.scrollTop, seen[1], seen[0], root.scrollHeight - root.clientHeight);
+                    const to = from + anchorShift(changes.sort((a, b) => a.top - b.top), from);
+                    if (Math.abs(to - root.scrollTop) >= 0.5) root.scrollTop = to;
+                    seen = [root.scrollTop, root.scrollTop];
                 }
                 onScroll();
             });
             for (const el of cards.keys()) observe(el);
-            root.addEventListener("scroll", onScroll, { passive: true });
+            root.addEventListener("scroll", scrolled, { passive: true });
         },
         detach() {
             near?.disconnect();
             far?.disconnect();
             sizes?.disconnect();
-            root?.removeEventListener("scroll", onScroll);
+            root?.removeEventListener("scroll", scrolled);
             cancelAnimationFrame(frame);
         },
         add(el: HTMLElement, k: string, hooks: { near: (v: boolean) => void; far: () => void }) {
