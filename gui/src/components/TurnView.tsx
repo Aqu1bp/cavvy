@@ -414,18 +414,20 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
         const others = (ok()?.places ?? []).map((w) => w.path);
         return turnChanges(p.turn).filter((f) => editInFolder(f.path, p.cwd, others, app.hello?.homeDir));
     });
-    // The snapshot's files, unless it found none where the turn's own edits wrote (a file Git ignores, or one outside
-    // the repository): then those edits.
-    const snapshotDiff = () => {
-        const r = ok();
-        return !!r?.snapshotAvailable && !(r.files.length === 0 && !r.more && edits().length > 0);
-    };
-    const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : edits());
     /**
-     * The snapshot was read and found nothing of the turn's edits (they're where Git doesn't look): they're shown from
-     * the edits themselves, with no view of them to review, so a file opens in the editor.
+     * The snapshot was read and found nothing where the turn's edits wrote, and may not have read them (a file Git
+     * ignores): they're shown from the edits themselves, with no view of them to review, so a file opens in the editor.
+     * Where it read them all (editsSeen), nothing is what they left: an edit and its undo.
      */
-    const editsOnly = () => !!ok()?.snapshotAvailable && !snapshotDiff();
+    const editsOnly = () => {
+        const r = ok();
+        return !!r?.snapshotAvailable && !r.files.length && !r.more && edits().length > 0 && !r.editsSeen;
+    };
+    // The snapshot's files, unless only the edits can say what the turn did.
+    const snapshotDiff = () => !!ok()?.snapshotAvailable && !editsOnly();
+    // None until the snapshot's answer is in: drawn from the edits first, the card would come and go for an edit and its
+    // undo, and change its counts for the rest. A turn with no snapshot (ids start at 1), or an error for answer: the edits.
+    const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : recorded() || !p.turn.snapshotId ? edits() : []);
     const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
     const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
     const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));

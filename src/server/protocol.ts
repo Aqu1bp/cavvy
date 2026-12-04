@@ -1875,6 +1875,12 @@ export interface GitChangesInfo extends ChangesInfo {
     turnId?: number;
     /** Both snapshot trees were available for comparison; an empty diff is authoritative. */
     snapshotAvailable?: boolean;
+    /**
+     * A turn's: every file its edit tools wrote in the folder is one its snapshot reads, so `files` has what they did,
+     * and none listed means they left nothing changed (an edit and its undo). Unset: some may be where Git doesn't look
+     * (ignored), or it isn't known (an older server, a turn recorded before).
+     */
+    editsSeen?: true;
     incomplete?: boolean;
     notes?: string[];
     /** Short disclosure when external Git history (merges, pulls, rebases, branch switches, resets) was excluded. */
