@@ -451,6 +451,10 @@ export function SidebarTop(p: { tools?: JSX.Element }) {
 
 /** A project's ⋯ in its heading (its pull requests and issues): loaded a moment after the window, as the plans' chips are. */
 const ProjectMenu = lazy(() => import("./github/ProjectMenu"));
+/** A heading draws its menu once the menu's chunk is there, not fetching it as it's first drawn (as a session starts, with its reply). */
+const [projectMenuIn, setProjectMenuIn] = createSignal(false);
+/** Fetched by the window when it's idle (App.tsx), or when a heading is pointed at or focused first. */
+export const preloadProjectMenu = () => ProjectMenu.preload().then(() => void setProjectMenuIn(true));
 
 /** The entries that head a group of the list (the design's section.sgroup). */
 const HEADS = new Set<SidebarEntry["kind"]>(["needs", "day", "project", "settled", "snoozed", "archived"]);
@@ -861,8 +865,9 @@ export function Sidebar() {
                         const open = () => !group().collapsed;
                         // Folded, a session in it that needs you still shows: the amber dot, on the heading.
                         const needsYou = () => !open() && (group().ids ?? []).some((id) => sessions().get(id)?.status === "waiting");
+                        // (Its ⋯ menu's chunk, if the window hasn't fetched it yet: asked for as the heading, not its rows, is pointed at or focused.)
                         return <section class="sgroup" aria-label={group().name}>
-                            <div class="sgroup-head" data-head={gkey}>
+                            <div class="sgroup-head" data-head={gkey} onPointerEnter={() => projectMenuIn() || void preloadProjectMenu().catch(() => undefined)} onFocusIn={() => projectMenuIn() || void preloadProjectMenu().catch(() => undefined)}>
                                 <button class="sgroup-toggle" aria-expanded={open()} title={(group().machine ? `${group().machine}: ` : "") + folderOf(group().cwd)} onClick={() => toggleFold(group().cwd)}>
                                     <Show when={open()} fallback={<Folder size={13} class="sgroup-folder" />}><FolderOpen size={13} class="sgroup-folder" /></Show>
                                     <span class="sgroup-label sgroup-label-project">{group().name}</span>
@@ -871,7 +876,7 @@ export function Sidebar() {
                                     <Show when={!open()}><span class="sgroup-count">{group().collapsed ? counts().get(gkey) : app.sessions.filter((s) => !s.settled && projectOf(s) === group().cwd).length}</span></Show>
                                     <Show when={needsYou()}><span class="dot" data-tone="amber" role="img" aria-label="A session here needs you" title="A session here needs you" /></Show>
                                 </button>
-                                <Suspense><ProjectMenu name={group().name} cwd={folderOf(group().cwd)} machine={group().machine} sessions={app.sessions.filter((s) => projectOf(s) === group().cwd).map((s) => s.id)} /></Suspense>
+                                <Show when={projectMenuIn()}><Suspense><ProjectMenu name={group().name} cwd={folderOf(group().cwd)} machine={group().machine} sessions={app.sessions.filter((s) => projectOf(s) === group().cwd).map((s) => s.id)} /></Suspense></Show>
                                 <button class="icon-btn icon-btn-sm sgroup-add" title={`New session in ${group().name}`} aria-label={`New session in ${group().name}`} onClick={() => (uncover(), newSession(folderOf(group().cwd), group()))}><Plus size={14} /></button>
                             </div>
                             {rows()}
