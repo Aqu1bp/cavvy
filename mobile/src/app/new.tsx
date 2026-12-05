@@ -1,14 +1,13 @@
-// A new session: where it runs (the machines as cards, the folder among the
-// recent ones, the rest a sheet away), and at the bottom, under the thumb, the
-// message box with what runs it (the model and the mode) over the one filled
-// button, Start session. Starting opens the session in this screen's place.
+// A new session, as the desktop's: an empty conversation asking what to work
+// on, and at the bottom, under the thumb, where it runs (the machine and the
+// folder, each a tap from its picker) over the message box with what runs it
+// (the model and the mode) and its send button. Starting opens the session in
+// this screen's place.
 
 import { effortOf, takesEffort } from "../../../gui/src/lib/effort";
 import { useEffect, useRef, useState } from "react";
-import { Alert, ScrollView, View } from "react-native";
-import { Loading } from "../ui/Loading";
+import { ActionSheetIOS, Alert, ScrollView, View } from "react-native";
 import * as Haptics from "expo-haptics";
-import { tildify } from "../../../gui/src/lib/format";
 import { TextInput } from "../ui/Input";
 import { router, useLocalSearchParams, useNavigation } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -20,21 +19,21 @@ import { onceEach, serverOf, settleFolder } from "../sessions/last-folder";
 import type { Machine, MachineStatus } from "../state/machine";
 import { RpcError } from "../state/machine";
 import { Store, useStore } from "../state/store";
-import { phaseColor, usePhase } from "../sessions/MachinesPill";
+import { phaseColor } from "../sessions/MachinesPill";
 import { sessionHref } from "../sessions/SessionRow";
-import { ModeChip, ModelButton } from "../composer/Composer";
+import { ModeChip, ModelButton, SendButton } from "../composer/Composer";
 import { shortModel } from "../composer/models";
 import { Button } from "../ui/Button";
 import { namedSettings } from "../sessions/TrustCard";
 import { planNew, startProblem, takesIntent } from "../sessions/new-session";
-import { Glass } from "../ui/Glass";
+import { Glass, GlassFill } from "../ui/Glass";
 import { NavBar } from "../ui/NavBar";
 import { Round } from "../ui/Round";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
-import { hairline, radius, usePalette } from "../ui/theme";
-import { ArrowUp, Check, ChevronRight, Columns2, Folder, FolderSearch, Laptop, Plus, Server } from "../ui/icons";
+import { radius, usePalette } from "../ui/theme";
+import { ChevronDown, Columns2, Folder, GitBranch, Laptop, Server } from "../ui/icons";
 import { markShown } from "../ui/perf";
 import { usePlanLimits } from "../settings/limits";
 import { useProviders } from "../settings/data";
@@ -57,7 +56,6 @@ export default function NewSession() {
     const away = useStore(machine?.status ?? NOT_YET, (st) => (st.phase === "open" ? undefined : (st.problem?.message ?? "Connecting…")));
     const [text, setText] = useState("");
     const [starting, setStarting] = useState(false);
-    const [focused, setFocused] = useState(false);
     const machineSettings = useStore(settings, (s) => (d.machineId ? s[d.machineId] : undefined));
     const list = useStore(models, (m) => (d.machineId ? m[d.machineId] : undefined));
     const input = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -196,10 +194,6 @@ export default function NewSession() {
         }
     };
 
-    const recent = d.projects ?? [];
-    // A few of the recent folders here, the chosen one always among them; the rest, any other folder and worktrees are a sheet away.
-    const shown = [...recent.filter((r) => r.path === d.cwd), ...recent.filter((r) => r.path !== d.cwd)].slice(0, 4);
-    const home = machine?.hello?.homeDir;
     return (
         <Screen>
             <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
@@ -227,80 +221,46 @@ export default function NewSession() {
                     </View>
                 ) : (
                     <>
-                        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingBottom: 20 }}>
-                            <T v="label" tone="fg3" accessibilityRole="header" style={{ marginTop: 10, marginBottom: 8, marginHorizontal: 20 }}>
-                                Machine
+                        {/* The middle of an empty conversation, as the desktop's new session is. */}
+                        <Tap accessible={false} onPress={() => input.current?.blur()} style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32 }}>
+                            <T weight="600" accessibilityRole="header" style={{ fontSize: 24, lineHeight: 30, letterSpacing: -0.5, textAlign: "center" }}>
+                                What should we work on?
                             </T>
-                            <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: 8, paddingHorizontal: 16 }}>
-                                {all.map((e) => (
-                                    <MachineCard key={e.machine.id} m={e.machine} on={e.machine.id === d.machineId} />
-                                ))}
-                                <Tap
-                                    accessibilityRole="button"
-                                    accessibilityLabel="Add a Mac"
-                                    onPress={() => router.push("/add")}
-                                    style={{ width: 64, borderRadius: radius.card, borderWidth: hairline, borderColor: p.cardStroke, borderStyle: "dashed", alignItems: "center", justifyContent: "center" }}
-                                >
-                                    <Plus size={20} color={p.fg2} strokeWidth={2} />
-                                </Tap>
-                            </ScrollView>
+                        </Tap>
+                        <View style={{ paddingHorizontal: 10, paddingTop: 2, paddingBottom: insets.bottom + 6, gap: 8 }} onLayout={(e) => setBar(e.nativeEvent.layout.height)}>
                             {away && machine ? (
-                                <T v="sub" tone="warn" numberOfLines={2} style={{ marginTop: 9, marginHorizontal: 20 }}>
+                                <T v="sub" tone="warn" numberOfLines={2} style={{ marginHorizontal: 10 }}>
                                     {machine.name}: {away}
                                 </T>
                             ) : null}
-
-                            <T v="label" tone="fg3" accessibilityRole="header" style={{ marginTop: 24, marginBottom: 8, marginHorizontal: 20 }}>
-                                Folder
-                            </T>
-                            <View accessibilityRole="radiogroup" style={{ marginHorizontal: 16, borderRadius: radius.card, borderWidth: hairline, borderColor: p.cardStroke, backgroundColor: p.card, overflow: "hidden" }}>
-                                {/* A machine that isn't connected has no folders to list: the line above says why, nothing waits here. */}
-                                {!d.projects && phase === "open" ? (
-                                    <View style={{ minHeight: 54, justifyContent: "center", paddingHorizontal: 14 }}>
-                                        <Loading size="small" color={p.fg3} style={{ alignSelf: "flex-start" }} />
-                                    </View>
-                                ) : null}
-                                {d.cwd && !shown.some((r) => r.path === d.cwd) ? <FolderRow name={folderName ?? d.cwd} detail={[tildify(d.cwd, home), ownHere ? "own worktree" : undefined].filter(Boolean).join(" · ")} on onPress={() => undefined} /> : null}
-                                {shown.map((r, i) => (
-                                    <FolderRow
-                                        key={r.path}
-                                        line={i > 0}
-                                        name={r.name}
-                                        detail={[tildify(r.path, home), r.branch === "main" || r.branch === "master" ? undefined : r.branch, r.path === d.cwd && ownHere ? "own worktree" : undefined].filter(Boolean).join(" · ")}
-                                        on={r.path === d.cwd}
-                                        onPress={() => draft.set((x) => ({ ...x, cwd: r.path, direct: undefined }))}
-                                    />
-                                ))}
-                                <Tap
-                                    feedback="fill"
-                                    hitSlop={0}
-                                    accessibilityRole="button"
-                                    accessibilityLabel="Other folders and worktrees"
+                            {/* Where it runs: the machine and the folder, each a tap from its picker. */}
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8, paddingHorizontal: 2 }}>
+                                <Pick
+                                    label={machine?.name ?? "Machine"}
+                                    a11y={`Machine: ${machine?.name ?? "none"}`}
+                                    icon={machine?.kind === "server" ? Server : Laptop}
+                                    dot={machine ? phaseColor(p, phase) : undefined}
+                                    onPress={() => chooseMachine(all.map((e) => e.machine), d.machineId)}
+                                />
+                                <Pick
+                                    label={folderName ?? (d.projects || phase !== "open" ? "Choose a folder" : "Folders…")}
+                                    a11y={`Folder: ${folderName ?? "none"}`}
+                                    icon={Folder}
+                                    own={ownHere}
                                     disabled={!machine}
                                     onPress={() => router.push("/folder")}
-                                    style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, borderTopWidth: shown.length || d.cwd || (!d.projects && phase === "open") ? hairline : 0, borderTopColor: p.line }}
-                                >
-                                    <FolderSearch size={18} color={p.fg3} strokeWidth={2} />
-                                    <T v="row" weight="500" numberOfLines={1} style={{ flex: 1 }}>
-                                        {shown.length ? "Other folders and worktrees" : "Choose a folder"}
-                                    </T>
-                                    <ChevronRight size={18} color={p.fg4} strokeWidth={2} />
-                                </Tap>
-                            </View>
-                        </ScrollView>
-                        <View style={{ paddingHorizontal: 10, paddingTop: 2, paddingBottom: insets.bottom + 2, gap: 8 }} onLayout={(e) => setBar(e.nativeEvent.layout.height)}>
-                            <Glass radius={radius.float} style={focused ? { borderColor: p.accent } : undefined}>
+                                />
+                            </ScrollView>
+                            <Glass radius={radius.float}>
                                 <TextInput
                                     ref={input}
                                     value={text}
                                     onChangeText={setText}
-                                    onFocus={() => setFocused(true)}
-                                    onBlur={() => setFocused(false)}
                                     multiline
-                                    placeholder="What should it work on?"
+                                    placeholder={d.cwd ? "Describe a task or ask a question" : "Choose a project folder to start"}
                                     placeholderTextColor={p.fg3}
                                     accessibilityLabel="What should it work on?"
-                                    style={{ color: p.fg, fontSize: 16, lineHeight: 22, maxHeight: 132, minHeight: 66, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 7 }}
+                                    style={{ color: p.fg, fontSize: 16, lineHeight: 22, maxHeight: 132, minHeight: 58, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 6 }}
                                 />
                                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingBottom: 8 }}>
                                     <ModelButton
@@ -311,13 +271,14 @@ export default function NewSession() {
                                     />
                                     <ModeChip mode={chosenMode} onPress={() => router.push({ pathname: "/pick", params: { kind: "mode", draft: "1" } })} />
                                     {pill ? (
-                                        <T v="meta" weight="500" tone={pill.tone} numberOfLines={1} accessibilityRole="text" accessibilityLabel={pill.label} style={{ flexShrink: 1, marginLeft: "auto", paddingRight: 6, fontVariant: ["tabular-nums"] }}>
+                                        <T v="meta" weight="500" tone={pill.tone} numberOfLines={1} accessibilityRole="text" accessibilityLabel={pill.label} style={{ flexShrink: 1, paddingLeft: 2, fontVariant: ["tabular-nums"] }}>
                                             {pill.text}
                                         </T>
                                     ) : null}
+                                    <View style={{ flex: 1 }} />
+                                    <SendButton kind="send" on={can} busy={starting} label="Start session" onPress={() => void start()} />
                                 </View>
                             </Glass>
-                            <Button kind="ink" size="lg" haptic label="Start session" icon={<ArrowUp size={19} color={can ? p.inkFg : p.fg3} strokeWidth={2.5} />} busy={starting} disabled={!can} onPress={() => void start()} style={{ marginHorizontal: 2, marginBottom: 6, borderRadius: 18 }} />
                         </View>
                     </>
                 )}
@@ -326,72 +287,36 @@ export default function NewSession() {
     );
 }
 
+/** Which machine it runs on: iOS's own sheet of them, and adding one. */
+function chooseMachine(list: Machine[], current?: string) {
+    const names = list.map((m) => (m.id === current ? `${m.name} ✓` : m.name));
+    ActionSheetIOS.showActionSheetWithOptions({ title: "Run it on", options: [...names, "Add a Mac", "Cancel"], cancelButtonIndex: names.length + 1 }, (i) => {
+        if (i < list.length) {
+            void Haptics.selectionAsync().catch(() => undefined);
+            pickMachine(list[i]!.id);
+        } else if (i === list.length) router.push("/add");
+    });
+}
+
+/** One of where it runs, above the message box: what's chosen, a tap from changing it. */
+function Pick({ label, a11y, icon: Icon, dot, own, disabled, onPress }: { label: string; a11y: string; icon: typeof Folder; dot?: string; /** In a worktree of its own: a branch mark after the name. */ own?: boolean; disabled?: boolean; onPress: () => void }) {
+    const p = usePalette();
+    return (
+        <Tap accessibilityRole="button" accessibilityLabel={own ? `${a11y}, own worktree` : a11y} disabled={disabled} onPress={onPress} style={{ height: 36, paddingLeft: 12, paddingRight: 10, borderRadius: 18, flexDirection: "row", alignItems: "center", gap: 6, opacity: disabled ? 0.5 : 1 }}>
+            <GlassFill radius={18} interactive />
+            <Icon size={15} color={p.fg2} strokeWidth={2} />
+            <T weight="500" numberOfLines={1} style={{ fontSize: 14.5, lineHeight: 19, maxWidth: 180 }}>
+                {label}
+            </T>
+            {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} /> : null}
+            {own ? <GitBranch size={13} color={p.fg3} strokeWidth={2} /> : null}
+            <ChevronDown size={14} color={p.fg3} strokeWidth={2} />
+        </Tap>
+    );
+}
+
 function findModel(list: ProviderModels[] | undefined, ref?: string): ModelSummary | undefined {
     if (!list || !ref) return undefined;
     for (const g of list) for (const m of g.models) if (m.ref === ref) return m;
     return undefined;
-}
-
-/** A machine to run it on, as a card: the one chosen takes the accent. One that isn't connected says so, and can still be chosen (the line under the cards says why it waits). */
-function MachineCard({ m, on }: { m: Machine; on: boolean }) {
-    const p = usePalette();
-    const phase = usePhase(m);
-    const Icon = m.kind === "server" ? Server : Laptop;
-    const word = phase === "open" ? "Connected" : phase === "needs-you" ? "Needs you" : phase === "off" ? "Off" : "Connecting…";
-    return (
-        <Tap
-            accessibilityRole="radio"
-            accessibilityLabel={`${m.name}, ${word}`}
-            accessibilityState={{ checked: on }}
-            onPress={() => {
-                void Haptics.selectionAsync().catch(() => undefined);
-                pickMachine(m.id);
-            }}
-            style={{ flexGrow: 1, flexBasis: 112, minWidth: 112, maxWidth: 220, paddingTop: 12, paddingBottom: 11, paddingLeft: 12, paddingRight: 10, gap: 2, borderRadius: radius.card, borderWidth: hairline, borderColor: on ? p.accent : p.cardStroke, backgroundColor: on ? p.accentSoft : p.card }}
-        >
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", height: 22, marginBottom: 8, opacity: phase === "open" ? 1 : 0.6 }}>
-                <Icon size={18} color={p.fg2} strokeWidth={2} />
-                {on ? <Check size={16} color={p.accentText} strokeWidth={2.75} /> : null}
-            </View>
-            <T weight="600" numberOfLines={1} style={{ fontSize: 14, lineHeight: 19, letterSpacing: -0.17, opacity: phase === "open" ? 1 : 0.6 }}>
-                {m.name}
-            </T>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: phaseColor(p, phase) }} />
-                <T numberOfLines={1} style={{ flexShrink: 1, fontSize: 12.5, lineHeight: 17, color: on ? p.fg2 : p.fg3 }}>
-                    {word}
-                </T>
-            </View>
-        </Tap>
-    );
-}
-
-/** A folder to work in: its name, where it is, and a mark on the one chosen. */
-function FolderRow({ name, detail, on, line, onPress }: { name: string; detail: string; on: boolean; line?: boolean; onPress: () => void }) {
-    const p = usePalette();
-    return (
-        <Tap
-            feedback="fill"
-            hitSlop={0}
-            accessibilityRole="radio"
-            accessibilityLabel={`${name}, ${detail}`}
-            accessibilityState={{ checked: on }}
-            onPress={() => {
-                void Haptics.selectionAsync().catch(() => undefined);
-                onPress();
-            }}
-            style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 9, paddingHorizontal: 14, borderTopWidth: line ? hairline : 0, borderTopColor: p.line }}
-        >
-            <Folder size={18} color={on ? p.accentText : p.fg3} strokeWidth={2} />
-            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                <T v="row" weight="500" numberOfLines={1}>
-                    {name}
-                </T>
-                <T mono tone="fg3" numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 12.5, lineHeight: 17 }}>
-                    {detail}
-                </T>
-            </View>
-            <View style={{ width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: on ? p.accent : p.lineStrong, alignItems: "center", justifyContent: "center" }}>{on ? <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: p.accent }} /> : null}</View>
-        </Tap>
-    );
 }

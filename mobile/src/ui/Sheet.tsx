@@ -8,6 +8,7 @@ import { router } from "expo-router";
 import { T } from "./Text";
 import { Tap } from "./Tap";
 import { usePalette } from "./theme";
+import { GlassFill, LIQUID } from "./Glass";
 import { ChevronLeft, X } from "./icons";
 
 export const SHEET_TOP = 18;
@@ -16,7 +17,8 @@ export const SHEET_TOP = 18;
 export function SheetIcon({ label, onPress, children }: { label: string; onPress: () => void; children: React.ReactNode }) {
     const p = usePalette();
     return (
-        <Tap accessibilityRole="button" accessibilityLabel={label} hitSlop={8} onPress={onPress} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: p.sheet2 }}>
+        <Tap accessibilityRole="button" accessibilityLabel={label} hitSlop={8} onPress={onPress} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: LIQUID ? undefined : p.sheet2 }}>
+            {LIQUID ? <GlassFill radius={16} interactive /> : null}
             {children}
         </Tap>
     );

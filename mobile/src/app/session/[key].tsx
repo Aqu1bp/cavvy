@@ -239,7 +239,7 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                                 )
                             }
                             right={
-                                <Round glass accessibilityLabel="Session menu" onPress={menu}>
+                                <Round accessibilityLabel="Session menu" onPress={menu}>
                                     <Ellipsis size={24} color={p.fg} strokeWidth={2} />
                                 </Round>
                             }

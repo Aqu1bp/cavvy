@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { Appearance, View } from "react-native";
 import { useFonts } from "expo-font";
+import { LIQUID } from "../ui/Glass";
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from "expo-router";
 import * as SystemUI from "expo-system-ui";
 import { StatusBar } from "expo-status-bar";
@@ -44,8 +45,11 @@ export default function Root() {
         sheetAllowedDetents: "fitToContents" as const,
         sheetGrabberVisible: true,
         sheetCornerRadius: radius.sheet,
-        contentStyle: { backgroundColor: p.sheet },
+        // With iOS's glass, a sheet that fits what it holds is the system's own material: nothing painted over it.
+        contentStyle: { backgroundColor: LIQUID ? "transparent" : p.sheet },
     };
+    /** A tall sheet, that scrolls under a header: solid, as iOS has a sheet pulled up to its full height. */
+    const tall = { ...sheet, contentStyle: { backgroundColor: p.sheet } };
     if (!fonts && !fontsFailed) return <View style={{ flex: 1, backgroundColor: p.base }} />;
     return (
         <GestureHandlerRootView style={{ flex: 1, backgroundColor: p.base }}>
@@ -66,52 +70,52 @@ export default function Root() {
                         <Stack.Screen name="session/[key]" />
                         <Stack.Screen name="new" />
                         <Stack.Screen name="pick" options={sheet} />
-                        <Stack.Screen name="menu" options={{ ...sheet, sheetAllowedDetents: [0.62, 1] }} />
+                        <Stack.Screen name="menu" options={{ ...tall, sheetAllowedDetents: [0.62, 1] }} />
                         <Stack.Screen name="terminal" />
                         <Stack.Screen name="browser" />
                         <Stack.Screen name="simulator" />
                         <Stack.Screen name="compare" />
-                        <Stack.Screen name="mcp" options={{ ...sheet, sheetAllowedDetents: [0.7, 1] }} />
+                        <Stack.Screen name="mcp" options={{ ...tall, sheetAllowedDetents: [0.7, 1] }} />
                         <Stack.Screen name="secrets" options={sheet} />
-                        <Stack.Screen name="agents" options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }} />
+                        <Stack.Screen name="agents" options={{ ...tall, sheetAllowedDetents: [0.6, 1] }} />
                         <Stack.Screen name="agent" />
-                        <Stack.Screen name="background" options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }} />
-                        <Stack.Screen name="scripts" options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }} />
+                        <Stack.Screen name="background" options={{ ...tall, sheetAllowedDetents: [0.6, 1] }} />
+                        <Stack.Screen name="scripts" options={{ ...tall, sheetAllowedDetents: [0.6, 1] }} />
                         <Stack.Screen name="script" options={sheet} />
                         <Stack.Screen name="image" options={{ presentation: "fullScreenModal", animation: "fade" }} />
                         {/* A session's plan, goal and schedules. */}
-                        <Stack.Screen name="plan" options={{ ...sheet, sheetAllowedDetents: [0.7, 1] }} />
+                        <Stack.Screen name="plan" options={{ ...tall, sheetAllowedDetents: [0.7, 1] }} />
                         <Stack.Screen name="plan-form" options={sheet} />
                         <Stack.Screen name="goal" options={sheet} />
                         <Stack.Screen name="snooze" options={sheet} />
-                        <Stack.Screen name="schedules" options={{ ...sheet, sheetAllowedDetents: [0.5, 1] }} />
+                        <Stack.Screen name="schedules" options={{ ...tall, sheetAllowedDetents: [0.5, 1] }} />
                         <Stack.Screen name="loop" options={sheet} />
                         <Stack.Screen name="changes" />
                         <Stack.Screen name="diff" options={{ presentation: "fullScreenModal" }} />
-                        <Stack.Screen name="commit" options={{ ...sheet, sheetAllowedDetents: [0.86] }} />
-                        <Stack.Screen name="publish" options={{ ...sheet, sheetAllowedDetents: [0.86] }} />
+                        <Stack.Screen name="commit" options={{ ...tall, sheetAllowedDetents: [0.86] }} />
+                        <Stack.Screen name="publish" options={{ ...tall, sheetAllowedDetents: [0.86] }} />
                         <Stack.Screen name="worktree" options={sheet} />
                         {/* Settings: its screens push; these are its sheets. */}
                         <Stack.Screen name="settings/choose" options={sheet} />
-                        <Stack.Screen name="settings/models" options={{ ...sheet, sheetAllowedDetents: [0.86] }} />
+                        <Stack.Screen name="settings/models" options={{ ...tall, sheetAllowedDetents: [0.86] }} />
                         <Stack.Screen name="settings/key" options={sheet} />
                         <Stack.Screen name="settings/account" options={sheet} />
-                        <Stack.Screen name="settings/plugin" options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }} />
+                        <Stack.Screen name="settings/plugin" options={{ ...tall, sheetAllowedDetents: [0.6, 1] }} />
                         <Stack.Screen name="settings/server" options={sheet} />
                         <Stack.Screen name="settings/server-add" options={sheet} />
                         <Stack.Screen name="settings/pair" options={sheet} />
-                        <Stack.Screen name="settings/folder" options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }} />
-                        <Stack.Screen name="rewind" options={{ ...sheet, sheetAllowedDetents: [0.86] }} />
+                        <Stack.Screen name="settings/folder" options={{ ...tall, sheetAllowedDetents: [0.6, 1] }} />
+                        <Stack.Screen name="rewind" options={{ ...tall, sheetAllowedDetents: [0.86] }} />
                         <Stack.Screen name="account" options={sheet} />
                         <Stack.Screen name="prompt-actions" options={sheet} />
                         <Stack.Screen name="machine" options={sheet} />
                         <Stack.Screen name="machines" options={sheet} />
                         <Stack.Screen name="add" options={sheet} />
-                        <Stack.Screen name="model" options={{ ...sheet, sheetAllowedDetents: [0.86] }} />
-                        <Stack.Screen name="folder" options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }} />
-                        <Stack.Screen name="archived" options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }} />
-                        <Stack.Screen name="work" options={{ ...sheet, sheetAllowedDetents: [0.55, 1] }} />
-                        <Stack.Screen name="tool" options={{ ...sheet, sheetAllowedDetents: [0.55, 1] }} />
+                        <Stack.Screen name="model" options={{ ...tall, sheetAllowedDetents: [0.86] }} />
+                        <Stack.Screen name="folder" options={{ ...tall, sheetAllowedDetents: [0.6, 1] }} />
+                        <Stack.Screen name="archived" options={{ ...tall, sheetAllowedDetents: [0.6, 1] }} />
+                        <Stack.Screen name="work" options={{ ...tall, sheetAllowedDetents: [0.55, 1] }} />
+                        <Stack.Screen name="tool" options={{ ...tall, sheetAllowedDetents: [0.55, 1] }} />
                         <Stack.Screen name="pair" options={{ presentation: "fullScreenModal", animation: "fade" }} />
                         <Stack.Screen name="dev" options={{ animation: "none" }} />
                     </Stack>

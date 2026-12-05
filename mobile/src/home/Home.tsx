@@ -11,11 +11,10 @@ import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Row } from "../state/app";
 import { useStore } from "../state/store";
-import { SessionRow } from "../sessions/SessionRow";
+import { EDGE, SessionRow } from "../sessions/SessionRow";
 import { listFilter, STATUS_FILTERS } from "../sessions/filter";
 import { Button } from "../ui/Button";
-import { Mark } from "../ui/Mark";
-import { GLASS, Round } from "../ui/Round";
+import { Capsule, CapsuleButton, GLASS } from "../ui/Round";
 import { GlassFill } from "../ui/Glass";
 import { BottomFade } from "../ui/TopFade";
 import { Screen } from "../ui/Screen";
@@ -47,14 +46,18 @@ export function Home() {
     return (
         <Screen>
             <View style={{ paddingTop: insets.top }}>
-                <View style={{ height: 54, flexDirection: "row", alignItems: "center", gap: 11, paddingLeft: 18, paddingRight: GLASS ? 14 : 6 }}>
-                    <Mark size={24} />
-                    <T v="h1" accessibilityRole="header" style={{ flex: 1 }}>
+                <View style={{ height: 56, flexDirection: "row", alignItems: "center", paddingLeft: EDGE, paddingRight: 14 }}>
+                    <T accessibilityRole="header" weight="700" style={{ flex: 1, fontSize: 30, lineHeight: 36, letterSpacing: -0.7 }}>
                         Sessions
                     </T>
-                    <Round glass accessibilityLabel="Settings" onPress={() => router.push("/settings")}>
-                        <Settings size={22} color={p.fg} strokeWidth={2} />
-                    </Round>
+                    <Capsule glass>
+                        <CapsuleButton accessibilityLabel="Archived sessions" onPress={() => router.push("/archived")}>
+                            <Archive size={20} color={p.fg} strokeWidth={1.9} />
+                        </CapsuleButton>
+                        <CapsuleButton accessibilityLabel="Settings" onPress={() => router.push("/settings")}>
+                            <Settings size={21} color={p.fg} strokeWidth={1.9} />
+                        </CapsuleButton>
+                    </Capsule>
                 </View>
             </View>
             <Sessions floor={GLASS ? bar : 0} />
@@ -108,7 +111,9 @@ const Sessions = memo(function Sessions({ floor }: { floor: number }) {
     return (
         <>
             <View style={{ borderBottomWidth: GLASS ? 0 : hairline, borderBottomColor: p.line }}>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingTop: 6, paddingBottom: 10, alignItems: "center" }}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: EDGE - 4, gap: 8, paddingTop: 4, paddingBottom: 8, alignItems: "center" }}>
+                    {ms.length > 1 || machine ? (
+                    <>
                     <Chip
                         label={machine ? machine.machine.name : "All machines"}
                         a11y={machine ? `${machine.machine.name}, choose a machine` : "All machines, choose a machine"}
@@ -119,6 +124,8 @@ const Sessions = memo(function Sessions({ floor }: { floor: number }) {
                         onPress={() => router.push("/machines")}
                     />
                     <View style={{ width: hairline, height: 20, marginHorizontal: 2, backgroundColor: p.lineStrong }} />
+                    </>
+                    ) : null}
                     {chips.map((f) => (
                         <Chip key={f.id} label={f.id === "all" ? "All" : f.label} count={f.id === "all" ? undefined : counts[f.id]} warn={f.id === "waiting"} on={filter.status === f.id} onPress={() => listFilter.set((x) => ({ ...x, status: f.id }))} />
                     ))}
@@ -141,22 +148,6 @@ const Sessions = memo(function Sessions({ floor }: { floor: number }) {
                         ) : null}
                     </View>
                 }
-                ListFooterComponent={
-                    <>
-                        <Tap feedback="dim" accessibilityRole="button" accessibilityLabel="Archived sessions" onPress={() => router.push("/archived")} style={{ height: 52, marginTop: 20, marginHorizontal: 16, paddingLeft: 14, paddingRight: 12, borderRadius: 14, backgroundColor: p.fill1, flexDirection: "row", alignItems: "center", gap: 12 }}>
-                            <Archive size={18} color={p.fg2} strokeWidth={2} />
-                            <T weight="500" style={{ flex: 1, fontSize: 15.5, lineHeight: 20 }}>
-                                Archived
-                            </T>
-                            <ChevronRight size={18} color={p.fg4} strokeWidth={2} />
-                        </Tap>
-                        {items.length ? (
-                            <T v="meta" tone="fg3" style={{ textAlign: "center", marginTop: 18, marginBottom: 22, marginHorizontal: 36 }}>
-                                Swipe a session left to rename or archive it.
-                            </T>
-                        ) : null}
-                    </>
-                }
             />
         </>
     );
@@ -166,7 +157,7 @@ const Sessions = memo(function Sessions({ floor }: { floor: number }) {
 function Heading({ head, first }: { head: Head; first: boolean }) {
     const p = usePalette();
     return (
-        <View accessibilityRole="header" accessibilityLabel={`${head.label}, ${head.count}`} style={{ flexDirection: "row", gap: 6, paddingTop: first ? 14 : 20, paddingBottom: 6, paddingHorizontal: 18 }}>
+        <View accessibilityRole="header" accessibilityLabel={`${head.label}, ${head.count}`} style={{ flexDirection: "row", gap: 6, paddingTop: first ? 12 : 26, paddingBottom: 4, paddingHorizontal: EDGE }}>
             <T v="label" style={{ color: head.needs ? p.warn : p.fg3 }}>
                 {head.label}
             </T>

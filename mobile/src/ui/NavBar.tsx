@@ -12,7 +12,7 @@ import { ROUND, Round } from "./Round";
 import { T } from "./Text";
 import { Tap } from "./Tap";
 import { hairline, usePalette } from "./theme";
-import { LIQUID } from "./Glass";
+import { GlassFill, LIQUID } from "./Glass";
 import { TopFade } from "./TopFade";
 import { ChevronLeft, X } from "./icons";
 
@@ -81,7 +81,15 @@ export function NavBar({
                 ) : (
                     <View style={box}>{titles}</View>
                 )}
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", minWidth: ROUND }}>{right}</View>
+                <View style={{ minWidth: ROUND, alignItems: "flex-end" }}>
+                    {/* What the screen offers, in one glass capsule, as iOS's bars group their buttons. */}
+                    {right ? (
+                        <View style={{ flexDirection: "row", alignItems: "center", borderRadius: ROUND / 2 }}>
+                            {LIQUID ? <GlassFill radius={ROUND / 2} interactive /> : null}
+                            {right}
+                        </View>
+                    ) : null}
+                </View>
             </View>
         </View>
     );
