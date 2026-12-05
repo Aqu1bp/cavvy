@@ -6,7 +6,8 @@
 // itself, as the desktop does.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Text, View } from "react-native";
+import { FlatList, Text, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
@@ -147,7 +148,7 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
     let empty: React.ReactNode = null;
     if (!l.answer && !connected) return <Away text={`${machine?.name ?? "Its machine"} isn't connected.`} />;
     if (!l.answer && l.error) return <Away text={l.error} onRetry={() => void load(s, place)} />;
-    if (!l.answer) empty = <ActivityIndicator color={p.fg3} style={{ padding: 40 }} />;
+    if (!l.answer) empty = <Loading color={p.fg3} style={{ padding: 40 }} />;
     else if (!listed) empty = note("No longer changed.");
     else if (listed.deferred && !f)
         empty =
@@ -159,7 +160,7 @@ function Reader({ s, place, file }: { s: OpenSession; place: Place; file: string
                     <Button label="Try again" onPress={() => setAgain((n) => n + 1)} />
                 </View>
             ) : (
-                <ActivityIndicator color={p.fg3} style={{ padding: 40 }} />
+                <Loading color={p.fg3} style={{ padding: 40 }} />
             );
     else if (f?.note && !f.pieces?.length) empty = note(f.note);
     else if (f && !f.hunks.length) empty = note("No lines changed.");

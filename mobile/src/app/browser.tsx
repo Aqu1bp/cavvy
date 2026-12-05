@@ -5,7 +5,8 @@
 // back, forward, reload; at the top right, the tabs.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, PixelRatio, Pressable, ScrollView, View } from "react-native";
+import { PixelRatio, Pressable, ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { TextInput } from "../ui/Input";
 import { useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -333,7 +334,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                 {note ? <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: p.base }}>{note}</View> : null}
                 {tab?.dialog ? (
                     <View style={{ position: "absolute", left: 16, right: 16, top: 24 }}>
-                        <Glass radius={22} lifted style={{ padding: 18, gap: 14 }}>
+                        <Glass solid radius={22} lifted style={{ padding: 18, gap: 14 }}>
                             <T v="body" selectable>
                                 {tab.dialog.message}
                             </T>
@@ -356,7 +357,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                     </View>
                 ) : tab?.choice ? (
                     <View style={{ position: "absolute", left: 12, right: 12, bottom: 12, maxHeight: "70%" }}>
-                        <Glass radius={20} lifted style={{ paddingVertical: 8 }}>
+                        <Glass solid radius={20} lifted style={{ paddingVertical: 8 }}>
                             <ScrollView>
                                 {tab.choice.options.map((o, i) => (
                                     <Tap
@@ -409,7 +410,7 @@ function BrowserOf({ s }: { s: OpenSession }) {
                         <ArrowRight size={19} color={p.fg} strokeWidth={2} />
                     </Key>
                     <Key accessibilityLabel="Reload" disabled={!tab} onPress={() => tab && command("reload", { tab: tab.id })} style={{ width: 46 }}>
-                        {tab?.loading ? <ActivityIndicator size="small" color={p.fg2} /> : <RotateCw size={18} color={p.fg} strokeWidth={2} />}
+                        {tab?.loading ? <Loading size="small" color={p.fg2} /> : <RotateCw size={18} color={p.fg} strokeWidth={2} />}
                     </Key>
                     <View style={{ flex: 1 }} />
                     <Key accessibilityLabel={typing ? "Hide keyboard" : "Keyboard"} disabled={!tab || !hasPicture} onPress={() => keys.current?.toggle()} style={{ width: 46 }}>

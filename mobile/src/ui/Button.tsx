@@ -2,7 +2,8 @@
 // plain (a quiet fill) is the other way, danger takes something away, quiet is
 // a word on its own.
 
-import { ActivityIndicator, View, type StyleProp, type ViewStyle } from "react-native";
+import { View, type StyleProp, type ViewStyle } from "react-native";
+import { Loading } from "./Loading";
 import { Inline, plain } from "./Inline";
 import { T } from "./Text";
 import { Tap, type TapProps } from "./Tap";
@@ -37,7 +38,7 @@ export function Button({ label, kind = "plain", icon, busy, size = "md", style, 
             {...rest}
             style={[{ height: s.height, paddingHorizontal: s.pad, borderRadius: s.radius, backgroundColor: bg, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: s.gap }, style]}
         >
-            {busy ? <ActivityIndicator size="small" color={fg} /> : icon ? <View style={off ? { opacity: 0.5 } : undefined}>{icon}</View> : null}
+            {busy ? <Loading size="small" color={fg} /> : icon ? <View style={off ? { opacity: 0.5 } : undefined}>{icon}</View> : null}
             <T weight="600" numberOfLines={1} style={{ flexShrink: 1, fontSize: s.font, lineHeight: Math.round(s.font * 1.3), letterSpacing: -0.08, color: fg }}>
                 <Inline text={label} />
             </T>

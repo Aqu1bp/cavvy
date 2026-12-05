@@ -5,7 +5,8 @@
 // been sent it yet, then scrolled to, the words marked in it.
 
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { ActivityIndicator, View, type FlatList } from "react-native";
+import { View, type FlatList } from "react-native";
+import { Loading } from "../ui/Loading";
 import { TextInput } from "../ui/Input";
 import { foldCase, type SessionFindMatch, type Turn } from "@shared/protocol";
 import { say, type OpenSession } from "../state/app";
@@ -199,7 +200,7 @@ export function FindBar({ s, list, data, top, header, request }: { s: OpenSessio
                     style={{ flex: 1, color: p.fg, fontSize: 16, height: 40 }}
                 />
                 {slow ? (
-                    <ActivityIndicator size="small" color={p.fg3} style={{ marginRight: 8 }} />
+                    <Loading size="small" color={p.fg3} style={{ marginRight: 8 }} />
                 ) : count ? (
                     <T v="meta" tone={error ? "danger" : "fg3"} numberOfLines={1} accessibilityLiveRegion="polite" style={{ maxWidth: 130, marginRight: n && n > 1 ? 0 : 10 }}>
                         {count}

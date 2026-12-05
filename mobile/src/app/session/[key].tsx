@@ -5,12 +5,13 @@
 // Scrolled back a way, a round button takes you to the latest.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, View } from "react-native";
+import { FlatList, View } from "react-native";
+import { Loading } from "../../ui/Loading";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardChatScrollView, KeyboardStickyView } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeOut, LinearTransition, useSharedValue } from "react-native-reanimated";
-import { MODE_LABELS, type Turn } from "@shared/protocol";
+import type { Turn } from "@shared/protocol";
 import { heldTurns } from "../../../../gui/src/lib/live-line";
 import { firstAsk, holdSession, machineById, openSession, rowByKey, showOnScreen, splitKey } from "../../state/app";
 import { useStore } from "../../state/store";
@@ -23,12 +24,10 @@ import { Glass } from "../../ui/Glass";
 import { NAV, NavBar } from "../../ui/NavBar";
 import { Screen } from "../../ui/Screen";
 import { T } from "../../ui/Text";
-import { Round } from "../../ui/Round";
+import { GLASS, Round } from "../../ui/Round";
 import { BottomFade } from "../../ui/TopFade";
 import { hairline, radius, usePalette } from "../../ui/theme";
 import { ArrowDown, Ellipsis } from "../../ui/icons";
-import { StateWord } from "../../sessions/SessionRow";
-import { useNow } from "../../ui/useNow";
 import { lookAt, markSeen } from "../../state/seen";
 import { markShown } from "../../ui/perf";
 import { useToastFloor } from "../../ui/Toast";
@@ -157,8 +156,8 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
     const title = view?.state.title || row?.title || "New session";
     const project = view?.state.projectName ?? row?.projectName ?? "";
     const where = [project, machine.kind === "server" ? machine.name : undefined].filter(Boolean).join(" · ");
-    const sub = phase === "open" ? [where, view ? MODE_LABELS[view.state.mode].label : undefined].filter(Boolean).join(" · ") : (machine.status.get().problem?.message ?? "Connecting…");
-    const now = useNow(30_000);
+    // Where it runs: how it stands is in the conversation (the line at its end, a card waiting on you), its mode on the message box.
+    const sub = phase === "open" ? where : (machine.status.get().problem?.message ?? "Connecting…");
     const menu = () => router.push({ pathname: "/menu", params: { key: sessionKey } });
     // Its folder needs trusting again (the machine's Cavvy restarted after "Open without them"): asked before the
     // conversation shows, even one already loaded, since nothing can be sent until it's answered.
@@ -202,7 +201,7 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                         maxToRenderPerBatch={4}
                         windowSize={9}
                         ListEmptyComponent={<View />}
-                        ListFooterComponent={shown.earlier ? <ActivityIndicator color={p.fg3} style={{ paddingVertical: 16 }} /> : undefined}
+                        ListFooterComponent={shown.earlier ? <Loading color={p.fg3} style={{ paddingVertical: 16 }} /> : undefined}
                     />
                 ) : (
                     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 14 }}>
@@ -216,7 +215,7 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                                 <Button label="Try again" onPress={() => void s.load(true)} />
                             </>
                         ) : (
-                            <ActivityIndicator color={p.fg3} />
+                            <Loading color={p.fg3} />
                         )}
                     </View>
                 )}
@@ -231,16 +230,16 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                             onTitle={menu}
                             titleLabel={`${title}, ${sub}, session menu`}
                             sub={
-                                <>
-                                    {phase === "open" && row ? <StateWord row={row} now={now} /> : null}
-                                    <T v="meta" tone={phase === "open" ? "fg3" : "warn"} numberOfLines={1} style={{ flexShrink: 1 }}>
-                                        {phase === "open" && row && (row.status !== "idle" || row.messages > 0) ? "·  " : ""}
+                                phase === "open" ? (
+                                    sub
+                                ) : (
+                                    <T v="meta" tone="warn" numberOfLines={1}>
                                         {sub}
                                     </T>
-                                </>
+                                )
                             }
                             right={
-                                <Round accessibilityLabel="Session menu" onPress={menu}>
+                                <Round glass accessibilityLabel="Session menu" onPress={menu}>
                                     <Ellipsis size={24} color={p.fg} strokeWidth={2} />
                                 </Round>
                             }
@@ -269,7 +268,7 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                             <BottomFade height={18} />
                         </View>
                         <View
-                            style={{ paddingHorizontal: 10, paddingBottom: insets.bottom + 2, gap: 8, backgroundColor: p.base }}
+                            style={{ paddingHorizontal: 10, paddingBottom: insets.bottom + 2, gap: 8, backgroundColor: GLASS ? undefined : p.base }}
                             onLayout={(e) => {
                                 const h = e.nativeEvent.layout.height;
                                 setBottom(h);
@@ -279,7 +278,7 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                             <SessionCards s={s} state={shown.state} last={shown.turns[shown.turns.length - 1]} />
                             {ask ? (
                                 <Animated.View key={ask.id} entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)} layout={LinearTransition.duration(180)}>
-                                    <Glass radius={radius.float} style={{ paddingHorizontal: 12, paddingTop: 13, paddingBottom: 12, borderColor: p.scheme === "dark" ? "#7a6241" : "#c4a875" }}>
+                                    <Glass solid radius={radius.float} style={{ paddingHorizontal: 12, paddingTop: 13, paddingBottom: 12, borderColor: p.scheme === "dark" ? "#7a6241" : "#c4a875" }}>
                                         <AskCard ask={ask} machine={s.machine} sessionId={s.id} />
                                     </Glass>
                                 </Animated.View>
@@ -288,6 +287,7 @@ function Session({ s, sessionKey }: { s: NonNullable<ReturnType<typeof openSessi
                             <Composer
                                 s={s}
                                 state={shown.state}
+                                denying={ask?.kind === "permission" ? ask.id : undefined}
                                 onSent={(m) => {
                                     if (m.turn) setPending({ ...m, at: Date.now(), turns: turns.length, queued: shown.state.queued.length });
                                     if (readingRef.current) toLatest();

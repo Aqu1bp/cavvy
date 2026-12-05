@@ -5,7 +5,8 @@
 // runs it, with Stop while it can stop; what it waits on you for shows over it.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, View } from "react-native";
+import { FlatList, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
@@ -142,7 +143,7 @@ function AgentView({ s, agentId }: { s: OpenSession; agentId: string }) {
 
     let body: React.ReactNode;
     if (!loaded || (!a && !missing && !problem))
-        body = <Centered>{online || !loaded ? <ActivityIndicator color={p.fg3} /> : <T v="small" tone="fg3">{`${s.machine.name} isn't connected`}</T>}</Centered>;
+        body = <Centered>{online || !loaded ? <Loading color={p.fg3} /> : <T v="small" tone="fg3">{`${s.machine.name} isn't connected`}</T>}</Centered>;
     else if (!a && missing)
         body = (
             <Centered>
@@ -160,7 +161,7 @@ function AgentView({ s, agentId }: { s: OpenSession; agentId: string }) {
                 <Button label="Try again" onPress={() => setTries((n) => n + 1)} />
             </Centered>
         );
-    else if (!turn || !turnState) body = <Centered>{online ? <ActivityIndicator color={p.fg3} /> : <T v="small" tone="fg3">{`${s.machine.name} isn't connected`}</T>}</Centered>;
+    else if (!turn || !turnState) body = <Centered>{online ? <Loading color={p.fg3} /> : <T v="small" tone="fg3">{`${s.machine.name} isn't connected`}</T>}</Centered>;
     else
         body = (
             <FlatList
@@ -221,7 +222,7 @@ function AgentView({ s, agentId }: { s: OpenSession; agentId: string }) {
                     >
                         {asks[0] ? (
                             <Animated.View key={asks[0].id} entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)} layout={LinearTransition.duration(180)}>
-                                <Glass radius={radius.float} style={{ paddingHorizontal: 12, paddingTop: 13, paddingBottom: 12, borderColor: p.scheme === "dark" ? "#7a6241" : "#c4a875" }}>
+                                <Glass solid radius={radius.float} style={{ paddingHorizontal: 12, paddingTop: 13, paddingBottom: 12, borderColor: p.scheme === "dark" ? "#7a6241" : "#c4a875" }}>
                                     <AskCard ask={asks[0]} machine={s.machine} sessionId={s.id} />
                                 </Glass>
                             </Animated.View>

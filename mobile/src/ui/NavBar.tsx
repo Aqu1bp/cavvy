@@ -1,16 +1,19 @@
-// The bar at the top of a pushed screen: Back, then the screen's name and a
-// line about it at the left, where the eye starts, and at the right what the
-// screen offers (a session's menu). Solid, on the page's tone; a hairline under
-// it where what scrolls passes beneath.
+// The bar at the top of a pushed screen: Back at the left, the screen's name
+// and a line about it in the middle, as iOS's own bars have them, and at the
+// right what the screen offers (a session's menu). Solid, on the page's tone; a hairline under
+// it where what scrolls passes beneath. With iOS's glass, the buttons are glass
+// and the bar is clear: what scrolls passes under it, fading out at the top.
 
 import type { ReactNode } from "react";
 import { View } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Round } from "./Round";
+import { ROUND, Round } from "./Round";
 import { T } from "./Text";
 import { Tap } from "./Tap";
 import { hairline, usePalette } from "./theme";
+import { LIQUID } from "./Glass";
+import { TopFade } from "./TopFade";
 import { ChevronLeft, X } from "./icons";
 
 export const NAV = 52;
@@ -46,7 +49,7 @@ export function NavBar({
     const titles = (
         <>
             {typeof title === "string" ? (
-                <T v="title" numberOfLines={1} accessibilityRole={onTitle ? undefined : "header"} style={big ? { fontSize: 19, lineHeight: 24, letterSpacing: -0.28 } : undefined}>
+                <T v="title" numberOfLines={1} accessibilityRole={onTitle ? undefined : "header"} style={[{ textAlign: "center" }, big ? { fontSize: 19, lineHeight: 24, letterSpacing: -0.28 } : undefined]}>
                     {title}
                 </T>
             ) : (
@@ -54,20 +57,21 @@ export function NavBar({
             )}
             {sub ? (
                 typeof sub === "string" ? (
-                    <T v="meta" tone="fg3" numberOfLines={1}>
+                    <T v="meta" tone="fg3" numberOfLines={1} style={{ textAlign: "center" }}>
                         {sub}
                     </T>
                 ) : (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, overflow: "hidden" }}>{sub}</View>
+                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, overflow: "hidden" }}>{sub}</View>
                 )
             ) : null}
         </>
     );
-    const box = { flex: 1, minWidth: 0, height: NAV, justifyContent: "center" as const, gap: 1, paddingLeft: 2, paddingRight: 6, borderRadius: 12 };
+    const box = { flex: 1, minWidth: 0, height: NAV, justifyContent: "center" as const, alignItems: "center" as const, gap: 1, paddingHorizontal: 6, borderRadius: 12 };
     return (
-        <View style={{ paddingTop: insets.top, backgroundColor: p.base, borderBottomWidth: hairline, borderBottomColor: line ? p.line : "transparent" }}>
-            <View style={{ height: NAV, flexDirection: "row", alignItems: "center", paddingLeft: 4, paddingRight: 6 }}>
-                <Round accessibilityLabel={close ? "Close" : "Back"} onPress={onBack ?? (() => router.back())}>
+        <View style={LIQUID ? { paddingTop: insets.top } : { paddingTop: insets.top, backgroundColor: p.base, borderBottomWidth: hairline, borderBottomColor: line ? p.line : "transparent" }}>
+            {LIQUID ? <TopFade height={insets.top + NAV + (line ? 22 : 0)} solid={insets.top + NAV - 2} /> : null}
+            <View style={{ height: NAV, flexDirection: "row", alignItems: "center", paddingLeft: LIQUID ? 12 : 4, paddingRight: LIQUID ? 12 : 6, gap: LIQUID ? 8 : 0 }}>
+                <Round glass accessibilityLabel={close ? "Close" : "Back"} onPress={onBack ?? (() => router.back())}>
                     {close ? <X size={24} color={p.fg} strokeWidth={2} /> : <ChevronLeft size={26} color={p.fg} strokeWidth={2} />}
                 </Round>
                 {onTitle ? (
@@ -77,7 +81,7 @@ export function NavBar({
                 ) : (
                     <View style={box}>{titles}</View>
                 )}
-                <View style={{ flexDirection: "row", alignItems: "center", minWidth: 8 }}>{right}</View>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", minWidth: ROUND }}>{right}</View>
             </View>
         </View>
     );

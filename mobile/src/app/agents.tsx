@@ -3,7 +3,8 @@
 // Stop, then what finished. A row opens the agent's own view.
 
 import { useEffect } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { useLocalSearchParams } from "expo-router";
 import { openSession, type OpenSession } from "../state/app";
 import { useStore } from "../state/store";
@@ -40,7 +41,7 @@ function Agents({ s }: { s: OpenSession }) {
         <SheetScroll title="Agents">
             {online ? null : <Line text={`${s.machine.name} isn't connected`} tone="warn" />}
             {!state || !agents ? (
-                <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />
+                <Loading color={p.fg3} style={{ padding: 30 }} />
             ) : work.agents.length || more ? (
                 <WorkList s={s} tab="agents" rows={work.agents} state={state} agents={agents} providers={providers} online={online} />
             ) : (

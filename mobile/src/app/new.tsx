@@ -5,7 +5,8 @@
 
 import { effortOf, takesEffort } from "../../../gui/src/lib/effort";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, ScrollView, View } from "react-native";
+import { Alert, ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import * as Haptics from "expo-haptics";
 import { tildify } from "../../../gui/src/lib/format";
 import { TextInput } from "../ui/Input";
@@ -256,7 +257,7 @@ export default function NewSession() {
                                 {/* A machine that isn't connected has no folders to list: the line above says why, nothing waits here. */}
                                 {!d.projects && phase === "open" ? (
                                     <View style={{ minHeight: 54, justifyContent: "center", paddingHorizontal: 14 }}>
-                                        <ActivityIndicator size="small" color={p.fg3} style={{ alignSelf: "flex-start" }} />
+                                        <Loading size="small" color={p.fg3} style={{ alignSelf: "flex-start" }} />
                                     </View>
                                 ) : null}
                                 {d.cwd && !shown.some((r) => r.path === d.cwd) ? <FolderRow name={folderName ?? d.cwd} detail={[tildify(d.cwd, home), ownHere ? "own worktree" : undefined].filter(Boolean).join(" · ")} on onPress={() => undefined} /> : null}

@@ -5,7 +5,8 @@
 // under the thumb: search, and the one filled button, New.
 
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, FlatList, ScrollView, View } from "react-native";
+import { FlatList, ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Row } from "../state/app";
@@ -14,7 +15,9 @@ import { SessionRow } from "../sessions/SessionRow";
 import { listFilter, STATUS_FILTERS } from "../sessions/filter";
 import { Button } from "../ui/Button";
 import { Mark } from "../ui/Mark";
-import { Round } from "../ui/Round";
+import { GLASS, Round } from "../ui/Round";
+import { GlassFill } from "../ui/Glass";
+import { BottomFade } from "../ui/TopFade";
 import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
@@ -44,25 +47,28 @@ export function Home() {
     return (
         <Screen>
             <View style={{ paddingTop: insets.top }}>
-                <View style={{ height: 54, flexDirection: "row", alignItems: "center", gap: 11, paddingLeft: 18, paddingRight: 6 }}>
+                <View style={{ height: 54, flexDirection: "row", alignItems: "center", gap: 11, paddingLeft: 18, paddingRight: GLASS ? 14 : 6 }}>
                     <Mark size={24} />
                     <T v="h1" accessibilityRole="header" style={{ flex: 1 }}>
                         Sessions
                     </T>
-                    <Round accessibilityLabel="Settings" onPress={() => router.push("/settings")}>
+                    <Round glass accessibilityLabel="Settings" onPress={() => router.push("/settings")}>
                         <Settings size={22} color={p.fg} strokeWidth={2} />
                     </Round>
                 </View>
             </View>
-            <Sessions />
-            <View style={{ flexDirection: "row", gap: 10, paddingTop: BAR_TOP, paddingHorizontal: 16, paddingBottom: insets.bottom + BAR_BOTTOM, borderTopWidth: hairline, borderTopColor: p.line, backgroundColor: p.base }}>
-                <Tap accessibilityRole="search" accessibilityLabel="Search sessions" onPress={() => setSearching(true)} style={{ flex: 1, height: HOME_BAR, borderRadius: 14, backgroundColor: p.fill1, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 13, paddingRight: 8 }}>
+            <Sessions floor={GLASS ? bar : 0} />
+            {/* With iOS's glass the bar floats: the list runs on under it, fading out. */}
+            <View style={[{ flexDirection: "row", gap: 10, paddingTop: BAR_TOP, paddingHorizontal: 16, paddingBottom: insets.bottom + BAR_BOTTOM }, GLASS ? { position: "absolute", left: 0, right: 0, bottom: 0 } : { borderTopWidth: hairline, borderTopColor: p.line, backgroundColor: p.base }]}>
+                {GLASS ? <BottomFade height={bar} /> : null}
+                <Tap accessibilityRole="search" accessibilityLabel="Search sessions" onPress={() => setSearching(true)} style={{ flex: 1, height: HOME_BAR, borderRadius: GLASS ? HOME_BAR / 2 : 14, backgroundColor: GLASS ? undefined : p.fill1, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: GLASS ? 16 : 13, paddingRight: 8 }}>
+                    {GLASS ? <GlassFill radius={HOME_BAR / 2} interactive /> : null}
                     <Search size={19} color={p.fg3} strokeWidth={2} />
                     <T v="row" tone="fg3" numberOfLines={1}>
                         Search sessions
                     </T>
                 </Tap>
-                <Button kind="ink" haptic label="New" accessibilityLabel="New session" icon={<Plus size={20} color={p.inkFg} strokeWidth={2.25} />} onPress={() => router.push("/new")} style={{ paddingLeft: 13, paddingRight: 17, gap: 6 }} />
+                <Button kind="ink" haptic label="New" accessibilityLabel="New session" icon={<Plus size={20} color={p.inkFg} strokeWidth={2.25} />} onPress={() => router.push("/new")} style={{ paddingLeft: 13, paddingRight: 17, gap: 6, ...(GLASS ? { borderRadius: HOME_BAR / 2 } : null) }} />
             </View>
             {searching ? <SearchLayer onDone={() => setSearching(false)} /> : null}
         </Screen>
@@ -70,7 +76,7 @@ export function Home() {
 }
 
 /** Every machine's sessions, narrowed by the filters above them. */
-const Sessions = memo(function Sessions() {
+const Sessions = memo(function Sessions({ floor }: { floor: number }) {
     const p = usePalette();
     const { rows, unread, ms } = useHomeRows();
     const filter = useStore(listFilter);
@@ -101,7 +107,7 @@ const Sessions = memo(function Sessions() {
     const MachineIcon = machine?.kind === "server" ? Server : Laptop;
     return (
         <>
-            <View style={{ borderBottomWidth: hairline, borderBottomColor: p.line }}>
+            <View style={{ borderBottomWidth: GLASS ? 0 : hairline, borderBottomColor: p.line }}>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingTop: 6, paddingBottom: 10, alignItems: "center" }}>
                     <Chip
                         label={machine ? machine.machine.name : "All machines"}
@@ -122,11 +128,11 @@ const Sessions = memo(function Sessions() {
                 style={{ flex: 1 }}
                 data={items}
                 keyExtractor={(r) => r.key}
-                contentContainerStyle={{ paddingBottom: 8, flexGrow: 1 }}
+                contentContainerStyle={{ paddingBottom: 8 + floor, flexGrow: 1 }}
                 renderItem={renderItem}
                 ListEmptyComponent={
                     <View style={{ alignItems: "center", gap: 6, paddingTop: 72, paddingHorizontal: 44 }}>
-                        {connecting ? <ActivityIndicator color={p.fg3} /> : <Search size={22} color={p.fg3} strokeWidth={2} />}
+                        {connecting ? <Loading color={p.fg3} /> : <Search size={22} color={p.fg3} strokeWidth={2} />}
                         <T weight="600" style={{ fontSize: 17, lineHeight: 22, marginTop: 8, textAlign: "center" }}>
                             {connecting ? "Connecting…" : rows.length ? "None right now" : "No sessions yet"}
                         </T>
@@ -180,8 +186,9 @@ export function Chip({ label, count, on, warn, strong, icon, after, a11y, onPres
             accessibilityState={{ selected: on }}
             accessibilityLabel={a11y ?? (count !== undefined ? `${label}, ${count}` : label)}
             onPress={onPress}
-            style={{ height: 36, paddingHorizontal: 13, borderRadius: 18, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: on ? p.accentSoft : undefined, borderWidth: hairline, borderColor: on ? "transparent" : p.lineStrong }}
+            style={{ height: 36, paddingHorizontal: 13, borderRadius: 18, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: on ? p.accentSoft : undefined, borderWidth: GLASS ? 0 : hairline, borderColor: on ? "transparent" : p.lineStrong }}
         >
+            {GLASS && !on ? <GlassFill radius={18} interactive /> : null}
             {icon}
             <T weight={on ? "600" : "500"} numberOfLines={1} style={{ fontSize: 14.5, lineHeight: 19, color: on ? p.accentText : strong ? p.fg : p.fg2 }}>
                 {label}

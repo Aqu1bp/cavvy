@@ -4,7 +4,8 @@
 // phone there's no project in view: what's on or off is the user's own setting.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, ScrollView, Switch, View } from "react-native";
+import { Alert, ScrollView, Switch, View } from "react-native";
+import { Loading } from "../../ui/Loading";
 import { TextInput } from "../../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import * as Haptics from "expo-haptics";
@@ -255,7 +256,7 @@ function Discover({ m, list, markets, go }: { m: Machine; list: PluginInfo[]; ma
                             onPress={() => open(m, pl)}
                             right={
                                 busy === `install:${pl.id}` ? (
-                                    <ActivityIndicator size="small" color={p.fg3} />
+                                    <Loading size="small" color={p.fg3} />
                                 ) : (
                                     <Tap
                                         accessibilityRole="button"
@@ -347,7 +348,7 @@ function Markets({ m, markets, installed }: { m: Machine; markets: PluginMarketp
                                             onPress={() => void pluginAct(m, key, { action: "marketplaceUpdate", name: mk.name })}
                                             style={{ width: 40, height: 44, alignItems: "center", justifyContent: "center" }}
                                         >
-                                            {busy === key ? <ActivityIndicator size="small" color={p.fg3} /> : <RefreshCw size={18} color={p.fg2} />}
+                                            {busy === key ? <Loading size="small" color={p.fg3} /> : <RefreshCw size={18} color={p.fg2} />}
                                         </Tap>
                                         <Tap
                                             accessibilityRole="button"

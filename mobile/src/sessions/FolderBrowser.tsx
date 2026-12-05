@@ -1,7 +1,8 @@
 // Another folder on the machine: its folders, one level at a time, from home.
 
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { TextInput } from "../ui/Input";
 import { tildify } from "../../../gui/src/lib/format";
 import type { Machine } from "../state/machine";
@@ -35,7 +36,7 @@ export function FolderBrowser({ machine, onPick }: { machine: Machine; onPick: (
             .catch((e: Error) => setError(e.message));
     };
     useEffect(() => go(machine.hello?.homeDir ?? "~"), [machine]);
-    if (!at) return error ? <T v="small" tone="danger">{error}</T> : <ActivityIndicator color={p.fg3} style={{ alignSelf: "flex-start" }} />;
+    if (!at) return error ? <T v="small" tone="danger">{error}</T> : <Loading color={p.fg3} style={{ alignSelf: "flex-start" }} />;
     const home = machine.hello?.homeDir;
     const q = find.trim().toLowerCase();
     const dirs = q ? at.dirs.filter((d) => d.toLowerCase().includes(q)) : at.dirs;

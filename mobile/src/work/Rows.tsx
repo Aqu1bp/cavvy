@@ -6,7 +6,8 @@
 
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useFocusEffect } from "expo-router";
-import { ActivityIndicator, Alert, View } from "react-native";
+import { Alert, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import type { AgentRun, SessionState } from "@shared/protocol";
 import { kindName, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopTarget, workSection, type Placed, type WorkRow } from "../../../gui/src/lib/background";
 import { agentStep } from "../../../gui/src/lib/agent-marks";
@@ -61,7 +62,7 @@ export function StopButton({ label, busy, onPress, disabled }: { label: string; 
             style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", opacity: disabled ? 0.4 : 1 }}
         >
             <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: p.sheet2, alignItems: "center", justifyContent: "center" }}>
-                {busy ? <ActivityIndicator size="small" color={p.fg2} /> : <View style={{ width: 10, height: 10, borderRadius: 2.5, backgroundColor: p.fg }} />}
+                {busy ? <Loading size="small" color={p.fg2} /> : <View style={{ width: 10, height: 10, borderRadius: 2.5, backgroundColor: p.fg }} />}
             </View>
         </Tap>
     );
@@ -292,7 +293,7 @@ export function WorkList({
                     {expanded ? (
                         <>
                             <Rows s={s} placed={sec.finished} state={state} agents={agents} providers={providers} online={online} />
-                            {more && !sec.finished.length ? <ActivityIndicator color={p.fg3} style={{ padding: 16 }} /> : null}
+                            {more && !sec.finished.length ? <Loading color={p.fg3} style={{ padding: 16 }} /> : null}
                             <Tap
                                 accessibilityRole="button"
                                 onPress={() => void clearFinished(s, tab)}

@@ -4,7 +4,8 @@
 // and tells the phone (phone.servers), which then reaches it by itself.
 
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
+import { Loading } from "../../ui/Loading";
 import { router, useLocalSearchParams, useNavigation } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AddResult, ServerProblem, UnknownHost } from "@shared/protocol";
@@ -149,7 +150,7 @@ export default function AddServer() {
                 <>
                     <SheetHeader title={`Adding ${name}`} />
                     <View style={[pad, { flexDirection: "row", alignItems: "center", paddingVertical: 12 }]}>
-                        <ActivityIndicator color={p.fg3} />
+                        <Loading color={p.fg3} />
                         <T v="sub" tone="fg2" style={{ flex: 1 }}>
                             {step.text}
                             {step.percent !== undefined ? ` ${step.percent}%` : ""}

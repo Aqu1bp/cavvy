@@ -3,7 +3,8 @@
 // Picking one takes effect at once and closes the sheet.
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
+import { Loading } from "../../ui/Loading";
 import { router, useLocalSearchParams } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { models, settings } from "../../state/app";
@@ -60,7 +61,7 @@ export default function DefaultModel() {
                                 {error}
                             </T>
                         ) : open ? (
-                            <ActivityIndicator color={p.fg3} style={{ padding: 24 }} />
+                            <Loading color={p.fg3} style={{ padding: 24 }} />
                         ) : (
                             <T v="sub" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 12 }}>
                                 {m.name} isn't connected.

@@ -4,7 +4,8 @@
 // Picking a model leaves the sheet open, its effort next to set; × closes it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { TextInput } from "../ui/Input";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams } from "expo-router";
@@ -241,7 +242,7 @@ function Picker(props: {
         </T>
     );
     if (!list && props.unavailable) body = note(props.unavailable);
-    else if (!list) body = <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />;
+    else if (!list) body = <Loading color={p.fg3} style={{ padding: 30 }} />;
     else if (!groups.length) body = note("No models on this machine right now.");
     else if (q) {
         const words = q.split(/\s+/);

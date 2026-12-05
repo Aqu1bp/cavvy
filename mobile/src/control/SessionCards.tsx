@@ -70,7 +70,7 @@ export const SessionCards = memo(function SessionCards({ s, state, last }: { s: 
 function Float({ children }: { children: React.ReactNode }) {
     return (
         <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)} layout={LinearTransition.duration(180)}>
-            <Glass radius={radius.float} style={{ paddingHorizontal: 12, paddingTop: 13, paddingBottom: 12, gap: 12 }}>
+            <Glass solid radius={radius.float} style={{ paddingHorizontal: 12, paddingTop: 13, paddingBottom: 12, gap: 12 }}>
                 {children}
             </Glass>
         </Animated.View>
