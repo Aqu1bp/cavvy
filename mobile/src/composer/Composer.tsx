@@ -329,6 +329,8 @@ export function Composer({ s, state, onSent, onFailed, denying }: { s: OpenSessi
         const message = text.current;
         if (!(message.trim() || images.length || files.length) || sending) return;
         const deny = denyingNow.current;
+        // The steer/queue menu, chosen after an approval came: nothing goes; the draft stays for "Deny, with this".
+        if (deny && opposite) return;
         if (deny) {
             // What to do instead is words: pictures and files wait in the box for a message after.
             if (!message.trim()) return;
@@ -415,7 +417,8 @@ export function Composer({ s, state, onSent, onFailed, denying }: { s: OpenSessi
         else Alert.alert(other, undefined, [{ text: "Cancel", style: "cancel" }, { text: other, onPress: () => send(true) }]);
     };
 
-    const showStop = stoppable && !has;
+    // While an approval waits only words can go (they deny it): pictures alone leave Stop where it was.
+    const showStop = stoppable && !(denying ? typed : has);
     const modelLabel = shortModel(state.model);
     const action = showStop ? (
         <SendButton kind="stop" on label="Stop" onPress={stop} />
