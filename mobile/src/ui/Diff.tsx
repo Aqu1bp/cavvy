@@ -9,6 +9,25 @@ import { Well } from "./Glass";
 import { T } from "./Text";
 import { font, hairline, mono, usePalette, type Palette } from "./theme";
 
+/** What a change adds and takes away: "+18 −2", in the colours of what they do. */
+export function Counts({ d, size = 13 }: { d: Pick<FileDiff, "added" | "removed">; size?: number }) {
+    return (
+        <T mono style={{ fontSize: size, lineHeight: 17 }}>
+            {d.added ? (
+                <T mono weight="500" tone="ok" style={{ fontSize: size, lineHeight: 17 }}>
+                    +{d.added}
+                </T>
+            ) : null}
+            {d.added && d.removed ? " " : ""}
+            {d.removed ? (
+                <T mono weight="500" tone="danger" style={{ fontSize: size, lineHeight: 17 }}>
+                    −{d.removed}
+                </T>
+            ) : null}
+        </T>
+    );
+}
+
 /** The path and its counts. */
 function DiffSummary({ d }: { d: FileDiff }) {
     const p = usePalette();
@@ -59,7 +78,8 @@ export function DiffLineRow({ l, p, gutter = 34, both }: { l: DiffLine; p: Palet
 }
 
 /** `maxHeight`: past it the lines scroll (an approval keeps its buttons in reach). */
-export function Diff({ d, maxHeight }: { d: FileDiff; maxHeight?: number }) {
+/** `bare`: no path and counts on top (an approval says them in its question, as the desktop's does). */
+export function Diff({ d, maxHeight, bare }: { d: FileDiff; maxHeight?: number; bare?: boolean }) {
     const p = usePalette();
     const lines = (
         <View style={{ paddingVertical: 4 }}>
@@ -75,7 +95,7 @@ export function Diff({ d, maxHeight }: { d: FileDiff; maxHeight?: number }) {
     );
     return (
         <Well style={{ overflow: "hidden" }}>
-            <DiffSummary d={d} />
+            {bare ? null : <DiffSummary d={d} />}
             {d.note ? (
                 <T v="small" tone="fg3" style={{ paddingHorizontal: 13, paddingVertical: 11 }}>
                     {d.note}

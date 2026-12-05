@@ -3,7 +3,8 @@
 // makes another. It closes by itself once a phone has paired with it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
+import { Loading } from "../../ui/Loading";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path, Rect } from "react-native-svg";
@@ -94,7 +95,7 @@ export default function Pair() {
                         {error}
                     </T>
                 ) : !qr ? (
-                    <ActivityIndicator color={p.fg3} style={{ padding: 40 }} />
+                    <Loading color={p.fg3} style={{ padding: 40 }} />
                 ) : (
                     <>
                         <View style={{ width: 240, height: 240, borderRadius: 16, overflow: "hidden", opacity: expired ? 0.25 : 1 }}>

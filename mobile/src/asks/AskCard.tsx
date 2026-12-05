@@ -24,7 +24,7 @@ const tight = { paddingHorizontal: 8 };
 /** A field in the card: on the page's tone, with an edge. */
 const field = (p: Palette) => ({ color: p.fg, fontSize: 16, lineHeight: 22, minHeight: 46, paddingHorizontal: 13, paddingTop: 11, paddingBottom: 11, borderRadius: radius.row, borderWidth: hairline, borderColor: p.lineStrong, backgroundColor: p.base });
 import { Markdown } from "../transcript/Markdown";
-import { Diff } from "../ui/Diff";
+import { Counts, Diff } from "../ui/Diff";
 import { Circle, CircleCheck, ListChecks, Lock } from "../ui/icons";
 import { SignInCard } from "./SignInCard";
 import { PlanAskActions } from "../plans/PlanCard";
@@ -86,24 +86,21 @@ export function AskHead({ kind }: { kind: string }) {
     );
 }
 
-function Frame({ kind, children }: { kind: string; children: React.ReactNode }) {
-    return (
-        <View style={{ gap: 10 }}>
-            <AskHead kind={kind} />
-            {children}
-        </View>
-    );
+/** The card, as the desktop's: what's asked at the top (the line above it already says it waits on you), then its details and the answers. */
+function Frame({ children }: { kind: string; children: React.ReactNode }) {
+    return <View style={{ gap: 10 }}>{children}</View>;
 }
 
 /** What's asked, in the card's own size. */
 const ASK = { fontSize: 17, lineHeight: 23, letterSpacing: -0.17 } as const;
 
-function Question0({ before, code }: { before: string; code?: string }) {
+function Question0({ before, code, counts }: { before: string; code?: string; counts?: React.ReactNode }) {
     const p = usePalette();
     return (
         <T weight="600" style={[ASK, { paddingHorizontal: 4 }]}>
             {before}
             {code ? <T style={{ fontFamily: mono("500").fontFamily, fontSize: 15, lineHeight: 23, color: p.fg }}>{code}</T> : null}?
+            {counts ? <T style={ASK}>{"  "}{counts}</T> : null}
         </T>
     );
 }
@@ -120,18 +117,18 @@ function Permission({ ask, machine, sessionId }: AskProps & { ask: PermissionInt
     const yes = row.find((r) => r.o.id === "yes")?.o;
     const broader = row.find((r) => r.o.id !== "no" && r.o.id !== "yes")?.o;
     // A third of the card's width holds about a dozen letters.
-    const broaderLabel = broader ? (broader.short ?? broader.label) : undefined;
+    const broaderLabel = broader ? broader.label : undefined;
     const beside = broaderLabel && broaderLabel.length <= 13 ? broaderLabel : undefined;
     const wide = broaderLabel && !beside ? broaderLabel : undefined;
     return (
         <Frame kind="Approval">
-            <Question0 before={q.before} code={q.code} />
+            <Question0 before={q.before} code={q.code} counts={ask.diff ? <Counts d={ask.diff} size={14} /> : undefined} />
             {ask.where ? (
                 <T v="meta" tone="fg3" numberOfLines={1} style={{ paddingHorizontal: 4, marginTop: -6 }}>
                     {ask.where}
                 </T>
             ) : null}
-            {ask.diff ? <Diff d={ask.diff} maxHeight={200} /> : null}
+            {ask.diff ? <Diff d={ask.diff} maxHeight={200} bare /> : null}
             {detail && !ask.diff ? (
                 // All of it, scrolled past a few lines: what's allowed is what could be read.
                 <Well style={{ overflow: "hidden", borderRadius: 13 }}>
@@ -154,11 +151,11 @@ function Permission({ ask, machine, sessionId }: AskProps & { ask: PermissionInt
                 </T>
             ) : null}
             {/* Deny first, the broader choice beside it when its words fit (over them when they don't), and Allow in ink at the end, under the thumb. */}
-            {wide ? <Button label={wide} busy={busy === broader!.id} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: broader!.id }, broader!.id)} style={{ marginTop: 2 }} /> : null}
+            {wide ? <Button lines={0} label={wide} busy={busy === broader!.id} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: broader!.id }, broader!.id)} style={{ marginTop: 2 }} /> : null}
             <View style={{ flexDirection: "row", gap: 8, marginTop: wide ? -2 : 2 }}>
-                {deny ? <Button kind="danger" label={deny.short ?? "Deny"} busy={busy === "no"} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: "no" }, "no")} style={[{ flex: beside ? 0.78 : 1 }, tight]} /> : null}
-                {beside ? <Button label={beside} busy={busy === broader!.id} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: broader!.id }, broader!.id)} style={[{ flex: 1.14 }, tight]} /> : null}
-                {yes ? <Button kind="ink" haptic label={yes.short ?? "Allow"} busy={busy === "yes"} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: "yes" }, "yes")} style={[{ flex: beside ? 1.1 : 1.4 }, tight]} /> : null}
+                {deny ? <Button lines={2} kind="danger" label={deny.label} busy={busy === "no"} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: "no" }, "no")} style={[{ flex: beside ? 0.78 : 1 }, tight]} /> : null}
+                {beside ? <Button lines={2} label={beside} busy={busy === broader!.id} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: broader!.id }, broader!.id)} style={[{ flex: 1.14 }, tight]} /> : null}
+                {yes ? <Button lines={2} kind="ink" haptic label={yes.label} busy={busy === "yes"} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: "yes" }, "yes")} style={[{ flex: beside ? 1.1 : 1.4 }, tight]} /> : null}
             </View>
         </Frame>
     );

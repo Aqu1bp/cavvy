@@ -7,7 +7,8 @@
 
 import { effortOf, takesEffort, type Effort } from "../../../gui/src/lib/effort";
 import { useEffect, useRef, useState } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, codegenNativeCommands, Image, Platform, Text, View } from "react-native";
+import { ActionSheetIOS, Alert, codegenNativeCommands, Image, Platform, Text, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { TextInput } from "../ui/Input";
 import Animated, { Easing, LinearTransition, ZoomIn } from "react-native-reanimated";
 import { router } from "expo-router";
@@ -119,7 +120,7 @@ export function SendButton({
         >
             <Animated.View key={busy ? "busy" : kind} entering={ZoomIn.duration(160)}>
                 {busy ? (
-                    <ActivityIndicator size="small" color={p.inkFg} />
+                    <Loading size="small" color={p.inkFg} />
                 ) : kind === "stop" ? (
                     <View style={{ width: 14, height: 14, borderRadius: 3, backgroundColor: p.inkFg }} />
                 ) : kind === "steer" ? (
@@ -197,8 +198,14 @@ export interface Sent {
     turn: boolean;
 }
 
-/** `onSent`: a message is going (shown at once, before the machine has it); `onFailed`: it didn't go, and is back in the box. */
-export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state: SessionState; onSent?: (m: Sent) => void; onFailed?: () => void }) {
+/**
+ * `onSent`: a message is going (shown at once, before the machine has it); `onFailed`: it didn't go, and is back in the box.
+ * `denying`: an approval waits; what's written goes as what to do instead, denying it, as on the desktop.
+ */
+export function Composer({ s, state, onSent, onFailed, denying }: { s: OpenSession; state: SessionState; onSent?: (m: Sent) => void; onFailed?: () => void; denying?: string }) {
+    // As it is when a send runs, not when a menu that sends was opened.
+    const denyingNow = useRef(denying);
+    denyingNow.current = denying;
     const p = usePalette();
     // What was written here and not sent, as it was left (drafts.ts).
     const [initial] = useState(() => draftOf(s.key));
@@ -321,6 +328,24 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
     const send = (opposite = false) => {
         const message = text.current;
         if (!(message.trim() || images.length || files.length) || sending) return;
+        const deny = denyingNow.current;
+        // The steer/queue menu, chosen after an approval came: nothing goes; the draft stays for "Deny, with this".
+        if (deny && opposite) return;
+        if (deny) {
+            // What to do instead is words: pictures and files wait in the box for a message after.
+            if (!message.trim()) return;
+            setSending(true);
+            clear();
+            void s.machine
+                .call("session.respond", { id: s.id, interactionId: deny, response: { kind: "permission", choice: "no", feedback: message.trim() } })
+                .catch((e: Error) => {
+                    // Back in the box, before anything written since.
+                    put(text.current ? `${message}\n${text.current}` : message);
+                    say(e.message || "Couldn't answer", "error");
+                })
+                .finally(() => setSending(false));
+            return;
+        }
         // What the desktop does in its own window (the model, the mode, MCP servers…) is the phone's to do: nothing goes.
         if (runOnPhone(s, message)) {
             clear();
@@ -362,7 +387,8 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
     const pick = (item: Suggestion) => {
         if (item.kind === "command" && !item.skill) {
             put(`/${item.cmd.name}${item.cmd.args ? " " : ""}`);
-            if (item.cmd.args) input.current?.focus();
+            // While an approval waits, what's sent denies it: a command goes only when sent on purpose.
+            if (item.cmd.args || denyingNow.current) input.current?.focus();
             else send();
             return;
         }
@@ -391,17 +417,18 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
         else Alert.alert(other, undefined, [{ text: "Cancel", style: "cancel" }, { text: other, onPress: () => send(true) }]);
     };
 
-    const showStop = stoppable && !has;
+    // While an approval waits only words can go (they deny it): pictures alone leave Stop where it was.
+    const showStop = stoppable && !(denying ? typed : has);
     const modelLabel = shortModel(state.model);
     const action = showStop ? (
         <SendButton kind="stop" on label="Stop" onPress={stop} />
     ) : (
         <SendButton
-            kind={busy ? (mode === "steer" ? "steer" : "queue") : "send"}
-            on={has && !sending && s.machine.open}
-            label={busy ? FOLLOW_LABEL[mode] : "Send"}
+            kind={busy && !denying ? (mode === "steer" ? "steer" : "queue") : "send"}
+            on={(denying ? typed : has) && !sending && s.machine.open}
+            label={denying ? "Deny, with this" : busy ? FOLLOW_LABEL[mode] : "Send"}
             onPress={() => send()}
-            other={busy && steers ? { label: FOLLOW_LABEL[otherFollowUp(mode)], run: sendOther } : undefined}
+            other={busy && steers && !denying ? { label: FOLLOW_LABEL[otherFollowUp(mode)], run: sendOther } : undefined}
         />
     );
     const plus = (
@@ -472,7 +499,7 @@ export function Composer({ s, state, onSent, onFailed }: { s: OpenSession; state
                             onFocus={() => setFocused(true)}
                             onBlur={() => setFocused(false)}
                             multiline
-                            placeholder={busy ? (mode === "steer" ? "Steer" : "Queue for after this turn") : "Message"}
+                            placeholder={denying ? "Tell it what to do instead…" : busy ? (mode === "steer" ? "Steer" : "Queue for after this turn") : "Message"}
                             placeholderTextColor={p.fg3}
                             style={{ flex: 1, color: p.fg, ...TYPE, height: Math.min(TALLEST, Math.max(LOWEST, tall ?? 0)), ...OPEN_PAD }}
                             onLayout={(e) => setWide(e.nativeEvent.layout.width)}

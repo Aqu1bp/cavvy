@@ -4,7 +4,8 @@
 // search bar), under the thumb that just acted, and rides up with the keyboard.
 
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
+import { Loading } from "./Loading";
 import { useFocusEffect } from "expo-router";
 import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
@@ -72,7 +73,7 @@ export function Toast() {
                     {shown.action ? (
                         <Tap accessibilityRole="button" accessibilityLabel={shown.action.label} haptic onPress={() => void act()} style={{ minWidth: 56, height: 36, paddingHorizontal: 12, borderRadius: 10, alignItems: "center", justifyContent: "center" }}>
                             {running ? (
-                                <ActivityIndicator size="small" color={p.onInkAccent} />
+                                <Loading size="small" color={p.onInkAccent} />
                             ) : (
                                 <T weight="600" style={{ fontSize: 15, lineHeight: 20, color: p.onInkAccent }}>
                                     {shown.action.label}

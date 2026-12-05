@@ -4,7 +4,8 @@
 // Delete, and a tap then opens it to change; Add script is at the end.
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SCRIPT_LIMITS, type ProjectScript } from "@shared/protocol";
@@ -29,7 +30,7 @@ export default function ScriptsSheet() {
     const cwd = useStore(s?.store ?? EMPTY, (x) => x.view?.state.cwd);
     const palette = usePalette();
     useEffect(() => markShown("scripts sheet"), []);
-    if (!s || !cwd) return <Sheet>{s ? <ActivityIndicator color={palette.fg3} style={{ padding: 24 }} /> : <Line text="This session's machine isn't connected" />}</Sheet>;
+    if (!s || !cwd) return <Sheet>{s ? <Loading color={palette.fg3} style={{ padding: 24 }} /> : <Line text="This session's machine isn't connected" />}</Sheet>;
     return <Scripts s={s} cwd={cwd} />;
 }
 
@@ -126,7 +127,7 @@ function Scripts({ s, cwd }: { s: OpenSession; cwd: string }) {
                     <Button label="Try again" onPress={load} style={{ alignSelf: "flex-start" }} />
                 </View>
             ) : null}
-            {!list && late ? <ActivityIndicator color={p.fg3} style={{ padding: 24 }} /> : null}
+            {!list && late ? <Loading color={p.fg3} style={{ padding: 24 }} /> : null}
             {list?.setAside ? (
                 <Line
                     text={`${list.setAside.count === 1 ? "1 entry" : `${list.setAside.count} entries`} in ${tildify(list.setAside.file, m.hello?.homeDir)} can't be used. Fix ${list.setAside.count === 1 ? "it" : "them"} in the file.`}

@@ -4,7 +4,8 @@
 // the machine isn't connected.
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { router } from "expo-router";
 import type { PlanInfo } from "@shared/protocol";
 import { openSession } from "../state/app";
@@ -49,5 +50,5 @@ export function PlanPending({ error, slow }: { error?: string; slow: boolean }) 
                 <Button label="Close" onPress={() => router.back()} />
             </View>
         );
-    return slow ? <ActivityIndicator color={p.fg3} style={{ padding: 30 }} /> : <View style={{ height: 80 }} />;
+    return slow ? <Loading color={p.fg3} style={{ padding: 30 }} /> : <View style={{ height: 80 }} />;
 }

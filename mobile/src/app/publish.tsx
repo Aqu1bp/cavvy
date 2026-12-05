@@ -7,7 +7,8 @@
 // says when it refuses stays on the sheet to read.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Linking, ScrollView, View } from "react-native";
+import { Linking, ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { field as fieldOf, TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -167,7 +168,7 @@ function Publish({ s }: { s: OpenSession }) {
                 <Button label="Try again" onPress={() => setAgain((n) => n + 1)} />
             </View>
         );
-    else if (!info) content = <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />;
+    else if (!info) content = <Loading color={p.fg3} style={{ padding: 30 }} />;
     else
         content = (
             <View style={{ gap: 12 }}>

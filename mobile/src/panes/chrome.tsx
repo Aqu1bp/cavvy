@@ -3,7 +3,8 @@
 // the bottom; and whether the app is in front (what streams stops when it isn't).
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, AppState, View, type StyleProp, type ViewStyle } from "react-native";
+import { AppState, View, type StyleProp, type ViewStyle } from "react-native";
+import { Loading } from "../ui/Loading";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Button } from "../ui/Button";
@@ -84,7 +85,7 @@ export function Note({
     const p = usePalette();
     return (
         <View style={[{ alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 44 }, style]}>
-            {busy ? <ActivityIndicator color={p.fg3} /> : null}
+            {busy ? <Loading color={p.fg3} /> : null}
             {title ? (
                 <T weight="600" style={{ fontSize: 17, lineHeight: 22, textAlign: "center" }}>
                     {title}

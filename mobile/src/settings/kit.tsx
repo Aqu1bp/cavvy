@@ -6,7 +6,8 @@
 // somewhere; an icon, where one helps find the row, sits in a soft square.
 
 import { Children, createContext, Fragment, isValidElement, useContext, type ReactNode } from "react";
-import { ActivityIndicator, ScrollView, Switch, View, type StyleProp, type TextInputProps, type ViewStyle } from "react-native";
+import { ScrollView, Switch, View, type StyleProp, type TextInputProps, type ViewStyle } from "react-native";
+import { Loading } from "../ui/Loading";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { phaseColor } from "../sessions/MachinesPill";
@@ -171,7 +172,7 @@ export function Row({ label, value, detail, detailTone = "fg3", icon, round, bad
                     {value}
                 </T>
             ) : null}
-            {busy ? <ActivityIndicator size="small" color={p.fg3} /> : null}
+            {busy ? <Loading size="small" color={p.fg3} /> : null}
             {right}
             {(chevron ?? (onPress && !right)) ? <ChevronRight size={18} color={p.fg4} strokeWidth={2} /> : null}
         </View>
@@ -253,7 +254,7 @@ export function Note({ children, tone = "fg3", style }: { children: ReactNode; t
 /** Loading: quiet, where the content will be. */
 export function Quiet() {
     const p = usePalette();
-    return <ActivityIndicator color={p.fg3} style={{ alignSelf: "flex-start", marginLeft: LABEL, marginBottom: 20 }} />;
+    return <Loading color={p.fg3} style={{ alignSelf: "flex-start", marginLeft: LABEL, marginBottom: 20 }} />;
 }
 
 /** A few views of one thing, as chips in a row (Installed, Discover, Marketplaces), as the session list's filters are. */

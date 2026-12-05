@@ -2,7 +2,8 @@
 // One opens as any session does; Restore puts it back in the list.
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, FlatList, View } from "react-native";
+import { FlatList, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ago } from "../../../gui/src/lib/format";
@@ -60,7 +61,7 @@ export default function Archived() {
                     }
                     ListEmptyComponent={
                         !rows ? (
-                            <ActivityIndicator style={{ padding: 30 }} />
+                            <Loading style={{ padding: 30 }} />
                         ) : (
                             <T v="small" tone="fg3" style={{ paddingHorizontal: 44, paddingTop: 28, paddingBottom: 36, textAlign: "center" }}>
                                 {failed ?? (ms.some((e) => e.machine.open) ? "Nothing archived" : "No machine connected")}

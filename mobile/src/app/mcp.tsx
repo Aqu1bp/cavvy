@@ -7,7 +7,8 @@
 // as the Mac hands it to a server for a session there.
 
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Linking, ScrollView, View } from "react-native";
+import { Alert, Linking, ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { field, TextInput } from "../ui/Input";
 import { useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -170,7 +171,7 @@ function Servers({ s, focus }: { s: OpenSession; focus?: string }) {
                 <Button label="Try again" onPress={load} style={{ marginHorizontal: 20 }} />
             </View>
         );
-    else if (!list) body = <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />;
+    else if (!list) body = <Loading color={p.fg3} style={{ padding: 30 }} />;
     else
         body = (
             <>
@@ -185,7 +186,7 @@ function Servers({ s, focus }: { s: OpenSession; focus?: string }) {
                             <Row x={x} on={on} onPress={() => setChosen(on ? undefined : x.name)} />
                             {on ? (
                                 shown.partial && shown.command === undefined && shown.url === undefined ? (
-                                    <ActivityIndicator color={p.fg3} style={{ padding: 16 }} />
+                                    <Loading color={p.fg3} style={{ padding: 16 }} />
                                 ) : (
                                     <Detail
                                         s={s}

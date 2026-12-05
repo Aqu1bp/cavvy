@@ -8,13 +8,14 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { router } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { View } from "react-native";
-import type { NoticeBlock, SessionState, TextBlock, Turn } from "@shared/protocol";
+import type { NoticeBlock, SessionState, TextBlock, ThinkingBlock, Turn } from "@shared/protocol";
 import { liveLine, workedLabel, workSegments, type Seg } from "../../../gui/src/lib/live-line";
 import { errorParts, hasErrorCard, noticeKind, plainOf, quietBlocks, quietWake, shownBlocks, switchLine, warnParts, COMPACTED_LABEL } from "../../../gui/src/lib/notices";
 import { groupBlocks, type Item } from "./group";
 import { Markdown } from "./Markdown";
-import { Spinner } from "./Spinner";
-import { picturedOf, ToolRow, WorkLine } from "./Work";
+import { duration } from "../../../gui/src/lib/format";
+import { useNow } from "../ui/useNow";
+import { picturedOf, Thought, ToolRow, WorkLine } from "./Work";
 import { Arrive, Grow, rise, useFlowing } from "./motion";
 import { summarize } from "../../../gui/src/lib/run-summary";
 import { isLive } from "../../../gui/src/lib/tool-words";
@@ -116,7 +117,7 @@ export const TurnView = memo(function TurnView({ turn, state, last, held, sessio
             ) : null}
             {line ? (
                 <Arrive key={`${line.kind}:${line.label}`}>
-                    <LiveLine label={line.label} detail={line.detail} mono={line.mono} kind={line.kind} />
+                    <LiveLine label={line.label} detail={line.detail} mono={line.mono} kind={line.kind} since={line.since} />
                 </Arrive>
             ) : null}
             {reply && (!wasLive.current || caughtUp) ? (
@@ -176,7 +177,7 @@ function Segment(props: { seg: Seg<Item>; index: number; folded: boolean; onStep
 }
 
 function segment({ seg, index, folded, onSteps, sessionKey, turn, live, state, onCaughtUp }: { seg: Seg<Item>; index: number; folded: boolean; onSteps: (seg: string) => void; sessionKey: string; turn: Turn; live: boolean; state: SessionState; onCaughtUp?: () => void }): React.ReactNode {
-    if (seg.kind === "work") return folded ? null : runLine(seg.items, live, () => onSteps(String(index)), sessionKey);
+    if (seg.kind === "work") return folded ? null : runLine(seg.items, live, () => onSteps(String(index)), sessionKey, turn.id);
     if (seg.interim && folded) return null;
     const it = seg.item;
     if (it.kind === "activity") {
@@ -189,6 +190,9 @@ function segment({ seg, index, folded, onSteps, sessionKey, turn, live, state, o
     switch (b.t) {
         case "text":
             return b.text.trim() ? <Words text={(b as TextBlock).text} tone={seg.interim ? "fg2" : undefined} live={live} onCaughtUp={onCaughtUp} sessionKey={sessionKey} id={b.id} /> : null;
+        case "thinking":
+            // As the desktop shows it (its showThinking is on unless turned off): a line that opens the thought.
+            return <Thought b={b as ThinkingBlock} sessionKey={sessionKey} turnId={turn.id} />;
         case "notice":
             return <Notice b={b} />;
         case "compact":
@@ -236,11 +240,21 @@ function Words({ text, tone, live, onCaughtUp, sessionKey, id }: { text: string;
 }
 
 /** A run of work in a turn still going: what's done of it, in a line; what's under way is the live line's. */
-function runLine(items: Item[], live: boolean, onPress: () => void, sessionKey: string): React.ReactNode {
+function runLine(items: Item[], live: boolean, onPress: () => void, sessionKey: string, turnId: string): React.ReactNode {
     const tools = items.flatMap((it) => (it.kind === "activity" ? it.tools : []));
     const done = live ? tools.filter((t) => !isLive(t)) : tools;
-    if (!done.length) return null;
-    return <WorkLine label={summarize(done)} failed={done.some((t) => t.status === "error" || t.status === "denied")} onPress={onPress} sessionKey={sessionKey} tools={done} pictured={picturedOf(items)} />;
+    // A thought on its own, as the desktop shows it ("Thought briefly"): one still going is the live line's.
+    const thoughts = items.flatMap((it) => (it.kind === "block" && it.block.t === "thinking" && (it.block as ThinkingBlock).durationMs !== undefined ? [it.block as ThinkingBlock] : []));
+    const line = done.length ? <WorkLine label={summarize(done)} failed={done.some((t) => t.status === "error" || t.status === "denied")} onPress={onPress} sessionKey={sessionKey} tools={done} pictured={picturedOf(items)} /> : null;
+    if (!thoughts.length) return line;
+    return (
+        <View style={{ gap: 14 }}>
+            {thoughts.map((b) => (
+                <Thought key={b.id} b={b} sessionKey={sessionKey} turnId={turnId} />
+            ))}
+            {line}
+        </View>
+    );
 }
 
 function Prompt({ turn, sessionKey }: { turn: Turn; sessionKey: string }) {
@@ -368,12 +382,13 @@ function EndNote({ status, text }: { status: Turn["status"]; text: string }) {
     );
 }
 
-function LiveLine({ label, detail, mono, kind }: { label: string; detail?: string; mono?: boolean; kind: string }) {
-    const p = usePalette();
+/** What's happening now, as the desktop's live line says it: no icon; the label in its colour, what it's about, and how long it's been. */
+function LiveLine({ label, detail, mono, kind, since }: { label: string; detail?: string; mono?: boolean; kind: string; since?: number }) {
+    const now = useNow(1000);
+    const took = since ? Math.max(0, now - since) : undefined;
     return (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32 }}>
-            <Spinner size={14} color={kind === "wait" ? p.warn : p.working} />
-            <T v="small" tone="fg2" numberOfLines={1} style={{ flex: 1 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", minHeight: 32 }}>
+            <T v="small" tone="fg3" numberOfLines={1} style={{ flexShrink: 1 }}>
                 <T v="small" tone={kind === "wait" ? "warn" : "working"} weight="500">
                     {label}
                 </T>
@@ -384,6 +399,12 @@ function LiveLine({ label, detail, mono, kind }: { label: string; detail?: strin
                     </T>
                 ) : null}
             </T>
+            {/* Its own text, so a long command or path never pushes it out of sight. */}
+            {took !== undefined && took >= 1000 ? (
+                <T v="small" tone="fg3" style={{ flexShrink: 0, fontVariant: ["tabular-nums"] }}>
+                    {` · ${duration(took)}`}
+                </T>
+            ) : null}
         </View>
     );
 }

@@ -8,7 +8,8 @@
 // against its base, as the desktop does.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, AppState, Linking, ScrollView, SectionList, View } from "react-native";
+import { Alert, AppState, Linking, ScrollView, SectionList, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import type { DiffLine } from "@shared/protocol";
 import { CHANGE_WORD, dirOf, nameOf } from "../../../gui/src/lib/inspector";
 import { TextInput } from "../ui/Input";
@@ -276,7 +277,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
     let top: React.ReactNode;
     if (!a && !connected) top = note(`${machine?.name ?? "Its machine"} isn't connected.`);
     else if (!a && sl.error) top = <Failed text={sl.error} base={shown.scope === "branch" ? () => setChoosingBase(true) : undefined} onRetry={() => setAgain((n) => n + 1)} />;
-    else if (!a || !loaded) top = <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />;
+    else if (!a || !loaded) top = <Loading color={p.fg3} style={{ padding: 30 }} />;
     else
         top = (
             <>
@@ -353,7 +354,7 @@ function Changes({ s, turnId, worktree: given }: { s: OpenSession; turnId?: numb
                 }
                 right={
                     <Round accessibilityLabel="Refresh" disabled={!connected || sl.loading} onPress={() => setAgain((n) => n + 1)}>
-                        {sl.loading && a ? <ActivityIndicator size="small" color={p.fg3} /> : <RefreshCw size={20} color={connected ? p.fg : p.fg4} strokeWidth={2} />}
+                        {sl.loading && a ? <Loading size="small" color={p.fg3} /> : <RefreshCw size={20} color={connected ? p.fg : p.fg4} strokeWidth={2} />}
                     </Round>
                 }
             />

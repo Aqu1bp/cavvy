@@ -80,7 +80,7 @@ export function SettingsList() {
                     />
                 </Group>
             ) : null}
-            <Group title="About" note="Your code stays on your machines.">
+            <Group title="About">
                 <Row round icon={<Mark size={20} />} label="Cavvy for iPhone" detail={`Version ${Constants.expoConfig?.version ?? "0.1.0"}`} />
             </Group>
         </>

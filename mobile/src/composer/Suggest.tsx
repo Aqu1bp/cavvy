@@ -5,7 +5,8 @@
 // the MCP servers' resources searched as you type, the skills by name.
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, useWindowDimensions, View } from "react-native";
+import { ScrollView, useWindowDimensions, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import type { CommandInfo, McpResourceInfo } from "@shared/protocol";
 import { matchSkills } from "../../../gui/src/lib/commands";
@@ -136,7 +137,7 @@ export function Suggest({ s, token, shown, cwd, provider, prompts, resources, at
     const maxHeight = Math.min(ROW * 5.5, height * 0.32);
     return (
         <Animated.View entering={FadeIn.duration(120)} exiting={FadeOut.duration(100)} pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, bottom: "100%", marginBottom: 8 }}>
-            <Glass radius={20} lifted>
+            <Glass solid radius={20} lifted>
                 {rows.length ? (
                     <ScrollView style={{ maxHeight, borderRadius: 20 }} keyboardShouldPersistTaps="always" contentContainerStyle={{ paddingVertical: 6 }} accessibilityRole="list">
                         {rows.map((item) => (
@@ -145,7 +146,7 @@ export function Suggest({ s, token, shown, cwd, provider, prompts, resources, at
                     </ScrollView>
                 ) : (
                     <View style={{ minHeight: 48, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 18 }} accessibilityRole="text" accessibilityLiveRegion="polite">
-                        {status === "Searching…" ? <ActivityIndicator size="small" color={p.fg3} /> : null}
+                        {status === "Searching…" ? <Loading size="small" color={p.fg3} /> : null}
                         <T v="small" tone={status?.startsWith("Could") ? "danger" : "fg3"}>
                             {status}
                         </T>

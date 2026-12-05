@@ -17,7 +17,7 @@ export function SignInLater({ s, state }: { s: OpenSession; state: SessionState 
     const rows = (state.watches ?? []).filter((w) => w.kind === "sign-in" && !state.interactions.some((i) => i.kind === "signin" && signInCardFor(w.id, i)));
     if (!rows.length) return null;
     return (
-        <Glass radius={18} style={{ marginBottom: 8, paddingVertical: 2 }}>
+        <Glass solid radius={18} style={{ marginBottom: 8, paddingVertical: 2 }}>
             {rows.map((w) => (
                 <Row key={w.id} s={s} w={w} />
             ))}

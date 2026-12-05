@@ -5,31 +5,41 @@
 // a soft shadow.
 
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
-import { lift } from "./Glass";
+import { GlassFill, LIQUID, lift } from "./Glass";
 import { Tap, type TapProps } from "./Tap";
 import { hairline, usePalette } from "./theme";
 
 export const ROUND = 44;
 
-/** Kept for the screens that asked: nothing in this look is glass. */
-export const GLASS = false;
+/** Whether what floats is iOS's glass. */
+export const GLASS = LIQUID;
 
 /** The solid surface of what floats, filling what it's put in (first child of a floating control). */
-export function Pane({ radius }: { radius: number }) {
+export function Pane({ radius, interactive }: { radius: number; interactive?: boolean }) {
     const p = usePalette();
+    if (LIQUID) return <GlassFill radius={radius} interactive={interactive} />;
     return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: radius, backgroundColor: p.ctl, borderWidth: hairline, borderColor: p.cardStroke }]} />;
 }
 
-export function Round({ ink, float, badge, children, style, size = ROUND, ...rest }: TapProps & { ink?: boolean; float?: boolean; badge?: string; size?: number; children: React.ReactNode }) {
+export function Round({ ink, float, glass, badge, children, style, size = ROUND, ...rest }: TapProps & { ink?: boolean; float?: boolean; badge?: string; size?: number; children: React.ReactNode; /** In a bar over what scrolls: a glass button, as iOS's own bars have (flat where there's no glass). */ glass?: boolean }) {
     const p = usePalette();
+    if (glass && LIQUID) {
+        return (
+            <Tap accessibilityRole="button" {...rest} style={[{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }, style]}>
+                <GlassFill radius={size / 2} interactive />
+                {children}
+                {badge ? <Dot color={badge} /> : null}
+            </Tap>
+        );
+    }
     if (ink || float) {
         return (
             <Tap
                 accessibilityRole="button"
                 {...rest}
-                style={[{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }, ink ? { backgroundColor: p.ink } : lift(p, 6), style]}
+                style={[{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }, ink ? { backgroundColor: p.ink } : LIQUID ? null : lift(p, 6), style]}
             >
-                {ink ? null : <Pane radius={size / 2} />}
+                {ink ? null : <Pane radius={size / 2} interactive />}
                 {children}
                 {badge ? <Dot color={badge} /> : null}
             </Tap>
@@ -49,8 +59,13 @@ function Dot({ color }: { color: string }) {
 }
 
 /** A few icon buttons that belong together, in one row. */
-export function Capsule({ children, style }: { children: React.ReactNode; style?: StyleProp<ViewStyle> }) {
-    return <View style={[{ height: ROUND, flexDirection: "row", alignItems: "center" }, style]}>{children}</View>;
+export function Capsule({ children, style, glass }: { children: React.ReactNode; style?: StyleProp<ViewStyle>; /** One glass capsule round them, as iOS groups a bar's buttons. */ glass?: boolean }) {
+    return (
+        <View style={[{ height: ROUND, flexDirection: "row", alignItems: "center" }, glass && LIQUID ? { borderRadius: ROUND / 2, paddingHorizontal: 2 } : null, style]}>
+            {glass && LIQUID ? <GlassFill radius={ROUND / 2} /> : null}
+            {children}
+        </View>
+    );
 }
 
 /** One of a capsule's buttons. */

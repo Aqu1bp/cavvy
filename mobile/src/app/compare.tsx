@@ -4,7 +4,8 @@
 // place: paid models to confirm, a project to trust, then each model's result, started (open it) or why not.
 
 import { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, ScrollView, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -174,7 +175,7 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                     </T>
                     {run.kind === "starting" ? (
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8 }}>
-                            <ActivityIndicator color={p.fg3} />
+                            <Loading color={p.fg3} />
                             <T v="small" tone="fg3">
                                 Creating a worktree for each model…
                             </T>
@@ -296,7 +297,7 @@ function CompareOn({ machine, cwd, given }: { machine: Machine; cwd: string; giv
                     </View>
                     {!list ? (
                         phase === "open" ? (
-                            <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />
+                            <Loading color={p.fg3} style={{ padding: 30 }} />
                         ) : null
                     ) : !sections.length ? (
                         <T v="small" tone="fg3" style={{ paddingHorizontal: 20, paddingVertical: 18 }}>

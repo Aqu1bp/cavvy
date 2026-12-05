@@ -7,7 +7,8 @@
 
 import { branchWarning } from "../git/commit-branch";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { area, TextInput } from "../ui/Input";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -181,7 +182,7 @@ function Commit({ s }: { s: OpenSession }) {
     let body: React.ReactNode;
     if (!a && !connected) body = <Note text={`${machine?.name ?? "Its machine"} isn't connected.`} />;
     else if (!a && l.error) body = <Note text={l.error} />;
-    else if (!a) body = <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />;
+    else if (!a) body = <Loading color={p.fg3} style={{ padding: 30 }} />;
     else if (!a.repo) body = <Note text={a.reason ?? "This folder is not a Git repository."} />;
     else if (!files.length) body = <Note text="Nothing to commit" />;
     else

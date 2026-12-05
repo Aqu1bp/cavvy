@@ -1,24 +1,30 @@
-// Something under way: a small arc turning, drawn and turned on the UI thread.
+// Something under way, as the desktop shows it (gui/src/components/ui/bits.tsx
+// Spinner): three dots lit one at a time, in turn, a step every 400ms, at the
+// size of the icon it stands in for. Stepped on the UI thread.
 
 import { useEffect } from "react";
-import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
-import Svg, { Circle } from "react-native-svg";
+import { View, type StyleProp, type ViewStyle } from "react-native";
+import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming, type SharedValue } from "react-native-reanimated";
 
-export function Spinner({ size = 14, color }: { size?: number; color: string }) {
-    const turn = useSharedValue(0);
+const STEP = 400;
+
+function Dot({ at, i, d, color }: { at: SharedValue<number>; i: number; d: number; color: string }) {
+    const style = useAnimatedStyle(() => ({ opacity: Math.floor(at.value) % 3 === i ? 1 : 0.3 }));
+    return <Animated.View style={[{ width: d, height: d, borderRadius: d / 2, backgroundColor: color }, style]} />;
+}
+
+export function Spinner({ size = 14, color, style }: { size?: number; color: string; style?: StyleProp<ViewStyle> }) {
+    const at = useSharedValue(0);
     useEffect(() => {
-        turn.value = withRepeat(withTiming(1, { duration: 900, easing: Easing.linear }), -1, false);
-        return () => cancelAnimation(turn);
-    }, [turn]);
-    const style = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value * 360}deg` }] }));
-    const r = size / 2 - 1.5;
-    const c = 2 * Math.PI * r;
+        at.value = withRepeat(withTiming(3, { duration: STEP * 3, easing: Easing.linear }), -1, false);
+        return () => cancelAnimation(at);
+    }, [at]);
+    const d = Math.max(2.5, size / 4);
     return (
-        <Animated.View style={[{ width: size, height: size }, style]}>
-            <Svg width={size} height={size}>
-                <Circle cx={size / 2} cy={size / 2} r={r} stroke={color} strokeOpacity={0.25} strokeWidth={2} fill="none" />
-                <Circle cx={size / 2} cy={size / 2} r={r} stroke={color} strokeWidth={2} fill="none" strokeDasharray={`${c * 0.28} ${c}`} strokeLinecap="round" />
-            </Svg>
-        </Animated.View>
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[{ width: size, height: size, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: size / 8 }, style]}>
+            <Dot at={at} i={0} d={d} color={color} />
+            <Dot at={at} i={1} d={d} color={color} />
+            <Dot at={at} i={2} d={d} color={color} />
+        </View>
     );
 }

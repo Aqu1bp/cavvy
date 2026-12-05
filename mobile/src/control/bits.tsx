@@ -2,7 +2,8 @@
 // while), or one short line, with a way out when there is one.
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { Button } from "../ui/Button";
 import { T } from "../ui/Text";
 import { usePalette } from "../ui/theme";
@@ -15,7 +16,7 @@ export function Late({ ms = 350 }: { ms?: number }) {
         const t = setTimeout(() => setShown(true), ms);
         return () => clearTimeout(t);
     }, [ms]);
-    return <View style={{ height: 64, alignItems: "center", justifyContent: "center" }}>{shown ? <ActivityIndicator color={p.fg3} /> : null}</View>;
+    return <View style={{ height: 64, alignItems: "center", justifyContent: "center" }}>{shown ? <Loading color={p.fg3} /> : null}</View>;
 }
 
 /** One line in place of a list; `action`: what to do about it. */

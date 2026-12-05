@@ -4,7 +4,8 @@
 // whole on request, as on the desktop ("Show full output").
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { useLocalSearchParams } from "expo-router";
 import type { Block, ToolBlock } from "@shared/protocol";
 import { toolLabel } from "../../../gui/src/lib/tool-words";
@@ -47,7 +48,7 @@ export default function Tool() {
     return (
         <SheetScroll title={title}>
             {!b ? (
-                <ActivityIndicator color={p.fg3} style={{ padding: 40 }} />
+                <Loading color={p.fg3} style={{ padding: 40 }} />
             ) : (
                 <View style={{ paddingHorizontal: 12, paddingTop: 2, gap: 12 }}>{b.t === "tool" ? <ToolDetail t={b} s={s!} sessionKey={key} ofAgent={ofAgent} /> : b.t === "thinking" ? <Markdown text={b.text || "…"} size={15} tone="fg2" /> : null}</View>
             )}

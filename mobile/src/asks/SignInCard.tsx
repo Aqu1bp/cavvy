@@ -7,7 +7,8 @@
 // browser can't reach that machine. The card says to finish on the Mac, where Cavvy can.
 
 import { useRef, useState } from "react";
-import { ActivityIndicator, Linking, ScrollView, View } from "react-native";
+import { Linking, ScrollView, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { TextInput } from "../ui/Input";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
@@ -217,7 +218,7 @@ function Waiting({ text }: { text: string }) {
     const p = usePalette();
     return (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }} accessibilityRole="text" accessibilityLiveRegion="polite">
-            <ActivityIndicator size="small" color={p.fg3} />
+            <Loading size="small" color={p.fg3} />
             <T v="small" tone="fg3" style={{ flex: 1 }}>
                 {text}
             </T>

@@ -221,14 +221,14 @@ export const ToolRow = memo(function ToolRow({ t, sessionKey, turnId, big }: { t
     );
 });
 
-function Thought({ b, sessionKey, turnId, big }: { b: ThinkingBlock; sessionKey: string; turnId: string; big?: boolean }) {
+export function Thought({ b, sessionKey, turnId, big }: { b: ThinkingBlock; sessionKey: string; turnId: string; big?: boolean }) {
     const p = usePalette();
     const live = b.durationMs === undefined;
     return (
         <Tap accessibilityRole="button" feedback={big ? "fill" : "dim"} onPress={() => router.push({ pathname: "/tool", params: { key: sessionKey, turn: turnId, block: b.id } })} style={big ? bigRow : rowStyle}>
             <View style={bigIcon}>{live ? <Spinner size={14} color={p.working} /> : <Sparkles size={15} color={p.fg3} strokeWidth={2} />}</View>
-            <T v="small" style={{ flex: 1, color: live ? p.working : p.fg2 }} numberOfLines={1}>
-                {live ? "Thinking" : b.durationMs! >= 1000 ? `Thought for ${duration(b.durationMs!)}` : "Thought briefly"}
+            <T v="small" style={[big ? { flex: 1 } : { flexShrink: 1 }, { color: live ? p.working : p.fg2 }]} numberOfLines={1}>
+                {live ? "Thinking" : b.durationMs! >= 1500 ? `Thought for ${duration(b.durationMs!)}` : "Thought briefly"}
             </T>
             <ChevronRight size={15} color={p.fg4} strokeWidth={2} />
         </Tap>

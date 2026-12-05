@@ -4,7 +4,8 @@
 // watches, each of which it can stop watching.
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Linking, View } from "react-native";
+import { Linking, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { useLocalSearchParams } from "expo-router";
 import type { WatchInfo } from "@shared/protocol";
 import { openSession, say, type OpenSession } from "../state/app";
@@ -44,7 +45,7 @@ function Background({ s }: { s: OpenSession }) {
         <SheetScroll title="Background tasks">
             {online ? null : <Line text={`${s.machine.name} isn't connected`} tone="warn" />}
             {!state || !agents ? (
-                <ActivityIndicator color={p.fg3} style={{ padding: 30 }} />
+                <Loading color={p.fg3} style={{ padding: 30 }} />
             ) : work.commands.length || work.watches.length ? (
                 <>
                     {work.commands.length ? <WorkList s={s} tab="commands" rows={work.commands} state={state} agents={agents} providers={providers} online={online} /> : null}
@@ -102,7 +103,7 @@ function Watch({ s, w, online }: { s: OpenSession; w: WatchInfo; online: boolean
                 }}
                 style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", opacity: online ? 1 : 0.4 }}
             >
-                {busy ? <ActivityIndicator size="small" color={p.fg3} /> : <X size={19} color={p.fg3} strokeWidth={2} />}
+                {busy ? <Loading size="small" color={p.fg3} /> : <X size={19} color={p.fg3} strokeWidth={2} />}
             </Tap>
         </>
     );

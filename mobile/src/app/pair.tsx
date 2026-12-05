@@ -4,7 +4,8 @@
 // gives it this phone's SSH public key, and gets its own sign-in back.
 
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Linking, Platform, StyleSheet, View } from "react-native";
+import { Linking, Platform, StyleSheet, View } from "react-native";
+import { Loading } from "../ui/Loading";
 import { router, useLocalSearchParams } from "expo-router";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Device from "expo-device";
@@ -130,7 +131,7 @@ export default function Pair() {
                     </>
                 ) : step.at === "pairing" ? (
                     <>
-                        <ActivityIndicator color={p.fg} />
+                        <Loading color={p.fg} />
                         <T v="title">Connecting to {step.name}…</T>
                     </>
                 ) : (
