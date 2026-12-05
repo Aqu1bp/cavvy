@@ -127,8 +127,8 @@ export const SessionRow = memo(function SessionRow({ row, unread, first }: { row
                         <View style={{ marginLeft: "auto", paddingLeft: 8, flexDirection: "row", alignItems: "center", gap: 6 }}>
                             {row.pinned ? <Pin size={12} color={p.fg4} strokeWidth={2} /> : null}
                             {unread || (row.woke && row.status !== "waiting") ? <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: p.accent }} /> : null}
-                            <T v="meta" weight={row.status === "running" ? "500" : undefined} style={{ fontVariant: ["tabular-nums"], color: row.status === "running" ? p.working : row.status === "error" ? p.danger : p.fg3 }}>
-                                {row.status === "running" ? (working ?? "Working") : row.status === "error" ? "Stopped" : age}
+                            <T v="meta" weight={row.status === "running" ? "500" : undefined} style={{ fontVariant: ["tabular-nums"], color: row.status === "running" ? p.working : row.status === "error" ? p.danger : unread && row.status === "idle" && !row.stopped ? p.ok : p.fg3 }}>
+                                {row.status === "running" ? (working ?? "Working") : row.status === "error" ? "Stopped" : unread && row.status === "idle" ? (row.stopped ? "Stopped" : "Done") : age}
                             </T>
                         </View>
                     </View>

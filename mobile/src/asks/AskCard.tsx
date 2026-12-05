@@ -151,11 +151,11 @@ function Permission({ ask, machine, sessionId }: AskProps & { ask: PermissionInt
                 </T>
             ) : null}
             {/* Deny first, the broader choice beside it when its words fit (over them when they don't), and Allow in ink at the end, under the thumb. */}
-            {wide ? <Button label={wide} busy={busy === broader!.id} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: broader!.id }, broader!.id)} style={{ marginTop: 2 }} /> : null}
+            {wide ? <Button lines={2} label={wide} busy={busy === broader!.id} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: broader!.id }, broader!.id)} style={{ marginTop: 2 }} /> : null}
             <View style={{ flexDirection: "row", gap: 8, marginTop: wide ? -2 : 2 }}>
-                {deny ? <Button kind="danger" label={deny.label} busy={busy === "no"} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: "no" }, "no")} style={[{ flex: beside ? 0.78 : 1 }, tight]} /> : null}
-                {beside ? <Button label={beside} busy={busy === broader!.id} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: broader!.id }, broader!.id)} style={[{ flex: 1.14 }, tight]} /> : null}
-                {yes ? <Button kind="ink" haptic label={yes.label} busy={busy === "yes"} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: "yes" }, "yes")} style={[{ flex: beside ? 1.1 : 1.4 }, tight]} /> : null}
+                {deny ? <Button lines={2} kind="danger" label={deny.label} busy={busy === "no"} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: "no" }, "no")} style={[{ flex: beside ? 0.78 : 1 }, tight]} /> : null}
+                {beside ? <Button lines={2} label={beside} busy={busy === broader!.id} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: broader!.id }, broader!.id)} style={[{ flex: 1.14 }, tight]} /> : null}
+                {yes ? <Button lines={2} kind="ink" haptic label={yes.label} busy={busy === "yes"} disabled={!!busy} onPress={() => respond({ kind: "permission", choice: "yes" }, "yes")} style={[{ flex: beside ? 1.1 : 1.4 }, tight]} /> : null}
             </View>
         </Frame>
     );

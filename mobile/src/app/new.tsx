@@ -6,7 +6,7 @@
 
 import { effortOf, takesEffort } from "../../../gui/src/lib/effort";
 import { useEffect, useRef, useState } from "react";
-import { ActionSheetIOS, Alert, ScrollView, View } from "react-native";
+import { ActionSheetIOS, Alert, Platform, ScrollView, View } from "react-native";
 import * as Haptics from "expo-haptics";
 import { TextInput } from "../ui/Input";
 import { router, useLocalSearchParams, useNavigation } from "expo-router";
@@ -290,12 +290,14 @@ export default function NewSession() {
 /** Which machine it runs on: iOS's own sheet of them, and adding one. */
 function chooseMachine(list: Machine[], current?: string) {
     const names = list.map((m) => (m.id === current ? `${m.name} ✓` : m.name));
-    ActionSheetIOS.showActionSheetWithOptions({ title: "Run it on", options: [...names, "Add a Mac", "Cancel"], cancelButtonIndex: names.length + 1 }, (i) => {
+    const chose = (i: number) => {
         if (i < list.length) {
             void Haptics.selectionAsync().catch(() => undefined);
             pickMachine(list[i]!.id);
         } else if (i === list.length) router.push("/add");
-    });
+    };
+    if (Platform.OS === "ios") ActionSheetIOS.showActionSheetWithOptions({ title: "Run it on", options: [...names, "Add a Mac", "Cancel"], cancelButtonIndex: names.length + 1 }, chose);
+    else Alert.alert("Run it on", undefined, [...[...names, "Add a Mac"].map((text, i) => ({ text, onPress: () => chose(i) })), { text: "Cancel", style: "cancel" as const }]);
 }
 
 /** One of where it runs, above the message box: what's chosen, a tap from changing it. */

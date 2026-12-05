@@ -23,7 +23,8 @@ export default function FolderSheet() {
     const d = useStore(draft);
     const machine = machineById(d.machineId ?? "");
     const recent = d.projects ?? [];
-    const [browsing, setBrowsing] = useState(!recent.length);
+    // Browsing at once only when the machine has said it has no recent folders: while they load, they're what comes.
+    const [browsing, setBrowsing] = useState(d.projects !== undefined && !recent.length);
     const pick = (picked: string) => {
         void Haptics.selectionAsync().catch(() => undefined);
         // One listed already under another of its names (/var and /private/var on a Mac): that one.

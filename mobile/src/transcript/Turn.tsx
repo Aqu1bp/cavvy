@@ -388,7 +388,7 @@ function LiveLine({ label, detail, mono, kind, since }: { label: string; detail?
     const took = since ? Math.max(0, now - since) : undefined;
     return (
         <View style={{ flexDirection: "row", alignItems: "center", minHeight: 32 }}>
-            <T v="small" tone="fg3" numberOfLines={1} style={{ flex: 1 }}>
+            <T v="small" tone="fg3" numberOfLines={1} style={{ flexShrink: 1 }}>
                 <T v="small" tone={kind === "wait" ? "warn" : "working"} weight="500">
                     {label}
                 </T>
@@ -398,8 +398,13 @@ function LiveLine({ label, detail, mono, kind, since }: { label: string; detail?
                         {detail}
                     </T>
                 ) : null}
-                {took !== undefined && took >= 1000 ? ` · ${duration(took)}` : ""}
             </T>
+            {/* Its own text, so a long command or path never pushes it out of sight. */}
+            {took !== undefined && took >= 1000 ? (
+                <T v="small" tone="fg3" style={{ flexShrink: 0, fontVariant: ["tabular-nums"] }}>
+                    {` · ${duration(took)}`}
+                </T>
+            ) : null}
         </View>
     );
 }

@@ -203,6 +203,9 @@ export interface Sent {
  * `denying`: an approval waits; what's written goes as what to do instead, denying it, as on the desktop.
  */
 export function Composer({ s, state, onSent, onFailed, denying }: { s: OpenSession; state: SessionState; onSent?: (m: Sent) => void; onFailed?: () => void; denying?: string }) {
+    // As it is when a send runs, not when a menu that sends was opened.
+    const denyingNow = useRef(denying);
+    denyingNow.current = denying;
     const p = usePalette();
     // What was written here and not sent, as it was left (drafts.ts).
     const [initial] = useState(() => draftOf(s.key));
@@ -325,13 +328,17 @@ export function Composer({ s, state, onSent, onFailed, denying }: { s: OpenSessi
     const send = (opposite = false) => {
         const message = text.current;
         if (!(message.trim() || images.length || files.length) || sending) return;
-        if (denying && message.trim()) {
+        const deny = denyingNow.current;
+        if (deny) {
+            // What to do instead is words: pictures and files wait in the box for a message after.
+            if (!message.trim()) return;
             setSending(true);
             clear();
             void s.machine
-                .call("session.respond", { id: s.id, interactionId: denying, response: { kind: "permission", choice: "no", feedback: message.trim() } })
+                .call("session.respond", { id: s.id, interactionId: deny, response: { kind: "permission", choice: "no", feedback: message.trim() } })
                 .catch((e: Error) => {
-                    if (!text.current) put(message);
+                    // Back in the box, before anything written since.
+                    put(text.current ? `${message}\n${text.current}` : message);
                     say(e.message || "Couldn't answer", "error");
                 })
                 .finally(() => setSending(false));
@@ -378,7 +385,8 @@ export function Composer({ s, state, onSent, onFailed, denying }: { s: OpenSessi
     const pick = (item: Suggestion) => {
         if (item.kind === "command" && !item.skill) {
             put(`/${item.cmd.name}${item.cmd.args ? " " : ""}`);
-            if (item.cmd.args) input.current?.focus();
+            // While an approval waits, what's sent denies it: a command goes only when sent on purpose.
+            if (item.cmd.args || denyingNow.current) input.current?.focus();
             else send();
             return;
         }
@@ -414,7 +422,7 @@ export function Composer({ s, state, onSent, onFailed, denying }: { s: OpenSessi
     ) : (
         <SendButton
             kind={busy && !denying ? (mode === "steer" ? "steer" : "queue") : "send"}
-            on={has && !sending && s.machine.open}
+            on={(denying ? typed : has) && !sending && s.machine.open}
             label={denying ? "Deny, with this" : busy ? FOLLOW_LABEL[mode] : "Send"}
             onPress={() => send()}
             other={busy && steers && !denying ? { label: FOLLOW_LABEL[otherFollowUp(mode)], run: sendOther } : undefined}
