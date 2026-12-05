@@ -22,6 +22,10 @@ function serverSaying(list: unknown, then: Sent = () => {}, archived: unknown = 
         websocket: {
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") {
+                    ws.send(JSON.stringify({ id: m.id, result: { sessions: list, archived, seq: 0 } }));
+                    return void then((v) => ws.send(JSON.stringify(v)), (text) => ws.send(text));
+                }
                 if (m.method !== "sessions.list") {
                     asked.push({ method: m.method, params: m.params });
                     const a = answer(m);
@@ -372,6 +376,8 @@ test("a server's sessions as last heard stay listed, none at work, where it can'
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
                 const row = (id: string, o: object) => ({ id, title: id, cwd: "/srv/app", projectName: "app", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, settled: false, ...o });
+                // A Cavvy from before sessions.lists.
+                if (m.method === "sessions.lists") return void ws.send(JSON.stringify({ id: m.id, error: { message: "Unknown method sessions.lists", code: "unknown_method" } }));
                 if (m.method === "sessions.list") ws.send(JSON.stringify({ id: m.id, result: m.params?.archived ? [row("old", { status: "idle", archived: true, live: false })] : [row("busy", { status: "running", archived: false, live: true })] }));
             },
         },
@@ -431,6 +437,7 @@ test("what a row offers is done here while the server can't be reached, kept thr
         websocket: {
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") return void ws.send(JSON.stringify({ id: m.id, error: { message: "Unknown method sessions.lists", code: "unknown_method" } }));
                 if (m.method === "sessions.list") return void ws.send(JSON.stringify({ id: m.id, result: m.params?.archived ? [] : [row("s1"), row("s2", { updatedAt: 1 }), row("s3", { updatedAt: 0 })] }));
                 if (!m.method.startsWith("session.")) return;
                 asked.push({ method: m.method, params: m.params });
@@ -485,6 +492,7 @@ test("a delete sent without an answer, then undone, is brought back there too: t
         websocket: {
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") return void ws.send(JSON.stringify({ id: m.id, error: { message: "Unknown method sessions.lists", code: "unknown_method" } }));
                 if (m.method === "sessions.list") return void ws.send(JSON.stringify({ id: m.id, result: m.params?.archived ? [] : [row] }));
                 if (m.method === "session.delete") ws.close();
             },
@@ -498,4 +506,105 @@ test("a delete sent without an answer, then undone, is brought back there too: t
     expect(await watch.call("session.restore", { id: "s1" })).toBeNull();
     expect(pending).toEqual([{ method: "session.restore", params: { id: "s1" } }]);
     expect(watch.overview().sessions.map((s) => s.id)).toEqual(["s1"]);
+});
+
+test("a change heard before the lists come goes on top of them when they don't have it, and not when they do", async () => {
+    const row = (id: string, o: object = {}) => ({ id, title: id, cwd: "/srv/app", projectName: "app", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, archived: false, settled: false, live: true, status: "idle", ...o });
+    const srv = Bun.serve({
+        port: 0,
+        fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
+        websocket: {
+            message(ws, raw) {
+                const m = JSON.parse(String(raw));
+                if (m.method !== "sessions.lists") return;
+                // Sent ahead of the lists' answer: one made before them (they have it, and newer), one after them.
+                ws.send(JSON.stringify({ event: { type: "sessions.upsert", session: row("ended", { status: "running", updatedAt: 1 }), seq: 3 } }));
+                ws.send(JSON.stringify({ event: { type: "sessions.upsert", session: row("began", { status: "running", updatedAt: 3 }), seq: 5 } }));
+                ws.send(JSON.stringify({ id: m.id, result: { sessions: [row("ended"), row("began")], archived: [], seq: 4 } }));
+            },
+        },
+    });
+    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, retryMs: [60_000] });
+    stops.push(() => (watch.stop(), void srv.stop(true)));
+    watch.start();
+    await until("the lists", () => watch.overview().state === "connected");
+    const status = (id: string) => watch.overview().sessions.find((s) => s.id === id)?.status;
+    expect([status("ended"), status("began")]).toEqual(["idle", "running"]);
+});
+
+test("a Cavvy from before sessions.lists is asked for each list, and every change heard before them goes on top", async () => {
+    const row = (id: string, o: object = {}) => ({ id, title: id, cwd: "/srv/app", projectName: "app", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, archived: false, settled: false, live: true, status: "idle", ...o });
+    const srv = Bun.serve({
+        port: 0,
+        fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
+        websocket: {
+            message(ws, raw) {
+                const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") return void ws.send(JSON.stringify({ id: m.id, error: { message: "Unknown method sessions.lists", code: "unknown_method" } }));
+                if (m.method !== "sessions.list") return;
+                if (m.params?.archived) return void ws.send(JSON.stringify({ id: m.id, result: [row("old", { archived: true, live: false })] }));
+                ws.send(JSON.stringify({ event: { type: "sessions.upsert", session: row("began", { status: "running", updatedAt: 3 }) } }));
+                ws.send(JSON.stringify({ id: m.id, result: [row("began")] }));
+            },
+        },
+    });
+    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, retryMs: [60_000] });
+    stops.push(() => (watch.stop(), void srv.stop(true)));
+    watch.start();
+    await until("both lists", () => watch.overview().sessions.some((s) => s.id === "old"));
+    expect(watch.overview().sessions.find((s) => s.id === "began")?.status).toBe("running");
+});
+
+test("a session at work when its server went away is said to be away: being reached again, then not, and as it is once it's back", async () => {
+    const row = (id: string, o: object = {}) => ({ id, title: id, cwd: "/srv/app", projectName: "app", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, archived: false, settled: false, live: true, status: "idle", ...o });
+    let up = true;
+    let listing = [row("busy", { status: "running" }), row("asks", { status: "waiting", waitingKind: "permission" }), row("quiet")];
+    const sockets = new Set<{ close(): void }>();
+    const srv = Bun.serve({
+        port: 0,
+        fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
+        websocket: {
+            open: (ws) => void sockets.add(ws),
+            close: (ws) => void sockets.delete(ws),
+            message(ws, raw) {
+                const m = JSON.parse(String(raw));
+                if (m.method === "sessions.lists") ws.send(JSON.stringify({ id: m.id, result: { sessions: listing, archived: [], seq: 0 } }));
+            },
+        },
+    });
+    let kept: unknown;
+    const watch = new MachineWatch("box", { reach: async () => (up ? { status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" } : ({ status: "failed", problem: { message: "no route" } } as never)), changed: () => {}, notice: () => {}, retryMs: [200], kept: { read: () => undefined, write: (s) => void (kept = s) } });
+    stops.push(() => (watch.stop(), void srv.stop(true)));
+    watch.start();
+    const away = () => Object.fromEntries(watch.overview().sessions.map((s) => [s.id, [s.status, s.away]]));
+    await until("the list", () => watch.overview().state === "connected");
+    expect(away()).toEqual({ busy: ["running", undefined], asks: ["waiting", undefined], quiet: ["idle", undefined] });
+    // The connection drops: being reached again.
+    up = false;
+    for (const ws of sockets) ws.close();
+    await until("reaching it again", () => watch.overview().state === "connecting");
+    expect(away()).toEqual({ busy: ["idle", "reconnecting"], asks: ["idle", "reconnecting"], quiet: ["idle", undefined] });
+    // It can't be reached.
+    await until("it can't be reached", () => watch.overview().state === "unreachable");
+    expect(away()).toEqual({ busy: ["idle", "offline"], asks: ["idle", "offline"], quiet: ["idle", undefined] });
+    // Written down as away, so the next launch says so too.
+    await until("written down", () => Array.isArray(kept) && (kept as { away?: string }[]).some((s) => s.away));
+    expect(Object.fromEntries((kept as { id: string; away?: string }[]).map((s) => [s.id, s.away]))).toEqual({ busy: "offline", asks: "offline", quiet: undefined });
+    // The next launch, the server still away: the rows say so from the start.
+    const relaunched = new MachineWatch("box", { reach: async () => ({ status: "failed", problem: { message: "no route" } }) as never, changed: () => {}, notice: () => {}, retryMs: [60_000], kept: { read: () => JSON.parse(JSON.stringify(kept)), write: () => {} } });
+    stops.push(() => relaunched.stop());
+    relaunched.start();
+    await until("it can't be reached, after the relaunch", () => relaunched.overview().state === "unreachable");
+    expect(Object.fromEntries(relaunched.overview().sessions.map((s) => [s.id, s.away]))).toEqual({ busy: "offline", asks: "offline", quiet: undefined });
+    // Back: as the server says now.
+    listing = [row("busy"), row("asks"), row("quiet")];
+    up = true;
+    await until("back", () => watch.overview().state === "connected", 15_000);
+    expect(away()).toEqual({ busy: ["idle", undefined], asks: ["idle", undefined], quiet: ["idle", undefined] });
+});
+
+test("a server doesn't get to say its own sessions are away: only what's kept here does", () => {
+    expect(heardSession({ id: "s1", status: "idle", away: "offline" })).not.toHaveProperty("away");
+    expect(heardSession({ id: "s1", status: "idle", away: "offline" }, true)!.away).toBe("offline");
+    expect(heardSession({ id: "s1", status: "idle", away: "anything" }, true)).not.toHaveProperty("away");
 });

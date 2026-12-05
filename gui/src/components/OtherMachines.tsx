@@ -20,7 +20,8 @@ import { RpcError } from "../lib/rpc";
 import { orderSessions } from "../lib/session-order";
 import { prefs } from "../state/prefs";
 import { freeRail, splitActions } from "../state/ui";
-import { activate, app, forgetSession, leaveSession, markSeenAll, others, reportError, rpc, setApp, upsertSession } from "../state/app";
+import { activate, app, forgetSession, leaveSession, listsOf, markSeenAll, others, reportError, rpc, setApp, upsertSession } from "../state/app";
+import { listChanges } from "../lib/list-changes";
 
 /** The servers as this computer's Cavvy last described them, by name. */
 const servers = new Map<string, MachineOverview>();
@@ -233,6 +234,43 @@ function tell(ev: Extract<ServerEvent, { type: "servers.notify" }>) {
 
 let started = false;
 
+type MachineChange = Extract<ServerEvent, { type: "servers.overview" | "servers.session" }>;
+type MacChange = Extract<ServerEvent, { type: "sessions.upsert" | "sessions.remove" }>;
+/** Changes heard while the servers' lists are on their way, and (in a window on a server) this computer's. */
+const machineChanges = listChanges<MachineChange>();
+const macChanges = listChanges<MacChange>();
+
+/** A change to a server's sessions, or to how it's reached, taken into what's held of it: the server it's of. */
+function machineHeld(e: MachineChange): MachineOverview | undefined {
+    if (e.type === "servers.overview") {
+        servers.set(e.machine.name, e.machine);
+        if (e.machine.state === "connected") serverBehind(e.machine.name, e.machine.behind);
+        return;
+    }
+    const m = servers.get(e.name);
+    if (!m || e.name === machine) return;
+    const gone = e.remove ?? e.unlisted ?? e.hidden;
+    m.sessions = e.session ? [e.session, ...m.sessions.filter((x) => x.id !== e.session!.id)] : m.sessions.filter((x) => x.id !== gone);
+    return m;
+}
+
+/** A change to a server's sessions, or to how it's reached: in the list. */
+function machineChanged(e: MachineChange) {
+    if (e.type === "servers.overview") return void (machineHeld(e), relist());
+    if (!machineHeld(e)) return;
+    if (e.session) put({ ...e.session, machine: e.name });
+    else if (e.remove) drop(e.remove, e.name);
+    else if (e.unlisted) unlist(e.unlisted, e.name);
+    else if (e.hidden) hide(e.hidden, e.name);
+}
+
+/** In a window on a server: a change to this computer's sessions, taken into what's held of them. */
+function macHeld(e: MacChange): boolean {
+    if (e.type !== "sessions.upsert") return mac.delete(e.id);
+    mac.set(e.session.id, e.session);
+    return true;
+}
+
 /**
  * The window's Cavvy is connected (again): the other machines' sessions are asked for, and kept up to date from then
  * on. `hereName`: what this computer is called in a notification.
@@ -241,19 +279,23 @@ export function watchOthers(hereName: string) {
     here = hereName;
     const from = home ?? rpc;
     const load = () => {
-        void from.call("servers.overview", {}).then((r) => {
+        void machineChanges.during(() => from.call("servers.overview", {}), (r) => r.seq).then(([r, after]) => {
             servers.clear();
             for (const m of r.machines) {
                 servers.set(m.name, m);
                 // Only of one that's connected: while it's being reached again, what it ran isn't forgotten.
                 if (m.state === "connected") serverBehind(m.name, m.behind);
             }
+            // What changed after the list was made, in it before it's shown (each change's own effects were had as it came).
+            for (const e of after) machineHeld(e);
             relist();
         }, reportError);
         if (!home) return;
-        void Promise.all([home.call("sessions.list", { limit: 300 }), home.call("sessions.list", { limit: 300, archived: true })]).then((lists) => {
+        const link = home;
+        void macChanges.during(() => listsOf(link), (l) => l.seq).then(([lists, after]) => {
             mac.clear();
-            for (const s of lists.flat()) mac.set(s.id, s);
+            for (const s of [...lists.sessions, ...lists.archived]) mac.set(s.id, s);
+            for (const e of after) macHeld(e);
             relist();
         }, reportError);
     };
@@ -264,32 +306,16 @@ export function watchOthers(hereName: string) {
     }
     started = true;
     from.onEvent((e) => {
-        if (e.type === "servers.overview") {
-            servers.set(e.machine.name, e.machine);
-            if (e.machine.state === "connected") serverBehind(e.machine.name, e.machine.behind);
-            relist();
-        } else if (e.type === "servers.session") {
-            const m = servers.get(e.name);
-            if (!m || e.name === machine) return;
-            if (e.session) {
-                const s = e.session;
-                m.sessions = [s, ...m.sessions.filter((x) => x.id !== s.id)];
-                put({ ...s, machine: e.name });
-            } else if (e.remove) {
-                m.sessions = m.sessions.filter((x) => x.id !== e.remove);
-                drop(e.remove, e.name);
-            } else if (e.unlisted) {
-                m.sessions = m.sessions.filter((x) => x.id !== e.unlisted);
-                unlist(e.unlisted, e.name);
-            } else if (e.hidden) {
-                m.sessions = m.sessions.filter((x) => x.id !== e.hidden);
-                hide(e.hidden, e.name);
-            }
+        if (e.type === "servers.overview" || e.type === "servers.session") {
+            machineChanges.heard(e);
+            machineChanged(e);
         } else if (e.type === "servers.notify") tell(e);
-        else if (home && e.type === "sessions.upsert") {
-            mac.set(e.session.id, e.session);
-            put({ ...e.session, machine: undefined });
-        } else if (home && e.type === "sessions.remove" && mac.delete(e.id)) drop(e.id, undefined);
+        else if (home && (e.type === "sessions.upsert" || e.type === "sessions.remove")) {
+            macChanges.heard(e);
+            if (!macHeld(e)) return;
+            if (e.type === "sessions.upsert") put({ ...e.session, machine: undefined });
+            else drop(e.id, undefined);
+        }
     });
     // A window on a server: this computer's Cavvy is another connection, which comes and goes by itself.
     home?.onState((s) => s === "open" && load());

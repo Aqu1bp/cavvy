@@ -51,8 +51,9 @@ class ServerSocket extends Socket {
         } else if (method === "settings.get" && mode === "failed" && opens === 2) queueMicrotask(() => this.message({ id, error: { code: "internal", message: "no settings" } }));
         else if (method === "settings.get") reply({});
         else if (method === "projects.recent") reply([{ path: "/recent" }]);
-        else if (method === "sessions.list" && (mode === "ahead" || mode === "stale" || mode === "let-go") && opens && !reconnected) lists.push(() => reply([]));
-        else if (["sessions.list", "providers.list", "models.list", "limits.get"].includes(method)) reply([]);
+        else if (method === "sessions.lists" && (mode === "ahead" || mode === "stale" || mode === "let-go") && opens && !reconnected) lists.push(() => reply({ sessions: [], archived: [], seq: 0 }));
+        else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
+        else if (["providers.list", "models.list", "limits.get"].includes(method)) reply([]);
         else throw Error(`Unexpected RPC: ${method}`);
     }
 }
@@ -112,7 +113,7 @@ try {
         assert.ok(onHome());
     } else if (mode === "ahead") {
         // Asked for while the lists load, and taken in as it arrives: what it streams meanwhile isn't missed.
-        assert.deepEqual([opens, lists.length], [2, 2], "the session is asked for, and answered, before the lists have answered");
+        assert.deepEqual([opens, lists.length], [2, 1], "the session is asked for, and answered, before the lists have answered");
         assert.equal(second.app.sessionsLoaded, false);
         assert.ok(second.handleFor("saved")?.ready());
         // Its conversation is in the window from then on, where the window used to wait for the lists.

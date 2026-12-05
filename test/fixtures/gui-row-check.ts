@@ -43,9 +43,10 @@ class ServerSocket extends Socket {
         super.send(raw);
         const { id, method, params } = JSON.parse(raw);
         const onBox = this.url.includes("box");
-        const reply = (result: unknown) => (onBox && boxTakes && method === "sessions.list" ? void realTimeout(() => this.message({ id, result }), boxTakes) : queueMicrotask(() => this.message({ id, result })));
+        const reply = (result: unknown) => (onBox && boxTakes && (method === "sessions.list" || method === "sessions.lists") ? void realTimeout(() => this.message({ id, result }), boxTakes) : queueMicrotask(() => this.message({ id, result })));
         if (method === "hello") reply({});
         else if (method === "sessions.list") reply(params?.archived ? [] : onBox ? [summary("b1", { status: boxLists })] : [summary("l1")]);
+        else if (method === "sessions.lists") reply({ sessions: onBox ? [summary("b1", { status: boxLists })] : [summary("l1")], archived: [], seq: 0 });
         else if (method === "servers.connect") reply({ status: "connected", url: "ws://box.test/ws", token: "box-token" });
         else if (method === "servers.overview") reply({ machines: [{ name: "box", state: "connected", sessions: [summary("b1", { status: held })] }] });
         else if (method === "session.open") reply(snapshot(params.id, params.id === "b1" ? "running" : "idle"));

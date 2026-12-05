@@ -33,7 +33,8 @@ class Server extends Socket {
             // As the engine does: fast mode on a model that can't run fast is refused, with all that came with it.
             if (params.patch.fastMode && mode === "fast-not-here") queueMicrotask(() => this.message({ id, error: { message: "Fast mode is not available for this model/backend" } }));
             else reply({ ...own, ...params.patch });
-        } else reply([]);
+        } else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
+        else reply([]);
     }
 }
 globalThis.WebSocket = Server as unknown as typeof WebSocket;
@@ -56,7 +57,7 @@ try {
     await wait(15);
     // The lists are in and the models aren't: the first screen waits for them, so the composer isn't seen changing.
     assert.equal(m.app.sessionsLoaded, true);
-    assert.ok(sent.includes("models.list") && sent.indexOf("models.list") > sent.indexOf("sessions.list"), "the models are asked for with the lists, after them");
+    assert.ok(sent.includes("models.list") && sent.indexOf("models.list") > sent.indexOf("sessions.lists"), "the models are asked for with the lists, after them");
     assert.deepEqual([isWindowShown(), shows()], [false, { model: "claude-code:haiku", effort: "medium", fastMode: undefined }]);
     await wait(mode === "slow-models" ? 480 : 80);
     assert.equal(isWindowShown(), true);

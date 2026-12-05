@@ -27,6 +27,7 @@ class ServerSocket extends Socket {
         else if (method === "session.turns") reply({ turns: [turn("t1", "earlier")], earlier: 0, seq: 4 });
         else if (method === "hello" || method === "settings.get") reply({});
         else if (method === "session.close" || method === "session.shown") reply(null);
+        else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
         else reply([]);
     }
 }

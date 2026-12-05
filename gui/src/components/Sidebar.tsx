@@ -6,7 +6,7 @@
 // them all, under Needs you, with what they ask, until answered.
 
 import { batch, createEffect, createMemo, createSignal, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from "solid-js";
-import { Archive, ArchiveRestore, Check, CheckCheck, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, X } from "lucide-solid";
+import { Archive, ArchiveRestore, Check, CheckCheck, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, Unplug, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import { activate, app, handleFor, isUnread, refreshSessions, reportError, warmFor } from "../state/app";
 import { archive, archiveSessions, chooseProject, deleteSessions, newSession, openProject, openWaiting, pin, rename, settle, settleSessions, toggleSidebar } from "../state/actions";
@@ -15,7 +15,7 @@ import { agentFocus, railFree, requestComposerFocus, setDeletedOpen, setPaletteO
 import { frameDrag } from "../lib/drag";
 import { ago, monogram, projectColor, since, wakeTime } from "../lib/format";
 import { byRunOrder, dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
-import { sessionStatus } from "../lib/session-status";
+import { awayOf, sessionStatus } from "../lib/session-status";
 import { groupCounts, inFront, needsRowLine, needsYou } from "../lib/rail";
 import { railSelection, setRailSelection, setSidebarOrder } from "../state/sidebar";
 import { bulkPlan, clickKind, clickSelect, extendSelect, pruneSelection, railTargets, selectAll, sessionCount, type BulkPlan, type RailList } from "../lib/rail-select";
@@ -163,17 +163,23 @@ function useRowMenu(more: () => HTMLElement | undefined) {
     return { menu, setMenu, contextMenu, contextKey, toggleMenu, returnFocus: () => returnTo };
 }
 
+/** A row's session was at work when its machine was last heard from, and can't be heard now (awayOf). */
+const away = (s: SessionSummary) => awayOf(s, app.conn === "open", s.machine === machine);
+const AWAY_WORDS = { reconnecting: "Reconnecting", offline: "Offline" } as const;
+
 /** What a screen reader hears for a row: its title, then how it's doing, and whether it's selected. */
 function rowLabel(s: SessionSummary, unread: boolean, picked = false): string {
-    const word = s.making ? "forking" : sessionStatus(s, now())?.text;
-    return [s.run ? `${runModelName(s.run)} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, suggestedLabel(s), s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
+    const off = away(s);
+    const word = off ? AWAY_WORDS[off].toLowerCase() : s.making ? "forking" : sessionStatus(s, now())?.text;
+    return [s.run ? `${runModelName(s.run)} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making && !off ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, suggestedLabel(s), s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
 }
 
 /** Tasks its agent suggested that wait for the user, whether or not the session is open: "1 suggested". */
 const suggestedLabel = (s: SessionSummary) => (s.suggested ? `${s.suggested} suggested` : undefined);
 
 /** How a row's session is doing, as the design's status glyph says it. */
-function rowStatus(s: SessionSummary, unread?: boolean): "working" | "needs" | "failed" | "stopped" | "done" | "idle" {
+function rowStatus(s: SessionSummary, unread?: boolean): "away" | "working" | "needs" | "failed" | "stopped" | "done" | "idle" {
+    if (away(s)) return "away";
     if (s.making || s.status === "running") return "working";
     if (s.status === "waiting") return "needs";
     if (s.status === "error") return "failed";
@@ -188,6 +194,7 @@ function RowLead(p: { s: SessionSummary; picking?: boolean; picked?: boolean; un
         <Show when={!p.picking} fallback={<span class="srow-pick" data-on={p.picked || undefined} aria-hidden="true"><Show when={p.picked}><Check size={11} stroke-width={3} /></Show></span>}>
             <span class="status-icon" data-status={status()} aria-hidden="true">
                 <Switch>
+                    <Match when={status() === "away"}><Unplug size={13} stroke-width={2.2} /></Match>
                     <Match when={status() === "working"}><span class="status-working" /></Match>
                     <Match when={status() === "needs"}><span class="status-dot" /></Match>
                     <Match when={status() === "done" && (p.unread || p.s.woke)}><span class="status-unread" /></Match>
@@ -209,12 +216,13 @@ function RowLead(p: { s: SessionSummary; picking?: boolean; picked?: boolean; un
  */
 function RowMeta(p: { s: SessionSummary; unread: boolean }) {
     // Set again only when it changes, not at each tick of the clock it's worked out from.
+    const off = () => away(p.s);
     const word = createMemo(() =>
-        p.s.making ? "Forking" : p.s.status === "running" ? sessionStatus(p.s, now())?.text : p.s.status === "error" ? "Stopped" : p.s.status !== "waiting" && p.unread ? (p.s.stopped ? "Stopped" : "Done") : p.s.woke ? "Woke" : undefined,
+        off() ? AWAY_WORDS[off()!] : p.s.making ? "Forking" : p.s.status === "running" ? sessionStatus(p.s, now())?.text : p.s.status === "error" ? "Stopped" : p.s.status !== "waiting" && p.unread ? (p.s.stopped ? "Stopped" : "Done") : p.s.woke ? "Woke" : undefined,
     );
-    const tone = () => (p.s.making || p.s.status === "running" ? "working" : p.s.status === "error" ? "failed" : p.s.status === "waiting" ? "needs" : word() && word() !== "Stopped" ? "done" : undefined);
-    // Tasks it suggested wait for an answer whatever else it's doing: said in the word's place.
-    const suggested = () => suggestedLabel(p.s);
+    const tone = () => (off() ? undefined : p.s.making || p.s.status === "running" ? "working" : p.s.status === "error" ? "failed" : p.s.status === "waiting" ? "needs" : word() && word() !== "Stopped" ? "done" : undefined);
+    // Tasks it suggested wait for an answer whatever else it's doing: said in the word's place (unless it's away).
+    const suggested = () => (off() ? undefined : suggestedLabel(p.s));
     return (
         <span class="srow-meta" data-tone={suggested() ? "suggest" : tone()}>
             <Show when={p.s.pinned}><Pin size={11} class="srow-pin" /></Show>
@@ -288,7 +296,7 @@ function SessionRow(p: { s: SessionSummary; kind: RowKind; hold: (id: string, he
     const snoozed = () => isSnoozed(p.s);
     const title = () => (p.s.run ? (p.kind === "card" ? runModelName(p.s.run) : `${runModelName(p.s.run)} · ${p.s.title}`) : p.s.title);
     // What it waits for; one on a server says which first, as its row in the list does.
-    const ask = () => (p.s.machine ? `${machineLabel(p.s.machine)} · ` : "") + needsRowLine(p.s);
+    const ask = () => (p.s.machine ? `${machineLabel(p.s.machine)} · ` : "") + (away(p.s) ? AWAY_WORDS[away(p.s)!] : needsRowLine(p.s));
     // Where it is, for the tooltip: its server, its project, and its branch when it isn't the usual one.
     const where = () => [p.s.machine && machineLabel(p.s.machine), p.s.projectName, usualBranch(branchOf(p.s)) ? undefined : branchOf(p.s)].filter(Boolean).join(" · ");
     const provider = () => modelOf(p.s)?.split(":")[0];

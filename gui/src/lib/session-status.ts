@@ -22,6 +22,16 @@ export function sessionStatus(s: SessionSummary, now: number): { text: string; t
     return undefined;
 }
 
+/**
+ * A session at work (or waiting on the user) when its machine was last heard from, while it can't be: its machine
+ * is a server this computer is reaching again or can't (SessionSummary.away), or it's the window's own machine and
+ * the window's connection to it is down (`connected` false). Undefined when what it's doing is known.
+ */
+export function awayOf(s: SessionSummary, connected: boolean, own: boolean): SessionSummary["away"] {
+    if (s.away) return s.away;
+    return !connected && own && (s.status === "running" || s.status === "waiting") ? "reconnecting" : undefined;
+}
+
 /** Stop (Esc) does something: a turn is running, or a goal of the loop here is between its turns (a check or a retry coming), which it pauses. */
 export function canStop(s: Pick<SessionState, "busy" | "goal"> | undefined): boolean {
     if (!s) return false;

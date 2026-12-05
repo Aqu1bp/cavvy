@@ -61,7 +61,7 @@ class ServerSocket extends Socket {
         const onBox = this.url.includes("box");
         calls.push({ on: onBox ? "box" : "here", method, params });
         if (method === "hello") reply({});
-        else if (method === "sessions.list") reply(params?.archived ? [] : onBox ? [summary("b1")] : [summary("l1")]);
+        else if (method === "sessions.lists") reply({ sessions: onBox ? [summary("b1")] : [summary("l1")], archived: [], seq: 0 });
         else if (method === "servers.connect") {
             const answer = () => reply(reach === "failed" ? { status: "failed", problem: { message: "Can't reach box.example." } } : { status: "connected", url: "ws://box.test/ws", token: "box-token" });
             if (reach === "hold") release = answer;
@@ -220,7 +220,7 @@ try {
     await settle();
     await activate("l1");
     await settle();
-    assert.deepEqual(calls.filter((c) => c.on === "box" && c.method === "session.shown").at(-1)!.params, {});
+    assert.deepEqual(calls.filter((c) => c.on === "box" && c.method === "session.shown").at(-1)!.params, { reading: [] });
 
     // A fork made on box is box's: what's asked of it goes there.
     await forkSession("b1", { index: 0, text: "hi", turn: "b1-t" });

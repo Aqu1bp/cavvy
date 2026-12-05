@@ -310,6 +310,8 @@ export interface EngineClient {
     signedInAs?: string;
     /** The session on its screen (null: none). Undefined until it says, and then all count. */
     shown?: string | null;
+    /** Those on its screen that can be read there (session.shown's `reading`): what they have to see is seen. */
+    reading?: ReadonlySet<string>;
     /** The theme its window shows (null: none), as it last said, and when. */
     theme?: { id: string | null; scheme: "light" | "dark"; at: number };
     /** The server its window is on (it asked this Cavvy to connect it there): what that server says, it hears itself. */
@@ -346,6 +348,8 @@ interface GuiStore extends SnoozeStore, SettleStore {
     taskWorktrees?: { key: string; path: string; branch: string; commit: string; at: number }[];
     /** What sessions have suggested, by repository, newest sessions first: what the other sessions there are told (suggestionsKept). */
     suggested?: KnownSuggestion[];
+    /** When each session was last on a window's screen with something new to see (noteSeen): read and unread, for every window. */
+    seen?: Record<string, number>;
 }
 
 /** `restoredAt`: its Git entry's time once it's made again (putBackWorktree), till its session's opened. */
@@ -365,6 +369,9 @@ const MAX_TASK_WORKTREES = 50;
 const TASK_VERDICT_MARGIN_MS = 3_000;
 /** And at most: a hook with no timeout set has a longer default (60 s for a command). */
 const TASK_VERDICT_MAX_MS = 30_000;
+
+/** Sessions whose read state is kept (GuiStore.seen). */
+const MAX_SEEN = 2000;
 
 /** Runs remembered; an older run's sessions are listed on their own. */
 const MAX_RUNS = 50;
@@ -390,11 +397,11 @@ function waitingBySession(store: GuiStore): Map<string, number> {
 }
 
 /** The store's lists as sets, for asking about many sessions at once. */
-type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string>; /** Suggestions waiting for the user, by session (GuiStore.suggested): a row's count while its session isn't open. */ waiting: Map<string, number> };
+type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string>; /** Suggestions waiting for the user, by session (GuiStore.suggested): a row's count while its session isn't open. */ waiting: Map<string, number>; seen: Record<string, number> };
 let listsOf: { store: GuiStore; lists: StoreLists } | undefined;
 function storeLists(store: GuiStore): StoreLists {
     // The store read is frozen and kept until the file changes: so are these.
-    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []), waiting: waitingBySession(store) } };
+    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []), waiting: waitingBySession(store), seen: store.seen ?? {} } };
     return listsOf.lists;
 }
 
@@ -420,9 +427,10 @@ function updateStore(fn: (s: GuiStore) => void): boolean {
 }
 
 /** A row's snooze (snooze.ts): when it wakes, or that it woke and hasn't been opened since. */
-function snoozeOf(id: string, lists: StoreLists): Pick<SessionSummary, "snoozedUntil" | "woke" | "neverSettle"> {
+function snoozeOf(id: string, lists: StoreLists): Pick<SessionSummary, "snoozedUntil" | "woke" | "neverSettle" | "seenAt"> {
     const until = lists.snoozed[id]?.until;
-    return { ...(until !== undefined ? { snoozedUntil: until } : {}), ...(lists.woke.has(id) ? { woke: true as const } : {}), ...(lists.neverSettle.has(id) ? { neverSettle: true as const } : {}) };
+    const seen = lists.seen[id];
+    return { ...(until !== undefined ? { snoozedUntil: until } : {}), ...(lists.woke.has(id) ? { woke: true as const } : {}), ...(lists.neverSettle.has(id) ? { neverSettle: true as const } : {}), ...(typeof seen === "number" ? { seenAt: seen } : {}) };
 }
 
 /** How often a far-off wake is checked again: a laptop's sleep holds timers back (snooze.ts Alarm). */
@@ -886,7 +894,21 @@ export class Engine {
 
     broadcast(ev: ServerEvent) {
         if (ev.type === "sessions.remove") this.summarySent.delete(ev.id);
-        for (const c of this.clients) c.send(ev);
+        const out = this.numbered(ev);
+        for (const c of this.clients) c.send(out);
+    }
+
+    /**
+     * The last change sent to the lists a window keeps: its sessions (sessions.upsert, sessions.remove) and the other
+     * machines' (servers.overview, servers.session). A list is made with the number it was made at (sessions.lists,
+     * servers.overview), and a window that heard changes while it waited for one puts back those after it: they can
+     * reach it before the list does, and the list doesn't have them.
+     */
+    private listSeq = 0;
+
+    /** A change to a window's lists, numbered (listSeq); any other event as it is. */
+    private numbered<E extends ServerEvent>(ev: E): E {
+        return ev.type === "sessions.upsert" || ev.type === "sessions.remove" || ev.type === "servers.overview" || ev.type === "servers.session" ? { ...ev, seq: ++this.listSeq } : ev;
     }
 
     cliCommandsReported(provider: string, cwd: string, names: string[]) {
@@ -1087,6 +1109,13 @@ export class Engine {
             const saved = s.runs?.flatMap((r) => r.sessions).find((m) => m.id === rt.id);
             if (saved) saved.outcome = outcome;
         });
+        // A turn begins in one nothing's kept of yet (made, or last worked before seenAt): what came before is seen as of
+        // now, so the turn's end is new to every window alike. On a window's screen with something new to see (its turn
+        // ended, it asks): seen.
+        if (rt.status === "running") {
+            // Past the slack a window allows a row's time (isUnread: 1.5 s), so a quick turn's end is new too.
+            if (storeLists(readStore()).seen[rt.id] === undefined) this.recordSeen(rt.id, (rt.sidebarTurnStartedAt ?? this.now()) - 1501);
+        } else if (this.seenOn(rt.id)) this.noteSeen(rt, false);
         // Not again as it was last sent (a turn's end told twice: its status, then its notice).
         const session = this.summaryOf(rt);
         const said = JSON.stringify(session);
@@ -1906,7 +1935,7 @@ export class Engine {
         if (!rt.side) return;
         const parent = this.runtimes.get(rt.side.of);
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
-        for (const c of this.clients) if (c.subs.delete(rt.id)) c.send({ type: "sessions.remove", id: rt.id });
+        for (const c of this.clients) if (c.subs.delete(rt.id)) c.send(this.numbered({ type: "sessions.remove", id: rt.id }));
         if (this.runtimes.get(rt.id) === rt) {
             rt.interrupt();
             await this.unload(rt);
@@ -2384,6 +2413,8 @@ export class Engine {
             for (const key of STORE_FLAGS) if (s[key]) s[key] = s[key]!.filter((x) => x !== id);
             forget(s, id);
             forgetPlay(s, id);
+            // Its read state stays while Undo can bring it back (MAX_SEEN bounds it); one never saved can't come back.
+            if (!trashed && s.seen?.[id] !== undefined) delete s.seen[id];
         });
         this.broadcast({ type: "sessions.remove", id });
         return trashed;
@@ -2414,6 +2445,35 @@ export class Engine {
         if (side) void this.discardSideChat(side);
         if (parent) this.dropClosedSideChat(id);
         this.upsertRow(id, { [key]: on });
+    }
+
+    /**
+     * A window shows the session: what it has to see is seen (SessionSummary.seenAt), for every window, unless it's at
+     * work (that's never unread, and its end is seen once it comes). Written only when there's something new since it
+     * was last seen. `tell`: its row is sent now (sessionChanged sends it itself).
+     */
+    private noteSeen(rt: Runtime, tell = true) {
+        if (rt.status === "running" || rt.side || rt.guest) return;
+        const summary = this.summaryOf(rt);
+        if (summary.seenAt !== undefined && summary.updatedAt <= summary.seenAt) return;
+        if (!this.recordSeen(rt.id, Math.max(this.now(), summary.updatedAt))) return;
+        if (tell) this.sessionChanged(rt);
+    }
+
+    /** A window shows session `id` where it can be read. */
+    private seenOn(id: string): boolean {
+        return [...this.clients].some((c) => c.reading?.has(id));
+    }
+
+    /** Session `id` seen as of `at` (GuiStore.seen). False when it couldn't be saved. */
+    private recordSeen(id: string, at: number): boolean {
+        return updateStore((s) => {
+            const seen = { ...s.seen, [id]: at };
+            // Only so many: the least lately seen go (their windows' own say, as before seenAt).
+            const ids = Object.keys(seen);
+            if (ids.length > MAX_SEEN) for (const old of ids.sort((x, y) => seen[x]! - seen[y]!).slice(0, ids.length - MAX_SEEN)) delete seen[old];
+            s.seen = seen;
+        });
     }
 
     /** Every window hears how a session's row is now. */
@@ -4036,10 +4096,12 @@ export class Engine {
                 onProgress: (e) => this.serverAskers.get(e.name)?.send({ type: "servers.progress", ...e }),
                 onLink: (e) => this.broadcast({ type: "servers.link", ...e }),
                 onOverview: (machine) => {
-                    for (const c of this.clients) if (c.watching) c.send({ type: "servers.overview", machine });
+                    const ev = this.numbered({ type: "servers.overview", machine });
+                    for (const c of this.clients) if (c.watching) c.send(ev);
                 },
                 onSession: (name, change) => {
-                    for (const c of this.clients) if (c.watching) c.send({ type: "servers.session", name, ...change });
+                    const ev = this.numbered({ type: "servers.session", name, ...change });
+                    for (const c of this.clients) if (c.watching) c.send(ev);
                 },
                 lends: () => this.lendsNow(),
                 browsing: (name) => [...this.guestBrowsing].flatMap((k) => (k.startsWith(`${name}\0`) ? [k.slice(name.length + 1)] : [])),
@@ -4820,6 +4882,11 @@ export class Engine {
                 // The timer held back by a laptop's sleep: what's due wakes before it's listed.
                 if (this.alarm.due()) this.sweep();
                 return this.listSessions(num(p.limit, 200), Boolean(p.archived));
+            case "sessions.lists": {
+                if (this.alarm.due()) this.sweep();
+                const seq = this.listSeq;
+                return { sessions: this.listSessions(num(p.limit, 200), false), archived: this.listSessions(num(p.limit, 200), true), seq };
+            }
             case "sessions.trash": {
                 // `servers`: what was deleted on the servers this machine is connected to instead (the user's own
                 // computer, for its windows). Asked apart, so a slow server doesn't hold this machine's own list.
@@ -4870,8 +4937,10 @@ export class Engine {
                     await Promise.race([rt.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
                     clearTimeout(timer);
                 }
+                // Shown before it was open (a window says what it shows as it goes to it): seen now, for every window.
+                if (this.seenOn(rt.id)) this.noteSeen(rt);
                 // Search can open a session beyond the sidebar list window. A side chat isn't listed.
-                if (!rt.side) client.send({ type: "sessions.upsert", session: this.summaryOf(rt) });
+                if (!rt.side) client.send(this.numbered({ type: "sessions.upsert", session: this.summaryOf(rt) }));
                 // Open in this window before its connection dropped: only what it missed, when that's all still here.
                 const since = p.since && typeof p.since === "object" ? (p.since as { epoch?: unknown; seq?: unknown }) : undefined;
                 const resumed = loaded && since && typeof since.epoch === "string" && typeof since.seq === "number" ? rt.resume(since.epoch, since.seq) : undefined;
@@ -4964,6 +5033,7 @@ export class Engine {
                 return { id: this.reopenSideChat(this.runtime(p.id)) };
             case "session.shown": {
                 client.shown = typeof p.id === "string" ? p.id : null;
+                client.reading = new Set(Array.isArray(p.reading) ? p.reading.filter((x): x is string => typeof x === "string").slice(0, 4) : client.shown ? [client.shown] : []);
                 // Opened: it no longer says it woke.
                 if (client.shown && readStore().woke?.includes(client.shown)) {
                     const id = client.shown;
@@ -4971,6 +5041,10 @@ export class Engine {
                     this.upsertRow(id);
                 }
                 const rt = client.shown ? this.runtimes.get(client.shown) : undefined;
+                for (const id of client.reading) {
+                    const read = this.runtimes.get(id);
+                    if (read) this.noteSeen(read);
+                }
                 rt?.flush();
                 // On screen, it's likely to be sent to: its folder's first snapshot taken now, not as the prompt waits.
                 rt?.warmSnapshots();
@@ -5619,7 +5693,9 @@ export class Engine {
             case "servers.overview": {
                 const servers = await this.servers(client);
                 client.watching = true;
-                return { machines: servers.watchAll() };
+                // Taken first: a change sent while the list is made is put back on top of it.
+                const seq = this.listSeq;
+                return { machines: servers.watchAll(), seq };
             }
             case "servers.add": {
                 const servers = await this.servers(client, str(p.name, "name"));

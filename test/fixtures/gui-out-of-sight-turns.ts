@@ -23,6 +23,7 @@ class ServerSocket extends Socket {
         if (method === "session.open") reply({ seq: 0, state: { id: params.id, cwd: "/project", busy: params.id !== "shown", interactions: [] }, turns: Array.from({ length: 10 }, (_, i) => turn(params.id, i)), agents: [] });
         else if (method === "hello" || method === "settings.get") reply({});
         else if (method === "session.close" || method === "session.shown") reply(null);
+        else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
         else reply([]);
     }
 }

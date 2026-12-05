@@ -15,6 +15,7 @@ import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
 import { backgroundOf, COALESCE_MS, combineEnded, noticeRoute, tabOf, workTabFor } from "../lib/background";
 import { mayCreateFiles } from "../lib/pathcache";
+import { listChanges } from "../lib/list-changes";
 // filelinks imports rpc from here: used only once events arrive, so the cycle is harmless.
 import { paths } from "./filelinks";
 import { repeatedToast, ToastLifetime, toastMs, type Toast, type ToastAction } from "../lib/toasts";
@@ -22,7 +23,7 @@ export type { Toast } from "../lib/toasts";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
-import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setJumpTarget, setSettingsTab } from "./ui";
+import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
 import { applyKeybindingsFile, keymap } from "./keybindings";
 import { orderSessions } from "../lib/session-order";
 import { composerStorage } from "../lib/drafts";
@@ -360,9 +361,16 @@ function tellShown() {
     // In a split, the other pane too, to its machine when the focused one isn't on it.
     const shown = id === undefined ? [] : [id, ...onScreen.beside().filter((x) => x !== id)];
     // One not linked yet is the window's only if it's on the window's machine.
-    const on = (link: Rpc) => shown.find((x) => (away.get(x) ?? ((machineOf(x) ?? "") === (machine ?? "") ? rpc : undefined)) === link);
-    if (app.conn === "open") void rpc.call("session.shown", { id: on(rpc) }).catch(() => undefined);
-    for (const link of new Set([...allLinks(), ...away.values()])) if (link.state === "open") void link.call("session.shown", { id: on(link) }).catch(() => undefined);
+    const mine = (x: string, link: Rpc) => (away.get(x) ?? ((machineOf(x) ?? "") === (machine ?? "") ? rpc : undefined)) === link;
+    const on = (link: Rpc) => shown.find((x) => mine(x, link));
+    // And those of its on screen that can be read: not under Settings, their transcripts in and shown (not still
+    // opening). Only those are seen, for every window.
+    const tell = (link: Rpc) => {
+        const reading = settingsTab() ? [] : shown.filter((x) => mine(x, link) && app.opening?.id !== x && handles.get(x)?.ready() === true);
+        void link.call("session.shown", { id: on(link), reading }).catch(() => undefined);
+    };
+    if (app.conn === "open") tell(rpc);
+    for (const link of new Set([...allLinks(), ...away.values()])) if (link.state === "open") tell(link);
 }
 /** Connections already listened to: what each says of its sessions comes to the window's handling of its own. */
 const heard = new WeakSet<Rpc>();
@@ -751,7 +759,8 @@ function noteStopped(next: readonly SessionSummary[]) {
 
 export function isUnread(s: SessionSummary): boolean {
     if (s.id === app.activeId || s.status === "running") return false;
-    const seen = app.seen[s.id];
+    // As its machine says (every window shows it the same), else as this window last saw it (a Cavvy before seenAt).
+    const seen = s.seenAt ?? app.seen[s.id];
     return seen !== undefined ? s.updatedAt > seen + 1500 : false;
 }
 
@@ -1701,17 +1710,43 @@ const own = (s: SessionSummary): SessionSummary => {
     return others.shown?.(row) ?? row;
 };
 
+/** Changes to the window's own sessions heard while their lists are on their way (refreshSessions). */
+const ownChanges = listChanges<Extract<ServerEvent, { type: "sessions.upsert" | "sessions.remove" }>>();
+
+/**
+ * `link`'s sessions and its archived ones, with the last change to them it sent before they were made (undefined
+ * from a Cavvy before sessions.lists, which is asked for each list).
+ */
+export async function listsOf(link: Rpc): Promise<{ sessions: SessionSummary[]; archived: SessionSummary[]; seq?: number }> {
+    try {
+        return await link.call("sessions.lists", { limit: 300 });
+    } catch (e) {
+        if (!(e instanceof RpcError) || e.code !== "unknown_method") throw e;
+    }
+    const [sessions, archived] = await Promise.all([link.call("sessions.list", { limit: 300 }), link.call("sessions.list", { limit: 300, archived: true })]);
+    return { sessions, archived };
+}
+
 export async function refreshSessions() {
     const markers = new Map(deleted);
-    const lists = await Promise.all([rpc.call("sessions.list", { limit: 300 }), rpc.call("sessions.list", { limit: 300, archived: true })]).catch((e) => {
+    const [lists, after] = await ownChanges.during(() => listsOf(rpc), (l) => l.seq).catch((e) => {
         setApp("sessionsError", true);
         throw e;
     });
     // With rows to check against the session on screen, the check that they agree starts (lib/row-check.ts: once, as it loads).
     void import("../lib/row-check");
+    // What changed after the lists were made, each session as it was last heard of: in their place. (One removed
+    // meanwhile is out already: it's in `deleted`.)
+    const newer = new Map<string, SessionSummary>();
+    for (const ev of after) {
+        if (ev.type === "sessions.upsert") newer.set(ev.session.id, ev.session);
+        else newer.delete(ev.id);
+    }
+    const heard = [lists.sessions, lists.archived].map((rows) => rows.filter((s) => !newer.has(s.id)));
+    for (const s of newer.values()) heard[s.archived ? 1 : 0]!.push(s);
     // A list confirms a missed restore, but cannot undo a deletion that happened
     // while either request was in flight (including a second deletion after Undo).
-    const [list, archived] = lists.map((rows) => rows.filter((s) => !deleted.has(s.id) || deleted.get(s.id) === markers.get(s.id)).map(own)) as typeof lists;
+    const [list, archived] = heard.map((rows) => rows.filter((s) => !deleted.has(s.id) || deleted.get(s.id) === markers.get(s.id)).map(own)) as [SessionSummary[], SessionSummary[]];
     // The other machines' sessions go on being listed: none in the place of one of this machine's own.
     const mine = new Set([...list, ...archived].map((s) => s.id));
     for (const s of others.list?.() ?? []) if (!mine.has(s.id)) (s.archived ? archived : list).push(s);
@@ -1997,9 +2032,11 @@ function onEvent(ev: ServerEvent) {
             return;
         }
         case "sessions.upsert":
+            ownChanges.heard(ev);
             upsertSoon(own(ev.session));
             return;
         case "sessions.remove":
+            ownChanges.heard(ev);
             forgetSession(ev.id);
             return;
         case "session.reload":
@@ -2120,7 +2157,12 @@ export function start() {
     document.addEventListener("visibilitychange", () => setHidden(document.hidden));
     shownNow = () => (hidden() ? undefined : app.activeId);
     createRoot(() => createEffect(() => {
-        shownNow();
+        const id = shownNow();
+        // Whether each on screen can be read changes as Settings covers it and as its transcript comes and shows.
+        settingsTab();
+        handleVersion();
+        void app.opening?.id;
+        if (id) for (const x of [id, ...onScreen.beside()]) handles.get(x)?.ready();
         onScreen.beside();
         // Each connection that's open hears it, the window's own or not (tellShown checks each). Only on these changes:
         // not each time a row it looks a machine up in changes.

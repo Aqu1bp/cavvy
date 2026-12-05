@@ -54,6 +54,7 @@ class ServerSocket extends Socket {
             reply({ turns: all.slice(from, end), earlier: from, seq: 0, ...(end < at ? { skipped: at - end } : {}) });
         } else if (method === "hello" || method === "settings.get") reply({});
         else if (method === "session.close" || method === "session.shown") reply(null);
+        else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
         else reply([]);
     }
 }

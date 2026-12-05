@@ -1127,6 +1127,13 @@ export interface SessionSummary {
     stopped?: true;
     /** It woke from a snooze and hasn't been opened since. */
     woke?: true;
+    /**
+     * It was at work (or waiting on the user) when its machine was last heard from, and that machine can't be heard
+     * now: being reached again, or not. What it does meanwhile isn't known (`status` says idle).
+     */
+    away?: "reconnecting" | "offline";
+    /** When a window last showed it with something new to see, by its machine's clock: before `updatedAt`, it's unread. */
+    seenAt?: number;
     /** Never settled by itself (Settings → General, "Settle idle sessions after"). */
     neverSettle?: true;
     /** The model it last used ("provider:id"). */
@@ -2490,13 +2497,13 @@ export type ServerEvent =
     /** A server this Cavvy is connected to came back, is being reached again, or is gone (to every window). */
     | { type: "servers.link"; name: string; state: "connected" | "reconnecting" | "stopped"; problem?: ServerProblem }
     /** How a server is reached changed, or its sessions were listed anew (servers.overview), to the windows that asked for them. */
-    | { type: "servers.overview"; machine: MachineOverview }
+    | { type: "servers.overview"; machine: MachineOverview; seq?: number }
     /**
      * One session on a server changed (`session`), went (`remove`: its id), is still there and no longer among
      * those listed here (`unlisted`), or was deleted here while the server was away and not there yet (`hidden`),
      * to the same windows.
      */
-    | { type: "servers.session"; name: string; session?: SessionSummary; remove?: string; unlisted?: string; hidden?: string }
+    | { type: "servers.session"; name: string; session?: SessionSummary; remove?: string; unlisted?: string; hidden?: string; seq?: number }
     /**
      * What a session on another machine has to tell its user, for one window to show: `name` is the server's, and
      * left out when it's this computer's own session, told to a window that's on a server. No `sessionId` ("") when
@@ -2541,8 +2548,9 @@ export type ServerEvent =
     /** Another connection with this window's key (a copy of the window) attached the terminal: it's shown there now. */
     | { type: "terminal.moved"; id: string }
     | { type: "session.ops"; sessionId: string; seq: number; ops: SessionOp[] }
-    | { type: "sessions.upsert"; session: SessionSummary }
-    | { type: "sessions.remove"; id: string }
+    /** `seq` (here and on the servers' list events): its place among the changes to the lists a window keeps (Engine.listSeq). */
+    | { type: "sessions.upsert"; session: SessionSummary; seq?: number }
+    | { type: "sessions.remove"; id: string; seq?: number }
     /** Its runtime was closed under the window (a delete that failed): open it again for a fresh snapshot, keeping the draft and view. */
     | { type: "session.reload"; sessionId: string }
     | {
@@ -2737,7 +2745,7 @@ export interface Methods {
      * Each server's sessions, kept up to date from then on (servers.overview events) for the window that asks, which
      * is also told what sessions on machines no window is on have to say (servers.notify). Starts nothing on a server.
      */
-    "servers.overview": { params: Record<string, never>; result: { machines: MachineOverview[] } };
+    "servers.overview": { params: Record<string, never>; result: { machines: MachineOverview[]; /** Engine.listSeq, as the list was made. */ seq?: number } };
     /**
      * Something a session's row offers (rename, pin, settle, archive, delete, restore: RELAYED_SESSION_METHODS),
      * asked of a session on a server by a window that isn't on it. `params`: that call's own, with the session's id.
@@ -2868,6 +2876,11 @@ export interface Methods {
     /** The setup script of the repository `cwd` is in, and whether it may run there. */
     "scripts.setupInfo": { params: { cwd: string }; result: SetupInfo };
     "sessions.list": { params: { limit?: number; archived?: boolean }; result: SessionSummary[] };
+    /**
+     * Both lists at once, and `seq`: the last change to them sent before they were made (Engine.listSeq). A window replays
+     * the changes it heard while it waited that came after it, as the list doesn't have them.
+     */
+    "sessions.lists": { params: { limit?: number }; result: { sessions: SessionSummary[]; archived: SessionSummary[]; seq: number } };
     /** Prompts and replies in every session containing `query` (literal, any case, 2–200 characters). `archived` limits it to archived (true) or other (false) sessions. */
     "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
@@ -2906,7 +2919,11 @@ export interface Methods {
     /** The side chat closed a moment ago, back (Undo). Fails once it's been discarded. */
     "session.reopenSideChat": { params: { id: string }; result: { id: string } };
     /** The session this window has on screen, or none: the others' words can come less often. */
-    "session.shown": { params: { id?: string }; result: null };
+    /**
+     * `reading`: those on screen there that can be read (`id` and a split's other pane; not covered, their transcripts
+     * in): only those are seen (SessionSummary.seenAt). Undefined: `id` (a window from before).
+     */
+    "session.shown": { params: { id?: string; reading?: string[] }; result: null };
     /** `literal`: send a leading /word as a message. Unknown commands fail with `unknown_command`, so clients keep the draft. */
     /** `mode`: what it does if a turn is running (default: the followUpBehavior setting). */
     "session.send": { params: { id: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
