@@ -413,7 +413,7 @@ export function Composer({ s, state, onSent, onFailed, denying }: { s: OpenSessi
         <SendButton kind="stop" on label="Stop" onPress={stop} />
     ) : (
         <SendButton
-            kind={busy ? (mode === "steer" ? "steer" : "queue") : "send"}
+            kind={busy && !denying ? (mode === "steer" ? "steer" : "queue") : "send"}
             on={has && !sending && s.machine.open}
             label={denying ? "Deny, with this" : busy ? FOLLOW_LABEL[mode] : "Send"}
             onPress={() => send()}

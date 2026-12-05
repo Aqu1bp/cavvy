@@ -110,6 +110,8 @@ const Sessions = memo(function Sessions({ floor }: { floor: number }) {
     const MachineIcon = machine?.kind === "server" ? Server : Laptop;
     return (
         <>
+            {/* Only when there's something to narrow: a second machine, or sessions in more than one state. */}
+            {chips.length > 1 || ms.length > 1 || machine ? (
             <View style={{ borderBottomWidth: GLASS ? 0 : hairline, borderBottomColor: p.line }}>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: EDGE - 4, gap: 8, paddingTop: 4, paddingBottom: 8, alignItems: "center" }}>
                     {ms.length > 1 || machine ? (
@@ -131,6 +133,7 @@ const Sessions = memo(function Sessions({ floor }: { floor: number }) {
                     ))}
                 </ScrollView>
             </View>
+            ) : null}
             <FlatList
                 style={{ flex: 1 }}
                 data={items}
