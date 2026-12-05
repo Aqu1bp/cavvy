@@ -76,7 +76,8 @@ export function expand(d: Diff, full: Diff | undefined, open: ReadonlySet<number
             pending = undefined;
             cur = { lines: [], only, parts: 0 };
         }
-        cur.lines.push(...lines);
+        // (One at a time: a hunk can be tens of thousands of lines, more than a call takes as arguments.)
+        for (const l of lines) cur.lines.push(l);
         cur.parts++;
         if (!only) cur.only = undefined;
     };

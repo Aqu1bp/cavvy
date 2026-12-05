@@ -25,9 +25,9 @@ import { homedir, tmpdir } from "os";
 import { basename, dirname, join, resolve } from "path";
 import type { HiddenReason, Tool } from "../tools/types";
 import type { PermissionMode } from "./modes";
-import { sandboxAllowedHosts, sandboxExcludedCommands, type Settings } from "../config/settings";
+import { ownAllowRules, sandboxAllowedHosts, sandboxExcludedCommands, type Settings } from "../config/settings";
 import { findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, workingBashRules, type RuleTarget } from "./rules";
-import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
+import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, ghMergesOrReviews, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
 import { accessNeeded, looksDestructive, sandboxEnabled, sandboxKind, sandboxPolicy, type SandboxKind, type SandboxPolicy } from "./sandbox";
 import { stableStringify, type ApprovedAction } from "./classifier";
 import { isBrowserTool, isQuietBrowserCall, isReadOnly, isShellTool, isSimulatorTool } from "../tools/types";
@@ -38,6 +38,8 @@ import { homeAliases, LEGACY } from "../config/legacy";
 import { childEnv } from "../util/env";
 import { accountCredentialFiles, accountFolders, accountProtectedPaths } from "../providers/accounts";
 import { fileUrlPath, hostOf, navigationTarget, type BrowserApproval } from "../browser/url-policy";
+import { GITHUB_TOOLS, githubCallMatches, type GithubToolSpec } from "../github/tool-contract";
+import { githubCallTarget } from "../tools/github-tools";
 
 export type Behavior = "allow" | "ask" | "deny";
 
@@ -118,7 +120,9 @@ function isLink(p: string): boolean {
 
 /** What isCavvyConfig looks for in a path. */
 /** Tools whose yes covers only the call it answered (see approve). */
-const ONE_CALL_APPROVAL = new Set(["GitCommit", "GitPush", "CreatePullRequest", "BrowserAct", "BrowserEval", "SimulatorAct"]);
+const ONE_CALL_APPROVAL = new Set(["GitCommit", "GitPush", "CreatePullRequest", "BrowserAct", "BrowserEval", "SimulatorAct", ...GITHUB_TOOLS.filter((t) => t.writes).map((t) => t.name)]);
+/** The GitHub tools' permission classes (src/github/tool-contract.ts), by name. */
+const GITHUB: Record<string, GithubToolSpec> = Object.fromEntries(GITHUB_TOOLS.map((t) => [t.name, t as GithubToolSpec]));
 /** What a simulator is told that acts on whatever runs there then: ending an app, a link opened in one, the device shut down or taken back. */
 const ONE_CALL_CONTROLS = new Set(["shutdown", "terminate", "open_url", "take_control"]);
 const oneCall = (tool: Tool<any>, input: any) =>
@@ -192,6 +196,9 @@ export class PermissionChecker {
         if (tool.name === "WebFetch" || tool.name === "BrowserNavigate") t.url = String(input?.url ?? "");
         if (tool.name === "Task") t.agentType = String(input?.subagent_type ?? "general-purpose");
         if (tool.name === "SimulatorControl") t.action = String(input?.action ?? "");
+        // ReviewPullRequest(comment): a rule for one verdict.
+        const gh = GITHUB[tool.name];
+        if (gh?.ruleKey) t.action = String(input?.[gh.ruleKey] ?? "");
         return t;
     }
 
@@ -247,7 +254,7 @@ export class PermissionChecker {
         const d = this.decide(tool, input, mode, cwd, own?.memoryDir);
         if (d.behavior !== "ask") return d;
         // Rules that ask every time keep asking; an action the user allowed for the session runs.
-        if (!d.rule && this.grantedActions.has(this.actionKey(tool, input, cwd, d.sandbox))) return { behavior: "allow", remembered: true, reason: "allowed for the session", ...(d.sandbox ? { sandbox: true } : {}), ...(d.hosts ? { hosts: d.hosts } : {}) };
+        if (!d.rule && !d.everyTime && this.grantedActions.has(this.actionKey(tool, input, cwd, d.sandbox))) return { behavior: "allow", remembered: true, reason: "allowed for the session", ...(d.sandbox ? { sandbox: true } : {}), ...(d.hosts ? { hosts: d.hosts } : {}) };
         return d;
     }
 
@@ -505,6 +512,9 @@ export class PermissionChecker {
             if (tool.name === "SendToSession" || tool.name === "StartSession") {
                 return { behavior: "deny", reason: "Plan mode is active: other sessions can be listed and read, but not sent to or started. Call ExitPlanMode with your plan first." };
             }
+            if (GITHUB[tool.name]?.writes) {
+                return { behavior: "deny", reason: "Plan mode is active: GitHub can be read, not changed. Call ExitPlanMode with your plan first." };
+            }
             // Commit, push, open a pull request.
             if (tool.category === "execute" && !isShellTool(tool.name) && !isReadOnly(tool, input)) {
                 return { behavior: "deny", reason: "Plan mode is active: nothing can be committed or pushed. Call ExitPlanMode with your plan first." };
@@ -522,7 +532,19 @@ export class PermissionChecker {
         }
 
         const askRule = findMatch(ask, t, this.root, "deny") ?? (resolved && findMatch(ask, resolved, this.root, "deny")) ?? (opened && (findMatch(ask, opened, this.root, "deny") ?? findMatch(ask, { ...opened, path: canonical(opened.path!) }, this.root, "deny")));
-        if (askRule && mode !== "bypassPermissions") return { behavior: "ask", rule: askRule, reason: `Rule ${askRule} requires confirmation` };
+        // What auto mode asks the user about every time (docs/pull-requests.md): merging, approving and requesting
+        // changes, text a public repository publishes, and the same done with gh in a shell. Past any allow rule; and an
+        // ask rule that matches first doesn't make it something a hook may answer instead.
+        const gh = GITHUB[tool.name];
+        let everyTime: Decision | undefined;
+        if (gh && mode === "auto") {
+            const where = githubCallTarget(input);
+            if (githubCallMatches(gh.autoAsks?.always, input) || (githubCallMatches(gh.autoAsks?.public, input) && !where?.private)) everyTime = { behavior: "ask", everyTime: true, suggestions: [], reason: githubEveryTime(tool.name, input, where?.repo) };
+        }
+        const ghShell = isShellTool(tool.name) && mode === "auto" ? ghMergesOrReviews(judged, cwd) : undefined;
+        if (ghShell) everyTime = { behavior: "ask", everyTime: true, suggestions: [], reason: `This command ${ghShell}; auto mode always asks for that.` };
+
+        if (askRule && mode !== "bypassPermissions") return { behavior: "ask", rule: askRule, reason: `Rule ${askRule} requires confirmation`, ...(everyTime ? { everyTime: true } : {}) };
 
         if (mode === "bypassPermissions") return { behavior: "allow", reason: "bypass mode" };
 
@@ -536,7 +558,12 @@ export class PermissionChecker {
             if (cfg) return { behavior: "ask", config: true, reason: `This command changes ${cfg} (permissions, hooks, MCP servers or programs git runs); it always needs your approval.` };
         }
 
-        const allowed = findMatch(allow, t, this.root, "allow");
+        if (everyTime) return everyTime;
+
+        // Merging, approving and requesting changes take a rule the user wrote, never one a repository checked in (and
+        // none from settings whose rules' origin is unknown).
+        const own = gh && githubCallMatches(gh.noGrant, input) ? [...(ownAllowRules(s) ?? []), ...this.sessionAllow, ...this.grants(cwd).rules] : allow;
+        const allowed = findMatch(own, t, this.root, "allow");
         // A prefix rule approves the program, not where its output goes:
         // `Bash(cat:*)` must not approve `cat x > ~/.zshrc`.
         if (allowed && !(isShellTool(tool.name) && this.redirectsEscape(t.command ?? "", cwd))) return { behavior: "allow", rule: allowed };
@@ -619,6 +646,13 @@ export class PermissionChecker {
                 // again" allows the tool. Starting, installing or shutting down asks per action: allowing launches
                 // doesn't allow shutting the device down.
                 if (isSimulatorTool(tool.name) && isReadOnly(tool, input)) return { behavior: "allow" };
+                if (gh) {
+                    // "Don't ask again" allows the tool in this project (ReviewPullRequest: comment reviews only); never merging, approving or requesting changes.
+                    const suggestions = githubCallMatches(gh.noGrant, input) ? [] : [gh.ruleKey ? `${tool.name}(${t.action})` : tool.name];
+                    if (mode !== "auto") return { behavior: "ask", suggestions };
+                    // What asks every time was asked above, before the allow rules: the reviewer decides the rest.
+                    return { behavior: "ask", needsClassifier: true, suggestions };
+                }
                 // GitCommit, GitPush, CreatePullRequest: "don't ask again" allows the tool in this project.
                 const suggestions = [tool.name === "SimulatorControl" ? `SimulatorControl(${t.action})` : tool.name];
                 // Publishing reaches other people and can't be taken back: auto mode's reviewer doesn't decide it, the user does.
@@ -1071,7 +1105,22 @@ const TOOL_NOUNS: Record<string, string> = {
     GitCommit: "commits",
     GitPush: "pushes",
     CreatePullRequest: "pull requests",
+    CommentOnPullRequest: "pull request comments",
+    ReviewPullRequest: "comment reviews",
+    UpdatePullRequest: "pull request updates",
+    RequestReviewers: "review requests",
+    ResolveReviewThread: "resolving review threads",
+    CreateIssue: "new issues",
+    CommentOnIssue: "issue comments",
+    UpdateIssue: "issue updates",
 };
+
+/** Why auto mode asks the user about a GitHub call every time. */
+function githubEveryTime(name: string, input: any, repo?: string): string {
+    if (name === "MergePullRequest") return input?.auto === false ? "Turning auto-merge off always asks in auto mode." : "Merging always asks in auto mode.";
+    if (name === "ReviewPullRequest" && input?.event !== "comment") return `${input?.event === "approve" ? "Approving" : "Requesting changes"} always asks in auto mode.`;
+    return `${repo ? `${repo} is public` : "The repository may be public"}: what's published there always asks in auto mode.`;
+}
 
 /** What allowing a tool for good allows, in words: "browser actions", "create issue from github"; never mcp__… or BrowserAct. */
 export function toolNoun(name: string): string {

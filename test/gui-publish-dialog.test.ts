@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { repoOfUrl } from "../gui/src/lib/github-format";
 import { componentCode, elements } from "./gui-component-harness";
 
 const node = (tag: string, props: object | null, ...children: unknown[]) => ({ tag, props: props ?? {}, children });
@@ -7,7 +8,7 @@ const defaults = { fingerprint: "a".repeat(64), branch: "feature", remote: "orig
 const browserTab: { next?: { closed: boolean; opener: unknown; location: { href: string }; close(): void }; opens?: number } = {};
 
 function dialog(info = defaults, read?: () => Promise<unknown>, prText?: () => Promise<unknown>, publish?: () => Promise<unknown>) {
-    const effects: (() => unknown)[] = [], calls: { method: string; params: any }[] = [], toasts: any[][] = [], opened: string[] = [];
+    const effects: (() => unknown)[] = [], calls: { method: string; params: any }[] = [], toasts: any[][] = [], opened: string[] = [], reviewed: any[] = [];
     let closed = false, result: unknown, blocked: string | undefined;
     const props = { id: "one" as string | undefined, onClose: () => { closed = true; }, onPublished: (pr: unknown) => { result = pr; } };
     const render = componentCode("PublishDialog", {
@@ -15,7 +16,7 @@ function dialog(info = defaults, read?: () => Promise<unknown>, prText?: () => P
         createEffect: (effect: () => unknown) => effects.push(effect),
         on: (read: () => unknown, effect: (value: unknown) => unknown) => () => effect(read()),
         rpc: { call: async (method: string, params: unknown) => { calls.push({ method, params }); return method === "session.gitPublishInfo" ? read ? read() : info : method === "session.gitPrText" ? prText!() : method === "session.gitPublish" && publish ? publish() : { pr: { number: 7, url: "https://github.com/example/project/pull/7" }, ...((params as { action?: string }).action === "pr" ? { created: true } : {}) }; } },
-        toast(...args: any[]) { toasts.push(args); }, handleFor: () => ({}), commitUnavailable: () => blocked, refreshGitChanges() {}, openExternal(url: string) { opened.push(url); }, takeFocus() {},
+        toast(...args: any[]) { toasts.push(args); }, handleFor: () => ({ view: { state: { cwd: "/work/project" } } }), commitUnavailable: () => blocked, refreshGitChanges() {}, openExternal(url: string) { opened.push(url); }, setGithubPage(to: unknown) { reviewed.push(to); }, repoOfUrl, takeFocus() {},
         // The desktop app's window.open opens nothing (it returns null); a browser's gives the tab.
         window: { open: () => (browserTab.opens = (browserTab.opens ?? 0) + 1, browserTab.next ?? null) },
         Dialog: "Dialog", Spinner: "Spinner", Show: "Show", React: { Fragment: "Fragment" }, node,
@@ -26,7 +27,7 @@ function dialog(info = defaults, read?: () => Promise<unknown>, prText?: () => P
     const tree = [shown, shown.props.footer];
     const button = (text: string) => elements(tree, "button").find((n) => n.children.flat(Infinity).some((s: unknown) => typeof s === "string" && s.includes(text)))!;
     const input = (id: string) => elements(tree, "input").find((n) => n.props.id === id)!;
-    return { effects, calls, toasts, opened, props, tree, button, input, closed: () => closed, result: () => result, block: (s: string) => { blocked = s; } };
+    return { effects, calls, toasts, opened, reviewed, props, tree, button, input, closed: () => closed, result: () => result, block: (s: string) => { blocked = s; } };
 }
 const tick = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
@@ -78,7 +79,8 @@ test("PR click uses edited title, body, base and draft without auto-publishing",
     // A new one opens on GitHub by itself.
     expect(d.opened).toEqual(["https://github.com/example/project/pull/7"]);
     expect(d.toasts.at(-1)!.slice(0, 2)).toEqual(["Created PR #7", "success"]);
-    expect(d.toasts.at(-1)![2].label).toBe("Open");
+    // Review opens it on the GitHub page; Open, on github.com.
+    expect(d.toasts.at(-1)![2].map((a: { label: string }) => a.label)).toEqual(["Review", "Open"]);
     // One that turned out to be there already (opened since the dialog read the branch): not "Created".
     const raced = dialog(defaults, undefined, undefined, async () => ({ pr: { number: 7, url: "https://github.com/example/project/pull/7" } }));
     await raced.effects[0]!();
@@ -89,10 +91,13 @@ test("PR click uses edited title, body, base and draft without auto-publishing",
     const again = dialog(); await again.effects[0]!();
     again.button("Push").props.onClick(); await tick();
     expect(again.opened).toEqual([]);
-    const [message, level, action] = again.toasts.at(-1)!;
-    expect([message, level, action.label]).toEqual(["Pushed origin/feature · PR #7", "success", "Open"]);
+    const [message, level, [review, action]] = again.toasts.at(-1)!;
+    expect([message, level, review.label, action.label]).toEqual(["Pushed origin/feature · PR #7", "success", "Review", "Open"]);
     action.run();
     expect(again.opened).toEqual(["https://github.com/example/project/pull/7"]);
+    review.run();
+    // In the repository its link names: a fork's branch can have its pull request in the fork or in its parent.
+    expect(again.reviewed.at(-1)).toMatchObject({ kind: "pr", number: 7, repo: "example/project", cwd: "/work/project" });
 });
 
 test("a branch with an open pull request only pushes: no form for a title that wouldn't be used, no \"Created\"", async () => {

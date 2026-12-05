@@ -1,0 +1,581 @@
+{
+ "data": {
+  "viewer": {
+   "login": "octo"
+  },
+  "rateLimit": {
+   "remaining": 4958,
+   "resetAt": "2026-12-03T18:09:40Z",
+   "cost": 1
+  },
+  "repository": {
+   "viewerPermission": "ADMIN",
+   "isArchived": false,
+   "defaultBranchRef": {
+    "name": "main"
+   },
+   "mergeCommitAllowed": true,
+   "squashMergeAllowed": true,
+   "rebaseMergeAllowed": true,
+   "autoMergeAllowed": false,
+   "deleteBranchOnMerge": false,
+   "allowUpdateBranch": false,
+   "viewerDefaultMergeMethod": "SQUASH",
+   "pullRequest": {
+    "id": "PR_1",
+    "number": 1,
+    "url": "https://github.com/octo/sandbox/pull/1",
+    "title": "Small change",
+    "body": "A small change to review. Closes #9.\n\n- bigger step\n- a doc line in the middle of a long file",
+    "state": "OPEN",
+    "isDraft": false,
+    "locked": false,
+    "createdAt": "2026-12-03T16:58:18Z",
+    "updatedAt": "2026-12-03T16:59:21Z",
+    "mergedAt": null,
+    "closedAt": null,
+    "author": {
+     "login": "octo"
+    },
+    "mergedBy": null,
+    "headRefName": "small",
+    "headRefOid": "07697c7285304298931759b9d1f7e5f7723c40bd",
+    "isCrossRepository": false,
+    "maintainerCanModify": false,
+    "headRef": {
+     "id": "REF_2"
+    },
+    "headRepository": {
+     "nameWithOwner": "octo/sandbox"
+    },
+    "baseRefName": "main",
+    "baseRefOid": "320ecc4ad41decda1ec0dca0a79dbaf76737fe46",
+    "additions": 3,
+    "deletions": 2,
+    "changedFiles": 3,
+    "commits": {
+     "totalCount": 1
+    },
+    "labels": {
+     "nodes": [
+      {
+       "name": "enhancement",
+       "color": "a2eeef",
+       "description": "New feature or request"
+      }
+     ]
+    },
+    "assignees": {
+     "nodes": [
+      {
+       "login": "octo",
+       "name": "<user>"
+      }
+     ]
+    },
+    "milestone": {
+     "number": 1,
+     "title": "v1.0",
+     "dueOn": "2027-01-30T00:00:00Z",
+     "state": "OPEN"
+    },
+    "reactionGroups": [
+     {
+      "content": "THUMBS_UP",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "THUMBS_DOWN",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "LAUGH",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "HOORAY",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "CONFUSED",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "HEART",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "ROCKET",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     },
+     {
+      "content": "EYES",
+      "viewerHasReacted": false,
+      "reactors": {
+       "totalCount": 0
+      }
+     }
+    ],
+    "closingIssuesReferences": {
+     "nodes": [
+      {
+       "number": 9,
+       "title": "The step is too small",
+       "state": "OPEN",
+       "url": "https://github.com/octo/sandbox/issues/9"
+      }
+     ]
+    },
+    "reviewDecision": null,
+    "reviewRequests": {
+     "nodes": []
+    },
+    "latestReviews": {
+     "nodes": []
+    },
+    "latestOpinionatedReviews": {
+     "nodes": []
+    },
+    "viewerDidAuthor": true,
+    "viewerCanUpdate": true,
+    "viewerCannotUpdateReasons": [],
+    "viewerCanMergeAsAdmin": false,
+    "viewerCanEnableAutoMerge": false,
+    "viewerCanDisableAutoMerge": false,
+    "viewerCanUpdateBranch": false,
+    "viewerCanDeleteHeadRef": false,
+    "viewerCanReact": true,
+    "viewerLatestReview": {
+     "state": "COMMENTED",
+     "commit": {
+      "oid": "07697c7285304298931759b9d1f7e5f7723c40bd"
+     }
+    },
+    "mergeStateStatus": "UNSTABLE",
+    "mergeable": "MERGEABLE",
+    "mergeHeadline": "Merge pull request #1 from octo/small",
+    "mergeBody": "Small change",
+    "squashHeadline": "Small change: bigger step, a doc line, a new file (#1)",
+    "squashBody": "",
+    "autoMergeRequest": null,
+    "isInMergeQueue": false,
+    "isMergeQueueEnabled": false,
+    "mergeQueueEntry": null,
+    "stack": null,
+    "pending": {
+     "nodes": []
+    },
+    "commits_": {
+     "nodes": [
+      {
+       "commit": {
+        "oid": "07697c7285304298931759b9d1f7e5f7723c40bd",
+        "statusCheckRollup": {
+         "state": "FAILURE",
+         "contexts": {
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": "Mw"
+          },
+          "nodes": [
+           {
+            "__typename": "StatusContext",
+            "context": "lint",
+            "state": "FAILURE",
+            "targetUrl": "https://example.com/ci/lint",
+            "description": "2 problems",
+            "createdAt": "2026-12-03T16:58:52Z",
+            "isRequired": false
+           },
+           {
+            "__typename": "StatusContext",
+            "context": "slow",
+            "state": "PENDING",
+            "targetUrl": "https://example.com/ci/slow",
+            "description": "Still running",
+            "createdAt": "2026-12-03T16:58:54Z",
+            "isRequired": false
+           },
+           {
+            "__typename": "StatusContext",
+            "context": "check",
+            "state": "SUCCESS",
+            "targetUrl": "https://example.com/ci/check",
+            "description": "All good",
+            "createdAt": "2026-12-03T16:58:51Z",
+            "isRequired": false
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "timelineItems": {
+     "pageInfo": {
+      "hasPreviousPage": false,
+      "startCursor": "Y3Vyc29yOnYyOpPPAAABojzWthAH2gAzNTYzMTA4MTYwNTowNzY5N2M3Mjg1MzA0Mjk4OTMxNzU5YjlkMWY3ZTVmNzcyM2M0MGJk"
+     },
+     "nodes": [
+      {
+       "__typename": "PullRequestCommit",
+       "commit": {
+        "oid": "07697c7285304298931759b9d1f7e5f7723c40bd",
+        "messageHeadline": "Small change: bigger step, a doc line, a new file",
+        "committedDate": "2026-12-03T16:57:14Z",
+        "author": {
+         "name": "octo",
+         "user": {
+          "login": "octo"
+         }
+        }
+       }
+      },
+      {
+       "__typename": "MilestonedEvent",
+       "actor": {
+        "login": "octo"
+       },
+       "createdAt": "2026-12-03T16:58:19Z",
+       "milestoneTitle": "v1.0"
+      },
+      {
+       "__typename": "LabeledEvent",
+       "actor": {
+        "login": "octo"
+       },
+       "createdAt": "2026-12-03T16:58:19Z",
+       "label": {
+        "name": "enhancement"
+       }
+      },
+      {
+       "__typename": "AssignedEvent",
+       "actor": {
+        "login": "octo"
+       },
+       "createdAt": "2026-12-03T16:58:21Z",
+       "assignee": {
+        "login": "octo"
+       }
+      },
+      {
+       "__typename": "IssueComment",
+       "id": "IC_3",
+       "author": {
+        "__typename": "User",
+        "login": "octo",
+        "name": "<user>"
+       },
+       "body": "Looks reasonable. One question inline.",
+       "createdAt": "2026-12-03T16:59:14Z",
+       "url": "https://github.com/octo/sandbox/pull/1#issuecomment-1",
+       "lastEditedAt": null,
+       "viewerCanUpdate": true,
+       "viewerCanDelete": true,
+       "reactionGroups": [
+        {
+         "content": "THUMBS_UP",
+         "viewerHasReacted": false,
+         "reactors": {
+          "totalCount": 0
+         }
+        },
+        {
+         "content": "THUMBS_DOWN",
+         "viewerHasReacted": false,
+         "reactors": {
+          "totalCount": 0
+         }
+        },
+        {
+         "content": "LAUGH",
+         "viewerHasReacted": false,
+         "reactors": {
+          "totalCount": 0
+         }
+        },
+        {
+         "content": "HOORAY",
+         "viewerHasReacted": false,
+         "reactors": {
+          "totalCount": 0
+         }
+        },
+        {
+         "content": "CONFUSED",
+         "viewerHasReacted": false,
+         "reactors": {
+          "totalCount": 0
+         }
+        },
+        {
+         "content": "HEART",
+         "viewerHasReacted": false,
+         "reactors": {
+          "totalCount": 0
+         }
+        },
+        {
+         "content": "ROCKET",
+         "viewerHasReacted": false,
+         "reactors": {
+          "totalCount": 0
+         }
+        },
+        {
+         "content": "EYES",
+         "viewerHasReacted": false,
+         "reactors": {
+          "totalCount": 0
+         }
+        }
+       ]
+      },
+      {
+       "__typename": "PullRequestReview",
+       "id": "PRR_4",
+       "author": {
+        "login": "octo"
+       },
+       "state": "COMMENTED",
+       "body": "A couple of notes.",
+       "submittedAt": "2026-12-03T16:59:21Z",
+       "createdAt": "2026-12-03T16:59:21Z",
+       "url": "https://github.com/octo/sandbox/pull/1#pullrequestreview-2",
+       "viewerCanUpdate": true
+      }
+     ]
+    },
+    "reviewThreads": {
+     "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wM1QxNjo1OToyMVrOv0cPVQ=="
+     },
+     "nodes": [
+      {
+       "id": "PRRT_5",
+       "path": "src/mod1.ts",
+       "line": 3,
+       "startLine": 3,
+       "originalLine": 3,
+       "originalStartLine": null,
+       "diffSide": "RIGHT",
+       "startDiffSide": null,
+       "isResolved": false,
+       "isOutdated": false,
+       "subjectType": "LINE",
+       "resolvedBy": null,
+       "viewerCanResolve": true,
+       "viewerCanUnresolve": false,
+       "viewerCanReply": true,
+       "comments": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "id": "PRRC_6",
+          "author": {
+           "__typename": "User",
+           "login": "octo",
+           "name": "<user>"
+          },
+          "body": "Why 100?",
+          "createdAt": "2026-12-03T16:59:21Z",
+          "url": "https://github.com/octo/sandbox/pull/1#discussion_r3",
+          "lastEditedAt": null,
+          "viewerCanUpdate": true,
+          "viewerCanDelete": true,
+          "reactionGroups": [
+           {
+            "content": "THUMBS_UP",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "THUMBS_DOWN",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "LAUGH",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "HOORAY",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "CONFUSED",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "HEART",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "ROCKET",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "EYES",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           }
+          ],
+          "state": "SUBMITTED",
+          "diffHunk": "@@ -1,6 +1,6 @@\n export function f1(x: number): number {\n   // step one\n-  const y = x + 1;\n+  const y = x + 100; // bigger step",
+          "pullRequestReview": {
+           "id": "PRR_4"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "PRRT_7",
+       "path": "docs/long.md",
+       "line": 101,
+       "startLine": 99,
+       "originalLine": 101,
+       "originalStartLine": 99,
+       "diffSide": "RIGHT",
+       "startDiffSide": "RIGHT",
+       "isResolved": false,
+       "isOutdated": false,
+       "subjectType": "LINE",
+       "resolvedBy": null,
+       "viewerCanResolve": true,
+       "viewerCanUnresolve": false,
+       "viewerCanReply": true,
+       "comments": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "id": "PRRC_8",
+          "author": {
+           "__typename": "User",
+           "login": "octo",
+           "name": "<user>"
+          },
+          "body": "This range reads oddly.",
+          "createdAt": "2026-12-03T16:59:21Z",
+          "url": "https://github.com/octo/sandbox/pull/1#discussion_r4",
+          "lastEditedAt": null,
+          "viewerCanUpdate": true,
+          "viewerCanDelete": true,
+          "reactionGroups": [
+           {
+            "content": "THUMBS_UP",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "THUMBS_DOWN",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "LAUGH",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "HOORAY",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "CONFUSED",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "HEART",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "ROCKET",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           },
+           {
+            "content": "EYES",
+            "viewerHasReacted": false,
+            "reactors": {
+             "totalCount": 0
+            }
+           }
+          ],
+          "state": "SUBMITTED",
+          "diffHunk": "@@ -97,7 +97,7 @@ line 96: the quick brown fox jumps over the lazy dog\n line 97: the quick brown fox jumps over the lazy dog\n line 98: the quick brown fox jumps over the lazy dog\n line 99: the quick brown fox jumps over the lazy dog\n-line 100: the quick brown fox jumps over the lazy dog\n+line 100: changed in the middle\n line 101: the quick brown fox jumps over the lazy dog",
+          "pullRequestReview": {
+           "id": "PRR_4"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

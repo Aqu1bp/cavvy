@@ -95,19 +95,39 @@ export interface DiffComments {
     add: (lines: DiffLine[], text: string, around?: { before: DiffLine[]; after: DiffLine[] }) => void;
     edit: (id: string, text: string) => void;
     remove: (id: string) => void;
+    /**
+     * For comments that know their lines rather than their text (a pull request's review threads, lib/github-drafts.ts):
+     * where one sits among these lines, as indexes into them (its first and last line); undefined when it has no
+     * place in this diff, and it's then left out rather than listed as outdated.
+     */
+    place?: (c: ReviewComment, lines: readonly DiffLine[]) => { lo: number; hi: number } | undefined;
+    /** Draws a comment in place of the card for one waiting to be sent. */
+    card?: (c: ReviewComment, label: string) => JSX.Element;
+    /** Draws the box for a new comment on `lines`: it does the adding itself, and says when it's done with. */
+    box?: (b: { lines: DiffLine[]; label: string; initial: string; autofocus: boolean; onText: (text: string) => void; onCancel: () => void; onDone: () => void }) => JSX.Element;
+    /** Whether a line can take a comment (all can, by default): one that can't isn't picked. */
+    allows?: (line: DiffLine) => boolean;
+    /**
+     * A box left open when this file was last drawn (another version of it, another tab): the lines it opens on
+     * again, as indexes into these; undefined when there was none, or its lines aren't here.
+     */
+    resume?: (lines: readonly DiffLine[]) => { lo: number; hi: number } | undefined;
 }
 
 /**
  * `gap`: what goes in the header of hunk `h` (the number of hunks: after the last), before its numbers: the review
  * pane's button for the lines left out there. `tail`: a header after the last hunk too.
  */
-type DiffProps = { diff: FileDiff; maxLines?: number; header?: boolean; headerAction?: JSX.Element; split?: boolean; oneSide?: boolean; windowed?: boolean; class?: string; comments?: DiffComments; gap?: (h: number) => JSX.Element; tail?: boolean };
+type DiffProps = { diff: FileDiff; maxLines?: number; header?: boolean; headerAction?: JSX.Element; split?: boolean; oneSide?: boolean; windowed?: boolean; class?: string; comments?: DiffComments; gap?: (h: number) => JSX.Element; tail?: boolean; spot?: { side: "old" | "new"; line: number; end?: number } };
 
 /**
  * `headerAction`: a control at the end of the header (e.g. "Open in editor"). `oneSide`: a new or deleted
  * file (lib/review-stack.ts oneSided), drawn unified with one line-number column rather than an empty one; worked
  * out from the diff when it isn't given.
  * `windowed`: draw only the rows near the view (the review pane's diffs, which take comments, always are).
+ * `spot`: a line that's drawn wherever the view is (one being gone to: it can't be scrolled to until it's there), and
+ * the last line of its range (`end`), so the range can be measured. Past
+ * where the diff is cut short, the note that says so is marked (`data-spot`) in its place.
  */
 export function DiffView(p: DiffProps) {
     return <RenderBoundary raw={() => p.diff}><DiffViewContent {...p} /></RenderBoundary>;
@@ -147,6 +167,11 @@ function DiffViewContent(p: DiffProps) {
         return out;
     }, [], { equals: sameRows });
     const total = () => rows().filter((r) => r.kind === "line").length;
+    /** The line being gone to (`spot`) is past where this diff is cut short: the note that says so is gone to in its place. */
+    const spotPast = () => {
+        const s = p.spot;
+        return !!s && s.line > Math.max(0, ...p.diff.hunks.flatMap((h) => h.lines.map((l) => (s.side === "old" ? l.a : l.b) ?? 0)));
+    };
     const limit = () => (expanded() || !p.maxLines ? Infinity : p.maxLines);
     const shown = createMemo(() => {
         let n = 0;
@@ -225,12 +250,17 @@ function DiffViewContent(p: DiffProps) {
         const r = rows()[idx];
         return r?.kind === "line" ? r : undefined;
     };
-    /** The far end of a pick, kept inside the anchor's hunk. */
+    /** A line a comment can go on: every line, unless the comments say which (DiffComments.allows). */
+    const takes = (idx: number): boolean => {
+        const r = lineAt(idx);
+        return Boolean(r && (p.comments?.allows?.(r.line) ?? true));
+    };
+    /** The far end of a pick, kept inside the anchor's hunk, and on lines that take comments. */
     const clamp = (anchor: number, head: number) => {
         const h = lineAt(anchor)?.h;
         const step = head > anchor ? 1 : -1;
         let i = anchor;
-        while (i !== head && lineAt(i + step)?.h === h) i += step;
+        while (i !== head && lineAt(i + step)?.h === h && takes(i + step)) i += step;
         return i;
     };
     const span = (s: { anchor: number; head: number }) => ({ lo: Math.min(s.anchor, s.head), hi: Math.max(s.anchor, s.head) });
@@ -277,25 +307,43 @@ function DiffViewContent(p: DiffProps) {
         if (id && el?.contains(document.activeElement)) editFocus = id;
     };
 
+    /** A comment where it was last placed: the same one in the same place keeps its card (what's typed in it, its focus). */
+    let wrappers = new Map<string, { c: ReviewComment; lo: number }>();
     /** Each comment under the last line it covers, if its lines are still here; the rest are outdated. */
     const placed = createMemo(() => {
         keepEditFocus();
         const at = new Map<number, { c: ReviewComment; lo: number }[]>();
         const outdated: ReviewComment[] = [];
         const list = p.comments?.list ?? [];
-        if (!list.length) return { at, outdated };
+        const kept = new Map<string, { c: ReviewComment; lo: number }>();
+        if (!list.length) return (wrappers = kept), { at, outdated };
         const lines = lineRows().map((r) => r.line);
+        const place = p.comments?.place;
         for (const c of list) {
-            const i = locate(c, lines);
-            if (i === undefined) {
-                outdated.push(c);
-                continue;
+            let hi: number;
+            let lo: number;
+            if (place) {
+                // It knows its own lines: one with none here (another range of the pull request) is left out.
+                const where = place(c, lines);
+                if (!where) continue;
+                hi = lineRows()[where.hi]!.idx;
+                lo = lineRows()[where.lo]!.idx;
+            } else {
+                const i = locate(c, lines);
+                if (i === undefined) {
+                    outdated.push(c);
+                    continue;
+                }
+                hi = lineRows()[i]!.idx;
+                const n = c.snippet.split("\n").length - 1;
+                lo = lineRows()[Math.max(0, i - n + 1)]!.idx;
             }
-            const hi = lineRows()[i]!.idx;
-            const n = c.snippet.split("\n").length - 1;
-            const lo = lineRows()[Math.max(0, i - n + 1)]!.idx;
-            at.set(hi, [...(at.get(hi) ?? []), { c, lo }]);
+            const was = wrappers.get(c.id);
+            const w = was && was.c === c && was.lo === lo ? was : { c, lo };
+            kept.set(c.id, w);
+            at.set(hi, [...(at.get(hi) ?? []), w]);
         }
+        wrappers = kept;
         return { at, outdated };
     });
 
@@ -308,6 +356,18 @@ function DiffViewContent(p: DiffProps) {
         boxFocus = true;
         return v;
     };
+    // A box left open when the file was last drawn opens again on its lines, once, when there are lines to look in.
+    let resumed = false;
+    createComputed(() => {
+        if (resumed || !commentable || !p.comments?.resume) return;
+        const all = lineRows();
+        if (!all.length) return;
+        resumed = true;
+        const where = untrack(() => p.comments!.resume!(all.map((r) => r.line)));
+        if (!where) return;
+        boxFocus = false;
+        setDraft({ lo: all[where.lo]!.idx, hi: all[where.hi]!.idx });
+    });
     createComputed(on(rows, (now, before) => {
         if (!commentable || !before) return;
         setSel(undefined);
@@ -405,7 +465,7 @@ function DiffViewContent(p: DiffProps) {
     const onGutterDown = (e: PointerEvent) => {
         if (!p.comments || e.button !== 0) return;
         const idx = gutterIdx(e.target);
-        if (idx === undefined || !lineAt(idx)) return;
+        if (idx === undefined || !takes(idx)) return;
         e.preventDefault();
         const side = (e.target as HTMLElement).closest<HTMLElement>(".ln")?.classList.contains("r") ? "r" : "l";
         const d = draft();
@@ -414,7 +474,7 @@ function DiffViewContent(p: DiffProps) {
         rowsEl?.focus({ preventScroll: true });
         const move = (ev: PointerEvent) => {
             const i = rowIdx(document.elementFromPoint(ev.clientX, ev.clientY), side);
-            if (i !== undefined && lineAt(i)) setSel((s) => s && { anchor: s.anchor, head: clamp(s.anchor, i) });
+            if (i !== undefined && takes(i)) setSel((s) => s && { anchor: s.anchor, head: clamp(s.anchor, i) });
         };
         const up = () => {
             window.removeEventListener("pointermove", move);
@@ -450,7 +510,7 @@ function DiffViewContent(p: DiffProps) {
             revealRow(cursor()!);
         } else if ((e.key === "Enter" || e.key === "c") && !e.shiftKey) {
             const s = sel() ?? (cur !== undefined ? { anchor: cur, head: cur } : undefined);
-            if (!s) return;
+            if (!s || !takes(s.anchor) || !takes(s.head)) return;
             e.preventDefault();
             open(span(s).lo, span(s).hi, true);
         } else if (e.key === "Escape" && sel()) {
@@ -458,6 +518,23 @@ function DiffViewContent(p: DiffProps) {
             setSel(undefined);
         }
     };
+    /** The comments' own box for a new one (DiffComments.box): its lines read as they are, while there's a draft. */
+    const ownBox = () =>
+        p.comments!.box!({
+            get lines() {
+                const d = draft();
+                return d ? linesIn(d.lo, d.hi) : [];
+            },
+            get label() {
+                const d = draft();
+                return d ? rangeLabel(d.lo, d.hi) : "";
+            },
+            initial: draftText,
+            autofocus: takeBoxFocus(),
+            onText: (text) => (draftText = text),
+            onCancel: () => closeDraft(true),
+            onDone: () => closeDraft(false),
+        });
     // Each row asks only whether something goes under it, and only the rows whose answer changed are told.
     const anchoredAt = createSelector(() => placed().at, (idx: number, at: ReadonlyMap<number, unknown>) => at.has(idx));
     const hasSlot = (idx: number) => anchoredAt(idx) || draftAt(idx);
@@ -465,13 +542,15 @@ function DiffViewContent(p: DiffProps) {
     const Slot = (s: { idx: number }) => (
         <div class="rv-after" data-slot>
             <For each={placed().at.get(s.idx) ?? []}>
-                {(x) => <CommentCard id={x.c.id} edits={edits} label={rangeLabel(x.lo, s.idx)} text={x.c.text} onEdit={(t) => p.comments!.edit(x.c.id, t)} onRemove={() => {
+                {(x) => p.comments!.card ? p.comments!.card(x.c, rangeLabel(x.lo, s.idx)) : <CommentCard id={x.c.id} edits={edits} label={rangeLabel(x.lo, s.idx)} text={x.c.text} onEdit={(t) => p.comments!.edit(x.c.id, t)} onRemove={() => {
                     setHovered(undefined);
                     p.comments!.remove(x.c.id);
                 }} onHover={(on) => setHovered(on ? { lo: x.lo, hi: s.idx } : undefined)} />}
             </For>
             <Show when={draftAt(s.idx)}>
-                <CommentBox label={rangeLabel(draft()!.lo, draft()!.hi)} initial={draftText} autofocus={takeBoxFocus()} onText={(text) => (draftText = text)} onSubmit={submit} onCancel={() => closeDraft(true)} />
+                {p.comments!.box
+                    ? untrack(ownBox)
+                    : <CommentBox label={rangeLabel(draft()!.lo, draft()!.hi)} initial={draftText} autofocus={takeBoxFocus()} onText={(text) => (draftText = text)} onSubmit={submit} onCancel={() => closeDraft(true)} />}
             </Show>
         </div>
     );
@@ -529,6 +608,17 @@ function DiffViewContent(p: DiffProps) {
     const samePin = (a?: [number, number], b?: [number, number]) => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1]);
     const [selectionPin, setSelectionPin] = createSignal<[number, number] | undefined>(undefined, { equals: samePin });
     const [focusPin, setFocusPin] = createSignal<number>();
+    /** The rows of the line being gone to (`spot`) and of its range's last; past where the diff is cut short, its last row, which the note is under. */
+    const spotPins = createMemo(() => {
+        const s = windowed ? p.spot : undefined;
+        if (!s) return [];
+        if (p.diff.truncated && spotPast()) return units().length ? [units().length - 1] : [];
+        const unit = (n: number) => {
+            const row = shown().find((r) => r.kind === "line" && (s.side === "old" ? r.line.t !== "add" && r.line.a === n : r.line.t !== "del" && r.line.b === n));
+            return row?.kind === "line" ? unitOfRow().get(row.idx) : undefined;
+        };
+        return [unit(s.line), s.end === undefined ? undefined : unit(s.end)].filter((u) => u !== undefined);
+    });
     const segments = createMemo(
         () => {
             if (!windowed) return undefined;
@@ -540,6 +630,7 @@ function DiffViewContent(p: DiffProps) {
             if (s) ranges.push(clampTo(...s));
             const f = focusPin();
             if (f !== undefined) ranges.push(clampTo(f, f));
+            for (const u of spotPins()) ranges.push([u, u]);
             const d = draft();
             const du = d && map.get(d.hi);
             if (du !== undefined) ranges.push([du, du]);
@@ -1014,7 +1105,7 @@ function DiffViewContent(p: DiffProps) {
                 </button>
             </Show>
             <Show when={p.diff.truncated && (expanded() || !p.maxLines || total() <= limit())}>
-                <div class="diff-note">The rest of this diff is too long to show here.</div>
+                <div class="diff-note" data-spot={spotPast() ? "" : undefined}>The rest of this diff is too long to show here.</div>
             </Show>
         </div>
     );

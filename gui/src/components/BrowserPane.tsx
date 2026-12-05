@@ -8,7 +8,7 @@ import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, awayMachine, connOn, reportError, rpcFor } from "../state/app";
 import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
-import { panelHold, settingsTab } from "../state/ui";
+import { covered, panelHold } from "../state/ui";
 import type { Follow } from "../lib/follow-box";
 import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
 import type { BrowserImageFrame } from "@shared/browser-wire";
@@ -152,7 +152,7 @@ function Pane(p: { handle: SessionHandle }) {
     // Watching: the server sizes the page to the pane and streams it while the pane shows.
 
     // Once the session is open on its machine again after a reconnect: watched before, it's refused there.
-    const watching = () => visible() && !settingsTab() && connOn(its) === "open" && (native() || connected()) && p.handle.ready();
+    const watching = () => visible() && !covered() && connOn(its) === "open" && (native() || connected()) && p.handle.ready();
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const watch = () => {
         if (native()) return;

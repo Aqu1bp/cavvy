@@ -15,6 +15,10 @@
 // and running tests; "question", "plan" and "todo" show those flows; the
 // demo skills show in the / and $ menus.
 //
+// The GitHub page (pull requests and issues) has sample data of its own, made in the window: add ?github=demo to the
+// link (before the #), as the line printed with --token has it. gui/src/lib/github-demo.ts says what's in it, and
+// which failures ?github=demo:<what> opens on (signed-out, no-gh, not-github, archived, offline, …).
+//
 // The Browser pane (side panel, Globe tab) needs a Chrome, Chromium, Edge or Brave on this machine, and shows:
 //   empty             open the tab in a session where nothing has opened a page yet
 //   agent driving     send "check the app in the browser" (a small site it serves; the click asks for approval)
@@ -108,7 +112,7 @@ const proc = Bun.spawn(["bun", "--no-env-file", `--config=${join(repo, "bunfig.t
     stdout: "inherit",
     stderr: "inherit",
 });
-process.stderr.write(`\n  demo project: ${project}\n  demo site:    ${site.url}  (for the Browser pane)\n  CAVVY_HOME: ${home}\n${arg("--token") ? `  fixed link:   http://127.0.0.1:${port}/#token=${arg("--token")}\n` : ""}\n`);
+process.stderr.write(`\n  demo project: ${project}\n  demo site:    ${site.url}  (for the Browser pane)\n  CAVVY_HOME: ${home}\n${arg("--token") ? `  fixed link:   http://127.0.0.1:${port}/#token=${arg("--token")}\n  with GitHub:  http://127.0.0.1:${port}/?github=demo#token=${arg("--token")}  (sample pull requests and issues)\n` : "  GitHub page:  add ?github=demo before the # of the link below, for sample pull requests and issues\n"}\n`);
 const stop = () => {
     proc.kill();
     demoRelease?.stop();

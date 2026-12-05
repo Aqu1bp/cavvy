@@ -320,6 +320,13 @@
     font-size: calc(12 * var(--sp));
 }
 
+/* Waiting for its lines: as tall as its placeholder was. A short box would bring the files after it into the view,
+   where they'd all ask for theirs at once, and then push each other away as theirs arrive. */
+.rf-wait:has(> .dim) {
+    align-items: flex-start;
+    min-height: var(--held, calc(var(--rows, 0) * 20 * var(--sp) + 8 * var(--sp)));
+}
+
 .rv .diff-scroll {
     max-height: none;
 }

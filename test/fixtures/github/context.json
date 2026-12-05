@@ -1,0 +1,24 @@
+{
+ "data": {
+  "viewer": {
+   "login": "octo"
+  },
+  "rateLimit": {
+   "remaining": 4876,
+   "resetAt": "2026-12-03T18:06:42Z",
+   "cost": 1
+  },
+  "r0": {
+   "nameWithOwner": "octo/sandbox",
+   "isFork": false,
+   "parent": null,
+   "isPrivate": true,
+   "isArchived": false,
+   "hasIssuesEnabled": true,
+   "viewerPermission": "ADMIN",
+   "defaultBranchRef": {
+    "name": "main"
+   }
+  }
+ }
+}

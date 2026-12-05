@@ -14,7 +14,7 @@ import { randomUUID } from "crypto";
 import { existsSync, readFileSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { dirname, isAbsolute, join, resolve } from "path";
-import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, Usage } from "../providers/types";
+import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, StreamEvent, Usage } from "../providers/types";
 import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from "./one-off";
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
@@ -33,6 +33,7 @@ import { CODEX_HOOK_EVENTS, CODEX_HOOK_SERVER, type CodexHookEvent, codexHookArg
 import { registerTools, type Registration, type ServerTool } from "../mcp/server";
 import { MONITOR_SERVER_TOOLS } from "../tools/monitor";
 import { servedBrowserTool } from "../tools/browser-tools";
+import { servedGithubTool } from "../tools/github-tools";
 import { servedSimulatorTool } from "../tools/simulator-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool } from "../tools/suggest-tools";
@@ -355,9 +356,14 @@ export class CodexBackend implements AgentBackendClient {
      * asking. Anything it asks for is refused. Codex takes no token limit
      * for a turn, so maxTokens is left to the model.
      */
-    async stream(req: ChatRequest): Promise<AssistantMessage> {
+    async stream(req: ChatRequest, onEvent?: (e: StreamEvent) => void): Promise<AssistantMessage> {
         const refused = oneOffRefusal(this.def.name, req);
         if (refused) throw refused;
+        // The answer's words as they come, only for a caller that asked; commentary (left out of the answer) isn't sent.
+        const send = req.streamOneOff ? onEvent : undefined;
+        // Stopped before it started: no CLI to run until its limit.
+        if (req.signal?.aborted) throw new ProviderError("Interrupted");
+        const commentary = new Set<string>();
         let threadId: string | undefined;
         let turnId: string | undefined;
         const said: string[] = [];
@@ -369,6 +375,8 @@ export class CodexBackend implements AgentBackendClient {
             homedir(),
             (method, p) => {
                 if (!threadId || p?.threadId !== threadId) return;
+                if (send && method === "item/started" && p.item?.type === "agentMessage" && p.item.phase === "commentary") commentary.add(String(p.item.id));
+                if (send && method === "item/agentMessage/delta" && typeof p.delta === "string" && p.delta && !commentary.has(String(p.itemId))) send({ type: "text", text: p.delta });
                 if (method === "item/completed" && p.item?.type === "agentMessage" && typeof p.item.text === "string") {
                     // The final answer if it says which it is; otherwise the last message.
                     if (p.item.phase === "final_answer") said.splice(0, said.length, p.item.text);
@@ -387,7 +395,7 @@ export class CodexBackend implements AgentBackendClient {
             void rpc.proc.kill();
         };
         req.signal?.addEventListener("abort", kill, { once: true });
-        const timer = setTimeout(() => (finish(new ProviderError(`${this.def.name} didn't answer in time`)), void rpc.proc.kill()), ONE_OFF_TIMEOUT_MS);
+        const timer = setTimeout(() => (finish(new ProviderError(`${this.def.name} didn't answer in time`)), void rpc.proc.kill()), req.oneOffTimeoutMs ?? ONE_OFF_TIMEOUT_MS);
         void rpc.done.then(() => finish(new ProviderError(`${this.def.name} exited without answering${cliMessage(rpc.proc.stderr()) ? `: ${cliMessage(rpc.proc.stderr())}` : ""}`)));
         try {
             await withTimeout(handshake(rpc), 30_000, "Codex didn't start (no answer to initialize)");
@@ -2024,10 +2032,10 @@ export class CodexTurn {
         return this.cliSession.permission({ ...req, hookDecision, hooksOnly: (this.turnMode ?? this.cliSession.mode()) === "bypassPermissions" });
     }
 
-    /** Cavvy's Monitor, browser, worktree and session tools run the hooks themselves, as Monitor, BashOutput, KillShell, BrowserAct, EnterWorktree or SendToSession: Codex's run would be a second one. */
+    /** Cavvy's Monitor, browser, worktree, session and GitHub tools run the hooks themselves, as Monitor, BashOutput, KillShell, BrowserAct, EnterWorktree or SendToSession: Codex's run would be a second one. */
     protected hooksItself(toolName: string): boolean {
         const server = this.t?.orchestrator?.name;
-        return (Boolean(server) && MONITOR_SERVER_TOOLS.some((t) => toolName === `mcp__${server}__${t}`)) || servedBrowserTool(server, toolName) || servedSimulatorTool(server, toolName) || servedWorktreeTool(server, toolName) || servedSessionTool(server, toolName) || servedSuggestTool(server, toolName);
+        return (Boolean(server) && MONITOR_SERVER_TOOLS.some((t) => toolName === `mcp__${server}__${t}`)) || servedBrowserTool(server, toolName) || servedSimulatorTool(server, toolName) || servedWorktreeTool(server, toolName) || servedSessionTool(server, toolName) || servedSuggestTool(server, toolName) || servedGithubTool(server, toolName);
     }
 
     /** PostToolUse or PostToolUseFailure for a main-thread item that ran; what they say reaches Codex while it works. */

@@ -45,7 +45,9 @@ import { now } from "../../lib/clock";
 import { app, handleFor, loadBlock, reportError, rpc } from "../../state/app";
 import { prefs } from "../../state/prefs";
 import { openAgents, openInEditor, openReview, stopBackground } from "../../state/actions";
-import { findReveal, setViewedImage } from "../../state/ui";
+import { openExternal } from "../../lib/platform";
+import { findReveal, setGithubPage, setViewedImage } from "../../state/ui";
+import { toolGithub, type ToolTarget } from "../../lib/tool-github";
 import { imagesReady, toolImage, toolThumb } from "../../state/images";
 import { CopyButton, Shine, Spinner } from "../ui/bits";
 import { AgentMark } from "../ui/AgentMark";
@@ -118,6 +120,7 @@ export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
             <Match when={kind().startsWith("Browser")}><Globe size={s()} /></Match>
             <Match when={kind().startsWith("Simulator")}><Smartphone size={s()} /></Match>
             <Match when={kind().startsWith("Theme")}><Layers size={s()} /></Match>
+            <Match when={/PullRequest|Issue|CheckLog|Review/.test(kind())}><GitPullRequestArrow size={s()} /></Match>
             <Match when={p.name === "Read"}><FileText size={s()} /></Match>
             <Match when={p.name === "Grep" || p.name === "Glob"}><Search size={s()} /></Match>
             <Match when={p.name === "LS"}><FolderTree size={s()} /></Match>
@@ -647,6 +650,12 @@ export function OpenFileButton(p: { path: string; line?: number }) {
     );
 }
 
+/** A call's pull request or issue, on the GitHub page: the session's folder's, the repository a link named. */
+function openOnGithub(to: ToolTarget, sessionId: string | undefined) {
+    const cwd = handleFor(sessionId)?.view.state.cwd;
+    setGithubPage({ kind: to.kind, number: to.number, ...(to.repo ? { repo: to.repo } : {}), ...(cwd ? { cwd, sessionId } : {}) });
+}
+
 /** One call, as a plain line; opens into its details. */
 /** `also`: the same call made again right after (sameInARow), counted in this row and opened with it. */
 type ToolRowProps = { tool: ToolBlock; activity?: boolean; detailsOnly?: boolean; also?: ToolBlock[] };
@@ -695,6 +704,7 @@ function ToolRowContent(p: ToolRowProps) {
     // Shown by find: its whole title, where the match may be past the cut.
     const found = () => findReveal()?.part === p.tool.id;
     const label = createMemo(() => toolLabel(p.tool));
+    const github = createMemo(() => toolGithub(p.tool));
     /** Running in the turn's activity: its verb has the light crossing it. */
     const shines = () => p.activity && isLive(p.tool) && p.tool.status !== "awaiting" && p.tool.status !== "queued";
     const all = () => [p.tool, ...(p.also ?? [])];
@@ -745,7 +755,22 @@ function ToolRowContent(p: ToolRowProps) {
                     </span>
                     {/* Spaces between the parts, as find counts them ("Read src/a.ts"); a flex row doesn't draw them. */}
                     <span class={shines() ? "tool-verb wverb shimmer" : p.activity && isLive(p.tool) ? "tool-verb wverb" : "tool-verb"} data-find-skip={isLive(p.tool) || undefined}>{p.activity && isLive(p.tool) ? runningVerb(p.tool) : label().verb}<Show when={shines()}><Shine text={runningVerb(p.tool)} /></Show></span>{!isLive(p.tool) && " "}
-                    <Show when={label().arg}>
+                    {/* A pull request or an issue: its title opens it here (the row around it still opens the call). One the
+                        call didn't name (the branch's own) is named by its number, which find doesn't count. */}
+                    <Show when={github()}>
+                        {(to) => (
+                            <button
+                                class={`${target()} tool-target-plain tool-link`}
+                                data-find-skip={skip() || !label().arg || undefined}
+                                title={`Open ${to().kind === "pr" ? "pull request" : "issue"} #${to().number}`}
+                                onClick={(e) => (e.stopPropagation(), openOnGithub(to(), folds.sessionId))}
+                                onKeyDown={(e) => e.stopPropagation()}
+                            >
+                                {label().arg ?? `#${to().number}`}
+                            </button>
+                        )}
+                    </Show>
+                    <Show when={!github() && label().arg}>
                         {(arg) => (
                             <Switch fallback={<span class={`${target()} tool-target-plain`} data-find-skip={skip()}>{arg()}</span>}>
                                 <Match when={targetKind(p.tool) === "path"}>
@@ -757,7 +782,7 @@ function ToolRowContent(p: ToolRowProps) {
                             </Switch>
                         )}
                     </Show>
-                    {!isLive(p.tool) && label().arg && " "}
+                    {!isLive(p.tool) && (label().arg || github()) && " "}
                     <Show when={p.also?.length}>
                         <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
                     </Show>
@@ -1488,6 +1513,7 @@ function ToolDetails(p: { tool: ToolBlock; openLink?: boolean }) {
 }
 
 function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
+    const folds = useContext(CardFoldsContext);
     const t = () => p.tool;
     const input = () => t().input ?? {};
     return (
@@ -1502,6 +1528,25 @@ function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
                     <button class="link-btn tool-open" data-find-skip onClick={() => void openInEditor(f().path, f().line)}>
                         <SquareArrowOutUpRight size={13} /> Open in editor
                     </button>
+                )}
+            </Show>
+            <Show when={toolKind(t().name) === "CreatePullRequest" && toolGithub(t())}>
+                {(to) => (
+                    <div>
+                        <button class="link-btn tool-open" data-find-skip onClick={() => openOnGithub(to(), folds.sessionId)}>
+                            Review
+                        </button>
+                        <Show when={to().url}>
+                            {(url) => (
+                                <>
+                                    {" · "}
+                                    <button class="link-btn tool-open" data-find-skip onClick={() => void openExternal(url())}>
+                                        Open
+                                    </button>
+                                </>
+                            )}
+                        </Show>
+                    </div>
                 )}
             </Show>
             <Switch

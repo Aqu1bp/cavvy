@@ -4,6 +4,7 @@ import { gitSnapshot, gitRoot } from "../util/git";
 import { formatMemory, loadMemory } from "./memory";
 import { SESSION_CONTEXT_HEADING, type ModelInfo } from "../providers/types";
 import { pickShell } from "../tools/bash";
+import { UNTRUSTED_NOTE } from "../util/untrusted";
 
 const CORE = `You are ${APP_TITLE}, an interactive command-line coding agent. You help the user with software engineering work in their terminal: fixing bugs, adding features, refactoring, explaining code, running commands and more. Use the instructions below and the tools available to you.
 
@@ -121,6 +122,13 @@ export function shellNotes(os: string, shell: string, which: (prog: string) => s
     if (/\/zsh$/.test(shell)) notes.push("zsh: an unquoted glob that matches nothing is an error, so quote patterns (`--include='*.ts'`); a pipeline's exit codes are in `$pipestatus`, not `$PIPESTATUS`.");
     return notes;
 }
+
+/**
+ * The GitHub tools' note, added to the prompt as sent (Agent.systemPrompt) where they are: in a folder with a
+ * github.com remote, decided when each request is made, as the tool list is.
+ */
+export const GITHUB_PROMPT = `# GitHub
+- Read, comment on, review, update and merge pull requests, and read, open, comment on and update issues, with the GitHub tools (GetPullRequest, ReviewPullRequest, MergePullRequest, GetIssue …) rather than gh in Bash. They act as the user's GitHub account, change only this folder's repositories, and ask the user first unless they've allowed it. Approve, request changes or merge only when the user asked you to. ${UNTRUSTED_NOTE}`;
 
 export async function buildSystemPrompt(o: SystemPromptOptions): Promise<string> {
     const parts = [o.replaceCore ?? CORE, environmentBlock(o.checkout?.project ?? o.cwd, o.model, Boolean(o.checkout))];

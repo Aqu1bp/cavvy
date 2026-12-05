@@ -355,7 +355,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                         log(`error in ${msg.method}: ${redact(err?.stack ?? String(e))}`);
                         o.problem?.(errorProblem(e, msg.method));
                     }
-                    reply = { id: msg.id, error: { message: redact(err?.message ?? String(e)), code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined } };
+                    reply = { id: msg.id, error: { message: redact(err?.message ?? String(e)), code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined, ...(e instanceof RpcError ? e.data : undefined) } };
                 }
                 if (!notification && ws.readyState === 1) {
                     ws.data.flushHeld?.();

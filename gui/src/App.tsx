@@ -17,20 +17,19 @@ const ThemeBackdrop = lazy(themeEvents);
 import { canStop } from "./lib/session-status";
 import { actionOf, setEnterSends } from "./state/keybindings";
 import { clampInspectorWidth, closesOnShrink, columnSteps, conversationLeast, docksInPlace, heldSizes, requestCloses, tracks, COLUMN_NARROW, COLUMN_SHORT, INSPECTOR_DEFAULT, INSPECTOR_MOVES, windowLayout } from "./lib/layout";
-import { asideFocused, besideReads, focusMoved, prune, restoreSplit, split } from "./state/split";
+import { asideFocused, besideReads, focusMoved, prune, restoreSplit, split, splitIds } from "./state/split";
 import { warmUp } from "./lib/highlight";
 import { warmMarkdown } from "./lib/markdown";
 import { frameDrag } from "./lib/drag";
 import { skipCovered } from "./lib/cover";
-import { Sidebar } from "./components/Sidebar";
-import { Header, RailButtons } from "./components/Header";
+import { preloadProjectMenu, Sidebar } from "./components/Sidebar";
+import { deleteOpen, Header, RailButtons } from "./components/Header";
 import { Panes } from "./components/Panes";
 import { AgentView } from "./components/Agents";
 import { ReviewRail, RightPanel } from "./components/RightPanel";
 import { preloadTerminal, TerminalPanel, terminalOpenedEarly } from "./components/TerminalPanel";
-import { openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalActions, terminalOpen, setTerminalOpen, mcpOpen, planDialog, rewindOpen, viewedImage, commitRequest, archiveRequest, folderPickerOpen, deletedOpen, gitDialog, gitModule, openGit } from "./state/ui";
+import { covered, githubPage, setGithubPage, uncover, openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalActions, terminalOpen, setTerminalOpen, mcpOpen, planDialog, rewindOpen, viewedImage, commitRequest, archiveRequest, folderPickerOpen, deletedOpen, gitDialog, gitModule, openGit } from "./state/ui";
 import { Home } from "./components/Home";
-import { CommandPalette } from "./components/CommandPalette";
 import { TrustDialog } from "./components/TrustDialog";
 import { RunSheet } from "./components/RunSheet";
 import { Mark, Spinner } from "./components/ui/bits";
@@ -324,6 +323,10 @@ function Reconnecting() {
 const settingsModule = () => import("./components/Settings");
 const SettingsNav = lazy(() => settingsModule().then((m) => ({ default: m.SettingsNav })));
 const SettingsPage = lazy(() => settingsModule().then((m) => ({ default: m.SettingsPage })));
+/** The GitHub page (pull requests and issues, components/github): a chunk of its own, fetched at idle like Settings. */
+const GitHubPage = lazy(() => import("./components/github/GitHubPage").then((m) => ({ default: m.GitHubPage })));
+/** The command palette: shown on its key, not with the window. */
+const CommandPalette = lazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 /** The diff reader: shown when a diff is opened, not with the window. */
 const reviewModule = () => import("./components/ReviewPane");
 const ReviewPane = lazy(() => reviewModule().then((m) => ({ default: m.ReviewPane })));
@@ -396,23 +399,41 @@ export function App() {
     onMount(() => {
         for (const on of tabMachines()) if (on !== (machine ?? "")) void machineLink(on).then((link) => addTerminalMachine(on, link), () => undefined);
     });
-    // Settings', the diff reader's and the terminal's chunks, once nothing more pressing is left to do after the window opened:
-    // there by the time either is first opened.
+    // The chunks of what opens later (Settings, the diff reader, the GitHub page, the palette, the dialogs), fetched
+    // once nothing more pressing is left to do after the window opened: there by the time each is first opened, so
+    // it's drawn in the frame that shows it, not one later. One at a time, each when the window is idle and no reply
+    // is streaming on screen: fetching and compiling a chunk takes frames, and the conversation glides on those while
+    // a reply streams. The terminal's goes first whatever is streaming: opened cold from the keyboard, what's typed
+    // next would go to the message box (TerminalPanel.tsx).
     onMount(() => {
-        const fetch = () => {
-            // Each lazy component's own preload: fetched by it, it's drawn in the same frame when first shown, not one later.
-            for (const c of [SettingsNav, SettingsPage, ReviewPane, McpDialog, PlanDialogs, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])]) void c.preload().catch(() => undefined);
-            void preloadTerminal().catch(() => undefined);
+        const left: (() => Promise<unknown>)[] = [() => preloadTerminal(), ...[CommandPalette, SettingsNav, SettingsPage, GitHubPage, ReviewPane, McpDialog, PlanDialogs, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])].map((c) => () => c.preload()), () => preloadProjectMenu()];
+        // The sessions on screen: both of a split, else the one shown (which trails the one picked while it opens).
+        const streaming = () => (splitIds()?.map(handleFor) ?? [stage() ?? handleFor(app.activeId)]).some((h) => h?.view.state.busy);
+        const idle = typeof requestIdleCallback === "function";
+        let waiting = 0;
+        let fetching = false;
+        let first = true;
+        let off = false;
+        const next = () => {
+            waiting = 0;
+            // A reply began meanwhile: taken up again when it's done (the effect below). Not the first, the terminal's.
+            if (off || (!first && untrack(streaming))) return;
+            first = false;
+            fetching = true;
+            void left.shift()!().catch(() => undefined).then(() => ((fetching = false), soon()));
         };
-        if (typeof requestIdleCallback === "function") {
-            const idle = requestIdleCallback(fetch, { timeout: 4000 });
-            onCleanup(() => cancelIdleCallback(idle));
-        } else {
-            const t = setTimeout(fetch, 2000);
-            onCleanup(() => clearTimeout(t));
-        }
+        const soon = () => {
+            if (off || waiting || fetching || !left.length || (!first && untrack(streaming))) return;
+            waiting = idle ? requestIdleCallback(next, { timeout: 4000 }) : (setTimeout(next, first ? 2000 : 50) as unknown as number);
+        };
+        createEffect(() => (streaming(), soon()));
+        onCleanup(() => {
+            off = true;
+            if (waiting) (idle ? cancelIdleCallback : clearTimeout)(waiting);
+        });
     });
     // Put in the first time each opens, and kept (to close as it closes).
+    const paletteShown = createMemo<boolean>((was) => was || paletteOpen(), false);
     const mcpShown = createMemo<boolean>((was) => was || Boolean(mcpOpen()), false);
     const planShown = createMemo<boolean>((was) => was || Boolean(planDialog()), false);
     const archiveShown = createMemo<boolean>((was) => was || Boolean(archiveRequest()), false);
@@ -519,7 +540,7 @@ export function App() {
         const run: Record<string, (e: KeyboardEvent) => boolean | void> = {
             "app:commandPalette": () => void setPaletteOpen(!paletteOpen()),
             "app:settings": () => void setSettingsTab(settingsTab() ? undefined : "general"),
-            "app:newSession": () => void (setSettingsTab(undefined), newSession(app.homeCwd)),
+            "app:newSession": () => void (uncover(), newSession(app.homeCwd)),
             "app:toggleSidebar": () => void toggleSidebar(),
             "app:togglePanel": () => void togglePanel(),
             // The pane opens where the title bar's Changes would: on the worktree the agent works in, if another. Over the
@@ -536,6 +557,9 @@ export function App() {
             "app:previousSession": () => void cycleSession(-1),
             "app:nextSession": () => void cycleSession(1),
             "app:switchBranch": () => void (!settingsTab() && openGit("openBranches")),
+            // The GitHub page, for the project of what's in front (it works out which: components/github/nav.ts).
+            "app:pullRequests": () => void setGithubPage({ kind: "pr" }),
+            "app:issues": () => void setGithubPage({ kind: "issue" }),
         };
         /** Those that work with a dialog open (nothing behind one changes otherwise: it may be about the session in view). */
         const overDialogs = new Set(["app:commandPalette", "app:settings"]);
@@ -610,12 +634,12 @@ export function App() {
     });
 
     // The inspector column shows the diff reader while a review is open, else the session's panel.
-    const reviewing = () => Boolean(review() && active() && !settingsTab());
+    const reviewing = () => Boolean(review() && active() && !covered());
     // Its column stays while a session opens (empty until it comes), rather than closing and opening again.
     // In a split it shows the focused session's views, a sub-agent's view in its pane or not.
     // In a split, the other session's diff reader holds it open and as wide (state/split.ts besideReads).
-    const heldOpen = () => Boolean(split() && besideReads() && !settingsTab());
-    const panelShown = () => Boolean((prefs.panel || heldOpen()) && (split() || (openingScreen() ? !app.opening?.error : stage())) && (split() || !agent()) && !settingsTab());
+    const heldOpen = () => Boolean(split() && besideReads() && !covered());
+    const panelShown = () => Boolean((prefs.panel || heldOpen()) && (split() || (openingScreen() ? !app.opening?.error : stage())) && (split() || !agent()) && !covered());
     const layout = () => shellLayout();
     const drawerOpen = () => layout().railMode === "overlay" && railOpen();
     // The drawer takes focus as it opens, so nothing behind it keeps it.
@@ -710,9 +734,18 @@ export function App() {
                                     <ErrorCards place="settings" />
                                 </Show>
                             </div>
+                            {/* The GitHub page, over the session as Settings is. Its keys, and leaving it for another session,
+                                are its own (components/github/GitHubPage.tsx): nothing of it is here but its place. */}
+                            <div class="settings-host github-host">
+                                <Show when={githubPage()}>
+                                    <RenderBoundary>
+                                        <GitHubPage rail={() => <RailButtons />} />
+                                    </RenderBoundary>
+                                </Show>
+                            </div>
                             {/* What the settings page covers stays mounted and laid out under it: coming back shows it
                                 as it was (scrolled where it was, nothing to build, lay out or fetch again). See lib/cover.ts. */}
-                            <div class="keep" data-covered={settingsTab() ? "" : undefined} aria-hidden={settingsTab() ? "true" : undefined} inert={holding() || undefined} onFocusIn={skipCovered}>
+                            <div class="keep" data-covered={covered() ? "" : undefined} aria-hidden={covered() ? "true" : undefined} inert={holding() || undefined} onFocusIn={skipCovered}>
                                 <RenderBoundary resetKey={() => `${app.activeId}:${agentFocus()}`}>
                                     <Switch
                                         fallback={
@@ -751,7 +784,7 @@ export function App() {
                                 </RenderBoundary>
                             </div>
                         </main>
-                        <div class="insp" data-covered={settingsTab() ? "" : undefined} aria-hidden={settingsTab() ? "true" : undefined} inert={holding() || undefined} onFocusIn={skipCovered} style={{ "--insp-w": `${layout().inspector.width}px`, "--insp-bottom": `${layout().inspector.bottom}px` }}>
+                        <div class="insp" data-covered={covered() ? "" : undefined} aria-hidden={covered() ? "true" : undefined} inert={holding() || undefined} onFocusIn={skipCovered} style={{ "--insp-w": `${layout().inspector.width}px`, "--insp-bottom": `${layout().inspector.bottom}px` }}>
                             <Show when={panelShown() && !reviewing() && !heldOpen() && layout().inspector.mode === "dock"}>
                                 <InspectorResizer />
                             </Show>
@@ -779,13 +812,13 @@ export function App() {
                             </Show>
                         </div>
                         <For each={terminalMachines()}>{(m) => (
-                            <RenderBoundary><TerminalPanel on={m.on} link={m.link} current={terminalOn() === m.on} showing={terminalShowing() === m.on} cwd={terminalOn() === m.on ? (active()?.view.state.cwd ?? app.homeCwd) : undefined} hidden={!!settingsTab()} /></RenderBoundary>
+                            <RenderBoundary><TerminalPanel on={m.on} link={m.link} current={terminalOn() === m.on} showing={terminalShowing() === m.on} cwd={terminalOn() === m.on ? (active()?.view.state.cwd ?? app.homeCwd) : undefined} hidden={covered()} /></RenderBoundary>
                         )}</For>
                     </div>
                 </div>
                 <LayoutKeeper panel={panelShown()} review={reviewing() || heldOpen()} />
             </Show>
-            <CommandPalette files={openFinder} />
+            <Show when={paletteShown()}><CommandPalette files={openFinder} remove={deleteOpen} /></Show>
             <Show when={rewindShown()}><RewindDialog /></Show>
             <Show when={mcpShown()}><McpDialog /></Show>
             <Show when={folderShown()}><FolderPicker /></Show>

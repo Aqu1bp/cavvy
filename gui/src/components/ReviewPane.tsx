@@ -10,7 +10,7 @@
 // committing, pushing and opening in the editor stay with the session's own folder. Only the files
 // near the view have their diff drawn (lib/review-stack.ts), so a 300-file view opens like one file.
 
-import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight, X } from "lucide-solid";
 import type { FileDiff, GitFileDiff, GitScope, SessionWorktreeInfo } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
@@ -29,7 +29,7 @@ import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
-import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows } from "../lib/review-stack";
+import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows, viewBefore } from "../lib/review-stack";
 import { viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-menu";
 import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
@@ -47,6 +47,8 @@ export { openFinder } from "./FileFinder";
 const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
 
 type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at" | "since" | "pieces" | "between">>;
+/** A file as the stack draws it: the session's diffs here, a pull request's in components/github/Files.tsx. */
+export type StackFile = Row;
 /** A file here: by its handle when its name was shown redacted (two can show the same name), else by name. */
 const key = (f: Row) => f.pathToken ?? f.path;
 
@@ -85,7 +87,7 @@ const KIND: Record<GitFileDiff["change"], string> = {
 const kindOf = (f: Row) => KIND[changeOf(f)] ?? KIND.modified;
 
 /** Side by side, or unified, at the panel's width. */
-function SplitToggle() {
+export function SplitToggle() {
     return (
         <div class="segmented segmented-sm rv-layout" role="radiogroup" aria-label="Diff layout">
             <button class="segmented-item" role="radio" aria-checked={!reviewSplit()} aria-label="Unified" title="Unified" onClick={() => setReviewSplit(false)}>
@@ -99,7 +101,7 @@ function SplitToggle() {
 }
 
 /** Lines that differ only in whitespace shown as changes (pressed), or as unchanged: remembered as a preference. */
-function WhitespaceToggle() {
+export function WhitespaceToggle() {
     const shown = () => !prefs.reviewIgnoreWhitespace;
     return (
         <button class="icon-btn" classList={{ active: shown() }} aria-pressed={shown()} aria-label="Show whitespace changes" title={shown() ? "Hide whitespace changes" : "Show whitespace changes"} onClick={() => setPrefs("reviewIgnoreWhitespace", shown())}>
@@ -375,7 +377,7 @@ function FilesMenu(p: { label: string; files: Row[]; more?: string; comments: (f
  * no longer), the header stuck at the top, and the scroll kept on what's in view when files above it change
  * height (a diff drawn at last, one put away). WebKit doesn't anchor the scroll itself.
  */
-function createStack() {
+export function createStack() {
     let root: HTMLElement | undefined;
     let list: HTMLElement | undefined;
     let near: IntersectionObserver | undefined;
@@ -409,6 +411,12 @@ function createStack() {
     const onScroll = () => {
         if (!frame) frame = requestAnimationFrame(markStuck);
     };
+    /** Where the view was at its last two scroll events, the later last (review-stack.ts viewBefore). */
+    let seen: [number, number] = [0, 0];
+    const scrolled = () => {
+        seen = [seen[1], root!.scrollTop];
+        onScroll();
+    };
     return {
         /** The scroller and the files' list, once both are in the page. */
         attach(scroller: HTMLElement, files: HTMLElement) {
@@ -427,19 +435,21 @@ function createStack() {
                     if (before !== undefined && before !== after) changes.push({ top: el.offsetTop, before, after });
                 }
                 if (changes.length && root) {
-                    const shift = anchorShift(changes.sort((a, b) => a.top - b.top), root.scrollTop);
-                    if (Math.abs(shift) >= 0.5) root.scrollTop += shift;
+                    const from = viewBefore(root.scrollTop, seen[1], seen[0], root.scrollHeight - root.clientHeight);
+                    const to = from + anchorShift(changes.sort((a, b) => a.top - b.top), from);
+                    if (Math.abs(to - root.scrollTop) >= 0.5) root.scrollTop = to;
+                    seen = [root.scrollTop, root.scrollTop];
                 }
                 onScroll();
             });
             for (const el of cards.keys()) observe(el);
-            root.addEventListener("scroll", onScroll, { passive: true });
+            root.addEventListener("scroll", scrolled, { passive: true });
         },
         detach() {
             near?.disconnect();
             far?.disconnect();
             sizes?.disconnect();
-            root?.removeEventListener("scroll", onScroll);
+            root?.removeEventListener("scroll", scrolled);
             cancelAnimationFrame(frame);
         },
         add(el: HTMLElement, k: string, hooks: { near: (v: boolean) => void; far: () => void }) {
@@ -468,11 +478,14 @@ function createStack() {
             if (!root) return;
             const still = prefs.motion === "instant" || matchMedia("(prefers-reduced-motion: reduce)").matches;
             const far = Math.abs(el.offsetTop - root.scrollTop) > 2 * root.clientHeight;
-            root.scrollTo({ top: el.offsetTop, behavior: smooth && !still && !far ? "smooth" : "auto" });
+            const glides = smooth && !still && !far;
+            root.scrollTo({ top: el.offsetTop, behavior: glides ? "smooth" : "auto" });
+            // (There at once: a file that changes height before the scroll event comes is placed against here.)
+            if (!glides) seen = [root.scrollTop, root.scrollTop];
         },
     };
 }
-type Stack = ReturnType<typeof createStack>;
+export type Stack = ReturnType<typeof createStack>;
 
 /** A selection with an end inside `el`. */
 const selectionIn = (el: Element) => {
@@ -485,14 +498,24 @@ const selectionIn = (el: Element) => {
  * its diff. The diff is drawn once the file nears the view, and put away when it's far and nothing's under
  * way in it (a comment being written, the focus, a selection); a box its last height stands in for it.
  */
-function FileCard(p: {
+export function FileCard(p: {
     k: string;
     file: Row;
+    /** More in its header, before its own buttons (a pull request's Viewed box). */
+    extra?: JSX.Element;
+    /** Over its diff, inside the fold (a pull request's comments on the file itself). */
+    above?: JSX.Element;
+    /** A note beside its name, in the colour of something to look at ("Changed since viewed"). */
+    mark?: string;
+    /** Only the diff's own lines take comments, not the hidden ones shown on request (GitHub takes none there). */
+    ownLinesOnly?: boolean;
     stack: Stack;
     closed: boolean;
     split: boolean;
     /** Fixed for the card's life: the session's own folder's diff takes comments. */
     comments?: DiffComments;
+    /** A line of its diff being gone to (and its range's last): drawn wherever the view is. */
+    spot?: { side: "old" | "new"; line: number; end?: number };
     count?: number;
     flash: number;
     onToggle: (all: boolean) => void;
@@ -582,6 +605,12 @@ function FileCard(p: {
     }), { defer: true }));
     const expanded = createMemo(() => expand(shown(), whole(), opened()));
     const drawnDiff = (): Row => (opened().size && whole() ? { ...shown(), hunks: expanded().hunks } : shown());
+    /** The diff's own lines, as objects: the hidden ones shown on request are others. */
+    const ownLines = createMemo(() => (p.ownLinesOnly ? new Set(shown().hunks.flatMap((h) => h.lines)) : undefined));
+    const given = untrack(() => p.comments);
+    const comments: DiffComments | undefined = given && untrack(() => p.ownLinesOnly)
+        ? { get list() { return given.list; }, add: given.add, edit: given.edit, remove: given.remove, place: given.place, card: given.card, box: given.box, resume: given.resume, allows: (l) => Boolean(ownLines()?.has(l)) && (given.allows?.(l) ?? true) }
+        : given;
     const openGap = async (at: number) => {
         let all = whole();
         if (!all) {
@@ -650,6 +679,9 @@ function FileCard(p: {
                         <span class="rv-file-note">{tag()}</span>
                     </Show>
                     <Show when={p.file.since}>{(since) => <span class="rv-file-note rv-file-since">{SINCE[since()]}</span>}</Show>
+                    <Show when={p.mark}>
+                        <span class="rv-file-note rv-file-since">{p.mark}</span>
+                    </Show>
                 </button>
                 <Show when={p.count}>
                     {(n) => (
@@ -661,6 +693,7 @@ function FileCard(p: {
                 </Show>
                 <Stat added={shown().added} removed={shown().removed} />
                 <span class="rv-file-actions">
+                    {p.extra}
                     <Show when={p.onView}>
                         <button class="icon-btn icon-btn-sm" title="View file" aria-label={`View ${p.file.path}`} onClick={() => p.onView!()}>
                             <FileText size={13} />
@@ -684,6 +717,7 @@ function FileCard(p: {
             <div class="rf-b">
                 <div class="rf-in" ref={body}>
                     <Show when={drawn()} fallback={<Show when={!p.closed}>{<div class="rf-ph" />}</Show>}>
+                        {p.above}
                         <Show
                             when={!shown().deferred}
                             fallback={
@@ -699,7 +733,7 @@ function FileCard(p: {
                         >
                             <Show
                                 when={pieces()}
-                                fallback={<DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />}
+                                fallback={<DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={comments} spot={p.spot} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />}
                             >
                                 <For each={pieces()}>
                                     {(piece) => (

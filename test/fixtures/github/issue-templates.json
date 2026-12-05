@@ -1,0 +1,31 @@
+{
+ "data": {
+  "rateLimit": {
+   "remaining": 4857,
+   "resetAt": "2026-12-03T18:06:42Z",
+   "cost": 1
+  },
+  "repository": {
+   "isBlankIssuesEnabled": true,
+   "issueTemplates": [
+    {
+     "name": "Feature request",
+     "about": "Suggest an idea",
+     "title": "[Feature] ",
+     "body": "**What problem does it solve?**\n\n**What would you like?**\n",
+     "filename": "feature.md",
+     "labels": {
+      "nodes": [
+       {
+        "name": "enhancement"
+       }
+      ]
+     },
+     "assignees": {
+      "nodes": []
+     }
+    }
+   ]
+  }
+ }
+}

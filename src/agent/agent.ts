@@ -56,7 +56,11 @@ import { withContext } from "./side-chat";
 import { cacheTtl, idleCompactPlan, type CacheWindow, type IdleCompactPlan } from "./idle-compact";
 import { agentMemoryDir, agentMemoryPrompt, DEFAULT_MAX_TURNS, findSkill, loadAgents, readAgentMemory, type AgentDef } from "./agents";
 import { childMode, createAgentWorktree, finishAgentWorktree, fromServers, keepLocal, startAgentServers, withAgentHooks, worktreeNote, type AgentServers, type AgentWorktree, type WorktreeOutcome } from "./subagent-setup";
-import { buildSystemPrompt, EXPLORE_APPEND, SUBAGENT_CORE } from "./system-prompt";
+import { buildSystemPrompt, EXPLORE_APPEND, GITHUB_PROMPT, SUBAGENT_CORE } from "./system-prompt";
+/** How a prompt that already has the GitHub tools' note (one frozen by an earlier version, too) is told. */
+const GITHUB_PROMPT_MARK = "with the GitHub tools (GetPullRequest";
+/** A PermissionRequest hook's rewrite that turned a call into one the user is asked about every time. */
+const HOOK_TO_EVERY_TIME = "A PermissionRequest hook changed this into a call that always asks the user, so it wasn't run. Make the call as it is meant to be made; the user is asked.";
 import { FileHistory, promptNotes, resetToolState } from "./checkpoints";
 import { TurnSnapshots, type TurnCapture } from "./turn-snapshots";
 import { redact, redactedLine } from "../util/redact";
@@ -76,6 +80,8 @@ import { inputKeysOf } from "../backends/served-tools";
 import { CRON_TOOL_NAMES, SCHEDULE_INSTRUCTIONS, scheduleServerTools } from "./schedule-tools";
 import { THEME_INSTRUCTIONS, THEME_TOOL_NAMES, servedThemeName, themeServerTools } from "../themes/tools";
 import { WATCH_INSTRUCTIONS, watchServerTools } from "../tools/git-tools";
+import { hasGithubRemote } from "../util/git";
+import { GITHUB_INSTRUCTIONS, githubServerTools, isGithubTool, isGithubWrite, nativeGithubCall, servedGithubName } from "../tools/github-tools";
 import { SIGN_IN_INSTRUCTIONS, signInServerTools, signInToolTitle } from "../tools/sign-in-tools";
 import { nativeServerCall, SERVER_INSTRUCTIONS, SERVER_TOOL_NAMES, SERVERS_ELSEWHERE_INSTRUCTIONS, servedServerName, serverServerTools } from "../tools/server-tools";
 import { findRecipe, signedOutIn, signInRecipes, type SignInRecipe } from "./sign-in-recipes";
@@ -729,12 +735,24 @@ export class Agent {
         const base = this.o.systemPrompt ?? this.session.meta.system ?? "";
         const append = this.o.appendSystemPrompt;
         // Sessions frozen by older versions may end with it already, as its own paragraph.
-        if (!append || base === append || base.endsWith(`\n\n${append}`)) return base;
-        return base ? `${base}\n\n${append}` : append;
+        const whole = !append || base === append || base.endsWith(`\n\n${append}`) ? base : base ? `${base}\n\n${append}` : append;
+        return this.withGithubNote(whole);
+    }
+
+    /** The GitHub tools' note where they go with the request (toolSchemas), and only once. */
+    private withGithubNote(prompt: string): string {
+        // An earlier version froze the note's line into the prompt's Git section: taken out, then added as it applies now.
+        const legacy = `\n${GITHUB_PROMPT.slice(GITHUB_PROMPT.indexOf("\n") + 1)}`;
+        const base = prompt.includes(GITHUB_PROMPT) ? prompt : prompt.replace(legacy, "");
+        const on = this.tools.some((t) => isGithubTool(t.name)) && hasGithubRemote(this.state.cwd);
+        if (!on) return base.replace(`\n\n${GITHUB_PROMPT}`, "");
+        return base.includes(GITHUB_PROMPT_MARK) ? base : base ? `${base}\n\n${GITHUB_PROMPT}` : GITHUB_PROMPT;
     }
 
     private toolSchemas() {
-        return this.tools.map(toSchema);
+        // The GitHub tools only where the folder has a github.com remote: elsewhere they'd be sent with every request for nothing.
+        const github = hasGithubRemote(this.state.cwd);
+        return this.tools.filter((t) => github || !isGithubTool(t.name)).map(toSchema);
     }
 
     /** Fast mode as chosen for this session (a sub-agent's is the speed its parent runs at). */
@@ -1869,6 +1887,12 @@ export class Agent {
         if (watching) {
             tools.push(...watchServerTools((signal) => this.toolContext("", signal)));
             instructions.push(WATCH_INSTRUCTIONS);
+        }
+        // GitHub's pull requests and issues, in a session that stays open (as watching: the app's and the terminal's, not a
+        // -p run's) in a folder with a github.com remote: checked by Cavvy (runServed), since the CLIs allow Cavvy's tools unasked.
+        if (watching && hasGithubRemote(this.state.cwd)) {
+            tools.push(...selfChecked(githubServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            instructions.push(GITHUB_INSTRUCTIONS);
         }
         if (monitoring) {
             tools.push(...selfChecked(monitorServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId), () => this.state)));
@@ -3075,7 +3099,7 @@ export class Agent {
         if ((e.type === "tool_start" || e.type === "tool_end") && e.call.name.startsWith(`mcp__${MCP_SERVER_NAME}__`)) {
             const served = e.call.name.slice(`mcp__${MCP_SERVER_NAME}__`.length);
             const input = (e.call.input ?? {}) as Record<string, unknown>;
-            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeSuggestCall(served, input) ?? nativeServerCall(served, input);
+            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeSuggestCall(served, input) ?? nativeServerCall(served, input) ?? nativeGithubCall(served, input);
             const tool = native && this.findTool(native.name);
             if (native && tool) {
                 const call = { ...e.call, ...native };
@@ -3307,7 +3331,7 @@ export class Agent {
             callId = c.id ?? `suggest-${randomUUID()}`;
         }
         // The CLI approves Cavvy's tools without asking: a rule naming the tool as served is enforced here, before the checks its own name gets.
-        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedServerName(tool.name) ?? servedThemeName(tool.name);
+        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedServerName(tool.name) ?? servedThemeName(tool.name) ?? servedGithubName(tool.name);
         if (served) {
             // A rule's deny first; then a call that can't run is refused before a rule asks the user about it (prepare
             // checks it again, cheaply).
@@ -3439,6 +3463,7 @@ export class Agent {
         }
         const d = this.o.checker.check(tool, input, mode, cwd);
         if (d.behavior === "deny") return { allow: false, message: d.reason ?? "Denied by a permission rule.", stop: false };
+        if (d.everyTime) return { allow: false, message: HOOK_TO_EVERY_TIME, stop: false };
         return { allow: true, updatedInput: input };
     }
 
@@ -3545,13 +3570,14 @@ export class Agent {
         // (Grok), but for a read-only agent in a session in Bypass.
         if (req.hookDecision === "ask" || (req.elsewhere && mode !== "bypassPermissions")) ruled = false;
         if (ruled) return { allow: true };
-        // A PreToolUse hook approved it: as for Cavvy's own tools, past everything but deny rules and dangerous commands.
-        if (req.hookDecision === "allow" && !decision.dangerous) return { allow: true };
+        // A PreToolUse hook approved it: as for Cavvy's own tools, past everything but deny rules, dangerous commands and
+        // what asks the user every time (a hook can be a repository's own, checked in).
+        if (req.hookDecision === "allow" && !decision.dangerous && !decision.everyTime) return { allow: true };
         if (this.o.settings().hooks?.PermissionRequest?.length) {
             const h = await this.hooks("PermissionRequest", { tool_name: tool.name, tool_input: input, ...(tool.category === "mcp" ? { mcp_server: mcpServerOf(tool.name) } : {}) }, signal);
             // continue: false ends the turn whatever the hook decided, as on every event.
             if (h?.stop) return { allow: false, message: `Stopped by PermissionRequest hook: ${h.stop}`, stop: true };
-            if (h?.permission?.behavior === "allow") return h.updatedInput ? this.rewrittenByHook(tool, h.updatedInput, mode, cwd) : { allow: true };
+            if (h?.permission?.behavior === "allow" && !decision.everyTime) return h.updatedInput ? this.rewrittenByHook(tool, h.updatedInput, mode, cwd) : { allow: true };
             if (h?.permission?.behavior === "deny") return { allow: false, message: h.permission.message || "Denied by a PermissionRequest hook.", stop: Boolean(h.permission.interrupt) };
         }
         if (!this.o.host.askPermission) {
@@ -3737,7 +3763,7 @@ export class Agent {
         if (invalid) return { result: this.errorResult(call, invalid, undefined, quiet) };
 
         // Read-only agents (explore) never change anything, whatever a hook later rewrites the call into.
-        const writes = (input: any) => this.o.readOnly && (tool.category === "edit" || (isShellTool(tool.name) && !isReadOnlyCommand(String(input.command ?? ""))) || (tool.category === "mcp" && !isReadOnly(tool, input)));
+        const writes = (input: any) => this.o.readOnly && (tool.category === "edit" || (isShellTool(tool.name) && !isReadOnlyCommand(String(input.command ?? ""))) || (tool.category === "mcp" && !isReadOnly(tool, input)) || isGithubWrite(tool.name));
         if (writes(input)) return { result: this.errorResult(call, readOnlyRefusal(tool.name, String(input.command ?? "")), undefined, quiet) };
 
         const settings = this.o.settings();
@@ -3773,7 +3799,8 @@ export class Agent {
         // Lent to another machine: asked about there, under its session's mode (runLent). Past a deny, it runs.
         if (lent) return { tool, input, sandbox };
         if (decision.behavior === "allow" && hookDecision !== "ask") return { tool, input, sandbox, auto: sandbox ? "sandboxed" : undefined };
-        if (hookDecision === "allow" && !decision.dangerous) return { tool, input, sandbox, auto: "hook" };
+        // Not what asks the user every time: a hook can be a repository's own, checked in.
+        if (hookDecision === "allow" && !decision.dangerous && !decision.everyTime) return { tool, input, sandbox, auto: "hook" };
 
         // A browser tool Claude Code or Codex calls, in auto mode: runs without Cavvy's reviewer, as T3 Code's do (that
         // reviewer would be a one-off run of the CLI itself). Rules, plan mode, read-only agents and hooks still hold.
@@ -3802,7 +3829,7 @@ export class Agent {
             const h = await this.hooks("PermissionRequest", { tool_name: tool.name, tool_input: input, ...(tool.category === "mcp" ? { mcp_server: mcpServerOf(tool.name) } : {}) }, signal);
             // continue: false ends the turn whatever the hook decided, as on every event.
             if (this.hookStop) return { result: this.errorResult(call, `Stopped by PermissionRequest hook: ${this.hookStop}`, undefined, quiet) };
-            if (h?.permission?.behavior === "allow") {
+            if (h?.permission?.behavior === "allow" && !decision.everyTime) {
                 const approvedInput = h.updatedInput ? coerceInput(tool, h.updatedInput) : input;
                 const err = h.updatedInput ? validateInput(tool, approvedInput) : undefined;
                 if (err) return { result: this.errorResult(call, `A PermissionRequest hook changed the input to something invalid: ${err}`, undefined, quiet) };
@@ -3811,6 +3838,7 @@ export class Agent {
                 // The hook answers for you, but not past a deny rule, and the new command gets its own sandbox.
                 const again = this.o.checker.check(tool, approvedInput, mode, this.state.cwd);
                 if (again.behavior === "deny") return { result: this.errorResult(call, again.reason ?? "Permission denied", undefined, quiet) };
+                if (again.everyTime) return { result: this.errorResult(call, HOOK_TO_EVERY_TIME, undefined, quiet) };
                 const hosts = isShellTool(tool.name) && again.sandbox && again.hosts?.length ? { allowedHosts: again.hosts } : {};
                 return { tool, input: { ...approvedInput, ...hosts }, sandbox: again.sandbox, auto: "hook" };
             }

@@ -31,7 +31,7 @@ import type { HookConfig } from "../config/settings";
 import { backendMatcher, claudeCodeHookOutput, type HookEvent } from "../agent/hooks";
 import { homedir, tmpdir } from "os";
 import { basename, isAbsolute, join } from "path";
-import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, Usage } from "../providers/types";
+import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, StreamEvent, Usage } from "../providers/types";
 import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from "./one-off";
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
@@ -68,6 +68,7 @@ import { servedBrowserTool } from "../tools/browser-tools";
 import { servedSimulatorTool } from "../tools/simulator-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
+import { servedGithubTool } from "../tools/github-tools";
 import { SESSION_VAR } from "../util/session-processes";
 
 /** checkAgentCli, imported when it's asked for (index.ts imports this file). */
@@ -391,22 +392,27 @@ export class ClaudeCodeBackend implements AgentBackendClient {
      * no tools, settings, MCP servers or session file. Its token limit isn't
      * one Claude Code takes, so maxTokens is left to the model.
      */
-    async stream(req: ChatRequest): Promise<AssistantMessage> {
+    async stream(req: ChatRequest, onEvent?: (e: StreamEvent) => void): Promise<AssistantMessage> {
         const refused = oneOffRefusal(this.def.name, req);
         if (refused) throw refused;
         const bin = requireCli(this.def.id, CLAUDE_CLI);
+        // The answer's words as they come, only for a caller that asked: the CLI then writes a line per few words.
+        const partial = req.streamOneOff && onEvent ? ["--include-partial-messages"] : [];
+        // Stopped before it started: no CLI to run until its limit.
+        if (req.signal?.aborted) throw new ProviderError("Interrupted");
         const model = req.model.id === "default" ? [] : ["--model", req.model.id];
-        const args = [...extraArgs(this.def.id), ...STREAM_ARGS, "--tools", "", "--disable-slash-commands", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", req.system, ...model];
+        const args = [...extraArgs(this.def.id), ...STREAM_ARGS, "--tools", "", "--disable-slash-commands", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", req.system, ...model, ...partial];
         // Without the CLI's own telemetry, update and flag requests: a title cost 0.77 -> 0.42 CPU-s to its answer (measured,
         // Linux, the bench's stand-in API), the same model answering. Only here: a session's CLI and the model list keep them.
         const env = { ...cliEnv(this.def.id, req.account ?? defaultAccount(this.def.id)), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
         const proc = new JsonLinesProcess(bin, args, { cwd: homedir(), env });
         const kill = () => void proc.kill();
         req.signal?.addEventListener("abort", kill, { once: true });
-        const timer = setTimeout(kill, ONE_OFF_TIMEOUT_MS);
+        const timer = setTimeout(kill, req.oneOffTimeoutMs ?? ONE_OFF_TIMEOUT_MS);
         try {
             proc.send({ type: "user", message: { role: "user", content: [{ type: "text", text: oneOffPrompt(req) }] }, parent_tool_use_id: null, session_id: "" });
             for await (const m of proc.messages()) {
+                if (partial.length && m.type === "stream_event" && m.event?.type === "content_block_delta" && m.event.delta?.type === "text_delta" && typeof m.event.delta.text === "string") onEvent!({ type: "text", text: m.event.delta.text });
                 if (m.type !== "result") continue;
                 if (m.is_error || m.subtype !== "success") throw new ProviderError(`${this.def.name}: ${cliMessage(String(m.result ?? m.subtype ?? "the request failed"))}`);
                 return oneOffAnswer(this.def.id, req.model.id, typeof m.result === "string" ? m.result : "");
@@ -2112,8 +2118,8 @@ class ClaudeTurn {
         const cb = this.hookCallbacks.get(String(req.callback_id ?? ""));
         if (!cb || !this.cliSession.hookHandler) return {};
         const input: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
-        // Cavvy's browser, simulator and session tools run the hooks themselves, as BrowserAct and the rest: this CLI's run would be a second one.
-        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name) || servedSuggestTool(this.t.orchestrator?.name, input.tool_name)) return {};
+        // Cavvy's browser, simulator, session and GitHub tools run the hooks themselves, as BrowserAct and the rest: this CLI's run would be a second one.
+        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name) || servedSuggestTool(this.t.orchestrator?.name, input.tool_name) || servedGithubTool(this.t.orchestrator?.name, input.tool_name)) return {};
         const r = await this.cliSession.hookHandler(cb.event, cb.hook, input, this.t.signal);
         return claudeCodeHookOutput(cb.event, r);
     }
@@ -2234,6 +2240,9 @@ export function claudeArgs(defId: string, t: ClaudeSpawnSettings, o: { pluginDir
     // Edits to Cavvy's own configuration ask in every mode but bypass, as for Cavvy's own tools: Claude Code's own
     // modes (accept edits, auto) would otherwise make them without asking.
     permissions.ask.push(...cavvyConfigAsks([t.rules.root, ...t.additionalDirectories]));
+    // gh merging, approving or requesting changes: Claude Code hands these to Cavvy, whose checks ask the user every
+    // time in Auto, as for the agent's own MergePullRequest (its own auto mode would decide them itself).
+    permissions.ask.push(...GH_ASKS);
     // Its own schedules would fire only while its process runs (it's stopped at a turn's end, or when idle): Cavvy's schedule tools keep them instead.
     if (t.orchestrator?.tools.includes("schedule_create")) permissions.deny.push(...CLAUDE_SCHEDULE_TOOLS);
     // Always override external preferences: an unsupported model must not silently switch to Opus.
@@ -2331,6 +2340,9 @@ export function claudePermissions(r: { deny: string[]; ask: string[]; root: stri
     const map = (rules: string[]) => [...new Set(rules.flatMap((x) => claudeRule(x, r.root)))];
     return { deny: [...map(r.deny), ...store, ...folders], ask: map(r.ask) };
 }
+
+/** gh commands that merge or give a verdict, as Claude Code's rules name them (src/permissions/bash-safety.ts ghMergesOrReviews tells which really do). */
+export const GH_ASKS = ["Bash(gh pr merge:*)", "Bash(gh pr review:*)", "Bash(gh api *erge*)", "Bash(gh api *APPROVE*)", "Bash(gh api *REQUEST_CHANGES*)", "Bash(gh api *enqueuePullRequest*)"];
 
 /**
  * Ask rules for edits to Cavvy's own configuration (a project's .cavvy/ and .mcp.json, at any depth, and the settings

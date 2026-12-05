@@ -713,6 +713,10 @@ span.tool-target {
     font-size: calc(13 * var(--sp));
 }
 
+.tool-link:hover {
+    text-decoration: underline;
+}
+
 .tool-times {
     flex: none;
     color: var(--text-3);

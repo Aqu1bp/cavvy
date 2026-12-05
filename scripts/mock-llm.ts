@@ -40,6 +40,9 @@
 //   "goaldemo"       runs the tests (for /goal); the goal check answers "not met" on its first check and
 //                    "met" after, or "impossible" when the goal says so
 //   "ship"           commits, opens a pull request and watches it (GitCommit, CreatePullRequest)
+//   "prdemo"         reads pull request #128, issue #52 and another repository's #7 (GetPullRequest, GetIssue): their
+//                    rows' titles open them on the GitHub page (with ?github=demo, its sample ones), the other
+//                    repository's on github.com
 //   (a wake)         answers a watched pull request's news: failed checks, comments, passing checks
 //   "handoff"        finds another session of this project (ListSessions) and asks it to run the tests (SendToSession);
 //                    "handoff long" sends a 24-line message
@@ -249,6 +252,10 @@ function scenario(prompt: string, toolRounds: number, lastResult: string): Step 
         if (/new comments?:/.test(p)) return { text: "A reviewer asked for a test of the rejected-assertion path. I'll add it and reply once it's pushed." };
         if (/passed/.test(p)) return { text: "All checks passed. The pull request is ready for your review." };
         return { text: "Noted." };
+    }
+    if (/\bprdemo\b/.test(p)) {
+        if (toolRounds === 0) return { text: "I'll read the pull request and the issue it closes.", calls: [{ name: "GetPullRequest", args: { pr: 128 } }, { name: "GetIssue", args: { issue: "#52" } }, { name: "GetPullRequest", args: { pr: "https://github.com/acme/widgets/pull/7" } }] };
+        return { text: "Both read." };
     }
     if (/\bship\b/.test(p) && !/\bgoaldemo\b/.test(p)) {
         const steps: Step[] = [

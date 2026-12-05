@@ -978,7 +978,23 @@ async function handle(m: any) {
                 log({ oneOffPrompt: p.input?.[0]?.text });
                 reply({ turn: { id: "turn-oneoff", status: "inProgress" } });
                 const fail = process.env.FAKE_ONEOFF_FAIL;
-                if (!fail) notify("item/completed", { threadId: "thr-oneoff", turnId: "turn-oneoff", item: { type: "agentMessage", id: "o-msg", text: process.env.FAKE_ONEOFF_ANSWER ?? '{"ok": true}', phase: "final_answer" } });
+                const answer = process.env.FAKE_ONEOFF_ANSWER ?? '{"ok": true}';
+                const at = { threadId: "thr-oneoff", turnId: "turn-oneoff" };
+                // FAKE_ONEOFF_COMMENTARY: a word of commentary first, which the answer leaves out.
+                if (!fail && process.env.FAKE_ONEOFF_COMMENTARY) {
+                    const item = { type: "agentMessage", id: "o-note", text: process.env.FAKE_ONEOFF_COMMENTARY, phase: "commentary" };
+                    notify("item/started", { ...at, item: { ...item, text: "" } });
+                    notify("item/agentMessage/delta", { ...at, itemId: "o-note", delta: item.text });
+                    notify("item/completed", { ...at, item });
+                }
+                // The answer's words as Codex streams them, in two pieces, then the message whole.
+                if (!fail) {
+                    notify("item/started", { ...at, item: { type: "agentMessage", id: "o-msg", text: "", phase: "final_answer" } });
+                    for (const delta of [answer.slice(0, answer.length >> 1), answer.slice(answer.length >> 1)]) notify("item/agentMessage/delta", { ...at, itemId: "o-msg", delta });
+                }
+                // FAKE_ONEOFF_DELAY_MS: the answer takes that long.
+                if (process.env.FAKE_ONEOFF_DELAY_MS) await Bun.sleep(Number(process.env.FAKE_ONEOFF_DELAY_MS));
+                if (!fail) notify("item/completed", { threadId: "thr-oneoff", turnId: "turn-oneoff", item: { type: "agentMessage", id: "o-msg", text: answer, phase: "final_answer" } });
                 notify("turn/completed", { threadId: "thr-oneoff", turn: { id: "turn-oneoff", status: fail ? "failed" : "completed", error: fail ? { message: fail } : null } });
                 break;
             }
