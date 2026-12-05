@@ -134,7 +134,9 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
         void activate(h.id, h.cwd);
     };
 
+    // Built while it's open: closed, nothing shows them (a session list's change would rebuild them for nothing).
     const entries = createMemo<Entry[]>(() => {
+        if (!paletteOpen()) return [];
         const out: Entry[] = [
             { id: "new", section: "Actions", label: "New session", kbd: shortcut("app:newSession"), run: () => newSession(app.homeCwd) },
             {
@@ -190,7 +192,8 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
         return out;
     });
 
-    const results = createMemo(() => {
+    const results = createMemo<Entry[]>(() => {
+        if (!paletteOpen()) return [];
         const query = q().trim();
         if (!query) {
             // Recent sessions first, then the actions.
@@ -235,7 +238,8 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
         return groupSections([...found, ...messages.slice(0, shown), ...more], SECTION_ORDER);
     });
 
-    createEffect(on(paletteOpen, (o) => o && (setQ(""), setSel(0))));
+    // Each opening starts empty; closed, an old query isn't searched again (a session deleted or restored).
+    createEffect(on(paletteOpen, (o) => (setQ(""), o && setSel(0))));
     createEffect(on(q, () => setAllMessages(false), { defer: true }));
     // A new query starts at the top. Otherwise (message hits arriving, a list
     // that shrinks) the selection stays on its entry, or as near as it can.
