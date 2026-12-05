@@ -54,10 +54,10 @@ export async function checkPaletteDelete(root: HTMLElement) {
             if (defer) return new Promise<SessionSearchResult>((resolve) => { pending.push(resolve); });
             return answer();
         }
-        if (method === "sessions.list") {
-            const rows = listed.filter((s) => s.archived === !!params.archived).slice(0, params.limit);
-            if (deferLists) return new Promise((resolve) => { pendingLists.push(() => resolve(rows)); });
-            return rows;
+        if (method === "sessions.lists") {
+            const lists = { sessions: listed.filter((s) => !s.archived).slice(0, params.limit), archived: listed.filter((s) => s.archived).slice(0, params.limit), seq: 0 };
+            if (deferLists) return new Promise((resolve) => { pendingLists.push(() => resolve(lists)); });
+            return lists;
         }
         if (method === "hello" || method === "settings.get") return {};
         if (["projects.recent", "providers.list", "models.list"].includes(method)) return [];
@@ -128,7 +128,7 @@ export async function checkPaletteDelete(root: HTMLElement) {
         listed = [summary(hits[0]!), summary(hits[1]!, true)];
         deferLists = true;
         const refresh = refreshSessions();
-        await until(() => pendingLists.length === 2);
+        await until(() => pendingLists.length === 1);
         send({ type: "sessions.remove", id: hits[0]!.id });
         for (const finish of pendingLists.splice(0)) finish();
         await refresh;
