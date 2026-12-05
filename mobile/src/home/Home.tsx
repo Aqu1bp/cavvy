@@ -21,7 +21,7 @@ import { Screen } from "../ui/Screen";
 import { T } from "../ui/Text";
 import { Tap } from "../ui/Tap";
 import { hairline, usePalette } from "../ui/theme";
-import { Archive, ChevronDown, ChevronRight, Laptop, Plus, Search, Server, Settings } from "../ui/icons";
+import { Archive, ChevronDown, Laptop, Plus, Search, Server, Settings } from "../ui/icons";
 import { markShown } from "../ui/perf";
 import { useToastFloor } from "../ui/Toast";
 import { useHomeRows } from "./data";
