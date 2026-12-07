@@ -2,7 +2,7 @@
 // USD per million tokens: [input, output, cacheRead, cacheWrite], then a long-prompt tier's
 // [threshold, input, output, cacheRead, cacheWrite] where there is one. null: the list has no rate.
 
-export const PRICES_UPDATED = "2026-11-29";
+export const PRICES_UPDATED = "2026-12-07";
 
 export const PRICES: Record<string, Record<string, (number | null)[]>> = {
     "anthropic": {
@@ -19,14 +19,11 @@ export const PRICES: Record<string, Record<string, (number | null)[]>> = {
         "claude-opus-4-8": [5,25,0.5,6.25],
         "claude-opus-5": [5,25,0.5,6.25],
         "claude-opus-5-5": [4,20,0.2,5],
-        "claude-sonnet-4-5": [3,15,0.3,3.75],
-        "claude-sonnet-4-5-20250929": [3,15,0.3,3.75],
         "claude-sonnet-4-6": [3,15,0.3,3.75],
         "claude-sonnet-5": [2,10,0.2,2.5],
         "claude-sonnet-5-5": [2,10,0.1,2.5],
     },
     "openai": {
-        "chatgpt-image-latest": [5,10,1.25,null],
         "gpt-4.1": [2,8,0.5,null],
         "gpt-4.1-mini": [0.4,1.6,0.1,null],
         "gpt-4o": [2.5,10,1.25,null],
@@ -47,9 +44,9 @@ export const PRICES: Record<string, Record<string, (number | null)[]>> = {
         "gpt-5.4-pro": [30,180,null,null,272000,60,270,null,null],
         "gpt-5.5": [5,30,0.5,null,272000,10,45,1,null],
         "gpt-5.5-pro": [30,180,null,null,272000,60,270,null,null],
-        "gpt-5.6": [4,20,0.4,5,272000,8,30,0.8,10],
+        "gpt-5.6": [5,30,0.5,6.25,272000,10,45,1,12.5],
         "gpt-5.6-luna": [0.2,1.2,0.02,0.25,272000,0.4,1.8,0.04,0.5],
-        "gpt-5.6-sol": [4,20,0.4,5,272000,8,30,0.8,10],
+        "gpt-5.6-sol": [5,30,0.5,6.25,272000,10,45,1,12.5],
         "gpt-5.6-terra": [2,12,0.2,2.5,272000,4,18,0.4,5],
         "gpt-6-astra": [10,50,1,12.5,272000,20,75,2,25],
         "gpt-6-astra-healthcare": [10,50,1,null,272000,20,75,2,null],
@@ -62,9 +59,8 @@ export const PRICES: Record<string, Record<string, (number | null)[]>> = {
         "gpt-6.2-astra-healthcare": [8,40,0.4,10,272000,16,60,0.8,20],
         "gpt-6.2-sol": [2,10,0.1,2.5,272000,4,15,0.2,5],
         "gpt-6.2-sol-healthcare": [2,10,0.1,2.5,272000,4,15,0.2,5],
-        "gpt-daybreak-blue-latest": [4,20,0.4,5,272000,8,30,0.8,10],
+        "gpt-daybreak-blue-latest": [5,30,0.5,6.25,272000,10,45,1,12.5],
         "gpt-daybreak-red-latest": [12.5,75,1.25,15.625],
-        "gpt-image-1.5": [5,10,1.25,null],
         "o3": [2,8,0.5,null],
         "o3-pro": [20,80,null,null],
         "text-embedding-3-large": [0.13,0,null,null],
@@ -78,7 +74,7 @@ export const PRICES: Record<string, Record<string, (number | null)[]>> = {
         "gemini-2.5-flash-image": [0.3,2.5,null,null],
         "gemini-2.5-flash-lite": [0.1,0.4,0.01,null],
         "gemini-2.5-flash-preview-tts": [0.5,10,null,null],
-        "gemini-2.5-pro": [1.25,10,0.125,null,200000,2.5,15,0.25,null],
+        "gemini-2.5-pro": [0.75,3.75,0.075,null],
         "gemini-2.5-pro-preview-tts": [1,20,null,null],
         "gemini-3-flash-preview": [0.5,3,0.05,null],
         "gemini-3-pro-image": [2,12,null,null],
@@ -95,8 +91,8 @@ export const PRICES: Record<string, Record<string, (number | null)[]>> = {
         "gemini-3.6-flash": [0.75,3.75,0.075,null],
         "gemini-3.7-flash": [0.75,3.75,0.075,null],
         "gemini-3.8-flash": [0.75,3.75,0.075,null],
-        "gemini-4-argon": [2,10,0.1,null],
-        "gemini-4-carbon": [2,10,0.1,null],
+        "gemini-4-argon": [4,20,0.2,null],
+        "gemini-4-carbon": [4,20,0.2,null],
         "gemini-4-hydrogen": [1.5,7.5,0.075,null],
         "gemini-4-neon": [3,15,0.15,null],
         "gemini-embedding-001": [0.15,0,null,null],
@@ -124,7 +120,6 @@ export const PRICES: Record<string, Record<string, (number | null)[]>> = {
         "codestral-2508": [0.3,0.9,0.03,null],
         "codestral-latest": [0.3,0.9,0.03,null],
         "deepseek-v4-1-flash-1017": [0.3,1.2,0.007,null],
-        "glm-5-2": [1.4,4.4,0.14,null],
         "magistral-medium-latest": [1.5,7.5,0.15,null],
         "ministral-14b-2512": [0.2,0.2,0.02,null],
         "ministral-14b-latest": [0.2,0.2,0.02,null],
@@ -140,10 +135,10 @@ export const PRICES: Record<string, Record<string, (number | null)[]>> = {
         "mistral-medium-latest": [1.5,7.5,0.15,null],
         "mistral-small-2603": [0.15,0.6,0.015,null],
         "mistral-small-latest": [0.15,0.6,0.015,null],
-        "voxtral-small-2507": [0.1,0.4,null,null],
-        "voxtral-small-latest": [0.1,0.4,null,null],
-        "zai-glm-5-2": [1.4,4.4,0.14,null],
+        "voxtral-small-2507": [0.1,0.3,null,null],
+        "voxtral-small-latest": [0.1,0.3,null,null],
         "zai-glm-5-3": [1.4,4.4,0.14,null],
         "zai-glm-5-3-flash": [0.15,0.5,0.03,null],
+        "zai-glm-5-4": [1.4,4.4,0.14,null],
     },
 };
