@@ -3,13 +3,13 @@ import { Readable } from "node:stream";
 import { signInHint } from "./sign-in-tools";
 import { signInRecipes } from "../agent/sign-in-recipes";
 import { appendFileSync, closeSync, constants, createReadStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "fs";
-import { basename, join, normalize } from "path";
+import { basename, join } from "path";
 import { gitBash, NEED_GIT_BASH, closeWindowsJob, spawnWindowsShell } from "../util/windows-shell";
 import { tmpdir } from "os";
 import type { BackgroundShell, Tool, ToolContext } from "./types";
 import { stripAnsi } from "../ui/ansi";
 import { redact, redactPrefix, knownSecrets, lineRedactor } from "../util/redact";
-import { truncateMiddle, isInside } from "../util/files";
+import { canonical, truncateMiddle, isInside } from "../util/files";
 import { childEnv } from "../util/env";
 import { blockedBySandbox, sandboxArgv, sandboxCacheEnv, sandboxHint, type Sandbox } from "../permissions/sandbox";
 import { parseHostRule, proxyEnv, refusedHint, startProxy, type CommandProxy, type HostRule } from "../permissions/proxy";
@@ -966,7 +966,7 @@ export function runShell(opts: RunOpts): Promise<RunResult> {
             try {
                 if (existsSync(cwdFile)) {
                     newCwd = readFileSync(cwdFile, "utf-8").trim() || undefined;
-                    if (newCwd && process.platform === "win32") newCwd = normalize(newCwd);
+                    if (newCwd && process.platform === "win32") newCwd = canonical(newCwd);
                     rmSync(cwdFile, { force: true });
                 }
             } catch {
@@ -994,7 +994,8 @@ export function cleanOutput(s: string): string {
 }
 
 function allowedRoots(ctx: ToolContext): string[] {
-    return [ctx.state.projectRoot, ...(ctx.settings.permissions?.additionalDirectories ?? [])];
+    const roots = [ctx.state.projectRoot, ...(ctx.settings.permissions?.additionalDirectories ?? [])];
+    return process.platform === "win32" ? roots.map((root) => canonical(root)) : roots;
 }
 
 let shellCounter = 0;

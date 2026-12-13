@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { childEnv, runShell } from "../src/tools/bash";
+import { BashTool, childEnv, runShell } from "../src/tools/bash";
 import { Terminals, type Owner } from "../src/server/terminals";
 import { deniedWithin, matchPath } from "../src/permissions/rules";
 import { PermissionChecker } from "../src/permissions/checker";
@@ -80,8 +80,13 @@ windows("Git Bash keeps a native working directory and the command's exit status
         mkdirSync(join(cwd, "a folder"));
         const result = await runShell({ cwd, env: childEnv(), command: "cd 'a folder' && echo here && false", timeoutMs: 5000, signal: new AbortController().signal });
         expect(result.output.trim()).toBe("here");
-        expect(result.newCwd).toBe(join(cwd, "a folder"));
+        // TEMP can name a folder by its 8.3 alias. Git Bash expands it.
+        const destination = realpathSync.native(join(cwd, "a folder"));
+        expect(result.newCwd).toBe(destination);
         expect(result.exitCode).toBe(1);
+        const state = { cwd, projectRoot: cwd, shells: new Map() };
+        await BashTool.run({ command: "cd 'a folder'" }, { state, settings: {}, signal: new AbortController().signal } as any);
+        expect(state.cwd).toBe(destination);
     } finally {
         rmSync(cwd, { recursive: true, force: true });
     }

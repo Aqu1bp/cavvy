@@ -21,7 +21,8 @@ export function expandPath(p: string, cwd: string): string {
  */
 export function canonical(p: string, hops = 0): string {
     try {
-        return realpathSync(p);
+        // Windows' native lookup also expands short (8.3) directory names.
+        return process.platform === "win32" ? realpathSync.native(p) : realpathSync(p);
     } catch {
         if (hops < 40) {
             try {
