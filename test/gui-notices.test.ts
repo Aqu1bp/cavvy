@@ -54,6 +54,7 @@ test("find reads a notice as it's drawn: a switch's line, a pill's title then it
     const sw = n({ account: { provider: "codex", cli: "Codex", name: "Second", how: "handoff", stopped: [{ label: "bun test ./test/a.test.ts" }] } });
     expect(switchLine(sw)).toBe("Codex · Second new thread\nStopped: bun test ./test/a.test.ts");
     expect(noticeReads(sw, NOW)).toBe(switchLine(sw));
+    expect(noticeReads(n({ text: "Blue", answeredQuestion: "Which color?" }), NOW)).toBe("You chose Blue\nWhich color?");
     expect(noticeReads(n({ account: { provider: "codex", cli: "Codex", name: "Second", how: "native", stopped: [{ label: "a" }, { label: "b" }] } }), NOW)).toBe("Codex · Second resumed\n2 tasks stopped");
     expect(noticeReads(n({ level: "warn", title: "Title", text: "Body with `x`." }), NOW)).toBe("Title\nBody with x.");
     expect(noticeReads(n({ text: "2 tasks stopped", stopped: { provider: "claude-code", cli: "Claude Code", tasks: [{ label: "a" }, { label: "b" }] } }), NOW)).toBe("2 tasks stopped");

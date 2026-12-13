@@ -110,6 +110,7 @@ export function switchLine(b: NoticeBlock): string {
 
 /** A notice as it reads on the page, everything folded under it included (find.ts counts matches in this). */
 export function noticeReads(b: NoticeBlock, now: number): string {
+    if (b.answeredQuestion) return `You chose ${b.text}\n${b.answeredQuestion}`;
     switch (noticeKind(b)) {
         case "switch":
             return switchLine(b);

@@ -169,7 +169,7 @@ function toolState(t: ToolBlock, where: Where): LiveLineState {
  */
 export function liveLine(o: LiveInput): LiveLineState | undefined {
     const pending = o.interactions[0];
-    if (pending) {
+    if (pending && !(pending.kind === "question" && pending.nonblocking)) {
         const w = waitLabel(pending, o);
         // Timed from when it was asked, not from when the session was opened.
         return { key: `wait:${pending.id}`, kind: "wait", ...w, since: pending.since };

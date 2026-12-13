@@ -251,6 +251,8 @@ export interface NoticeBlock extends NoticeData {
  * optional: a notice from before these (a plain string) is an info line, a warning or an error by its level.
  */
 export interface NoticeData {
+    /** An answer given while the agent worked. The notice text is the answer. */
+    answeredQuestion?: string;
     /** What the notice shows, where it isn't the message as said (a titled warning's body; Codex's words, without "Codex: "). */
     text?: string;
     /** The agent CLI that said it ("claude-code", "codex"): its logo is the icon, in place of a "Codex:" prefix. */
@@ -511,6 +513,8 @@ export interface PermissionInteraction {
 }
 
 export interface QuestionInteraction {
+    /** The agent is still working and can take the answer as it goes. */
+    nonblocking?: boolean;
     kind: "question";
     id: string;
     toolId?: string;

@@ -970,7 +970,7 @@ function TurnViewContent(p: TurnViewProps) {
                         </Show>
                     </Show>
                     <Show when={live()}>
-                        <LiveLine state={line()} stop />
+                        <LiveLine state={line()} />
                     </Show>
                 </div>
             </Show>

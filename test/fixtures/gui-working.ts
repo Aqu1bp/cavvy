@@ -97,6 +97,7 @@ try {
     const body = () => all(root).filter((n) => hasClass(n, "cmd-body") || hasClass(n, "live-out"));
     assert.equal(body().length, 0, "a running command shows no output box until it's opened");
     const stack = () => all(lines()[0]!).find((n) => hasClass(n, "live-stack"))!;
+    assert.ok(!text(stack()).includes("Esc"), "the live line leaves the stop shortcut to the composer");
     assert.equal(stack().props.role, "button", "a running command's line is a button");
     assert.equal(stack().props["aria-expanded"], false);
     stack().props.onClick();

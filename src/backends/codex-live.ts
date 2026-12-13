@@ -308,6 +308,12 @@ export class CodexLiveConnection extends CodexTurn {
         if (open) open.processId = item.processId;
     }
 
+    protected override askAsync(item: any, turn?: string): boolean {
+        // A background turn has no active composer. Keep its message with its own output.
+        if (!this.liveRun || (turn && !this.liveRun.turns.has(turn) && !this.starting)) return false;
+        return super.askAsync(item, turn);
+    }
+
     protected override onItemCompleted(item: any, turn: string | undefined, sub?: SubAgent) {
         const term = sub ? undefined : this.terminals.get(String(item?.id ?? ""));
         if (term) return this.terminalEnded(term, item);
@@ -617,6 +623,7 @@ export class CodexLiveConnection extends CodexTurn {
     /** After one of the run's Codex turns: what the next one sends, or undefined when the run is over. */
     async nextSegment(run: LiveRun, r: LiveTurnResult): Promise<Segment | undefined> {
         this.turnId = undefined;
+        if (this.questions.size && r.reason === "done" && !this.aborted && !run.aborted) await this.finishQuestions();
         // A command's PostToolUse hooks finish before the turn does (Codex can end it right after the command).
         if (this.hookRuns.size) await Promise.allSettled([...this.hookRuns]);
         this.adopted = false;
@@ -685,6 +692,7 @@ export class CodexLiveConnection extends CodexTurn {
     /** The run is over: what it left goes to the next (messages it never sent), and finished commands may start a turn now. */
     async detach(run: LiveRun) {
         if (this.liveRun !== run) return;
+        this.clearQuestions();
         run.stopSteering?.();
         if (run.onAbort) run.t.signal.removeEventListener("abort", run.onAbort);
         const alive = !this.rpc.closed;

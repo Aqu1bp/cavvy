@@ -2813,7 +2813,7 @@ export class Runtime {
                 },
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
-                    askQuestion: (q, options, multi) => this.askQuestion(q, options, multi),
+                    askQuestion: (q, options, multi, work) => this.askQuestion(q, options, multi, work),
                     askQuestionAttaching: (q, options, multi, as) => this.askQuestionAttaching(q, options, multi, as),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),
@@ -4001,7 +4001,7 @@ export class Runtime {
                 ...(attach ? { attach } : {}),
             });
             this.setState({ interactions: [...this.pendingList()] });
-            this.setStatus("waiting");
+            if (!(interaction.kind === "question" && interaction.nonblocking)) this.setStatus("waiting");
             if (interaction.kind === "secret") return this.engine.notify(this, "question", `Asks you for ${interaction.name}`);
             if (interaction.kind === "signin") return this.engine.notify(this, "question", signInAsks(interaction));
             if (interaction.kind === "confirm") return this.engine.notify(this, "question", `${interaction.title}?`);
@@ -4017,7 +4017,9 @@ export class Runtime {
     }
 
     private pendingList(): Interaction[] {
-        return [...this.pending.values()].map((p) => p.interaction);
+        // A request that blocks the agent (especially an approval) comes first.
+        const later = (i: Interaction) => Number(i.kind === "question" && i.nonblocking);
+        return [...this.pending.values()].map((p) => p.interaction).sort((a, b) => later(a) - later(b));
     }
 
     respond(interactionId: string, r: InteractionResponse) {
@@ -4060,7 +4062,8 @@ export class Runtime {
         if (!p) return;
         this.pending.delete(id);
         this.setState({ interactions: this.pendingList() });
-        if (!this.pending.size) this.setStatus(this.busy ? "running" : "idle");
+        const first = this.view.state.interactions[0];
+        if (!first || (first.kind === "question" && first.nonblocking)) this.setStatus(this.busy ? "running" : "idle");
         else this.engine.sessionChanged(this);
         p.resolve(r, attached);
         // A question answered between turns (a plan handed off, say) may leave it idle.
@@ -4254,21 +4257,31 @@ export class Runtime {
         };
     }
 
-    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined> {
-        const r = await this.askQuestionAttaching(question, options, multi);
+    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, work?: AbortSignal): Promise<string[] | undefined> {
+        const r = await this.askQuestionAttaching(question, options, multi, undefined, work);
         return r?.answers.length ? r.answers : undefined;
     }
 
     /** `as`: what's attached to the answer comes with it, so; without it, nothing can be. */
-    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, as?: AnswerAttach): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
-        const toolId = this.runningTool("AskUserQuestion");
+    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, as?: AnswerAttach, work?: AbortSignal): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
+        const id = this.newId();
+        const waiting = () => {
+            const p = this.pending.get(id);
+            if (p?.interaction.kind !== "question") return;
+            p.interaction = { ...p.interaction, nonblocking: false };
+            this.setState({ interactions: this.pendingList() });
+            this.setStatus("waiting");
+        };
+        work?.addEventListener("abort", waiting, { once: true });
+        const toolId = work ? undefined : this.runningTool("AskUserQuestion");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         let attached: AttachedPart[] = [];
         const r = await this.interact(
-            { kind: "question", id: this.newId(), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(as ? { attach: true } : {}) },
+            { kind: "question", id, ...(work && !work.aborted ? { nonblocking: true } : {}), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(as ? { attach: true } : {}) },
             as,
             (parts) => (attached = parts),
         );
+        work?.removeEventListener("abort", waiting);
         if (toolId) this.patchBlock(toolId, { status: "running" });
         const answers = r?.kind === "question" && Array.isArray(r.answers) ? r.answers.filter((a): a is string => typeof a === "string") : [];
         return answers.length || attached.length ? { answers, attached } : undefined;

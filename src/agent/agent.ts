@@ -2554,7 +2554,9 @@ export class Agent {
                 if (!this.disposed) this.o.host.wake?.(w);
             },
         };
+        const ask = this.o.host.ui.askQuestion;
         const sink: TurnSink = {
+            askWhileWorking: ask && ((q, work) => ask(q.question, q.options, false, work)),
             emit: (e) => this.emitFromBackend(e),
             onQueued: (listener) => {
                 this.queueListeners.add(listener);

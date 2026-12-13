@@ -9,6 +9,7 @@ const line = (o: Partial<LiveInput>) => liveLine({ blocks: [], interactions: [],
 
 test("a request waiting on the user comes first, in its own words", () => {
     const blocks = [tool({ status: "running" })];
+    expect(line({ blocks, interactions: [{ kind: "question", id: "q", nonblocking: true } as any] })).toEqual(line({ blocks }));
     expect(line({ blocks, interactions: [{ kind: "question", id: "q" } as any] })).toMatchObject({ kind: "wait", label: "Waiting for your answer", key: "wait:q" });
     expect(line({ blocks, interactions: [{ kind: "plan", id: "p" } as any] })).toMatchObject({ label: "Waiting for plan review" });
     expect(line({ interactions: [{ kind: "permission", id: "a", title: "Bash", command: "rm -rf build\necho done" } as any] })).toMatchObject({ label: "Waiting for approval", detail: "rm -rf build", mono: true });

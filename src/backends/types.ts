@@ -237,6 +237,8 @@ export interface SessionHost {
 
 /** Where one turn's events go, and what the turn takes in while it runs (messages to steer with). */
 export interface TurnSink {
+    /** Ask alongside the turn. When the work ends, the question alone is waiting. */
+    askWhileWorking?(question: BackendQuestion, whileWorking: AbortSignal): Promise<string[] | undefined>;
     emit(e: AgentEvent): void;
     /** Messages the user typed while the backend was working. If any are drained,
      * consume and record preceding output before recording the queued prompt. `live`: whether the
