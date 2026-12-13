@@ -2,7 +2,7 @@
 // the terminal's side of servers. What they do is in the modules beside this
 // one, which the GUI server uses too; here are only the words and the prompts.
 
-import { powershell, windowsHost } from "./windows";
+import { powershell, windowsHost, windowsRequest } from "./windows";
 import { randomBytes } from "crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -825,7 +825,7 @@ exit $LASTEXITCODE`, [build, folder, ...forwarded]) : `env ${["CAVVY_NO_KEYCHAIN
         // Asked first without the terminal, so a server that can't be reached, or has no build yet, is said in plain
         // words; and what earlier runs from here left running there is ended, so their sessions can be continued.
         const asked = await withTrust(e, (entry) => entry.windows
-            ? ssh(entry, powershell(`if (![IO.File]::Exists("$b/$($a[0])/cavvy.exe")) { exit ${NO_BUILD} }`, [build]))
+            ? windowsRequest(entry, `if (![IO.File]::Exists("$b/$($a[0])/cavvy.exe")) { finish ${NO_BUILD} }; finish 0`, [build])
             : endLeftovers(entry, build, machine), { saved: true, onTrusted: (entry) => (e = entry) });
         if (e.windows && asked.value.code !== 0 && asked.value.code !== NO_BUILD) throw new ServerError(`Could not check the Windows build on ${e.name}.`);
         if (asked.value.code === NO_BUILD) {

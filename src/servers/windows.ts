@@ -1,7 +1,7 @@
 // Windows OpenSSH can start either cmd.exe or PowerShell. Send neither of
 // them shell syntax, even for a path, machine label or forwarded argument.
 import { ServerError, type ServerEntry } from "./store";
-import { ssh } from "./ssh";
+import { ssh, type SshRunOptions } from "./ssh";
 
 const prelude = String.raw`
 $ErrorActionPreference='Stop'
@@ -33,6 +33,23 @@ ${script}
     const command = "powershell.exe -NoLogo -NoProfile -EncodedCommand " + Buffer.from(code, "utf16le").toString("base64");
     if (command.length > 8100) throw new ServerError("That command is too long for Windows SSH.");
     return command;
+}
+
+// A PowerShell login shell can turn any nonzero exit of powershell.exe
+// into 1. Carry the exact result in the reply for non-interactive commands.
+// A truncated script or an empty reply must never count as success.
+export async function windowsRequest(e: ServerEntry, script: string, words: string[], options: SshRunOptions = {}) {
+    const command = powershell(`
+function finish([int]$code) {
+    [Console]::WriteLine("cavvy-result=$code")
+    exit 0
+}
+${script}`, words);
+    const r = await ssh(e, command, options);
+    if (r.code !== 0) return r;
+    const result = /^cavvy-result=([0-9]{1,3})\r?$/m.exec(r.stdout);
+    if (!result) throw new ServerError(`Windows didn't report the result on ${e.name}.`);
+    return { ...r, code: Number(result[1]), stdout: r.stdout.replace(result[0], "") };
 }
 
 export const WINDOWS_PROBE = `
@@ -80,16 +97,17 @@ export const WINDOWS_RECEIVE = `${unpack}
     $sha=[Security.Cryptography.SHA256]::Create()
     try { $hash=[BitConverter]::ToString($sha.ComputeHash($file)).Replace('-','') }
     finally { $file.Dispose(); $sha.Dispose() }
-    if ($hash -ne $a[1]) { [Console]::Error.WriteLine('checksum mismatch'); exit 41 }
+    if ($hash -ne $a[1]) { [Console]::Error.WriteLine('checksum mismatch'); finish 41 }
     $version=& $exe host version
-    if ($LASTEXITCODE -or ($version | ConvertFrom-Json).build -cne $id) { exit 42 }
+    if ($LASTEXITCODE -or ($version | ConvertFrom-Json).build -cne $id) { finish 42 }
     [void][IO.Directory]::CreateDirectory($b)
     if (![IO.Directory]::Exists("$b/$id")) { [IO.Directory]::Move($tmp,"$b/$id") }
     elseif ([IO.Directory]::Exists("$tmp/gui") -and ![IO.Directory]::Exists("$b/$id/gui")) {
         # A running .exe cannot be replaced. Only the missing GUI needs to move.
         [IO.Directory]::Move("$tmp/gui","$b/$id/gui")
     }
-${clean}`;
+${clean}
+finish 0`;
 
 export const WINDOWS_COPY = `${unpack}
     foreach ($f in [IO.Directory]::GetFiles($tmp,'*','AllDirectories')) {
@@ -100,7 +118,8 @@ export const WINDOWS_COPY = `${unpack}
         [IO.File]::Move($f,$to)
         "copied=$rel"
     }
-${clean}`;
+${clean}
+finish 0`;
 
 export function windowsHost(words: string[]): string {
     return powershell(`if (!$cur) { exit 46 }
@@ -144,14 +163,14 @@ function stopBuild {
 `;
 
 const operations = {
-    status: `$s=& $bin host status; $rc=$LASTEXITCODE; "status=$s"; exit $rc`,
+    status: `$s=& $bin host status; $rc=$LASTEXITCODE; "status=$s"; finish $rc`,
     check: `$s=& $bin host check
 $rc=$LASTEXITCODE
 if ($rc -or !$s) { throw "Cavvy could not report its tools (exit $rc)." }
 [Console]::WriteLine("check=$s")
-exit 0`,
-    previous: `$prev=readBuild previous; if (!$prev -or $prev -eq $cur) { exit 49 }; "previous=$prev"`,
-    revoke: `& $bin host revoke --machine $a[0] --client $a[1]; exit $LASTEXITCODE`,
+finish 0`,
+    previous: `$prev=readBuild previous; if (!$prev -or $prev -eq $cur) { finish 49 }; "previous=$prev"`,
+    revoke: `& $bin host revoke --machine $a[0] --client $a[1]; finish $LASTEXITCODE`,
     stop: `${start}
 stopBuild
 [IO.File]::WriteAllText("$d/stopped",'')
@@ -160,26 +179,26 @@ stopBuild
     pair: `${start}
 & $bin host status | Out-Null
 if ($LASTEXITCODE -eq 3) {
-    if ($a[2] -eq 'resume' -and [IO.File]::Exists("$d/stopped")) { exit 47 }
+    if ($a[2] -eq 'resume' -and [IO.File]::Exists("$d/stopped")) { finish 47 }
     [IO.File]::Delete("$d/stopped")
     startBuild $cur | Out-Null
 }
 $p=& $bin host pair --machine $a[0] --label $a[1] --client $a[3]
 $rc=$LASTEXITCODE
 "pair=$p"
-exit $rc
+finish $rc
 `,
     apply: `${start}
 $id=$a[0]
-if (![IO.File]::Exists("$b/$id/cavvy.exe")) { exit 43 }
+if (![IO.File]::Exists("$b/$id/cavvy.exe")) { finish 43 }
 stopBuild
 [IO.File]::Delete("$d/stopped")
 try {
     $s=startBuild $id
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
-    if (!$cur -or $cur -eq $id) { exit 45 }
-    try { $s=startBuild $cur; "status=$s"; exit 44 } catch { exit 45 }
+    if (!$cur -or $cur -eq $id) { finish 45 }
+    try { $s=startBuild $cur; "status=$s"; finish 44 } catch { finish 45 }
 }
 if ($cur -and $cur -ne $id) { [IO.File]::WriteAllText("$d/previous",$cur) }
 [IO.File]::WriteAllText("$d/current",$id)
@@ -199,12 +218,13 @@ foreach ($dir in Get-ChildItem -LiteralPath $b -Directory) {
 export function windowsService(e: ServerEntry, op: keyof typeof operations, words: string[], options: { timeoutMs: number; signal?: AbortSignal }) {
     const locked = ["apply", "pair", "stop"].includes(op);
     const script = `
-${locked ? `try { $lock=[IO.File]::Open("$d/applying.lock",'OpenOrCreate','ReadWrite','None') } catch [IO.IOException] { exit 48 }
+${locked ? `try { $lock=[IO.File]::Open("$d/applying.lock",'OpenOrCreate','ReadWrite','None') } catch [IO.IOException] { finish 48 }
 $cur=readBuild current
 $bin="$b/$cur/cavvy.exe"` : ""}
-${op === "apply" || op === "prune" ? "" : "if (!$cur) { exit 46 }"}
+${op === "apply" || op === "prune" ? "" : "if (!$cur) { finish 46 }"}
 ${operations[op]}
 `;
-    const command = powershell("& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))", words);
-    return ssh(e, command, { ...options, stdin: new TextEncoder().encode(script) });
+    return windowsRequest(e, "& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))", words, {
+        ...options, stdin: new TextEncoder().encode(script + "\nfinish 0"),
+    });
 }

@@ -6,7 +6,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setUpServer } from "../src/servers/install";
 import { exchangeCode } from "../src/servers/connect";
-import { pairOverSsh, remoteCheck, remoteStatus, revokeOverSsh, stopRemote, StoppedThere } from "../src/servers/service";
+import { NotSetUp, pairOverSsh, remoteCheck, remoteStatus, revokeOverSsh, stopRemote, StoppedThere } from "../src/servers/service";
+import { windowsRequest } from "../src/servers/windows";
 import { probeServer } from "../src/servers/remote";
 import { type ServerEntry } from "../src/servers/store";
 import { childEnv, runShell } from "../src/tools/bash";
@@ -22,7 +23,8 @@ const cmd = process.argv.at(-1);
 if (cmd === "sh -s") process.exit(1);
 if (!/^powershell[.]exe [-a-zA-Z0-9+ /=]+$/.test(cmd)) process.exit(2);
 const child = Bun.spawn(["cmd.exe", "/d", "/c", ...cmd.split(" ")], {stdin:"inherit", stdout:"inherit", stderr:"inherit"});
-process.exit(await child.exited);
+// A PowerShell login shell reduces every nonzero native exit to 1.
+process.exit((await child.exited) === 0 ? 0 : 1);
 `);
 assert.equal(Bun.spawnSync([process.execPath, "build", "--compile", "--outfile", exe, shim]).exitCode, 0);
 process.env.CAVVY_SSH = exe;
@@ -30,6 +32,8 @@ process.env.CAVVY_NO_KEYCHAIN = "1";
 const entry: ServerEntry = { name: "pc", destination: "pc.example", addedAt: "" };
 const machine = { id: "a".repeat(32), label: "A PC & $(exit 1)", client: "b".repeat(16) };
 try {
+    await assert.rejects(remoteStatus({ ...entry, windows: true }), NotSetUp);
+    await assert.rejects(windowsRequest(entry, "exit 0", []), /didn't report the result/);
     const result = await setUpServer(entry, { progress: { step: console.log } });
     assert.equal(entry.windows, true);
     assert.equal((await probeServer(entry)).current, result.status.build);
