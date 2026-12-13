@@ -67,7 +67,7 @@ function PlanLimitsGroup() {
                                 <span>{planTitle(name(l.provider), l.accountId, l.provider).title}</span>
                                 <Show when={m!.reached}>
                                     <span class="tag plan-reached" data-tone={m!.usingCredits ? "amber" : "red"}>
-                                        {m!.usingCredits ? "Limit reached · using credits" : "Limit reached"}
+                                        Limit reached
                                         <Show when={liftsAt(m!)}>{(at) => <> · resets {at()}</>}</Show>
                                     </span>
                                 </Show>

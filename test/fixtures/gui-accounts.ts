@@ -80,7 +80,7 @@ test("Providers shows a separate balance for each signed-in account", () => {
     try {
         const rows = f.nodes().filter((n) => n.props.role === "listitem");
         expect(text(rows[0]!)).not.toContain("credits");
-        expect(text(rows[1]!)).toContain("Using credits");
+        expect(text(rows[1]!)).not.toContain("Using credits");
         expect(text(rows[1]!)).toContain("12,345.68 credits remaining");
     } finally { f.dispose(); }
 });

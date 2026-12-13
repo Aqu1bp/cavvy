@@ -41,7 +41,6 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
     // The context alone, measured to where it compacts: plan limits are in the rail's footer and Settings → Usage, a
     // reached one in the conversation's card (with the accounts to switch to). With no size known it stays neutral
     // rather than implying a share.
-    const urgency = () => view().pct ?? 0;
     const tone = (): "danger" | "warning" | "normal" => {
         const ctx = view().pct ?? 0;
         return ctx >= 0.85 ? "danger" : ctx >= 0.7 ? "warning" : "normal";
@@ -85,39 +84,35 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
         panel?.focus();
     };
     /** The ring's share as a number inside it; nothing while neither share is known. */
-    const shownPct = () => (view().pct === undefined ? undefined : Math.round(Math.min(1, urgency()) * 100));
-    const ctxTone = () => ((view().pct ?? 0) >= 0.85 ? "danger" : (view().pct ?? 0) >= 0.7 ? "warning" : "");
-    // Home has no session: no context to show, nothing to compact or switch. The pill says it all; when it resets is its tooltip.
-    // Home: the chosen model's limit reached ("Fable limit reached"), else its fullest window from 80% ("94% of weekly
-    // limit"); its words, tooltip and label all of that one.
-    if (p.home)
-        return (
-            <Show
-                when={stop()}
-                fallback={
-                    <Show when={near()}>
-                        {(n) => (
-                            <span class="meter meter-static num" data-tone={n().pct >= 90 ? "red" : n().pct >= 70 ? "amber" : undefined} role="status" aria-label={`${name()}: ${n().pct}% of ${n().window ?? "plan"} limit${n().resets ? `, resets ${n().resets}` : ""}`} title={n().resets ? `Resets ${n().resets}` : undefined}>
-                                <span aria-hidden="true">{n().pct}% of {n().window ?? "plan"} limit</span>
-                            </span>
-                        )}
-                    </Show>
-                }
-            >
-                {(st) => (
-                    <span class="meter meter-static" data-tone="amber" role="status" aria-label={`${name()}: ${stopWords()}`} title={st().resets ? `Resets ${st().resets}` : undefined}>
-                        <span aria-hidden="true">{st().window ? limitName(st().window!) : "Plan"} limit reached</span>
-                    </span>
-                )}
-            </Show>
-        );
-    return (
+    const shownPct = () => (view().pct === undefined ? undefined : Math.round(Math.min(1, view().pct!) * 100));
+    const color = () => tone() === "danger" ? "red" : tone() === "warning" ? "amber" : undefined;
+    // Home has no context yet. During a session only a charge for the next turn belongs beside the context.
+    const status = () => {
+        const st = stop();
+        if (st?.credits) return "Using credits";
+        if (!p.home) return;
+        if (st) return `${st.window ? limitName(st.window) : "Plan"} limit reached`;
+        const n = near();
+        if (n) return `${n.pct}% of ${n.window ?? "plan"} limit`;
+    };
+    const resets = () => stop()?.resets ?? near()?.resets;
+    const pill = () => (
+        <Show when={status()}>{(words) => (
+            <span class="meter meter-static" data-tone={(near()?.pct ?? 0) >= 90 && !stop() ? "red" : "amber"} role="status"
+                aria-label={`${name()}: ${stopWords() ?? words() + (resets() ? `, resets ${resets()}` : "")}`} title={resets() ? `Resets ${resets()}` : undefined}>
+                <span aria-hidden="true">{words()}</span>
+            </span>
+        )}</Show>
+    );
+    if (p.home) return pill();
+    return (<>
+        {pill()}
         <Show when={(state() || meter()) && !(p.aside && shownPct() === undefined)}>
             <button
                 ref={btn}
                 type="button"
                 class={`meter tone-${tone()}`}
-                data-tone={tone() === "danger" ? "red" : tone() === "warning" ? "amber" : undefined}
+                data-tone={color()}
                 aria-haspopup="dialog"
                 aria-expanded={open()}
                 aria-controls={open() ? panelId : undefined}
@@ -146,12 +141,12 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
                             </span>
                         </div>
                         <Show when={view().pct !== undefined}>
-                            <span class={`bar ${ctxTone()}`} data-tone={ctxTone() === "danger" ? "red" : ctxTone() === "warning" ? "amber" : undefined} aria-hidden="true"><i style={{ width: `${Math.max(0, Math.min(100, view().pct! * 100))}%` }} /></span>
+                            <span class={`bar ${tone()}`} data-tone={color()} aria-hidden="true"><i style={{ width: `${Math.max(0, Math.min(100, view().pct! * 100))}%` }} /></span>
                         </Show>
                         {compactItem()}
                     </section>
                 </div>
             </Popover>
         </Show>
-    );
+    </>);
 }

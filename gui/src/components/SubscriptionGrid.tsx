@@ -198,10 +198,10 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
             const all = cli()?.accounts ?? [];
             return all.find((a) => a.id === q.account) ?? (q.account === "default" && !all.length ? { id: "default", name: "Default", folder: "", managed: false } : undefined);
         };
-        const credits = () => {
+        const balance = () => {
             const plan = own(q.c) ? app.limits[planLimitKey(q.id, q.account)]
                 : far[q.c.key]?.limits?.find((l) => l.provider === q.id && (l.accountId ?? "default") === q.account);
-            return plan && providerCredits(account(), plan, now());
+            return plan?.creditBalance && providerCredits(account(), plan, now());
         };
         const problem = () => (own(q.c) ? undefined : far[q.c.key]?.problem);
         return (
@@ -261,10 +261,7 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
                                 </Match>
                                 <Match when={a().signedIn === true}>
                                     <span class="sg-in" role="img" aria-label="Signed in" data-tip={a().email ?? "Signed in"}><span class="dot" data-tone="green" /></span>
-                                    <Show when={credits()}>{(s) => <span class="sg-credits">
-                                        <Show when={s().using}><span class="sg-using">Using credits</span></Show>
-                                        <Show when={s().balance}>{(b) => <span class="num truncate" data-tip={b()}>{b().replace(" remaining", "")}</span>}</Show>
-                                    </span>}</Show>
+                                    <Show when={balance()}>{(b) => <span class="sg-muted num truncate" data-tip={b()}>{b().replace(" remaining", "")}</span>}</Show>
                                 </Match>
                                 <Match when={a().signedIn === false}>
                                     <button class="btn btn-sm" aria-label={`Sign in to ${pr()!.name} ${a().name} on ${q.c.label}`} onClick={() => signIn(q.c, pr()!, a())}>Sign in</button>

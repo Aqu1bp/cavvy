@@ -179,7 +179,7 @@ test("range and refresh requests, loading guard, stale replies and inline retry"
 
 test("empty state differs from partial/unknown usage; limits displays windows and resets", async () => {
     const empty = summary(); empty.rows = []; empty.sessions = 0;
-    const f = mount(async () => empty, { codex: { provider: "codex", at: 1_800_000_000_000, creditBalance: { amount: "17", at: 1_800_000_000_000 }, windows: [{ id: "five", label: "5-hour", usedPercent: 40, resetsAt: 1_800_000_060_000 }] } });
+    const f = mount(async () => empty, { codex: { provider: "codex", at: 1_800_000_000_000, reached: true, credits: true, creditBalance: { amount: "17", at: 1_800_000_000_000 }, windows: [{ id: "five", label: "5-hour", usedPercent: 40, resetsAt: 1_800_000_060_000 }] } });
     try {
         await tick(); expect(f.text()).toContain("No usage in the last 7 days.");
         f.buttonText("Show the last 90 days").onClick(); await tick();
@@ -187,6 +187,7 @@ test("empty state differs from partial/unknown usage; limits displays windows an
         f.segment("Usage time range").onChange("7"); await tick();
         f.segment("Usage view").onChange("limits"); await tick();
         expect(f.text()).toContain("17 credits remaining");
+        expect(f.text()).not.toMatch(/using credits/i);
         expect(f.text()).toContain("5-hour"); expect(f.text()).toContain("40%"); expect(f.text()).toContain("Resets");
         expect(f.limitRefreshes).toBe(1);
         f.button("Refresh limits").onClick(); await tick(); expect(f.limitRefreshes).toBe(2);

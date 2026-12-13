@@ -52,22 +52,16 @@ test("account credits have their own age and leave the rail percentage alone", (
     const account = { id: "default", name: "Default", managed: false, folder: "", signedIn: true };
     const plan = limits("codex", NOW, [{ id: "primary", label: "5-hour", usedPercent: 37 }], { creditBalance: { amount: "12.5", at: NOW - STALE_MS - 1 } });
     const [card] = railFoot({ providers: [codex], limits: { [key("codex")]: plan }, now: NOW });
-    expect(card).toMatchObject({ balance: "12.5 credits remaining", pct: 37, stale: true });
+    expect(card).toMatchObject({ pct: 37, stale: true });
+    expect(card?.detail).not.toContain("credits");
+    const reached = { ...plan, credits: true, reached: true };
+    const [full] = railFoot({ providers: [codex], limits: { [key("codex")]: reached }, now: NOW });
+    expect(full?.brief).toBe("Reached");
+    expect(full?.detail).not.toMatch(/credits/i);
     expect(providerCredits(account, plan, NOW)).toBeUndefined();
-    expect(providerCredits(account, plan, NOW - 10)).toEqual({ balance: "12.5 credits remaining", using: false });
+    expect(providerCredits(account, plan, NOW - 10)).toBe("12.5 credits remaining");
     expect(providerCredits({ ...account, signedIn: false }, plan, NOW - 10)).toBeUndefined();
     expect(providerCredits({ ...account, apiKey: true }, plan, NOW - 10)).toBeUndefined();
-});
-
-test("the plan card and Providers say when credits are in use until reset", () => {
-    const account = { id: "default", name: "Default", managed: false, folder: "", signedIn: true };
-    const plan = limits("codex", NOW, [{ id: "primary", label: "5-hour", usedPercent: 100, resetsAt: NOW + 100 }], { credits: true, creditBalance: { amount: "12345.678901", at: NOW } });
-    const card = (now: number) => railFoot({ providers: [codex], limits: { [key("codex")]: plan }, now })[0]!;
-    expect(card(NOW)).toMatchObject({ note: "Using credits", balance: "12,345.68 credits remaining" });
-    expect(providerCredits(account, plan, NOW)?.using).toBe(true);
-    expect(providerCredits(account, { ...plan, credits: false }, NOW)?.using).toBe(false);
-    expect(card(NOW + 100).note).toBeUndefined();
-    expect(providerCredits(account, plan, NOW + 100)?.using).toBe(false);
 });
 
 test("the footer shows plans only: never the computer or the connection, never an API provider", () => {
