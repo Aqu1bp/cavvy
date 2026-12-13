@@ -64,7 +64,9 @@ Cavvy runs a scheduled task as the SSH account at normal privileges. Where Windo
 
 If Windows refuses password-free background tasks, sign in on the PC as the SSH user to run Cavvy. To use the PC unattended, open **Task Scheduler → Task Scheduler Library** on the PC. In the **Cavvy-…** task for that account, choose **Properties → General → Run whether user is logged on or not**. Leave **Run with highest privileges** off. For automatic startup, an administrator can add an **At startup** trigger. Enter a password only in Windows if prompted. Stop Cavvy and reconnect to use the new setting. Cavvy keeps it through updates and rollbacks.
 
-Windows requires **Log on as a batch job** for background tasks. A policy on the PC can prevent these tasks. Password-free tasks use Windows S4U, which cannot use Windows network credentials or encrypted files. If your tools need those, use a task with the account password saved by Windows.
+Password-free tasks use Windows S4U, which cannot use Windows network credentials or encrypted files. If your tools need those, use a task with the account password saved by Windows.
+
+If Windows saves the task but won't start it, an administrator can check the Cavvy task's **History** in Task Scheduler. **Last Run Result** can still show an earlier success. Event 101 with error `2147943785` (`0x80070569`) means Windows denied batch logon. In **Local Security Policy → Local Policies → User Rights Assignment**, check that the SSH account has **Log on as a batch job** and that **Deny log on as a batch job** doesn't apply to it through the account or a group. On a managed PC, ask the policy administrator. Keep the account at normal privileges and reconnect after the policy takes effect.
 
 ## A Mac as a server
 

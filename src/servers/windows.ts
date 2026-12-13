@@ -205,6 +205,7 @@ function registerBuild($mode) {
 }
 function startBuild($id) {
     $signIn="In Windows Task Scheduler, set the Cavvy task to 'Run whether user is logged on or not', or sign in on the PC as $env:USERNAME."
+    $batchDenied="Windows denied batch logon. Ask an administrator to check 'Log on as a batch job' for $env:USERNAME."
     $existing=$null
     try { $existing=$folder.GetTask($name) } catch {
         if ($_.Exception.GetBaseException().HResult -ne 0x80070002) { throw }
@@ -236,6 +237,7 @@ function startBuild($id) {
             $null=$registered.Run($null)
         } catch {
             if ($mode -in 'boot','connect') { continue }
+            if ($_.Exception.GetBaseException().HResult -eq 0x80070569) { throw $batchDenied }
             if ($mode -eq 'desktop' -and $_.Exception.GetBaseException().HResult -in 0x80041320,0x800704DD) { throw $signIn }
             throw
         }
@@ -256,10 +258,12 @@ function startBuild($id) {
         if ($state -eq 2) { throw "The Cavvy task is queued. Check its conditions in Windows Task Scheduler." }
         if (!$fresh) {
             if ($mode -eq 'desktop') { throw $signIn }
-            throw "Windows didn't start the Cavvy task. Check its History in Task Scheduler."
+            # A failed batch logon can appear only in task history, which the
+            # SSH account may be unable to read. Don't assume it was the cause.
+            throw "Ask a Windows administrator to check the Cavvy task history and 'Log on as a batch job' for $env:USERNAME."
         }
         if ($mode -in 'boot','connect' -and $result -in $denied) { continue }
-        if ($result -eq '80070569') { throw "The Windows account needs 'Log on as a batch job' to run Cavvy." }
+        if ($result -eq '80070569') { throw $batchDenied }
         if ($result -eq '8007052E') { throw "Check the account and password for the Cavvy task in Windows Task Scheduler." }
         if ($result -eq '00000000') { throw "The Windows task finished before Cavvy answered. Check its action in Task Scheduler." }
         if ($mode -eq 'desktop' -and $result -in '80041320','800704DD','00041303') { throw $signIn }
