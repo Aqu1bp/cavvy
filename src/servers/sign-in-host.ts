@@ -3,6 +3,7 @@
 // keys), the interactive one in a terminal there. The person's browser is
 // here, so the recipe's "away" command is the one used.
 
+import { powershell, windowsHost } from "./windows";
 import { childEnv } from "../util/env";
 import { SIGN_IN_COLS, terminalAnswers } from "../agent/sign-in-host";
 import { localSignInHost } from "../agent/sign-in-host";
@@ -34,10 +35,20 @@ exec env "$@"
  * `limitSec`: the command is ended there after that long, with what it started. Ending the connection from here
  * leaves it running on the server, and every later look would start one more beside it.
  */
-function command(recipe: SignInRecipe, words: string[], extra: Record<string, string> = {}, limitSec?: number): string {
+function command(e: ServerEntry, recipe: SignInRecipe, words: string[], extra: Record<string, string> = {}, limitSec?: number): string {
     // An agent CLI is the one on the server's PATH: this machine's path and options for it mean nothing there.
     const program = recipe.provider ? (agentCli(recipe.provider)?.cli.command ?? words[0]!) : words[0]!;
     const env = Object.entries({ ...recipe.env, ...extra }).map(([k, v]) => `${k}=${v}`);
+    if (e.windows) return powershell(`
+foreach ($item in ($a | Select-Object -First ${env.length})) {
+    $k,$v=$item.Split('=',2)
+    [Environment]::SetEnvironmentVariable($k,$v)
+}
+$cmd=Get-Command -Name $a[${env.length}] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$cmd) { exit ${MISSING} }
+$rest=@($a | Select-Object -Skip ${env.length + 1})
+& $cmd.Source @rest
+exit $LASTEXITCODE`, [...env, program, ...words.slice(1)]);
     // `env` takes the assignments first, then the program: the check above is on the program's name.
     const run = RUN.replace('command -v "$1"', `command -v ${shQuote(program)}`);
     const bounded = limitSec ? run.replace('exec env "$@"', `command -v timeout >/dev/null 2>&1 && exec timeout -k 2 ${Math.max(1, Math.floor(limitSec))} env "$@"\nexec env "$@"`) : run;
@@ -51,13 +62,13 @@ export function serverSignInHost(e: ServerEntry): SignInHost {
         async run(recipe, words, o = {}) {
             const timeoutMs = o.timeoutMs ?? 30_000;
             // The server's own limit comes a little before this connection's, so its answer is the one that comes back.
-            const r = await ssh(e, command(recipe, words, {}, timeoutMs / 1000 - 2), { stdin: o.stdin === undefined ? undefined : new TextEncoder().encode(o.stdin), timeoutMs, signal: o.signal });
+            const r = await ssh(e, command(e, recipe, words, {}, timeoutMs / 1000 - 2), { stdin: o.stdin === undefined ? undefined : new TextEncoder().encode(o.stdin), timeoutMs, signal: o.signal });
             return { code: r.code, out: r.stdout + r.stderr, missing: r.code === MISSING && !r.stdout && !r.stderr };
         },
         start(recipe, words, o): SignInProcess {
             const decoder = new TextDecoder();
             // Nothing there can open the person's browser: a CLI that tries is given a program that does nothing.
-            const argv = sshCommandArgv(e, command(recipe, words, { BROWSER: "true", TERM: "xterm-256color" }), { tty: true });
+            const argv = sshCommandArgv(e, command(e, recipe, words, { BROWSER: "true", TERM: "xterm-256color" }), { tty: true });
             const proc = Bun.spawn(argv, {
                 env: childEnv(),
                 terminal: {
@@ -84,11 +95,11 @@ export function serverSignInHost(e: ServerEntry): SignInHost {
         },
         typed(recipe, words) {
             const stub: SignInRecipe = recipe ?? { id: words[0]!, name: words[0]!, status: { run: "" }, here: { flow: "typed", run: words.join(" ") } };
-            return sshCommandArgv(e, command(stub, words), { tty: true }).map(shQuote).join(" ");
+            return sshCommandArgv(e, command(e, stub, words), { tty: true }).map(shQuote).join(" ");
         },
         async signedIn(recipe) {
             // An agent CLI signed in there is turned on in the Cavvy there, so its models are offered (as `cavvy servers login` does).
-            if (recipe.provider) await ssh(e, remoteSh(`exec "${REMOTE_CURRENT}" host login "$1" </dev/null`, [recipe.provider]), { timeoutMs: 60_000 }).catch(() => undefined);
+            if (recipe.provider) await ssh(e, e.windows ? windowsHost(["login", recipe.provider]) : remoteSh(`exec "${REMOTE_CURRENT}" host login "$1" </dev/null`, [recipe.provider]), { timeoutMs: 60_000 }).catch(() => undefined);
         },
         forward: (port) => forwardPort(e, port),
     };

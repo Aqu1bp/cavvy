@@ -6,6 +6,7 @@
 // or can't run leaves the server as it was. What's permanent (the wrong kind
 // of machine, a checksum that doesn't match) is said once and not tried again.
 
+import { powershell, WINDOWS_RECEIVE } from "./windows";
 import { createReadStream } from "fs";
 import { type BuildSource, type ServerBuild } from "./build";
 import { buildSource } from "./sources";
@@ -58,7 +59,7 @@ export async function sendBuild(e: ServerEntry, build: ServerBuild, facts: Serve
     checkRoom(facts, e);
     const host = hostOf(e);
     o.progress?.step(`Copying Cavvy to ${e.name}…`);
-    const r = await ssh(e, remoteSh(RECEIVE, [build.id, build.sha256]), {
+    const r = await ssh(e, e.windows ? powershell(WINDOWS_RECEIVE, [build.id, build.sha256]) : remoteSh(RECEIVE, [build.id, build.sha256]), {
         stdin: createReadStream(build.bundle) as unknown as AsyncIterable<Uint8Array>,
         // A slow line still gets there: 55 MB at 100 KB/s is ten minutes.
         timeoutMs: 30 * 60_000,

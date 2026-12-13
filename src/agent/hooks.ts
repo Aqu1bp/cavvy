@@ -23,7 +23,7 @@ import type { HookConfig, Settings } from "../config/settings";
 import { HOOK_EVENTS as ALL_EVENTS, type HookEvent } from "../config/hook-config";
 import { parseRule, ruleMatches, toolPath, type RuleTarget } from "../permissions/rules";
 import { expandPath } from "../util/files";
-import { childEnv } from "../tools/bash";
+import { childEnv, pickShell } from "../tools/bash";
 import { redactedJson } from "../util/redact";
 import { isShellTool } from "../tools/types";
 import { APP_NAME } from "../config/name";
@@ -223,6 +223,7 @@ function hookKey(h: HookConfig): string {
 }
 
 function shell(): string {
+    if (process.platform === "win32") return pickShell();
     return process.env.SHELL && /(ba|z)sh$/.test(process.env.SHELL) ? process.env.SHELL : "/bin/sh";
 }
 

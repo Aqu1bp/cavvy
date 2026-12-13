@@ -1,0 +1,54 @@
+// On a disposable Windows runner, use the real default shell and task scheduler.
+// Only SSH itself is replaced. No listening SSH service or keys needed.
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { setUpServer } from "../src/servers/install";
+import { exchangeCode } from "../src/servers/connect";
+import { pairOverSsh, remoteCheck, remoteStatus, revokeOverSsh, stopRemote, StoppedThere } from "../src/servers/service";
+import { probeServer } from "../src/servers/remote";
+import { type ServerEntry } from "../src/servers/store";
+import { childEnv, runShell } from "../src/tools/bash";
+
+if (process.platform !== "win32" || process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted") throw new Error("Use a disposable Windows runner.");
+const dir = mkdtempSync(join(tmpdir(), "server test "));
+const server = join(homedir(), ".cavvy", "server");
+assert(!existsSync(server));
+const shim = join(dir, "ssh.ts");
+const exe = join(dir, "ssh.exe");
+writeFileSync(shim, `
+const cmd = process.argv.at(-1);
+if (cmd === "sh -s") process.exit(1);
+if (!/^powershell[.]exe [-a-zA-Z0-9+ /=]+$/.test(cmd)) process.exit(2);
+const child = Bun.spawn(["cmd.exe", "/d", "/c", ...cmd.split(" ")], {stdin:"inherit", stdout:"inherit", stderr:"inherit"});
+process.exit(await child.exited);
+`);
+assert.equal(Bun.spawnSync([process.execPath, "build", "--compile", "--outfile", exe, shim]).exitCode, 0);
+process.env.CAVVY_SSH = exe;
+process.env.CAVVY_NO_KEYCHAIN = "1";
+const entry: ServerEntry = { name: "pc", destination: "pc.example", addedAt: "" };
+const machine = { id: "a".repeat(32), label: "A PC & $(exit 1)", client: "b".repeat(16) };
+try {
+    const result = await setUpServer(entry, { progress: { step: console.log } });
+    assert.equal(entry.windows, true);
+    assert.equal((await probeServer(entry)).current, result.status.build);
+    assert.equal((await remoteStatus(entry))?.build, result.status.build);
+    assert.equal((await remoteCheck(entry)).mode, "bypassPermissions");
+    console.log("Server started");
+    const { port } = JSON.parse(readFileSync(join(server, "control.sock"), "utf8"));
+    assert.equal((await fetch(`http://127.0.0.1:${port}/status`)).status, 403);
+    const pair = await pairOverSsh(entry, machine);
+    assert(await exchangeCode(pair.port, pair.code));
+    await revokeOverSsh(entry, machine.id, { client: machine.client });
+    await stopRemote(entry);
+    assert.equal(await remoteStatus(entry), undefined);
+    await assert.rejects(pairOverSsh(entry, machine, { resume: true }), StoppedThere);
+    assert.notEqual((await pairOverSsh(entry, machine)).run, pair.run);
+    console.log("Paired, stopped and reconnected");
+    const shell = await runShell({ command: "printf hello", env: childEnv(), cwd: dir, signal: AbortSignal.timeout(10000), timeoutMs: 10000 });
+    assert.equal(shell.output, "hello");
+    assert.equal(shell.newCwd?.toLowerCase(), dir.toLowerCase());
+} finally {
+    if (entry.windows && existsSync(join(server, "current"))) await stopRemote(entry);
+}

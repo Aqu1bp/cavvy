@@ -2,6 +2,7 @@
 // the terminal's side of servers. What they do is in the modules beside this
 // one, which the GUI server uses too; here are only the words and the prompts.
 
+import { powershell, windowsHost } from "./windows";
 import { randomBytes } from "crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -41,7 +42,7 @@ export const SERVERS_HELP = `Usage:
   ${APP_NAME} --server <name>[:<folder>]       the terminal app, running on the server
   ${APP_NAME} gui --server <name>              the server's GUI, in your browser
 
-A server is any Linux machine, or a Mac with Apple silicon, that you reach with ssh. Your SSH config, keys and agent are used as they are.`;
+A server is an x64 Windows PC, a Linux machine or an Apple silicon Mac, that you reach with ssh. Your SSH config, keys and agent are used as they are.`;
 
 /** Says why something on a server failed, as the user needs it. False for anything that isn't theirs to read. */
 function report(e: unknown): boolean {
@@ -245,7 +246,7 @@ async function signInThere(e: ServerEntry, cli: CheckedCli, accountId?: string):
     // The CLI talks of a browser that didn't open: it's on the server, and the browser is here.
     if (needsSignIn(cli) || accountId) err(`Open the link ${cli.product} shows in a browser on this machine.`);
     const tty = interactive();
-    const proc = Bun.spawn(sshCommandArgv(e, remoteSh(LOGIN, [cli.id, accountId ?? ""]), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
+    const proc = Bun.spawn(sshCommandArgv(e, e.windows ? windowsHost(["login", cli.id, ...(accountId ? ["--account", accountId] : [])]) : remoteSh(LOGIN, [cli.id, accountId ?? ""]), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
     // With a terminal, Ctrl+C is typed to the other end. Without one it reaches this and ssh both, and ssh ends.
     let interrupted = false;
     const onInterrupt = () => {
@@ -639,7 +640,7 @@ export async function serverProblems(name: string): Promise<string | undefined> 
     try {
         const e = requireServer(name);
         const script = `[ -x "${REMOTE_CURRENT}" ] || exit ${NOT_SET_UP}\nexec "${REMOTE_CURRENT}" host problems`;
-        const { value: r } = await withTrust(e, (entry) => ssh(entry, remoteSh(script), { timeoutMs: 30_000 }), { saved: true });
+        const { value: r } = await withTrust(e, (entry) => ssh(entry, entry.windows ? windowsHost(["problems"]) : remoteSh(script), { timeoutMs: 30_000 }), { saved: true });
         if (r.code === NOT_SET_UP) throw new ServerError(`Cavvy isn't set up on ${e.name}. Set it up: ${APP_NAME} servers update ${e.name}`);
         // A Cavvy from before it kept one doesn't know the command.
         if (r.code !== 0) throw new ServerError(`Cavvy on ${e.name} is too old to keep a problems log. Update it: ${APP_NAME} servers update ${e.name}`);
@@ -811,10 +812,22 @@ export async function runOnServer(spec: string, forwarded: string[]): Promise<nu
         const env = TERMINAL_ENV.filter((k) => process.env[k]).map((k) => `${k}=${shQuote(process.env[k]!)}`);
         const machine = thisDesktop().id;
         const run = randomBytes(8).toString("hex");
-        const command = `env ${["CAVVY_NO_KEYCHAIN=1", ...env].join(" ")} ${remoteSh(RUN, [build, folder, machine, run, ...forwarded])}`;
+        const command = e.windows ? powershell(`
+$exe="$b/$($a[0])/cavvy.exe"
+if (![IO.File]::Exists($exe)) { exit ${NO_BUILD} }
+$dir=$a[1]
+if ($dir -eq '~') { $dir=$HOME }
+elseif ($dir.StartsWith('~/')) { $dir=Join-Path $HOME $dir.Substring(2) }
+try { Set-Location -LiteralPath $dir } catch { exit ${NO_FOLDER} }
+$rest=@($a | Select-Object -Skip 2)
+& $exe @rest
+exit $LASTEXITCODE`, [build, folder, ...forwarded]) : `env ${["CAVVY_NO_KEYCHAIN=1", ...env].join(" ")} ${remoteSh(RUN, [build, folder, machine, run, ...forwarded])}`;
         // Asked first without the terminal, so a server that can't be reached, or has no build yet, is said in plain
         // words; and what earlier runs from here left running there is ended, so their sessions can be continued.
-        const asked = await withTrust(e, (entry) => endLeftovers(entry, build, machine), { saved: true, onTrusted: (entry) => (e = entry) });
+        const asked = await withTrust(e, (entry) => entry.windows
+            ? ssh(entry, powershell(`if (![IO.File]::Exists("$b/$($a[0])/cavvy.exe")) { exit ${NO_BUILD} }`, [build]))
+            : endLeftovers(entry, build, machine), { saved: true, onTrusted: (entry) => (e = entry) });
+        if (e.windows && asked.value.code !== 0 && asked.value.code !== NO_BUILD) throw new ServerError(`Could not check the Windows build on ${e.name}.`);
         if (asked.value.code === NO_BUILD) {
             err(`Setting up Cavvy on ${e.name}…`);
             await ensureBuildThere(e, { progress: progress() });

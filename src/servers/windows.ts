@@ -1,0 +1,193 @@
+// Windows OpenSSH can start either cmd.exe or PowerShell. Send neither of
+// them shell syntax, even for a path, machine label or forwarded argument.
+import { ServerError, type ServerEntry } from "./store";
+import { ssh } from "./ssh";
+
+const prelude = String.raw`
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$env:CAVVY_NO_KEYCHAIN='1'
+$d=Join-Path $HOME '.cavvy/server'
+$b=Join-Path $d 'builds'
+function readBuild($name) {
+    $file=Join-Path $d $name
+    if ([IO.File]::Exists($file)) {
+        $id=[IO.File]::ReadAllText($file).Trim()
+        if ($id -cmatch '^[a-z0-9][a-z0-9.-]{5,60}$' -and [IO.File]::Exists("$b/$id/cavvy.exe")) { return $id }
+    }
+}
+$cur=readBuild current
+$bin="$b/$cur/cavvy.exe"
+`;
+
+export function powershell(script: string, words: string[] = []): string {
+    // JSON inside base64 also keeps PowerShell's curly quotes from acting as delimiters.
+    const data = Buffer.from(JSON.stringify({ words })).toString("base64");
+    const code = `${prelude}
+$a=([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${data}')) | ConvertFrom-Json).words
+try {
+${script}
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+`;
+    const command = "powershell.exe -NoLogo -NoProfile -EncodedCommand " + Buffer.from(code, "utf16le").toString("base64");
+    if (command.length > 8100) throw new ServerError("That command is too long for Windows SSH.");
+    return command;
+}
+
+export const WINDOWS_PROBE = `
+"os=Windows"
+"home=$HOME"
+"user=$env:USERNAME"
+"arch=$env:PROCESSOR_ARCHITECTURE"
+"shell=PowerShell"
+$drive=Get-PSDrive -Name ([IO.Path]::GetPathRoot($HOME).Substring(0,1)) -ErrorAction SilentlyContinue
+if ($null -ne $drive.Free) { "disk=$([math]::Floor($drive.Free / 1MB))" }
+if ([IO.Directory]::Exists($b)) {
+    foreach ($dir in [IO.Directory]::GetDirectories($b)) {
+        if ([IO.File]::Exists("$dir/cavvy.exe")) {
+            $id=[IO.Path]::GetFileName($dir)
+            "build=$id"
+            if ([IO.File]::Exists("$dir/gui/index.html")) { "gui=$id" }
+        }
+    }
+}
+"current=$cur"
+`;
+
+// PowerShell 5's pipeline is text. Read the SSH stream as bytes before running tar.
+const unpack = `
+$tmp=Join-Path $d ('.incoming-'+[guid]::NewGuid())
+[void][IO.Directory]::CreateDirectory($tmp)
+try {
+    $file=[IO.File]::Create("$tmp.tar.gz")
+    try { [Console]::OpenStandardInput().CopyTo($file) } finally { $file.Dispose() }
+    tar.exe -xzf "$tmp.tar.gz" -C $tmp
+    if ($LASTEXITCODE) { throw 'Could not unpack the archive with tar.exe.' }
+`;
+const clean = `
+} finally {
+    [IO.File]::Delete("$tmp.tar.gz")
+    if ([IO.Directory]::Exists($tmp)) { [IO.Directory]::Delete($tmp,$true) }
+}
+`;
+
+export const WINDOWS_RECEIVE = `${unpack}
+    $id=$a[0]
+    if ($id -cnotmatch '^[a-z0-9][a-z0-9.-]{5,60}$') { throw 'Invalid build.' }
+    $exe="$tmp/cavvy.exe"
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $a[1]) { [Console]::Error.WriteLine('checksum mismatch'); exit 41 }
+    $version=& $exe host version
+    if ($LASTEXITCODE -or ($version | ConvertFrom-Json).build -cne $id) { exit 42 }
+    [void][IO.Directory]::CreateDirectory($b)
+    if (![IO.Directory]::Exists("$b/$id")) { [IO.Directory]::Move($tmp,"$b/$id") }
+    elseif ([IO.Directory]::Exists("$tmp/gui") -and ![IO.Directory]::Exists("$b/$id/gui")) {
+        # A running .exe cannot be replaced. Only the missing GUI needs to move.
+        [IO.Directory]::Move("$tmp/gui","$b/$id/gui")
+    }
+${clean}`;
+
+export const WINDOWS_COPY = `${unpack}
+    foreach ($f in [IO.Directory]::GetFiles($tmp,'*','AllDirectories')) {
+        $rel=$f.Substring($tmp.Length+1).Replace('\\','/')
+        $to=Join-Path $HOME $rel
+        if (Test-Path -LiteralPath $to) { continue }
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+        [IO.File]::Move($f,$to)
+        "copied=$rel"
+    }
+${clean}`;
+
+export function windowsHost(words: string[]): string {
+    return powershell(`if (!$cur) { exit 46 }
+& $bin host @a
+exit $LASTEXITCODE`, words);
+}
+
+// A scheduled task outlives the SSH session. Run only on demand, as the
+// signed-in user, at normal privilege. No password, logon trigger or time limit.
+const start = `
+function startBuild($id) {
+    $who=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $name="Cavvy-$($who.User.Value)"
+    $principal=New-ScheduledTaskPrincipal -UserId $who.Name -LogonType Interactive -RunLevel Limited
+    $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $action=New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument '-NoLogo -NoProfile -WindowStyle Hidden -Command "$env:CAVVY_NO_KEYCHAIN=1; & ./cavvy.exe host run; exit $LASTEXITCODE"' -WorkingDirectory (Join-Path $b $id)
+    Register-ScheduledTask -TaskName $name -Principal $principal -Settings $settings -Action $action -Force | Out-Null
+    Start-ScheduledTask -TaskName $name
+    $until=[DateTime]::UtcNow.AddSeconds(40)
+    do {
+        Start-Sleep -Milliseconds 500
+        $s=& "$b/$id/cavvy.exe" host status
+        if (!$LASTEXITCODE -and ($s | ConvertFrom-Json).build -ceq $id) { return $s }
+    } while ([DateTime]::UtcNow -lt $until)
+    throw 'Sign in on the Windows PC with the SSH account and check Task Scheduler.'
+}
+function stopBuild {
+    if (!$cur) { return }
+    & $bin host stop | Out-Null
+    if ($LASTEXITCODE -notin 0,3) { throw 'Could not stop Cavvy.' }
+}
+`;
+
+const operations = {
+    status: `$s=& $bin host status; $rc=$LASTEXITCODE; "status=$s"; exit $rc`,
+    check: `$s=& $bin host check; $rc=$LASTEXITCODE; "check=$s"; exit $rc`,
+    previous: `$prev=readBuild previous; if (!$prev -or $prev -eq $cur) { exit 49 }; "previous=$prev"`,
+    revoke: `& $bin host revoke --machine $a[0] --client $a[1]; exit $LASTEXITCODE`,
+    stop: `${start}
+stopBuild
+[IO.File]::WriteAllText("$d/stopped",'')
+[IO.File]::Delete("$d/working.json")
+`,
+    pair: `${start}
+& $bin host status | Out-Null
+if ($LASTEXITCODE -eq 3) {
+    if ($a[2] -eq 'resume' -and [IO.File]::Exists("$d/stopped")) { exit 47 }
+    [IO.File]::Delete("$d/stopped")
+    startBuild $cur | Out-Null
+}
+$p=& $bin host pair --machine $a[0] --label $a[1] --client $a[3]
+$rc=$LASTEXITCODE
+"pair=$p"
+exit $rc
+`,
+    apply: `${start}
+$id=$a[0]
+if (![IO.File]::Exists("$b/$id/cavvy.exe")) { exit 43 }
+stopBuild
+[IO.File]::Delete("$d/stopped")
+try {
+    $s=startBuild $id
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    if (!$cur -or $cur -eq $id) { exit 45 }
+    try { $s=startBuild $cur; "status=$s"; exit 44 } catch { exit 45 }
+}
+if ($cur -and $cur -ne $id) { [IO.File]::WriteAllText("$d/previous",$cur) }
+[IO.File]::WriteAllText("$d/current",$id)
+"status=$s"
+`,
+    prune: `
+$keep=@($cur,(readBuild previous))+$a
+foreach ($dir in Get-ChildItem -LiteralPath $b -Directory) {
+    if ($dir.Name -notmatch '^[a-z0-9][a-z0-9.-]{5,60}$' -or $dir.Name -in $keep -or $dir.LastWriteTime -gt (Get-Date).AddHours(-1)) { continue }
+    Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+}
+`,
+};
+
+// Keep long scripts off cmd's command line. The exclusive handle is
+// released by Windows even if the updating SSH connection disappears.
+export function windowsService(e: ServerEntry, op: keyof typeof operations, words: string[], options: { timeoutMs: number; signal?: AbortSignal }) {
+    const locked = ["apply", "pair", "stop"].includes(op);
+    const script = `
+${locked ? `try { $lock=[IO.File]::Open("$d/applying.lock",'OpenOrCreate','ReadWrite','None') } catch [IO.IOException] { exit 48 }
+$cur=readBuild current
+$bin="$b/$cur/cavvy.exe"` : ""}
+${op === "apply" || op === "prune" ? "" : "if (!$cur) { exit 46 }"}
+${operations[op]}
+`;
+    const command = powershell("& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))", words);
+    return ssh(e, command, { ...options, stdin: new TextEncoder().encode(script) });
+}

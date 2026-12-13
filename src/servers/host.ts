@@ -15,7 +15,8 @@
 //     SSH, which is what proves who it is. Nothing a machine keeps signs it in.
 //     A token makes connections for twelve hours; one already made stays.
 //   - `cavvy host` commands reach the running server over a socket in that
-//     folder, which only this user can open.
+//     folder. Windows uses a per-run secret from the user's profile and a
+//     second loopback listener. The secret never goes in a status response.
 //
 // Agents the server runs are this same user: file permissions don't keep
 // them out of that folder. The permission checker does where it's asked
@@ -93,7 +94,11 @@ export function processStart(pid: number): string | undefined {
             // "pid (name) state …": the name may hold spaces and brackets, so count from the last ")". Start time is field 22.
             return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || undefined;
         }
-        const r = Bun.spawnSync(["/bin/ps", "-o", "lstart=", "-p", String(pid)], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv() });
+        if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+        const argv = process.platform === "win32"
+            ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks`]
+            : ["/bin/ps", "-o", "lstart=", "-p", String(pid)];
+        const r = Bun.spawnSync(argv, { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv() });
         return (r.exitCode === 0 && r.stdout.toString().trim()) || undefined;
     } catch {
         return undefined;
@@ -236,7 +241,15 @@ const cleanLabel = (v: unknown) =>
 async function control<T>(path: string, body?: unknown, timeoutMs = 5000): Promise<T | undefined> {
     if (!existsSync(socketPath())) return undefined;
     try {
-        const r = await fetch(`http://cavvy${path}`, { unix: socketPath(), method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) } as RequestInit);
+        const options = { method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) };
+        let r: Response;
+        if (process.platform === "win32") {
+            const { port, key } = JSON.parse(readFileSync(socketPath(), "utf8"));
+            if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[a-f0-9]{64}$/.test(key)) return undefined;
+            r = await fetch(`http://127.0.0.1:${port}${path}`, { ...options, redirect: "error", proxy: null, headers: { Authorization: `Bearer ${key}` } } as RequestInit);
+        } else {
+            r = await fetch(`http://cavvy${path}`, { ...options, unix: socketPath() } as RequestInit);
+        }
         if (!r.ok) return undefined;
         return (await r.json()) as T;
     } catch {
@@ -351,6 +364,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
     /** This run, as machines tell it from the one before (it's in every health check, so nothing secret). */
     const run = `${process.pid}-${Date.now().toString(36)}`;
     const writeState = (p: number) => writeJson(stateFile(), { ...base, port: p } satisfies HostState, 0o600);
+    if (process.platform === "win32" && !base.start) die("Could not read the Windows process start time.");
     writeState(0);
 
     const log = (msg: string) => process.stderr.write(`[${APP_NAME} host] ${redact(msg)}\n`);
@@ -402,9 +416,11 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
         return { running: true, ...base, port: srv.port, ...srv.engine.activity(), machines: [...srv.machines()].map(([id, connections]) => ({ id, label: labels[id]?.label ?? "a machine", connections })), gui: Boolean(staticDir) };
     };
     rmSync(socketPath(), { force: true });
+    const key = process.platform === "win32" ? randomBytes(32).toString("hex") : undefined;
     controlServer = Bun.serve({
-        unix: socketPath(),
+        ...(key ? { hostname: "127.0.0.1", port: 0 } : { unix: socketPath() }),
         async fetch(req) {
+            if (key && req.headers.get("authorization") !== `Bearer ${key}`) return new Response(null, { status: 403 });
             const path = new URL(req.url).pathname;
             if (req.method === "GET" && path === "/status") return Response.json(status());
             if (req.method !== "POST") return new Response("Not found", { status: 404 });
@@ -453,7 +469,8 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
             return new Response("Not found", { status: 404 });
         },
     });
-    chmodSync(socketPath(), 0o600);
+    if (key) writeJson(socketPath(), { port: controlServer.port, key }, 0o600);
+    else chmodSync(socketPath(), 0o600);
     writeState(srv.port);
     log(`running (pid ${process.pid}, build ${base.build})`);
 }

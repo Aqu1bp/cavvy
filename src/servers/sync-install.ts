@@ -37,6 +37,8 @@ export function installing(): string[] {
 /** Whether startInstall would start `id` now: it isn't there, can be installed from here, isn't being installed, and this installer hasn't failed. */
 export function wouldInstall(id: string): boolean {
     const def = agentCli(id);
+    // The bundled installers are POSIX scripts. Report missing Windows CLIs for manual installation.
+    if (process.platform === "win32") return false;
     const command = def?.cli.installCommand;
     return Boolean(def && command && !running.has(id) && failed.get(id)?.command !== command && !findCli(def.id, def.cli));
 }
