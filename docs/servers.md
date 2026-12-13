@@ -54,7 +54,7 @@ What can go wrong, and what you see:
 
 ## A Windows PC as a server
 
-Use x64 Windows with OpenSSH Server, Windows PowerShell, Task Scheduler and `tar.exe`. Install Git for Windows for Bash commands. Install and sign in to your agent CLIs on the PC. Automatic CLI installation and the embedded terminal are unavailable on Windows.
+Use x64 Windows with OpenSSH Server and its SFTP subsystem, Windows PowerShell, Task Scheduler and `tar.exe`. Install Git for Windows for Bash commands. Install and sign in to your agent CLIs on the PC. Automatic CLI installation and the embedded terminal are unavailable on Windows.
 
 1. Sign in on the PC as the Windows user that will run Cavvy. Keep that account signed in and the PC awake.
 2. From the machine running Cavvy, check that `ssh -o BatchMode=yes me@pc` works with a trusted key. Use the PC's address or SSH alias.

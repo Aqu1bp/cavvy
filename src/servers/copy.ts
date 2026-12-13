@@ -16,7 +16,7 @@
 //
 // Nothing already on the server is replaced: a file that's there is kept.
 
-import { windowsRequest, WINDOWS_COPY } from "./windows";
+import { windowsUpload, WINDOWS_COPY } from "./windows";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { basename, join, relative, sep } from "path";
@@ -516,8 +516,10 @@ export async function sendCopy(e: ServerEntry, plan: CopyPlan, signal?: AbortSig
     const tar = Bun.spawn(["tar", "-czf", "-", "-C", plan.stage, "."], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...childEnv(), COPYFILE_DISABLE: "1" } });
     const body = new Uint8Array(await new Response(tar.stdout).arrayBuffer());
     if ((await tar.exited) !== 0) throw new ServerError("Couldn't pack your settings to copy.");
-    const options = { stdin: body, timeoutMs: 120_000, signal };
-    const r = await (e.windows ? windowsRequest(e, WINDOWS_COPY, [], options) : ssh(e, remoteSh(RECEIVE), options));
+    const options = { timeoutMs: 120_000, signal };
+    const archive = join(plan.stage, "copy.tar.gz");
+    if (e.windows) writeFileSync(archive, body, { mode: 0o600 });
+    const r = await (e.windows ? windowsUpload(e, archive, WINDOWS_COPY, [], options) : ssh(e, remoteSh(RECEIVE), { ...options, stdin: body }));
     if (r.code !== 0) throw new ServerError(`Couldn't copy your settings to ${hostOf(e)}: ${printable(r.stderr.trim().split("\n").at(-1) ?? `exit ${r.code}`)}`);
     return r.stdout
         .split("\n")

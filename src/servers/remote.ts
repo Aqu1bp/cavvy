@@ -169,7 +169,10 @@ export async function probeServer(e: ServerEntry, signal?: AbortSignal): Promise
     if (!unix || unix.code !== 0 || !parseFacts(unix.stdout).os || /^os=(MINGW|MSYS|CYGWIN)/m.test(unix.stdout)) {
         const win = await ssh(e, powershell(WINDOWS_PROBE), options);
         if (win.code === 0 && parseFacts(win.stdout).os === "Windows") {
-            e.windows = true;
+            if (!e.windows) {
+                const shell = await ssh(e, "echo $($PSVersionTable.PSVersion.Major)", options);
+                e.windows = shell.code === 0 && /^\d+$/m.test(shell.stdout.trim()) ? "powershell" : true;
+            }
             r = win;
         } else if (!unix) throw new ServerError(`Couldn't run Windows PowerShell on ${hostOf(e)}: ${printable(win.stderr.trim())}`);
     }

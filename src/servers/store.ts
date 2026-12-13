@@ -17,7 +17,7 @@ export interface ServerEntry {
     destination: string;
     port?: number;
     /** Detected over SSH before saving. Older entries use sh. */
-    windows?: true;
+    windows?: true | "powershell";
     /** A private key file, when it isn't one ssh would find by itself: a full path, or one from home (`~/…`). */
     identityFile?: string;
     /** Where this server's host key is kept, when the user's ssh config keeps none for it (ssh.ts trustHostKey). */
@@ -94,7 +94,7 @@ function checked(e: Partial<ServerEntry>): ServerEntry {
     const destination = String(e.destination ?? "");
     if (!DESTINATION.test(destination)) throw new ServerError(`${JSON.stringify(destination)} isn't an SSH destination. Use user@host, or a Host from your SSH config.`);
     const out: ServerEntry = { name, destination, addedAt: typeof e.addedAt === "string" ? e.addedAt : new Date().toISOString() };
-    if (e.windows === true) out.windows = true;
+    if (e.windows === true || e.windows === "powershell") out.windows = e.windows;
     if (e.port !== undefined) {
         if (!Number.isInteger(e.port) || e.port < 1 || e.port > 65535) throw new ServerError("The port must be a number from 1 to 65535.");
         out.port = e.port;

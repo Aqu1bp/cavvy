@@ -19,7 +19,17 @@ assert(!existsSync(server));
 const shim = join(dir, "ssh.ts");
 const exe = join(dir, "ssh.exe");
 writeFileSync(shim, `
+import { copyFileSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
 const cmd = process.argv.at(-1);
+if (process.argv.includes("-b")) {
+    const batch = (await Bun.stdin.text()).trim();
+    const transfer = /^put (bundle[.]tar[.]gz) ([.]cavvy-[a-f0-9-]+[.]tar[.]gz)$/.exec(batch);
+    if (!transfer || !process.argv.includes("StrictHostKeyChecking=yes")) process.exit(2);
+    copyFileSync(transfer[1], join(homedir(),transfer[2]));
+    process.exit(0);
+}
 if (cmd === "sh -s") process.exit(1);
 if (!/^powershell[.]exe [-a-zA-Z0-9+ /=]+$/.test(cmd)) process.exit(2);
 const child = Bun.spawn(["cmd.exe", "/d", "/c", ...cmd.split(" ")], {stdin:"inherit", stdout:"inherit", stderr:"inherit"});
@@ -28,6 +38,7 @@ process.exit((await child.exited) === 0 ? 0 : 1);
 `);
 assert.equal(Bun.spawnSync([process.execPath, "build", "--compile", "--outfile", exe, shim]).exitCode, 0);
 process.env.CAVVY_SSH = exe;
+process.env.CAVVY_SFTP = exe;
 process.env.CAVVY_NO_KEYCHAIN = "1";
 const entry: ServerEntry = { name: "pc", destination: "pc.example", addedAt: "" };
 const machine = { id: "a".repeat(32), label: "A PC & $(exit 1)", client: "b".repeat(16) };

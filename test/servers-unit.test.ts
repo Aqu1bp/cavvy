@@ -374,8 +374,10 @@ describe("what a server is", () => {
         expect(pc.current).toBe("abcdef12");
         expect(targetFor(pc, entry)).toBe("windows-x64-baseline");
         expect(() => targetFor({ ...pc, arch: "ARM64" }, entry)).toThrow("x64 Windows");
-        saveServer({ ...entry, name: "pc", windows: true });
-        expect(requireServer("pc").windows).toBe(true);
+        saveServer({ ...entry, name: "pc", windows: "powershell" });
+        const command = "powershell.exe -NoProfile -EncodedCommand ABCD";
+        expect(sshCommandArgv(requireServer("pc"), command).at(-1)).toBe(command + "; exit $LASTEXITCODE");
+        expect(sshCommandArgv({ ...entry, windows: true }, command).at(-1)).toBe(command);
         removeServer("pc");
     });
 

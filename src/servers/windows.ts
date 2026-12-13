@@ -1,7 +1,8 @@
 // Windows OpenSSH can start either cmd.exe or PowerShell. Send neither of
 // them shell syntax, even for a path, machine label or forwarded argument.
 import { ServerError, type ServerEntry } from "./store";
-import { ssh, type SshRunOptions } from "./ssh";
+import { randomUUID } from "crypto";
+import { sftpPut, ssh, type SshRunOptions } from "./ssh";
 
 const prelude = String.raw`
 $ErrorActionPreference='Stop'
@@ -72,19 +73,31 @@ if ([IO.Directory]::Exists($b)) {
 "current=$cur"
 `;
 
-// PowerShell 5's pipeline is text. Read the SSH stream as bytes before running tar.
+// Large binary stdin can stall under Windows OpenSSH. SFTP writes to a
+// unique file under the same account, then PowerShell verifies and unpacks it.
+export async function windowsUpload(e: ServerEntry, file: string, script: string, words: string[], options: Pick<SshRunOptions, "signal" | "timeoutMs">) {
+    const archive = `.cavvy-${randomUUID()}.tar.gz`;
+    try {
+        await sftpPut(e, file, archive, options);
+        return await windowsRequest(e, script, [...words, archive], { signal: options.signal, timeoutMs: 120_000 });
+    } catch (error) {
+        // Also remove partial uploads after an interrupted transfer.
+        await ssh(e, powershell("[IO.File]::Delete((Join-Path $HOME $a[0]))", [archive]), { timeoutMs: 10_000 }).catch(() => undefined);
+        throw error;
+    }
+}
+
 const unpack = `
+$archive=Join-Path $HOME $a[-1]
 $tmp=Join-Path $d ('.incoming-'+[guid]::NewGuid())
-[void][IO.Directory]::CreateDirectory($tmp)
 try {
-    $file=[IO.File]::Create("$tmp.tar.gz")
-    try { [Console]::OpenStandardInput().CopyTo($file) } finally { $file.Dispose() }
-    tar.exe -xzf "$tmp.tar.gz" -C $tmp
+    [void][IO.Directory]::CreateDirectory($tmp)
+    tar.exe -xzf $archive -C $tmp
     if ($LASTEXITCODE) { throw 'Could not unpack the archive with tar.exe.' }
 `;
 const clean = `
 } finally {
-    [IO.File]::Delete("$tmp.tar.gz")
+    [IO.File]::Delete($archive)
     if ([IO.Directory]::Exists($tmp)) { [IO.Directory]::Delete($tmp,$true) }
 }
 `;
