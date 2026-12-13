@@ -697,6 +697,7 @@ export async function remoteCheck(e: ServerEntry, signal?: AbortSignal): Promise
     if (r.code === 46) throw new NotSetUp(`Cavvy isn't set up on ${hostOf(e)}.`);
     const check = r.code === 0 ? readCheck(value(r.stdout, "check")) : undefined;
     if (!check) throw new ServerError(`Couldn't check ${hostOf(e)}${said(r.stderr) ? `: ${said(r.stderr)}` : "."}`);
+    if (e.windows) for (const cli of check.clis) cli.install = `Install ${cli.product} on the Windows PC.`;
     const xcode = XCODE_STATES.find((x) => x === value(r.stdout, "xcode"));
     return xcode ? { ...check, xcode } : check;
 }

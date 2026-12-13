@@ -76,7 +76,11 @@ export const WINDOWS_RECEIVE = `${unpack}
     $id=$a[0]
     if ($id -cnotmatch '^[a-z0-9][a-z0-9.-]{5,60}$') { throw 'Invalid build.' }
     $exe="$tmp/cavvy.exe"
-    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $a[1]) { [Console]::Error.WriteLine('checksum mismatch'); exit 41 }
+    $file=[IO.File]::OpenRead($exe)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { $hash=[BitConverter]::ToString($sha.ComputeHash($file)).Replace('-','') }
+    finally { $file.Dispose(); $sha.Dispose() }
+    if ($hash -ne $a[1]) { [Console]::Error.WriteLine('checksum mismatch'); exit 41 }
     $version=& $exe host version
     if ($LASTEXITCODE -or ($version | ConvertFrom-Json).build -cne $id) { exit 42 }
     [void][IO.Directory]::CreateDirectory($b)
@@ -110,11 +114,20 @@ const start = `
 function startBuild($id) {
     $who=[Security.Principal.WindowsIdentity]::GetCurrent()
     $name="Cavvy-$($who.User.Value)"
-    $principal=New-ScheduledTaskPrincipal -UserId $who.Name -LogonType Interactive -RunLevel Limited
-    $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    $action=New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument '-NoLogo -NoProfile -WindowStyle Hidden -Command "$env:CAVVY_NO_KEYCHAIN=1; & ./cavvy.exe host run; exit $LASTEXITCODE"' -WorkingDirectory (Join-Path $b $id)
-    Register-ScheduledTask -TaskName $name -Principal $principal -Settings $settings -Action $action -Force | Out-Null
-    Start-ScheduledTask -TaskName $name
+    # Use the scheduler directly so this works without PowerShell script modules.
+    $scheduler=New-Object -ComObject Schedule.Service
+    $scheduler.Connect()
+    $task=$scheduler.NewTask(0)
+    $task.Settings.ExecutionTimeLimit='PT0S'
+    $task.Settings.DisallowStartIfOnBatteries=$false
+    $task.Settings.StopIfGoingOnBatteries=$false
+    $action=$task.Actions.Create(0)
+    $action.Path=Join-Path $PSHOME 'powershell.exe'
+    $action.WorkingDirectory=Join-Path $b $id
+    $action.Arguments='-NoLogo -NoProfile -WindowStyle Hidden -Command "$env:CAVVY_NO_KEYCHAIN=1; & ./cavvy.exe host run; exit $LASTEXITCODE"'
+    # TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN
+    $registered=$scheduler.GetFolder('\\').RegisterTaskDefinition($name,$task,6,$who.Name,$null,3)
+    $null=$registered.Run($null)
     $until=[DateTime]::UtcNow.AddSeconds(40)
     do {
         Start-Sleep -Milliseconds 500

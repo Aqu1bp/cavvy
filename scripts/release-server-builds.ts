@@ -1,4 +1,4 @@
-// Makes what a release carries for servers: this commit's build for each kind of server, Linux and a Mac (the same
+// Makes what a release carries for servers: this commit's build for each kind of server, Linux, Windows and macOS (the same
 // steps a build made on a developer's machine goes through: src/servers/build.ts) and a description of each. They are
 // signed afterwards, by a job that runs nothing but the signing (scripts/sign-release.mjs): this script runs the
 // GUI's whole build, and is never given the key.

@@ -13,7 +13,7 @@ import { thisBuild, UNKNOWN_BUILD } from "./build";
 import { ServerLink, type LinkState } from "./connect";
 import type { HostCheck, HostStatus } from "./host";
 import { ensureBuildThere, ServerBusy, setUpServer, type SetupProgress, type SetupResult } from "./install";
-import { LOGIN, LOGIN_EXIT, NOT_SET_UP, probeServer, REMOTE_CURRENT, REMOTE_DIR, remoteBuildDir } from "./remote";
+import { loginCommand, LOGIN_EXIT, NOT_SET_UP, probeServer, REMOTE_CURRENT, REMOTE_DIR, remoteBuildDir } from "./remote";
 import { applyBuild, BOOT_TAKEN, bootCommand, NotSetUp, previousBuild, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, UpdateFailed, type ServiceReport } from "./service";
 import { hostOf, offeredHostKey, printable, remoteSh, shQuote, ssh, sshCommandArgv, SshError, trustHostKey } from "./ssh";
 import { draftServer, listServers, removeServer, requireServer, saveServer, ServerError, setServerSync, thisDesktop, type ServerEntry } from "./store";
@@ -246,7 +246,7 @@ async function signInThere(e: ServerEntry, cli: CheckedCli, accountId?: string):
     // The CLI talks of a browser that didn't open: it's on the server, and the browser is here.
     if (needsSignIn(cli) || accountId) err(`Open the link ${cli.product} shows in a browser on this machine.`);
     const tty = interactive();
-    const proc = Bun.spawn(sshCommandArgv(e, e.windows ? windowsHost(["login", cli.id, ...(accountId ? ["--account", accountId] : [])]) : remoteSh(LOGIN, [cli.id, accountId ?? ""]), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
+    const proc = Bun.spawn(sshCommandArgv(e, loginCommand(e, cli.id, accountId), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
     // With a terminal, Ctrl+C is typed to the other end. Without one it reaches this and ssh both, and ssh ends.
     let interrupted = false;
     const onInterrupt = () => {

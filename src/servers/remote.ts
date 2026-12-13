@@ -8,9 +8,9 @@
 //   ~/.cavvy/server/current                a link to the build the server runs
 //   ~/.cavvy/server/…                      the running server's own files (host.ts)
 
-import { powershell, WINDOWS_PROBE } from "./windows";
+import { powershell, WINDOWS_PROBE, windowsHost } from "./windows";
 import { ServerError, type ServerEntry } from "./store";
-import { hostOf, printable, ssh } from "./ssh";
+import { hostOf, printable, remoteSh, ssh } from "./ssh";
 
 /** `$HOME`-relative, for scripts: always inside double quotes there. */
 export const REMOTE_DIR = "$HOME/.cavvy/server";
@@ -30,6 +30,10 @@ b="${REMOTE_CURRENT}"
 if [ -n "$2" ]; then exec "$b" host login "$1" --account "$2"; fi
 exec "$b" host login "$1"
 `;
+
+export function loginCommand(e: ServerEntry, id: string, account?: string): string {
+    return e.windows ? windowsHost(["login", id, ...(account ? ["--account", account] : [])]) : remoteSh(LOGIN, [id, account ?? ""]);
+}
 
 /** A build's name on disk: nothing a shell or a path would read into. */
 export const BUILD_ID = /^[0-9a-z][0-9a-z.-]{5,60}$/;
