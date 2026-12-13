@@ -131,8 +131,9 @@ export function PlanCardPlans(p: { plans: RailPlan[] }) {
                     <span class="plan-name">{plan.name}</span>
                     <Show when={plan.asOf}>{(at) => <span class="plan-asof">{at()}</span>}</Show>
                 </header>
+                <Show when={plan.balance}>{(b) => <p class="plan-note num">{b()}</p>}</Show>
                 <Show when={plan.note}>{(n) => <p class="plan-note">{n()}</p>}</Show>
-                <For each={plan.windows} fallback={<p class="plan-empty">Usage shows after a turn</p>}>{(w, i) => (<>
+                <For each={plan.windows} fallback={!plan.balance && <p class="plan-empty">Usage shows after a turn</p>}>{(w, i) => (<>
                     <Show when={w.group && w.group !== plan.windows[i() - 1]?.group}><p class="plan-group">{w.group}</p></Show>
                     <div class="plan-row">
                         <span class="plan-label">{w.label}</span>

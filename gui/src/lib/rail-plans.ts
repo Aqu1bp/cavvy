@@ -1,6 +1,7 @@
 // What the rail's footer shows of the plans (components/PlanFooter.tsx, loaded with it, not with the window): a
 // chip per plan, its card's rows, its tooltip. Plain functions of the server's data and the time, tested from test/.
 
+import { creditLabel } from "@shared/plan-credits";
 import type { PlanLimits, ProviderInfo } from "@shared/protocol";
 import { planLimitKey } from "../../../src/server/protocol";
 import { meterOf, planTitle, planTone, resetLabel, resetsBrief, scopeName, windowLine, windowTone, windowWords, type MeterWindow, type PlanTone } from "./limits";
@@ -32,6 +33,7 @@ export interface RailPlan {
     accountId: string;
     /** "Claude Code Max", "Codex Plus"; what the CLI calls its plan ("Claude subscription") when it hasn't said which. */
     name: string;
+    balance?: string;
     /** The fullest window's share, 0-100 (100 at a limit); undefined: nothing reported yet, or every window has reset since. */
     pct?: number;
     /** The gauge's tint (planTone): amber near a limit, red nearer and at it. */
@@ -153,15 +155,16 @@ export function railFoot(o: {
         // Only some models' limit reached (Fable's): the plan's others go on, so it's said, amber, not as the plan's.
         // Models' limits reached (Fable's): said whether or not the plan's own is reached too.
         const partly = scopedSummary(meter.partly, short);
+        const balance = creditLabel(limits);
         const brief = meter.reached ? `Reached${meter.usingCredits ? " · using credits" : ""}${lifts ? `, resets ${lifts}` : ""}`
             : partly ? partly
             : top ? `${top.pct}% of the ${windowWords(top.label)} limit`
-            : `Reset since ${reported}`;
+            : !meter.windows.length && balance ? balance : `Reset since ${reported}`;
         const line = !meter.reached && !partly && top && meter.asOf ? `${top.label} ${top.pct}% as of ${reported}` : brief;
         // Only a model's limit reached: said under the plan's name, in the tooltip and the card, not only to a screen reader.
         const note = partly;
         // A stop with no window to show for it (a bare rejection) is what makes it red: said in the tooltip too.
-        const detail = [head, meter.planStop ? brief : undefined, note, ...meter.windows.map(windowLine), meter.asOf ? capital(meter.asOf) : undefined].filter(Boolean).join("\n");
+        const detail = [head, balance, meter.planStop ? brief : undefined, note, ...meter.windows.map(windowLine), meter.asOf ? capital(meter.asOf) : undefined].filter(Boolean).join("\n");
         // The card's rows: a window that has reset since the report has no figure to show, only when it reset.
         const windows = meter.windows.map((w): RailWindow => {
             const shown = w.pct === undefined ? undefined : Math.min(100, w.pct);
@@ -174,7 +177,7 @@ export function railFoot(o: {
         return {
             provider: info.id, accountId, name, pct, tone, reached: meter.reached,
             window: meter.reached ? undefined : top?.label, lifts: meter.reached ? lifts : undefined,
-            line, brief, ...(note ? { note } : {}), stale: Boolean(meter.asOf), asOf: meter.asOf, detail, windows,
+            line, brief, ...(balance ? { balance } : {}), ...(note ? { note } : {}), stale: Boolean(meter.asOf), asOf: meter.asOf, detail, windows,
         };
     });
 }

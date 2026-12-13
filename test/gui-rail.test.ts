@@ -4,7 +4,8 @@
 import { expect, test } from "bun:test";
 import type { PlanLimits, ProviderInfo, SessionSummary } from "../src/server/protocol";
 
-const { resetLabel } = await import("../gui/src/lib/limits");
+const { providerCredits } = await import("../src/server/plan-credits");
+const { resetLabel, STALE_MS } = await import("../gui/src/lib/limits");
 const { asking, groupCounts, inFront, needsLine, needsPlace, needsRowLine, needsYou, railGlyph } = await import("../gui/src/lib/rail");
 const { foldOrder, planFit, planTone, railFoot, windowTone } = await import("../gui/src/lib/rail-plans");
 const { heldOrder, planKey } = await import("../gui/src/lib/plan-card");
@@ -46,6 +47,17 @@ const key = (provider: string, account = "default") => JSON.stringify([provider,
 const withAccount = (p: ProviderInfo, account: Partial<NonNullable<NonNullable<ProviderInfo["agentCli"]>["accounts"]>[number]>): ProviderInfo =>
     ({ ...p, agentCli: { ...p.agentCli!, accounts: [{ id: "default", name: "Default", folder: "", managed: false, ...account }] } });
 const lines = (plans: { provider: string; line: string }[]) => plans.map((p) => [p.provider, p.line]);
+
+test("account credits have their own age and leave the rail percentage alone", () => {
+    const account = { id: "default", name: "Default", managed: false, folder: "", signedIn: true };
+    const plan = limits("codex", NOW, [{ id: "primary", label: "5-hour", usedPercent: 37 }], { creditBalance: { amount: "12.5", at: NOW - STALE_MS - 1 } });
+    const [card] = railFoot({ providers: [codex], limits: { [key("codex")]: plan }, now: NOW });
+    expect(card).toMatchObject({ balance: "12.5 credits remaining", pct: 37, stale: true });
+    expect(providerCredits(account, plan, NOW)).toBeUndefined();
+    expect(providerCredits(account, plan, NOW - 10)).toBe("12.5 credits remaining");
+    expect(providerCredits({ ...account, signedIn: false }, plan, NOW - 10)).toBeUndefined();
+    expect(providerCredits({ ...account, apiKey: true }, plan, NOW - 10)).toBeUndefined();
+});
 
 test("the footer shows plans only: never the computer or the connection, never an API provider", () => {
     // Nothing signed in to a plan: no footer but Settings.

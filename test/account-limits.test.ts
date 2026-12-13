@@ -118,7 +118,7 @@ test("meter alternatives require confirmed sign-in and omit the currently select
     expect(limitAlternatives(accounts, "work").map((a) => a.id)).toEqual(["personal"]);
 });
 
-test("CLI payload identity and credits never enter limit state", () => {
+test("CLI payload identity and malformed balances never enter limit state", () => {
     const claude = parseClaudeRateLimit({ status: "allowed", email: "private@example.com", plan: "private", unifiedWindows: { five_hour: { utilization: 0.2 } } }, 1, "personal");
     const codex = parseCodexRateLimits({ rateLimits: { planType: "private", credits: { balance: "private" }, primary: { usedPercent: 33, windowDurationMins: 300 } } }, { at: 1, accountId: "work" });
     expect(claude?.limits.accountId).toBe("personal");

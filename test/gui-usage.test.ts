@@ -5,6 +5,7 @@ import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as usage from "../gui/src/lib/usage";
+import { creditLabel } from "../src/server/plan-credits";
 import * as limits from "../gui/src/lib/limits";
 import * as usageLimits from "../gui/src/lib/usage-limits";
 import { scopedSummary, windowRow } from "../gui/src/lib/rail-plans";
@@ -33,7 +34,7 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
     const source = readFileSync(new URL("../gui/src/components/UsageView.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
     const compiled = transformSync(source, { filename: "UsageView.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
-    const scope = { renderer, ...solid, ...usage, ...limits, ...usageLimits, scopedSummary, windowRow, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
+    const scope = { renderer, creditLabel, ...solid, ...usage, ...limits, ...usageLimits, scopedSummary, windowRow, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
         app: { limits: limitReports, providers }, windowMachine: undefined, refreshLimits: async () => { limitRefreshes++; }, checkLimits: async () => { limitChecks++; },
         noModel: () => noModel, setSettingsTab: (t: string) => void tabs.push(t),
         rpc: { call: (method: string, params: any) => { requests.push({ method, params }); return call(method, params); } },
@@ -178,13 +179,14 @@ test("range and refresh requests, loading guard, stale replies and inline retry"
 
 test("empty state differs from partial/unknown usage; limits displays windows and resets", async () => {
     const empty = summary(); empty.rows = []; empty.sessions = 0;
-    const f = mount(async () => empty, { codex: { provider: "codex", at: 1_800_000_000_000, windows: [{ id: "five", label: "5-hour", usedPercent: 40, resetsAt: 1_800_000_060_000 }] } });
+    const f = mount(async () => empty, { codex: { provider: "codex", at: 1_800_000_000_000, creditBalance: { amount: "17", at: 1_800_000_000_000 }, windows: [{ id: "five", label: "5-hour", usedPercent: 40, resetsAt: 1_800_000_060_000 }] } });
     try {
         await tick(); expect(f.text()).toContain("No usage in the last 7 days.");
         f.buttonText("Show the last 90 days").onClick(); await tick();
         expect(f.requests.at(-1).params.days).toBe(90);
         f.segment("Usage time range").onChange("7"); await tick();
         f.segment("Usage view").onChange("limits"); await tick();
+        expect(f.text()).toContain("17 credits remaining");
         expect(f.text()).toContain("5-hour"); expect(f.text()).toContain("40%"); expect(f.text()).toContain("Resets");
         expect(f.limitRefreshes).toBe(1);
         f.button("Refresh limits").onClick(); await tick(); expect(f.limitRefreshes).toBe(2);
