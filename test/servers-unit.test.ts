@@ -18,7 +18,7 @@ const { parseFacts, targetFor, checkRoom } = await import("../src/servers/remote
 const { MachineSignIns } = await import("../src/servers/host");
 const { planCopy, portableMcpEntry, portableMcpServer, portableRule, portableSettings, describeCopy, describeLeft, countCopied } = await import("../src/servers/copy");
 const { checkLines, parseServerSpec, permissionLines } = await import("../src/servers/cli");
-const { UNIT, readCheck } = await import("../src/servers/service");
+const { UNIT, readCheck, serviceReport } = await import("../src/servers/service");
 import type { ServerEntry } from "../src/servers/store";
 
 const entry: ServerEntry = { name: "box", destination: "dev@box.example", addedAt: "2026-01-01T00:00:00.000Z" };
@@ -704,6 +704,15 @@ describe("signing a CLI in where the browser is on another machine", () => {
 
 describe("what the terminal says", () => {
     const all = { clis: [{ id: "claude-code", product: "Claude Code", installed: true, signedIn: true, install: "Install Claude Code (https://code.claude.com/docs/en/setup)", signIn: "claude auth login" }, { id: "codex", product: "Codex", installed: false, install: "Install the Codex CLI (curl -fsSL https://chatgpt.com/codex/install.sh | sh)", signIn: "codex login" }], git: true, gh: { installed: true, signedIn: true }, browser: true, memMb: 2000 };
+
+    test("Windows startup distinguishes boot, first connection and a required desktop login", () => {
+        const lines = (mode: string) => checkLines("pc", all, serviceReport(parseFacts(`os=Windows\r\nstartup=${mode}\r\n`)));
+        expect(lines("boot")).toEqual([]);
+        expect(lines("connect")).toEqual(["After a restart, connect to start Cavvy without signing in to Windows."]);
+        expect(lines("desktop")[0]).toContain("Run whether user is logged on or not");
+        expect(lines("unrecognized")).toEqual(["Check the Cavvy task in Windows Task Scheduler."]);
+        expect(serviceReport(parseFacts("os=Linux\nstartup=boot")).service).toBe(false);
+    });
 
     test("a server with everything says nothing; each thing missing is one line the user can act on", () => {
         expect(checkLines("box", all, { service: true })).toEqual([]);

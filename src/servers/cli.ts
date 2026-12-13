@@ -140,6 +140,7 @@ function setupOptions(e: ServerEntry, o: { force?: boolean; update?: boolean } =
 /** Said when server `name` can't keep Cavvy as a service: with what fixes that, run on it, or (a Mac) here. */
 function serviceLines(name: string, service: ServiceReport | undefined): string[] {
     if (!service || service.service) return [];
+    if (service.startupNote) return [service.startupNote];
     const wont = "It won't start Cavvy again after a reboot.";
     if (service.bootFix) return [`${wont} To fix that, run on it: ${service.bootFix}`];
     return [service.bootHere ? `${wont} To fix that, run here: ${APP_NAME} servers boot ${name}` : wont];

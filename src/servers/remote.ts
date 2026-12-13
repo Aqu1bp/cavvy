@@ -8,7 +8,7 @@
 //   ~/.cavvy/server/current                a link to the running build (its name on Windows)
 //   ~/.cavvy/server/…                      the running server's own files (host.ts)
 
-import { powershell, WINDOWS_PROBE, windowsHost } from "./windows";
+import { powershell, WINDOWS_PROBE, windowsHost, windowsStartup } from "./windows";
 import { ServerError, type ServerEntry } from "./store";
 import { hostOf, printable, remoteSh, ssh } from "./ssh";
 
@@ -75,6 +75,8 @@ export interface ServerFacts {
     linger?: boolean;
     /** A Mac: a LaunchDaemon for Cavvy is installed, so it starts at boot: this user's (`mine`), or another's under the same name. */
     launchDaemon?: "mine" | "other";
+    /** How Windows starts this account's Cavvy task. */
+    windowsStartup?: "boot" | "connect" | "desktop";
     memMb?: number;
     diskFreeMb?: number;
     /** Builds already there. */
@@ -153,6 +155,7 @@ export function parseFacts(out: string): ServerFacts {
         systemd: one.get("systemd") === "1",
         linger: linger === "yes" ? true : linger === "no" ? false : undefined,
         ...(boot === "mine" || boot === "other" ? { launchDaemon: boot } : {}),
+        ...(one.get("os") === "Windows" ? { windowsStartup: windowsStartup(one.get("startup")) } : {}),
         memMb: num("mem"),
         diskFreeMb: num("disk"),
         builds,

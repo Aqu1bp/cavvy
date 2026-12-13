@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setUpServer } from "../src/servers/install";
 import { exchangeCode } from "../src/servers/connect";
-import { NotSetUp, pairOverSsh, remoteCheck, remoteStatus, revokeOverSsh, stopRemote, StoppedThere } from "../src/servers/service";
+import { applyBuild, NotSetUp, pairOverSsh, remoteCheck, remoteStatus, revokeOverSsh, stopRemote, StoppedThere } from "../src/servers/service";
 import { windowsRequest } from "../src/servers/windows";
 import { probeServer } from "../src/servers/remote";
 import { type ServerEntry } from "../src/servers/store";
@@ -49,7 +49,24 @@ try {
     const result = await setUpServer(entry, { progress: { step: console.log, copied: (n) => progress.push(n) } });
     assert.deepEqual(progress, []);
     assert.equal(entry.windows, true);
-    assert.equal((await probeServer(entry)).current, result.status.build);
+    const facts = await probeServer(entry);
+    assert.equal(facts.current, result.status.build);
+    // The hosted runner can register a boot trigger. A desktop fallback must
+    // not turn this test green, even if its account happens to be signed in.
+    assert.equal(facts.windowsStartup, "boot");
+    assert.equal(result.service?.service, true);
+    const task = `
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$scheduler=New-Object -ComObject Schedule.Service
+$scheduler.Connect()
+$job=$scheduler.GetFolder('\\').GetTask("Cavvy-$sid")
+`;
+    const verify = await windowsRequest(entry, task + `
+if ($job.Definition.Principal.LogonType -ne 2 -or $job.Definition.Principal.RunLevel -ne 0) { finish 1 }
+if ((Get-Process -Id $a[0]).SessionId -ne 0) { finish 2 }
+finish 0`, [String(result.status.pid)]);
+    assert.equal(verify.code, 0);
+    assert.equal((await applyBuild(entry, result.status.build)).windowsStartup, "boot");
     assert.equal((await remoteStatus(entry))?.build, result.status.build);
     console.log("Server started");
     const { port } = JSON.parse(readFileSync(join(server, "control.sock"), "utf8"));
@@ -58,6 +75,16 @@ try {
     assert(await exchangeCode(pair.port, pair.code));
     await revokeOverSsh(entry, machine.id, { client: machine.client });
     await stopRemote(entry);
+    // Invoke the registered action exactly as a boot would after a deliberate stop.
+    const stopped = await windowsRequest(entry, task + `
+$run=$job.Run($null)
+$until=[DateTime]::UtcNow.AddSeconds(15)
+do {
+    Start-Sleep -Milliseconds 250
+} while ($job.State -in 2,4 -and [DateTime]::UtcNow -lt $until)
+if ($job.State -ne 3 -or $job.LastTaskResult -ne 0) { finish 1 }
+finish 0`, []);
+    assert.equal(stopped.code, 0);
     assert.equal(await remoteStatus(entry), undefined);
     await assert.rejects(pairOverSsh(entry, machine, { resume: true }), StoppedThere);
     assert.notEqual((await pairOverSsh(entry, machine)).run, pair.run);

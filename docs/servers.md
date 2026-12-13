@@ -56,11 +56,15 @@ What can go wrong, and what you see:
 
 Use x64 Windows with OpenSSH Server and its SFTP subsystem, Windows PowerShell, Task Scheduler and `tar.exe`. Install Git for Windows for Bash commands. Install and sign in to your agent CLIs on the PC. Automatic CLI installation and the embedded terminal are unavailable on Windows.
 
-1. Sign in on the PC as the Windows user that will run Cavvy. Keep that account signed in and the PC awake.
+1. Keep the PC awake and make sure OpenSSH Server starts with Windows.
 2. From the machine running Cavvy, check that `ssh -o BatchMode=yes me@pc` works with a trusted key. Use the PC's address or SSH alias.
 3. On that same client, run `cavvy servers add pc me@pc`, then `cavvy gui --server pc`. For a first test use `--no-sync` on the add command and open a scratch folder. As on other servers, sessions default to Bypass.
 
-Cavvy starts an on-demand task under your Windows account. You can disconnect SSH. Signing out or restarting Windows ends the task. Sign back in and connect again to start it. To stop it deliberately, run `cavvy servers stop pc` on the client.
+Cavvy runs a scheduled task as the SSH account at normal privileges. Where Windows allows it, the task starts at boot. If only the boot trigger is refused, connecting starts Cavvy even when nobody is signed in. Run `cavvy servers check pc` to see which startup method is available. After `cavvy servers stop pc`, the server stays stopped across reboots until you open it again.
+
+If Windows refuses password-free background tasks, sign in on the PC as the SSH user to run Cavvy. To use the PC unattended, open **Task Scheduler → Task Scheduler Library** on the PC. In the **Cavvy-…** task for that account, choose **Properties → General → Run whether user is logged on or not**. Leave **Run with highest privileges** off. For automatic startup, an administrator can add an **At startup** trigger. Enter a password only in Windows if prompted. Stop Cavvy and reconnect to use the new setting. Cavvy keeps it through updates and rollbacks.
+
+Windows requires **Log on as a batch job** for background tasks. A policy on the PC can prevent these tasks. Password-free tasks use Windows S4U, which cannot use Windows network credentials or encrypted files. If your tools need those, use a task with the account password saved by Windows.
 
 ## A Mac as a server
 

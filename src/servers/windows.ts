@@ -53,7 +53,26 @@ ${script}`, words);
     return { ...r, code: Number(result[1]), stdout: r.stdout.replace(result[0], "") };
 }
 
+export function windowsStartup(mode: string | undefined) {
+    return mode === "boot" || mode === "connect" || mode === "desktop" ? mode : undefined;
+}
+
+const taskInfo = `
+function taskMode($job) {
+    $def=$job.Definition
+    if (!$job.Enabled -or $def.Principal.RunLevel -ne 0) { return }
+    if ($def.Principal.LogonType -eq 3) { return 'desktop' }
+    if ($def.Principal.LogonType -in 1,2) {
+        foreach ($trigger in $def.Triggers) {
+            if ($trigger.Type -eq 8 -and $trigger.Enabled) { return 'boot' }
+        }
+        return 'connect'
+    }
+}
+`;
+
 export const WINDOWS_PROBE = `
+${taskInfo}
 "os=Windows"
 "home=$HOME"
 "user=$env:USERNAME"
@@ -71,6 +90,15 @@ if ([IO.Directory]::Exists($b)) {
     }
 }
 "current=$cur"
+if ($cur) {
+    try {
+        $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $scheduler=New-Object -ComObject Schedule.Service
+        $scheduler.Connect()
+        $job=$scheduler.GetFolder('\\').GetTask("Cavvy-$sid")
+        "startup=$(taskMode $job)"
+    } catch { } # Missing or unreadable task. Never promise automatic startup.
+}
 `;
 
 // Large binary stdin can stall under Windows OpenSSH. SFTP writes to a
@@ -140,41 +168,88 @@ export function windowsHost(words: string[]): string {
 exit $LASTEXITCODE`, words);
 }
 
-// A scheduled task outlives the SSH session. Run only on demand, as the
-// signed-in user, at normal privilege. No password, logon trigger or time limit.
+// The action follows current, so a task configured once in Windows (including
+// one with a password held by Task Scheduler) survives upgrades and rollbacks.
+const launch = powershell(`
+if (!$cur -or [IO.File]::Exists("$d/stopped")) { exit 0 }
+& $bin host run
+exit $LASTEXITCODE`).replace("powershell.exe ", "-NonInteractive -WindowStyle Hidden ");
+
+// S4U runs as the SSH user without a desktop or saved password. A boot
+// trigger separately requires administrator rights. Never request elevation.
 const start = `
-function startBuild($id) {
-    $who=[Security.Principal.WindowsIdentity]::GetCurrent()
-    $name="Cavvy-$($who.User.Value)"
-    # Use the scheduler directly so this works without PowerShell script modules.
-    $scheduler=New-Object -ComObject Schedule.Service
-    $scheduler.Connect()
+${taskInfo}
+$who=[Security.Principal.WindowsIdentity]::GetCurrent()
+$name="Cavvy-$($who.User.Value)"
+$scheduler=New-Object -ComObject Schedule.Service
+$scheduler.Connect()
+$folder=$scheduler.GetFolder('\\')
+function registerBuild($mode) {
     $task=$scheduler.NewTask(0)
+    $task.Principal.RunLevel=0
     $task.Settings.ExecutionTimeLimit='PT0S'
     $task.Settings.DisallowStartIfOnBatteries=$false
     $task.Settings.StopIfGoingOnBatteries=$false
+    $logon=2 # TASK_LOGON_S4U
+    if ($mode -eq 'boot') {
+        $null=$task.Triggers.Create(8) # TASK_TRIGGER_BOOT
+        $task.Settings.RestartInterval='PT1M'
+        $task.Settings.RestartCount=3
+    }
+    if ($mode -eq 'desktop') { $logon=3 } # TASK_LOGON_INTERACTIVE_TOKEN
     $action=$task.Actions.Create(0)
     $action.Path=Join-Path $PSHOME 'powershell.exe'
-    $action.WorkingDirectory=Join-Path $b $id
-    $action.Arguments='-NoLogo -NoProfile -WindowStyle Hidden -Command "$env:CAVVY_NO_KEYCHAIN=1; & ./cavvy.exe host run; exit $LASTEXITCODE"'
-    # TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN
-    $registered=$scheduler.GetFolder('\\').RegisterTaskDefinition($name,$task,6,$who.Name,$null,3)
-    $signIn="Sign in to Windows as $env:USERNAME on the PC, then try again."
-    try { $null=$registered.Run($null) } catch {
-        if ($_.Exception.GetBaseException().HResult -in 0x80041320,0x800704DD) { throw $signIn }
-        throw
+    $action.WorkingDirectory=$d
+    $action.Arguments='${launch}'
+    return $folder.RegisterTaskDefinition($name,$task,6,$who.Name,$null,$logon)
+}
+function startBuild($id) {
+    $signIn="In Windows Task Scheduler, set the Cavvy task to 'Run whether user is logged on or not', or sign in on the PC as $env:USERNAME."
+    $existing=$null
+    try { $existing=$folder.GetTask($name) } catch {
+        if ($_.Exception.GetBaseException().HResult -ne 0x80070002) { throw }
+    }
+    $modes='boot','connect','desktop'
+    if ($existing -and $existing.Definition.Principal.LogonType -in 1,2) {
+        $def=$existing.Definition
+        $principal=$def.Principal
+        $action=$def.Actions.Item(1)
+        if ($principal.RunLevel -ne 0 -or $principal.UserId -notin $who.Name,$who.User.Value,$env:USERNAME -or
+            $def.Actions.Count -ne 1 -or $action.WorkingDirectory -ne $d -or !$existing.Enabled) {
+            throw 'Check the Cavvy account, action and permissions in Windows Task Scheduler.'
+        }
+        $modes=@('existing')
     }
     $until=[DateTime]::UtcNow.AddSeconds(40)
-    do {
-        Start-Sleep -Milliseconds 500
-        $s=& "$b/$id/cavvy.exe" host status
-        if (!$LASTEXITCODE -and ($s | ConvertFrom-Json).build -ceq $id) { return $s }
-    } while ([DateTime]::UtcNow -lt $until)
-    $result='{0:X8}' -f $registered.LastTaskResult
-    if ($result -in '80041320','800704DD') { throw $signIn }
-    if ($result -eq '00041303') { throw "Windows hasn't started the task. $signIn" }
-    throw "Check the Cavvy task in Windows Task Scheduler (result 0x$result)."
+    $denied='80070569','8007052E','80041320','800704DD','80070005'
+    foreach ($mode in $modes) {
+        try {
+            if ($mode -eq 'existing') { $registered=$existing }
+            else { $registered=registerBuild $mode }
+            $null=$registered.Run($null)
+        } catch {
+            if ($mode -in 'boot','connect') { continue }
+            if ($mode -eq 'desktop' -and $_.Exception.GetBaseException().HResult -in 0x80041320,0x800704DD) { throw $signIn }
+            throw
+        }
+        do {
+            Start-Sleep -Milliseconds 500
+            $s=& "$b/$id/cavvy.exe" host status
+            if (!$LASTEXITCODE -and ($s | ConvertFrom-Json).build -ceq $id) {
+                [Console]::WriteLine("startup=$(taskMode $registered)")
+                return $s
+            }
+            $result='{0:X8}' -f $registered.LastTaskResult
+            if ($registered.State -eq 3 -and $result -in $denied) { break }
+        } while ([DateTime]::UtcNow -lt $until)
+        if ($mode -in 'boot','connect' -and $result -in $denied) { continue }
+        if ($mode -eq 'desktop' -and $result -in '80041320','800704DD','00041303') { throw $signIn }
+        throw "Check the Cavvy task in Windows Task Scheduler (result 0x$result)."
+    }
 }
+`;
+
+const stop = `
 function stopBuild {
     if (!$cur) { return }
     & $bin host stop | Out-Null
@@ -191,17 +266,22 @@ if ($rc -or !$s) { throw "Cavvy could not report its tools (exit $rc)." }
 finish 0`,
     previous: `$prev=readBuild previous; if (!$prev -or $prev -eq $cur) { finish 49 }; "previous=$prev"`,
     revoke: `& $bin host revoke --machine $a[0] --client $a[1]; finish $LASTEXITCODE`,
-    stop: `${start}
-stopBuild
+    stop: `${stop}
 [IO.File]::WriteAllText("$d/stopped",'')
+stopBuild
 [IO.File]::Delete("$d/working.json")
 `,
-    pair: `${start}
+    pair: `
 & $bin host status | Out-Null
 if ($LASTEXITCODE -eq 3) {
     if ($a[2] -eq 'resume' -and [IO.File]::Exists("$d/stopped")) { finish 47 }
+    ${start}
+    $stopped=[IO.File]::Exists("$d/stopped")
     [IO.File]::Delete("$d/stopped")
-    startBuild $cur | Out-Null
+    try { startBuild $cur | Out-Null } catch {
+        if ($stopped) { [IO.File]::WriteAllText("$d/stopped",'') }
+        throw
+    }
 }
 $p=& $bin host pair --machine $a[0] --label $a[1] --client $a[3]
 $rc=$LASTEXITCODE
@@ -209,19 +289,29 @@ $rc=$LASTEXITCODE
 finish $rc
 `,
     apply: `${start}
+${stop}
+function pointAt($id) {
+    if (!$id) { [IO.File]::Delete("$d/current"); return }
+    [IO.File]::WriteAllText("$d/current.new",$id)
+    if ([IO.File]::Exists("$d/current")) { [IO.File]::Replace("$d/current.new","$d/current",[System.Management.Automation.Language.NullString]::Value) }
+    else { [IO.File]::Move("$d/current.new","$d/current") }
+}
 $id=$a[0]
 if (![IO.File]::Exists("$b/$id/cavvy.exe")) { finish 43 }
+$stopped=[IO.File]::Exists("$d/stopped")
 stopBuild
+pointAt $id
 [IO.File]::Delete("$d/stopped")
 try {
     $s=startBuild $id
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
+    pointAt $cur
+    if ($stopped) { [IO.File]::WriteAllText("$d/stopped",''); finish 45 }
     if (!$cur -or $cur -eq $id) { finish 45 }
     try { $s=startBuild $cur; "status=$s"; finish 44 } catch { finish 45 }
 }
 if ($cur -and $cur -ne $id) { [IO.File]::WriteAllText("$d/previous",$cur) }
-[IO.File]::WriteAllText("$d/current",$id)
 "status=$s"
 `,
     prune: `

@@ -23,7 +23,7 @@
 // An update is a trial: the new build is started, and if it isn't answering
 // as itself within the wait, the build before it is put back and started.
 
-import { windowsService } from "./windows";
+import { windowsService, windowsStartup } from "./windows";
 import { agentCli } from "../backends/defs";
 import { ServerError, type ServerEntry } from "./store";
 import { hostOf, printable, remoteSh, ssh, shQuote } from "./ssh";
@@ -458,7 +458,9 @@ function json<T>(text: string | undefined): T | undefined {
 }
 
 export interface ServiceReport {
-    /** Started at boot and restarted if it crashes. Otherwise it runs until the server restarts. */
+    /** How to start on Windows when it cannot start at boot. */
+    startupNote?: string;
+    /** Starts at boot. */
     service: boolean;
     /** What to run on the server (it needs an administrator) so Cavvy starts at boot there. */
     bootFix?: string;
@@ -475,6 +477,12 @@ function report(o: { systemd: boolean; linger: boolean; user: string; mac: boole
 
 /** The same report, from what a probe found, for a server that's only being looked at. */
 export function serviceReport(facts: ServerFacts): ServiceReport {
+    if (facts.os === "Windows") {
+        if (facts.windowsStartup === "boot") return { service: true };
+        if (facts.windowsStartup === "connect") return { service: false, startupNote: "After a restart, connect to start Cavvy without signing in to Windows." };
+        if (facts.windowsStartup === "desktop") return { service: false, startupNote: "For unattended startup, set the Cavvy task in Windows Task Scheduler to “Run whether user is logged on or not”." };
+        return { service: false, startupNote: "Check the Cavvy task in Windows Task Scheduler." };
+    }
     return report({ systemd: facts.systemd, linger: facts.linger === true, user: facts.user, mac: facts.os === "Darwin", boot: facts.launchDaemon });
 }
 
@@ -579,13 +587,13 @@ export class UpdateFailed extends ServerError {
 }
 
 /** Runs `build` there in place of whatever runs now, going back to that if the new one doesn't start. */
-export async function applyBuild(e: ServerEntry, build: string, signal?: AbortSignal): Promise<HostStatus> {
+export async function applyBuild(e: ServerEntry, build: string, signal?: AbortSignal): Promise<HostStatus & Pick<ServerFacts, "windowsStartup">> {
     if (!BUILD_ID.test(build)) throw new ServerError("That isn't a build.");
     const options = { timeoutMs: (serviceTiming.startWaitSeconds * 2 + 90) * 1000, signal };
     const words = [build];
     const r = await (e.windows ? windowsService(e, "apply", words, options) : ssh(e, remoteSh(timed(APPLY), words), options));
     const status = readStatus(value(r.stdout, "status"));
-    if (r.code === 0 && status) return status;
+    if (r.code === 0 && status) return e.windows ? { ...status, windowsStartup: windowsStartup(value(r.stdout, "startup")) } : status;
     if (r.code === 48) throw new ServerError(`Cavvy on ${e.name} is being updated right now. Try again in a minute.`);
     if (r.code === 44) throw new UpdateFailed(`Cavvy didn't start on ${hostOf(e)}, so it's back on the version before.`, status);
     const why = said(r.stderr);
