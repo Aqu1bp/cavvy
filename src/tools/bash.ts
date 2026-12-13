@@ -3,12 +3,13 @@ import { Readable } from "node:stream";
 import { signInHint } from "./sign-in-tools";
 import { signInRecipes } from "../agent/sign-in-recipes";
 import { appendFileSync, closeSync, constants, createReadStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "fs";
-import { join } from "path";
+import { basename, join } from "path";
+import { gitBash, NEED_GIT_BASH, closeWindowsJob, spawnWindowsShell } from "../util/windows-shell";
 import { tmpdir } from "os";
 import type { BackgroundShell, Tool, ToolContext } from "./types";
 import { stripAnsi } from "../ui/ansi";
 import { redact, redactPrefix, knownSecrets, lineRedactor } from "../util/redact";
-import { truncateMiddle, isInside } from "../util/files";
+import { canonical, truncateMiddle, isInside } from "../util/files";
 import { childEnv } from "../util/env";
 import { blockedBySandbox, sandboxArgv, sandboxCacheEnv, sandboxHint, type Sandbox } from "../permissions/sandbox";
 import { parseHostRule, proxyEnv, refusedHint, startProxy, type CommandProxy, type HostRule } from "../permissions/proxy";
@@ -235,7 +236,7 @@ class OutputPreview {
  * (`Checking... zsh:1: no matches found`). Then status 1 may be the shell's.
  */
 function shellComplaintPattern(shell = pickShell()): RegExp {
-    const name = (shell.split("/").pop() ?? "").replace(/[^\w.-]/g, "");
+    const name = basename(shell).replace(/[^\w.-]/g, "");
     return new RegExp(`${name ? `${name.replace(/\./g, "\\.")}(?::\\d+)?: |` : ""}\\(eval\\):\\d+: `);
 }
 const MAX_TIMEOUT = 600_000;
@@ -416,7 +417,7 @@ export const spareFifoCount = () => spareFifos.length;
 const SPARE_FIFOS = 4;
 let makingFifos = false;
 /** There's no mkfifo: ordinary pipes for the rest of the process. */
-let noMkfifo = false;
+let noMkfifo = process.platform === "win32";
 /** When making FIFOs last failed otherwise (no space, say, which can clear): ordinary pipes until FIFO_RETRY_MS later. */
 let fifosFailedAt = -Infinity;
 const FIFO_RETRY_MS = 30_000;
@@ -523,7 +524,9 @@ export interface PacedChild {
 export function spawnPaced(file: string, args: string[], options: Omit<SpawnOptions, "stdio">, o: { paced?: boolean; combined?: boolean; background?: boolean } = {}): PacedChild {
     const fifos = o.paced !== false ? pacedFifos(o.combined ? 1 : 2) : undefined;
     if (!fifos) {
-        const child = spawn(file, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+        const child = process.platform === "win32"
+            ? spawnWindowsShell(() => spawn(file, args, { ...options, detached: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }))
+            : spawn(file, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
         return { child, stdout: child.stdout!, stderr: child.stderr!, onClose: (cb) => void child.on("close", cb), drain: () => {} };
     }
     const out = fifos[0]!;
@@ -848,6 +851,7 @@ export async function commandEnv(ctx: Pick<ToolContext, "settings" | "state" | "
 
 /** The shell commands run in: the user's, if it's bash or zsh. */
 export function pickShell(): string {
+    if (process.platform === "win32") return gitBash() ?? NEED_GIT_BASH;
     const sh = process.env.SHELL ?? "";
     if (/\/(bash|zsh)$/.test(sh) && existsSync(sh)) return sh;
     return existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh";
@@ -855,7 +859,9 @@ export function pickShell(): string {
 
 /** `shell -c script`, inside the sandbox when there is one. */
 export function shellArgv(script: string, sandbox?: Sandbox): string[] {
-    return sandbox ? sandboxArgv(sandbox, pickShell(), script) : [pickShell(), "-c", script];
+    const shell = pickShell();
+    if (shell === NEED_GIT_BASH) throw new Error(NEED_GIT_BASH);
+    return sandbox ? sandboxArgv(sandbox, shell, script) : [shell, "-c", script];
 }
 
 let cwdFileCounter = 0;
@@ -895,7 +901,9 @@ export function withPwd(env: Record<string, string>, cwd: string): Record<string
 
 export function runShell(opts: RunOpts): Promise<RunResult> {
     const cwdFile = join(tmpdir(), `cavvy-cwd-${process.pid}-${++cwdFileCounter}`);
-    const script = `${opts.command}\n__cavvy_ec=$?\npwd -P > '${cwdFile}' 2>/dev/null\nexit $__cavvy_ec\n`;
+    // Git Bash's pwd -W returns a drive path instead of /c/..., which Windows resolves on the current drive.
+    const pwd = process.platform === "win32" ? "pwd -W" : "pwd -P";
+    const script = `${opts.command}\n__cavvy_ec=$?\n${pwd} > '${cwdFile.replaceAll("'", "'\\''")}' 2>/dev/null\nexit $__cavvy_ec\n`;
     return new Promise((resolvePromise) => {
         const [file, ...args] = shellArgv(script, opts.sandbox);
         const { child, stdout, stderr, onClose } = spawnPaced(file!, args, { cwd: opts.cwd, env: withPwd(opts.env, opts.cwd), detached: true }, { paced: opts.paced, combined: true });
@@ -913,6 +921,10 @@ export function runShell(opts: RunOpts): Promise<RunResult> {
         let aborted = false;
         const killTree = () => {
             if (child.pid === undefined) return;
+            if (process.platform === "win32") {
+                closeWindowsJob(child);
+                return;
+            }
             try {
                 process.kill(-child.pid, "SIGTERM");
             } catch {
@@ -954,6 +966,7 @@ export function runShell(opts: RunOpts): Promise<RunResult> {
             try {
                 if (existsSync(cwdFile)) {
                     newCwd = readFileSync(cwdFile, "utf-8").trim() || undefined;
+                    if (newCwd && process.platform === "win32") newCwd = canonical(newCwd);
                     rmSync(cwdFile, { force: true });
                 }
             } catch {
@@ -981,7 +994,8 @@ export function cleanOutput(s: string): string {
 }
 
 function allowedRoots(ctx: ToolContext): string[] {
-    return [ctx.state.projectRoot, ...(ctx.settings.permissions?.additionalDirectories ?? [])];
+    const roots = [ctx.state.projectRoot, ...(ctx.settings.permissions?.additionalDirectories ?? [])];
+    return process.platform === "win32" ? roots.map((root) => canonical(root)) : roots;
 }
 
 let shellCounter = 0;
@@ -1123,7 +1137,9 @@ function groupAlive(pid: number): boolean {
  * whatever is left (a server stuck in its shutdown handler would otherwise
  * keep running, and holding its port, after we stopped tracking it).
  */
-export async function stopGroup(pid: number | undefined, graceMs: number): Promise<"gone" | "stopped" | "killed"> {
+export async function stopGroup(processOrPid: ChildProcess | number | undefined, graceMs: number): Promise<"gone" | "stopped" | "killed"> {
+    if (process.platform === "win32") return typeof processOrPid === "object" && closeWindowsJob(processOrPid) ? "stopped" : "gone";
+    const pid = typeof processOrPid === "object" ? processOrPid.pid : processOrPid;
     if (pid === undefined || !groupAlive(pid)) return "gone";
     try {
         process.kill(-pid, "SIGTERM");
@@ -1257,7 +1273,7 @@ function startBackground(command: string, ctx: ToolContext, env: Record<string, 
         sandboxHint: sandbox ? () => sandboxOutputHint(sandbox, shell.output, proxy, shell.exitCode !== null && shell.exitCode !== 0) : undefined,
         drain,
         kill: async (graceMs = KILL_GRACE_MS) => {
-            const how = await stopGroup(child.pid, graceMs);
+            const how = await stopGroup(child, graceMs);
             let timer: ReturnType<typeof setTimeout> | undefined;
             await Promise.race([closed, new Promise<void>((resolve) => { timer = setTimeout(resolve, 250); })]);
             clearTimeout(timer);

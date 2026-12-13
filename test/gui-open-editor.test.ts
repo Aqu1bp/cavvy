@@ -149,10 +149,10 @@ describe("fs.open", () => {
     });
 });
 
-test("on Windows it says it isn't supported, rather than that nothing is installed", async () => {
+test("Windows reports a missing native editor", async () => {
     const win = new Engine({ editorEnv: () => ({ platform: "win32", path: bin, appDirs: [] }), launchEditor: async () => void launched.push(["nope"]) });
     win.clients.add(c);
-    await rejects(win.handle(c, "fs.open" as never, { cwd, path: "package.json", editor: "vscode" } as never), "unsupported");
+    await rejects(win.handle(c, "fs.open" as never, { cwd, path: "package.json", editor: "vscode" } as never), "not_installed");
     await win.stop();
 });
 

@@ -23,7 +23,7 @@ import type { HookConfig, Settings } from "../config/settings";
 import { HOOK_EVENTS as ALL_EVENTS, type HookEvent } from "../config/hook-config";
 import { parseRule, ruleMatches, toolPath, type RuleTarget } from "../permissions/rules";
 import { expandPath } from "../util/files";
-import { childEnv } from "../tools/bash";
+import { childEnv, shellArgv } from "../tools/bash";
 import { redactedJson } from "../util/redact";
 import { isShellTool } from "../tools/types";
 import { APP_NAME } from "../config/name";
@@ -265,11 +265,11 @@ function timeoutSignal(h: HookConfig, services: HookServices, fallback: number):
 
 async function runCommand(h: HookConfig, event: HookEvent, stdin: string, cwd: string, services: HookServices): Promise<HookResult> {
     const env = hookEnv(event, cwd, h);
-    const argv = h.args ? [expandVars(h.command!, env), ...h.args.map((a) => expandVars(a, env))] : [shell(), "-c", h.command!];
     const seconds = h.timeout ?? DEFAULT_TIMEOUT;
     let timedOut = false;
     let proc;
     try {
+        const argv = h.args ? [expandVars(h.command!, env), ...h.args.map((a) => expandVars(a, env))] : process.platform === "win32" ? shellArgv(h.command!) : [shell(), "-c", h.command!];
         proc = Bun.spawn(argv, { cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env, signal: services.signal });
     } catch (e) {
         return { kind: "error", message: `${event} hook failed to start: ${(e as Error).message}` };

@@ -1,8 +1,8 @@
 import { readdir, stat, readFile } from "fs/promises";
 import { statSync } from "fs";
-import { isAbsolute, join, relative } from "path";
+import { isAbsolute, join, relative, sep } from "path";
 import type { Tool, ToolContext } from "./types";
-import { displayPath, expandPath, formatBytes, looksBinary, truncateMiddle } from "../util/files";
+import { displayPath, expandPath, formatBytes, looksBinary, slashPath, truncateMiddle } from "../util/files";
 import { redact, redactPrefix } from "../util/redact";
 import { childEnv } from "../util/env";
 import { gitListFiles } from "../util/git";
@@ -59,7 +59,7 @@ export const GlobTool: Tool<{ pattern: string; path?: string }> = {
                 capped = true;
                 break;
             }
-            const parts = file.split("/");
+            const parts = slashPath(file).split("/");
             if (parts.some((p) => DEFAULT_IGNORES.includes(p) && !explicit.includes(p))) continue;
             const abs = join(root, file);
             if (hide?.("Glob", abs)) continue;
@@ -169,7 +169,7 @@ export const GrepTool: Tool<GrepInput> = {
         let lines = out.split("\n").filter((l) => l !== "");
         // Make paths relative for compactness.
         const base = ctx.state.cwd;
-        lines = lines.map((l) => (l.startsWith(base + "/") ? l.slice(base.length + 1) : l));
+        lines = lines.map((l) => (l.startsWith(base + sep) ? l.slice(base.length + 1) : l));
         if (mode === "files_with_matches") {
             // Sort by mtime, newest first.
             const withTimes = await Promise.all(lines.map(async (l) => ({ l, t: (await stat(isAbsolute(l) ? l : join(base, l)).catch(() => undefined))?.mtimeMs ?? 0 })));
@@ -181,7 +181,7 @@ export const GrepTool: Tool<GrepInput> = {
         const notices: string[] = [];
         if (incomplete) notices.push("Search incomplete: the fallback scans at most 20,000 eligible files. Narrow path, glob or type, or install ripgrep to search the whole tree.");
         if (skipped.length) {
-            const shown = skipped.slice(0, 5).map((f) => (f.startsWith(base + "/") ? f.slice(base.length + 1) : f));
+            const shown = skipped.slice(0, 5).map((f) => (f.startsWith(base + sep) ? f.slice(base.length + 1) : f));
             const more = skipped.length > shown.length ? `, and ${skipped.length - shown.length} more` : "";
             const them = skipped.length === 1 ? "it" : "them";
             notices.push(`Search incomplete: skipped ${skipped.length.toLocaleString("en-US")} file${skipped.length === 1 ? "" : "s"} over 5 MB, which the fallback doesn't search (${shown.join(", ")}${more}). Install ripgrep to search ${them}, or Read ${them} in parts with offset and limit.`);
@@ -403,7 +403,7 @@ async function candidateFiles(dir: string, wanted: (f: string) => boolean): Prom
     }
     const out: string[] = [];
     for await (const f of new Bun.Glob("**/*").scan({ cwd: dir, onlyFiles: true })) {
-        if (f.split("/").some((p) => DEFAULT_IGNORES.includes(p)) || !wanted(f)) continue;
+        if (slashPath(f).split("/").some((p) => DEFAULT_IGNORES.includes(p)) || !wanted(slashPath(f))) continue;
         if (out.length >= 20_000) return { files: out, incomplete: true };
         out.push(f);
     }

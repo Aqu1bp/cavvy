@@ -21,7 +21,7 @@ import { MIN_SIZE, restorable, type WindowState } from "./window-state";
 const APP = app.getAppPath();
 const REPO = resolve(APP, "..");
 const GUI = app.isPackaged ? join(process.resourcesPath, "gui") : join(REPO, "gui/dist");
-const SERVER = join(dirname(process.execPath), "cavvy");
+const SERVER = process.platform === "win32" ? join(process.resourcesPath, "cavvy.exe") : join(dirname(process.execPath), "cavvy");
 /** A server that stops this often (within RESTART_WINDOW_MS) isn't started again, as the Tauri shell did. */
 const MAX_STARTS = 5;
 const RESTART_WINDOW_MS = 60_000;
@@ -88,9 +88,10 @@ function startServer() {
     starts.push(now);
     // Started in the home folder: sessions say which project they work in.
     const cwd = process.env.CAVVY_ELECTRON_CWD ?? homedir();
+    const options = { cwd, stdio: "pipe" as const, windowsHide: true };
     server = app.isPackaged
-        ? spawn(SERVER, ["serve", "--handshake", "--login-env"], { cwd, stdio: "pipe" })
-        : spawn(process.env.CAVVY_BUN ?? "bun", ["--no-env-file", `--config=${REPO}/bunfig.toml`, `${REPO}/src/index.ts`, "serve", "--handshake", "--login-env", ...(DEV_URL ? ["--dev-origin", PAGE_ORIGIN] : [])], { cwd, stdio: "pipe" });
+        ? spawn(SERVER, ["serve", "--handshake", "--login-env"], options)
+        : spawn(process.env.CAVVY_BUN ?? "bun", ["--no-env-file", `--config=${REPO}/bunfig.toml`, `${REPO}/src/index.ts`, "serve", "--handshake", "--login-env", ...(DEV_URL ? ["--dev-origin", PAGE_ORIGIN] : [])], options);
     let pending = "";
     let said = "";
     server.stdout.on("data", (chunk: Buffer) => {
@@ -272,14 +273,13 @@ function createWindow() {
         minHeight: MIN_SIZE.height,
         show: false,
         title: "Cavvy",
-        titleBarStyle: "hidden",
-        // The lights' centre on the GUI's --top-line (26px), as the Tauri shell puts them.
-        trafficLightPosition: { x: 18, y: 19 },
-        transparent: true,
-        backgroundColor: "#00000000",
-        // Liquid Glass where macOS has it (added below; Electron's vibrancy would cover it), else the sidebar
-        // material, as the Tauri shell does.
-        ...(glass ? {} : { vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const }),
+        ...(process.platform === "darwin" ? {
+            titleBarStyle: "hidden" as const,
+            trafficLightPosition: { x: 18, y: 19 },
+            transparent: true,
+            backgroundColor: "#00000000",
+            ...(glass ? {} : { vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const }),
+        } : { autoHideMenuBar: true, backgroundColor: nativeTheme.shouldUseDarkColors ? "#181818" : "#ffffff" }),
         webPreferences: {
             preload: join(APP, "dist/preload.cjs"),
             contextIsolation: true,
@@ -314,7 +314,7 @@ function createWindow() {
         const w = win;
         w.webContents.once("did-finish-load", () => glass.addView(w.getNativeWindowHandle()));
     }
-    console.error(`[cavvy] window material: ${glass ? "Liquid Glass" : "sidebar vibrancy"}`);
+    if (process.platform === "darwin") console.error(`[cavvy] window material: ${glass ? "Liquid Glass" : "sidebar vibrancy"}`);
     win.webContents.on("preload-error", (_e, _path, error) => problem("the window's preload script failed", error));
     win.webContents.on("console-message", (e) => {
         if (e.level !== "error" && e.level !== "warning") return;
@@ -439,7 +439,7 @@ function keepWindowState(w: BrowserWindow) {
 /** The menu bar: the app's, editing (so ⌘C and the rest work in the page), and the window's. Developer tools only from the repo. */
 function appMenu() {
     const template: MenuItemConstructorOptions[] = [
-        { role: "appMenu" },
+        { role: process.platform === "darwin" ? "appMenu" : "fileMenu" },
         { role: "editMenu" },
         { label: "View", submenu: [{ role: "togglefullscreen" }, ...(app.isPackaged ? [] : [{ type: "separator" as const }, { role: "reload" as const }, { role: "toggleDevTools" as const }])] },
         { role: "windowMenu" },

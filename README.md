@@ -34,9 +34,22 @@ The first time you open it, macOS says "Cavvy Not Opened", as Cavvy isn't signed
 
 From then on, Cavvy updates itself: when a new release is out, a download icon shows beside Settings. Click it to install the update and restart. [How it checks updates](docs/app-updates.md).
 
+### Windows
+
+Install [Git for Windows](https://gitforwindows.org/) with Git Bash, [Bun](https://bun.sh) 1.4.4 and [Node.js](https://nodejs.org/) 24. In PowerShell, from the checkout, run
+
+```powershell
+bun install
+bun install --cwd gui
+bun run desktop:build
+.\desktop-electron\out\Cavvy-win32-x64\Cavvy.exe
+```
+
+Keep the whole output folder together. The terminal app is `resources\cavvy.exe` inside it. You can also run `bun run start` from the checkout. Git Bash runs shell commands and the embedded terminal. Windows builds are unsigned and update by rebuilding after pulling changes. Close the app before rebuilding.
+
 ### From source
 
-Cavvy needs [Bun](https://bun.sh) (it's tested on 1.4.4) and Git, and a model to talk to: an API key, a local model, or Claude Code or Codex signed in to your plan. The terminal app and the browser GUI run on macOS and Linux; the desktop app needs macOS 13 or later.
+Cavvy needs [Bun](https://bun.sh) (it's tested on 1.4.4) and Git, and a model to talk to: an API key, a local model, or Claude Code or Codex signed in to your plan. The terminal app and browser GUI run on Windows, macOS and Linux. The desktop app builds on Windows and macOS 13 or later.
 
 ```bash
 git clone https://github.com/Aqu1bp/cavvy.git
@@ -55,7 +68,7 @@ bun install --cwd gui && bun run gui:build
 
 To try it without any keys, `bun run gui:demo` serves it with a mock model and a demo project.
 
-The desktop app builds from the same checkout too. It installs into `/Applications` (or `~/Applications` if that isn't writable), and from then on updates itself from `main`, so keep the checkout:
+On macOS, the desktop app builds from the same checkout too. It installs into `/Applications` (or `~/Applications` if that isn't writable), and from then on updates itself from `main`, so keep the checkout:
 
 ```bash
 bun run desktop:install
