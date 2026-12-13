@@ -1,3 +1,4 @@
+// On Windows, builds a portable folder with Cavvy.exe and resources/cavvy.exe.
 // Builds Cavvy.app (macOS, this machine's architecture) from this checkout: the app's code in an asar archive, the GUI
 // as a resource, and the server compiled to one executable beside the app's own, Contents/MacOS/cavvy, where the
 // Tauri app kept it (so the installer, the updater and the app's Update button find both as they did). Signed ad hoc;
@@ -45,7 +46,10 @@ function run(cmd: string[], cwd = repo) {
  * asks for them; a build made to try something out goes without, and can't set a server up.
  */
 export async function pack(o: { install?: boolean; serverBuilds?: boolean; release?: boolean; sign?: { identity: string; keychain?: string } } = {}): Promise<string> {
-    if (process.platform !== "darwin") throw new Error("The desktop app is built for macOS only for now.");
+    const platform = process.platform;
+    if (platform !== "darwin" && platform !== "win32") throw new Error("Build the desktop app on macOS or Windows.");
+    const windows = platform === "win32";
+    if (windows && (o.sign || o.release)) throw new Error("Release signing and updates require macOS.");
     const info = appInfo();
     const arch = process.arch === "arm64" ? "arm64" : "x64";
     // Checked before the build: a release is of a commit as it is, and of the version a Cavvy says it is.
@@ -58,15 +62,16 @@ export async function pack(o: { install?: boolean; serverBuilds?: boolean; relea
     run(["bun", "run", "build"], here);
     run(["bun", "run", "gui:build"]);
     cpSync(join(repo, "gui", "dist"), join(stage, "gui"), { recursive: true });
-    const server = join(stage, "cavvy");
+    const server = join(stage, windows ? "cavvy.exe" : "cavvy");
     // Which build this is, said to the program: compiled, it has no checkout to ask, and a server it sets up runs the same one.
     const { thisBuild, packServerBuild, buildTimeDefine, bytecodeFor, CARRIED_TARGETS, UNKNOWN_BUILD } = await import("../src/servers/build.ts");
     // Starts in a quarter of the time compiled to bytecode, which only this Bun's own version runs (bytecodeFor).
     const bytecode = bytecodeFor(process.execPath);
     if (!bytecode.length) console.log(`Bun ${Bun.version} isn't ${SERVER_BUN}, the server's: its program is built without bytecode, and starts slower.`);
     const build = thisBuild();
-    run(["bun", "build", "--compile", "--minify", "--sourcemap=none", ...bytecode, `--target=bun-darwin-${arch}-v${SERVER_BUN}`, ...(build === UNKNOWN_BUILD ? [] : ["--define", `CAVVY_BUILD_ID=${JSON.stringify(build)}`, ...buildTimeDefine()]), "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", "--outfile", server, join(repo, "src", "index.ts"), join(repo, "src", "agent", "stat-worker.ts"), join(repo, "src", "ui", "mention-worker.ts")]);
+    run(["bun", "build", "--compile", "--minify", "--sourcemap=none", ...bytecode, `--target=bun-${windows ? "windows" : "darwin"}-${arch}-v${SERVER_BUN}`, ...(build === UNKNOWN_BUILD ? [] : ["--define", `CAVVY_BUILD_ID=${JSON.stringify(build)}`, ...buildTimeDefine()]), "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", "--outfile", server, join(repo, "src", "index.ts"), join(repo, "src", "agent", "stat-worker.ts"), join(repo, "src", "ui", "mention-worker.ts")]);
     const extra = [join(stage, "gui")];
+    if (windows) extra.push(server);
     if (o.serverBuilds && build !== UNKNOWN_BUILD) {
         const builds = join(stage, "server-builds");
         for (const target of CARRIED_TARGETS) {
@@ -82,15 +87,16 @@ export async function pack(o: { install?: boolean; serverBuilds?: boolean; relea
         out: join(here, "out"),
         name: info.productName,
         // Not the product's name: Contents/MacOS/cavvy, the server, would be the same file on a case-insensitive disk.
-        executableName: "cavvy-desktop",
+        executableName: windows ? info.productName : "cavvy-desktop",
         appBundleId: info.identifier,
         appVersion: info.version,
         appCategoryType: info.category,
         appCopyright: "MIT License",
-        icon: join(repo, "desktop", "src-tauri", "icons", "icon.icns"),
+        icon: join(repo, "desktop", "src-tauri", "icons", windows ? "icon.ico" : "icon.icns"),
         darwinDarkModeSupport: true,
         extendInfo: { LSMinimumSystemVersion: info.minimumSystemVersion },
-        platform: "darwin",
+        win32metadata: { CompanyName: info.productName },
+        platform,
         arch,
         electronVersion: electronVersion(),
         ...(process.env.ELECTRON_ZIP_DIR ? { electronZipDir: process.env.ELECTRON_ZIP_DIR } : {}),
@@ -101,6 +107,12 @@ export async function pack(o: { install?: boolean; serverBuilds?: boolean; relea
         extraResource: extra,
         ignore: [/^\/\./, /^\/src($|\/)/, /^\/stage($|\/)/, /^\/out($|\/)/, /^\/bench[^/]*\.ts$/, /^\/pack\.ts$/, /^\/check-input\.ts$/, /^\/app-info\.ts$/, /^\/tsconfig\.json$/, /^\/[A-Z]+\.md$/, /^\/bun\.lock$/],
     });
+    if (windows) {
+        const exe = join(out!, `${info.productName}.exe`);
+        if (!existsSync(exe) || !existsSync(join(out!, "resources", "cavvy.exe"))) throw new Error("The Windows package is incomplete.");
+        rmSync(stage, { recursive: true, force: true });
+        return exe;
+    }
     const app = join(out!, `${info.productName}.app`);
     const bundled = join(app, "Contents", "MacOS", "cavvy");
     copyFileSync(server, bundled);

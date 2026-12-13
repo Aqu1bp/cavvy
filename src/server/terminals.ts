@@ -5,6 +5,7 @@
 import { statSync } from "fs";
 import { basename, resolve, isAbsolute } from "path";
 import { userInfo } from "os";
+import { gitBash, NEED_GIT_BASH } from "../util/windows-shell";
 import { childEnv } from "../util/env";
 import { RpcError } from "./rpc-error";
 import { disarmGuard, parentGuard } from "../util/parent-guard";
@@ -36,7 +37,7 @@ interface Shell {
     forgetOutput?: () => void;
     process: ReturnType<typeof Bun.spawn>;
     terminal: Bun.Terminal;
-    guard: ReturnType<typeof parentGuard>;
+    guard?: ReturnType<typeof parentGuard>;
     size: { cols: number; rows: number };
     timer?: ReturnType<typeof setTimeout>;
     /** Recent output (SCROLLBACK), from a clean cut, for a window that attaches. */
@@ -347,14 +348,15 @@ export class Terminals {
         let isDir = false;
         try { isDir = statSync(cwd).isDirectory(); } catch {}
         if (!isDir) throw new RpcError("Terminal folder does not exist", "invalid");
-        if (process.platform === "win32") throw new RpcError("The embedded terminal requires macOS or Linux with this Bun version", "unsupported");
-        let shell = process.env.SHELL;
-        if (!shell || !isAbsolute(shell)) shell = userInfo().shell || "/bin/sh";
+        const windows = process.platform === "win32";
+        let shell = windows ? gitBash() : process.env.SHELL;
+        if (windows && !shell && !opts.command) throw new RpcError(NEED_GIT_BASH, "unsupported");
+        if (!windows && (!shell || !isAbsolute(shell))) shell = userInfo().shell || "/bin/sh";
         let decoder = new TextDecoder();
         let pending = "";
         let entry: Shell | undefined;
         // Not into a shell that has since closed or exited.
-        const typist = opts.input === undefined ? undefined : new Typist(opts.input, SAYS_WHEN_READING.has(basename(shell)), (text) => {
+        const typist = opts.input === undefined ? undefined : new Typist(opts.input, SAYS_WHEN_READING.has(basename(shell ?? "")), (text) => {
             if (entry && this.shells.get(id) === entry && entry.exitCode === undefined) entry.terminal.write(text);
         });
         const flush = () => {
@@ -392,10 +394,13 @@ export class Terminals {
         // a PTY it creates in spawn. Without one, Ctrl+C (SIGINT) and resizes (SIGWINCH) reach no
         // process, and shells that need one for job control (dash, zsh) go without.
         // (On a failed spawn, Bun closes the PTY it made.)
-        const proc = Bun.spawn(opts.command?.argv ?? [shell, "-il"], { cwd, env: opts.command ? { ...terminalEnv(false), ...opts.command.env } : terminalEnv(), terminal: ptyOptions, detached: true });
+        // Git's login profile normally changes to HOME. Keep the project as the starting folder.
+        const env = opts.command ? { ...terminalEnv(false), ...opts.command.env } : terminalEnv();
+        if (windows && !opts.command) env.CHERE_INVOKING = "1";
+        const proc = Bun.spawn(opts.command?.argv ?? [shell!, "-il"], { cwd, env, terminal: ptyOptions, detached: !windows });
         const terminal = proc.terminal!;
-        let guard: ReturnType<typeof parentGuard>;
-        try { guard = parentGuard(proc.pid, "terminal-parent-guard"); }
+        let guard: Shell["guard"];
+        try { if (!windows) guard = parentGuard(proc.pid, "terminal-parent-guard"); }
         catch (e) { terminal.close(); proc.kill("SIGKILL"); throw e; }
         const shellEntry: Shell = { window, sink: owner, cwd, script: opts.script, login: opts.login ? { ...opts.login } : undefined, forgetOutput: opts.command ? () => { decoder = new TextDecoder(); } : undefined, process: proc, terminal, guard, size, out: "", outState: "ground", discard: false, total: 0, sent: 0, unacked: 0, holding: false, alt: false, tail: "", typist };
         entry = shellEntry;
@@ -413,8 +418,10 @@ export class Terminals {
             typist?.cancel();
             terminal.close();
             shellEntry.exitCode = exitCode;
-            const cleanup = disarmGuard(guard).finally(() => this.stopping.delete(cleanup));
-            this.stopping.add(cleanup);
+            if (guard) {
+                const cleanup = disarmGuard(guard).finally(() => this.stopping.delete(cleanup));
+                this.stopping.add(cleanup);
+            }
             // Nothing follows: what was held back goes now (at most KEEP of it), past the limit if need be.
             // With no window attached, it waits for one.
             this.sendRest(id, shellEntry, true);
@@ -609,6 +616,13 @@ export class Terminals {
     }
 
     private async terminate(s: Shell) {
+        if (!s.guard) {
+            // Closing the Windows pseudoconsole disconnects its attached processes.
+            s.terminal.close();
+            if (s.process.exitCode === null) s.process.kill();
+            await s.process.exited;
+            return;
+        }
         const signalPid = (pid: number, sig: NodeJS.Signals) => { try { process.kill(pid, sig); } catch {} };
         const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
         // Job-control shells use a different group for each job. Capture their

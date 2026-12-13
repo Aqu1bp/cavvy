@@ -225,7 +225,7 @@ export function startMonitor(o: StartOpts): { id: string; pid?: number; shell: B
         batchTimer = undefined;
         // What's still coming is no event: don't spend time reading it.
         stdout.destroy();
-        void stopGroup(child.pid, KILL_GRACE_MS).finally(() => o.proxy?.close());
+        void stopGroup(child, KILL_GRACE_MS).finally(() => o.proxy?.close());
     };
     const flood = () => {
         if (ending) return;
@@ -265,7 +265,7 @@ export function startMonitor(o: StartOpts): { id: string; pid?: number; shell: B
             // Stopped on purpose while it ran: whatever it said and hasn't been delivered no longer matters.
             // Once it has ended (or is ending), the notice of how stays for the agent.
             if (ending === "stopped") wakes.drop(key);
-            const how = await stopGroup(child.pid, graceMs);
+            const how = await stopGroup(child, graceMs);
             o.proxy?.close();
             // Marked stopped here (its command may have exited, the close not taken in yet), it sends no notice of
             // its own end: the stop is what ended it, for whoever asked (they tell the agent it was stopped).
@@ -315,7 +315,7 @@ export function startMonitor(o: StartOpts): { id: string; pid?: number; shell: B
         shell.exitCode = code;
         // What the command left running in the background goes with it: nothing watches it
         // any more, so neither expiry nor /clear would stop it.
-        void stopGroup(child.pid, KILL_GRACE_MS);
+        void stopGroup(child, KILL_GRACE_MS);
         state.watchers?.delete(id);
         o.proxy?.close();
         if (ending === "stopped") return;
@@ -342,7 +342,7 @@ export function startMonitor(o: StartOpts): { id: string; pid?: number; shell: B
         if (!ending) clearTimeout(expiry);
         const later = (ms: number, fn: () => void) => setTimeout(() => !finished && fn(), ms).unref?.();
         later(EXIT_DRAIN_MS, () => {
-            void stopGroup(child.pid, KILL_GRACE_MS).then(() =>
+            void stopGroup(child, KILL_GRACE_MS).then(() =>
                 later(EXIT_DRAIN_MS, () => {
                     stdout.destroy();
                     stderr.destroy();

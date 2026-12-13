@@ -12,7 +12,7 @@
 import { isAbsolute, join } from "path";
 import { homedir } from "os";
 import { analyzeCommand, effectiveArgv, shellCommands, onlySafeAssignments, programNames, runLevels, runs, SHELL_WORDS, SHELLS, suggestBashRules, substitutionBodies } from "./bash-safety";
-import { CASE_FOLDS, canonical, spellings } from "../util/files";
+import { CASE_FOLDS, canonical, slashPath, spellings } from "../util/files";
 import { isShellTool } from "../tools/types";
 import { APP_NAME } from "../config/name";
 import { currentMcpName } from "../config/legacy";
@@ -92,6 +92,7 @@ function globToRegex(glob: string, fold: (s: string) => string = (s) => s): RegE
 
 /** Resolve a path pattern relative to the project root (gitignore-ish anchoring). */
 export function pathPattern(spec: string, root: string): string {
+    spec = slashPath(spec);
     if (spec.startsWith("//")) return spec.slice(1);
     if (spec.startsWith("~/")) return join(homedir(), spec.slice(2));
     if (spec.startsWith("/")) return join(root, spec.slice(1));
@@ -108,7 +109,7 @@ function resolvedPattern(pat: string): string {
     const first = segs.findIndex((s) => /[*?]/.test(s));
     const lit = (first < 0 ? segs : segs.slice(0, first)).join("/");
     if (!lit) return pat;
-    const c = canonical(lit);
+    const c = slashPath(canonical(lit));
     return c === lit ? pat : [c, ...(first < 0 ? [] : segs.slice(first))].join("/");
 }
 
@@ -119,7 +120,8 @@ function resolvedPattern(pat: string): string {
  * the rule's own path resolved. Allow rules stay exact.
  */
 export function matchPath(spec: string, absPath: string, root: string, generous = false): boolean {
-    const raw = pathPattern(spec, root);
+    const raw = slashPath(pathPattern(spec, root));
+    absPath = slashPath(absPath);
     const pats = generous ? [...new Set([raw, resolvedPattern(raw)])] : [raw];
     const folds: readonly ((s: string) => string)[] = generous ? CASE_FOLDS : [(s) => s];
     return pats.some((pat) =>
@@ -322,14 +324,14 @@ function couldMatchWithin(pattern: string[], dir: string[], fold: (s: string) =>
  */
 export function deniedWithin(rules: string[], dir: string, root: string, access: "read" | "write"): string | undefined {
     // "/a/b" -> ["", "a", "b"]; the root itself is just [""].
-    const segments = (p: string) => p.replace(/\/+$/, "").split("/");
+    const segments = (p: string) => slashPath(p).replace(/\/+$/, "").split("/");
     const dirs = [...new Set([dir, canonical(dir)])];
     for (const raw of rules) {
         const r = parseRule(raw);
         const kinds = r.tool === "*" ? ["Edit", "Read"] : EDIT_TOOLS.has(r.tool) ? ["Edit"] : READ_TOOLS.has(r.tool) ? ["Read"] : [];
         if (!kinds.includes("Read") && !(access === "write" && kinds.includes("Edit"))) continue;
         if (!r.spec) return raw;
-        const pat = pathPattern(r.spec, root);
+        const pat = slashPath(pathPattern(r.spec, root));
         // A plain path also covers everything under it, as matchPath has it.
         const pats = [pat, resolvedPattern(pat)].flatMap((x) => (/[*?]/.test(r.spec!) ? [x] : [x, `${x.replace(/\/+$/, "")}/**`]));
         // In every spelling, as matchPath has it.

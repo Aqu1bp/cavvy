@@ -30,7 +30,7 @@
 
 import { mkdirSync, mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join, resolve } from "path";
+import { delimiter, join, resolve } from "path";
 import { startMockLlm } from "./mock-llm";
 import { createDemoProject } from "./demo-project";
 import { startDemoSite } from "./demo-site";
@@ -94,7 +94,7 @@ for (const [name, text] of Object.entries(demoSkills)) {
 
 const repo = resolve(import.meta.dir, "..");
 const port = arg("--port") ?? "4600";
-const env: Record<string, string> = { ...(process.env as Record<string, string>), CAVVY_HOME: home, CAVVY_NO_KEYCHAIN: "1", ACME_HOME: acme.home, PATH: [fakeBin, acme.bin, process.env.PATH].filter(Boolean).join(":") };
+const env: Record<string, string> = { ...(process.env as Record<string, string>), CAVVY_HOME: home, CAVVY_NO_KEYCHAIN: "1", ACME_HOME: acme.home, PATH: [fakeBin, acme.bin, process.env.PATH].filter(Boolean).join(delimiter) };
 // The stand-in's own folder, not this machine's ~/.codex (its sessions, its sign-in).
 if (fakes.codex) mkdirSync((env.CODEX_HOME = join(root, "codex-home")), { recursive: true });
 const demoRelease = arg("--update")?.startsWith("release") ? createDemoRelease(root, arg("--update") === "release-tampered") : undefined;

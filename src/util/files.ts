@@ -2,6 +2,11 @@ import { homedir } from "os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { lstatSync, readlinkSync, realpathSync } from "fs";
 
+/** Slash-separated paths for globs and patterns. Backslashes are literal characters on Unix. */
+export function slashPath(path: string): string {
+    return sep === "/" ? path : path.replaceAll(sep, "/");
+}
+
 export function expandPath(p: string, cwd: string): string {
     let s = p.trim();
     if (s === "~") s = homedir();

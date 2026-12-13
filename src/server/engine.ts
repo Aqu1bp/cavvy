@@ -72,6 +72,7 @@ import { agentsByWorktree } from "./worktree-agents";
 import { holderOf } from "../agent/turn-places";
 import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
+import { shellArgv } from "../tools/bash";
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
 import { maskKey, redact, redactPrefix } from "../util/redact";
@@ -4366,7 +4367,6 @@ export class Engine {
         const def = editorById(id);
         if (!def) throw new RpcError("Unknown editor", "invalid");
         const env = (this.o.editorEnv ?? defaultDetectEnv)();
-        if (env.platform === "win32") throw new RpcError("Opening files in an editor isn't supported on Windows yet.", "unsupported");
         const found = detectEditor(def, env);
         if (!found) throw new RpcError(`${def.name} isn't installed on this computer. Choose another editor in Settings → General.`, "not_installed");
         const line = position(p.line, "line", MAX_LINE);
@@ -4640,7 +4640,7 @@ export class Engine {
                     if (installCommand) {
                         const name = typeof p.login.name === "string" ? cleanTitle(p.login.name) || provider : provider;
                         const onExit = () => void this.refreshListings(true).then(() => this.broadcast({ type: "models.changed" })).catch(() => undefined);
-                        return this.terminals.open(client, str(p.id, "id"), homedir(), p.cols, p.rows, { command: { argv: ["/bin/sh", "-c", installCommand], env: childEnv() }, login: { provider, accountId, name, install }, onExit });
+                        return this.terminals.open(client, str(p.id, "id"), homedir(), p.cols, p.rows, { command: { argv: process.platform === "win32" ? shellArgv(installCommand) : ["/bin/sh", "-c", installCommand], env: childEnv() }, login: { provider, accountId, name, install }, onExit });
                     }
                     // Seen by removals in other Cavvy processes too, until the login process exits. A CLI without
                     // accounts (OpenCode, Grok, Antigravity) signs in its one, which nothing removes.
