@@ -18,7 +18,7 @@ const { parseFacts, targetFor, checkRoom } = await import("../src/servers/remote
 const { MachineSignIns } = await import("../src/servers/host");
 const { planCopy, portableMcpEntry, portableMcpServer, portableRule, portableSettings, describeCopy, describeLeft, countCopied } = await import("../src/servers/copy");
 const { checkLines, parseServerSpec, permissionLines } = await import("../src/servers/cli");
-const { UNIT, readCheck } = await import("../src/servers/service");
+const { UNIT, readCheck, serviceReport } = await import("../src/servers/service");
 import type { ServerEntry } from "../src/servers/store";
 
 const entry: ServerEntry = { name: "box", destination: "dev@box.example", addedAt: "2026-01-01T00:00:00.000Z" };
@@ -360,13 +360,25 @@ describe("what a server is", () => {
         expect(targetFor(f("os=Linux\narch=x86_64\nhome=/h\nlibc=glibc 2.39\navx2=1"), entry)).toBe("linux-x64");
         expect(targetFor(f("os=Linux\narch=x86_64\nhome=/h\nlibc=glibc 2.31"), entry)).toBe("linux-x64-baseline");
         expect(targetFor(f("os=Linux\narch=aarch64\nhome=/h\nlibc=glibc 2.39"), entry)).toBe("linux-arm64");
-        expect(() => targetFor(f("os=FreeBSD\narch=amd64\nhome=/h\nlibc=unknown"), entry)).toThrow("Cavvy can't run on box.example: it needs Linux or macOS, and this is FreeBSD.");
+        expect(() => targetFor(f("os=FreeBSD\narch=amd64\nhome=/h\nlibc=unknown"), entry)).toThrow("Cavvy can't run on box.example: it needs Linux, macOS or Windows, and this is FreeBSD.");
         expect(() => targetFor(f("os=Linux\narch=armv7l\nhome=/h\nlibc=glibc 2.39"), entry)).toThrow("it needs an x64 or arm64 processor, and this is armv7l.");
         expect(() => targetFor(f("os=Linux\narch=x86_64\nhome=/h\nlibc=musl"), entry)).toThrow("it needs glibc, and this system uses musl (Alpine).");
         // Room is asked about only when a build will be copied: a server that's short of it can still be looked at.
         expect(targetFor(f("os=Linux\narch=x86_64\nhome=/h\nlibc=glibc 2.39\navx2=1\ndisk=120"), entry)).toBe("linux-x64");
         expect(() => checkRoom(f("os=Linux\nhome=/h\ndisk=120"), entry)).toThrow("There isn't room on box.example for Cavvy: it needs 400 MB free, and there are 120.");
         expect(() => checkRoom(f("os=Linux\nhome=/h\ndisk=4000"), entry)).not.toThrow();
+    });
+
+    test("a Windows PC uses its native x64 build on every connection", () => {
+        const pc = parseFacts("os=Windows\r\narch=AMD64\r\nhome=C:\\Users\\me\r\ncurrent=abcdef12\r\n");
+        expect(pc.current).toBe("abcdef12");
+        expect(targetFor(pc, entry)).toBe("windows-x64-baseline");
+        expect(() => targetFor({ ...pc, arch: "ARM64" }, entry)).toThrow("x64 Windows");
+        saveServer({ ...entry, name: "pc", windows: "powershell" });
+        const command = "powershell.exe -NoProfile -EncodedCommand ABCD";
+        expect(sshCommandArgv(requireServer("pc"), command).at(-1)).toBe(command + "; exit $LASTEXITCODE");
+        expect(sshCommandArgv({ ...entry, windows: true }, command).at(-1)).toBe(command);
+        removeServer("pc");
     });
 
     test("a Mac: Apple silicon only, with its memory and whether it starts Cavvy at boot read from what it printed", () => {
@@ -692,6 +704,15 @@ describe("signing a CLI in where the browser is on another machine", () => {
 
 describe("what the terminal says", () => {
     const all = { clis: [{ id: "claude-code", product: "Claude Code", installed: true, signedIn: true, install: "Install Claude Code (https://code.claude.com/docs/en/setup)", signIn: "claude auth login" }, { id: "codex", product: "Codex", installed: false, install: "Install the Codex CLI (curl -fsSL https://chatgpt.com/codex/install.sh | sh)", signIn: "codex login" }], git: true, gh: { installed: true, signedIn: true }, browser: true, memMb: 2000 };
+
+    test("Windows startup distinguishes boot, first connection and a required desktop login", () => {
+        const lines = (mode: string) => checkLines("pc", all, serviceReport(parseFacts(`os=Windows\r\nstartup=${mode}\r\n`)));
+        expect(lines("boot")).toEqual([]);
+        expect(lines("connect")).toEqual(["After a restart, connect to start Cavvy without signing in to Windows."]);
+        expect(lines("desktop")[0]).toContain("Run whether user is logged on or not");
+        expect(lines("unrecognized")).toEqual(["Check the Cavvy task in Windows Task Scheduler."]);
+        expect(serviceReport(parseFacts("os=Linux\nstartup=boot")).service).toBe(false);
+    });
 
     test("a server with everything says nothing; each thing missing is one line the user can act on", () => {
         expect(checkLines("box", all, { service: true })).toEqual([]);

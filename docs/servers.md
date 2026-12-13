@@ -1,6 +1,6 @@
 # Servers
 
-Cavvy can run on another machine and be used from this one: a VPS, a build box, a Mac mini, anything running Linux or macOS that you reach with `ssh`. The sessions, the agent CLIs, the files and the commands are all on the server, and they keep going when your laptop sleeps or the connection drops.
+Cavvy can run on another machine and be used from this one: a VPS, a build box, a Mac mini, a Windows PC or another Linux or macOS machine that you reach with `ssh`. The sessions, the agent CLIs, the files and the commands are all on the server, and they keep going when your laptop sleeps or the connection drops.
 
 ```bash
 cavvy servers add box me@box.example     # connect, put Cavvy there, start it
@@ -11,7 +11,7 @@ cavvy gui --server box                   # the server's GUI, in your browser
 
 `--port` and `--identity <file>` say how to connect when that isn't in your SSH config. Everything else in `~/.ssh/config` applies (a `Host` alias, `ProxyJump`, your agent): Cavvy runs the system's `ssh`.
 
-A server needs Linux on x64 or arm64 with glibc (so not Alpine), or a Mac with Apple silicon ([a Mac as a server](#a-mac-as-a-server)); about 400 MB of disk; and nothing installed beforehand. Your login shell there has to be sh, bash, zsh, dash or ksh (not csh or tcsh). Only put credentials on a server that you'd accept an agent using: agents there run as the user you signed in as, so they can read what that user can.
+A server needs about 400 MB free and one of [x64 Windows](#a-windows-pc-as-a-server), Linux on x64 or arm64 with glibc, or [a Mac with Apple silicon](#a-mac-as-a-server). On Linux and macOS your login shell must be sh, bash, zsh, dash or ksh. Only put credentials on a server that you'd accept an agent using: agents there run as the user you signed in as, so they can read what that user can.
 
 ## Adding a server
 
@@ -49,8 +49,24 @@ What can go wrong, and what you see:
 | Your key needs its passphrase, and no agent holds it | `This key needs its passphrase. Add it to ssh-agent, then retry.`, with the `ssh-add` command. Cavvy never asks for a passphrase or a password. |
 | First connection | Its key's fingerprint, and `Trust <host>?`. Only the key you were shown is saved: to your `known_hosts`, or to Cavvy's own list when your SSH config keeps no keys for that host. Without a terminal to ask at, nothing is trusted. |
 | Its key changed | `<host>'s identity changed.`, with the `ssh-keygen -R` command that removes the old one. Cavvy never accepts a changed key itself. |
-| It can't run Cavvy | `Cavvy can't run on <host>:` and why (not Linux or macOS, the processor, an Intel Mac, musl, no room). |
+| It can't run Cavvy | `Cavvy can't run on <host>:` and why (unsupported operating system, the processor, an Intel Mac, musl, no room). |
 | The copy arrived changed, or doesn't start there | It says so, and nothing is installed. |
+
+## A Windows PC as a server
+
+Use x64 Windows with OpenSSH Server and its SFTP subsystem, Windows PowerShell, Task Scheduler and `tar.exe`. Install Git for Windows for Bash commands. Install and sign in to your agent CLIs on the PC. Automatic CLI installation and the embedded terminal are unavailable on Windows.
+
+1. Keep the PC awake and make sure OpenSSH Server starts with Windows.
+2. From the machine running Cavvy, check that `ssh -o BatchMode=yes me@pc` works with a trusted key. Use the PC's address or SSH alias.
+3. On that same client, run `cavvy servers add pc me@pc`, then `cavvy gui --server pc`. For a first test use `--no-sync` on the add command and open a scratch folder. As on other servers, sessions default to Bypass.
+
+Cavvy runs a scheduled task as the SSH account at normal privileges. Where Windows allows it, the task starts at boot. If only the boot trigger is refused, connecting starts Cavvy even when nobody is signed in. Run `cavvy servers check pc` to see which startup method is available. After `cavvy servers stop pc`, the server stays stopped across reboots until you open it again.
+
+If Windows refuses password-free background tasks, sign in on the PC as the SSH user to run Cavvy. To use the PC unattended, open **Task Scheduler → Task Scheduler Library** on the PC. In the **Cavvy-…** task for that account, choose **Properties → General → Run whether user is logged on or not**. Leave **Run with highest privileges** off. For automatic startup, an administrator can add an **At startup** trigger. Enter a password only in Windows if prompted. Stop Cavvy and reconnect to use the new setting. Cavvy keeps it through updates and rollbacks.
+
+Password-free tasks use Windows S4U, which cannot use Windows network credentials or encrypted files. If your tools need those, use a task with the account password saved by Windows.
+
+If Windows saves the task but won't start it, an administrator can check the Cavvy task's **History** in Task Scheduler. **Last Run Result** can still show an earlier success. Event 101 with error `2147943785` (`0x80070569`) means Windows denied batch logon. In **Local Security Policy → Local Policies → User Rights Assignment**, check that the SSH account has **Log on as a batch job** and that **Deny log on as a batch job** doesn't apply to it through the account or a group. On a managed PC, ask the policy administrator. Keep the account at normal privileges and reconnect after the policy takes effect.
 
 ## A Mac as a server
 
@@ -209,7 +225,7 @@ cavvy servers boot <name>     # a Mac: start Cavvy at boot (asks for your passwo
 cavvy servers remove <name>   # forget it here, and sign this machine out of it
 ```
 
-A server runs the build of Cavvy that the machine setting it up runs. Where that build comes from depends on the Cavvy doing the setting up: run from a checkout, it makes the build from that checkout; the desktop app installed from a checkout (`bun run desktop:install`) carries the builds for Linux servers it was installed with (about 110 MB of the app), and on Apple silicon sends a Mac server its own program, so it carries nothing more for Macs; any other copy can't set a server up yet: it will download the build Cavvy published for it, and use it only if Cavvy's release key signed it, once builds are published ([publishing builds](releasing.md)). `update` restarts Cavvy there, which cuts off turns in flight and drops questions waiting for an answer, so it asks first when sessions are working (`Stop work on <name> to update?`). What was cut off isn't lost: see [after a restart](#after-a-restart). The new build is tried before the old one is given up: if it doesn't start, the build before it is put back and started. When a server the app is connected to runs another version that isn't newer, the app says so once (`box runs another version of Cavvy`, with **Update**), and the Machines menu keeps an update button on its row; if sessions are working there, it asks before stopping them. A server on a newer build than this machine's is left alone, so two machines that share a server don't each put their own version back; `--force` replaces it anyway.
+A server runs the build of Cavvy that the machine setting it up runs. Where that build comes from depends on the Cavvy doing the setting up: run from a checkout, it makes the build from that checkout; the desktop app installed from a checkout (`bun run desktop:install`) carries the builds for Linux and Windows servers it was installed with, and on Apple silicon sends a Mac server its own program, so it carries nothing more for Macs; any other copy can't set a server up yet: it will download the build Cavvy published for it, and use it only if Cavvy's release key signed it, once builds are published ([publishing builds](releasing.md)). `update` restarts Cavvy there, which cuts off turns in flight and drops questions waiting for an answer, so it asks first when sessions are working (`Stop work on <name> to update?`). What was cut off isn't lost: see [after a restart](#after-a-restart). The new build is tried before the old one is given up: if it doesn't start, the build before it is put back and started. When a server the app is connected to runs another version that isn't newer, the app says so once (`box runs another version of Cavvy`, with **Update**), and the Machines menu keeps an update button on its row; if sessions are working there, it asks before stopping them. A server on a newer build than this machine's is left alone, so two machines that share a server don't each put their own version back; `--force` replaces it anyway.
 
 An update that starts and then turns out not to work can be undone: `rollback` puts the server back on the build it ran before (kept there for this), asking first when sessions are working. `update` brings it level again.
 

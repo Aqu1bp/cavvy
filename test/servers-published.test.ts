@@ -184,10 +184,11 @@ describe("signing a release's builds (scripts/sign-release.mjs)", () => {
         const b = built();
         expect(await run(repo([publicHalf]), b.dir)).toEqual({ code: 0, err: "" });
         expect(signedBy(b.text, readFileSync(b.sig, "utf-8"), [publicHalf])).toBe(true);
-        // A Mac's build is one of them.
-        const m = built({ target: "darwin-arm64" });
-        expect(await run(repo([publicHalf]), m.dir)).toEqual({ code: 0, err: "" });
-        expect(signedBy(m.text, readFileSync(m.sig, "utf-8"), [publicHalf])).toBe(true);
+        for (const target of ["darwin-arm64", "windows-x64-baseline"] as const) {
+            const m = built({ target });
+            expect(await run(repo([publicHalf]), m.dir)).toEqual({ code: 0, err: "" });
+            expect(signedBy(m.text, readFileSync(m.sig, "utf-8"), [publicHalf])).toBe(true);
+        }
     });
 
     test("nothing is signed that isn't this release's, or with a key no Cavvy lists", async () => {

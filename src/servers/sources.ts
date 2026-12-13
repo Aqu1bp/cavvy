@@ -12,10 +12,10 @@ export function buildSource(): BuildSource {
     if (sourceRoot()) return localSource();
     const dir = bundledBuildsDir();
     const published = publishedSource();
-    const linux = dir ? bundledSource(dir) : published;
+    const distributed = dir ? bundledSource(dir) : published;
     const own = appsOwn();
     return {
-        ...linux,
-        build: (target, o) => (target !== "darwin-arm64" ? linux.build(target, o) : own ? appsOwnBuild(own, linux.id, o) : published.build(target, o)),
+        ...distributed,
+        build: (target, o) => (target !== "darwin-arm64" ? distributed.build(target, o) : own ? appsOwnBuild(own, distributed.id, o) : published.build(target, o)),
     };
 }

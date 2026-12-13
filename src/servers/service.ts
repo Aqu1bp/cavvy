@@ -1,5 +1,5 @@
 // Keeping a server's Cavvy running (src/servers/host.ts), from the machine
-// that set it up: plain `sh` over ssh, since the server may have nothing else.
+// that set it up: sh or Windows PowerShell over SSH.
 //
 // Linux: where the server has a systemd user manager that keeps services
 // running with nobody signed in ("linger"), Cavvy is a user service there:
@@ -23,6 +23,7 @@
 // An update is a trial: the new build is started, and if it isn't answering
 // as itself within the wait, the build before it is put back and started.
 
+import { windowsService, windowsStartup } from "./windows";
 import { agentCli } from "../backends/defs";
 import { ServerError, type ServerEntry } from "./store";
 import { hostOf, printable, remoteSh, ssh, shQuote } from "./ssh";
@@ -457,7 +458,9 @@ function json<T>(text: string | undefined): T | undefined {
 }
 
 export interface ServiceReport {
-    /** Started at boot and restarted if it crashes. Otherwise it runs until the server restarts. */
+    /** How to start on Windows when it cannot start at boot. */
+    startupNote?: string;
+    /** Starts at boot. */
     service: boolean;
     /** What to run on the server (it needs an administrator) so Cavvy starts at boot there. */
     bootFix?: string;
@@ -474,6 +477,12 @@ function report(o: { systemd: boolean; linger: boolean; user: string; mac: boole
 
 /** The same report, from what a probe found, for a server that's only being looked at. */
 export function serviceReport(facts: ServerFacts): ServiceReport {
+    if (facts.os === "Windows") {
+        if (facts.windowsStartup === "boot") return { service: true };
+        if (facts.windowsStartup === "connect") return { service: false, startupNote: "After a restart, connect to start Cavvy without signing in to Windows." };
+        if (facts.windowsStartup === "desktop") return { service: false, startupNote: "For unattended startup, set the Cavvy task in Windows Task Scheduler to “Run whether user is logged on or not”." };
+        return { service: false, startupNote: "Check the Cavvy task in Windows Task Scheduler." };
+    }
     return report({ systemd: facts.systemd, linger: facts.linger === true, user: facts.user, mac: facts.os === "Darwin", boot: facts.launchDaemon });
 }
 
@@ -545,6 +554,7 @@ const said = (stderr: string) => printable(stderr.trim().split("\n").at(-1) ?? "
 
 /** Sets the server up to keep Cavvy running, as well as it allows. */
 export async function setUpService(e: ServerEntry, signal?: AbortSignal): Promise<ServiceReport> {
+    if (e.windows) return { service: false };
     const r = await ssh(e, remoteSh(timed(SETUP), [UNIT, withMacPaths(MAC_BOOT)]), { timeoutMs: 60_000, signal });
     if (r.code !== 0) throw new ServerError(`Couldn't set ${hostOf(e)} up to keep Cavvy running: ${said(r.stderr) || `exit ${r.code}`}`);
     const boot = value(r.stdout, "boot");
@@ -577,11 +587,13 @@ export class UpdateFailed extends ServerError {
 }
 
 /** Runs `build` there in place of whatever runs now, going back to that if the new one doesn't start. */
-export async function applyBuild(e: ServerEntry, build: string, signal?: AbortSignal): Promise<HostStatus> {
+export async function applyBuild(e: ServerEntry, build: string, signal?: AbortSignal): Promise<HostStatus & Pick<ServerFacts, "windowsStartup">> {
     if (!BUILD_ID.test(build)) throw new ServerError("That isn't a build.");
-    const r = await ssh(e, remoteSh(timed(APPLY), [build]), { timeoutMs: (serviceTiming.startWaitSeconds * 2 + 90) * 1000, signal });
+    const options = { timeoutMs: (serviceTiming.startWaitSeconds * 2 + 90) * 1000, signal };
+    const words = [build];
+    const r = await (e.windows ? windowsService(e, "apply", words, options) : ssh(e, remoteSh(timed(APPLY), words), options));
     const status = readStatus(value(r.stdout, "status"));
-    if (r.code === 0 && status) return status;
+    if (r.code === 0 && status) return e.windows ? { ...status, windowsStartup: windowsStartup(value(r.stdout, "startup")) } : status;
     if (r.code === 48) throw new ServerError(`Cavvy on ${e.name} is being updated right now. Try again in a minute.`);
     if (r.code === 44) throw new UpdateFailed(`Cavvy didn't start on ${hostOf(e)}, so it's back on the version before.`, status);
     const why = said(r.stderr);
@@ -600,7 +612,8 @@ echo "previous=$p"
 
 /** The build a server can be put back on: the one it ran before its last update. Undefined when there's none to go back to. */
 export async function previousBuild(e: ServerEntry, signal?: AbortSignal): Promise<string | undefined> {
-    const r = await ssh(e, remoteSh(timed(PREVIOUS), []), { timeoutMs: 30_000, signal });
+    const options = { timeoutMs: 30_000, signal };
+    const r = await (e.windows ? windowsService(e, "previous", [], options) : ssh(e, remoteSh(timed(PREVIOUS), []), options));
     if (r.code === 46) throw new NotSetUp(`Cavvy isn't set up on ${hostOf(e)}.`);
     const p = value(r.stdout, "previous");
     return r.code === 0 && p && BUILD_ID.test(p) ? p : undefined;
@@ -634,7 +647,9 @@ export class StoppedThere extends ServerError {}
  * of this machine's connections the sign-in is for, so it can be taken away alone.
  */
 export async function pairOverSsh(e: ServerEntry, machine: { id: string; label: string; client?: string }, o: { signal?: AbortSignal; resume?: boolean } = {}): Promise<Pairing> {
-    const r = await ssh(e, remoteSh(timed(CONNECT), [machine.id, machine.label, o.resume ? "resume" : "start", machine.client ?? ""]), { timeoutMs: (serviceTiming.startWaitSeconds + 30) * 1000, signal: o.signal });
+    const options = { timeoutMs: (serviceTiming.startWaitSeconds + 30) * 1000, signal: o.signal };
+    const words = [machine.id, machine.label, o.resume ? "resume" : "start", machine.client ?? ""];
+    const r = await (e.windows ? windowsService(e, "pair", words, options) : ssh(e, remoteSh(timed(CONNECT), words), options));
     if (r.code === 46) throw new NotSetUp(`Cavvy isn't set up on ${hostOf(e)}.`);
     if (r.code === 47) throw new StoppedThere(`Cavvy on ${e.name} was stopped.`);
     const p = json<Record<string, unknown>>(value(r.stdout, "pair"));
@@ -658,34 +673,46 @@ export async function pairOverSsh(e: ServerEntry, machine: { id: string; label: 
 
 /** What runs there: undefined when nothing does. Throws NotSetUp when Cavvy isn't there at all. */
 export async function remoteStatus(e: ServerEntry, signal?: AbortSignal): Promise<HostStatus | undefined> {
-    const r = await ssh(e, remoteSh(timed(STATUS)), { timeoutMs: 30_000, signal });
+    const options = { timeoutMs: 30_000, signal };
+    const r = await (e.windows ? windowsService(e, "status", [], options) : ssh(e, remoteSh(timed(STATUS), []), options));
     if (r.code === 46) throw new NotSetUp(`Cavvy isn't set up on ${hostOf(e)}.`);
     if (r.code === NOT_RUNNING) return undefined;
-    return r.code === 0 ? readStatus(value(r.stdout, "status")) : undefined;
+    const status = r.code === 0 ? readStatus(value(r.stdout, "status")) : undefined;
+    if (e.windows && !status) throw new ServerError(`Couldn't check Cavvy on ${hostOf(e)}: ${said(r.stderr) || "no status"}`);
+    return status;
 }
 
 /** Stops the server's Cavvy and leaves it stopped (not started again at boot). */
 export async function stopRemote(e: ServerEntry, signal?: AbortSignal): Promise<void> {
-    await ssh(e, remoteSh(timed(STOP)), { timeoutMs: 60_000, signal });
+    const options = { timeoutMs: 60_000, signal };
+    const r = await (e.windows ? windowsService(e, "stop", [], options) : ssh(e, remoteSh(timed(STOP), []), options));
+    if (e.windows && r.code !== 0 && r.code !== 46) throw new ServerError(`Couldn't stop on ${hostOf(e)}: ${said(r.stderr) || `exit ${r.code}`}`);
 }
 
 /** This machine's sign-ins there stop working: all of them, or the ones its connection `client` made. */
 export async function revokeOverSsh(e: ServerEntry, machine: string, o: { client?: string; signal?: AbortSignal } = {}): Promise<void> {
-    await ssh(e, remoteSh(timed(REVOKE), [machine, o.client ?? ""]), { timeoutMs: 30_000, signal: o.signal });
+    const options = { timeoutMs: 30_000, signal: o.signal };
+    const words = [machine, o.client ?? ""];
+    const r = await (e.windows ? windowsService(e, "revoke", words, options) : ssh(e, remoteSh(timed(REVOKE), words), options));
+    if (e.windows && r.code !== 0 && r.code !== 46) throw new ServerError(`Couldn't revoke on ${hostOf(e)}: ${said(r.stderr) || `exit ${r.code}`}`);
 }
 
 /** The server's own account of what's there for agents, and on a Mac how Xcode stands. */
 export async function remoteCheck(e: ServerEntry, signal?: AbortSignal): Promise<HostCheck> {
     const script = timed(CHECK).replaceAll("@@XCODE_VERSION@@", seconds(xcodeTiming.versionSeconds)).replaceAll("@@XCODE_SIMULATORS@@", seconds(xcodeTiming.simulatorsSeconds));
-    const r = await ssh(e, remoteSh(script), { timeoutMs: 60_000, signal });
+    const options = { timeoutMs: 60_000, signal };
+    const r = await (e.windows ? windowsService(e, "check", [], options) : ssh(e, remoteSh(script, []), options));
     if (r.code === 46) throw new NotSetUp(`Cavvy isn't set up on ${hostOf(e)}.`);
     const check = r.code === 0 ? readCheck(value(r.stdout, "check")) : undefined;
     if (!check) throw new ServerError(`Couldn't check ${hostOf(e)}${said(r.stderr) ? `: ${said(r.stderr)}` : "."}`);
+    if (e.windows) for (const cli of check.clis) cli.install = `Install ${cli.product} on the Windows PC.`;
     const xcode = XCODE_STATES.find((x) => x === value(r.stdout, "xcode"));
     return xcode ? { ...check, xcode } : check;
 }
 
 /** Builds the server no longer needs go: all but the one running, `previous` and `keep`. */
 export async function pruneBuilds(e: ServerEntry, previous: string | undefined, keep: string, signal?: AbortSignal): Promise<void> {
-    await ssh(e, remoteSh(timed(PRUNE), [previous && BUILD_ID.test(previous) ? previous : "-", BUILD_ID.test(keep) ? keep : "-"]), { timeoutMs: 30_000, signal }).catch(() => undefined);
+    const options = { timeoutMs: 30_000, signal };
+    const words = [previous && BUILD_ID.test(previous) ? previous : "-", BUILD_ID.test(keep) ? keep : "-"];
+    await (e.windows ? windowsService(e, "prune", words, options) : ssh(e, remoteSh(timed(PRUNE), words), options)).catch(() => undefined);
 }

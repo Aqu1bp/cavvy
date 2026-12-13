@@ -521,7 +521,7 @@ export interface PacedChild {
  * both go into one, in the order the command wrote them (as a terminal shows them).
  */
 export function spawnPaced(file: string, args: string[], options: Omit<SpawnOptions, "stdio">, o: { paced?: boolean; combined?: boolean; background?: boolean } = {}): PacedChild {
-    const fifos = o.paced !== false ? pacedFifos(o.combined ? 1 : 2) : undefined;
+    const fifos = process.platform !== "win32" && o.paced !== false ? pacedFifos(o.combined ? 1 : 2) : undefined;
     if (!fifos) {
         const child = spawn(file, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
         return { child, stdout: child.stdout!, stderr: child.stderr!, onClose: (cb) => void child.on("close", cb), drain: () => {} };
@@ -848,6 +848,14 @@ export async function commandEnv(ctx: Pick<ToolContext, "settings" | "state" | "
 
 /** The shell commands run in: the user's, if it's bash or zsh. */
 export function pickShell(): string {
+    if (process.platform === "win32") {
+        // Git for Windows typically adds only Git/cmd to PATH. Avoid the WSL bash launcher in System32.
+        const git = Bun.which("git.exe");
+        const roots = [git && join(git, "..", ".."), process.env.ProgramFiles && join(process.env.ProgramFiles, "Git"), process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs", "Git")];
+        const candidates = [process.env.CLAUDE_CODE_GIT_BASH_PATH, ...roots.map((root) => root && join(root, "bin", "bash.exe"))];
+        const bash = candidates.find((path) => path && existsSync(path));
+        return bash || "bash.exe";
+    }
     const sh = process.env.SHELL ?? "";
     if (/\/(bash|zsh)$/.test(sh) && existsSync(sh)) return sh;
     return existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh";
@@ -895,7 +903,9 @@ export function withPwd(env: Record<string, string>, cwd: string): Record<string
 
 export function runShell(opts: RunOpts): Promise<RunResult> {
     const cwdFile = join(tmpdir(), `cavvy-cwd-${process.pid}-${++cwdFileCounter}`);
-    const script = `${opts.command}\n__cavvy_ec=$?\npwd -P > '${cwdFile}' 2>/dev/null\nexit $__cavvy_ec\n`;
+    const pwd = process.platform === "win32" ? "pwd -W" : "pwd -P";
+    const output = cwdFile.replaceAll("'", "'\\''");
+    const script = `${opts.command}\n__cavvy_ec=$?\n${pwd} > '${output}' 2>/dev/null\nexit $__cavvy_ec\n`;
     return new Promise((resolvePromise) => {
         const [file, ...args] = shellArgv(script, opts.sandbox);
         const { child, stdout, stderr, onClose } = spawnPaced(file!, args, { cwd: opts.cwd, env: withPwd(opts.env, opts.cwd), detached: true }, { paced: opts.paced, combined: true });
@@ -913,6 +923,10 @@ export function runShell(opts: RunOpts): Promise<RunResult> {
         let aborted = false;
         const killTree = () => {
             if (child.pid === undefined) return;
+            if (process.platform === "win32") {
+                void stopGroup(child.pid, 0).catch(() => child.kill());
+                return;
+            }
             try {
                 process.kill(-child.pid, "SIGTERM");
             } catch {
@@ -954,6 +968,7 @@ export function runShell(opts: RunOpts): Promise<RunResult> {
             try {
                 if (existsSync(cwdFile)) {
                     newCwd = readFileSync(cwdFile, "utf-8").trim() || undefined;
+                    if (newCwd && process.platform === "win32") newCwd = join(newCwd);
                     rmSync(cwdFile, { force: true });
                 }
             } catch {
@@ -1111,7 +1126,7 @@ export const KILL_GRACE_MS = 3000;
 /** Whether any process in the group is still alive. */
 function groupAlive(pid: number): boolean {
     try {
-        process.kill(-pid, 0);
+        process.kill(process.platform === "win32" ? pid : -pid, 0);
         return true;
     } catch (e) {
         return (e as NodeJS.ErrnoException).code === "EPERM";
@@ -1125,6 +1140,13 @@ function groupAlive(pid: number): boolean {
  */
 export async function stopGroup(pid: number | undefined, graceMs: number): Promise<"gone" | "stopped" | "killed"> {
     if (pid === undefined || !groupAlive(pid)) return "gone";
+    if (process.platform === "win32") {
+        const tool = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+        const child = Bun.spawn([tool, "/PID", String(pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
+        if ((await child.exited) === 0) return "killed";
+        if (groupAlive(pid)) throw new Error("Could not end the Windows command.");
+        return "gone";
+    }
     try {
         process.kill(-pid, "SIGTERM");
     } catch {

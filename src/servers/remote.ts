@@ -1,13 +1,14 @@
-// What's on a server, found out by asking it: one plain `sh` script over ssh,
+// What's on a server, found out by asking it over SSH with sh or PowerShell,
 // before anything of Cavvy's is there. What Cavvy itself can tell once it's
 // installed (which CLIs are signed in, whether a sandbox works) comes from the
 // server's own Cavvy instead (`cavvy host check`, src/servers/host.ts).
 //
 // Where Cavvy lives on a server, under the signed-in user's home:
 //   ~/.cavvy/server/builds/<build>/cavvy   each build put there, and its GUI beside it
-//   ~/.cavvy/server/current                a link to the build the server runs
+//   ~/.cavvy/server/current                a link to the running build (its name on Windows)
 //   ~/.cavvy/server/…                      the running server's own files (host.ts)
 
+import { powershell, WINDOWS_PROBE, windowsHost, windowsStartup } from "./windows";
 import { ServerError, type ServerEntry } from "./store";
 import { hostOf, printable, remoteSh, ssh } from "./ssh";
 
@@ -30,11 +31,15 @@ if [ -n "$2" ]; then exec "$b" host login "$1" --account "$2"; fi
 exec "$b" host login "$1"
 `;
 
+export function loginCommand(e: ServerEntry, id: string, account?: string): string {
+    return e.windows ? windowsHost(["login", id, ...(account ? ["--account", account] : [])]) : remoteSh(LOGIN, [id, account ?? ""]);
+}
+
 /** A build's name on disk: nothing a shell or a path would read into. */
 export const BUILD_ID = /^[0-9a-z][0-9a-z.-]{5,60}$/;
 
-/** The kinds of machine a server's build is made for: Linux with glibc, and a Mac with Apple silicon. */
-export type ServerTarget = "linux-x64" | "linux-x64-baseline" | "linux-arm64" | "darwin-arm64";
+/** The kinds of machine a server's build is made for: Linux with glibc, Windows x64 and Apple silicon Macs. */
+export type ServerTarget = "linux-x64" | "linux-x64-baseline" | "linux-arm64" | "darwin-arm64" | "windows-x64-baseline";
 
 /** The name of Cavvy's job in launchd, and of its files. */
 export const MAC_LABEL = "dev.cavvy.server";
@@ -70,6 +75,8 @@ export interface ServerFacts {
     linger?: boolean;
     /** A Mac: a LaunchDaemon for Cavvy is installed, so it starts at boot: this user's (`mine`), or another's under the same name. */
     launchDaemon?: "mine" | "other";
+    /** How Windows starts this account's Cavvy task. */
+    windowsStartup?: "boot" | "connect" | "desktop";
     memMb?: number;
     diskFreeMb?: number;
     /** Builds already there. */
@@ -148,6 +155,7 @@ export function parseFacts(out: string): ServerFacts {
         systemd: one.get("systemd") === "1",
         linger: linger === "yes" ? true : linger === "no" ? false : undefined,
         ...(boot === "mine" || boot === "other" ? { launchDaemon: boot } : {}),
+        ...(one.get("os") === "Windows" ? { windowsStartup: windowsStartup(one.get("startup")) } : {}),
         memMb: num("mem"),
         diskFreeMb: num("disk"),
         builds,
@@ -157,7 +165,21 @@ export function parseFacts(out: string): ServerFacts {
 }
 
 export async function probeServer(e: ServerEntry, signal?: AbortSignal): Promise<ServerFacts> {
-    const r = await ssh(e, remoteSh(withMacPaths(PROBE)), { timeoutMs: 45_000, signal });
+    // Don't give cmd.exe a multi-line shell command. The probe alone has no other use for stdin.
+    const options = { timeoutMs: 45_000, signal };
+    const unix = e.windows ? undefined : await ssh(e, "sh -s", { ...options, stdin: new TextEncoder().encode(withMacPaths(PROBE)) });
+    let r = unix;
+    if (!unix || unix.code !== 0 || !parseFacts(unix.stdout).os || /^os=(MINGW|MSYS|CYGWIN)/m.test(unix.stdout)) {
+        const win = await ssh(e, powershell(WINDOWS_PROBE), options);
+        if (win.code === 0 && parseFacts(win.stdout).os === "Windows") {
+            if (!e.windows) {
+                const shell = await ssh(e, "echo $($PSVersionTable.PSVersion.Major)", options);
+                e.windows = shell.code === 0 && /^\d+$/m.test(shell.stdout.trim()) ? "powershell" : true;
+            }
+            r = win;
+        } else if (!unix) throw new ServerError(`Couldn't run Windows PowerShell on ${hostOf(e)}: ${printable(win.stderr.trim())}`);
+    }
+    if (!r) throw new ServerError(`Couldn't check ${hostOf(e)}.`);
     // csh and tcsh can't take a quoted script of several lines, which is how every command is sent (ssh.ts remoteSh).
     if (r.code !== 0 && /Unmatched ['"]/.test(r.stderr)) throw new ServerError(`Cavvy can't run commands on ${hostOf(e)}: your login shell there is csh or tcsh. It needs sh, bash, zsh, dash or ksh.`);
     if (r.code !== 0) throw new ServerError(`A command on ${hostOf(e)} failed (${r.code}): ${printable(r.stderr.trim().split("\n").at(-1) ?? "no output")}`);
@@ -182,7 +204,11 @@ export function targetFor(facts: ServerFacts, e: ServerEntry): ServerTarget {
         if (facts.arch === "arm64") return "darwin-arm64";
         throw cant(facts.arch === "x86_64" ? "it needs a Mac with Apple silicon, and this one has an Intel processor." : `it needs a Mac with Apple silicon, and this one's processor is ${facts.arch || "unknown"}.`);
     }
-    if (facts.os !== "Linux") throw cant(`it needs Linux or macOS, and this is ${facts.os || "something else"}.`);
+    if (facts.os === "Windows") {
+        if (/^(amd64|x64)$/i.test(facts.arch)) return "windows-x64-baseline";
+        throw cant(`it needs x64 Windows, and this processor is ${facts.arch || "unknown"}.`);
+    }
+    if (facts.os !== "Linux") throw cant(`it needs Linux, macOS or Windows, and this is ${facts.os || "something else"}.`);
     const arch = facts.arch === "x86_64" || facts.arch === "amd64" ? "x64" : facts.arch === "aarch64" || facts.arch === "arm64" ? "arm64" : undefined;
     if (!arch) throw cant(`it needs an x64 or arm64 processor, and this is ${facts.arch || "unknown"}.`);
     if (!facts.libc.startsWith("glibc")) throw cant(facts.libc === "musl" ? "it needs glibc, and this system uses musl (Alpine)." : "it needs glibc, which wasn't found there.");

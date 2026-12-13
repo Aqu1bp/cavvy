@@ -3705,7 +3705,7 @@ export class Engine {
                         ...(bin ? { path: bin } : {}),
                         signIn: cli.signIn,
                         install: cli.install,
-                        ...(cli.installCommand ? { installable: true } : {}),
+                        ...(cli.installCommand && process.platform !== "win32" ? { installable: true } : {}),
                         // On a server whose sync installs it (servers/sync-install.ts).
                         ...installState(p.id),
                         plan: def.planLabel,
@@ -4630,9 +4630,10 @@ export class Engine {
                         if (this.o.away) throw new RpcError("A server's sign-in is started from your own machine.", "unsupported");
                         const def = agentCli(provider);
                         if (!def || !validAccountId(accountId)) throw new RpcError("Invalid login selector", "invalid");
-                        const [{ requireServer }, { remoteSh, sshCommandArgv }, { LOGIN }] = await Promise.all([import("../servers/store"), import("../servers/ssh"), import("../servers/remote")]);
+                        const [{ requireServer }, { remoteSh, sshCommandArgv }, { loginCommand }] = await Promise.all([import("../servers/store"), import("../servers/ssh"), import("../servers/remote")]);
                         const entry = requireServer(str(p.login.server, "server"));
-                        const script = installCommand ? remoteSh(installCommand) : remoteSh(LOGIN, [def.id, accountId === "default" ? "" : accountId]);
+                        if (entry.windows && install) throw new RpcError(`Install ${def.name} on the Windows PC.`, "unsupported");
+                        const script = installCommand ? remoteSh(installCommand) : loginCommand(entry, def.id, accountId === "default" ? undefined : accountId);
                         const argv = sshCommandArgv(entry, script, { tty: true });
                         const name = typeof p.login.name === "string" ? cleanTitle(p.login.name) || def.name : def.name;
                         return this.terminals.open(client, str(p.id, "id"), homedir(), p.cols, p.rows, { command: { argv, env: childEnv() }, login: { provider, accountId, name, server: entry.name, ...(install ? { install } : {}) } });

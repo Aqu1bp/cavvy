@@ -6,12 +6,13 @@
 // or can't run leaves the server as it was. What's permanent (the wrong kind
 // of machine, a checksum that doesn't match) is said once and not tried again.
 
+import { windowsUpload, WINDOWS_RECEIVE } from "./windows";
 import { createReadStream } from "fs";
 import { type BuildSource, type ServerBuild } from "./build";
 import { buildSource } from "./sources";
 import type { HostStatus } from "./host";
 import { checkRoom, probeServer, REMOTE_DIR, targetFor, type ServerFacts } from "./remote";
-import { applyBuild, pruneBuilds, remoteStatus, NotSetUp, setUpService, type ServiceReport } from "./service";
+import { applyBuild, pruneBuilds, remoteStatus, NotSetUp, serviceReport, setUpService, type ServiceReport } from "./service";
 import { hostOf, printable, remoteSh, ssh } from "./ssh";
 import { ServerError, type ServerEntry } from "./store";
 
@@ -58,13 +59,17 @@ export async function sendBuild(e: ServerEntry, build: ServerBuild, facts: Serve
     checkRoom(facts, e);
     const host = hostOf(e);
     o.progress?.step(`Copying Cavvy to ${e.name}…`);
-    const r = await ssh(e, remoteSh(RECEIVE, [build.id, build.sha256]), {
-        stdin: createReadStream(build.bundle) as unknown as AsyncIterable<Uint8Array>,
-        // A slow line still gets there: 55 MB at 100 KB/s is ten minutes.
-        timeoutMs: 30 * 60_000,
-        signal: o.signal,
-        onSent: (sent) => o.progress?.copied?.(sent, build.bundleBytes),
-    });
+    // A slow line still gets there: 55 MB at 100 KB/s is ten minutes.
+    const options = { timeoutMs: 30 * 60_000, signal: o.signal };
+    const words = [build.id, build.sha256];
+    // SFTP reads the file itself. Its batch command's size says nothing about progress.
+    const r = e.windows
+        ? await windowsUpload(e, build.bundle, WINDOWS_RECEIVE, words, options)
+        : await ssh(e, remoteSh(RECEIVE, words), {
+            ...options,
+            stdin: createReadStream(build.bundle) as unknown as AsyncIterable<Uint8Array>,
+            onSent: (sent) => o.progress?.copied?.(sent, build.bundleBytes),
+        });
     if (r.code === 0) return;
     const said = printable(r.stderr.trim().split("\n").slice(-3).join(" "), 400);
     if (r.code === 41) throw new ServerError(`The copy of Cavvy that reached ${host} isn't the one sent (${said}). Nothing was installed.`);
@@ -139,10 +144,11 @@ export async function setUpServer(e: ServerEntry, o: SetupOptions = {}): Promise
         o.progress?.step(`Starting Cavvy on ${e.name}…`);
         return { facts, status: await applyBuild(e, theirs, o.signal), kept: relation };
     }
+    const setupService = () => (e.windows ? serviceReport(facts) : setUpService(e, o.signal));
     const settled = Boolean(running) && relation === "same" && facts.current === id;
     // The same build, but put there before its GUI was built here: sent again with it, if a build made now has it.
     const wantsGui = source.gui && !facts.guiBuilds.includes(id);
-    if (settled && !wantsGui) return { facts, status: running!, service: await setUpService(e, o.signal) };
+    if (settled && !wantsGui) return { facts, status: running!, service: await setupService() };
     /** Everything past this restarts the server: asked about first when that would cut work off. */
     const mayRestart = async () => {
         if (!running || (running.working === 0 && running.waiting === 0)) return;
@@ -156,14 +162,16 @@ export async function setUpServer(e: ServerEntry, o: SetupOptions = {}): Promise
     const build = !facts.builds.includes(id) || wantsGui ? await source.build(target, { onStep: o.progress?.step, signal: o.signal }) : undefined;
     const send = build !== undefined && (!facts.builds.includes(id) || (build.gui && !facts.guiBuilds.includes(id)));
     // The GUI didn't build here after all: what's there is as good as it gets, and restarting it would change nothing.
-    if (settled && !send) return { facts, status: running!, service: await setUpService(e, o.signal) };
+    if (settled && !send) return { facts, status: running!, service: await setupService() };
     if (settled) await mayRestart();
     if (send) await sendBuild(e, build, facts, o);
-    const service = await setUpService(e, o.signal);
+    // Windows registers the task when it starts the build. Use that result, not the previous task.
+    const service = e.windows ? undefined : await setUpService(e, o.signal);
     o.progress?.step(`Starting Cavvy on ${e.name}…`);
     const status = await applyBuild(e, id, o.signal);
+    if (e.windows) facts.windowsStartup = status.windowsStartup;
     void pruneBuilds(e, theirs, id);
-    return { facts, status, service, replaced: theirs && theirs !== id ? theirs : undefined };
+    return { facts, status, service: service ?? serviceReport(facts), replaced: theirs && theirs !== id ? theirs : undefined };
 }
 
 /** Makes sure this machine's build is on the server, without touching the one that runs there. */
