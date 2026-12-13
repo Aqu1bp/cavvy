@@ -42,7 +42,7 @@ export const SERVERS_HELP = `Usage:
   ${APP_NAME} --server <name>[:<folder>]       the terminal app, running on the server
   ${APP_NAME} gui --server <name>              the server's GUI, in your browser
 
-A server is an x64 Windows PC, a Linux machine or an Apple silicon Mac, that you reach with ssh. Your SSH config, keys and agent are used as they are.`;
+A server is an x64 Windows PC, a Linux machine or an Apple silicon Mac that you reach with ssh. Your SSH config, keys and agent are used as they are.`;
 
 /** Says why something on a server failed, as the user needs it. False for anything that isn't theirs to read. */
 function report(e: unknown): boolean {

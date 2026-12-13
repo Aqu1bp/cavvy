@@ -145,7 +145,11 @@ function stopBuild {
 
 const operations = {
     status: `$s=& $bin host status; $rc=$LASTEXITCODE; "status=$s"; exit $rc`,
-    check: `$s=& $bin host check; $rc=$LASTEXITCODE; "check=$s"; exit $rc`,
+    check: `$s=& $bin host check
+$rc=$LASTEXITCODE
+if ($rc -or !$s) { throw "Cavvy could not report its tools (exit $rc)." }
+[Console]::WriteLine("check=$s")
+exit 0`,
     previous: `$prev=readBuild previous; if (!$prev -or $prev -eq $cur) { exit 49 }; "previous=$prev"`,
     revoke: `& $bin host revoke --machine $a[0] --client $a[1]; exit $LASTEXITCODE`,
     stop: `${start}

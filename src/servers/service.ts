@@ -1,5 +1,5 @@
 // Keeping a server's Cavvy running (src/servers/host.ts), from the machine
-// that set it up: plain `sh` over ssh, since the server may have nothing else.
+// that set it up: sh or Windows PowerShell over SSH.
 //
 // Linux: where the server has a systemd user manager that keeps services
 // running with nobody signed in ("linger"), Cavvy is a user service there:

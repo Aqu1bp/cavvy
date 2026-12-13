@@ -24,7 +24,7 @@
 // agents may act freely.
 
 import { createHash, randomBytes } from "crypto";
-import { chmodSync, closeSync, existsSync, openSync, readFileSync, rmSync, statSync, unlinkSync } from "fs";
+import { chmodSync, closeSync, existsSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { homedir, totalmem } from "os";
 import { join } from "path";
 import { hold, SessionInUseError } from "../agent/session";
@@ -649,7 +649,8 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         const i = rest.indexOf(name);
         return i >= 0 ? rest[i + 1] : undefined;
     };
-    const print = (v: unknown) => process.stdout.write(JSON.stringify(v) + "\n");
+    // The caller exits as soon as this command returns. Finish writing to the pipe first.
+    const print = (v: unknown) => writeFileSync(1, JSON.stringify(v) + "\n");
     if (sub === "run") {
         await hostRun(rest, env);
         // Runs until it's stopped.

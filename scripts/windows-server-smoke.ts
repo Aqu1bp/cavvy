@@ -34,7 +34,11 @@ try {
     assert.equal(entry.windows, true);
     assert.equal((await probeServer(entry)).current, result.status.build);
     assert.equal((await remoteStatus(entry))?.build, result.status.build);
-    assert.equal((await remoteCheck(entry)).mode, "bypassPermissions");
+    // Check the program itself separately from the PowerShell wrapper.
+    const raw = Bun.spawnSync([join(server, "builds", result.status.build, "cavvy.exe"), "host", "check"]);
+    console.log("Host check", raw.exitCode, raw.stdout.length, raw.stderr.length);
+    assert.equal(raw.exitCode, 0);
+    assert.equal(JSON.parse(raw.stdout.toString()).mode, "bypassPermissions");
     console.log("Server started");
     const { port } = JSON.parse(readFileSync(join(server, "control.sock"), "utf8"));
     assert.equal((await fetch(`http://127.0.0.1:${port}/status`)).status, 403);
@@ -49,6 +53,7 @@ try {
     const shell = await runShell({ command: "printf hello", env: childEnv(), cwd: dir, signal: AbortSignal.timeout(10000), timeoutMs: 10000 });
     assert.equal(shell.output, "hello");
     assert.equal(shell.newCwd?.toLowerCase(), dir.toLowerCase());
+    assert.equal((await remoteCheck(entry)).mode, "bypassPermissions");
 } finally {
     if (entry.windows && existsSync(join(server, "current"))) await stopRemote(entry);
 }

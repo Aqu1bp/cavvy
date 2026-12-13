@@ -2,8 +2,8 @@
 //
 // A server runs the build the machine that set it up runs, so the two speak
 // the same protocol. Until Cavvy publishes builds, the server's is compiled
-// here from the checkout this Cavvy runs from (Bun compiles for Linux and for
-// a Mac from any machine), and kept in ~/.cavvy/cache/server-builds/.
+// here from the checkout this Cavvy runs from (Bun cross-compiles for Linux, Windows
+// and macOS), and kept in ~/.cavvy/cache/server-builds/.
 
 import { createHash } from "crypto";
 import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "fs";

@@ -1,11 +1,11 @@
-// What's on a server, found out by asking it: one plain `sh` script over ssh,
+// What's on a server, found out by asking it over SSH with sh or PowerShell,
 // before anything of Cavvy's is there. What Cavvy itself can tell once it's
 // installed (which CLIs are signed in, whether a sandbox works) comes from the
 // server's own Cavvy instead (`cavvy host check`, src/servers/host.ts).
 //
 // Where Cavvy lives on a server, under the signed-in user's home:
 //   ~/.cavvy/server/builds/<build>/cavvy   each build put there, and its GUI beside it
-//   ~/.cavvy/server/current                a link to the build the server runs
+//   ~/.cavvy/server/current                a link to the running build (its name on Windows)
 //   ~/.cavvy/server/…                      the running server's own files (host.ts)
 
 import { powershell, WINDOWS_PROBE, windowsHost } from "./windows";
