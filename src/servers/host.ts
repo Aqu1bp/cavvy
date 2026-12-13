@@ -241,15 +241,16 @@ const cleanLabel = (v: unknown) =>
 async function control<T>(path: string, body?: unknown, timeoutMs = 5000): Promise<T | undefined> {
     if (!existsSync(socketPath())) return undefined;
     try {
-        const options = { method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) };
-        let r: Response;
+        const method = body === undefined ? "GET" : "POST";
+        const payload = body === undefined ? undefined : JSON.stringify(body);
         if (process.platform === "win32") {
             const { port, key } = JSON.parse(readFileSync(socketPath(), "utf8"));
-            if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[a-f0-9]{64}$/.test(key)) return undefined;
-            r = await fetch(`http://127.0.0.1:${port}${path}`, { ...options, redirect: "error", proxy: null, headers: { Authorization: `Bearer ${key}` } } as RequestInit);
-        } else {
-            r = await fetch(`http://cavvy${path}`, { ...options, unix: socketPath() } as RequestInit);
+            if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) return undefined;
+            const { loopback } = await import("./connect");
+            const r = await loopback(port, method, path, payload, timeoutMs, key);
+            return r.status === 200 ? JSON.parse(r.body) as T : undefined;
         }
+        const r = await fetch(`http://cavvy${path}`, { unix: socketPath(), method, body: payload, signal: AbortSignal.timeout(timeoutMs) } as RequestInit);
         if (!r.ok) return undefined;
         return (await r.json()) as T;
     } catch {
@@ -693,9 +694,11 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         die(`the server (pid ${r.pid}) didn't stop within 30 seconds.`);
     }
     if (sub === "check") {
-        const { adoptLoginPath } = await import("../server/login-env");
-        // As the server sees it: with the tools your login shell puts on PATH.
-        await (await adoptLoginPath(paths.loginPath())).answered;
+        // Windows inherits PATH directly and has no POSIX login shell.
+        if (process.platform !== "win32") {
+            const { adoptLoginPath } = await import("../server/login-env");
+            await (await adoptLoginPath(paths.loginPath())).answered;
+        }
         print(await hostCheck());
         return 0;
     }
