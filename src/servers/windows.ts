@@ -159,14 +159,21 @@ function startBuild($id) {
     $action.Arguments='-NoLogo -NoProfile -WindowStyle Hidden -Command "$env:CAVVY_NO_KEYCHAIN=1; & ./cavvy.exe host run; exit $LASTEXITCODE"'
     # TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN
     $registered=$scheduler.GetFolder('\\').RegisterTaskDefinition($name,$task,6,$who.Name,$null,3)
-    $null=$registered.Run($null)
+    $signIn="Sign in to Windows as $env:USERNAME on the PC, then try again."
+    try { $null=$registered.Run($null) } catch {
+        if ($_.Exception.GetBaseException().HResult -in 0x80041320,0x800704DD) { throw $signIn }
+        throw
+    }
     $until=[DateTime]::UtcNow.AddSeconds(40)
     do {
         Start-Sleep -Milliseconds 500
         $s=& "$b/$id/cavvy.exe" host status
         if (!$LASTEXITCODE -and ($s | ConvertFrom-Json).build -ceq $id) { return $s }
     } while ([DateTime]::UtcNow -lt $until)
-    throw 'Sign in on the Windows PC with the SSH account and check Task Scheduler.'
+    $result='{0:X8}' -f $registered.LastTaskResult
+    if ($result -in '80041320','800704DD') { throw $signIn }
+    if ($result -eq '00041303') { throw "Windows hasn't started the task. $signIn" }
+    throw "Check the Cavvy task in Windows Task Scheduler (result 0x$result)."
 }
 function stopBuild {
     if (!$cur) { return }

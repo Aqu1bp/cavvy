@@ -13,7 +13,7 @@ import { buildSource } from "./sources";
 import type { HostStatus } from "./host";
 import { checkRoom, probeServer, REMOTE_DIR, targetFor, type ServerFacts } from "./remote";
 import { applyBuild, pruneBuilds, remoteStatus, NotSetUp, setUpService, type ServiceReport } from "./service";
-import { hostOf, printable, remoteSh, ssh, type SshRunOptions } from "./ssh";
+import { hostOf, printable, remoteSh, ssh } from "./ssh";
 import { ServerError, type ServerEntry } from "./store";
 
 /**
@@ -59,15 +59,17 @@ export async function sendBuild(e: ServerEntry, build: ServerBuild, facts: Serve
     checkRoom(facts, e);
     const host = hostOf(e);
     o.progress?.step(`Copying Cavvy to ${e.name}…`);
-    const options: SshRunOptions = {
-        stdin: e.windows ? undefined : createReadStream(build.bundle) as unknown as AsyncIterable<Uint8Array>,
-        // A slow line still gets there: 55 MB at 100 KB/s is ten minutes.
-        timeoutMs: 30 * 60_000,
-        signal: o.signal,
-        onSent: (sent) => o.progress?.copied?.(sent, build.bundleBytes),
-    };
+    // A slow line still gets there: 55 MB at 100 KB/s is ten minutes.
+    const options = { timeoutMs: 30 * 60_000, signal: o.signal };
     const words = [build.id, build.sha256];
-    const r = await (e.windows ? windowsUpload(e, build.bundle, WINDOWS_RECEIVE, words, options) : ssh(e, remoteSh(RECEIVE, words), options));
+    // SFTP reads the file itself. Its batch command's size says nothing about progress.
+    const r = e.windows
+        ? await windowsUpload(e, build.bundle, WINDOWS_RECEIVE, words, options)
+        : await ssh(e, remoteSh(RECEIVE, words), {
+            ...options,
+            stdin: createReadStream(build.bundle) as unknown as AsyncIterable<Uint8Array>,
+            onSent: (sent) => o.progress?.copied?.(sent, build.bundleBytes),
+        });
     if (r.code === 0) return;
     const said = printable(r.stderr.trim().split("\n").slice(-3).join(" "), 400);
     if (r.code === 41) throw new ServerError(`The copy of Cavvy that reached ${host} isn't the one sent (${said}). Nothing was installed.`);

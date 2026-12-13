@@ -45,7 +45,9 @@ const machine = { id: "a".repeat(32), label: "A PC & $(exit 1)", client: "b".rep
 try {
     await assert.rejects(remoteStatus({ ...entry, windows: true }), NotSetUp);
     await assert.rejects(windowsRequest(entry, "exit 0", []), /didn't report the result/);
-    const result = await setUpServer(entry, { progress: { step: console.log } });
+    const progress: number[] = [];
+    const result = await setUpServer(entry, { progress: { step: console.log, copied: (n) => progress.push(n) } });
+    assert.deepEqual(progress, []);
     assert.equal(entry.windows, true);
     assert.equal((await probeServer(entry)).current, result.status.build);
     assert.equal((await remoteStatus(entry))?.build, result.status.build);
