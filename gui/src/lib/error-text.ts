@@ -21,8 +21,11 @@ export function errorPlace(mounted: readonly ErrorPlace[], settingsOpen: boolean
  * without one is all title when it's short, all detail when it's long. Nothing is dropped
  * but the full stop or colon that ends the title (Copy has the message as it came).
  */
-export function splitError(message: string): { title?: string; detail?: string } {
+export function splitError(message: string, failedAction?: string): { title?: string; detail?: string } {
     const text = message.trim();
+    // A failed Undo used to headline its original confirmation ("Session deleted").
+    if (failedAction) return { title: failedAction === "Undo" ? "Undo failed" : `“${failedAction}” failed`, detail: text };
+    if (!text) return { title: "No error details available" };
     for (const m of text.matchAll(/[.!?:]\s+(?=\S)/g)) {
         const head = text.slice(0, m.index);
         if (head.length >= 100 || head.includes("\n")) break;

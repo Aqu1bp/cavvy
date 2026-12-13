@@ -3,7 +3,7 @@
 // the folder the path field names (lib/folder-pick.ts): a path typed there needn't be gone to first.
 
 import { createEffect, createResource, createSignal, For, on, Show } from "solid-js";
-import { ArrowUp, Folder, FolderPlus, Home as HomeIcon } from "lucide-solid";
+import { ArrowUp, CircleAlert, Folder, FolderPlus, Home as HomeIcon } from "lucide-solid";
 import { app, rpc } from "../state/app";
 import { folderPickerOpen, setFolderPickerOpen } from "../state/ui";
 import { folderWanted, listClick } from "../lib/folder-pick";
@@ -160,10 +160,10 @@ export function FolderPicker() {
                 <button type="button" class="icon-btn" aria-label="Up" title="Up" disabled={!listing()?.parent} onClick={() => listing()?.parent && go(listing()!.parent!)}>
                     <ArrowUp size={15} />
                 </button>
-                <input ref={field} autofocus aria-label="Folder path" class="input mono fpick-path" aria-invalid={Boolean(pathError()) || undefined} value={typed()} onInput={(e) => (setTyped(e.currentTarget.value), setPathError(undefined))} onKeyDown={(e) => e.key === "Enter" && typed().trim() && go(typed().trim())} spellcheck={false} autocapitalize="off" />
+                <input ref={field} autofocus aria-label="Folder path" class="input mono fpick-path" aria-invalid={Boolean(pathError()) || undefined} aria-describedby={pathError() ? "folder-path-error" : undefined} value={typed()} onInput={(e) => (setTyped(e.currentTarget.value), setPathError(undefined))} onKeyDown={(e) => e.key === "Enter" && typed().trim() && go(typed().trim())} spellcheck={false} autocapitalize="off" />
             </div>
             <div class="fpick-list" role="listbox" aria-label="Folders" onClick={onList}>
-                <Show when={pathError()}>{(m) => <p class="fpick-error fpick-path-error" role="alert">{m()}</p>}</Show>
+                <Show when={pathError()}>{(m) => <p class="fpick-error" id="folder-path-error" role="alert"><CircleAlert size={14} />{m()}</p>}</Show>
                 <Show when={naming() !== undefined}>
                     <div class="fpick-new">
                         <div class="fpick-row fpick-naming">
@@ -173,6 +173,7 @@ export function FolderPicker() {
                                 class="fpick-name"
                                 aria-label="New folder name"
                                 aria-invalid={Boolean(nameError()) || undefined}
+                                aria-describedby={nameError() ? "folder-name-error" : undefined}
                                 placeholder="Folder name"
                                 value={naming() ?? ""}
                                 disabled={making()}
@@ -188,7 +189,7 @@ export function FolderPicker() {
                                 onBlur={() => !making() && !naming()?.trim() && stopNaming()}
                             />
                         </div>
-                        <Show when={nameError()}>{(m) => <p class="fpick-error" role="alert">{m()}</p>}</Show>
+                        <Show when={nameError()}>{(m) => <p class="fpick-error" id="folder-name-error" role="alert"><CircleAlert size={14} />{m()}</p>}</Show>
                     </div>
                 </Show>
                 <Show when={!listing.loading} fallback={<p class="fpick-empty">Loading…</p>}>

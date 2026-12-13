@@ -305,6 +305,7 @@ export async function exportSession(id: string) {
     try {
         const { markdown } = await rpc.call("session.export", { id });
         if (await copyText(markdown)) toast("Copied the conversation as Markdown", "success");
+        else toast("Couldn't copy the conversation", "warn");
     } catch (e) {
         reportError(e);
     }
@@ -817,7 +818,8 @@ export function archivedWithWorktree(id: string, r: Extract<ArchiveResult, { arc
     if (!splitActions.leave?.(id) && app.activeId === id) toHome(id);
     toast(
         r.removed ? "Session archived; worktree removed" : `Session archived; worktree kept: ${r.kept ?? "it couldn't be removed."}`,
-        r.removed ? "success" : "info",
+        // A kept worktree returned by archiveAndRemove is a failed removal. "Archive only" passes no worktree.
+        r.removed ? "success" : r.worktree ? "warn" : "info",
         {
             label: "Undo",
             run: async () => {

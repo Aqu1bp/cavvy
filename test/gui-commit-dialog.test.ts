@@ -68,7 +68,7 @@ async function mountDialog(branch: string | undefined, o: { paths?: string[]; ev
         Counts: "Counts",
         CheckIcon: "CheckIcon",
         Sparkles: "Sparkles",
-        TriangleAlert: "TriangleAlert",
+        Problem: "Problem",
         dirOf: (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/") + 1) : ""),
         nameOf: (p: string) => p.slice(p.lastIndexOf("/") + 1),
         node,

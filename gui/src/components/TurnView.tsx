@@ -1,7 +1,7 @@
 import { RenderBoundary } from "./ui/ErrorBoundary";
 import { editInFolder } from "../lib/edit-folder";
 import { createComputed, createEffect, createMemo, createResource, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
-import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
+import { AlertCircle, AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, FileDiff as Diff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
 import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
@@ -942,7 +942,10 @@ function TurnViewContent(p: TurnViewProps) {
                             <div class={`stopped end-note end-${p.turn.status}`} role="status" data-find-skip>
                                 <span class="stopped-line" />
                                 <span class="stopped-label">
-                                    <Square size={9} fill="currentColor" stroke-width={0} />
+                                    <Switch fallback={<AlertTriangle size={13} />}>
+                                        <Match when={p.turn.status === "aborted"}><Square size={9} fill="currentColor" stroke-width={0} /></Match>
+                                        <Match when={p.turn.status === "error"}><AlertCircle size={13} /></Match>
+                                    </Switch>
                                     {p.turn.status === "aborted" ? stoppedText(p.turn, p.state) : END_TEXT[p.turn.status]}
                                 </span>
                                 <span class="stopped-line" />

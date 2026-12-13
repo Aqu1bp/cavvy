@@ -4,7 +4,7 @@
 // itself once the service says it's signed in. Loaded with the first one, not with the window.
 
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
-import { Check, ExternalLink, SquareTerminal } from "lucide-solid";
+import { Check, ExternalLink, SquareTerminal, TriangleAlert } from "lucide-solid";
 import type { ConfirmInteraction, SignInAction, SignInInteraction } from "@shared/protocol";
 import { respond } from "../state/actions";
 import { machine as windowMachine, openExternal } from "../lib/platform";
@@ -12,6 +12,7 @@ import { home } from "../lib/machines";
 import { awayMachine, rpc } from "../state/app";
 import { signInPressed } from "../lib/card-keys";
 import { terminalActions } from "../state/ui";
+import { Problem } from "./ui/Problem";
 import { Head, Key, mayFocus, useKeys } from "./InteractionDock";
 import { usePane } from "../state/split";
 import { CopyButton, Spinner } from "./ui/bits";
@@ -121,14 +122,15 @@ export default function SignInCard(p: { sessionId: string; it: SignInInteraction
             </button>
         </>
     );
-    const Problem = () => (
-        <Show when={it().error}>
-            <p class="dock-warn selectable" role="alert">{it().error}</p>
-        </Show>
-    );
     return (
         <>
-            <Head title={title()} sub={it().step === "ask" ? it().warning : undefined} />
+            <Head title={title()} />
+            <Show when={it().step === "ask" && !failed() && it().warning}>
+                {(warning) => <p class="dock-warn selectable" role="note"><TriangleAlert size={15} aria-hidden="true" />{warning()}</p>}
+            </Show>
+            <Show when={!failed() && it().step !== "token" && it().step !== "paste" && it().error}>
+                {(error) => <Problem>{error()}</Problem>}
+            </Show>
             <Switch>
                 <Match when={it().step === "list"}>
                     <ul class="si-services">
@@ -157,11 +159,9 @@ export default function SignInCard(p: { sessionId: string; it: SignInInteraction
                     </div>
                 </Match>
                 <Match when={failed()}>
-                    <Show when={it().step === "typed" && it().term}>
-                        <pre class="si-term">{it().term}</pre>
-                    </Show>
-                    <Show when={it().step !== "typed"}>
-                        <Problem />
+                    <Problem title="Sign-in failed">{it().error}</Problem>
+                    <Show when={it().step === "typed" && it().term && it().term !== it().error}>
+                        <details><summary>Terminal output</summary><pre class="si-term">{it().term}</pre></details>
                     </Show>
                     <div class="dock-actions">
                         <button class="btn btn-primary" disabled={sending()} onClick={() => void send({ action: "retry" })}>
@@ -216,7 +216,7 @@ export default function SignInCard(p: { sessionId: string; it: SignInInteraction
                             <Waiting text={`Enter the code at ${it().site ?? "the page"}`} />
                         </>
                     }>
-                        <p class="dock-line">This code expired</p>
+                        <Problem warning>This code expired. Request a new one to sign in.</Problem>
                     </Show>
                     <div class="dock-actions">
                         <Show
@@ -353,7 +353,7 @@ function Field(p: { it: SignInInteraction; label: string; placeholder: string; m
                 }}
             />
             <Show when={p.it.error}>
-                <p class="dock-warn selectable" role="alert">{p.it.error}</p>
+                <Problem>{p.it.error}</Problem>
             </Show>
             <Show when={p.link}>
                 <button class="link-btn si-link" onClick={() => void openExternal(p.link!)}>
@@ -449,7 +449,7 @@ export function ConfirmCard(p: { sessionId: string; it: ConfirmInteraction }) {
                 <pre class="dock-code selectable">{p.it.commands!.join("\n")}</pre>
             </Show>
             <div class="dock-actions">
-                <button class="btn btn-primary" disabled={busy()} onClick={() => void answer("yes")}>
+                <button class={p.it.danger ? "btn btn-danger-solid" : "btn btn-primary"} disabled={busy()} onClick={() => void answer("yes")}>
                     <span class="dock-btn-label">{p.it.yes}</span>
                     <Key k="1" />
                 </button>

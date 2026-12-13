@@ -218,7 +218,7 @@ export function Home() {
         <div class="crow crow-trust" role="group" aria-label="Trust this folder">
             <div class="crow-line">
                 <ShieldQuestion size={14} class="crow-icon" />
-                <span class="crow-text">Trust {basename(app.homeCwd ?? "")}? Edits get checked for errors only in folders you trust.</span>
+                <span class="crow-text">Trust {basename(app.homeCwd ?? "")} to check edits for errors?</span>
                 <button type="button" class="btn btn-sm btn-ghost" onClick={() => void trust(false)}>
                     Not now
                 </button>

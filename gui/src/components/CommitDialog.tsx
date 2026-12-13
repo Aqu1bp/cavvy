@@ -1,5 +1,6 @@
+import { Problem } from "./ui/Problem";
 import { createEffect, createSignal, For, on, Show } from "solid-js";
-import { Check as CheckIcon, Sparkles, TriangleAlert } from "lucide-solid";
+import { Check as CheckIcon, Sparkles } from "lucide-solid";
 import type { GitChangesInfo, GitFileDiff } from "@shared/protocol";
 import { app, handleFor, rpc } from "../state/app";
 import { gitCommit, gitCommitMessage } from "../state/actions";
@@ -120,7 +121,7 @@ export function CommitDialog() {
             const result = await gitCommitMessage(request.id, names, tokens);
             if (commitRequest() !== request) return;
             if (revision !== version) {
-                setGenError("Changed while generating. Generate again.");
+                setGenError("The message or file selection changed. Generate again.");
                 return;
             }
             const typed = message();
@@ -129,7 +130,7 @@ export function CommitDialog() {
             setMessage(result.message);
             setModel(result.model);
         } catch (e) {
-            if (commitRequest() === request) setGenError(errorText(e).split("\n")[0]!.slice(0, 200));
+            if (commitRequest() === request) setGenError(errorText(e));
         } finally {
             if (commitRequest() === request) {
                 setGenerating(false);
@@ -159,7 +160,7 @@ export function CommitDialog() {
             setNewName(r.branch);
             setNameNote({ model: r.model });
         } catch (e) {
-            if (commitRequest() === request) setNameNote({ error: errorText(e).split("\n")[0]!.slice(0, 200) });
+            if (commitRequest() === request) setNameNote({ error: errorText(e) });
         } finally {
             if (commitRequest() === request) setNaming(false);
         }
@@ -222,10 +223,7 @@ export function CommitDialog() {
                     <Show when={warning()}>
                         {/* Ticked, the field below says where the commit goes. */}
                         <Show when={!toNew()}>
-                            <div class="note git-note" data-tone="amber" role="status">
-                                <TriangleAlert size={13} />
-                                <span class="note-body">{warning()}</span>
-                            </div>
+                            <Problem warning>{warning()}</Problem>
                         </Show>
                         <div class="commit-branch">
                             <label class="check" data-disabled={committing() || undefined}>
@@ -245,13 +243,13 @@ export function CommitDialog() {
                             </label>
                             <Show when={toNew()}>
                                 <div class="commit-branch-row">
-                                    <input class="input mono" aria-label="New branch name" placeholder={naming() ? "Suggesting…" : "feature/my-change"} spellcheck={false} autocomplete="off" maxLength={200} value={newName()} disabled={committing() || naming()} onInput={(e) => setNewName(e.currentTarget.value)} />
+                                    <input class="input mono" aria-label="New branch name" placeholder={naming() ? "Suggesting…" : "feature/my-change"} spellcheck={false} autocomplete="off" maxLength={200} value={newName()} disabled={committing() || naming()} onInput={(e) => { setNameNote(undefined); setNewName(e.currentTarget.value); }} />
                                     <button class="btn btn-sm" disabled={committing() || naming()} title={nameNote()?.model ? `Suggested by ${draftedBy(nameNote()!.model!, commitRequest()?.id)}` : undefined} onClick={() => void suggestName()}>
                                         <Sparkles size={13} />
                                         {naming() ? "Suggesting…" : "Suggest"}
                                     </button>
                                 </div>
-                                <Show when={nameNote()?.error}>{(m) => <span class="field-hint field-error" role="status">{m()}</span>}</Show>
+                                <Show when={nameNote()?.error}>{(m) => <Problem warning title="Couldn't suggest a branch name">{m()}</Problem>}</Show>
                             </Show>
                         </div>
                     </Show>
@@ -315,6 +313,7 @@ export function CommitDialog() {
                         onInput={(e) => {
                             revision++;
                             setBefore(undefined);
+                            setGenError(undefined);
                             setMessage(e.currentTarget.value);
                         }}
                     />
@@ -326,21 +325,18 @@ export function CommitDialog() {
                         <Show when={before() !== undefined && !generating()}>
                             <button class="link-btn" disabled={committing()} onClick={() => { revision++; setMessage(before()!); setBefore(undefined); messageEl?.focus(); }}>Undo</button>
                         </Show>
-                        <Show when={genError()}>{(m) => <span class="field-hint field-error" role="status">{m()}</span>}</Show>
                         <Show when={subject().length > 72}>
                             <span class="commit-drafted commit-long">{subject().length} characters</span>
                         </Show>
                     </div>
+                    <Show when={genError()}>{(m) => <Problem warning title="Couldn't draft the commit message">{m()}</Problem>}</Show>
                 </div>
             </Show>
             <Show when={blocked()}>
-                <div class="note git-note" data-tone="amber">
-                    <TriangleAlert size={13} />
-                    <span class="note-body">{blocked()}</span>
-                </div>
+                <Problem warning>{blocked()}</Problem>
             </Show>
             <Show when={error()}>
-                <pre class="commit-error" role="alert">{error()}</pre>
+                <Problem class="commit-failure" title={view()?.repo ? "Couldn't commit changes" : undefined}>{error()}</Problem>
             </Show>
         </Dialog>
     );

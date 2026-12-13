@@ -294,7 +294,7 @@ test("a folder with nothing to protect, not yet trusted, is asked about in a row
     expect(byClass(h.tree, "section", "home-trust")).toEqual([]);
     const row = bar(h)!;
     expect(row.props["aria-label"]).toBe("Trust this folder");
-    expect(text(row)).toContain("Trust cavvy?");
+    expect(text(row)).toContain("Trust cavvy to check edits for errors?");
     const [later, trust] = elements(row, "button");
     expect([text(later), text(trust)]).toEqual(["Not now", "Trust"]);
     // Not in the card, where the folder and its branch are.
@@ -476,6 +476,8 @@ test("Home's pill for the chosen model: a model's limit reached only for a model
     // Said to be allowed at 100% (allowed_warning): a share, not a limit reached.
     const allowed = meter(true, undefined, undefined, { windows: [{ id: "seven_day_overage_included", label: "Weekly Fable", usedPercent: 100, reached: false, scope: "fable", resetsAt: later }] as PlanLimits["windows"], model: { id: "fable" } });
     expect(text(allowed.trigger)).toBe("100% of weekly Fable limit");
+    const credits = meter(true, undefined, undefined, { windows: [{ id: "weekly", label: "Weekly", reached: true, usedPercent: 100, credits: true, resetsAt: later }] });
+    expect(text(credits.trigger)).toBe("Weekly limit reached, using credits");
 });
 
 test("a configured model not in the list yet still counts for its model limits", () => {

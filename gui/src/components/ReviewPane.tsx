@@ -10,8 +10,9 @@
 // committing, pushing and opening in the editor stay with the session's own folder. Only the files
 // near the view have their diff drawn (lib/review-stack.ts), so a 300-file view opens like one file.
 
+import { Problem } from "./ui/Problem";
 import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight, X } from "lucide-solid";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Columns2, Copy, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight, X } from "lucide-solid";
 import type { FileDiff, GitFileDiff, GitScope, SessionWorktreeInfo } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, reportError, revealsIn, rpc, toast } from "../state/app";
@@ -968,6 +969,7 @@ function DiffReader(p: { handle: SessionHandle }) {
     });
     const copyPath = async (f: Row, full: boolean) => {
         if (await copyText(full ? absolute(f.path) : f.path)) toast(full ? "Full path copied" : "Path copied", "success");
+        else toast("Couldn't copy the path", "warn");
     };
     // A failed Branch view (no main branch to default to) still needs branches to pick from.
     const [fallback] = createResource(
@@ -1295,7 +1297,7 @@ function DiffReader(p: { handle: SessionHandle }) {
                     <div class="rv-more">{moreLabel()}</div>
                 </Show>
                 <Show when={!files().length && !asked()?.file}>
-                    <Show when={!error()} fallback={<ErrorNote error={error()!} base={base()} onReset={() => setBase(undefined)} />}>
+                    <Show when={!error()} fallback={<ErrorNote error={error()!} base={base()} onReset={() => setBase(undefined)} onRetry={refresh} loading={loading()} />}>
                         <div class="blank selectable">
                             <Show when={view()} fallback={<p class="blank-title">Loading…</p>}>
                                 <p class="blank-title">{empty()}</p>
@@ -1332,17 +1334,15 @@ function DiffReader(p: { handle: SessionHandle }) {
     );
 }
 
-function ErrorNote(p: { error: string; base?: string; onReset: () => void }) {
+function ErrorNote(p: { error: string; base?: string; onReset: () => void; onRetry: () => void; loading: boolean }) {
     return (
-        <div class="rv-error selectable" role="alert">
-            <CircleAlert size={18} />
-            <p class="rv-error-title">Couldn't read the changes</p>
-            <p class="rv-error-detail">{p.error}</p>
-            <Show when={p.base}>
-                <button class="btn btn-sm" onClick={() => p.onReset()}>
-                    Compare with the main branch
+        <div class="rv-error">
+            <Problem title="Couldn't read the changes">
+                {p.error}
+                <button class="btn btn-sm" disabled={p.loading} onClick={() => p.base ? p.onReset() : p.onRetry()}>
+                    {p.base ? "Compare with the main branch" : "Try again"}
                 </button>
-            </Show>
+            </Problem>
         </div>
     );
 }

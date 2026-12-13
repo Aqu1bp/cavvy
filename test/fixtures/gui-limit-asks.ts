@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
+import { codeRuns, errorParts, isLatestLimitCard } from "../../gui/src/lib/notices";
 import { limitAlternatives } from "../../gui/src/lib/limits";
 
 const source = readFileSync(new URL("../../gui/src/components/blocks/Notices.tsx", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
@@ -173,4 +174,31 @@ test("a limit with no reset time asks once too", async () => {
         expect(m.asks).toHaveLength(1);
         expect(m.offers()).toEqual(["Use Work account"]);
     } finally { m.dispose(); }
+});
+
+test("an error shows and copies its title, diagnostic and details and reports a failed copy", async () => {
+    const copied: string[] = [];
+    const block = {
+        id: "a", t: "notice", level: "error", title: "Build failed", text: "The compiler stopped.",
+        details: ["File missing", "Check the path"], link: "https://example.com/help",
+    };
+    const ErrorCard = component(source, "ErrorCard", {
+        codeRuns, errorParts, isLatestLimitCard, AlertCircle: () => null, Copy: () => null, ExternalLink: () => null,
+        copyText: async (value: string) => { copied.push(value); return copied.length > 1; },
+    });
+    const root = node("root");
+    const dispose = renderer.render(() => ErrorCard({ block }), root);
+    try {
+        const message = "Build failed\nThe compiler stopped.\nFile missing\nCheck the path";
+        for (const line of message.split("\n")) expect(text(root)).toContain(line);
+        expect(all(root).find((n) => n.tag === "a")?.props.href).toBe(block.link);
+        const button = all(root).find((n) => n.tag === "button")!;
+        await button.props.onClick();
+        expect(text(button)).toContain("Couldn't copy");
+        await button.props.onClick();
+        expect(text(button)).toContain("Copied");
+        expect(copied).toEqual([message, message]);
+    } finally {
+        dispose();
+    }
 });

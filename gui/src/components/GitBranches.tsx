@@ -2,6 +2,7 @@
 // fetched: no network), and the branch dialog it opens: Fetch, Pull (fast-forward only), switch to a local or remote
 // branch, or create one at HEAD. A chunk of its own: the title bar shows the plain branch until it's loaded.
 
+import { Problem } from "./ui/Problem";
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
 import { syncReadSkipped } from "../lib/branch-sync";
 import { ArrowDown, ArrowUp, CloudDownload, FolderGit2, GitBranch, GitPullRequest, Search } from "lucide-solid";
@@ -332,7 +333,12 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
             </div>
             <div class="pal-list" ref={listEl} role="listbox" aria-label="Branches">
                 <Show when={!list.loading || list()} fallback={<div class="pal-empty">Loading branches…</div>}>
-                    <Show when={!list()?.error} fallback={<div class="pal-empty">{list()?.error}</div>}>
+                    <Show when={!list()?.error} fallback={
+                        <Problem>
+                            {list()?.error}
+                            <button class="btn btn-sm" disabled={list.loading} onClick={() => void refetch()}>Try again</button>
+                        </Problem>
+                    }>
                         <For each={rows()} fallback={<div class="pal-empty">No branch matches.</div>}>
                             {(r, i) => (
                                 <div class="pal-group">

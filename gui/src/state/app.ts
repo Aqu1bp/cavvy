@@ -18,7 +18,7 @@ import { mayCreateFiles } from "../lib/pathcache";
 import { listChanges } from "../lib/list-changes";
 // filelinks imports rpc from here: used only once events arrive, so the cycle is harmless.
 import { paths } from "./filelinks";
-import { repeatedToast, ToastLifetime, toastMs, type Toast, type ToastAction } from "../lib/toasts";
+import { newestErrors, repeatedToast, ToastLifetime, toastMs, type Toast, type ToastAction } from "../lib/toasts";
 export type { Toast } from "../lib/toasts";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
@@ -496,7 +496,8 @@ export function toast(message: string, level: Toast["level"] = "info", actionOrA
     const existing = repeatedToast(toasts, message, level, action);
     if (existing) {
         const index = toasts.findIndex((t) => t.id === existing.id);
-        setToasts(index, "count", existing.count + 1);
+        if (isError(existing)) setToasts(index, { count: existing.count + 1, raised: ++toastId });
+        else setToasts(index, "count", existing.count + 1);
         toastTimers.get(existing.id)?.life.restart(toastMs(level, ms, action), performance.now());
         scheduleToast(existing.id);
         return;
@@ -506,9 +507,9 @@ export function toast(message: string, level: Toast["level"] = "info", actionOrA
     if (level === "error") {
         // An error's action is a fix ("Show", "Try again"), not one operation's Undo: the same error with the same
         // fix is one card, counted, with the latest fix (repeatedToast keeps every Undo apart, so it doesn't merge these).
-        const same = action && toasts.find((t) => isError(t) && !t.running && t.message === message && t.action?.label === action.label);
+        const same = action && toasts.find((t) => isError(t) && !t.running && !t.failedAction && t.message === message && t.action?.label === action.label);
         if (same) {
-            setToasts(toasts.indexOf(same), { count: same.count + 1, action, additionalActions: item.additionalActions });
+            setToasts(toasts.indexOf(same), { count: same.count + 1, raised: item.id, action, additionalActions: item.additionalActions });
             return;
         }
         // Straight into the error stack, which keeps them (it shows two and counts the rest).
@@ -543,19 +544,20 @@ export function toast(message: string, level: Toast["level"] = "info", actionOrA
  */
 function capErrors(added: number) {
     for (;;) {
-        const errors = toasts.filter(isError);
+        const errors = newestErrors(toasts);
         if (errors.length <= MAX_ERRORS) return;
         const others = errors.filter((t) => t.id !== added && !t.running);
-        const oldest = others.find((t) => !t.action) ?? others[0];
+        const oldest = others.findLast((t) => !t.action) ?? others.at(-1);
         if (!oldest) return;
         dismissToast(oldest.id);
     }
 }
 
 /** A note that no longer holds (what it offered is done): taken away, shown or still waiting its turn. */
-export function withdrawToast(message: string) {
-    for (let i = toastQueue.length - 1; i >= 0; i--) if (toastQueue[i]!.message === message) toastQueue.splice(i, 1);
-    for (const t of toasts.filter((t) => t.message === message && !isError(t))) dismissToast(t.id);
+export function withdrawToast(note: string | ToastAction) {
+    const matches = (t: Toast) => typeof note === "string" ? t.message === note && !isError(t) : t.action?.run === note.run;
+    for (let i = toastQueue.length - 1; i >= 0; i--) if (matches(toastQueue[i]!)) toastQueue.splice(i, 1);
+    for (const t of toasts.filter(matches)) dismissToast(t.id);
 }
 
 export function dismissToast(id: number) {
@@ -591,7 +593,7 @@ export async function runToastChoice(id: number, index: number) {
         // The toast itself becomes the error card, keeping its action for an explicit retry (a separate
         // error would leave the failed Undo to time out). Its place in the title bar frees.
         const message = e instanceof Error ? e.message : String(e);
-        setToasts((t) => t.id === id, { level: "error", message: `${entry.message}: ${message}` });
+        setToasts((t) => t.id === id, { level: "error", raised: ++toastId, failedAction: action.label, message: `${entry.message}: ${message}` });
         showQueuedToasts();
     } finally {
         // A failed action gets its full lifetime again (an error's has no end), never an automatic retry.
@@ -1845,26 +1847,29 @@ function recheckUpdate() {
 export const themeEvents = () => import("./theme-events");
 
 let keybindingsLoaded = false;
-export async function refreshKeybindings() {
-    const { fatal } = applyKeybindingsFile(await rpc.call("keybindings.get", {}));
-    // Problems in the file are told once a window opens; reconnects stay quiet.
-    if (keybindingsLoaded) return;
-    keybindingsLoaded = true;
+export const showShortcuts = { label: "Show", run: () => void setSettingsTab("shortcuts") };
+
+// Shortcuts already shows all the issues inline. Anywhere else, report the most
+// important one and retire the previous notice as soon as the file changes.
+function keybindingNotice() {
+    withdrawToast(showShortcuts);
     const issues = keymap().issues;
-    if (fatal || issues.length) toast(`Your keybindings file has ${issues.length === 1 ? "a problem" : `${issues.length} problems`}`, issues.some((i) => i.level === "error") ? "error" : "warn", { label: "Show", run: () => void setSettingsTab("shortcuts") });
+    const issue = issues.find((i) => i.level === "error") ?? issues[0];
+    if (!issue) return false;
+    if (settingsTab() !== "shortcuts") toast(issue.message, issue.level === "error" ? "error" : "warn", showShortcuts);
+    return true;
 }
 
-/** A save of the keybindings file: applied at once, and a word on how it went. */
+export async function refreshKeybindings() {
+    applyKeybindingsFile(await rpc.call("keybindings.get", {}));
+    if (!keybindingsLoaded) keybindingNotice();
+    else if (!keymap().issues.length) withdrawToast(showShortcuts);
+    keybindingsLoaded = true;
+}
+
 function keybindingsChanged(next: Parameters<typeof applyKeybindingsFile>[0]) {
-    const { fatal } = applyKeybindingsFile(next);
-    const show = { label: "Show", run: () => void setSettingsTab("shortcuts") };
-    if (fatal) return toast(`Keybindings not reloaded: ${fatal}`, "error", show);
-    const issues = keymap().issues;
-    if (issues.length) {
-        const errors = issues.filter((i) => i.level === "error").length;
-        return toast(`Keybindings reloaded with ${issues.length} problem${issues.length === 1 ? "" : "s"}`, errors ? "error" : "warn", show);
-    }
-    toast(next.text === undefined ? "Keybindings file removed: default shortcuts" : "Keybindings reloaded", "info");
+    applyKeybindingsFile(next);
+    if (!keybindingNotice()) toast(next.text === undefined ? "Keybindings removed. Using default shortcuts." : "Keybindings reloaded", "info");
 }
 
 /**

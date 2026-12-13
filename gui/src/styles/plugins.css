@@ -354,14 +354,14 @@
 }
 
 /* A plugin's or marketplace's problems, under its line. */
-.plugins .row-sub.plugin-problem {
-    color: var(--red);
-    white-space: normal;
+.plugins .row-text > .problem {
+    margin-top: calc(5 * var(--sp));
+    padding: calc(6 * var(--sp)) calc(9 * var(--sp));
 }
 
-.plugins .row-sub.plugin-warning {
-    color: var(--amber);
-    white-space: normal;
+.plugins .problem summary {
+    cursor: pointer;
+    font-weight: 500;
 }
 
 .plugins-blank-sub {

@@ -23,12 +23,12 @@
 }
 
 .splash-glyph {
-    color: var(--text-3);
+    color: var(--danger);
 }
 
 .splash-title {
-    margin-top: calc(6 * var(--sp));
-    font-size: calc(15 * var(--sp));
+    margin-top: calc(2 * var(--sp));
+    font-size: calc(17 * var(--sp));
     font-weight: 600;
     letter-spacing: -0.01em;
 }
@@ -72,6 +72,60 @@
 .feedback.at-composer,
 .feedback.at-home {
     display: contents;
+}
+
+/* Keep the close button reachable even for a long command, path or action label. */
+.toasts {
+    width: min(calc(520 * var(--sp)), 100vw - 24px);
+}
+
+.toast {
+    max-width: 100%;
+}
+
+.toast-body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: calc(6 * var(--sp)) calc(10 * var(--sp));
+    min-width: 0;
+    max-height: 25vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.toast-msg,
+.toast-action,
+.error-card-actions .btn {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.toast-action,
+.error-card-actions .btn {
+    height: auto;
+    min-height: calc(26 * var(--sp));
+}
+
+.toast.warn {
+    --on-ink: var(--fg);
+    color: var(--fg);
+    background: color-mix(in srgb, var(--warn) 9%, var(--sheet));
+    box-shadow: inset 0 0 0 1px var(--warn-line), var(--card-shadow);
+}
+
+.toast-warning {
+    flex: none;
+    color: var(--warn);
+}
+
+.toast.warn .toast-action {
+    background: var(--warn-bg);
+}
+
+.toast.warn .toast-action:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--warn) 22%, transparent);
 }
 
 /* ---- Errors ------------------------------------------------------------
@@ -137,12 +191,14 @@
 .error-card {
     display: flex;
     align-items: flex-start;
-    gap: calc(9 * var(--sp));
-    padding: calc(9 * var(--sp)) calc(8 * var(--sp)) calc(9 * var(--sp)) calc(12 * var(--sp));
+    gap: calc(8 * var(--sp));
+    padding: calc(10 * var(--sp)) calc(8 * var(--sp)) calc(10 * var(--sp)) calc(12 * var(--sp));
     border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--danger) 8%, var(--sheet));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 26%, transparent);
+    background: color-mix(in srgb, var(--danger) 7%, var(--sheet));
+    box-shadow: inset 0 0 0 1px var(--danger-line);
     color: var(--fg);
+    font-size: 0.929rem;
+    line-height: 1.5;
     animation: error-rise 200ms var(--ease);
 }
 
@@ -187,7 +243,8 @@
 .error-card-icon {
     display: flex;
     flex: none;
-    margin-top: 1px;
+    align-items: center;
+    height: 1.5em;
     color: var(--danger);
 }
 
@@ -200,6 +257,7 @@
    stack scrolls when there's too much of it). */
 .error-card-text {
     min-width: 0;
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;
     -webkit-user-select: text;
@@ -254,22 +312,36 @@
     display: flex;
     flex-wrap: wrap;
     gap: calc(8 * var(--sp));
-    margin-top: calc(10 * var(--sp));
+    margin-top: calc(8 * var(--sp));
 }
 
-.error-card .btn svg {
-    margin-right: calc(-2 * var(--sp));
-}
-
-.error-card-x {
-    margin: calc(-3 * var(--sp)) calc(-2 * var(--sp)) 0 0;
-    color: var(--fg-3);
+.error-card-tools {
+    display: flex;
+    gap: calc(2 * var(--sp));
+    margin-block: calc(-2 * var(--sp));
 }
 
 .error-more {
+    display: inline-flex;
+    align-items: center;
     align-self: center;
-    color: var(--fg-3);
-    font-size: 0.821rem;
+    gap: calc(4 * var(--sp));
+    padding: calc(4 * var(--sp)) calc(10 * var(--sp));
+    border-radius: var(--pill);
+    background: var(--sheet);
+    box-shadow: inset 0 0 0 1px var(--card-stroke);
+    color: var(--fg-2);
+    font-size: 0.857rem;
+    font-weight: 500;
+}
+
+.error-more:hover {
+    color: var(--fg);
+    background: var(--card);
+}
+
+.error-more[aria-expanded="true"] svg {
+    transform: rotate(180deg);
 }
 
 /* An error on its own row (Settings → Providers): the row says what's wrong and holds the fix. */
@@ -282,7 +354,8 @@
 }
 
 .prov.err {
-    background: color-mix(in srgb, var(--danger) 5%, transparent);
+    background: var(--red-soft);
+    box-shadow: inset calc(3 * var(--sp)) 0 var(--danger);
 }
 
 /* Arriving: a brief flash. The name alternates (Settings.tsx) so a second failure flashes again. */
@@ -355,17 +428,6 @@
 :where(.main[data-narrow~="520"], .stage-pane[data-narrow~="520"]) {
     .prov-err-line {
         padding-left: calc(14 * var(--sp));
-    }
-}
-
-/* A short window: tighter cards, so one fits in its third with the composer under it. */
-:where(.main[data-short~="560"]) {
-    .error-card {
-        padding: calc(10 * var(--sp)) calc(8 * var(--sp)) calc(10 * var(--sp)) calc(12 * var(--sp));
-    }
-
-    .error-card-actions {
-        margin-top: calc(8 * var(--sp));
     }
 }
 

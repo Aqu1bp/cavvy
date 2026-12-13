@@ -3,6 +3,7 @@
 // branch stays, ignored files are listed first), plus a check that every
 // commit is on a remote branch; the server checks it all again.
 
+import { Problem } from "./ui/Problem";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { tildify } from "../lib/format";
 import { app, rpc } from "../state/app";
@@ -112,17 +113,14 @@ function ArchiveWorktree(p: { id: string; title: string; offer: NonNullable<Retu
                         fallback={<p class="dlg-text">Removing the worktree can't be undone; one with uncommitted changes is kept.</p>}
                     >
                         {(i) => (
-                            <div class="note" data-tone="amber">
-                                <div class="note-body">
-                                    Removing the worktree deletes its ignored files:
-                                    <ul class="arc-ignored">
-                                        <For each={i().names}>{(n) => <li class="mono">{n}</li>}</For>
-                                        <Show when={i().total > i().names.length}>
-                                            <li>and {i().total - i().names.length} more</li>
-                                        </Show>
-                                    </ul>
-                                </div>
-                            </div>
+                            <Problem warning title="Removing this worktree also deletes these ignored files">
+                                <ul class="arc-ignored">
+                                    <For each={i().names}>{(n) => <li class="mono">{n}</li>}</For>
+                                    <Show when={i().total > i().names.length}>
+                                        <li>and {i().total - i().names.length} more</li>
+                                    </Show>
+                                </ul>
+                            </Problem>
                         )}
                     </Show>
                 }
@@ -135,14 +133,14 @@ function ArchiveWorktree(p: { id: string; title: string; offer: NonNullable<Retu
             </Show>
             <Show when={error()}>
                 {(m) => (
-                    <div class="note" data-tone="red" role="alert">
-                        <div class="note-body">{m().message}</div>
+                    <Problem>
+                        {m().message}
                         <Show when={m().code === "needs_trust"}>
                             <button class="btn btn-sm" disabled={busy()} onClick={() => void remove(ignored()?.confirm, m().folder ?? w.path)}>
                                 Trust and remove
                             </button>
                         </Show>
-                    </div>
+                    </Problem>
                 )}
             </Show>
         </Dialog>

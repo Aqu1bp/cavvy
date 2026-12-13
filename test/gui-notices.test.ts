@@ -23,13 +23,13 @@ test("each notice is drawn as what it is; an old plain one by its level", () => 
 
 test("a limit in a few words: the card, credits, reached", () => {
     const time = new Date(at(15, 40)).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-    expect(limitTitle(limit, "error", NOW)).toBe(`Second is out of its 5-hour limit until ${time}`);
-    expect(limitTitle({ ...limit, window: "Weekly" }, "error", NOW)).toBe(`Second is out of its weekly limit until ${time}`);
-    expect(limitTitle({ ...limit, window: undefined, resetsAt: undefined }, "error", NOW)).toBe("Second is out of its usage limit");
+    expect(limitTitle(limit, "error", NOW)).toBe(`Second reached its 5-hour limit · Resets ${time}`);
+    expect(limitTitle({ ...limit, window: "Weekly" }, "error", NOW)).toBe(`Second reached its weekly limit · Resets ${time}`);
+    expect(limitTitle({ ...limit, window: undefined, resetsAt: undefined }, "error", NOW)).toBe("Second reached its usage limit");
     expect(limitTitle({ ...limit, credits: true }, "warn", NOW)).toBe(`Using credits until ${time}`);
     expect(limitTitle(limit, "warn", NOW)).toBe("5-hour limit reached");
     // Past its reset, no "until".
-    expect(limitTitle(limit, "error", at(16))).toBe("Second is out of its 5-hour limit");
+    expect(limitTitle(limit, "error", at(16))).toBe("Second reached its 5-hour limit");
 });
 
 test("a warning's pill: the CLI's title, what folds under it; Cavvy's own sentence is the pill", () => {
@@ -41,7 +41,17 @@ test("a warning's pill: the CLI's title, what folds under it; Cavvy's own senten
 test("an error's card: one short sentence, and the CLI's raw words under it", () => {
     expect(errorParts(n({ level: "error", text: 'Claude Code stopped: API Error: 500 {"type":"error"}' }), NOW)).toEqual({ title: "Claude Code stopped", body: 'API Error: 500 {"type":"error"}' });
     expect(errorParts(n({ level: "error", text: "The model reached its context window. Compact the conversation." }), NOW)).toEqual({ title: "The model reached its context window. Compact the conversation." });
-    expect(errorParts(n({ level: "error", text: "Codex · Second: usage limit reached.", limit }), NOW).title).toStartWith("Second is out of its 5-hour limit");
+    expect(errorParts(n({ level: "error", text: "Codex · Second: usage limit reached.", limit }), NOW).title).toStartWith("Second reached its 5-hour limit");
+});
+
+test("multiline errors keep the whole diagnostic and blank notices still identify the state", () => {
+    expect(errorParts(n({ level: "error", text: "Demo: Invalid request: rejected (400)" }), NOW)).toEqual({ title: "Demo: Invalid request", body: "rejected (400)" });
+    const text = "Request failed\nLine one\nLine two";
+    const error = n({ level: "error", text, details: ["Try again"] });
+    expect(errorParts(error, NOW)).toEqual({ title: "Request failed", body: "Line one\nLine two" });
+    expect(noticeReads(error, NOW)).toBe(text + "\nTry again");
+    expect(noticeReads(n({ level: "warn", text: "  " }), NOW)).toBe("Warning");
+    expect(noticeReads(n({ level: "error" }), NOW)).toBe("The reply failed");
 });
 
 test("`code` reads as code, and find counts it without the backticks", () => {
@@ -100,8 +110,8 @@ test("a quiet turn's limit reached goes once something comes after it; the last 
 
 test("a limit's card says when it resets once: its title leaves the time to the line under it", () => {
     const card = n({ level: "error", text: "stopped", limit });
-    expect(errorParts(card, NOW, true).title).toBe("Second is out of its 5-hour limit");
-    expect(errorParts(card, NOW).title).toStartWith("Second is out of its 5-hour limit until ");
+    expect(errorParts(card, NOW, true).title).toBe("Second reached its 5-hour limit");
+    expect(errorParts(card, NOW).title).toStartWith("Second reached its 5-hour limit · Resets ");
 });
 
 test("steps and thoughts are work; what's said, a notice and a plan's card aren't", () => {

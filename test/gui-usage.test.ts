@@ -30,14 +30,14 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
         insert: (parent: any, value: any) => { const slot = { current: undefined as any }; parent.children.push(slot); solid.createRenderEffect(() => { slot.current = resolve(value); }); },
     };
     function resolve(v: any): any { return typeof v === "function" ? resolve(v()) : v; }
-    const source = readFileSync(new URL("../gui/src/components/UsageView.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
+    const source = ["ui/Problem", "UsageView"].map(name => readFileSync(new URL(`../gui/src/components/${name}.tsx`, import.meta.url), "utf8")).join("\n").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
     const compiled = transformSync(source, { filename: "UsageView.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
     const scope = { renderer, ...solid, ...usage, ...limits, ...usageLimits, scopedSummary, windowRow, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
         app: { limits: limitReports, providers }, windowMachine: undefined, refreshLimits: async () => { limitRefreshes++; }, checkLimits: async () => { limitChecks++; },
         noModel: () => noModel, setSettingsTab: (t: string) => void tabs.push(t),
         rpc: { call: (method: string, params: any) => { requests.push({ method, params }); return call(method, params); } },
-        RotateCw: () => null, Info: () => null, KeyRound: () => null, Spinner: () => null, ProviderIcon: () => null, Hourglass: () => null,
+        CircleAlert: () => null, TriangleAlert: () => null, RotateCw: () => null, Info: () => null, KeyRound: () => null, Spinner: () => null, ProviderIcon: () => null, Hourglass: () => null,
         Segmented: (p: any) => ({ tag: "segmented", props: p, children: [] }),
     };
     const component = new Function(...Object.keys(scope), `${js}; return UsageView;`)(...Object.values(scope));
@@ -168,9 +168,12 @@ test("range and refresh requests, loading guard, stale replies and inline retry"
         gates[1]!.reject(new Error("fixture offline")); await tick();
         expect(f.nodes().some(n => n.props?.role === "alert")).toBe(true);
         expect(f.text()).toContain("fixture offline");
+        expect(f.cls("problem")[0].props["data-tone"]).toBe("red");
         f.button("Refresh usage").onClick();
         gates[2]!.resolve({ ...summary(), truncated: "file bound" }); await tick();
-        expect(f.text()).toContain("Only part of this range is counted:");
+        expect(f.text()).toContain("Partial usage data");
+        expect(f.cls("problem")[0].props.role).toBe("status");
+        expect(f.cls("problem")[0].props["data-tone"]).toBe("amber");
         expect(f.text()).toContain("file bound");
         expect(f.text()).not.toContain("fixture offline");
     } finally { f.dispose(); }

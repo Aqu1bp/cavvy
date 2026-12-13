@@ -53,10 +53,10 @@ export function TrustDialog() {
                 </button>,
             ]}
         >
-            <p class="dlg-text">
+            <p class="dlg-text" role="note">
                 <Show
                     when={files().length}
-                    fallback={forMcp() ? "Trust it to approve its MCP servers." : trustRequest()?.purpose === "agent" && trustRequest()?.reason ? trustRequest()!.reason : `Configuration added to it later can run commands on ${where()} without asking.`}
+                    fallback={forMcp() ? "Trust it to approve its MCP servers." : trustRequest()?.purpose === "agent" && trustRequest()?.reason ? trustRequest()!.reason : `This folder’s settings can run commands on ${where()} without asking.`}
                 >
                     Its configuration (
                     <For each={files()}>

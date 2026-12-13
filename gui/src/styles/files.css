@@ -31,8 +31,11 @@
     background: var(--code-bg);
 }
 
-.fv-body > .blank,
 .fv-body > .rv-error {
+    overflow: auto;
+}
+
+.fv-body > .blank {
     background: var(--bg);
 }
 

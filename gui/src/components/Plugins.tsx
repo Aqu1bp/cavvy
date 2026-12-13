@@ -4,6 +4,7 @@
 // Marketplaces is where catalogs are added. Every change goes through the server, which reloads each open
 // folder's settings, commands and MCP servers.
 
+import { Problem } from "./ui/Problem";
 import { createMemo, createSignal, For, Match, onMount, Show, Switch, type JSX } from "solid-js";
 import { Activity, Briefcase, CodeXml, Database, Ellipsis, ExternalLink, FlaskConical, GraduationCap, Palette, Puzzle, RefreshCw, Rocket, RotateCw, Search, Shield, Trash2, X } from "lucide-solid";
 import "../styles/plugins.css";
@@ -96,6 +97,7 @@ function Blank(p: { title: string; children?: JSX.Element }) {
 
 export function Plugins() {
     const [info, setInfo] = createSignal<PluginsInfo>();
+    const [loadError, setLoadError] = createSignal<string>();
     const [loading, setLoading] = createSignal(true);
     /** What's under way: an action key ("install:fmt@m"), so only that row shows a spinner. */
     const [busy, setBusy] = createSignal<string>();
@@ -130,6 +132,7 @@ export function Plugins() {
 
     const load = async () => {
         const mine = ++asked;
+        setLoadError(undefined);
         const on = where();
         try {
             // The window's own Cavvy, or that server's, reached first.
@@ -144,7 +147,7 @@ export function Plugins() {
             // Nothing of the machine shown before stays under this one's name.
             origin = undefined;
             setInfo(undefined);
-            reportError(e);
+            setLoadError(e instanceof Error ? e.message : String(e));
         } finally {
             if (mine === asked) setLoading(false);
         }
@@ -274,11 +277,12 @@ export function Plugins() {
                 <Switch>
                     {/* The list didn't come (the machine didn't answer): not an empty one, which would offer to add a marketplace there. */}
                     <Match when={!info()}>
-                        <Blank title={where() || windowMachine ? `Couldn't load ${where() || windowMachine}'s plugins` : "Couldn't load plugins"}>
+                        <Problem title={where() || windowMachine ? `Couldn't load ${where() || windowMachine}'s plugins` : "Couldn't load plugins"}>
+                            {loadError()}
                             <button class="btn btn-sm" onClick={() => (setLoading(true), void load())}>
                                 Try again
                             </button>
-                        </Blank>
+                        </Problem>
                     </Match>
                     <Match when={view() === "marketplaces"}>
                         <div class="paste">
@@ -519,6 +523,22 @@ function uninstallText(pl: PluginInfo): string {
     return here && pl.scopes.user !== undefined ? "It's removed from this project and from your own settings." : here ? "It's removed from this project." : "It's removed from your own settings.";
 }
 
+function Problems(p: { messages: string[]; warning?: boolean }) {
+    return (
+        <Show when={p.messages.length}>
+            <Problem warning={p.warning}>
+                <For each={p.messages.slice(0, 3)}>{(message) => <div>{message}</div>}</For>
+                <Show when={p.messages.length > 3}>
+                    <details>
+                        <summary>{p.messages.length - 3} more</summary>
+                        <For each={p.messages.slice(3)}>{(message) => <div>{message}</div>}</For>
+                    </details>
+                </Show>
+            </Problem>
+        </Show>
+    );
+}
+
 function PluginRow(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]; busy?: string; working?: string; act: Act; confirm: (c: Confirm) => void; details: () => void; sameName?: boolean }) {
     let more: HTMLButtonElement | undefined;
     const [menu, setMenu] = createSignal(false);
@@ -557,7 +577,7 @@ function PluginRow(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]; bu
                         </span>
                     )}
                 </Show>
-                <For each={pl().errors.slice(0, 3)}>{(e) => <span class="row-sub plugin-problem">{e}</span>}</For>
+                <Problems messages={pl().errors} />
             </div>
             <Show
                 when={!p.working}
@@ -642,9 +662,9 @@ function MarketRow(p: { m: PluginMarketplaceInfo; busy?: string; act: Act; insta
                     <span class="row-sub">{m().description}</span>
                 </Show>
                 <Show when={m().error}>
-                    <span class="row-sub plugin-problem">{m().error}</span>
+                    <Problem>{m().error}</Problem>
                 </Show>
-                <For each={m().warnings.slice(0, 3)}>{(w) => <span class="row-sub plugin-warning">{w}</span>}</For>
+                <Problems warning messages={m().warnings} />
             </div>
             <Show
                 when={p.busy !== `market:update:${m().name}`}

@@ -89,14 +89,21 @@
 }
 
 .fpick-error {
-    margin: calc(4 * var(--sp)) 0 calc(4 * var(--sp)) calc(33 * var(--sp));
-    color: var(--red);
-    font-size: calc(12 * var(--sp));
+    display: flex;
+    flex: none;
+    align-items: flex-start;
+    gap: calc(7 * var(--sp));
+    margin: calc(5 * var(--sp)) 0;
+    padding: calc(7 * var(--sp)) calc(9 * var(--sp));
+    border-radius: var(--radius-m);
+    background: var(--red-soft);
+    color: var(--text);
+    font-size: calc(12.5 * var(--sp));
+    overflow-wrap: anywhere;
 }
 
-/* The path asked for isn't a folder: said at the list's top, in line with its rows. */
-.fpick-path-error {
+.fpick-error > svg {
     flex: none;
-    margin: calc(4 * var(--sp)) calc(9 * var(--sp));
-    overflow-wrap: anywhere;
+    color: var(--red);
+    margin-top: calc(2 * var(--sp));
 }

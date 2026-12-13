@@ -210,16 +210,21 @@ function RowLead(p: { s: SessionSummary; picking?: boolean; picked?: boolean; un
 
 /**
  * The end of a row's first line: a pin when pinned, then one thing: how it's doing when that's news ("Working 8m",
- * "Done" when it finished and you haven't looked, "Stopped" on an error or when its turn didn't finish: stopped, or
+ * "Done" when it finished and you haven't looked, "Failed" on error, "Stopped" if its turn was interrupted or
  * cut off by quitting), otherwise when it last moved ("2m", "1h", "3d"), amber while it waits on you; snoozed, when
  * it wakes.
  */
 function RowMeta(p: { s: SessionSummary; unread: boolean }) {
     // Set again only when it changes, not at each tick of the clock it's worked out from.
     const off = () => away(p.s);
-    const word = createMemo(() =>
-        off() ? AWAY_WORDS[off()!] : p.s.making ? "Forking" : p.s.status === "running" ? sessionStatus(p.s, now())?.text : p.s.status === "error" ? "Stopped" : p.s.status !== "waiting" && p.unread ? (p.s.stopped ? "Stopped" : "Done") : p.s.woke ? "Woke" : undefined,
-    );
+    const word = createMemo(() => {
+        if (off()) return AWAY_WORDS[off()!];
+        if (p.s.making) return "Forking";
+        if (p.s.status === "running") return sessionStatus(p.s, now())?.text;
+        if (p.s.status === "error") return "Failed";
+        if (p.s.status !== "waiting" && p.unread) return p.s.stopped ? "Stopped" : "Done";
+        return p.s.woke ? "Woke" : undefined;
+    });
     const tone = () => (off() ? undefined : p.s.making || p.s.status === "running" ? "working" : p.s.status === "error" ? "failed" : p.s.status === "waiting" ? "needs" : word() && word() !== "Stopped" ? "done" : undefined);
     // Tasks it suggested wait for an answer whatever else it's doing: said in the word's place (unless it's away).
     const suggested = () => (off() ? undefined : suggestedLabel(p.s));

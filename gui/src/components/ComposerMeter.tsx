@@ -87,7 +87,7 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
     /** The ring's share as a number inside it; nothing while neither share is known. */
     const shownPct = () => (view().pct === undefined ? undefined : Math.round(Math.min(1, urgency()) * 100));
     const ctxTone = () => ((view().pct ?? 0) >= 0.85 ? "danger" : (view().pct ?? 0) >= 0.7 ? "warning" : "");
-    // Home has no session: no context to show, nothing to compact or switch. The pill says it all; when it resets is its tooltip.
+    // Show whether usage continues on credits, even where there's no hover for the reset time.
     // Home: the chosen model's limit reached ("Fable limit reached"), else its fullest window from 80% ("94% of weekly
     // limit"); its words, tooltip and label all of that one.
     if (p.home)
@@ -106,7 +106,7 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
             >
                 {(st) => (
                     <span class="meter meter-static" data-tone="amber" role="status" aria-label={`${name()}: ${stopWords()}`} title={st().resets ? `Resets ${st().resets}` : undefined}>
-                        <span aria-hidden="true">{st().window ? limitName(st().window!) : "Plan"} limit reached</span>
+                        <span aria-hidden="true">{st().window ? limitName(st().window!) : "Plan"} limit reached{st().credits ? ", using credits" : ""}</span>
                     </span>
                 )}
             </Show>

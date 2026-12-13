@@ -4,6 +4,7 @@
 // run (the server reads .mcp.json again, and approves only what the card
 // showed). Statuses follow the session's state live.
 
+import { Problem } from "./ui/Problem";
 import { createEffect, createMemo, createSignal, For, Match, on, Show, Switch, type JSX } from "solid-js";
 import { ChevronRight } from "lucide-solid";
 import { tip } from "../lib/tip";
@@ -225,11 +226,7 @@ export function McpDialog() {
             <Show when={list()} fallback={<div class="blank mcp-empty">Loading…</div>}>
                 <Show when={!list()!.trusted}>
                     <div class="mcp-banner">
-                        <div class="note">
-                            <div class="note-body">
-                                This folder isn't trusted, so its <code>.mcp.json</code> servers are off.
-                            </div>
-                        </div>
+                        <Problem warning>Trust this folder to use its <code>.mcp.json</code> servers.</Problem>
                     </div>
                 </Show>
                 <Show
@@ -372,22 +369,16 @@ function Info(p: DetailProps) {
     return (
         <>
             <Show when={needsAuth()}>
-                <div class="note" data-tone="amber" role="status">
-                    <div class="note-body">
-                        This server needs you to sign in.
-                        <Show when={p.signInLink}>
-                            {" "}Didn't open?{" "}
-                            <a href={p.signInLink} target="_blank" rel="noopener noreferrer">
-                                Open the sign-in page
-                            </a>
-                        </Show>
-                    </div>
-                </div>
+                <Problem warning>
+                    This server needs you to sign in.
+                    <Show when={p.signInLink}>
+                        {" "}Didn't open?{" "}
+                        <a href={p.signInLink} target="_blank" rel="noopener noreferrer">Open the sign-in page</a>
+                    </Show>
+                </Problem>
             </Show>
             <Show when={p.s.error && !needsAuth()}>
-                <div class="note" data-tone="red">
-                    <div class="note-body mono mcp-error">{p.s.error}</div>
-                </div>
+                <Problem warning={p.s.status === "connected"} class="mcp-error">{p.s.error}</Problem>
             </Show>
             <Facts s={p.s} />
             <Show when={p.s.approval?.viaAll}>

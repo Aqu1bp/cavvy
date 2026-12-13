@@ -1,7 +1,7 @@
 import { RenderBoundary } from "./components/ui/ErrorBoundary";
 import { watchCodeMetrics } from "./lib/code-metrics";
 import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
-import { Unplug } from "lucide-solid";
+import { KeyRound, Unplug } from "lucide-solid";
 import { ErrorCards } from "./components/ErrorCards";
 import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
 import { tabMachines } from "./lib/terminal";
@@ -30,9 +30,9 @@ import { ReviewRail, RightPanel } from "./components/RightPanel";
 import { preloadTerminal, TerminalPanel, terminalOpenedEarly } from "./components/TerminalPanel";
 import { openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalActions, terminalOpen, setTerminalOpen, mcpOpen, planDialog, rewindOpen, viewedImage, commitRequest, archiveRequest, folderPickerOpen, deletedOpen, gitDialog, gitModule, openGit } from "./state/ui";
 import { Home } from "./components/Home";
-import { CommandPalette } from "./components/CommandPalette";
 import { TrustDialog } from "./components/TrustDialog";
 import { RunSheet } from "./components/RunSheet";
+import { Problem } from "./components/ui/Problem";
 import { Mark, Spinner } from "./components/ui/bits";
 
 function Disconnected() {
@@ -56,29 +56,17 @@ function Disconnected() {
                     }
                 >
                     <Match when={app.conn === "unauthorized"}>
-                        <Mark size={40} />
-                        <h1 class="splash-title">Open Cavvy from your terminal</h1>
-                        <p class="splash-text">
-                            Run <code>cavvy gui</code> and use the link it opens or prints.
-                        </p>
+                        <KeyRound size={26} class="splash-glyph" aria-hidden="true" />
+                        <h1 class="splash-title" role="alert">This link can't open Cavvy</h1>
+                        <p class="splash-text">Run <code>cavvy gui</code> in your terminal and open the new link.</p>
                     </Match>
                     <Match when={app.conn === "unavailable"}>
-                        <Unplug size={32} class="splash-glyph" />
-                        <h1 class="splash-title">Can't reach Cavvy server</h1>
-                        <Show
-                            when={isDesktop}
-                            fallback={
-                                <p class="splash-text splash-line">
-                                    <Spinner size={13} />
-                                    <span>
-                                        Is <code>cavvy gui</code> still running? Still trying to reconnect…
-                                    </span>
-                                </p>
-                            }
-                        >
-                            <p class="splash-text">The background process stopped. Quit and reopen the app.</p>
-                        </Show>
-                        <button type="button" class="btn" onClick={() => rpc.reconnectNow()}>
+                        <Unplug size={26} class="splash-glyph" aria-hidden="true" />
+                        <h1 class="splash-title" role="alert">Can't reach the Cavvy server</h1>
+                        <p class="splash-text">
+                            {isDesktop ? "If this continues, quit and reopen Cavvy." : <>Check that <code>cavvy gui</code> is running in your terminal.</>}
+                        </p>
+                        <button type="button" class="btn btn-primary" onClick={() => rpc.reconnectNow()}>
                             Reconnect now
                         </button>
                     </Match>
@@ -275,26 +263,29 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
 }
 
 function Reconnecting() {
+    const disconnected = () => app.conn !== "open" || connFor(app.activeId) !== "open";
     return (
         <>
             {/* The window's own connection, or the one the session on screen is shown over (another machine's). */}
-            <Show when={app.conn !== "open" || connFor(app.activeId) !== "open"}>
+            <Show when={disconnected()}>
                 <div class="banner" role="status">
                     <Show
                         when={app.conn === "open" && problemFor(app.activeId)}
                         fallback={
-                            <>
-                                <Spinner size={12} /> {(app.conn !== "open" && connNote()) || "Not connected"} · Reconnecting…
+                            <Show when={app.conn !== "unauthorized"} fallback={<span>Access lost. Run <code>cavvy gui</code> and open the new link.</span>}>
+                                <Spinner size={13} />
+                                <span>{app.conn !== "open" && connNote() ? `${connNote()} · Reconnecting…` : "Connection lost. Reconnecting…"}</span>
                                 <button class="link-btn" onClick={() => (app.conn !== "open" ? rpc : rpcFor(app.activeId)).reconnectNow()}>
                                     Reconnect now
                                 </button>
-                            </>
+                            </Show>
                         }
                     >
                         {(issue) => (
                             <>
                                 {/* Tried again by itself; or that machine needs the user's word (its key, an update, starting it), asked there. */}
-                                <Show when={issue().status === "failed"}><Spinner size={12} /></Show> {issue().message}
+                                <Show when={issue().status === "failed"} fallback={<Unplug size={14} aria-hidden="true" />}><Spinner size={13} /></Show>
+                                <span>{issue().message}</span>
                                 <Show
                                     when={issue().status !== "failed"}
                                     fallback={<button class="link-btn" onClick={() => rpcFor(app.activeId).reconnectNow()}>Reconnect now</button>}
@@ -308,9 +299,9 @@ function Reconnecting() {
                     </Show>
                 </div>
             </Show>
-            <Show when={app.conn === "open" && app.slowRequest}>
+            <Show when={app.slowRequest && !disconnected()}>
                 <div class="banner" role="status">
-                    The server is taking a while…
+                    <Spinner size={13} /> Waiting for the server to respond…
                 </div>
             </Show>
         </>
@@ -328,6 +319,7 @@ const SettingsPage = lazy(() => settingsModule().then((m) => ({ default: m.Setti
 const reviewModule = () => import("./components/ReviewPane");
 const ReviewPane = lazy(() => reviewModule().then((m) => ({ default: m.ReviewPane })));
 /** Dialogs opened now and then (MCP servers, a plan): chunks of their own, fetched at idle like Settings. */
+const CommandPalette = lazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 const mcpModule = () => import("./components/McpDialog");
 const McpDialog = lazy(() => mcpModule().then((m) => ({ default: m.McpDialog })));
 const planModule = () => import("./components/PlanDialogs");
@@ -401,7 +393,7 @@ export function App() {
     onMount(() => {
         const fetch = () => {
             // Each lazy component's own preload: fetched by it, it's drawn in the same frame when first shown, not one later.
-            for (const c of [SettingsNav, SettingsPage, ReviewPane, McpDialog, PlanDialogs, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])]) void c.preload().catch(() => undefined);
+            for (const c of [SettingsNav, SettingsPage, ReviewPane, CommandPalette, McpDialog, PlanDialogs, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])]) void c.preload().catch(() => undefined);
             void preloadTerminal().catch(() => undefined);
         };
         if (typeof requestIdleCallback === "function") {
@@ -413,6 +405,7 @@ export function App() {
         }
     });
     // Put in the first time each opens, and kept (to close as it closes).
+    const paletteShown = createMemo<boolean>((was) => was || paletteOpen(), false);
     const mcpShown = createMemo<boolean>((was) => was || Boolean(mcpOpen()), false);
     const planShown = createMemo<boolean>((was) => was || Boolean(planDialog()), false);
     const archiveShown = createMemo<boolean>((was) => was || Boolean(archiveRequest()), false);
@@ -727,8 +720,13 @@ export function App() {
                                                 <Header title={(app.sessions.find((s) => s.id === opening().id) ?? app.archived.find((s) => s.id === opening().id))?.title} />
                                                 <div class="session-opening" aria-busy={!opening().error}>
                                                     <Show when={opening().error} fallback={<Show when={opening().visible}><div role="status"><Spinner size={16} /> Opening session…</div><div class="session-skeleton" aria-hidden="true"><i /><i /><i /></div></Show>}>
-                                                        <p role="alert" class="selectable">Couldn't open this session: {opening().error}</p>
-                                                        <button class="ghost-btn" disabled={app.conn !== "open"} onClick={() => void activate(opening().id)}>Retry opening session</button>
+                                                        <Problem title="Couldn't open this session" actions={
+                                                            <Show when={app.conn === "open"}>
+                                                                <button class="btn btn-sm" onClick={() => void activate(opening().id)}>Retry opening session</button>
+                                                            </Show>
+                                                        }>
+                                                            {opening().error}
+                                                        </Problem>
                                                     </Show>
                                                 </div>
                                             </>}
@@ -785,7 +783,7 @@ export function App() {
                 </div>
                 <LayoutKeeper panel={panelShown()} review={reviewing() || heldOpen()} />
             </Show>
-            <CommandPalette files={openFinder} />
+            <Show when={paletteShown()}><CommandPalette files={openFinder} /></Show>
             <Show when={rewindShown()}><RewindDialog /></Show>
             <Show when={mcpShown()}><McpDialog /></Show>
             <Show when={folderShown()}><FolderPicker /></Show>

@@ -979,34 +979,37 @@
 
 /* ---- Diagnostics after an edit ---------------------------------------- */
 
-/* "Language server: 2 errors", as the remix's .tools-diag: amber, red with errors, green when it only fixed. */
+/* A single edit may have both errors and warnings. Keep each count with its own severity. */
 .diag-chip {
     display: inline-flex;
     align-items: center;
-    gap: calc(6 * var(--sp));
+    gap: calc(4 * var(--sp));
     flex: none;
-    height: calc(20 * var(--sp));
-    padding: 0 calc(7 * var(--sp));
-    border-radius: calc(5 * var(--sp));
-    background: var(--warn-bg);
-    color: var(--warn);
     font-size: 0.821rem;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
 
-.diag-chip.err {
+.diag-chip .warn {
+    background: var(--warn-bg);
+    color: var(--warn);
+}
+
+.diag-chip .err {
     background: var(--danger-soft);
     color: var(--danger);
 }
 
-.diag-chip.ok {
+.diag-chip .ok {
     background: color-mix(in srgb, var(--ok) 12%, transparent);
     color: var(--ok);
 }
 
 .diag-chip > span {
     display: inline-flex;
+    height: calc(20 * var(--sp));
+    padding: 0 calc(5 * var(--sp));
+    border-radius: calc(5 * var(--sp));
     align-items: center;
     gap: calc(3 * var(--sp));
 }
@@ -1060,6 +1063,9 @@
 
 .diag-at {
     flex: none;
+    max-width: 32%;
+    overflow-wrap: anywhere;
+    white-space: normal;
     padding: 0;
     border: 0;
     background: none;
@@ -1078,15 +1084,12 @@
     flex: 1;
     overflow-wrap: anywhere;
     color: var(--fg);
-    /* A TypeScript chain can run long: three lines here, all of it on hover. */
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    white-space: pre-wrap;
 }
 
 .diag-code {
-    flex: none;
+    max-width: 28%;
+    overflow-wrap: anywhere;
     color: var(--fg-3);
     font-size: 0.75rem;
 }

@@ -3,8 +3,9 @@
 // (rows of one height, no wrapping: a long file costs what a screenful does). Markdown shows rendered or as its text;
 // images as images (a click opens the image viewer); what isn't text, or is too big, says so and offers the editor.
 
+import { Problem } from "./ui/Problem";
 import { batch, createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, untrack } from "solid-js";
-import { ArrowLeft, AtSign, CircleAlert, Copy, Hash, RefreshCw, SquareArrowOutUpRight, X } from "lucide-solid";
+import { ArrowLeft, AtSign, Copy, Hash, RefreshCw, SquareArrowOutUpRight, X } from "lucide-solid";
 import type { FileContent } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { rpc, toast } from "../state/app";
@@ -182,7 +183,9 @@ export function FileViewer(p: { handle: SessionHandle }) {
     const editor = () => void openInEditor(rel(), target()?.line, { sessionId: p.handle.id });
     const copyPath = async () => {
         const f = shown();
-        if (f && (await copyText(f.path))) toast("Path copied", "success");
+        if (!f) return;
+        if (await copyText(f.path)) toast("Path copied", "success");
+        else toast("Couldn't copy the path", "warn");
     };
     const toChat = () => {
         if (!addToChat(rel())) toast("No message box to add it to", "warn");
@@ -253,10 +256,13 @@ export function FileViewer(p: { handle: SessionHandle }) {
             <div class="fv-body" aria-busy={file.loading}>
                 <Switch>
                     <Match when={file.state === "errored"}>
-                        <div class="rv-error selectable" role="alert">
-                            <CircleAlert size={18} />
-                            <p class="rv-error-title">Couldn't open the file</p>
-                            <p class="rv-error-detail">{file.error instanceof Error ? file.error.message : String(file.error)}</p>
+                        <div class="rv-error">
+                            <Problem title="Couldn't open the file">
+                                {file.error instanceof Error ? file.error.message : String(file.error)}
+                                <Show when={!unopenable()}>
+                                    <button class="btn btn-sm" onClick={() => setReloads((n) => n + 1)}>Try again</button>
+                                </Show>
+                            </Problem>
                         </div>
                     </Match>
                     <Match when={!shown() || (file.loading && shown()!.rel !== target()?.path && shown()!.path !== target()?.path)}>

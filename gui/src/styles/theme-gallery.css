@@ -129,8 +129,25 @@
     mix-blend-mode: screen;
 }
 
-.tile-broken .tile-art {
-    opacity: 0.45;
+.tile-error {
+    gap: calc(5 * var(--sp));
+    background: var(--red-soft);
+    padding: calc(7 * var(--sp)) calc(20 * var(--sp)) calc(7 * var(--sp)) calc(7 * var(--sp));
+    color: var(--text);
+    text-align: left;
+    font-size: calc(12 * var(--sp));
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.tile-error > svg {
+    color: var(--red);
+    flex: none;
+    margin-top: 1px;
+}
+
+.tile-error > span {
+    overflow: auto;
 }
 
 .tile-foot {

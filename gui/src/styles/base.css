@@ -687,12 +687,14 @@ svg.lucide {
 }
 
 /* Text-only recovery stays within its owning block, even for a long stack or tool output. */
-.render-error { margin: calc(12 * var(--sp)) 0; padding: calc(14 * var(--sp)); border: 1px solid var(--line); border-radius: calc(8 * var(--sp)); min-width: 0; }
-.render-error p { margin: 0 0 calc(8 * var(--sp)); }
+.render-error { margin: calc(12 * var(--sp)) 0; }
+.render-error summary { cursor: pointer; }
 .render-error pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: calc(240 * var(--sp)); overflow: auto; }
-.render-error-actions { display: flex; flex-wrap: wrap; gap: calc(8 * var(--sp)); align-items: center; }
-.render-error-app { max-width: calc(640 * var(--sp)); margin: 15vh auto; }
+.render-error-actions { margin-top: calc(8 * var(--sp)); display: flex; flex-wrap: wrap; gap: calc(8 * var(--sp)); align-items: center; }
+.problem .render-error-actions .btn { margin: 0; }
+.render-error-app { width: min(94%, calc(640 * var(--sp))); margin: 15vh auto; }
 .session-opening { padding: calc(32 * var(--sp)); max-width: calc(850 * var(--sp)); width: 100%; margin: 0 auto; }
+.session-opening:has([role="alert"]) { padding-top: calc(64 * var(--sp)); overflow: auto; }
 .session-opening [role="status"] { display: flex; align-items: center; gap: calc(8 * var(--sp)); }
 .session-skeleton { margin-top: calc(24 * var(--sp)); display: grid; gap: calc(12 * var(--sp)); }
 .session-skeleton i { display: block; height: calc(14 * var(--sp)); border-radius: calc(4 * var(--sp)); background: var(--line); }

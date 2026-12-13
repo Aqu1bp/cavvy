@@ -45,7 +45,10 @@ test("unbounded render throws; boundary contains it, redacts text/copy/log, and 
         expect(text(root)).toContain("Couldn't render this part");
         expect(text(root)).toContain("following block");
         expect(all(root).filter((n) => n.tag === "script")).toHaveLength(0);
-        expect(text(root)).toContain("<script>unsafe</script>");
+        const original = all(root).find((n) => n.tag === "details")!;
+        expect(original.props.open).toBeFalsy();
+        expect(text(original)).toContain("Original content");
+        expect(text(original)).toContain("<script>unsafe</script>");
         expect(text(root)).not.toContain(secret);
         expect(text(root)).not.toContain(registered);
         expect(logs).toHaveLength(1);
@@ -160,7 +163,7 @@ for (const target of ["SettingsPage", "AgentView", "ReviewPane"]) {
             prefs: { sidebar: true }, isTauri: false, isDesktop: false, isElectron: false, machine: undefined, connNote: () => undefined, serversUi: () => new Promise(() => {}), document: {}, onMount() {}, setEnterSends() {}, actionOf: () => undefined, skipCovered() {},
             gitDialog: () => undefined,
             railDrag: () => undefined, inspectorDocking: () => false, tracksSliding: () => false, following: () => false, columnSteps, COLUMN_NARROW, COLUMN_SHORT, shellLayout: () => ({ railMode: "dock", railShown: true, sheet: { w: 1100, h: 860 }, column: { w: 1100, h: 860 }, inspector: { open: false, mode: "dock", width: 360, short: false, bottom: 8 }, terminal: { shown: false, height: 0, maximized: false, most: 560 } }), settingsTab, agentFocus, review, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, attentionCount: () => 0,
-            deletedOpen: () => false,
+            paletteOpen: () => false, deletedOpen: () => false,
             ...Object.fromEntries(tags.map((tag) => [tag, () => { if (tag === target) throw Error("injected " + target); return node(tag); }])),
             ...noSplit, Panes: singlePane(),
         });

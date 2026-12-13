@@ -619,7 +619,12 @@
 }
 
 .prow-problem {
-    color: var(--red);
+    white-space: pre-wrap;
+    line-height: 1.45;
+}
+
+.prov.err .prow-name {
+    flex-wrap: wrap;
 }
 
 .prow-actions {
@@ -779,13 +784,19 @@ a.btn {
     max-width: calc(964 * var(--sp));
 }
 
-.keys-problems-title {
-    font-weight: 600;
+.keys-problems ul {
+    margin: 0;
+    padding: 0;
 }
 
-.keys-problems ul {
-    margin-top: calc(2 * var(--sp));
-    color: var(--text-2);
+.keys-problems li {
+    display: flex;
+    align-items: baseline;
+    gap: calc(8 * var(--sp));
+}
+
+.keys-problems li + li {
+    margin-top: calc(6 * var(--sp));
 }
 
 .row.keys-file {
@@ -821,11 +832,22 @@ a.btn {
 }
 
 .about-warning {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
     min-height: calc(36 * var(--sp));
     gap: calc(8 * var(--sp));
     background: var(--amber-soft);
     color: var(--amber);
     font-size: calc(12.5 * var(--sp));
+}
+
+.about-warning > svg {
+    flex: none;
+}
+
+.about-warning > span {
+    color: var(--text);
+    line-height: 1.45;
 }
 
 .about-log {
@@ -947,6 +969,8 @@ a.btn {
 }
 
 .keys-level {
+    flex: none;
+    color: var(--amber);
     font-weight: 600;
 }
 

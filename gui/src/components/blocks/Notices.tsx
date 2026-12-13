@@ -5,7 +5,7 @@
 // that), here is how it's drawn.
 
 import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
-import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, ExternalLink, Hourglass, Info } from "lucide-solid";
+import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, Copy, ExternalLink, Hourglass, Info } from "lucide-solid";
 import { stoppedTasksTip, switchMeaning, switchWord, type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
 import { codeRuns, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../lib/notices";
 import { limitAlternatives, until } from "../../lib/limits";
@@ -105,15 +105,8 @@ function InfoLine(p: { block: NoticeBlock; leaving?: boolean; row?: boolean }) {
     );
 }
 
-/** A warning: a compact amber pill with its title; what the CLI said (and its link) folds under it. */
-function WarnPill(p: { block: NoticeBlock }) {
-    let title: HTMLSpanElement | undefined;
-    const parts = createMemo(() => warnParts(p.block, now()));
-    const cut = useCut(() => title);
-    const [open, setOpen] = createSignal(false);
-    const hasBody = () => Boolean(parts().body || p.block.link || p.block.details?.length);
-    const folds = () => hasBody() || cut() || open();
-    onFound(() => p.block.id, () => setOpen(true));
+/** The diagnostic lines are also indexed by Find (noticeReads). Preserve long paths and messages in full. */
+function NoticeDetails(p: { block: NoticeBlock }) {
     const host = () => {
         try {
             return new URL(p.block.link!).host;
@@ -121,6 +114,37 @@ function WarnPill(p: { block: NoticeBlock }) {
             return "";
         }
     };
+    return (
+        <>
+            <Show when={p.block.details?.length}>
+                <ul class="nw-details">
+                    <For each={p.block.details}>{(d) => <li><span class="sr-only">{"\n"}</span>{d}</li>}</For>
+                </ul>
+            </Show>
+            <Show when={p.block.link}>
+                {(url) => (
+                    <a class="nlink" data-find-skip href={url()} title={url()} onClick={(e) => {
+                        e.preventDefault();
+                        void openExternal(url());
+                    }}>
+                        Docs <span class="host">{host()}</span>
+                        <ExternalLink size={12} />
+                    </a>
+                )}
+            </Show>
+        </>
+    );
+}
+
+/** A warning: a compact amber pill with its title; what the CLI said (and its link) folds under it. */
+function WarnPill(p: { block: NoticeBlock }) {
+    let title: HTMLSpanElement | undefined;
+    const parts = createMemo(() => warnParts(p.block, p.block.limit?.resetsAt ? now() : 0));
+    const cut = useCut(() => title);
+    const [open, setOpen] = createSignal(false);
+    const hasBody = () => Boolean(parts().body || p.block.link || p.block.details?.length);
+    const folds = () => hasBody() || cut() || open();
+    onFound(() => p.block.id, () => setOpen(true));
     const toggle = () => folds() && setOpen(!open());
     // One element whether it folds or not (it starts to once its title is found cut short): what measures it stays.
     const head = (): JSX.Element => (
@@ -136,7 +160,7 @@ function WarnPill(p: { block: NoticeBlock }) {
                 toggle();
             }}
         >
-            <AlertTriangle size={12} />
+            <AlertTriangle size={14} aria-label="Warning" />
             <span class="nw-title" ref={title}>
                 <Runs text={parts().title} />
             </span>
@@ -167,27 +191,7 @@ function WarnPill(p: { block: NoticeBlock }) {
                             </p>
                         )}
                     </Show>
-                    <Show when={p.block.details?.length}>
-                        <ul class="nw-details">
-                            <For each={p.block.details}>{(d) => <li class="truncate" title={d}><span class="sr-only">{"\n"}</span>{d}</li>}</For>
-                        </ul>
-                    </Show>
-                    <Show when={p.block.link}>
-                        <div class="row" data-find-skip>
-                            <a
-                                class="nlink"
-                                href={p.block.link}
-                                title={p.block.link}
-                                onClick={(e) => {
-                                    e.preventDefault();
-                                    void openExternal(p.block.link!);
-                                }}
-                            >
-                                Docs <span class="host">{host()}</span>
-                                <ExternalLink size={12} />
-                            </a>
-                        </div>
-                    </Show>
+                    <NoticeDetails block={p.block} />
                 </div>
             </Show>
         </div>
@@ -204,17 +208,31 @@ function ErrorCard(p: { block: NoticeBlock; state?: SessionState }) {
     const latest = createMemo(() => isLatestLimitCard(p.block, lastTurn()));
     const resume = createMemo(() => (latest() && p.state?.schedules?.length ? waitingResume(p.block, lastTurn(), p.state.schedules) : undefined));
     // The time is said once: by the line under the title while the session waits to continue, else by the title.
-    const parts = createMemo(() => errorParts(p.block, now(), Boolean(resume())));
-    const [copied, setCopied] = createSignal(false);
+    const parts = createMemo(() => errorParts(p.block, limit()?.resetsAt ? now() : 0, Boolean(resume())));
+    const [copyLabel, setCopyLabel] = createSignal("Copy error");
+    let clear: ReturnType<typeof setTimeout> | undefined;
+    onCleanup(() => clearTimeout(clear));
+    const copy = async () => {
+        const text = [p.block.title, p.block.text, ...(p.block.details ?? [])].filter(Boolean).join("\n");
+        const ok = await copyText(text || parts().title).catch(() => false);
+        setCopyLabel(ok ? "Copied" : "Couldn't copy");
+        clearTimeout(clear);
+        clear = setTimeout(() => setCopyLabel("Copy error"), 2000);
+    };
     return (
         <div class={`errcard ${limit() ? "errcard-limit" : ""}`} data-retried={(limit() && !latest()) || undefined} data-find={p.block.id}>
             <div class="errcard-head">
-                <Show when={limit()} fallback={<AlertCircle size={15} />}>
-                    <Hourglass size={15} />
+                <Show when={limit()} fallback={<AlertCircle size={16} aria-label="Error" />}>
+                    <Hourglass size={16} />
                 </Show>
                 <span class="errcard-what">
                     <Runs text={parts().title} />
                 </span>
+                <Show when={!limit()}>
+                    <button class="copy-btn btn btn-sm btn-ghost" data-find-skip onClick={copy} aria-live="polite">
+                        <Copy size={13} /> {copyLabel()}
+                    </button>
+                </Show>
             </div>
             <Show when={resume()}>
                 {(r) => (
@@ -234,24 +252,8 @@ function ErrorCard(p: { block: NoticeBlock; state?: SessionState }) {
                     </p>
                 )}
             </Show>
-            <Show
-                when={limit()}
-                fallback={
-                    <div class="errcard-actions" data-find-skip>
-                        <button
-                            class="copy-btn btn btn-sm btn-ghost"
-                            onClick={async () => {
-                                if (await copyText(p.block.text)) {
-                                    setCopied(true);
-                                    setTimeout(() => setCopied(false), 1400);
-                                }
-                            }}
-                        >
-                            {copied() ? "Copied" : "Copy the error"}
-                        </button>
-                    </div>
-                }
-            >
+            <NoticeDetails block={p.block} />
+            <Show when={limit()}>
                 {(l) => <LimitActions provider={l().provider} accountId={l().accountId} resetsAt={l().resetsAt} state={p.state} latest={latest()} resume={resume()?.id} />}
             </Show>
         </div>

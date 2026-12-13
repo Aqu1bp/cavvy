@@ -2,6 +2,7 @@
 // the server's Mac (src/simulator); its screen arrives as pictures drawn on a canvas, and a press, a drag, the wheel
 // and keys on the canvas go back to it as touches and a hardware keyboard. The agent uses the same device.
 
+import { Problem } from "./ui/Problem";
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { Check, ChevronDown, House, Power, Smartphone, Tablet } from "lucide-solid";
 import type { SimulatorCommand, SimulatorDevice, SimulatorInput } from "@shared/protocol";
@@ -489,20 +490,22 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
                             <Show when={n().busy || busy()}>
                                 <Spinner size={16} class="blank-spinner" />
                             </Show>
-                            <Show when={n().title}>
-                                <p class="blank-title">{n().title}</p>
-                            </Show>
-                            <Show when={n().detail}>
-                                <p class="br-fix selectable">{n().detail}</p>
+                            <Show when={n().retry || state()?.status === "unavailable"} fallback={
+                                <>
+                                    <Show when={n().title}><p class="blank-title">{n().title}</p></Show>
+                                    <Show when={n().detail}><p class="br-fix selectable">{n().detail}</p></Show>
+                                </>
+                            }>
+                                <Problem title={n().title}>
+                                    {n().detail}
+                                    <Show when={n().retry}>
+                                        <button class="btn btn-sm" disabled={busy()} onClick={() => watch()}>Try again</button>
+                                    </Show>
+                                </Problem>
                             </Show>
                             <Show when={n().start}>
                                 <button class="btn btn-sm btn-primary" disabled={busy()} onClick={() => command(n().show ? "select" : "boot", n().show ? device()?.udid : undefined)}>
                                     {n().show ? "Show" : "Start"}
-                                </button>
-                            </Show>
-                            <Show when={n().retry}>
-                                <button class="btn btn-sm" onClick={() => watch()}>
-                                    Try again
                                 </button>
                             </Show>
                         </div>
