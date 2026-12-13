@@ -60,7 +60,7 @@ export function windowsStartup(mode: string | undefined) {
 const taskInfo = `
 function taskMode($job) {
     $def=$job.Definition
-    if (!$job.Enabled -or $def.Principal.RunLevel -ne 0) { return }
+    if (!$job.Enabled -or !$def.Settings.AllowDemandStart -or $def.Principal.RunLevel -ne 0) { return }
     if ($def.Principal.LogonType -eq 3) { return 'desktop' }
     if ($def.Principal.LogonType -in 1,2) {
         foreach ($trigger in $def.Triggers) {
@@ -212,6 +212,9 @@ function startBuild($id) {
     $modes='boot','connect','desktop'
     if ($existing -and $existing.Definition.Principal.LogonType -in 1,2) {
         $def=$existing.Definition
+        if (!$def.Settings.AllowDemandStart) {
+            throw "In Task Scheduler, turn on 'Allow task to be run on demand' for the Cavvy task."
+        }
         $principal=$def.Principal
         $action=$def.Actions.Item(1)
         if ($principal.RunLevel -ne 0 -or $principal.UserId -notin $who.Name,$who.User.Value,$env:USERNAME -or
@@ -226,6 +229,10 @@ function startBuild($id) {
         try {
             if ($mode -eq 'existing') { $registered=$existing }
             else { $registered=registerBuild $mode }
+            # Run can return successfully without starting a new instance.
+            # LastTaskResult then still describes the previous request.
+            $before=$registered.LastRunTime
+            $previous=$registered.LastTaskResult
             $null=$registered.Run($null)
         } catch {
             if ($mode -in 'boot','connect') { continue }
@@ -239,10 +246,22 @@ function startBuild($id) {
                 [Console]::WriteLine("startup=$(taskMode $registered)")
                 return $s
             }
-            $result='{0:X8}' -f $registered.LastTaskResult
-            if ($registered.State -eq 3 -and $result -in $denied) { break }
+            $code=$registered.LastTaskResult
+            $result='{0:X8}' -f $code
+            $fresh=$registered.LastRunTime -ne $before -or $code -ne $previous
+            $state=$registered.State
+            if ($state -eq 3 -and $fresh -and $result -in $denied) { break }
         } while ([DateTime]::UtcNow -lt $until)
+        if ($state -eq 4) { throw "The Windows task is running, but Cavvy hasn't answered." }
+        if ($state -eq 2) { throw "The Cavvy task is queued. Check its conditions in Windows Task Scheduler." }
+        if (!$fresh) {
+            if ($mode -eq 'desktop') { throw $signIn }
+            throw "Windows didn't start the Cavvy task. Check its History in Task Scheduler."
+        }
         if ($mode -in 'boot','connect' -and $result -in $denied) { continue }
+        if ($result -eq '80070569') { throw "The Windows account needs 'Log on as a batch job' to run Cavvy." }
+        if ($result -eq '8007052E') { throw "Check the account and password for the Cavvy task in Windows Task Scheduler." }
+        if ($result -eq '00000000') { throw "The Windows task finished before Cavvy answered. Check its action in Task Scheduler." }
         if ($mode -eq 'desktop' -and $result -in '80041320','800704DD','00041303') { throw $signIn }
         throw "Check the Cavvy task in Windows Task Scheduler (result 0x$result)."
     }

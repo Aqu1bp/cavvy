@@ -77,16 +77,31 @@ finish 0`, [String(result.status.pid)]);
     await stopRemote(entry);
     // Invoke the registered action exactly as a boot would after a deliberate stop.
     const stopped = await windowsRequest(entry, task + `
-$run=$job.Run($null)
+$before=$job.LastRunTime
+$null=$job.Run($null)
 $until=[DateTime]::UtcNow.AddSeconds(15)
 do {
     Start-Sleep -Milliseconds 250
-} while ($job.State -in 2,4 -and [DateTime]::UtcNow -lt $until)
-if ($job.State -ne 3 -or $job.LastTaskResult -ne 0) { finish 1 }
+} while (($job.State -in 2,4 -or $job.LastRunTime -eq $before) -and [DateTime]::UtcNow -lt $until)
+if ($job.LastRunTime -eq $before -or $job.State -ne 3 -or $job.LastTaskResult -ne 0) { finish 1 }
 finish 0`, []);
     assert.equal(stopped.code, 0);
     assert.equal(await remoteStatus(entry), undefined);
     await assert.rejects(pairOverSsh(entry, machine, { resume: true }), StoppedThere);
+    // A request to start a task can return success without launching it.
+    // Its previous successful exit must not be reported for this attempt.
+    const demandStart = async (enabled: boolean) => {
+        const change = await windowsRequest(entry, task + `
+$def=$job.Definition
+$def.Settings.AllowDemandStart=$${enabled}
+$null=$scheduler.GetFolder('\\').RegisterTaskDefinition($job.Name,$def,4,[Security.Principal.WindowsIdentity]::GetCurrent().Name,$null,2)
+finish 0`, []);
+        assert.equal(change.code, 0);
+    };
+    await demandStart(false);
+    await assert.rejects(pairOverSsh(entry, machine), /Allow task to be run on demand/);
+    await assert.rejects(pairOverSsh(entry, machine, { resume: true }), StoppedThere);
+    await demandStart(true);
     assert.notEqual((await pairOverSsh(entry, machine)).run, pair.run);
     console.log("Paired, stopped and reconnected");
     const shell = await runShell({ command: "printf hello", env: childEnv(), cwd: dir, signal: AbortSignal.timeout(10000), timeoutMs: 10000 });
