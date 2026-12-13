@@ -335,6 +335,7 @@ describe("Codex's account/rateLimits", () => {
             parseCodexRateLimits({ rateLimits: { limitId, spendControlReached: true, credits: { balance, unlimited, hasCredits: true } } }, { at })!.limits;
         expect(read("15.2500")).toMatchObject({ creditBalance: { amount: "15.25", at }, credits: false, reached: false });
         expect(limitLines(read("0.00"), at)).toEqual(["0 credits remaining"]);
+        expect(limitLines(read("0.0001"), at)).toEqual(["<0.01 credits remaining"]);
         expect(limitLines(read("1"), at)).toEqual(["1 credit remaining"]);
         expect(limitLines(read(null, true), at)).toEqual(["Unlimited credits"]);
         expect(read("5", false, "spark").creditBalance).toBeUndefined();

@@ -75,12 +75,13 @@ function fixture(initial = [defaultAccount], provider = "claude-code", extra: { 
 }
 
 test("Providers shows a separate balance for each signed-in account", () => {
-    const limits = { [planLimitKey("codex", "personal")]: { provider: "codex", accountId: "personal", windows: [], at: 1000, creditBalance: { amount: "32", at: 1000 } } };
+    const limits = { [planLimitKey("codex", "personal")]: { provider: "codex", accountId: "personal", windows: [], reached: true, credits: true, at: 1000, creditBalance: { amount: "12345.678901", at: 1000 } } };
     const f = fixture([{ ...defaultAccount, signedIn: true }, personal], "codex", { limits, info: { configured: true }, cli: { installed: true } });
     try {
         const rows = f.nodes().filter((n) => n.props.role === "listitem");
         expect(text(rows[0]!)).not.toContain("credits");
-        expect(text(rows[1]!)).toContain("32 credits remaining");
+        expect(text(rows[1]!)).toContain("Using credits");
+        expect(text(rows[1]!)).toContain("12,345.68 credits remaining");
     } finally { f.dispose(); }
 });
 

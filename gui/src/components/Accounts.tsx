@@ -32,10 +32,17 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
     const uid = createUniqueId();
     // The machine these are on: the window's own, or a server shown from here (state/providers-at.ts).
     const at = useProvidersAt();
-    const balance = (a?: AccountInfo) => {
-        if (at.server || !p.provider.configured || !a) return;
-        const plan = app.limits[planLimitKey(p.provider.id, a.id)];
-        return plan?.creditBalance && providerCredits(a, plan, now());
+    const CreditTags = (q: { account?: AccountInfo }) => {
+        const status = () => {
+            const a = q.account;
+            if (at.server || !p.provider.configured || !a) return;
+            const plan = app.limits[planLimitKey(p.provider.id, a.id)];
+            return plan && providerCredits(a, plan, now());
+        };
+        return <Show when={status()}>{(s) => <>
+            <Show when={s().using}><span class="tag" data-tone="amber">Using credits</span></Show>
+            <Show when={s().balance}>{(b) => <span class="tag num" data-tone="neutral">{b()}</span>}</Show>
+        </>}</Show>;
     };
     const rpc = at.link;
     const refreshProviders = at.refresh;
@@ -182,7 +189,7 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
                     <span class="row-title">{p.provider.name}</span>
                     {/* Turned off (not set up), it has no plan in Cavvy: none is shown. */}
                     <Show when={p.provider.configured && planLabel(main()?.plan)}>{(plan) => <span class="tag" data-tone="neutral">{plan()}</span>}</Show>
-                    <Show when={balance(single())}>{(b) => <span class="tag num" data-tone="neutral">{b()}</span>}</Show>
+                    <CreditTags account={single()} />
                     <Show when={p.provider.configured && env().length}>
                         <button class="tag env-tag" data-tone="accent" data-tip={env().map((v) => v.name).join(", ")} onClick={() => setEnvOpen(true)}>
                             {env().length === 1 ? "1 variable" : `${env().length} variables`}
@@ -245,7 +252,7 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
                         <span class="account-name">{a.name}</span>
                         <Show when={a.email}><span class="account-email">{a.email}</span></Show>
                         <Show when={planLabel(a.plan)}>{(plan) => <span class="tag" data-tone="neutral">{plan()}</span>}</Show>
-                        <Show when={balance(a)}>{(b) => <span class="tag num" data-tone="neutral">{b()}</span>}</Show>
+                        <CreditTags account={a} />
                         <Show when={status()}>{(st) => <span class="tag" data-tone={a.invalid || a.signedIn === false ? "red" : "neutral"}>{st()}</span>}</Show>
                         {/* Some of Default's setup isn't linked into this account: what, and why, on hover. */}
                         <Show when={a.sharing}>{(why) => {

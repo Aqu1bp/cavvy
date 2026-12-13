@@ -76,6 +76,17 @@
     white-space: nowrap;
 }
 
+.sg-credits {
+    display: grid;
+    min-width: 0;
+    color: var(--text-2);
+    font-size: calc(11 * var(--sp));
+}
+
+.sg-using {
+    color: var(--amber);
+}
+
 .sg-none {
     color: var(--text-4);
 }
