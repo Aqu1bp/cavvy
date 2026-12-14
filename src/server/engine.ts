@@ -14,7 +14,7 @@ import type { ServerSetup } from "../tools/server-tools";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
 import { loginCommand } from "../backends/account-login";
-import { redactedError } from "./git-handles";
+import { GitHandles, redactedError } from "./git-handles";
 import { sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
@@ -67,7 +67,7 @@ import { gitRoot, gitBranch } from "../util/git";
 import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
-import { readRegular } from "./git-changes";
+import { gitChanges, readRegular, replyLines } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
 import { holderOf } from "../agent/turn-places";
 import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
@@ -5872,6 +5872,15 @@ export class Engine {
                 const list = await gitBranches(this.gitFolder(p.cwd));
                 const suggested = typeof p.sessionId === "string" ? this.runtimes.get(p.sessionId)?.branchFromTitle() : undefined;
                 return suggested && !list.local.some((b) => b.name === suggested) ? { ...list, suggested } : list;
+            }
+            case "git.changes": {
+                const cwd = this.gitFolder(p.cwd);
+                try {
+                    // Names are redacted as a session's are; nothing here is opened by its handle.
+                    return new GitHandles().shown(replyLines(await gitChanges(cwd, { scope: "uncommitted" }), { summary: true }), cwd);
+                } catch (e) {
+                    throw redactedError(e);
+                }
             }
             case "git.fetch":
                 return await this.gitAction(p.cwd, false, (cwd) => gitFetch(cwd));

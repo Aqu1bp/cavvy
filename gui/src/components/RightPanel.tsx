@@ -2,12 +2,12 @@ import { batch, createEffect, createMemo, createResource, createSignal, For, laz
 import { GalleryVerticalEnd, Check, FileDiff, FileText, Folder, Globe, MessageSquareText, PanelRight, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { awayMachine, reportError, rpc } from "../state/app";
+import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
 import { setPrefs } from "../state/prefs";
 import { closeReview, inspectorPane, review, setInspectorPane, setReview } from "../state/ui";
 import { collapsePanel } from "../state/actions";
 import { withShortcut } from "../state/keybindings";
-import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
+import { changedOutside, defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { whereWorks, workView } from "../lib/working-in";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
 import { nameOf, neighborTab, tabName, type Change, type InspectorPane } from "../lib/inspector";
@@ -20,6 +20,7 @@ import { loadSimulatorState, simulatorOffered, simulatorState, simulatorUnseen }
 
 const PanelActions = lazy(() => import("./PanelActions"));
 const PanelPicker = lazy(() => import("./PanelPicker"));
+const ProjectChanges = lazy(() => import("./ProjectChanges"));
 
 /** `pathToken`: the name hides a registered value (GitFileDiff.pathToken): the reader opens it by that. */
 type Listed = { path: string; change: Change; added: number; removed: number; kind?: GitFileDiff["kind"]; from?: string; pathToken?: string };
@@ -90,7 +91,10 @@ const [openTabs, setOpenTabs] = createSignal<InspectorPane[]>([]);
 const tools = Object.keys(TITLES) as InspectorPane[];
 const icons = { changes: FileDiff, tasks: GalleryVerticalEnd, terminal: SquareTerminal, sidechat: MessageSquareText, browser: Globe, simulator: Smartphone };
 
-function PanelTabs(p: { handle?: SessionHandle; work?: ReturnType<typeof usePanelWork>; reviewing?: boolean }) {
+/** What the tabs count: a session's work, or (before one) the chosen folder's changes alone. */
+type PanelWork = Pick<ReturnType<typeof usePanelWork>, "agents" | "commands"> & { changes: () => { count: number; atLeast: boolean; added: number; removed: number } | undefined };
+
+function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: boolean }) {
     const running = (rows: readonly WorkRow[]) => rows.filter(rowLive).length;
     const file = () => p.reviewing && review()?.file;
     const current = () => p.reviewing ? "changes" : p.handle ? inspectorPane() : projectPane();
@@ -189,6 +193,14 @@ function PanelTabs(p: { handle?: SessionHandle; work?: ReturnType<typeof usePane
         if (n && c) return tabName(TITLES[id], `${n} ${c.count === 1 ? "file" : "files"}, +${c.added.toLocaleString()} −${c.removed.toLocaleString()}`);
         return tabName(TITLES[id], n ? `${n} running` : undefined, mark(id)?.text);
     };
+    // What the tabs not in the strip would say: a request first, then work under way.
+    const behind = () => {
+        const hidden = tools.filter((id) => offered(id) && !tabs().includes(id));
+        const asks = hidden.map(mark).find((m) => m && m.tone !== "accent");
+        if (asks) return asks;
+        const id = hidden.find((id) => mark(id) || (id === "tasks" && count(id)));
+        return id && { tone: "accent", text: name(id) };
+    };
     function Label(l: { id: InspectorPane }) {
         const Icon = icons[l.id];
         return <>
@@ -226,7 +238,7 @@ function PanelTabs(p: { handle?: SessionHandle; work?: ReturnType<typeof usePane
                 </div>
                 <button ref={add} class="rail-tab" aria-label="Add tab" data-tip="Add tab" aria-haspopup="menu" aria-expanded={menu()} data-state={menu() ? "open" : undefined} onClick={() => setMenu(!menu())}>
                     <Plus size={19} />
-                    <Show when={tools.some((id) => offered(id) && !tabs().includes(id) && mark(id))}><span class="rail-dot" /></Show>
+                    <Show when={behind()}>{(m) => <span class="rail-dot" data-tone={m().tone} title={m().text} />}</Show>
                 </button>
                 <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={244}>
                     <button class="menu-item" role="menuitem" onClick={() => { setMenu(false); openFiles(); }}>
@@ -248,7 +260,8 @@ function PanelTabs(p: { handle?: SessionHandle; work?: ReturnType<typeof usePane
                 </button>
             </header>
             <Show when={picking()}>
-                <PanelPicker show={show} files={openFiles} />
+                {/* The keyboard follows the pick to its tab; the terminal takes it itself. */}
+                <PanelPicker show={(id) => (show(id), id !== "terminal" && focusTab())} files={openFiles} />
             </Show>
         </>
     );
@@ -259,16 +272,41 @@ function projectPane() {
     return id === "sidechat" || id === "simulator" ? "picker" : id;
 }
 
+/**
+ * The chosen folder's uncommitted files, before a session is there to ask (git.changes): read while Changes is one of
+ * the tabs, and again as the folder may have changed (changedOutside).
+ */
+function useProjectChanges() {
+    const [git, { refetch }] = createResource(
+        () => {
+            const cwd = app.homeCwd;
+            const on = homeOn();
+            return !!cwd && !app.activeId && openTabs().includes("changes") && connOn(on) === "open" && { cwd, on, link: rpcFor(undefined), outside: changedOutside() };
+        },
+        ({ cwd, on, link }) =>
+            link.call("git.changes", { cwd }).then(
+                (g) => ({ cwd, on, repo: g.repo, files: g.files.map((f) => ({ path: f.path, change: f.change, added: f.added, removed: f.removed, from: f.from })), count: g.files.length + g.more, more: g.more, atLeast: Boolean(g.moreAtLeast), added: g.added, removed: g.removed, error: undefined as string | undefined }),
+                (e) => ({ cwd, on, repo: true, files: [], count: 0, more: 0, atLeast: false, added: 0, removed: 0, error: e instanceof Error ? e.message : String(e) }),
+            ),
+    );
+    // Not another folder's answer, kept while this one's is asked for.
+    const changes = createMemo(() => {
+        const g = git();
+        return g && g.cwd === app.homeCwd && g.on === homeOn() ? g : undefined;
+    });
+    return { changes, refetch };
+}
+
 /** The selected folder is available before the first message creates a session. */
 export function ProjectPanel() {
+    const { changes, refetch } = useProjectChanges();
+    const work: PanelWork = { changes, agents: () => [], commands: () => [] };
     return (
         <aside class="panel" aria-label="Project tools">
-            <PanelTabs />
+            <PanelTabs work={work} />
             <Switch>
                 <Match when={projectPane() === "changes"}>
-                    <div class="blank" role="tabpanel" aria-label="Changes">
-                        <FileDiff size={22} /><p class="blank-title">No changes</p>
-                    </div>
+                    <ProjectChanges changes={changes()} retry={() => void refetch()} />
                 </Match>
                 <Match when={projectPane() === "tasks"}>
                     <div class="blank" role="tabpanel" aria-label="Background tasks">
@@ -286,7 +324,9 @@ export function ProjectPanel() {
 }
 
 export function ReviewTabs(p: { handle: SessionHandle }) {
-    return <PanelTabs handle={p.handle} work={usePanelWork(() => p.handle)} reviewing />;
+    // Made once: a call written in the prop would run again each time the tabs read it, and ask the server each time.
+    const work = usePanelWork(() => p.handle);
+    return <PanelTabs handle={p.handle} work={work} reviewing />;
 }
 
 export function RightPanel(p: { handle: SessionHandle }) {

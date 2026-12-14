@@ -470,6 +470,19 @@ test("the terminal holds back the first key of a chord for the terminal toggle, 
     }
 });
 
+test("the side panel's key is the app's from the terminal, which is one of its tabs; the other shortcuts stay the shell's", async () => {
+    const kb = await import("../gui/src/state/keybindings");
+    const key = (k: string, code: string, extra: Partial<KeyboardEvent> = {}) =>
+        ({ type: "keydown", key: k, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, isComposing: false, keyCode: 0, preventDefault() {}, ...extra }) as unknown as KeyboardEvent;
+    kb.applyKeybindingsFile({ path: "/k.json", text: JSON.stringify({ bindings: [{ context: "Global", bindings: { "ctrl+.": "app:togglePanel", "ctrl+b": "app:toggleSidebar" } }] }) });
+    try {
+        expect(kb.terminalKey(key(".", "Period", { ctrlKey: true }))).toBe("app");
+        expect(kb.terminalKey(key("b", "KeyB", { ctrlKey: true }))).toBe("shell");
+    } finally {
+        kb.applyKeybindingsFile({ path: "/k.json" });
+    }
+});
+
 test("Ctrl+Q in the terminal is left to the app where it's the app's Quit (the desktop app on Linux), and is the shell's elsewhere", async () => {
     // The menu's Quit runs only for a key the page leaves alone; xterm took Ctrl+Q for the shell, so it never quit.
     const { quitsApp } = await import("../gui/src/lib/quit-key");

@@ -2977,6 +2977,8 @@ export interface Methods {
     /** The branch of the folder against its upstream, from local refs (no network). */
     "git.sync": { params: { cwd: string; sessionId?: string }; result: GitSyncInfo };
     "git.branches": { params: { cwd: string; sessionId?: string }; result: GitBranchList };
+    /** The folder's uncommitted files and their counts, no lines: what a window lists before a session is there. */
+    "git.changes": { params: { cwd: string }; result: GitChangesInfo };
     /** Fetch the branch's remote (or origin). */
     "git.fetch": { params: { cwd: string; sessionId?: string }; result: GitSyncInfo & { remote: string } };
     /** Fetch, then fast-forward only; refused while a session works in the folder. */

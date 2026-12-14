@@ -1,0 +1,24 @@
+/* The folder's uncommitted files before a session (ProjectChanges). */
+.pc-list {
+    padding: calc(8 * var(--sp));
+}
+
+.pc-row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: calc(10 * var(--sp));
+    min-height: calc(30 * var(--sp));
+    padding: 0 calc(8 * var(--sp));
+}
+
+.pc-row .path {
+    flex: 1;
+}
+
+.pc-more {
+    margin: 0;
+    padding: calc(8 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}

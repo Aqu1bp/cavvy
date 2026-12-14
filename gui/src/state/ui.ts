@@ -83,6 +83,8 @@ export const closeReview = () => setReview((r) => (r?.file ? r.back : undefined)
 /** Bumped to ask the composer to take focus. */
 export const [focusComposer, setFocusComposer] = createSignal(0);
 export const requestComposerFocus = () => setFocusComposer((n) => n + 1);
+/** As the side panel closes with the keyboard in it: the message box takes the keys, rather than nothing. */
+export const focusOutOfPanel = () => void (typeof document !== "undefined" && document.activeElement?.closest?.(".insp") && requestComposerFocus());
 /**
  * The session whose side chat was just asked for (/btw, or a question typed into its empty tab): its box takes the
  * keyboard once it's shown (SideChatPane), and only then; opening a session that has one leaves it with the session.

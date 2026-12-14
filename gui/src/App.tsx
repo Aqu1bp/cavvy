@@ -6,7 +6,7 @@ import { ErrorCards } from "./components/ErrorCards";
 import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
 import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
-import { cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
+import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
 import { prefs, setPrefs } from "./state/prefs";
 import { agentFocus, closeReview, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding } from "./state/ui";
 import { electron, isDesktop, isElectron, isTauri, machine, os, windowCommand, type QuitAsk } from "./lib/platform";
@@ -524,7 +524,8 @@ export function App() {
             // The pane opens where the title bar's Changes would: on the worktree the agent works in, if another. Over the
             // file viewer (in the same place), it shows the diffs.
             "app:toggleReview": () => {
-                if (active()) return review() && !review()!.file ? void setReview(undefined) : void openReview();
+                // On the diffs already: the key closes the panel, as it does before a session (and as Esc does there).
+                if (active()) return review() && !review()!.file ? void collapsePanel() : void openReview();
                 if (!app.homeCwd) return false;
                 if (prefs.panel && inspectorPane() === "changes") return togglePanel();
                 setInspectorPane("changes");
@@ -556,8 +557,8 @@ export function App() {
                 if (!dialog()) e.preventDefault(), setTerminalOpen(!terminalOpen());
                 return;
             }
-            // The terminal keeps its keys.
-            if ((e.target as HTMLElement)?.closest?.(".terminal-emulator")) return;
+            // The terminal keeps its keys, but for the panel it's a tab of (terminalKey).
+            if (action !== "app:togglePanel" && (e.target as HTMLElement)?.closest?.(".terminal-emulator")) return;
             if (action && run[action] && !e.defaultPrevented && (overDialogs.has(action) || !dialog())) {
                 if (run[action]!(e) !== false) e.preventDefault();
                 return;
