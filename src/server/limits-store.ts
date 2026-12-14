@@ -71,7 +71,7 @@ export function savePlanLimits(limits: PlanLimits[], served: ServedModel[] = [])
     ensureDir(dirname(file));
     const tmp = `${file}.${process.pid}.tmp`;
     try {
-        writeFileSync(tmp, JSON.stringify({ version: 1, limits, ...(served.length ? { served } : {}) } satisfies LimitsFile) + "\n", { encoding: "utf-8", mode: 0o600 });
+        writeFileSync(tmp, JSON.stringify({ version: 1, limits: limits.map(({ creditBalance, ...plan }) => plan), ...(served.length ? { served } : {}) } satisfies LimitsFile) + "\n", { encoding: "utf-8", mode: 0o600 });
         renameSync(tmp, file);
     } catch (e) {
         rmSync(tmp, { force: true });

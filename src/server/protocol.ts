@@ -1614,9 +1614,11 @@ export interface PlanLimits {
     /**
      * Past a reached limit, turns go on, billed to credits: Codex's credits, Claude Code's extra
      * usage. False when the CLI said they won't (none, or a turn stopped on the limit anyway);
-     * absent when it didn't say. A flag only: no balance or amount is ever kept.
+     * absent when it didn't say.
      */
     credits?: boolean;
+    /** Account credits, independent of whether they can be spent. Kept in memory only. */
+    creditBalance?: { amount: string; at: number };
     /** When it was reported (ms). */
     at: number;
 }
