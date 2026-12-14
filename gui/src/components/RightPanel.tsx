@@ -1,25 +1,15 @@
-// The side panel, in the sheet's inspector column: Changes | Agents | Commands | Side chat | Browser
-// at the top. Changes opens the diff reader, with its file count on the icon. Agents: every sub-agent once (a background one's
-// task and its run are one row), and tasks given to other models. Commands (CommandsPane):
-// background shells and monitors, watched pull requests, and the session's
-// secrets and MCP servers that failed or ask for approval. Side chat (SideChatPane): questions about the session that
-// don't go into it. Browser: the session's browser, watched and driven by hand (BrowserPane). Empty sections aren't
-// drawn. The plan and its steps are in the conversation (Composer, Activity).
-
-import { batch, createEffect, createMemo, createResource, createSignal, Match, on, Show, Switch, lazy, type JSX } from "solid-js";
-import { Bot, Copy, FileDiff, FolderGit2, FolderOpen, GitBranch, Globe, Maximize2, MessageSquareText, Minimize2, Plug, Smartphone, SquarePen, SquareTerminal } from "lucide-solid";
+import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { Bot, Check, FileDiff, FileText, FolderGit2, Globe, Maximize2, MessageSquareText, Minimize2, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, homeFolderOf, machineFor, reportError, revealsIn, rpc, toast } from "../state/app";
+import { awayMachine, reportError, rpc } from "../state/app";
 import { setPrefs } from "../state/prefs";
-import { inspectorPane, panelFull, review, setInspectorPane, setMcpOpen, setPanelFull, setReview } from "../state/ui";
-import { newSession, openReview } from "../state/actions";
+import { closeReview, inspectorPane, panelFull, review, setInspectorPane, setPanelFull, setReview } from "../state/ui";
+import { openReview, togglePanel } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
-import { copyText, revealPath } from "../lib/platform";
-import { tildify } from "../lib/format";
-import { whereWorks, workingBranch, workView } from "../lib/working-in";
+import { whereWorks, workView } from "../lib/working-in";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
-import { tabName, type Change, type InspectorPane } from "../lib/inspector";
+import { nameOf, neighborTab, tabName, type Change, type InspectorPane } from "../lib/inspector";
 import { Menu } from "./ui/Menu";
 import { uncleared } from "../lib/background-cleared";
 import { Transcript } from "./Transcript";
@@ -27,55 +17,20 @@ import { Composer } from "./Composer";
 import { browserUnseen, loadBrowserState } from "../state/browser";
 import { loadSimulatorState, simulatorOffered, simulatorState, simulatorUnseen } from "../state/simulator";
 
-/** The folder the session works in: its actions, from the rail's last button (the path on hover). */
+const WorkspaceMenu = lazy(() => import("./WorkspaceMenu"));
+
+/** The folder the session works in: its actions, from the tab bar (the path on hover). */
 function WorkspaceButton(p: { handle: SessionHandle }) {
     let btn: HTMLButtonElement | undefined;
     const [menu, setMenu] = createSignal(false);
-    const st = () => p.handle.view.state;
-    const close = () => setMenu(false);
     return (
         <>
-            <button ref={btn} class="rail-tab" data-state={menu() ? "open" : undefined} aria-label="Workspace actions" aria-haspopup="menu" aria-expanded={menu()} data-tip="Workspace" data-tip-side="left" onClick={() => setMenu(!menu())}>
+            <button ref={btn} class="rail-tab" data-state={menu() ? "open" : undefined} aria-label="Workspace actions" aria-haspopup="menu" aria-expanded={menu()} data-tip="Workspace" onClick={() => setMenu(!menu())}>
                 <FolderGit2 size={16} />
             </button>
-            <Menu label="Workspace actions" open={menu()} anchor={() => btn} onClose={close} placement="top" align="end" width={280}>
-                <div class="ws-head" title={tildify(st().cwd, app.hello?.homeDir)}>
-                    <span class="ws-name truncate">{st().projectName}</span>
-                    <Show when={st().branch}>
-                        <span class="ws-chip" title="Git branch">
-                            <GitBranch size={12} />
-                            <span class="mono truncate">{st().branch}</span>
-                        </span>
-                    </Show>
-                    <Show when={st().workingIn}>
-                        {(w) => (
-                            <span class="ws-chip" title={`The agent works in the worktree ${tildify(w().path, app.hello?.homeDir)}`}>
-                                <FolderGit2 size={12} />
-                                <span class="truncate">{workingBranch(w())}</span>
-                            </span>
-                        )}
-                    </Show>
-                </div>
-                <div class="menu-sep" />
-                <Show when={revealsIn(st().id)}>
-                    <button role="menuitem" class="menu-item" onClick={() => (close(), void revealPath(st().cwd).catch(reportError))}>
-                        <FolderOpen size={14} />
-                        <span class="menu-item-name">Reveal in Finder</span>
-                    </button>
-                </Show>
-                <button role="menuitem" class="menu-item" onClick={async () => (close(), (await copyText(st().cwd)) && toast("Copied the folder path", "success"))}>
-                    <Copy size={14} />
-                    <span class="menu-item-name">Copy folder path</span>
-                </button>
-                <button role="menuitem" class="menu-item" onClick={() => (close(), newSession(homeFolderOf(p.handle.id, st().cwd), machineFor(p.handle.id)))}>
-                    <SquarePen size={14} />
-                    <span class="menu-item-name">New session</span>
-                </button>
-                <button role="menuitem" class="menu-item" onClick={() => (close(), setMcpOpen({}))}>
-                    <Plug size={14} />
-                    <span class="menu-item-name">MCP servers</span>
-                </button>
-            </Menu>
+            <Show when={menu()}>
+                <WorkspaceMenu handle={p.handle} anchor={() => btn} onClose={() => setMenu(false)} />
+            </Show>
         </>
     );
 }
@@ -142,7 +97,7 @@ const BrowserPane = lazy(() => import("./BrowserPane").then((m) => ({ default: m
 /** The Simulator pane is loaded when it's first shown: only a Mac with Xcode, or a server lent one's, ever shows it. */
 const SimulatorPane = lazy(() => import("./SimulatorPane").then((m) => ({ default: m.SimulatorPane })));
 
-/** What the panel's views hold, for its rail and its panes: the folder's changes, the agents and the commands. */
+/** What the panel's views hold, for its tabs and its panes: the folder's changes, the agents and the commands. */
 function usePanelWork(handle: () => SessionHandle) {
     const changes = useFolderChanges(handle);
     const tasks = createMemo(() => backgroundOf(handle().view.state));
@@ -154,118 +109,165 @@ function usePanelWork(handle: () => SessionHandle) {
     return { changes, agents, commands };
 }
 
-/** One of the rail's views: its icon, what runs there now (a count) or wants a look (a dot); its name is its tooltip. */
-function RailTab(p: { name: string; tip: string; active: boolean; count?: string | number; dot?: "accent" | "amber" | "red"; dotTitle?: string; onClick: () => void; children: JSX.Element }) {
-    return (
-        <button type="button" role="tab" class="rail-tab" aria-selected={p.active} aria-label={p.name} data-tip={p.tip} data-tip-side="left" onClick={p.onClick}>
-            {p.children}
-            <Show when={p.count}>
-                <span class="rail-count">{p.count}</span>
-            </Show>
-            <Show when={p.dot}>
-                <span class="rail-dot" data-tone={p.dot} title={p.dotTitle} />
-            </Show>
-        </button>
-    );
-}
+// Like the selected pane, the tab order belongs to the window. Keep it across panel
+// remounts (including the diff reader), never retaining session handles or pane contents.
+const [openTabs, setOpenTabs] = createSignal<InspectorPane[]>([]);
+const tools = Object.keys(TITLES) as InspectorPane[];
+const icons = { changes: FileDiff, agents: Bot, commands: SquareTerminal, sidechat: MessageSquareText, browser: Globe, simulator: Smartphone };
 
-/**
- * The panel's views, as icons down its outer edge (first for the keyboard; panel.css puts it there): one look at any
- * width. A view's name is its tooltip, and the title of its pane. It stays beside the diff reader too (`reviewing`:
- * Changes is the view the reader belongs to; none for the file viewer), so the reader reads as part of the panel: an icon leaves it for that view.
- */
-function PanelRail(p: { handle: SessionHandle; work: ReturnType<typeof usePanelWork>; reviewing?: boolean }) {
+function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelWork>; reviewing?: boolean }) {
     const { changes, agents, commands } = p.work;
     const running = (rows: readonly WorkRow[]) => rows.filter(rowLive).length;
-    const asks = () => agents().some((r) => r.status === "waiting");
-    const files = () => (changes()?.count ? `${changes()!.count.toLocaleString()}${changes()!.atLeast ? "+" : ""}` : undefined);
-    const current = () => (p.reviewing ? (review()?.file ? undefined : "changes") : inspectorPane());
-    // Changes is the diff reader itself; the other icons are the panel's panes.
-    const show = (pane: InspectorPane) => batch(() => {
-        if (pane === "changes") return openChanges(p.handle);
+    const file = () => p.reviewing && review()?.file;
+    const current = (): InspectorPane => p.reviewing ? "changes" : inspectorPane();
+    const offered = (id: InspectorPane) => id !== "simulator" || simulatorOffered(p.handle.id) || current() === id;
+    const tabs = createMemo(() => openTabs().filter(offered));
+    const [menu, setMenu] = createSignal(false);
+    let add: HTMLButtonElement | undefined;
+    let strip!: HTMLDivElement;
+    const reveal = () => strip.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    onMount(() => {
+        const observer = new ResizeObserver(reveal);
+        observer.observe(strip);
+        onCleanup(() => observer.disconnect());
+    });
+    createEffect(on([tabs, current, file], () => queueMicrotask(reveal)));
+
+    // Also catch panes opened from a shortcut, a notification or the conversation.
+    createEffect(() => {
+        if (file()) return;
+        const id = current();
+        setOpenTabs((old) => old.includes(id) ? old : [...old, id]);
+    });
+
+    const show = (id: InspectorPane) => batch(() => {
+        setMenu(false);
+        if (id === current() && !file()) return;
+        if (id === "changes") return openChanges(p.handle);
         setReview(undefined);
-        setInspectorPane(pane);
+        setInspectorPane(id);
         setPrefs("panel", true);
     });
-    const sideChat = () => p.handle.view.state.sideChat?.status;
+    const focusTab = () => queueMicrotask(() => document.querySelector<HTMLButtonElement>('.panel-tabs [aria-selected="true"]')?.focus());
+    function close(id: InspectorPane) {
+        const next = neighborTab(tabs(), id);
+        batch(() => {
+            const selected = !file() && current() === id;
+            setOpenTabs((old) => old.filter((t) => t !== id));
+            // Esc in the reader must not bring a closed tab back.
+            if ((p.reviewing || next === "changes") && id === inspectorPane()) {
+                const back = tabs().find((t) => t !== "changes" && t !== id);
+                if (back) setInspectorPane(back);
+                else setPrefs("panel", false);
+            }
+            if (!selected) {
+                if (file() && id === "changes") setReview((r) => r && { ...r, back: undefined });
+                return;
+            }
+            if (next) show(next);
+            else {
+                setPanelFull(false);
+                togglePanel();
+            }
+        });
+        focusTab();
+    }
+    function navigate(e: KeyboardEvent, id?: InspectorPane) {
+        const list = tabs();
+        const index = id ? list.indexOf(id) : list.length;
+        if (e.key === "Delete") return e.preventDefault(), id ? close(id) : closeReview();
+        if (!list.length) return;
+        if (e.key === "Home") show(list[0]!);
+        else if (e.key === "End") show(list[list.length - 1]!);
+        else if (e.key === "ArrowRight") show(list[index + 1] ?? list[0]!);
+        else if (e.key === "ArrowLeft") show(list[index - 1] ?? list[list.length - 1]!);
+        else return;
+        e.preventDefault();
+        focusTab();
+    }
+
+    const count = (id: InspectorPane) => {
+        if (id === "changes") {
+            const c = changes();
+            return c?.count ? c.count.toLocaleString() + (c.atLeast ? "+" : "") : undefined;
+        }
+        return (id === "agents" ? running(agents()) : id === "commands" ? running(commands()) : 0) || undefined;
+    };
+    const mark = (id: InspectorPane) => {
+        if (id === "agents" && agents().some((r) => r.status === "waiting")) return { tone: "amber", text: "A sub-agent needs you" };
+        if (id === "browser" && browserUnseen(p.handle.id)) return { tone: "accent", text: "The agent opened a page" };
+        if (id === "simulator" && simulatorUnseen(p.handle.id)) return { tone: "accent", text: "The agent used the simulator" };
+        if (id === "sidechat") {
+            switch (p.handle.view.state.sideChat?.status) {
+                case "running": return { tone: "accent", text: "Working" };
+                case "waiting": return { tone: "amber", text: "Needs you" };
+                case "error": return { tone: "red", text: "Stopped with an error" };
+            }
+        }
+    };
+    const name = (id: InspectorPane) => {
+        const n = count(id);
+        const c = id === "changes" && changes();
+        if (n && c) return tabName(TITLES[id], `${n} ${c.count === 1 ? "file" : "files"}, +${c.added.toLocaleString()} −${c.removed.toLocaleString()}`);
+        return tabName(TITLES[id], n ? `${n} running` : undefined, mark(id)?.text);
+    };
+    function Label(l: { id: InspectorPane }) {
+        const Icon = icons[l.id];
+        return <>
+            <span class="panel-tab-icon">
+                <Icon size={15} />
+                <Show when={mark(l.id)}>{(m) => <span class="rail-dot" data-tone={m().tone} title={m().text} />}</Show>
+            </span>
+            <span class="menu-item-name">{TITLES[l.id]}</span>
+            <Show when={count(l.id)}>{(n) => <span class="panel-count">{n()}</span>}</Show>
+        </>;
+    }
     return (
-        <nav class="rail" role="tablist" aria-orientation="vertical" aria-label="Side panel">
-            <RailTab
-                name={tabName("Changes", files() && `${files()} ${changes()!.count === 1 ? "file" : "files"}`)}
-                tip={files() ? `Changes: ${files()} ${changes()!.count === 1 ? "file" : "files"}, +${changes()!.added.toLocaleString()} −${changes()!.removed.toLocaleString()}` : "Changes"}
-                active={current() === "changes"}
-                count={files()}
-                onClick={() => show("changes")}
-            >
-                <FileDiff size={16} />
-            </RailTab>
-            <RailTab
-                name={tabName("Agents", running(agents()) > 0 && `${running(agents())} running`, asks() && "a sub-agent needs you")}
-                tip="Agents"
-                active={current() === "agents"}
-                count={running(agents()) || undefined}
-                dot={asks() ? "amber" : undefined}
-                dotTitle="A sub-agent needs you"
-                onClick={() => show("agents")}
-            >
-                <Bot size={16} />
-            </RailTab>
-            <RailTab
-                name={tabName("Commands", running(commands()) > 0 && `${running(commands())} running`)}
-                tip="Commands"
-                active={current() === "commands"}
-                count={running(commands()) || undefined}
-                onClick={() => show("commands")}
-            >
-                <SquareTerminal size={16} />
-            </RailTab>
-            <RailTab
-                name={tabName("Side chat", sideChat() === "waiting" ? "it needs you" : sideChat() === "running" ? "working" : sideChat() === "error" && "it stopped with an error")}
-                tip="Side chat"
-                active={current() === "sidechat"}
-                // Working: the accent, as a working session's; waiting on you: amber; failed: red.
-                dot={sideChat() === "running" ? "accent" : sideChat() === "waiting" ? "amber" : sideChat() === "error" ? "red" : undefined}
-                dotTitle={sideChat() === "running" ? "Working" : sideChat() === "waiting" ? "Needs you" : "Stopped with an error"}
-                onClick={() => show("sidechat")}
-            >
-                <MessageSquareText size={16} />
-            </RailTab>
-            <RailTab
-                name={tabName("Browser", browserUnseen(p.handle.id) && "the agent opened a page")}
-                tip="Browser"
-                active={current() === "browser"}
-                dot={browserUnseen(p.handle.id) ? "accent" : undefined}
-                dotTitle="The agent opened a page"
-                onClick={() => show("browser")}
-            >
-                <Globe size={16} />
-            </RailTab>
-            <Show when={simulatorOffered(p.handle.id)}>
-                <RailTab
-                    name={tabName("Simulator", simulatorUnseen(p.handle.id) && "the agent used it")}
-                    tip="Simulator"
-                    active={current() === "simulator"}
-                    dot={simulatorUnseen(p.handle.id) ? "accent" : undefined}
-                    dotTitle="The agent used the simulator"
-                    onClick={() => show("simulator")}
-                >
-                    <Smartphone size={16} />
-                </RailTab>
-            </Show>
-            <span class="rail-sep" />
-            <button type="button" class="rail-tab" aria-pressed={panelFull()} aria-label={panelFull() ? "Exit full screen" : "Full screen"} data-tip={panelFull() ? "Exit full screen" : "Full screen"} data-tip-side="left" onClick={() => setPanelFull(!panelFull())}>
-                <Show when={panelFull()} fallback={<Maximize2 size={15} />}>
-                    <Minimize2 size={15} />
-                </Show>
+        <header class="inspector-head">
+            <div ref={strip} class="panel-tabs" role="tablist" aria-label="Side panel">
+                <For each={tabs()}>{(id) => {
+                    const selected = () => !file() && current() === id;
+                    return (
+                        <div class="panel-tab" classList={{ selected: selected() }}>
+                            <button type="button" role="tab" aria-selected={selected()} tabIndex={selected() ? 0 : -1}
+                                aria-label={name(id)} data-tip={name(id)} onKeyDown={(e) => navigate(e, id)}
+                                onClick={() => show(id)} onAuxClick={(e) => e.button === 1 && close(id)}>
+                                <Label id={id} />
+                            </button>
+                            <button class="tab-close" type="button" aria-label={`Close ${TITLES[id]} tab`} onClick={() => close(id)}><X size={13} /></button>
+                        </div>
+                    );
+                }}</For>
+                <Show when={file()}>{(f) => (
+                    <div class="panel-tab selected">
+                        <button role="tab" aria-selected="true" onKeyDown={(e) => navigate(e)} data-tip={f().path}><FileText size={15} /><span class="menu-item-name">{nameOf(f().path)}</span></button>
+                        <button class="tab-close" aria-label="Close file tab" onClick={closeReview}><X size={13} /></button>
+                    </div>
+                )}</Show>
+            </div>
+            <button ref={add} class="rail-tab" aria-label="Add tab" data-tip="Add tab" aria-haspopup="menu" aria-expanded={menu()} data-state={menu() ? "open" : undefined} onClick={() => setMenu(!menu())}>
+                <Plus size={16} />
+                <Show when={tools.some((id) => offered(id) && !tabs().includes(id) && mark(id))}><span class="rail-dot" /></Show>
             </button>
+            <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={218}>
+                <For each={tools.filter(offered)}>{(id) => (
+                    <button class="menu-item" role="menuitem" aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
+                        <Label id={id} />
+                        <Show when={tabs().includes(id)}><Check size={14} /></Show>
+                    </button>
+                )}</For>
+            </Menu>
+            <span class="grow" />
             <WorkspaceButton handle={p.handle} />
-        </nav>
+            <button type="button" class="rail-tab" aria-pressed={panelFull()} aria-label={panelFull() ? "Exit full screen" : "Full screen"} data-tip={panelFull() ? "Exit full screen" : "Full screen"} onClick={() => setPanelFull(!panelFull())}>
+                <Show when={panelFull()} fallback={<Maximize2 size={15} />}><Minimize2 size={15} /></Show>
+            </button>
+        </header>
     );
 }
 
-/** The panel's rail, beside the diff reader (App.tsx). */
-export function ReviewRail(p: { handle: SessionHandle }) {
-    return <PanelRail handle={p.handle} work={usePanelWork(() => p.handle)} reviewing />;
+export function ReviewTabs(p: { handle: SessionHandle }) {
+    return <PanelTabs handle={p.handle} work={usePanelWork(() => p.handle)} reviewing />;
 }
 
 export function RightPanel(p: { handle: SessionHandle }) {
@@ -274,8 +276,6 @@ export function RightPanel(p: { handle: SessionHandle }) {
     createEffect(() => {
         if (inspectorPane() === "simulator" && simulatorState(p.handle.id)?.status === "unavailable") setInspectorPane("agents");
     });
-    // Each pane's name heads it, as a title line; the side chat's line has its own buttons (SideChatPane).
-    const titled = () => inspectorPane() !== "sidechat";
     return (
         <aside class="panel" aria-label="Session details">
             {/* The folder's changes (the Changes icon's count) are the one thing here fetched once the session is open:
@@ -284,13 +284,8 @@ export function RightPanel(p: { handle: SessionHandle }) {
             <Show when={work.changes() === undefined}>
                 <div class="insp-loading" aria-busy="true" hidden />
             </Show>
-            <PanelRail handle={p.handle} work={work} />
+            <PanelTabs handle={p.handle} work={work} />
             <div class="inspector-main">
-                <Show when={titled()}>
-                    <header class="inspector-head">
-                        <h2 class="inspector-title">{TITLES[inspectorPane()]}</h2>
-                    </header>
-                </Show>
                 <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() === "browser" || inspectorPane() === "simulator" || inspectorPane() === "sidechat" }} role="tabpanel" aria-label={TITLES[inspectorPane()]}>
                     {/* A pane is made when its tab is chosen: not when what's in it changes. */}
                     <Switch>

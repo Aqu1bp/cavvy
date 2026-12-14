@@ -52,3 +52,9 @@ export type InspectorPane = "changes" | "agents" | "commands" | "browser" | "sim
 export function tabName(label: string, ...marks: (string | false | undefined)[]): string {
     return [label, ...marks.filter(Boolean)].join(", ");
 }
+
+/** Closing the selected tab picks the one sliding into its place, or the previous tab at the end. */
+export function neighborTab(tabs: readonly InspectorPane[], id: InspectorPane) {
+    const index = tabs.indexOf(id);
+    return tabs[index + 1] ?? tabs[index - 1];
+}

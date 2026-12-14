@@ -26,7 +26,7 @@ import { Sidebar } from "./components/Sidebar";
 import { Header, RailButtons } from "./components/Header";
 import { Panes } from "./components/Panes";
 import { AgentView } from "./components/Agents";
-import { ReviewRail, RightPanel } from "./components/RightPanel";
+import { ReviewTabs, RightPanel } from "./components/RightPanel";
 import { preloadTerminal, TerminalPanel, terminalOpenedEarly } from "./components/TerminalPanel";
 import { openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalActions, terminalOpen, setTerminalOpen, mcpOpen, planDialog, rewindOpen, viewedImage, commitRequest, archiveRequest, folderPickerOpen, deletedOpen, gitDialog, gitModule, openGit } from "./state/ui";
 import { Home } from "./components/Home";
@@ -769,11 +769,11 @@ export function App() {
                                     </Show>
                                 }
                             >
-                                {/* The reader with the panel's rail beside it: it's one of the panel's views. */}
+                                {/* The reader with the panel's tabs above it: it's one of the panel's views. */}
                                 <RenderBoundary resetKey={() => app.activeId}>
                                     <div class="insp-rv">
+                                        <ReviewTabs handle={active()!} />
                                         <ReviewPane handle={active()!} />
-                                        <ReviewRail handle={active()!} />
                                     </div>
                                 </RenderBoundary>
                             </Show>

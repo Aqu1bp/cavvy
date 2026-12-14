@@ -451,8 +451,7 @@
     gap: 2px;
 }
 
-[data-lead] .inspector-head,
-[data-lead] .rv-bar {
+[data-lead] .inspector-head {
     padding-left: calc(92px - var(--win-pad, 8px) + 76px);
 }
 

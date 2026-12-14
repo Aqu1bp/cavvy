@@ -1,22 +1,10 @@
-/* ---- The side panel (RightPanel), in the sheet's inspector column ----
-   From the design's shell.css (.inspector, .rail) and misc.css (.bg-*): its views as icons down the outer edge
-   (the rail), and the view beside it, a title line over the pane. The column itself (docked or floating, its
-   resizer) is shell.css's. The diff reader is review.css. */
-
-.panel {
-    display: flex;
-    flex-direction: row-reverse;
-    min-height: 0;
-    background: var(--bg);
-}
-
-/* The diff reader in the panel's place, the rail still beside it (App.tsx). */
+/* The panel and the diff reader share a tab strip above the current tool. */
+.panel,
 .insp-rv {
     display: flex;
-}
-
-.insp-rv > .review {
-    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg);
 }
 
 .inspector-main {
@@ -30,18 +18,15 @@
 .inspector-head {
     display: flex;
     align-items: center;
-    gap: calc(8 * var(--sp));
     flex: none;
     height: var(--header-h);
-    padding: 0 calc(10 * var(--sp)) 0 calc(16 * var(--sp));
-    border-bottom: 1px solid var(--line);
+    padding: 0 calc(8 * var(--sp));
+    background: var(--bg-side);
+    box-shadow: inset 0 -1px var(--line);
 }
 
-.inspector-title {
-    margin: 0;
-    font-size: calc(13.5 * var(--sp));
-    font-weight: 600;
-    letter-spacing: -0.01em;
+.inspector-head .grow {
+    flex: 1;
 }
 
 /* The pane's box (and, in the desktop app, a hole in the window's drag strip: base.css). */
@@ -53,16 +38,120 @@
     overflow-y: auto;
 }
 
-.rail {
+.panel-tabs {
     display: flex;
-    flex-direction: column;
+    align-items: flex-end;
+    height: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.panel-tab {
+    container-type: inline-size;
+    position: relative;
+    display: flex;
     align-items: center;
-    gap: calc(2 * var(--sp));
+    width: calc(144 * var(--sp));
+    min-width: calc(32 * var(--sp));
+    height: calc(100% - 8 * var(--sp));
+    color: var(--text-2);
+    border: 1px solid transparent;
+    border-radius: var(--radius-m) var(--radius-m) 0 0;
+}
+
+.panel-tab:hover {
+    background: var(--fill-1);
+    color: var(--text);
+}
+
+.panel-tab.selected {
     flex: none;
-    width: calc(44 * var(--sp));
-    padding: calc(10 * var(--sp)) 0;
-    border-left: 1px solid var(--line);
-    background: var(--bg-side);
+    max-width: 100%;
+    border-color: var(--line) var(--line) var(--bg);
+    background: var(--bg);
+    color: var(--text);
+}
+
+.panel-tab.selected:not(:only-child) {
+    max-width: max(calc(66 * var(--sp)), 100% - 32 * var(--sp));
+}
+
+.panel-tab [role="tab"] {
+    display: flex;
+    align-items: center;
+    gap: calc(7 * var(--sp));
+    width: 100%;
+    height: 100%;
+    padding: 0 calc(27 * var(--sp)) 0 calc(10 * var(--sp));
+    font-size: calc(12.5 * var(--sp));
+    font-weight: 500;
+    text-align: left;
+    outline-offset: -3px;
+}
+
+.panel-tab-icon {
+    position: relative;
+    display: flex;
+    flex: none;
+}
+
+.panel-tab-icon .rail-dot {
+    top: 0;
+    right: 0;
+}
+
+.tab-close {
+    position: absolute;
+    right: calc(5 * var(--sp));
+    display: grid;
+    place-items: center;
+    width: calc(20 * var(--sp));
+    height: calc(20 * var(--sp));
+    border-radius: var(--radius-s);
+    color: var(--text-3);
+}
+
+.panel-tab:not(.selected, :hover, :focus-within) .tab-close {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.tab-close:hover {
+    background: var(--fill-2);
+    color: var(--text);
+}
+
+.panel-count {
+    font-size: calc(11 * var(--sp));
+    font-weight: 550;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+}
+
+@container (width < 9em) {
+    .panel-tab:not(.selected) .menu-item-name,
+    .panel-tab:not(.selected) .tab-close {
+        display: none;
+    }
+
+    .panel-tab:not(.selected) [role="tab"] {
+        justify-content: center;
+        padding: 0;
+        gap: calc(3 * var(--sp));
+    }
+}
+
+@container (width < 7em) {
+    .panel-tab.selected .menu-item-name {
+        display: none;
+    }
+}
+
+@container (width < 4em) {
+    .panel-tab .panel-count {
+        display: none;
+    }
 }
 
 .rail-tab {
@@ -84,70 +173,12 @@
     color: var(--text);
 }
 
-.rail-tab[aria-selected="true"],
 .rail-tab[aria-pressed="true"] {
-    background: var(--fill-2);
     color: var(--text);
 }
 
-[data-theme="light"] .rail-tab[aria-selected="true"] {
-    background: var(--surface);
-    box-shadow: var(--shadow-card);
-}
-
-.rail-count {
-    position: absolute;
-    top: calc(-1 * var(--sp));
-    right: calc(-2 * var(--sp));
-    min-width: calc(13 * var(--sp));
-    height: calc(13 * var(--sp));
-    padding: 0 calc(3 * var(--sp));
-    border-radius: calc(7 * var(--sp));
-    background: var(--bg-side);
-    box-shadow: inset 0 0 0 1px var(--line-strong);
-    color: var(--text-2);
-    font-size: calc(9 * var(--sp));
-    font-weight: 600;
-    line-height: calc(13 * var(--sp));
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-}
-
-/* .rail-dot and its amber tone are header.css's (the title bar's sidebar button has one too). */
-
-/* The side chat stopped with an error. */
 .rail-dot[data-tone="red"] {
     background: var(--red);
-}
-
-.rail-sep {
-    flex: 1;
-}
-
-/* The workspace menu's head: the project, its branch and worktree. */
-.ws-head {
-    display: flex;
-    align-items: center;
-    gap: calc(8 * var(--sp));
-    max-width: calc(300 * var(--sp));
-    min-width: 0;
-    padding: calc(6 * var(--sp)) calc(9 * var(--sp)) calc(4 * var(--sp));
-}
-
-.ws-name {
-    font-weight: 600;
-}
-
-.ws-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: calc(4 * var(--sp));
-    min-width: 0;
-    color: var(--text-3);
-}
-
-.ws-chip svg {
-    flex: none;
 }
 
 /* ---- Agents and Commands: what runs in the session's background, with Stop ---- */

@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
-import { REVIEW_DEFAULT, REVIEW_MIN, REVIEW_STEP, reviewDragWidth, reviewWidthRange } from "../../gui/src/lib/inspector";
+import { neighborTab, tabName, REVIEW_DEFAULT, REVIEW_MIN, REVIEW_STEP, reviewDragWidth, reviewWidthRange } from "../../gui/src/lib/inspector";
 import { frameDrag } from "../../gui/src/lib/drag";
 import { fakeFrames } from "../helpers/frames";
 
@@ -155,7 +155,7 @@ function folderChanges(reply: () => Promise<unknown>) {
     const errors: unknown[] = [];
     const [git, setGit] = solid.createSignal<any>(undefined);
     const [busy, setBusy] = solid.createSignal(false);
-    const use = component(between(panel, "function useFolderChanges(", "function FileRow("), "useFolderChanges", {
+    const use = component(between(panel, "function useFolderChanges(", "const openChanges ="), "useFolderChanges", {
         useGitChanges: () => [git],
         // The session's own folder: no other worktree it works in.
         whereWorks: () => undefined,
@@ -202,5 +202,44 @@ test("outside a repository, a failed request says so and leaves the reader reach
         expect(f.errors).toHaveLength(1);
     } finally {
         f.dispose();
+    }
+});
+
+test("panel tabs follow external selections, reuse tools, and close to a neighbor or hide the panel", () => {
+    const [pane, select] = solid.createSignal("agents");
+    const [available, offer] = solid.createSignal(false);
+    let hidden = false;
+    const icon = () => node("svg");
+    const Tabs = component(between(panel, "const TITLES:", "/** The Agents tab") + between(panel, "const [openTabs,", "export function ReviewTabs"), "PanelTabs", {
+        inspectorPane: pane, setInspectorPane: select, simulatorOffered: available, browserUnseen: () => false, simulatorUnseen: () => false,
+        setReview() {}, setPrefs() {}, panelFull: () => false, setPanelFull() {}, togglePanel: () => { hidden = true; },
+        Menu: (p: any) => () => p.open && p.children, WorkspaceButton: icon,
+        FileDiff: icon, Bot: icon, SquareTerminal: icon, MessageSquareText: icon, Globe: icon, Smartphone: icon, Plus: icon, Check: icon, X: icon, Maximize2: icon,
+        rowLive: () => true, neighborTab, tabName,
+        onMount() {}, queueMicrotask() {},
+    });
+    const root = node("root");
+    const dispose = renderer.render(() => Tabs({ handle: { id: "s1", view: { state: {} } }, work: { changes: () => undefined, agents: () => [], commands: () => [{}] } }), root);
+    const names = (role: string) => all(root).filter((n) => n.props.role === role).map((n) => n.props["aria-label"]);
+    const click = (name: string) => all(root).find((n) => n.props["aria-label"] === name)!.props.onClick();
+    try {
+        expect(names("tab")).toEqual(["Agents"]);
+        click("Add tab");
+        expect(names("menuitem")).not.toContain("Simulator");
+        offer(true);
+        expect(names("menuitem")).toContain("Simulator");
+        click("Commands, 1 running");
+        select("browser");
+        select("commands");
+        expect(names("tab")).toEqual(["Agents", "Commands, 1 running", "Browser"]);
+        click("Close Commands tab");
+        expect(pane()).toBe("browser");
+        click("Close Browser tab");
+        expect(pane()).toBe("agents");
+        expect(hidden).toBe(false);
+        click("Close Agents tab");
+        expect(hidden).toBe(true);
+    } finally {
+        dispose();
     }
 });
