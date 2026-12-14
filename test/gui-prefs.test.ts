@@ -233,10 +233,9 @@ describe("the app's preferences", () => {
         later.setPrefs("sidebarWidth", 300);
         expect(later.writes).toEqual(["--sidebar-w"]);
         expect(later.style["--sidebar-w"]).toBe("300px");
-        later.setPrefs("reviewWidth", 800);
         later.setPrefs("terminalHeight", 300);
         later.setPrefs("favoriteModels", ["mock/a"]);
-        expect(later.writes).toEqual(["--sidebar-w", "--review-w"]);
+        expect(later.writes).toEqual(["--sidebar-w"]);
         later.setPrefs("density", "compact");
         expect(later.writes.at(-1)).toBe("data-density");
         later.setPrefs("tint", "ocean");

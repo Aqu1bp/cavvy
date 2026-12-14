@@ -106,13 +106,11 @@ test("a stop's toast says what stopped and what couldn't be", () => {
     expect(stopOutcome({ a: "stopped", b: "ended" })).toEqual({ message: "Stopped 1 task; 1 had already ended", level: "success" });
 });
 
-test("the side panel lists background work in its Agents and Commands tabs, and the composer has no count of it", () => {
+test("one background tab lists agents and commands and the composer has no count of it", () => {
     const panel = readFileSync(new URL("../gui/src/components/RightPanel.tsx", import.meta.url), "utf8");
-    expect(panel).toContain('import("./BackgroundTasks")');
-    expect(readFileSync(new URL("../gui/src/components/BackgroundTasks.tsx", import.meta.url), "utf8")).toContain('<WorkList handle={p.handle} tab="agents" rows={p.rows} />');
-    // The Commands tab, loaded when it's first shown.
-    expect(panel).toContain('import("./CommandsPane")');
-    expect(readFileSync(new URL("../gui/src/components/CommandsPane.tsx", import.meta.url), "utf8")).toContain('<WorkList handle={p.handle} tab="commands" rows={p.rows} />');
+    expect(panel).toContain('import("./TasksPane")');
+    const tasks = readFileSync(new URL("../gui/src/components/TasksPane.tsx", import.meta.url), "utf8");
+    expect(tasks).toContain('<WorkList handle={p.handle} tab={tab} rows={rows()} />');
     expect(panel).not.toContain("function Lineage(");
     const composer = readFileSync(new URL("../gui/src/components/Composer.tsx", import.meta.url), "utf8");
     expect(composer).not.toContain("BackgroundChip");
@@ -210,7 +208,7 @@ test("a sub-agent resumed with SendMessage is its run's row, which opens it; a t
     expect(statics).toHaveLength(1);
     expect(hits(loose).map((b) => b.props["aria-label"])).toEqual(["Open Map auth"]);
     expect(stopsOf(loose).map((b) => b.props["aria-label"])).toEqual(["Stop sub-agent: Map auth"]);
-    const css = readFileSync(new URL("../gui/src/styles/panel.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const css = readFileSync(new URL("../gui/src/styles/tasks.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     const hovered = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].filter(([, sel, body]) => /background:/.test(body!) && /:hover/.test(sel!)).flatMap(([, sel]) => sel!.split(",").map((x) => x.trim()));
     expect(hovered.filter((s) => s.includes("bg-main") && s.endsWith(":hover"))).toEqual(["button.bg-main:hover"]);
 });
@@ -296,7 +294,7 @@ test("Stop and Stop all against a server without backgroundTasks stop its shells
         ["session.stopBackground", { id: "s1", ids: ["t1"], left: true }],
     ]);
     const panel = readFileSync(new URL("../gui/src/components/BackgroundTasks.tsx", import.meta.url), "utf8");
-    expect(panel).toContain('stopBackground(p.handle.id, tasks, p.tab === "commands")');
+    expect(panel).toContain('stopBackground(p.handle.id, tasks, p.tab !== "agents")');
     // The panel's Stop goes through it.
     const actions = readFileSync(new URL("../gui/src/state/actions.ts", import.meta.url), "utf8");
     expect(actions).toContain("await stopTasks(rpc.call.bind(rpc) as never, sessionId, handleFor(sessionId)?.view.state, ids, left)");

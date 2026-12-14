@@ -61,12 +61,13 @@ function carriedPane(): InspectorPane | "picker" {
     try {
         const was = sessionStorage.getItem(PANE_KEY);
         sessionStorage.removeItem(PANE_KEY);
-        return was === "agents" || was === "commands" || was === "browser" || was === "simulator" ? was : "picker";
+        if (was === "agents" || was === "commands") return "tasks";
+        return was === "tasks" || was === "browser" || was === "simulator" ? was : "picker";
     } catch {
         return "picker";
     }
 }
-/** The side panel's pane, kept while the app runs and when the window goes to another machine. Changes isn't one: its icon opens the diff reader. */
+/** The side panel's pane, kept while the app runs and when the window goes to another machine. In a session the diff reader takes over for Changes. */
 export const [inspectorPane, setInspectorPane] = createSignal(carriedPane());
 /** The sub-agent the main view shows (an AgentRun id); none for the session itself. */
 export const [agentFocus, setAgentFocus] = createSignal<string | undefined>();
@@ -98,8 +99,6 @@ export const [planDialog, setPlanDialog] = createSignal<{ kind: "view" | "save" 
 /** Archiving a session that works in a managed worktree: whether to remove the worktree too. */
 export const [archiveRequest, setArchiveRequest] = createSignal<{ id: string; title: string; offer: ArchiveOffer } | undefined>();
 
-/** Bottom panel; hiding it keeps its shells running. */
-export const [terminalOpen, setTerminalOpen] = createSignal(false);
 /** The sidebar holds its rows still under the pointer (components/Sidebar.tsx): not for a change that says so here. */
 export const [railFree, setRailFree] = createSignal(false);
 export const freeRail = () => { setRailFree(true); queueMicrotask(() => setRailFree(false)); };
@@ -169,10 +168,6 @@ export const [jumpTarget, setJumpTarget] = createSignal<{ sessionId: string; seg
 
 /** The rail's drawer, open over the sheet in narrow windows (lib/layout.ts: below 900px the rail doesn't dock). */
 export const [railOpen, setRailOpen] = createSignal(false);
-/** The terminal fills the whole sheet (the conversation and inspector wait behind it). */
-export const [terminalMax, setTerminalMax] = createSignal(false);
-/** The terminal panel is showing (open, and with a tab for this project), as the panel decides. */
-export const [terminalShown, setTerminalShown] = createSignal(false);
 /** The composer dock's height, requests included: a floating inspector ends above it. */
 export const [dockHeight, setDockHeight] = createSignal(0);
 /** Each shown view's dock (components/Panes.tsx, Agents.tsx), by a key of its own: two side by side in a split. */
@@ -197,17 +192,15 @@ export const takeDockGlide = () => {
 export const [reviewSplit, setReviewSplit] = createSignal(false);
 /** The side panel (or the diff reader in it) fills the sheet, from the sidebar to the window's edge. Off when it closes. */
 export const [panelFull, setPanelFull] = createSignal(false);
-/** The inspector's width (its resizer), when it isn't the diff reader. */
+/** The inspector's width, shared by all tabs. */
 export const [inspectorWidth, setInspectorWidth] = createSignal(INSPECTOR_DEFAULT);
 
 /**
  * Sizes being dragged (lib/drag.ts), shown until the release saves them to the preferences (or
- * to inspectorWidth): the rail's width, the inspector's, the diff reader's, the terminal's height.
+ * to inspectorWidth): the rail's width and the inspector's.
  */
 export const [railDrag, setRailDrag] = createSignal<number>();
 export const [inspectorDrag, setInspectorDrag] = createSignal<number>();
-export const [reviewDrag, setReviewDrag] = createSignal<number>();
-export const [terminalDrag, setTerminalDrag] = createSignal<number>();
 
 /** The window's layout, kept by the shell (App.tsx) from lib/layout.ts's rules. */
 export const [shellLayout, setShellLayout] = createSignal<WindowLayout>({

@@ -93,8 +93,9 @@ test("the slide moves the held boxes, not the layout: they're sized with propert
     expect(transcript).toContain("box.animate([{ transform: `translate(${x}px, ${y}px)` }, { transform: \"none\" }], { duration: Number(duration), easing })");
     const rules = parseRules(read("styles/transcript.css"));
     expect(rules.find((r) => r.selectors.includes(".transcript-hold.held"))?.decls.get("inset")).toBe("auto");
-    const terminal = parseRules(read("styles/terminal.css")).find((r) => r.selectors.includes(".terminal-panel.held"));
-    expect([terminal?.decls.get("justify-self"), terminal?.decls.get("align-self")]).toEqual(["start", "start"]);
+    // Terminal uses the inspector's second row, with no independently animated height.
+    const terminal = parseRules(read("styles/terminal.css")).find((r) => r.selectors.includes(".terminal-panel"));
+    expect(terminal?.decls.get("grid-area")).toBe("2 / 1");
     // The hold ends with the slide itself, not a guess at its length.
     expect(read("App.tsx")).toContain("Promise.allSettled(sliding.map((a) => a.finished))");
 });
@@ -103,7 +104,7 @@ test("the slide itself looks as it did: the tracks still ease over --dur-panel, 
     const shell = parseRules(read("styles/shell.css"));
     const decl = (selector: string, property: string) => shell.find((r) => r.selectors.includes(selector) && r.decls.has(property))?.decls.get(property);
     expect(decl(".win", "transition")).toContain("grid-template-columns var(--dur-panel) var(--ease)");
-    expect(decl(".sheet", "transition")).toBe("grid-template-columns var(--dur-panel) var(--ease), grid-template-rows var(--dur-panel) var(--ease)");
+    expect(decl(".sheet", "transition")).toBe("grid-template-columns var(--dur-panel) var(--ease)");
     expect(read("styles/shell.css")).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.win,\s*\.win-rail,\s*\.rail-scrim,\s*\.sheet,\s*\.insp\s*\{\s*transition: none;/);
 });
 
@@ -309,7 +310,7 @@ test("the Browser page is rounded where it lies in a rounded corner of its panel
     expect(host).toContain('wrap.style.borderRadius = shown?.corners ?? "";');
 });
 
-test("the title bar's parts for a hidden sidebar are hidden with the bar, behind the maximized terminal", () => {
+test("the title bar's parts for a hidden sidebar are hidden with the bar, behind the full-screen panel", () => {
     // Open, they said `visibility: visible`, which showed them through the hidden bar: pressable over the terminal's
     // own bar, reached by Shift+Tab from it, and a hole in the window's drag strip.
     const css = readFileSync(join(import.meta.dir, "../gui/src/styles/header.css"), "utf8");
@@ -318,5 +319,7 @@ test("the title bar's parts for a hidden sidebar are hidden with the bar, behind
         expect(open(part)).toContain("visibility: inherit;");
         expect(open(part)).not.toContain("visibility: visible");
     }
-    expect(readFileSync(join(import.meta.dir, "../gui/src/styles/shell.css"), "utf8")).toMatch(/\[data-tmax="on"\] \.main,\s*\[data-tmax="on"\] \.insp \{\s*visibility: hidden;/);
+    const shell = parseRules(read("styles/shell.css"));
+    const covered = shell.find((r) => r.selectors.some((s) => s.startsWith('[data-inspfull="on"] .main')));
+    expect(covered?.decls.get("visibility")).toBe("hidden");
 });

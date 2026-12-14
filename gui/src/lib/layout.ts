@@ -44,7 +44,7 @@ export const INSPECTOR_DEFAULT = 424;
 export const INSPECTOR_KEEP = 620;
 
 export type RailMode = "dock" | "overlay";
-/** Where the inspector goes: docked beside the conversation, floating over it, or (the diff reader) filling the sheet. */
+/** Where the inspector goes: docked beside the conversation, floating over it, or filling the sheet on request. */
 export type InspectorMode = "dock" | "float" | "fill";
 export interface Size { w: number; h: number }
 
@@ -62,23 +62,6 @@ export function sheetSize(win: Size, railDocked: boolean, railWidth: number): Si
         w: Math.max(0, win.w - WINDOW_PAD - railWidth),
         h: Math.max(0, win.h - 2 * WINDOW_PAD),
     };
-}
-
-/** The narrowest the diff reader docks at by itself: under this beside the conversation, it fills the sheet. */
-export const REVIEW_DOCK_MIN = 480;
-
-/**
- * The diff reader widens the inspector: to 55% of the sheet, up to 860px, and never narrower than the
- * inspector (`inspector`). Its own resize handle (`base`) widens it further, as far as it still docks.
- * In a sheet too narrow for that share beside the conversation it takes what the conversation can
- * spare, down to `REVIEW_DOCK_MIN`, and stays beside it: it covers the conversation only when there's
- * no room for both, or when it's made full screen (`windowLayout`'s `full`).
- */
-export function reviewWidth(base: number, sheetWidth: number, inspector = INSPECTOR_DEFAULT): number {
-    const least = Math.min(860, Math.max(inspector, Math.round(sheetWidth * 0.55)));
-    const room = Math.floor(sheetWidth - CONVERSATION_MIN);
-    if (least > room && room >= REVIEW_DOCK_MIN) return room;
-    return Math.max(least, Math.min(base, room));
 }
 
 /** The inspector docks while the conversation keeps `CONVERSATION_MIN` beside it. */
@@ -120,7 +103,7 @@ export function floatBottom(terminal: number, dock: number, short: boolean): num
 
 /**
  * Shrinking the window past the point where the inspector fits closes it, like a Mac inspector;
- * opening it again on a narrow window floats it. The diff reader stays open (it fills the sheet).
+ * opening it again on a narrow window floats it. An open review stays visible as a float.
  */
 export function closesOnShrink(from: InspectorMode | undefined, to: InspectorMode, open: boolean, reviewing: boolean): boolean {
     return from === "dock" && to === "float" && open && !reviewing;
@@ -186,14 +169,7 @@ export interface WindowLayout {
      * the terminal's restored one while the terminal is maximized (the column waits behind it at that size).
      */
     column: Size;
-    /**
-     * `width` is its width docked or floating (the diff reader's while reviewing). A diff reader that can't
-     * dock fills the sheet instead: floating at that width, it would leave a cut-off strip of conversation beside it.
-     */
-    /**
-     * `full`: made full screen. It fills the sheet as "fill" does, but flat, as the docked panel is: under the title
-     * bar, to the sheet's edges and the terminal (or the bottom), over the conversation and its composer.
-     */
+    /** Every tab uses the same width. Only explicit full screen covers the sheet. */
     inspector: { open: boolean; mode: InspectorMode; width: number; short: boolean; bottom: number; full: boolean };
     terminal: { shown: boolean; height: number; maximized: boolean; most: number };
 }
@@ -208,7 +184,6 @@ export function windowLayout(o: {
     review: boolean;
     /** The panel made full screen: it fills the sheet over the conversation, whatever its width. */
     full: boolean;
-    reviewBase: number;
     inspectorWidth: number;
     terminalShown: boolean;
     terminalPreferred: number;
@@ -222,14 +197,11 @@ export function windowLayout(o: {
     const docked = mode === "dock" && o.rail;
     const sheet = sheetSize(o.win, docked, o.railWidth);
     const saved = Math.max(INSPECTOR_MIN, Math.min(INSPECTOR_MAX, o.inspectorWidth));
-    const inspector = saved > INSPECTOR_KEEP ? Math.max(INSPECTOR_KEEP, Math.min(saved, Math.floor(sheet.w - least))) : saved;
-    const reader = o.review ? reviewWidth(o.reviewBase, sheet.w, inspector) : 0;
-    const width = !o.review ? inspector : o.split ? Math.max(REVIEW_DOCK_MIN, Math.min(reader, Math.floor(sheet.w - least))) : reader;
+    const width = saved > INSPECTOR_KEEP ? Math.max(INSPECTOR_KEEP, Math.min(saved, Math.floor(sheet.w - least))) : saved;
     const term = o.terminalShown ? terminalHeight(o.terminalPreferred, sheet.h, o.terminalMax) : 0;
     const short = floatShort(sheet.h, term, o.dock);
     const open = o.panel || o.review;
-    const fits = inspectorMode(sheet.w, width);
-    const docks = (open && o.full) || (fits === "float" && o.review) ? "fill" : fits;
+    const docks = open && o.full ? "fill" : inspectorMode(sheet.w, width);
     return {
         railMode: mode,
         railShown: mode === "dock" ? o.rail : o.railOpen,
@@ -243,10 +215,7 @@ export function windowLayout(o: {
     };
 }
 
-/**
- * A diff reader filling the sheet covers the conversation (shell.css hides it). What needs the conversation,
- * Find and a jump to a message, closes the reader first; a docked one stays open beside it.
- */
+/** Full screen covers the conversation. Leave it before jumping to a message. */
 export function coversConversation(l: WindowLayout): boolean {
     return l.inspector.open && l.inspector.mode === "fill";
 }

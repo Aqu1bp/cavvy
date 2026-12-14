@@ -1,15 +1,13 @@
-// The side panel's Commands tab (RightPanel): background shells and monitors, watched pull requests, and the
-// session's secrets and MCP servers that failed or ask for approval. Loaded when it's first shown.
-
-import { For, Show } from "solid-js";
-import { GitPullRequest, KeyRound, Plug } from "lucide-solid";
+import "../styles/tasks.css";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { Bot, GalleryVerticalEnd, GitPullRequest, KeyRound, Plug, SquareTerminal } from "lucide-solid";
 import type { SessionHandle } from "../state/app";
 import { reportError, rpc } from "../state/app";
 import { setMcpOpen } from "../state/ui";
 import { needsAttention, shownName, statusLabel } from "../lib/mcp";
 import { openExternal } from "../lib/platform";
-import type { WorkRow } from "../lib/background";
-import { Blank, Group, WorkList } from "./BackgroundTasks";
+import { rowLive, type WorkRow } from "../lib/background";
+import { Group, WorkList } from "./BackgroundTasks";
 
 /** Pull requests the agent watches: it's woken when checks fail or someone comments. A click opens the pull request. */
 function Watches(p: { handle: SessionHandle }) {
@@ -115,17 +113,47 @@ function SessionGroup(p: { handle: SessionHandle }) {
     );
 }
 
-/** The Commands tab: background shells and monitors, then watched pull requests, then the session's own. */
-export default function CommandsPane(p: { handle: SessionHandle; rows: WorkRow[] }) {
+const filters = ["all", "agents", "commands"] as const;
+const names = { all: "All", agents: "Agents", commands: "Commands" };
+
+export default function TasksPane(p: { handle: SessionHandle; agents: WorkRow[]; commands: WorkRow[] }) {
+    const [filter, setFilter] = createSignal<typeof filters[number]>("all");
     const st = () => p.handle.view.state;
-    const any = () => p.rows.length || (st().watches ?? []).some((w) => w.kind !== "monitor" && w.kind !== "sign-in") || (st().secrets ?? []).length || st().mcp.some(needsAttention);
+    const rows = createMemo(() => filter() === "all" ? [...p.agents, ...p.commands] : filter() === "agents" ? p.agents : p.commands);
+    const counts = createMemo(() => {
+        const agents = p.agents.filter(rowLive).length;
+        const commands = p.commands.filter(rowLive).length;
+        return { agents, commands, all: agents + commands };
+    });
+    const extras = () => filter() !== "agents" && ((st().watches ?? []).some((w) => w.kind !== "monitor" && w.kind !== "sign-in") || st().secrets?.length || st().mcp.some(needsAttention));
+    const any = () => rows().length || (filter() !== "commands" && p.handle.view.agentsMore) || extras();
     return (
-        <Show when={any()} fallback={<Blank title="No commands running" />}>
-            <div class="bg">
-                <WorkList handle={p.handle} tab="commands" rows={p.rows} />
-                <Watches handle={p.handle} />
-                <SessionGroup handle={p.handle} />
+        <div class="tasks-pane">
+            <div class="task-filters" role="group" aria-label="Filter background tasks">
+                <For each={filters}>{(id) => (
+                    <button type="button" aria-pressed={filter() === id} onClick={() => setFilter(id)}>
+                        {id === "agents" ? <Bot size={14} /> : id === "commands" ? <SquareTerminal size={14} /> : null}
+                        {names[id]}
+                        <Show when={counts()[id]}><span class="task-count num">{counts()[id]}</span></Show>
+                    </button>
+                )}</For>
             </div>
-        </Show>
+            <Show when={any()} fallback={
+                <div class="blank task-empty">
+                    <GalleryVerticalEnd size={24} />
+                    <p class="blank-title">{filter() === "all" ? "No background tasks yet" : filter() === "agents" ? "No agents yet" : "No commands yet"}</p>
+                    <Show when={filter() === "all"}><p>Agents and background commands appear here.</p></Show>
+                </div>
+            }>
+                <div class="bg">
+                    {/* A new filter starts with its own fold and pointer state. */}
+                    <Show when={filter()} keyed>{(tab) => <WorkList handle={p.handle} tab={tab} rows={rows()} />}</Show>
+                    <Show when={extras()}>
+                        <Watches handle={p.handle} />
+                        <SessionGroup handle={p.handle} />
+                    </Show>
+                </div>
+            </Show>
+        </div>
     );
 }

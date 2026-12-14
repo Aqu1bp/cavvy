@@ -1,11 +1,12 @@
 import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
-import { Bot, Check, FileDiff, FileText, Globe, MessageSquareText, PanelRight, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
+import { GalleryVerticalEnd, Check, FileDiff, FileText, Folder, Globe, MessageSquareText, PanelRight, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { awayMachine, reportError, rpc } from "../state/app";
 import { setPrefs } from "../state/prefs";
-import { closeReview, inspectorPane, review, setInspectorPane, setPanelFull, setReview } from "../state/ui";
-import { openReview, togglePanel } from "../state/actions";
+import { closeReview, inspectorPane, review, setInspectorPane, setReview } from "../state/ui";
+import { collapsePanel } from "../state/actions";
+import { withShortcut } from "../state/keybindings";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { whereWorks, workView } from "../lib/working-in";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
@@ -58,21 +59,10 @@ function useFolderChanges(handle: () => SessionHandle) {
     });
 }
 
-/** The diff reader on the view these changes are of: This session (Uncommitted until it has something to show, Cavvy's own record outside a repository), where the session works. */
-const openChanges = (h: SessionHandle) => {
-    const w = whereWorks(h.view.state)?.path;
-    if (w) setReview({ worktree: w });
-    else openReview(undefined, h.view.state.ownBranch ? "branch" : "session");
-};
-
 /** Each view's name, at the head of its pane. */
-const TITLES: Record<InspectorPane, string> = { changes: "Changes", agents: "Agents", commands: "Commands", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
+const TITLES: Record<InspectorPane, string> = { changes: "Changes", tasks: "Background tasks", terminal: "Terminal", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
 
-/** The Agents tab (BackgroundTasks.tsx), loaded when it's first shown, as the other panes are. */
-const AgentsPane = lazy(() => import("./BackgroundTasks").then((m) => ({ default: m.AgentsPane })));
-
-/** The Commands tab (CommandsPane), loaded when it's first shown. */
-const CommandsPane = lazy(() => import("./CommandsPane"));
+const TasksPane = lazy(() => import("./TasksPane"));
 
 /** The side chat (SideChatPane), loaded when it's first shown. */
 const SideChatPane = lazy(() => import("./SideChatPane"));
@@ -98,15 +88,16 @@ function usePanelWork(handle: () => SessionHandle) {
 // remounts (including the diff reader), never retaining session handles or pane contents.
 const [openTabs, setOpenTabs] = createSignal<InspectorPane[]>([]);
 const tools = Object.keys(TITLES) as InspectorPane[];
-const icons = { changes: FileDiff, agents: Bot, commands: SquareTerminal, sidechat: MessageSquareText, browser: Globe, simulator: Smartphone };
+const icons = { changes: FileDiff, tasks: GalleryVerticalEnd, terminal: SquareTerminal, sidechat: MessageSquareText, browser: Globe, simulator: Smartphone };
 
-function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelWork>; reviewing?: boolean }) {
-    const { changes, agents, commands } = p.work;
+function PanelTabs(p: { handle?: SessionHandle; work?: ReturnType<typeof usePanelWork>; reviewing?: boolean }) {
     const running = (rows: readonly WorkRow[]) => rows.filter(rowLive).length;
     const file = () => p.reviewing && review()?.file;
-    const current = () => p.reviewing ? "changes" : inspectorPane();
-    const picking = () => current() === "picker";
-    const offered = (id: InspectorPane) => id !== "simulator" || simulatorOffered(p.handle.id) || current() === id;
+    const current = () => p.reviewing ? "changes" : p.handle ? inspectorPane() : projectPane();
+    const picking = () => !file() && current() === "picker";
+    const offered = (id: InspectorPane) => p.handle
+        ? id !== "simulator" || simulatorOffered(p.handle.id) || current() === id
+        : id !== "simulator" && id !== "sidechat";
     const tabs = createMemo(() => openTabs().filter(offered));
     const [menu, setMenu] = createSignal(false);
     let add: HTMLButtonElement | undefined;
@@ -130,11 +121,13 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
     const show = (id: InspectorPane) => batch(() => {
         setMenu(false);
         if (id === current() && !file()) return;
-        if (id === "changes") return openChanges(p.handle);
+        // Resume the session's view. Only explicit links from chat request a new file or scope.
+        if (id === "changes" && p.handle) return void setReview({});
         setReview(undefined);
         setInspectorPane(id);
         setPrefs("panel", true);
     });
+    const openFiles = () => void import("./ReviewPane").then((m) => m.openFinder("files")).catch(reportError);
     const focusTab = () => queueMicrotask(() => document.querySelector<HTMLButtonElement>('.panel-tabs [aria-selected="true"]')?.focus());
     function close(id: InspectorPane) {
         const next = neighborTab(tabs(), id);
@@ -142,7 +135,7 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
             const selected = !file() && current() === id;
             setOpenTabs((old) => old.filter((t) => t !== id));
             // Esc in the reader must not bring a closed tab back.
-            if ((p.reviewing || next === "changes") && id === inspectorPane()) {
+            if ((p.reviewing || (p.handle && next === "changes")) && id === inspectorPane()) {
                 setInspectorPane("picker");
             }
             if (!selected) {
@@ -151,8 +144,7 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
             }
             if (next) show(next);
             else {
-                setPanelFull(false);
-                togglePanel();
+                collapsePanel();
             }
         });
         focusTab();
@@ -173,13 +165,14 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
 
     const count = (id: InspectorPane) => {
         if (id === "changes") {
-            const c = changes();
+            const c = p.work?.changes();
             return c?.count ? c.count.toLocaleString() + (c.atLeast ? "+" : "") : undefined;
         }
-        return (id === "agents" ? running(agents()) : id === "commands" ? running(commands()) : 0) || undefined;
+        return id === "tasks" && p.work ? (running(p.work.agents()) + running(p.work.commands())) || undefined : undefined;
     };
     const mark = (id: InspectorPane) => {
-        if (id === "agents" && agents().some((r) => r.status === "waiting")) return { tone: "amber", text: "A sub-agent needs you" };
+        if (!p.handle || !p.work) return;
+        if (id === "tasks" && p.work.agents().some((r) => r.status === "waiting")) return { tone: "amber", text: "A sub-agent needs you" };
         if (id === "browser" && browserUnseen(p.handle.id)) return { tone: "accent", text: "The agent opened a page" };
         if (id === "simulator" && simulatorUnseen(p.handle.id)) return { tone: "accent", text: "The agent used the simulator" };
         if (id === "sidechat") {
@@ -192,7 +185,7 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
     };
     const name = (id: InspectorPane) => {
         const n = count(id);
-        const c = id === "changes" && changes();
+        const c = id === "changes" && p.work?.changes();
         if (n && c) return tabName(TITLES[id], `${n} ${c.count === 1 ? "file" : "files"}, +${c.added.toLocaleString()} −${c.removed.toLocaleString()}`);
         return tabName(TITLES[id], n ? `${n} running` : undefined, mark(id)?.text);
     };
@@ -214,7 +207,7 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
                     <For each={tabs()}>{(id) => {
                         const selected = () => !file() && current() === id;
                         return (
-                            <div class="panel-tab" classList={{ selected: selected() }}>
+                            <div class="panel-tab" data-pane={id} classList={{ selected: selected() }}>
                                 <button type="button" role="tab" aria-selected={selected()} tabIndex={selected() ? 0 : -1}
                                     aria-label={name(id)} data-tip={name(id)} onKeyDown={(e) => navigate(e, id)}
                                     onClick={() => show(id)} onAuxClick={(e) => e.button === 1 && close(id)}>
@@ -235,7 +228,10 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
                     <Plus size={19} />
                     <Show when={tools.some((id) => offered(id) && !tabs().includes(id) && mark(id))}><span class="rail-dot" /></Show>
                 </button>
-                <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={218}>
+                <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={244}>
+                    <button class="menu-item" role="menuitem" onClick={() => { setMenu(false); openFiles(); }}>
+                        <Folder size={15} /><span class="menu-item-name">Files</span>
+                    </button>
                     <For each={tools.filter(offered)}>{(id) => (
                         <button class="menu-item" role="menuitem" aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
                             <Label id={id} />
@@ -244,16 +240,48 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
                     )}</For>
                 </Menu>
                 <span class="grow" />
-                <Show when={picking()} fallback={<PanelActions handle={p.handle} />}>
-                    <button class="rail-tab" aria-label="Hide side panel" data-tip="Hide side panel" onClick={() => togglePanel()}>
-                        <PanelRight size={18} />
-                    </button>
+                <Show when={!picking()}>
+                    <PanelActions handle={p.handle} />
                 </Show>
+                <button class="rail-tab" type="button" aria-label="Collapse side panel" data-tip={withShortcut("Collapse side panel", "app:togglePanel")} onClick={collapsePanel}>
+                    <PanelRight size={16} />
+                </button>
             </header>
             <Show when={picking()}>
-                <PanelPicker show={show} />
+                <PanelPicker show={show} files={openFiles} />
             </Show>
         </>
+    );
+}
+
+function projectPane() {
+    const id = inspectorPane();
+    return id === "sidechat" || id === "simulator" ? "picker" : id;
+}
+
+/** The selected folder is available before the first message creates a session. */
+export function ProjectPanel() {
+    return (
+        <aside class="panel" aria-label="Project tools">
+            <PanelTabs />
+            <Switch>
+                <Match when={projectPane() === "changes"}>
+                    <div class="blank" role="tabpanel" aria-label="Changes">
+                        <FileDiff size={22} /><p class="blank-title">No changes</p>
+                    </div>
+                </Match>
+                <Match when={projectPane() === "tasks"}>
+                    <div class="blank" role="tabpanel" aria-label="Background tasks">
+                        <GalleryVerticalEnd size={22} /><p class="blank-title">No background tasks</p>
+                    </div>
+                </Match>
+                <Match when={projectPane() === "browser"}>
+                    <div class="inspector-body insp-body br-body" role="tabpanel" aria-label="Browser">
+                        <div class="pane"><BrowserPane /></div>
+                    </div>
+                </Match>
+            </Switch>
+        </aside>
     );
 }
 
@@ -280,15 +308,12 @@ export function RightPanel(p: { handle: SessionHandle }) {
                 <div class="insp-loading" aria-busy="true" hidden />
             </Show>
             <PanelTabs handle={p.handle} work={work} />
-            <Show when={title()}>
+            <Show when={title() && inspectorPane() !== "terminal"}>
                 <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() === "browser" || inspectorPane() === "simulator" || inspectorPane() === "sidechat" }} role="tabpanel" aria-label={title() || undefined}>
                     {/* A pane is made when its tab is chosen: not when what's in it changes. */}
                     <Switch>
-                        <Match when={inspectorPane() === "agents"}>
-                            <AgentsPane handle={p.handle} rows={agents()} />
-                        </Match>
-                        <Match when={inspectorPane() === "commands"}>
-                            <CommandsPane handle={p.handle} rows={commands()} />
+                        <Match when={inspectorPane() === "tasks"}>
+                            <TasksPane handle={p.handle} agents={agents()} commands={commands()} />
                         </Match>
                         <Match when={inspectorPane() === "browser"}>
                             <div class="pane">

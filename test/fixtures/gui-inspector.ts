@@ -1,128 +1,14 @@
 // The inspector's controls rendered with real Solid reactivity in an in-memory DOM (run by gui-inspector.test.ts):
-// the diff reader's resize handle and side-by-side toggle, and the side panel's Changes pane.
+// the diff reader's side-by-side toggle and the side panel's tab strip.
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
-import { neighborTab, tabName, REVIEW_DEFAULT, REVIEW_MIN, REVIEW_STEP, reviewDragWidth, reviewWidthRange } from "../../gui/src/lib/inspector";
-import { frameDrag } from "../../gui/src/lib/drag";
-import { fakeFrames } from "../helpers/frames";
+import { neighborTab, tabName } from "../../gui/src/lib/inspector";
 
 const review = readFileSync(new URL("../../gui/src/components/ReviewPane.tsx", import.meta.url), "utf8");
 const panel = readFileSync(new URL("../../gui/src/components/RightPanel.tsx", import.meta.url), "utf8");
 const between = (source: string, from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to));
-
-test("the reader's handle starts from the width shown, not the saved one, and takes arrow keys and a double-click", () => {
-    const world = dragWorld();
-    const frames = fakeFrames();
-    const shown: (number | undefined)[] = [];
-    const Resizer = component(between(review, "function ReviewResizer(", "export function ReviewPane("), "ReviewResizer", {
-        // Saved at 420; the layout shows it at 640 (55% of the sheet).
-        // A 1400px sheet: the conversation keeps 480, so it can widen to 920.
-        shellLayout: () => ({ sheet: { w: 1400 }, inspector: { mode: "dock", width: 640 } }),
-        setPrefs: (key: string, value: number) => saved.push([key, value]),
-        setReviewDrag: (w: number | undefined) => shown.push(w),
-        frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames }),
-        reviewDragWidth, reviewWidthRange, REVIEW_DEFAULT, REVIEW_STEP,
-        window: world.window, document: world.document,
-    });
-    const saved: [string, number][] = [];
-    const root = node("root");
-    const dispose = renderer.render(() => Resizer({}), root);
-    try {
-        const handle = all(root).find((n) => String(n.props.class).includes("rv-resizer"))!;
-        expect(handle.props.role).toBe("separator");
-        expect(handle.props["aria-valuenow"]).toBe(640);
-        // Its range is the real one in pixels, not the 0-100 a separator defaults to.
-        expect(handle.props["aria-valuemin"]).toBe(REVIEW_MIN);
-        expect(handle.props["aria-valuemax"]).toBe(920);
-        const listeners = world.listeners;
-        const target = {};
-        handle.props.onPointerDown({ button: 0, clientX: 500, pointerId: 1, preventDefault() {}, currentTarget: target });
-        // Ten pixels left widens it from 640 on the next frame: no dead zone up to the width shown.
-        listeners.pointermove!({ clientX: 490 });
-        frames.run();
-        expect(shown).toEqual([650]);
-        // Moves within a frame show once, at the latest; nothing is saved until the release.
-        listeners.pointermove!({ clientX: 520 });
-        listeners.pointermove!({ clientX: 530 });
-        frames.run();
-        expect(shown).toEqual([650, 610]);
-        expect(saved).toEqual([]);
-        expect(world.classes.has("resizing")).toBe(true);
-        // The release saves the last width at once, shown or not, and stops showing the dragged one.
-        listeners.pointermove!({ clientX: 540 });
-        listeners.pointerup!({});
-        expect(saved).toEqual([["reviewWidth", 600]]);
-        expect(shown).toEqual([650, 610, undefined]);
-        expect(frames.pending()).toBe(0);
-        expect(listeners.pointermove).toBeUndefined();
-        expect(world.classes.has("resizing")).toBe(false);
-        // Only the main button drags.
-        const before = saved.length;
-        handle.props.onPointerDown({ button: 2, clientX: 500, preventDefault() {}, currentTarget: target });
-        expect(saved.length).toBe(before);
-        const key = (k: string) => {
-            let prevented = false;
-            handle.props.onKeyDown({ key: k, preventDefault: () => (prevented = true) });
-            return prevented;
-        };
-        expect(key("ArrowLeft")).toBe(true);
-        expect(saved.at(-1)).toEqual(["reviewWidth", 640 + REVIEW_STEP]);
-        expect(key("ArrowRight")).toBe(true);
-        expect(saved.at(-1)).toEqual(["reviewWidth", 640 - REVIEW_STEP]);
-        const n = saved.length;
-        expect(key("Enter")).toBe(false);
-        expect(saved.length).toBe(n);
-        handle.props.onDblClick();
-        expect(saved.at(-1)).toEqual(["reviewWidth", REVIEW_DEFAULT]);
-    } finally {
-        dispose();
-    }
-});
-
-/** A stand-in for `window` and `document.body`: the listeners a drag adds, and the body's classes. */
-function dragWorld() {
-    const listeners: Record<string, ((e: any) => void) | undefined> = {};
-    const classes = new Set<string>();
-    return {
-        listeners,
-        classes,
-        window: { addEventListener: (type: string, fn: any) => (listeners[type] = fn), removeEventListener: (type: string, fn: any) => listeners[type] === fn && delete listeners[type] },
-        document: { body: { classList: { add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c) } } },
-    };
-}
-
-test("closing the reader in the middle of a drag ends it: no resizing class or listeners left behind, and the width so far is kept", () => {
-    const world = dragWorld();
-    const frames = fakeFrames();
-    const saved: [string, number][] = [];
-    let shown: number | undefined;
-    const Resizer = component(between(review, "function ReviewResizer(", "export function ReviewPane("), "ReviewResizer", {
-        shellLayout: () => ({ sheet: { w: 1400 }, inspector: { mode: "dock", width: 640 } }),
-        setPrefs: (key: string, value: number) => saved.push([key, value]),
-        setReviewDrag: (w: number | undefined) => (shown = w),
-        frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames }),
-        reviewDragWidth, reviewWidthRange, REVIEW_DEFAULT, REVIEW_STEP,
-        window: world.window, document: world.document,
-    });
-    const root = node("root");
-    const dispose = renderer.render(() => Resizer({}), root);
-    const handle = all(root).find((n) => String(n.props.class).includes("rv-resizer"))!;
-    const el = { setPointerCapture() {}, addEventListener() {}, removeEventListener() {} };
-    handle.props.onPointerDown({ button: 0, clientX: 500, pointerId: 1, preventDefault() {}, currentTarget: el });
-    expect(world.classes.has("resizing")).toBe(true);
-    world.listeners.pointermove!({ clientX: 480 });
-    frames.run();
-    expect(shown).toBe(660);
-    // Esc closes the reader while the button is still down: the handle goes away.
-    dispose();
-    expect(world.classes.has("resizing")).toBe(false);
-    expect(Object.keys(world.listeners).filter((k) => world.listeners[k])).toEqual([]);
-    expect(saved).toEqual([["reviewWidth", 660]]);
-    expect(shown).toBeUndefined();
-    expect(frames.pending()).toBe(0);
-});
 
 test("the layout's two radios set the shared split signal, and say which is on", () => {
     const [reviewSplit, setReviewSplit] = solid.createSignal(false);
@@ -155,7 +41,7 @@ function folderChanges(reply: () => Promise<unknown>) {
     const errors: unknown[] = [];
     const [git, setGit] = solid.createSignal<any>(undefined);
     const [busy, setBusy] = solid.createSignal(false);
-    const use = component(between(panel, "function useFolderChanges(", "const openChanges ="), "useFolderChanges", {
+    const use = component(between(panel, "function useFolderChanges(", "const TITLES:"), "useFolderChanges", {
         useGitChanges: () => [git],
         // The session's own folder: no other worktree it works in.
         whereWorks: () => undefined,
@@ -212,13 +98,13 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
     const icon = () => node("svg");
     const picker = readFileSync(new URL("../../gui/src/components/PanelPicker.tsx", import.meta.url), "utf8");
     const PanelPicker = component(picker.slice(picker.indexOf("function PanelPicker(")), "PanelPicker", {
-        FileDiff: icon, Globe: icon, Folder: icon, Terminal: icon, shortcutHint: (id: string) => id,
+        FileDiff: icon, Globe: icon, Folder: icon, SquareTerminal: icon, GalleryVerticalEnd: icon, shortcutHint: (id: string) => id,
     });
-    const Tabs = component(between(panel, "const TITLES:", "/** The Agents tab") + between(panel, "const [openTabs,", "export function ReviewTabs"), "PanelTabs", {
+    const Tabs = component(between(panel, "const TITLES:", "const TasksPane =") + between(panel, "const [openTabs,", "export function ReviewTabs"), "PanelTabs", {
         inspectorPane: pane, setInspectorPane: select, simulatorOffered: available, browserUnseen: () => false, simulatorUnseen: () => false,
-        setReview() {}, setPrefs() {}, panelFull: () => false, setPanelFull() {}, togglePanel: () => { hidden = true; },
+        setReview() {}, setPrefs() {}, panelFull: () => false, setPanelFull() {}, collapsePanel: () => { hidden = true; }, withShortcut: (s: string) => s,
         Menu: (p: any) => () => p.open && p.children, PanelPicker, PanelRight: icon, PanelActions: icon,
-        FileDiff: icon, Bot: icon, SquareTerminal: icon, MessageSquareText: icon, Globe: icon, Smartphone: icon, Plus: icon, Check: icon, X: icon, Maximize2: icon,
+        FileDiff: icon, GalleryVerticalEnd: icon, Folder: icon, SquareTerminal: icon, MessageSquareText: icon, Globe: icon, Smartphone: icon, Plus: icon, Check: icon, X: icon, Maximize2: icon,
         rowLive: () => true, neighborTab, tabName,
         onMount() {}, queueMicrotask() {},
     });
@@ -229,27 +115,31 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
     try {
         expect(names("tab")).toEqual([]);
         const choices = all(root).find((n) => n.props.class === "panel-choices insp-body")!;
-        expect(choices.children.map((row) => text(row).trim())).toEqual(["Changes app:toggleReview", "Browser", "Files app:goToFile", "Terminal app:toggleTerminal"]);
+        expect(choices.children.map((row) => text(row).trim())).toEqual(["Changes app:toggleReview", "Browser", "Files app:goToFile", "Background tasks", "Terminal app:toggleTerminal"]);
         choices.children[1]!.props.onClick();
         expect(names("tab")).toEqual(["Browser"]);
         click("Add tab");
-        click("Agents");
-        expect(names("tab")).toEqual(["Browser", "Agents"]);
+        click("Background tasks, 1 running");
+        expect(names("tab")).toEqual(["Browser", "Background tasks, 1 running"]);
         click("Add tab");
         expect(names("menuitem")).not.toContain("Simulator");
         offer(true);
         expect(names("menuitem")).toContain("Simulator");
-        click("Commands, 1 running");
+        click("Terminal");
         click("Close Browser tab");
         select("browser");
-        select("commands");
-        expect(names("tab")).toEqual(["Agents", "Commands, 1 running", "Browser"]);
-        click("Close Commands tab");
+        select("terminal");
+        expect(names("tab")).toEqual(["Background tasks, 1 running", "Terminal", "Browser"]);
+        click("Close Terminal tab");
         expect(pane()).toBe("browser");
         click("Close Browser tab");
-        expect(pane()).toBe("agents");
+        expect(pane()).toBe("tasks");
         expect(hidden).toBe(false);
-        click("Close Agents tab");
+        click("Collapse side panel");
+        expect(hidden).toBe(true);
+        expect(names("tab")).toEqual(["Background tasks, 1 running"]);
+        hidden = false;
+        click("Close Background tasks tab");
         expect(hidden).toBe(true);
     } finally {
         dispose();

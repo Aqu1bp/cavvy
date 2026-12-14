@@ -1,17 +1,8 @@
 import "../styles/panel-picker.css";
-import { FileDiff, Folder, Globe, Terminal } from "lucide-solid";
-import { reportError } from "../state/app";
-import { togglePanel } from "../state/actions";
+import { FileDiff, Folder, GalleryVerticalEnd, Globe, SquareTerminal } from "lucide-solid";
 import { shortcutHint } from "../state/keybindings";
-import { setTerminalOpen } from "../state/ui";
 
-/** Files opens the session's finder. The terminal has its own dock below the conversation. */
-export default function PanelPicker(p: { show: (id: "browser" | "changes") => void }) {
-    const files = () => import("./ReviewPane").then((m) => m.openFinder("files")).catch(reportError);
-    const terminal = () => {
-        togglePanel();
-        setTerminalOpen(true);
-    };
+export default function PanelPicker(p: { files: () => void; show: (id: "browser" | "changes" | "tasks" | "terminal") => void }) {
     return (
         <div class="panel-choices insp-body" role="group" aria-label="Open a tab">
             <button onClick={() => p.show("changes")}>
@@ -20,11 +11,14 @@ export default function PanelPicker(p: { show: (id: "browser" | "changes") => vo
             <button onClick={() => p.show("browser")}>
                 <Globe size={15} /> Browser
             </button>
-            <button onClick={files}>
+            <button onClick={p.files}>
                 <Folder size={15} /> Files <kbd>{shortcutHint("app:goToFile")}</kbd>
             </button>
-            <button onClick={terminal}>
-                <Terminal size={15} /> Terminal <kbd>{shortcutHint("app:toggleTerminal")}</kbd>
+            <button onClick={() => p.show("tasks")}>
+                <GalleryVerticalEnd size={15} /> Background tasks
+            </button>
+            <button onClick={() => p.show("terminal")}>
+                <SquareTerminal size={15} /> Terminal <kbd>{shortcutHint("app:toggleTerminal")}</kbd>
             </button>
         </div>
     );

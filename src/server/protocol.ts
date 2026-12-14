@@ -3104,6 +3104,8 @@ export interface Methods {
     /** Import one into a Cavvy session (or open the one that already holds it). */
     "cliSessions.import": { params: { cwd: string; source: string; id: string }; result: SessionSnapshot };
     "projects.recent": { params: Record<string, never>; result: ProjectInfo[] };
+    /** This window's browser before a session is started. No chat or worktree is created. */
+    "projects.browser": { params: { cwd: string }; result: { id: string } };
     "projects.inspect": { params: { path: string }; result: ProjectInfo };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };
     /** `git worktree add -b`, with the repository's hooks off. */

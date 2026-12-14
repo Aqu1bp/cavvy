@@ -1,17 +1,17 @@
 // The title bar over the conversation: the session's title (double-click
 // renames) and branch, the project before it when the rail is hidden, and at
 // the right one glass capsule of tools: the changes, the project's scripts,
-// the terminal, the side panel and the session's menu.
+// the side panel and the session's menu.
 
 import { createEffect, createMemo, createResource, createSignal, For, lazy, on, Show, Suspense, type JSX } from "solid-js";
-import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelBottom, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
+import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, homeFolderOf, machineFor, reportError, rpc, toast } from "../state/app";
-import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, openPanel, togglePanel, toggleSidebar } from "../state/actions";
+import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, openPanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs } from "../state/prefs";
-import { agentFocus, gitModule, homeHeld, terminalOpen, setTerminalOpen, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
+import { agentFocus, gitModule, homeHeld, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
 import { copyText, isDesktop, machine, os } from "../lib/platform";
 import { basename, plural, tildify } from "../lib/format";
 import { asking, inFront, needsLine, needsPlace, needsYou } from "../lib/rail";
@@ -21,7 +21,7 @@ import { ProjectScripts } from "./ProjectScripts";
 import { keyText, shortcut, withShortcut } from "../state/keybindings";
 import { promptPreview } from "../lib/review-comments";
 import { whereWorks, workView } from "../lib/working-in";
-import { besideInFront, besideReads, closePane, usePane } from "../state/split";
+import { besideInFront, closePane, usePane } from "../state/split";
 
 /** The branch with its upstream counts, opening the branch dialog: a chunk of its own (GitBranches.tsx). */
 const BranchChip = lazy(() => gitModule().then((m) => ({ default: m.BranchChip })));
@@ -254,8 +254,6 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
         close();
         if (await copyText(text)) toast(done, "success");
     };
-    // The side panel shows the focused session's: the other pane's button isn't pressed.
-    const panelOn = () => pane.focused() && (prefs.panel || !!review() || besideReads());
     // Another session in view: no rename carries over.
     createEffect(on(() => p.handle?.id, () => setEditing(false), { defer: true }));
 
@@ -271,13 +269,12 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                                 <ProjectScripts cwd={cwd()} sessionId={st()?.id} />
                             )}
                         </Show>
-                        <button class="icon-btn head-win" data-active={terminalOpen() || undefined} title={withShortcut("Terminal", "app:toggleTerminal")} aria-label="Toggle terminal" aria-pressed={terminalOpen()} disabled={!st()?.cwd && !app.homeCwd} onClick={() => setTerminalOpen(!terminalOpen())}>
-                            <PanelBottom size={16} />
-                        </button>
-                        <Show when={st()}>
-                            <button class="icon-btn head-win" data-active={panelOn() || undefined} title={withShortcut("Side panel", "app:togglePanel")} aria-label="Toggle panel" aria-pressed={panelOn()} onClick={() => (pane.wasFocused() ? togglePanel() : openPanel())}>
+                        <Show when={(st() || app.homeCwd) && !shellLayout().inspector.open}>
+                            <button class="icon-btn head-win" title={withShortcut("Open side panel", "app:togglePanel")} aria-label="Open side panel" onClick={openPanel}>
                                 <PanelRight size={16} />
                             </button>
+                        </Show>
+                        <Show when={st()}>
                             <button ref={moreBtn} class="icon-btn" title="More" aria-label="Session actions" aria-haspopup="menu" aria-expanded={menuOpen()} onClick={() => (setMenuOpen(!menuOpen()), menuOpen() && void refreshEditors())}>
                                 <Ellipsis size={16} />
                             </button>

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { columnSteps, conversationLeast, splitShare, CONVERSATION_MIN, PANE_NARROW, REVIEW_DOCK_MIN, SPLIT_DRAG_MIN, SPLIT_PANE_MIN, windowLayout } from "../gui/src/lib/layout";
+import { columnSteps, conversationLeast, splitShare, CONVERSATION_MIN, PANE_NARROW, SPLIT_DRAG_MIN, SPLIT_PANE_MIN, windowLayout } from "../gui/src/lib/layout";
 import { needsYou } from "../gui/src/lib/rail";
 import { readdirSync, readFileSync } from "node:fs";
 
@@ -27,10 +27,9 @@ test("in a split the side panel and the diff reader dock as for one session, nar
     const one = windowLayout({ ...narrow, review: true });
     const two = windowLayout({ ...narrow, review: true, split: true });
     expect([one.inspector.mode, two.inspector.mode]).toEqual(["dock", "dock"]);
-    // Narrower in a split, down to REVIEW_DOCK_MIN, so the two keep what they can.
-    expect(two.inspector.width).toBe(REVIEW_DOCK_MIN);
-    expect(windowLayout({ ...base, review: true, split: true }).inspector.width).toBe(REVIEW_DOCK_MIN);
-    expect(windowLayout({ ...base, review: true }).inspector.width).toBeGreaterThan(REVIEW_DOCK_MIN);
+    expect(two.inspector.width).toBe(base.inspectorWidth);
+    expect(one.inspector.width).toBe(two.inspector.width);
+    expect(windowLayout({ ...base, review: true, split: true, inspectorWidth: 800 }).inspector.width).toBe(620);
     // Wide enough for both: as wide as alone.
     const wide = { ...base, win: { w: 1800, h: 1000 } };
     expect(windowLayout({ ...wide, review: true, split: true }).inspector.width).toBe(windowLayout({ ...wide, review: true }).inspector.width);

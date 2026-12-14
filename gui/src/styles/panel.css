@@ -52,11 +52,15 @@
     position: relative;
     display: flex;
     align-items: center;
-    width: calc(144 * var(--sp));
+    width: calc(122 * var(--sp));
     min-width: calc(27 * var(--sp));
     height: calc(28 * var(--sp));
     color: var(--text-2);
     border-radius: var(--radius-m);
+}
+
+.panel-tab[data-pane="tasks"] {
+    width: calc(192 * var(--sp));
 }
 
 .panel-tab:hover {
@@ -79,10 +83,10 @@
 .panel-tab [role="tab"] {
     display: flex;
     align-items: center;
-    gap: calc(7 * var(--sp));
+    gap: calc(6 * var(--sp));
     width: 100%;
     height: 100%;
-    padding: 0 calc(27 * var(--sp)) 0 calc(10 * var(--sp));
+    padding: 0 calc(25 * var(--sp)) 0 calc(8 * var(--sp));
     text-align: left;
     outline-offset: -3px;
 }
@@ -100,7 +104,7 @@
 
 .tab-close {
     position: absolute;
-    right: calc(5 * var(--sp));
+    right: calc(4 * var(--sp));
     display: grid;
     place-items: center;
     width: calc(20 * var(--sp));
@@ -126,7 +130,7 @@
     font-variant-numeric: tabular-nums;
 }
 
-@container (width < 9em) {
+@container (width < 7em) {
     .panel-tab:not(.selected) .menu-item-name,
     .panel-tab:not(.selected) .tab-close {
         display: none;
@@ -136,6 +140,14 @@
         justify-content: center;
         padding: 0;
         gap: calc(3 * var(--sp));
+    }
+}
+
+@container (width < 9em) {
+    .panel-tab.selected [role="tab"] {
+        gap: calc(3 * var(--sp));
+        padding-left: calc(5 * var(--sp));
+        padding-right: calc(22 * var(--sp));
     }
 }
 
@@ -172,158 +184,6 @@
 
 .rail-dot[data-tone="red"] {
     background: var(--red);
-}
-
-/* ---- Agents and Commands: what runs in the session's background, with Stop ---- */
-
-.bg {
-    display: flex;
-    flex-direction: column;
-    gap: calc(14 * var(--sp));
-    padding: calc(12 * var(--sp)) calc(10 * var(--sp)) calc(20 * var(--sp));
-}
-
-/* A tab's running and finished groups sit in the pane's column with the others (CommandsPane). */
-.bg-work {
-    display: contents;
-}
-
-.bg-head {
-    display: flex;
-    align-items: center;
-    gap: calc(6 * var(--sp));
-    height: calc(26 * var(--sp));
-    padding: 0 0 0 calc(6 * var(--sp));
-    color: var(--text-3);
-    font-size: calc(12 * var(--sp));
-    font-weight: 500;
-}
-
-.bg-fold {
-    display: inline-flex;
-    align-items: center;
-    gap: calc(6 * var(--sp));
-    height: calc(24 * var(--sp));
-    margin-left: calc(-4 * var(--sp));
-    padding: 0 calc(6 * var(--sp)) 0 calc(2 * var(--sp));
-    border-radius: var(--radius-s);
-}
-
-.bg-fold:hover {
-    color: var(--text);
-}
-
-.bg-count {
-    color: var(--text-4);
-}
-
-.bg-head .btn-sm {
-    height: calc(22 * var(--sp));
-    font-weight: 500;
-}
-
-.bg-rows {
-    display: flex;
-    flex-direction: column;
-    margin-top: calc(2 * var(--sp));
-    border-radius: calc(9 * var(--sp));
-    background: var(--surface);
-    box-shadow: inset 0 0 0 1px var(--line);
-}
-
-.bg-rows[hidden] {
-    display: none;
-}
-
-[data-theme="dark"] .bg-rows {
-    background: var(--fill-1);
-}
-
-.bg-rows > * + * {
-    border-top: 1px solid var(--line);
-}
-
-.bg-row {
-    display: flex;
-    align-items: center;
-    gap: calc(2 * var(--sp));
-    min-height: calc(46 * var(--sp));
-    padding-right: calc(6 * var(--sp));
-}
-
-.bg-main {
-    display: flex;
-    align-items: center;
-    gap: calc(10 * var(--sp));
-    flex: 1;
-    min-width: 0;
-    min-height: calc(46 * var(--sp));
-    padding: calc(5 * var(--sp)) calc(6 * var(--sp)) calc(5 * var(--sp)) calc(12 * var(--sp));
-    text-align: left;
-    border-radius: calc(9 * var(--sp));
-}
-
-button.bg-main:hover {
-    background: var(--fill-1);
-}
-
-/* A sub-agent's own, a step in for each level. */
-.bg-row[data-depth] .bg-main {
-    padding-left: calc((12 + 20 * var(--depth, 1)) * var(--sp));
-}
-
-.bg-icon {
-    display: inline-flex;
-    flex: none;
-    color: var(--text-3);
-}
-
-.bg-icon[data-state="working"] {
-    color: var(--accent);
-}
-
-.bg-icon[data-state="waiting"] {
-    color: var(--amber-strong);
-}
-
-.bg-icon[data-state="failed"] {
-    color: var(--red);
-}
-
-.bg-main .row-title.mono {
-    font-size: calc(12 * var(--sp));
-}
-
-/* An MCP server's error: whole, up to two lines. */
-.bg-main .row-sub.bg-err {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    color: var(--red);
-}
-
-.bg-main .tag {
-    flex: none;
-}
-
-.bg-when {
-    flex: none;
-    color: var(--text-3);
-    font-size: calc(12 * var(--sp));
-}
-
-.bg-when[data-tone="warn"] {
-    color: var(--amber);
-}
-
-.bg-when[data-tone="err"] {
-    color: var(--red);
-}
-
-.bg-row > .btn-sm {
-    height: calc(24 * var(--sp));
 }
 
 /* An icon's status dot (here, and the sub-agent's bar and rows elsewhere). */

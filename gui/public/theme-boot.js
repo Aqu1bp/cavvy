@@ -5,7 +5,7 @@
 // that both give <html> the same attributes and properties.
 (function () {
     var ACCENTS = ["blue", "indigo", "violet", "pink", "red", "orange", "green", "teal", "graphite"];
-    var DEFAULTS = { scheme: "system", glass: "solid", tint: "clear", contrast: "standard", density: "comfortable", motion: "quick", fontSize: 16, sidebarWidth: 280, reviewWidth: 704, chatWidth: "default" };
+    var DEFAULTS = { scheme: "system", glass: "solid", tint: "clear", contrast: "standard", density: "comfortable", motion: "quick", fontSize: 16, sidebarWidth: 280, chatWidth: "default" };
     var COLUMNS = { narrow: 640, default: 736, wide: 880 };
 
     function migrate(saved) {
@@ -67,7 +67,6 @@
     d.dataset.motion = p.motion;
     d.style.setProperty("--font-scale", String(p.fontSize / 14));
     d.style.setProperty("--sidebar-w", p.sidebarWidth + "px");
-    d.style.setProperty("--review-w", p.reviewWidth + "px");
     d.style.setProperty("--column-w", "calc(" + (COLUMNS[p.chatWidth] || COLUMNS["default"]) + " * var(--sp))");
     var vars = look && look.vars && look.vars[theme];
     if (vars && typeof vars === "object") {

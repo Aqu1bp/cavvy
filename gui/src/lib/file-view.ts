@@ -18,7 +18,7 @@ export const mentionOf = (rel: string) => `@${/\s/.test(rel) ? `"${rel}"` : rel}
  * as if typed there: the input takes it as it takes typing (and Undo takes it back). False when there's no input.
  */
 export function addToChat(rel: string): boolean {
-    const ta = document.querySelector<HTMLTextAreaElement>('.stage-pane:not([data-focused="off"]):not([data-parked]) .composer-field textarea');
+    const ta = document.querySelector<HTMLTextAreaElement>('.stage-pane:not([data-focused="off"]):not([data-parked]) .composer-field textarea, .home .composer-field textarea');
     if (!ta) return false;
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);

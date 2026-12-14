@@ -1,27 +1,25 @@
 /* ---- Window ----------------------------------------------------------
    Edge to edge: the rail on the window's ground (--win-tint, which Glass and
    Tinted let the desktop through), then a hairline, then the sheet, one
-   opaque surface (--sheet-bg) holding the conversation | the inspector, and
-   the terminal as a bottom row under the last two.
+   opaque surface (--sheet-bg) holding the conversation and the inspector.
 
    Containers other areas build in (lib/layout.ts keeps their sizes):
      .app      the window. data-rail: docked (beside the work) or overlay
                (a drawer over it, below 900px), always set; .rail-off while
                the sidebar preference hides a docked rail; data-railopen
                (the drawer), data-insp, data-inspmode (dock|float|fill),
-               data-inspshort, data-term, data-tmax, data-settings
+               data-inspshort, data-settings
      .win-rail the rail column (Sidebar, or SettingsNav in Settings)
-     .sheet    the grid of the work: conversation | inspector over terminal
+     .sheet    the grid of the work: conversation | inspector
      .main     the conversation column. data-narrow, data-short: the widths
                and heights it's within (lib/layout.ts, COLUMN_NARROW/SHORT)
      .insp     the inspector column (RightPanel, or ReviewPane)
-     .terminal-panel  the bottom row
-   Variables: --rail-w, --bar-h, --insp-w, --insp-col, --insp-bottom, --term-h.
+   Variables: --rail-w, --bar-h, --insp-w, --insp-col, --insp-bottom.
    The title bar (Header) clears the traffic lights itself. */
 
 /* The sizes App.tsx keeps (lib/layout.ts) change on every frame of dragging
    an edge, so they're not inherited: each is set on the element that uses it
-   (--rail-w on .win and .win-rail, --insp-col and --term-h on .sheet, --insp-w
+   (--rail-w on .win and .win-rail, --insp-col on .sheet, --insp-w
    and --insp-bottom on .insp). An inherited custom property changing restyles
    every element under the one it's on.
    Nothing takes one with `--x: inherit` either: WebKit (the app's WKWebView)
@@ -50,12 +48,6 @@
     syntax: "<length>";
     inherits: false;
     initial-value: 8px;
-}
-
-@property --term-h {
-    syntax: "<length>";
-    inherits: false;
-    initial-value: 0px;
 }
 
 /* --win-pad: how far the work is inset from the window's edges. Nothing is now; what lines up with the
@@ -245,10 +237,10 @@
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--insp-col);
-    grid-template-rows: minmax(0, 1fr) var(--term-h);
+    grid-template-rows: minmax(0, 1fr);
     overflow: hidden;
     background: var(--sheet-bg);
-    transition: grid-template-columns var(--dur-panel) var(--ease), grid-template-rows var(--dur-panel) var(--ease);
+    transition: grid-template-columns var(--dur-panel) var(--ease);
 }
 
 /* The conversation column. Not a query container: WebKit restyles everything in one each time its size
@@ -268,7 +260,7 @@
     position: relative;
     overflow: hidden;
     contain: size;
-    /* Its layers (title bar, dock, pills) stay under a floating inspector and the terminal. */
+    /* Its layers (title bar, dock, pills) stay under a floating inspector. */
     isolation: isolate;
 }
 
@@ -311,12 +303,6 @@
     height: var(--bar-h);
     -webkit-app-region: no-drag;
     pointer-events: none;
-}
-
-/* Maximized, the terminal is the whole sheet; the conversation and inspector wait behind it. */
-[data-tmax="on"] .main,
-[data-tmax="on"] .insp {
-    visibility: hidden;
 }
 
 /* ---- Inspector ------------------------------------------------------- */
@@ -382,26 +368,7 @@
     z-index: 9;
 }
 
-/* A diff reader too wide to dock fills the sheet under the title bar, ending above the composer like a
-   floating one. The conversation behind it would show only as a cut-off strip under the title bar, so it's hidden;
-   Find and a jump to a message close the reader first (lib/layout.ts coversConversation). */
-[data-inspmode="fill"] .insp {
-    grid-area: auto;
-    position: absolute;
-    z-index: 9;
-    top: 54px;
-    left: 8px;
-    right: 8px;
-    bottom: var(--insp-bottom);
-    grid-template-columns: minmax(0, 1fr);
-    border-left: 0;
-    border-radius: var(--radius-lg);
-    background: var(--sheet);
-    box-shadow: var(--pop-shadow);
-    transition: bottom var(--dur-panel) var(--ease);
-    animation: rise var(--dur-panel) var(--ease);
-}
-
+/* Only full screen covers the conversation. */
 [data-inspmode="fill"] .main .transcript-wrap {
     visibility: hidden;
 }
@@ -410,6 +377,12 @@
    own top row takes the place of the conversation's title bar, level with the traffic lights as when docked. The
    conversation, its title bar and its composer wait under it (lib/layout.ts coversComposer). */
 [data-inspfull="on"] .insp {
+    grid-area: auto;
+    position: absolute;
+    z-index: 9;
+    grid-template-columns: minmax(0, 1fr);
+    bottom: 0;
+    border-left: 0;
     top: 0;
     left: 0;
     right: 0;
@@ -527,8 +500,7 @@
 /* Dragging an edge: no easing behind the pointer. */
 body.resizing .win,
 body.resizing .sheet,
-body.resizing .insp,
-.sheet:has(> .terminal-panel.dragging) {
+body.resizing .insp {
     transition: none;
 }
 

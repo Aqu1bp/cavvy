@@ -41,21 +41,13 @@ test("the rail's top row is centred on the line", () => {
     expect(winPad + (2 * (line - winPad)) / 2).toBe(line);
 });
 
-// #367: maximized, the terminal is the whole sheet, so its toolbar is the window's top row.
-test("a maximized terminal's toolbar sits on the line, clear of the traffic lights wherever they're over the sheet", () => {
-    const term = css("terminal.css");
-    const height = decl(term, ".terminal-panel.max .terminal-bar", "height");
-    expect(height).toBe("calc(2 * (var(--top-line) - var(--win-pad, 8px)))");
-    // align-items: center puts the tabs' centre half its height below the sheet's top (win-pad).
-    expect(decl(term, ".terminal-bar", "align-items")).toBe("center");
-    expect(winPad + (2 * (line - winPad)) / 2).toBe(line);
-    // The lights are over the sheet when the rail is hidden or a drawer: the toolbar starts where the title bar's buttons do.
-    const header = css("header.css");
-    const titleBar = decl(header, ".header.traffic.rail-off", "padding-left");
-    expect(decl(header, '[data-rail="overlay"] .header.traffic', "padding-left")).toBe(titleBar);
-    for (const selector of [".app.tauri.os-macos.rail-off .terminal-panel.max .terminal-bar", '.app.tauri.os-macos[data-rail="overlay"] .terminal-panel.max .terminal-bar']) {
-        expect({ selector, left: decl(term, selector, "padding-left") }).toEqual({ selector, left: titleBar });
-    }
+test("full screen keeps the panel tabs and terminal below or clear of the traffic lights", () => {
+    const shell = css("shell.css");
+    expect(decl(shell, '[data-inspfull="on"] .inspector-head', "padding-top")).toContain("var(--top-line)");
+    expect(decl(css("terminal.css"), ".terminal-panel", "grid-area")).toBe("2 / 1");
+    const titleBar = decl(css("header.css"), ".header.traffic.rail-off", "padding-left");
+    expect(decl(shell, "[data-lead] .insp-lead", "left")).toBe(titleBar);
+    expect(decl(shell, "[data-lead] .inspector-head", "padding-left")).toBe("calc(92px - var(--win-pad, 8px) + 76px)");
     // The lights end 78px from the window's left (header.css). The work has no frame (shell.css): it starts
     // win-pad in, 0, and the buttons 92px less that in from it.
     expect(winPad).toBe(0);

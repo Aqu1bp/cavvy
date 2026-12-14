@@ -9,7 +9,23 @@
 }
 
 .fv-title .path-base {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-weight: 500;
+}
+
+/* Files opened from Changes use the same narrow panel. Keep the path beside Back. */
+@container (max-width: 28em) {
+    .fv .rv-bar {
+        height: auto;
+        padding-block: calc(7 * var(--sp));
+        flex-wrap: wrap;
+    }
+
+    .fv-title {
+        flex: 1 0 calc(100% - 48 * var(--sp));
+    }
 }
 
 .fv .rv-bar .segmented {

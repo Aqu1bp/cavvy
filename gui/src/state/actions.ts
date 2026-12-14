@@ -15,7 +15,7 @@ import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
 import { keepSentImages } from "./images";
 import { prefs, setPrefs } from "./prefs";
-import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setTerminalMax, shellLayout, splitActions } from "./ui";
+import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setPanelFull, shellLayout, splitActions } from "./ui";
 import { clientAction, slashName } from "../lib/commands";
 import { forkAnchor } from "../lib/fork";
 import { backgroundOf, stopOutcome, stopTasks } from "../lib/background";
@@ -237,9 +237,7 @@ export async function fork(id: string, at?: { index: number; text: string; turn:
 /** Show a sub-agent's own view, or (with none) the session's lineage in the panel. */
 export function openAgents(agentId?: string) {
     if (agentId) return void agentReady(agentId).then(() => setAgentFocus(agentId));
-    setAgentFocus(undefined);
-    setInspectorPane("agents");
-    setPrefs("panel", true);
+    revealBackground();
 }
 
 /**
@@ -254,7 +252,7 @@ export function openWaiting(id: string) {
     if (shellLayout().inspector.mode !== "dock") setPrefs("panel", false);
     setSettingsTab(undefined);
     setAgentFocus(undefined);
-    setTerminalMax(false);
+    setPanelFull(false);
     setRailOpen(false);
     return activate(id);
 }
@@ -836,11 +834,17 @@ export function openPanel() {
     });
 }
 
+export function collapsePanel() {
+    batch(() => {
+        setPanelFull(false);
+        setReview(undefined);
+        splitActions.closeBesideReader?.();
+        setPrefs("panel", false);
+    });
+}
+
 export function togglePanel() {
-    if (review()) return batch(() => (setReview(undefined), setPrefs("panel", false)));
-    // Held open by the other session's diff reader (state/split.ts): closing it closes that too.
-    if (!prefs.panel && splitActions.closeBesideReader?.()) return;
-    if (prefs.panel) setPrefs("panel", false);
+    if (shellLayout().inspector.open) collapsePanel();
     else openPanel();
 }
 

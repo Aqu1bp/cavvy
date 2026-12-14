@@ -72,6 +72,23 @@ afterAll(async () => {
 });
 
 describe("without a browser", () => {
+    test("a new project's browser belongs to its window and works without starting a session", async () => {
+        const owner = { ...window(), window: "a".repeat(32) };
+        const stream = { ...window(), window: owner.window };
+        const folder = realpathSync(tempDir("cavvy-project-browser-"));
+        const sessions = engine.runtimes.size;
+        const project = await call("projects.browser", { cwd: folder }, owner);
+        expect(engine.runtimes.size).toBe(sessions);
+        expect(await call("projects.browser", { cwd: folder }, owner)).toEqual(project);
+        expect(await call("browser.state", project, stream)).toMatchObject({ status: "unavailable", tabs: [] });
+        await expect(call("browser.state", project, window())).rejects.toMatchObject({ code: "not_open" });
+        const next = await call("projects.browser", { cwd }, owner);
+        expect(next.id).not.toBe(project.id);
+        await expect(call("browser.state", project, stream)).rejects.toMatchObject({ code: "not_open" });
+        engine.dropClient(owner);
+        await expect(call("browser.state", next, stream)).rejects.toMatchObject({ code: "not_open" });
+    });
+
     test("the pane is told there is none to run, and how to fix it", async () => {
         const state: BrowserState = await call("browser.state", { id });
         expect(state.status).toBe("unavailable");

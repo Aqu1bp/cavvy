@@ -1,4 +1,4 @@
-// The diff reader: the inspector widens into it (lib/layout.ts). One toolbar row: back; a view menu
+// The Changes tab. Its toolbar has a view menu
 // for which changes (this session's, uncommitted, the branch, a recorded turn, or another
 // worktree's); "vs <base>" and a commit to show in Branch view; the files as a jump list; the view's total; side by side;
 // refresh. Under it every file is stacked in one scroll, each under a sticky header that folds it,
@@ -11,20 +11,19 @@
 // near the view have their diff drawn (lib/review-stack.ts), so a 300-file view opens like one file.
 
 import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight, X } from "lucide-solid";
+import { Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, Ellipsis, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight } from "lucide-solid";
 import type { FileDiff, GitFileDiff, GitScope, SessionWorktreeInfo } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, reportError, revealsIn, rpc, toast } from "../state/app";
 import { prefs, setPrefs } from "../state/prefs";
-import { panelFull, review, reviewSplit, setCommitRequest, setReview, setReviewDrag, setReviewSplit, shellLayout } from "../state/ui";
-import { frameDrag } from "../lib/drag";
+import { panelFull, review, reviewSplit, setCommitRequest, setReviewSplit } from "../state/ui";
 import { viewFile } from "../lib/file-view";
 import { changedOutside, commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
 import { plural, since } from "../lib/format";
 import { incompleteLine } from "../lib/turn-places";
-import { dirOf, nameOf, REVIEW_DEFAULT, REVIEW_STEP, reviewDragWidth, reviewWidthRange } from "../lib/inspector";
+import { dirOf, nameOf } from "../lib/inspector";
 import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
@@ -105,70 +104,6 @@ function WhitespaceToggle() {
         <button class="icon-btn" classList={{ active: shown() }} aria-pressed={shown()} aria-label="Show whitespace changes" title={shown() ? "Hide whitespace changes" : "Show whitespace changes"} onClick={() => setPrefs("reviewIgnoreWhitespace", shown())}>
             <Pilcrow size={14} />
         </button>
-    );
-}
-
-/**
- * The reader's left edge, while it docks: drag (or arrow keys) to widen it; double-click for
- * the default. It starts from the width shown, which the layout may have widened past the saved one.
- */
-export function ReviewResizer() {
-    const [dragging, setDragging] = createSignal(false);
-    const shown = () => shellLayout().inspector.width;
-    const set = (w: number) => setPrefs("reviewWidth", w);
-    /** Ends the drag under way, if any: on release, and when the reader closes in the middle of one (Esc). */
-    let stop: (() => void) | undefined;
-    onCleanup(() => stop?.());
-    const start = (e: PointerEvent) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        stop?.();
-        const x = e.clientX;
-        const from = shown();
-        setDragging(true);
-        document.body.classList.add("resizing");
-        // Shown once a frame, saved to the preferences on release (or when the reader closes mid-drag).
-        const drag = frameDrag({
-            show: setReviewDrag,
-            commit: (w) => batch(() => {
-                if (w !== undefined) set(w);
-                setReviewDrag(undefined);
-            }),
-        });
-        // On the window, not the handle: the handle can go away mid-drag, and its listeners with it.
-        const move = (ev: PointerEvent) => drag.move(reviewDragWidth(from, ev.clientX - x));
-        const end = () => {
-            drag.end();
-            stop = undefined;
-            setDragging(false);
-            document.body.classList.remove("resizing");
-            window.removeEventListener("pointermove", move);
-            window.removeEventListener("pointerup", end);
-            window.removeEventListener("pointercancel", end);
-        };
-        stop = end;
-        window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", end);
-        window.addEventListener("pointercancel", end);
-    };
-    return (
-        <div
-            class={`insp-resizer rv-resizer ${dragging() ? "drag" : ""}`}
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize the diff reader"
-            aria-valuenow={shown()}
-            aria-valuemin={reviewWidthRange(shown(), shellLayout().sheet.w).min}
-            aria-valuemax={reviewWidthRange(shown(), shellLayout().sheet.w).max}
-            tabIndex={0}
-            onPointerDown={start}
-            onDblClick={() => set(REVIEW_DEFAULT)}
-            onKeyDown={(e) => {
-                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-                e.preventDefault();
-                set(reviewDragWidth(shown(), e.key === "ArrowLeft" ? -REVIEW_STEP : REVIEW_STEP));
-            }}
-        />
     );
 }
 
@@ -618,6 +553,8 @@ function FileCard(p: {
     // Drawn apart (its turns' changes, or what was committed on a branch): each piece a diff of its own, under its label.
     const pieces = createMemo(() => pieceDiffs(shown()));
     const rows = () => stackRows(drawnDiff());
+    let moreBtn: HTMLButtonElement | undefined;
+    const [moreOpen, setMoreOpen] = createSignal(false);
     const tag = () => fileTag(p.file);
     const kind = () => kindOf(p.file);
     const toggle = (e: MouseEvent) => {
@@ -661,6 +598,25 @@ function FileCard(p: {
                 </Show>
                 <Stat added={shown().added} removed={shown().removed} />
                 <span class="rv-file-actions">
+                    <button ref={moreBtn} class="icon-btn icon-btn-sm rv-file-more" aria-haspopup="menu" aria-expanded={moreOpen()}
+                        aria-label={`Actions for ${p.file.path}`} onClick={() => setMoreOpen(!moreOpen())}>
+                        <Ellipsis size={15} />
+                    </button>
+                    <Show when={moreOpen()}>
+                        <Menu label="File actions" open anchor={() => moreBtn} onClose={() => setMoreOpen(false)} placement="bottom" align="end" width={200}>
+                            <Show when={p.onView}>
+                                <button class="menu-item" role="menuitem" onClick={() => { setMoreOpen(false); p.onView!(); }}>View file</button>
+                            </Show>
+                            <button class="menu-item" role="menuitem" onClick={() => { setMoreOpen(false); p.onCopy(false); }}>Copy path</button>
+                            <button class="menu-item" role="menuitem" onClick={() => { setMoreOpen(false); p.onCopy(true); }}>Copy full path</button>
+                            <Show when={p.onOpen}>
+                                <button class="menu-item" role="menuitem" onClick={() => { setMoreOpen(false); p.onOpen!(); }}>Open in {editorName() ?? "editor"}</button>
+                            </Show>
+                            <Show when={p.onReveal}>
+                                <button class="menu-item" role="menuitem" onClick={() => { setMoreOpen(false); p.onReveal!(); }}>Reveal in Finder</button>
+                            </Show>
+                        </Menu>
+                    </Show>
                     <Show when={p.onView}>
                         <button class="icon-btn icon-btn-sm" title="View file" aria-label={`View ${p.file.path}`} onClick={() => p.onView!()}>
                             <FileText size={13} />
@@ -724,11 +680,16 @@ function FileCard(p: {
 /** The diff reader, or the file viewer when a file is open in its place (review().file). */
 export function ReviewPane(p: { handle: SessionHandle }) {
     return (
-        <Show when={review()?.file} fallback={<DiffReader handle={p.handle} />}>
+        <Show when={review()?.file} fallback={
+            <Show when={p.handle} keyed>{(handle) => <DiffReader handle={handle} />}</Show>
+        }>
             <FileViewer handle={p.handle} />
         </Show>
     );
 }
+
+// Restore a tab without keeping hidden diff cards or their observers mounted.
+const positions = new WeakMap<SessionHandle, { folded: ReadonlySet<string>; top: number }>();
 
 function DiffReader(p: { handle: SessionHandle }) {
     const id = () => p.handle.id;
@@ -1049,7 +1010,13 @@ function DiffReader(p: { handle: SessionHandle }) {
 
     // ---- The stack: which files are folded, the one asked for scrolled to and flashed.
     /** Folded files, by card. Kept as views change: the same file folded in one stays folded in the next. */
-    const [closed, setClosed] = createSignal<ReadonlySet<string>>(new Set());
+    const position = positions.get(p.handle) ?? { folded: new Set<string>(), top: 0 };
+    const [closed, setClosed] = createSignal<ReadonlySet<string>>(position.folded);
+    const request = review();
+    // A link to a particular file, turn or worktree always wins over the saved position.
+    let resume = request && !request.path && !request.scope && !request.worktree && request.turnId === undefined ? position.top : 0;
+    positions.set(p.handle, position);
+    onCleanup(() => { position.folded = closed(); });
     const [flash, setFlash] = createSignal<{ k: string; n: number }>();
     const stack = createStack();
     let scroller!: HTMLDivElement;
@@ -1098,6 +1065,21 @@ function DiffReader(p: { handle: SessionHandle }) {
         [],
         { equals: sameKeys },
     );
+    // Cards below the first screen are mounted in batches. Restore once the list can scroll that far.
+    createEffect(() => {
+        if (!resume || loading() || !view()) return;
+        if (review() !== request) {
+            resume = 0;
+            return;
+        }
+        const complete = madeKeys().length === keys().length;
+        const frame = requestAnimationFrame(() => {
+            if (!complete && scroller.scrollHeight - scroller.clientHeight < resume) return;
+            scroller.scrollTop = resume;
+            resume = 0;
+        });
+        onCleanup(() => cancelAnimationFrame(frame));
+    });
     const setFold = (ks: readonly string[], fold: boolean) =>
         setClosed((old) => {
             const next = new Set(old);
@@ -1158,15 +1140,7 @@ function DiffReader(p: { handle: SessionHandle }) {
 
     return (
         <section class="rv review" data-full={panelFull() || undefined} aria-label="Review changes">
-            <Show when={shellLayout().inspector.mode === "dock"}>
-                <ReviewResizer />
-            </Show>
             <header class="rv-bar">
-                <button class="icon-btn rv-back" title={prefs.panel ? "Back to the side panel (Esc)" : "Close (Esc)"} aria-label="Close review" onClick={() => setReview(undefined)}>
-                    <Show when={prefs.panel} fallback={<X size={16} />}>
-                        <ArrowLeft size={16} />
-                    </Show>
-                </button>
                 <ViewMenu
                     label={viewLabel(shownScope(), turnId(), git()?.turns)}
                     away={awayBranch()}
@@ -1197,23 +1171,24 @@ function DiffReader(p: { handle: SessionHandle }) {
                         setFold([...keys(), ...(asked()?.file ? [ASKED] : [])], fold);
                     }} />
                 </Show>
-                <span class="grow" />
-                <Show when={files().length}>
-                    <span class="stat rv-total" title={`${count()}, +${view()?.added ?? 0} −${view()?.removed ?? 0} in all`}>
-                        <Counts added={view()?.added} removed={view()?.removed} />
-                    </span>
-                </Show>
-                <Show when={shownScope() !== "cavvy"}>
-                    <WhitespaceToggle />
-                </Show>
-                <SplitToggle />
-                <button class="icon-btn" title="Refresh" aria-label="Refresh" disabled={loading()} onClick={refresh}>
-                    <Show when={loading()} fallback={<RefreshCw size={14} />}>
-                        <Spinner size={14} />
+                <div class="rv-tools">
+                    <Show when={files().length}>
+                        <span class="stat rv-total" title={`${count()}, +${view()?.added ?? 0} −${view()?.removed ?? 0} in all`}>
+                            <Counts added={view()?.added} removed={view()?.removed} />
+                        </span>
                     </Show>
-                </button>
+                    <Show when={shownScope() !== "cavvy"}>
+                        <WhitespaceToggle />
+                    </Show>
+                    <SplitToggle />
+                    <button class="icon-btn" title="Refresh" aria-label="Refresh" disabled={loading()} onClick={refresh}>
+                        <Show when={loading()} fallback={<RefreshCw size={14} />}>
+                            <Spinner size={14} />
+                        </Show>
+                    </button>
+                </div>
             </header>
-            <div ref={scroller} class="insp-body rv-body" aria-busy={loading()}>
+            <div ref={scroller} class="insp-body rv-body" aria-busy={loading()} onScroll={() => { position.top = scroller.scrollTop; }}>
                 <div class="rv-notes">
                     <Show when={away()}>
                         <div class="note selectable" role="status">

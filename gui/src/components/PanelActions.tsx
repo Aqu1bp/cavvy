@@ -10,16 +10,20 @@ import { workingBranch } from "../lib/working-in";
 import { Menu } from "./ui/Menu";
 
 /** The folder the session works in: its actions, from the tab bar (the path on hover). */
-export default function PanelActions(p: { handle: SessionHandle }) {
+export default function PanelActions(p: { handle?: SessionHandle }) {
     const expand = () => panelFull() ? "Exit full screen" : "Full screen";
     let btn: HTMLButtonElement | undefined;
     const [menu, setMenu] = createSignal(false);
     return (
         <>
-            <button ref={btn} class="rail-tab" data-state={menu() ? "open" : undefined} aria-label="Workspace actions" aria-haspopup="menu" aria-expanded={menu()} data-tip="Workspace" onClick={() => setMenu(!menu())}>
-                <FolderGit2 size={16} />
-            </button>
-            <WorkspaceMenu handle={p.handle} anchor={() => btn} open={menu()} onClose={() => setMenu(false)} />
+            <Show when={p.handle}>
+                {(handle) => <>
+                    <button ref={btn} class="rail-tab" data-state={menu() ? "open" : undefined} aria-label="Workspace actions" aria-haspopup="menu" aria-expanded={menu()} data-tip="Workspace" onClick={() => setMenu(!menu())}>
+                        <FolderGit2 size={16} />
+                    </button>
+                    <WorkspaceMenu handle={handle()} anchor={() => btn} open={menu()} onClose={() => setMenu(false)} />
+                </>}
+            </Show>
             <button class="rail-tab" aria-pressed={panelFull()} aria-label={expand()} data-tip={expand()} onClick={() => setPanelFull(!panelFull())}>
                 <Show when={panelFull()} fallback={<Maximize2 size={15} />}><Minimize2 size={15} /></Show>
             </button>

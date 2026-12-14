@@ -191,6 +191,9 @@ try {
     assert.equal(app.homeCwd, "/chosen-project");
     assert.equal(app.opening, undefined);
     assert.ok(all(root).some((n) => n.tag === "Home"));
-    // New session: nothing opening, so nothing for the panel to show (as a new window opens, with it left open).
-    assert.equal(panelColumn(), "off", "no empty side panel beside New session");
+    // A chosen project keeps its tools available before the first message.
+    assert.equal(panelColumn(), "on");
+    assert.ok(all(root).some((n) => n.tag === "ProjectPanel"));
+    setApp("homeCwd", undefined);
+    assert.equal(panelColumn(), "off", "no empty side panel without a project");
 } finally { dispose(); rpc.close(); }

@@ -80,7 +80,7 @@ assert.equal(s.canDrop("b"), true);
 assert.equal(s.canDrop("a"), false);
 assert.equal(s.canDrop("far"), true);
 
-ui.setInspectorPane("commands");
+ui.setInspectorPane("terminal");
 ui.setReview({ path: "a.ts" });
 s.dropSession("b", "left");
 await settle();
@@ -97,15 +97,15 @@ assert.equal(s.besideReads(), true, "a's reader, kept, holds the side panel open
 assert.deepEqual({ ...JSON.parse(values.get("cavvy.split")!), on: undefined }, { ...s.split(), on: undefined }, "kept for a reload of this window");
 
 // Each one's panel comes back as it was.
-ui.setInspectorPane("agents");
+ui.setInspectorPane("tasks");
 s.focusPane("a");
 await settle();
 assert.equal(appState.app.activeId, "a");
-assert.deepEqual([ui.inspectorPane(), ui.review()], ["commands", { path: "a.ts" }]);
+assert.deepEqual([ui.inspectorPane(), ui.review()], ["terminal", { path: "a.ts" }]);
 assert.equal(s.besideReads(), false, "b has none");
 s.focusPane("b");
 await settle();
-assert.deepEqual([ui.inspectorPane(), ui.review()], ["agents", undefined]);
+assert.deepEqual([ui.inspectorPane(), ui.review()], ["tasks", undefined]);
 // The side panel closed from b (state/actions.ts togglePanel): a's reader goes with it.
 assert.equal(ui.splitActions.closeBesideReader?.(), true);
 assert.equal(s.besideReads(), false);
@@ -127,10 +127,10 @@ s.dropSession("c", "right");
 await settle();
 assert.deepEqual(s.splitIds(), ["b", "c"], "c takes a's place on the right");
 assert.equal(appState.app.activeId, "c");
-assert.deepEqual([ui.inspectorPane(), ui.review()], ["commands", undefined], "its own panel: none of a's diff reader");
+assert.deepEqual([ui.inspectorPane(), ui.review()], ["terminal", undefined], "its own panel: none of a's diff reader");
 s.focusPane("b");
 await settle();
-assert.deepEqual([ui.inspectorPane(), ui.review()], ["agents", undefined], "b's own, as it left it");
+assert.deepEqual([ui.inspectorPane(), ui.review()], ["tasks", undefined], "b's own, as it left it");
 s.dropSession("a", "left");
 await settle();
 assert.deepEqual(s.splitIds(), ["a", "c"], "and a takes b's on the left");

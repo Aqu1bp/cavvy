@@ -55,8 +55,6 @@ export interface Prefs {
     showThinking: boolean;
     sidebarWidth: number;
     terminalHeight: number;
-    /** The docked review pane. */
-    reviewWidth: number;
     /** The review pane's diffs leave out changes of whitespace alone. */
     reviewIgnoreWhitespace: boolean;
     /** Model refs, in the order they were starred. */
@@ -95,7 +93,6 @@ export const PREF_DEFAULTS: Prefs = {
     showThinking: true,
     sidebarWidth: 280,
     terminalHeight: 260,
-    reviewWidth: 704,
     reviewIgnoreWhitespace: true,
     favoriteModels: [],
     chatWidth: "default",
@@ -167,7 +164,6 @@ export function appearanceOf(p: Prefs, systemDark: boolean, forced?: "light" | "
         style: {
             "--font-scale": String(p.fontSize / 14),
             "--sidebar-w": `${p.sidebarWidth}px`,
-            "--review-w": `${p.reviewWidth}px`,
             "--column-w": `calc(${CHAT_WIDTHS[p.chatWidth] ?? CHAT_WIDTHS.default} * var(--sp))`,
         },
     };

@@ -13,7 +13,7 @@ import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkPr
 import { canReveal, credentials, focused, isElectron, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
 import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
-import { backgroundOf, COALESCE_MS, combineEnded, noticeRoute, tabOf, workTabFor } from "../lib/background";
+import { COALESCE_MS, combineEnded, noticeRoute } from "../lib/background";
 import { mayCreateFiles } from "../lib/pathcache";
 import { listChanges } from "../lib/list-changes";
 // filelinks imports rpc from here: used only once events arrive, so the cycle is harmless.
@@ -23,7 +23,7 @@ export type { Toast } from "../lib/toasts";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
-import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
+import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setReview, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
 import { applyKeybindingsFile, keymap } from "./keybindings";
 import { orderSessions } from "../lib/session-order";
 import { composerStorage } from "../lib/drafts";
@@ -2106,7 +2106,7 @@ function backgroundEnded(ev: Extract<ServerEvent, { type: "notify" }>) {
     toldEnded.add(tag);
     const reveal = () => {
         void activate(ev.sessionId);
-        revealBackground(ev.sessionId, ev.task?.id);
+        revealBackground(ev.sessionId);
     };
     desktopEnded(ev.sessionId, ev.title, ev.body, tag, reveal);
 }
@@ -2129,15 +2129,15 @@ function desktopEnded(sessionId: string, title: string, body: string, tag: strin
     g.tags.push(tag);
 }
 
-/** The side panel on a session's background work: on that task's tab, else Agents while a sub-agent runs, else Commands. */
-export function revealBackground(sessionId = app.activeId, taskId?: string) {
-    setAgentFocus(undefined);
-    setPrefs("panel", true);
-    const h = sessionId ? handleFor(sessionId) : undefined;
-    if (!h) return;
-    const tasks = backgroundOf(h.view.state);
-    const task = taskId ? tasks.find((t) => t.id === taskId) : undefined;
-    setInspectorPane(task ? tabOf(task) : workTabFor(tasks, h.view.agents));
+/** Notifications, /tasks and the composer open the same combined list. */
+export function revealBackground(sessionId = app.activeId) {
+    if (!sessionId) return;
+    batch(() => {
+        setAgentFocus(undefined);
+        setReview(undefined);
+        setInspectorPane("tasks");
+        setPrefs("panel", true);
+    });
 }
 
 /** How long the window waits for the first screen before it shows what there is (the splash, while the server starts). */

@@ -1,15 +1,13 @@
-import { batch, createEffect, createMemo, createSignal, For, lazy, on, onCleanup, Show, untrack } from "solid-js";
-import { KeyRound, Maximize2, Minimize2, PanelBottomClose, Play, Plus, X } from "lucide-solid";
+import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, Show, untrack } from "solid-js";
+import { KeyRound, Play, Plus, X } from "lucide-solid";
 import "../styles/terminal.css";
 import { app, connOn, reportError, rpc, toast } from "../state/app";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { machine } from "../lib/platform";
-import { prefs, setPrefs } from "../state/prefs";
-import { homeLogin, setHomeLogin, setTerminalLogin, terminalActions, terminalOpen, setTerminalOpen, setSettingsTab, terminalMax, setTerminalMax, setTerminalShown, setTerminalDrag, shellLayout, panelHold, type SetupRun } from "../state/ui";
-import { frameDrag } from "../lib/drag";
+import { terminalOpen, setTerminalOpen } from "../state/terminal";
+import { homeLogin, setHomeLogin, setTerminalLogin, terminalActions, setSettingsTab, type SetupRun } from "../state/ui";
 import { basename, tildify } from "../lib/format";
 import { loadTabs, restoreTabs, saveTabs, TerminalClosures } from "../lib/terminal";
-import { withShortcut } from "../state/keybindings";
 import { terminalAsked, terminalScreenCame } from "../lib/terminal-keys";
 import { setupTickets, signInTabs, type Tab } from "../lib/terminal-tabs";
 
@@ -52,11 +50,13 @@ export function TerminalPanel(p: { cwd?: string; hidden?: boolean; on?: string; 
     const saved = loadTabs(at);
     const [tabs, setTabs] = createSignal<Tab[]>([]);
     const [selected, setSelected] = createSignal<string | undefined>(saved.selected);
-    const currentTabs = () => tabs().filter((t) => t.login || t.cwd === p.cwd);
+    const currentTabs = createMemo(() => tabs().filter((t) => t.login || t.cwd === p.cwd));
+    // The saved sequence spans folders and includes closed and named tabs.
+    // Number only the ordinary shells still in this folder, in tab order.
+    const shells = createMemo(() => currentTabs().filter((t) => !t.script && !t.login));
+    const shellNumber = (tab: Tab) => shells().indexOf(tab) + 1;
     const active = () => currentTabs().find((t) => t.id === selected()) ?? currentTabs().at(-1);
-    const visible = () => showing() && terminalOpen() && !p.hidden && (!!p.cwd || currentTabs().some((t) => t.login));
-    // The sheet gives the panel its row while it shows: the one that's showing says.
-    createEffect(() => { if (showing()) setTerminalShown(visible()); });
+    const visible = () => showing() && terminalOpen() && !p.hidden;
     let next = saved.next;
     // Not saved until the saved tabs are back, which would lose them to a reload meanwhile.
     const [restored, setRestored] = createSignal(false);
@@ -205,73 +205,40 @@ export function TerminalPanel(p: { cwd?: string; hidden?: boolean; on?: string; 
         // Not shown yet (its screen still coming): what it would have taken goes with it.
         setupTickets.delete(tab.id);
         signInTabs.delete(tab.id);
-        if (currentTabs().length === 1) setTerminalOpen(false);
+        if (tab.login && currentTabs().length === 1) setTerminalOpen(false);
         // The sign-in was what held the window's own terminal in view: the session's machine's shows again.
         if (tab.login) setTerminalLogin(false);
         setTabs((all) => all.filter((t) => t !== tab));
     };
-    let panel: HTMLElement | undefined;
-    // The conversation keeps its room above the terminal (lib/layout.ts); dragging ends a maximized terminal.
-    const clampHeight = (h: number) => Math.round(Math.max(120, Math.min(shellLayout().terminal.most, h)));
-    const setHeight = (h: number) => setPrefs("terminalHeight", clampHeight(h));
-    const [dragging, setDragging] = createSignal(false);
-    /** Ends the drag under way, if any: on release, and when the panel goes away in the middle of one. */
-    let stopDrag: (() => void) | undefined;
-    onCleanup(() => stopDrag?.());
-    const resize = (e: PointerEvent) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        stopDrag?.();
-        const target = e.currentTarget as HTMLElement;
-        target.setPointerCapture(e.pointerId);
-        const y = e.clientY;
-        const height = panel?.offsetHeight ?? 260;
-        setTerminalMax(false);
-        setDragging(true);
-        // Shown once a frame, saved to the preferences on release.
-        const drag = frameDrag({
-            show: setTerminalDrag,
-            commit: (h) => batch(() => {
-                if (h !== undefined) setPrefs("terminalHeight", h);
-                setTerminalDrag(undefined);
-            }),
-        });
-        const move = (event: PointerEvent) => drag.move(clampHeight(height + y - event.clientY));
-        const end = () => { stopDrag = undefined; drag.end(); setDragging(false); target.removeEventListener("pointermove", move); target.removeEventListener("lostpointercapture", end); };
-        stopDrag = end;
-        target.addEventListener("pointermove", move);
-        target.addEventListener("lostpointercapture", end);
-    };
     // A tab whose shell has ended (or is away): its name is dimmed, as the design has it.
     const [endedTabs, setEndedTabs] = createSignal<Record<string, boolean>>({});
     const tabLabel = (tab: Tab) => (tab.login ? (tab.login.install ? tab.login.name : `Sign in · ${tab.login.name}`) : tab.script ? (tab.script.setup?.label ?? tab.script.name) : undefined);
-    const canAdd = () => restored() && conn() === "open" && !full();
+    const canAdd = () => !!p.cwd && restored() && conn() === "open" && !full();
+    let strip: HTMLDivElement | undefined;
+    createEffect(on([visible, active], ([shown]) => {
+        if (shown) queueMicrotask(() => strip?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    }));
     return (
-        <section ref={panel} class={`terminal terminal-panel ${terminalMax() ? "max" : ""} ${dragging() ? "dragging" : ""}`} classList={{ held: !!panelHold() }} aria-label="Terminal panel"
-            style={{ display: visible() ? "flex" : "none", width: panelHold() && `${panelHold()!.sheetWidth}px`, height: panelHold() && `${panelHold()!.terminal}px` }}>
-            <div class="terminal-resizer" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" tabIndex={0} data-dragging={dragging() || undefined} onPointerDown={resize}
-                onKeyDown={(e) => { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); setTerminalMax(false); setHeight((panel?.offsetHeight ?? prefs.terminalHeight) + (e.key === "ArrowUp" ? 24 : -24)); } }} />
+        <section class="terminal terminal-panel" role="tabpanel" aria-label="Terminal" style={{ display: visible() ? "flex" : "none" }}>
             <header class="terminal-bar">
-                <div class="terminal-tabs" role="tablist" aria-label="Terminals">
+                <div ref={strip} class="terminal-tabs" role="tablist" aria-label="Terminals">
                     <For each={currentTabs()}>{(tab) => <div class="terminal-tab" role="presentation" data-active={active()?.id === tab.id || undefined} data-ended={endedTabs()[tab.id] || undefined}>
                         <button role="tab" class="terminal-tab-main" aria-selected={active()?.id === tab.id} onClick={() => { terminalAsked(); setSelected(tab.id); }} title={tab.script?.setup ? `Setup script “${tab.script.name}” in ${tab.cwd}: ${tab.script.setup.command}` : tab.script ? `Script “${tab.script.name}” in ${tab.cwd}` : tab.cwd}>
                             {tab.script ? <Play size={11} fill="currentColor" stroke-width={0} /> : tab.login && !tab.login.install ? <KeyRound size={12} /> : undefined}
                             <span class="truncate">{tabLabel(tab) ?? basename(tab.cwd)}</span>
-                            {tabLabel(tab) ? undefined : <span class="terminal-tab-n">{tab.number}</span>}
+                            {tabLabel(tab) ? undefined : <span class="terminal-tab-n"> {shellNumber(tab)}</span>}
                         </button>
-                        <button class="terminal-tab-close" title="Close terminal and stop its shell" aria-label={tab.script ? `Close terminal ${tab.script.setup?.label ?? tab.script.name}` : `Close terminal ${tab.number}`} onClick={() => close(tab)}><X size={12} /></button>
+                        <button class="terminal-tab-close" title="Close terminal and stop its shell" aria-label={`Close terminal ${tabLabel(tab) ?? shellNumber(tab)}`} onClick={() => close(tab)}><X size={12} /></button>
                     </div>}</For>
-                    <button class="icon-btn icon-btn-sm terminal-new" title={full() ? `${MAX_TABS} terminals are open in this window` : "New terminal"} aria-label="New terminal" aria-disabled={!canAdd() || undefined} data-disabled={!canAdd() || undefined} onClick={() => canAdd() && add()}><Plus size={14} /></button>
                 </div>
+                <button class="icon-btn icon-btn-sm terminal-new" title={full() ? `${MAX_TABS} terminals are open in this window` : "New terminal"} aria-label="New terminal" aria-disabled={!canAdd() || undefined} data-disabled={!canAdd() || undefined} onClick={() => canAdd() && add()}><Plus size={14} /></button>
                 <span class="terminal-cwd mono" title={p.cwd}>{tildify(p.cwd ?? "", app.hello?.homeDir)}</span>
-                <button class="icon-btn icon-btn-sm" title={terminalMax() ? "Restore" : "Maximize"} aria-label={terminalMax() ? "Restore terminal size" : "Maximize terminal"} aria-pressed={terminalMax()} onClick={() => setTerminalMax(!terminalMax())}>{terminalMax() ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</button>
-                <button class="icon-btn icon-btn-sm" title={withShortcut("Hide terminal", "app:toggleTerminal")} aria-label="Hide terminal" onClick={() => setTerminalOpen(false)}><PanelBottomClose size={14} /></button>
             </header>
             <div class="terminal-body">
                 <Show when={!currentTabs().length}>
                     <div class="blank">
-                        <p class="blank-title">{full() ? `${MAX_TABS} terminals are open in other projects. Close one to open one here.` : conn() !== "open" ? "Not connected to Cavvy server." : "No terminal in this project."}</p>
-                        <Show when={!full() && conn() === "open"}><button class="btn btn-sm" disabled={!restored()} onClick={add}><Plus size={13} /> New terminal</button></Show>
+                        <p class="blank-title">{full() ? `${MAX_TABS} terminals are open in other projects. Close one to open one here.` : conn() !== "open" ? "Not connected to Cavvy server." : !p.cwd ? "Choose a project to open a terminal." : "No terminal in this project."}</p>
+                        <Show when={p.cwd && !full() && conn() === "open"}><button class="btn btn-sm" disabled={!restored()} onClick={add}><Plus size={13} /> New terminal</button></Show>
                     </div>
                 </Show>
                 {/* `shown` worked out once, owned by the tab: `visible={a() && b()}` makes a memo each time it's read, and the

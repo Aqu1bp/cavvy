@@ -161,6 +161,8 @@ import { isAgentBackend } from "../backends/types";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED } from "./git-generate";
 import { attachmentsDir, checkFiles, checkMedia, fileSaver, toWire, validImage } from "./attachments";
 import { sideChatCut, sideChatDir, sideChatsDir } from "../agent/side-chat";
+import { BrowserSession } from "../browser/session";
+import { PermissionChecker } from "../permissions/checker";
 import { BrowserError } from "../browser/page";
 import { SimulatorError } from "../simulator/simctl";
 import { simulatorOutlook } from "../simulator/session";
@@ -881,6 +883,8 @@ export class Engine {
         await Promise.all([...this.runtimes.values()].map((r) => r.close().catch(() => undefined)).concat([...this.closing.values()]));
         keepAwake.releaseAll(this.runtimes.values());
         await terminalsStopped;
+        await Promise.all([...this.projectBrowsers.values()].map(({ browser }) => browser.dispose()));
+        this.projectBrowsers.clear();
         // What this Cavvy signed in on its servers ends with it.
         await Promise.race([this.serverLinks?.stopAll(), new Promise((r) => setTimeout(r, 3000))]);
         await Promise.race([Promise.all([...this.workspaces.values()].map((w) => w.mcp.closeAll().catch(() => undefined))), new Promise((r) => setTimeout(r, 1500))]);
@@ -963,6 +967,52 @@ export class Engine {
     private isBrowsingOnMac(sessionId: string): boolean {
         for (const set of this.macBrowsing.values()) if (set.has(sessionId)) return true;
         return false;
+    }
+
+    // One browser for the window's new-session screen. The window and its separate picture
+    // connection present the same key. A different project gets a fresh set of tabs.
+    private projectBrowsers = new Map<EngineClient, { id: string; browser: BrowserSession }>();
+
+    private projectBrowser(client: EngineClient, cwd: string) {
+        const root = resolve(expandHome(cwd));
+        if (!isDir(root)) throw new RpcError("Project folder not found", "not_found");
+        const old = this.projectBrowsers.get(client);
+        if (old?.browser.root === root) return { id: old.id };
+        if (old) void old.browser.dispose();
+        const id = "project-" + randomUUID();
+        const config = loadSettings(root, { trusted: isTrusted(root) });
+        const settings = () => this.workspaces.get(root)?.settings ?? config;
+        const checker = new PermissionChecker(settings, root);
+        const browser = new BrowserSession({
+            root, settings, allowFile: false, far: this.away,
+            refuse: (url, approved) => checker.urlRefusal(url, approved),
+        });
+        browser.onChange(() => client.send({ type: "browser.state", sessionId: id, state: browser.state() }));
+        this.projectBrowsers.set(client, { id, browser });
+        return { id };
+    }
+
+    private browserFor(client: EngineClient, id: string, touch = false) {
+        const rt = this.runtimes.get(id);
+        if (rt) {
+            if (touch) this.guestTouched(rt);
+            return rt.browser;
+        }
+        for (const [owner, project] of this.projectBrowsers) {
+            if (project.id === id && (owner === client || (owner.window && owner.window === client.window && owner.signedInAs === client.signedInAs))) return project.browser;
+        }
+        return undefined;
+    }
+
+    private requireBrowser(client: EngineClient, id: unknown, touch = false) {
+        const browser = this.browserFor(client, str(id, "id"), touch);
+        if (!browser) throw new RpcError("That session isn't open", "not_open");
+        return browser;
+    }
+
+    private browserState(id: string, browser: BrowserSession) {
+        const rt = this.runtimes.get(id);
+        return rt ? this.browserStateFor(rt) : browser.state();
     }
 
     /** BrowserState for a session, adding `onMac: true` on a server when its pages are open on the lending Mac. */
@@ -2293,6 +2343,12 @@ export class Engine {
         this.dropHub(client);
         for (const [name, asker] of this.serverAskers) if (asker === client) this.serverAskers.delete(name);
         this.terminals.drop(client);
+        const project = this.projectBrowsers.get(client);
+        if (project) {
+            this.projectBrowsers.delete(client);
+            void project.browser.dispose();
+        }
+        for (const { browser } of this.projectBrowsers.values()) browser.unwatch(client);
         for (const rt of this.runtimes.values()) rt.browser.unwatch(client);
         for (const rt of this.runtimes.values()) rt.simulator.unwatch(client);
         this.setups.drop(client);
@@ -4718,54 +4774,50 @@ export class Engine {
                 return await simulatorCall(() => this.runtime(p.id).simulator.command(command, typeof p.udid === "string" ? p.udid : undefined));
             }
             case "browser.state": {
-                const rt = this.runtime(p.id);
-                return this.browserStateFor(rt);
+                const browser = this.requireBrowser(client, p.id);
+                return this.browserState(p.id, browser);
             }
             case "browser.watch": {
-                const rt = this.runtime(p.id);
+                const browser = this.requireBrowser(client, p.id);
                 // The pane's size, its scale: the page is sized to it.
                 let shownTab: number | undefined;
-                rt.browser.watch(client, (f, frameId) => {
+                browser.watch(client, (f, frameId) => {
                     // The first picture can beat the debounced tab announcement. Publish its tab first.
                     if (shownTab !== f.tab) {
                         shownTab = f.tab;
-                        client.send({ type: "browser.state", sessionId: rt.id, state: this.browserStateFor(rt) });
+                        client.send({ type: "browser.state", sessionId: p.id, state: this.browserState(p.id, browser) });
                     }
-                    client.send({ type: "browser.frame", sessionId: rt.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
+                    client.send({ type: "browser.frame", sessionId: p.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
                 }, { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) });
-                return this.browserStateFor(rt);
+                return this.browserState(p.id, browser);
             }
             case "browser.unwatch":
-                this.runtimes.get(str(p.id, "id"))?.browser.unwatch(client);
+                this.browserFor(client, str(p.id, "id"))?.unwatch(client);
                 return null;
             case "browser.ack":
-                this.runtimes.get(str(p.id, "id"))?.browser.ack(client, str(p.frameId, "frameId"));
+                this.browserFor(client, str(p.id, "id"))?.ack(client, str(p.frameId, "frameId"));
                 return null;
             case "browser.input": {
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await rt.browser.input(p.input, typeof p.tab === "number" ? p.tab : undefined);
+                const browser = this.requireBrowser(client, p.id, true);
+                await browser.input(p.input, typeof p.tab === "number" ? p.tab : undefined);
                 return null;
             }
             case "browser.command": {
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await browserCall(() => rt.browser.command({ command: str(p.command, "command"), url: typeof p.url === "string" ? p.url : undefined, tab: typeof p.tab === "number" ? p.tab : undefined }));
-                return rt.browser.state();
+                const browser = this.requireBrowser(client, p.id, true);
+                await browserCall(() => browser.command({ command: str(p.command, "command"), url: typeof p.url === "string" ? p.url : undefined, tab: typeof p.tab === "number" ? p.tab : undefined }));
+                return browser.state();
             }
             case "browser.choose": {
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await browserCall(() => rt.browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
+                const browser = this.requireBrowser(client, p.id, true);
+                await browserCall(() => browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
                 return null;
             }
             case "browser.find":
-                return await browserCall(() => this.runtime(p.id).browser.find(str(p.query, "query"), typeof p.step === "number" ? p.step : 0, typeof p.tab === "number" ? p.tab : undefined));
+                return await browserCall(() => this.requireBrowser(client, p.id).find(str(p.query, "query"), typeof p.step === "number" ? p.step : 0, typeof p.tab === "number" ? p.tab : undefined));
             case "browser.dialog": {
                 if (typeof p.accept !== "boolean") throw new RpcError("accept must be a boolean");
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await browserCall(() => rt.browser.answerDialog(p.accept, typeof p.text === "string" ? p.text : undefined, typeof p.tab === "number" ? p.tab : undefined));
+                const browser = this.requireBrowser(client, p.id, true);
+                await browserCall(() => browser.answerDialog(p.accept, typeof p.text === "string" ? p.text : undefined, typeof p.tab === "number" ? p.tab : undefined));
                 return null;
             }
             case "terminal.arm":
@@ -5805,6 +5857,8 @@ export class Engine {
             }
             case "projects.recent":
                 return this.recentProjects();
+            case "projects.browser":
+                return this.projectBrowser(client, str(p.cwd, "cwd"));
             case "projects.inspect":
                 return this.inspectProject(str(p.path, "path"), true);
             case "git.sync": {
