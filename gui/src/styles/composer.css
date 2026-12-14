@@ -399,11 +399,13 @@ button.meter[aria-expanded="true"] {
     align-items: center;
 }
 
-.meter[data-tone="amber"] {
+.composer-under .meter[data-tone="amber"] {
+    background: var(--amber-soft);
     color: var(--amber);
 }
 
-.meter[data-tone="red"] {
+.composer-under .meter[data-tone="red"] {
+    background: var(--red-soft);
     color: var(--red);
 }
 

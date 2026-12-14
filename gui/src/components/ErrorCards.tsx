@@ -8,17 +8,18 @@
 // in Settings → Providers).
 
 import { Portal } from "solid-js/web";
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
-import { CircleAlert, Copy, X } from "lucide-solid";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { ChevronDown, CircleAlert, Copy, X } from "lucide-solid";
 import { dismissToast, runToastChoice, toast, toasts, type Toast } from "../state/app";
 import { settingsTab, shellLayout } from "../state/ui";
 import { copyText } from "../lib/platform";
 import { errorPlace, messageParts, splitError, type ErrorPlace } from "../lib/error-text";
+import { newestErrors } from "../lib/toasts";
 import { coversComposer } from "../lib/layout";
 import { dialogOpen } from "./ui/Dialog";
 import { ToastItem } from "./Toasts";
 
-/** Cards shown at once; the rest are counted under them. */
+/** Cards shown before expanding the stack. */
 export const MAX_ERROR_CARDS = 2;
 
 const [mounted, setMounted] = createSignal<readonly ErrorPlace[]>([]);
@@ -30,7 +31,7 @@ export function MessageText(p: { text: string }) {
 
 function ErrorCard(p: { toast: Toast }) {
     const t = () => p.toast;
-    const text = () => splitError(t().message);
+    const text = createMemo(() => splitError(t().message, t().failedAction));
     const actions = () => [...(t().action ? [t().action!] : []), ...(t().additionalActions ?? [])];
     // A repeat replays the nudge: the animation's name alternates, so it starts over each time.
     const [nudge, setNudge] = createSignal<"a" | "b">();
@@ -39,7 +40,7 @@ function ErrorCard(p: { toast: Toast }) {
     return (
         <div class="error-card card-surface" data-nudge={nudge()}>
             <span class="error-card-icon">
-                <CircleAlert size={17} stroke-width={2} />
+                <CircleAlert size={16} role="img" aria-label="Error" />
             </span>
             <div class="error-card-body">
                 <div class="error-card-text selectable">
@@ -58,29 +59,35 @@ function ErrorCard(p: { toast: Toast }) {
                         </div>
                     </Show>
                 </div>
-                <div class="error-card-actions">
-                    <For each={actions()}>
-                        {(action, index) => (
-                            <button class={`btn btn-sm ${index() === 0 ? "btn-primary" : "btn-ghost"}`} disabled={t().running} onClick={() => void runToastChoice(t().id, index())}>
-                                {action.label}
-                            </button>
-                        )}
-                    </For>
-                    <button
-                        class="btn btn-sm btn-ghost"
-                        onClick={async () => {
-                            const copied = await copyText(t().message);
-                            toast(copied ? "Copied error" : "Couldn't copy error", copied ? "success" : "info");
-                        }}
-                    >
-                        <Copy size={13} />
-                        Copy error
-                    </button>
-                </div>
+                <Show when={t().action}>
+                    <div class="error-card-actions">
+                        <For each={actions()}>
+                            {(action, index) => (
+                                <button class={`btn btn-sm ${index() === 0 ? "btn-primary" : "btn-ghost"}`} disabled={t().running} onClick={() => void runToastChoice(t().id, index())}>
+                                    {action.label}
+                                </button>
+                            )}
+                        </For>
+                    </div>
+                </Show>
             </div>
-            <button class="hb sm error-card-x" aria-label="Dismiss" title="Dismiss" onClick={() => dismissToast(t().id)}>
-                <X size={14} />
-            </button>
+            <div class="error-card-tools">
+                <button
+                    class="hb sm"
+                    aria-label="Copy error"
+                    title="Copy error"
+                    onClick={async () => {
+                        const message = t().failedAction ? `${text().title}\n${t().message}` : t().message;
+                        const copied = await copyText(message).catch(() => false);
+                        toast(copied ? "Copied error" : "Couldn't copy error", copied ? "success" : "warn");
+                    }}
+                >
+                    <Copy size={14} />
+                </button>
+                <button class="hb sm" aria-label="Dismiss" title="Dismiss" onClick={() => dismissToast(t().id)}>
+                    <X size={15} />
+                </button>
+            </div>
         </div>
     );
 }
@@ -107,11 +114,19 @@ export function ErrorCards(p: { place: ErrorPlace }) {
         return dialogOpen() || coversComposer(layout) || (layout.inspector.open && layout.inspector.mode !== "dock");
     };
     const here = () => errorPlace(mounted(), !!settingsTab(), windowHost()) === place;
-    // Newest first, as the mockup stacks them.
-    const errors = () => (here() ? toasts.filter((t) => t.level === "error").reverse() : []);
+    const errors = createMemo(() => (here() ? newestErrors(toasts) : []));
     const notes = () => (here() ? toasts.filter((t) => t.level !== "error") : []);
     const shown = () => errors().slice(0, MAX_ERROR_CARDS);
-    const more = () => errors().length - shown().length;
+    const more = () => errors().length - MAX_ERROR_CARDS;
+    const [expanded, setExpanded] = createSignal(false);
+    let stack!: HTMLDivElement;
+    createEffect(() => {
+        if (more() <= 0) setExpanded(false);
+    });
+    // A new error or a repeat must be visible even after reading an older one.
+    createEffect(on(() => errors()[0]?.raised ?? errors()[0]?.id, (latest, previous) => {
+        if (latest && previous && latest > previous) stack.scrollTop = 0;
+    }));
     return (
         <div class={`feedback at-${place}`}>
             {/* At the window's top centre, as the design has them: out of this place's box. */}
@@ -120,10 +135,16 @@ export function ErrorCards(p: { place: ErrorPlace }) {
                     <For each={notes()}>{(t) => <ToastItem toast={t} />}</For>
                 </div>
             </Portal>
-            <div class={`error-cards at-${place}`} classList={{ empty: !shown().length }} role="alert" aria-live="assertive" aria-relevant="additions text">
+            <div ref={stack} class={`error-cards at-${place}`} classList={{ empty: !shown().length }} role="alert" aria-live="assertive" aria-relevant="additions text">
                 <For each={shown()}>{(t) => <ErrorCard toast={t} />}</For>
                 <Show when={more() > 0}>
-                    <div class="error-more">{more()} more</div>
+                    <button class="error-more" aria-expanded={expanded()} aria-label={expanded() ? "Hide older errors" : `Show ${more()} more ${more() === 1 ? "error" : "errors"}`} onClick={() => setExpanded(!expanded())}>
+                        {expanded() ? "Show less" : `${more()} more`}
+                        <ChevronDown size={13} />
+                    </button>
+                    <Show when={expanded()}>
+                        <For each={errors().slice(MAX_ERROR_CARDS)}>{(t) => <ErrorCard toast={t} />}</For>
+                    </Show>
                 </Show>
             </div>
         </div>

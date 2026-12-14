@@ -377,6 +377,15 @@
     padding-left: calc(48 * var(--sp));
 }
 
+.dlg.trust .dlg-text {
+    padding: calc(9 * var(--sp)) calc(11 * var(--sp));
+    background: var(--amber-soft);
+    box-shadow: inset 0 0 0 1px var(--amber-line);
+    border-radius: var(--radius-m);
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
 /* Archive: the ignored files removing the worktree deletes. */
 .arc-ignored {
     display: flex;

@@ -1,4 +1,6 @@
 // Local transcript history and the existing per-account plan limit reports.
+import "../styles/usage.css";
+import { Problem } from "./ui/Problem";
 import { machine as windowMachine } from "../lib/platform";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Info, KeyRound, RotateCw } from "lucide-solid";
@@ -382,13 +384,18 @@ export function UsageView() {
             <Show when={view() !== "limits"}><Segmented label="Usage time range" value={String(days())} options={RANGES} onChange={v => { if (Number(v) !== days()) setDays(Number(v) as UsageDays); }} /></Show>
             <button class="icon-btn" data-tip="Refresh" aria-label={view() === "limits" ? "Refresh limits" : "Refresh usage"} disabled={loading()} onClick={() => void load(true)}><RotateCw size={14} /></button>
         </div>
-        <Show when={error()}><div class="card usage-blank" role="alert"><div class="blank"><p class="blank-title">Couldn't read usage</p><p class="usage-blank-sub">{error()}</p><button class="btn btn-sm" onClick={() => void load()}>Try again</button></div></div></Show>
+        <Show when={error()}>
+            <Problem title={view() === "limits" ? "Couldn't refresh plan limits" : "Couldn't read usage"}>
+                {error()}
+                <button class="btn btn-sm" onClick={() => void load(true)}>Try again</button>
+            </Problem>
+        </Show>
         <Show when={view() === "limits"} fallback={<>
             <Show when={loading() && !data()}><Blank title="Loading usage…" role="status" /></Show>
             <Show when={!error() && data()}>{d => <>
-                <Show when={d().truncated}><div class="note" role="status"><Info size={14} /><span class="note-body">Only part of this range is counted: {d().truncated} A shorter range counts everything.</span></div></Show>
+                <Show when={d().truncated}><Problem warning title="Partial usage data">{d().truncated} Try a shorter range.</Problem></Show>
                 <Show when={d().waiting?.length && d().days === days()}><div class="note" role="status"><Info size={14} /><span class="note-body">Adding {d().waiting!.join(", ")}…</span></div></Show>
-                <Show when={d().uncounted?.length}><div class="note" role="status"><Info size={14} /><span class="note-body">Not counted: {d().uncounted!.join(", ")}.</span></div></Show>
+                <Show when={d().uncounted?.length}><Problem warning>Usage excludes {d().uncounted!.join(", ")}.</Problem></Show>
                 <Show when={d().rows.length} fallback={noModel() && !d().truncated ? <Blank title="No model connected."><button class="btn btn-sm" onClick={() => setSettingsTab("providers")}>Connect a model</button></Blank> : <Blank title={emptyText(d())}><Show when={!d().truncated}><p class="usage-blank-sub">Sessions show up here after their first reply.</p></Show><Show when={!d().truncated && d().days < 90}><button class="btn btn-sm" onClick={() => setDays(90)}>Show the last 90 days</button></Show></Blank>}>
                     <UsageDashboard data={d()} metric={view() === "tokens" ? "tokens" : "cost"} />
                 </Show>

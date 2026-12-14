@@ -32,7 +32,7 @@ import {
     Smartphone,
     SquareTerminal,
     Wrench,
-    X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow } from "lucide-solid";
+    Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow } from "lucide-solid";
 import type { AgentRun, Block, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "../../lib/format";
 import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../lib/tool-words";
@@ -232,18 +232,7 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
                         </Show>
                         <Stat added={stats().added} removed={stats().removed} />
                         <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
-                        <Show when={failed()}>
-                            <span class="tools-flag" data-tone="amber" title={`${plural(failed(), "call")} failed`}>
-                                <AlertTriangle size={12} />
-                                {failed()}
-                            </span>
-                        </Show>
-                        <Show when={denied()}>
-                            <span class="tools-flag" title={`${plural(denied(), "call")} declined`}>
-                                <Ban size={12} />
-                                {denied()}
-                            </span>
-                        </Show>
+                        <CallIssues failed={failed()} denied={denied()} />
                         <Show when={unshown() && !open()}>
                             <span class="tools-flag run-live" title={`${plural(unshown(), "call")} running`}>
                                 <Spinner size={12} class="tone-accent" />
@@ -460,16 +449,7 @@ function ActivityGroupContent(p: GroupProps) {
                             </span>
                         </Show>
                         <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
-                        <Show when={failed()}>
-                            <span class="wflag err" title={`${plural(failed(), "call")} failed`}>
-                                <AlertTriangle size={12} /> {failed()}
-                            </span>
-                        </Show>
-                        <Show when={denied()}>
-                            <span class="wflag warn" title={`${plural(denied(), "call")} declined`}>
-                                <X size={12} /> {denied()}
-                            </span>
-                        </Show>
+                        <CallIssues failed={failed()} denied={denied()} />
                     </Show>
                 </button>
             </Show>
@@ -690,7 +670,7 @@ function ToolRowContent(p: ToolRowProps) {
     const [open, setOpen] = createSignal(false);
     const folds = useContext(CardFoldsContext);
     /** What it brought is an image, and the image is all there is to see: its row opens the viewer, not itself. */
-    const pictured = () => Boolean(p.tool.imageKeys?.length) && !p.tool.diff && !p.also?.length && !answered(p.tool);
+    const pictured = () => p.tool.status === "ok" && Boolean(p.tool.imageKeys?.length) && !p.tool.diff && !p.also?.length && !answered(p.tool);
     createEffect(() => { if (p.detailsOnly) setOpen(true); });
     // Shown by find: its whole title, where the match may be past the cut.
     const found = () => findReveal()?.part === p.tool.id;
@@ -722,7 +702,7 @@ function ToolRowContent(p: ToolRowProps) {
         return resultOf(t.summary);
     };
     /** Pictures in the row's end, in place of Open: what it brought, or what was attached to an answer. */
-    const thumbs = () => pictured() || (answered(p.tool) && p.tool.imageKeys?.length);
+    const thumbs = () => pictured() || ((answered(p.tool) || p.tool.status === "error") && p.tool.imageKeys?.length);
     const toggle = (e: Event) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget as Element) : setOpen(!open()));
     return (
         <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool st-${p.tool.status} ${found() ? "found" : ""}`} data-open={open() || undefined} data-state={STATE_OF[p.tool.status] ?? "running"} data-find={p.tool.id}>
@@ -776,7 +756,7 @@ function ToolRowContent(p: ToolRowProps) {
                             {(time) => <span class="wtime num" data-find-skip>{time()}</span>}
                         </Show>
                         <Show when={p.tool.status === "denied" && !p.also?.length}>
-                            <span class="tool-flag" data-tone="red">Declined</span>
+                            <span class="tool-flag" data-tone="amber">Declined</span>
                         </Show>
                         <Show when={meta() && meta() !== "Declined" && !pictured()}>
                             <span class={`truncate ${p.tool.status === "error" ? "tone-err" : ""}`}>{meta()}</span>
@@ -1215,7 +1195,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
                 {/* What it came to: its summary ("(no output)", "Timed out", "Declined"), its exit, a test run's tally. */}
                 <span class="cmd-res">
                     <Show when={meta()}>
-                        <span class={`cmd-dim ${t().status === "denied" ? "exit" : ""}`} data-find-skip={live() || undefined}>{meta()}</span>
+                        <span class={`cmd-dim ${t().status === "denied" ? "tone-warn" : ""}`} data-find-skip={live() || undefined}>{meta()}</span>
                     </Show>
                     <Show when={failed()}>
                         <span class="exit" data-find-skip>{exitText()}</span>
@@ -1408,6 +1388,24 @@ function groupDiagnostics(tools: ToolBlock[]): DiagnosticReport | undefined {
     return files.length ? { files, omitted: files.reduce((a, f) => a + f.total - f.items.length, 0) } : undefined;
 }
 
+/** Both the turn's work log and a nested agent's work distinguish a failed call from a declined one. */
+function CallIssues(p: { failed: number; denied: number }) {
+    return (
+        <>
+            <Show when={p.failed}>
+                <span class="tools-flag" data-tone="red" title={`${plural(p.failed, "call")} failed`}>
+                    <CircleX size={12} /> {p.failed} failed
+                </span>
+            </Show>
+            <Show when={p.denied}>
+                <span class="tools-flag" data-tone="amber" title={`${plural(p.denied, "call")} declined`}>
+                    <Ban size={12} /> {p.denied} declined
+                </span>
+            </Show>
+        </>
+    );
+}
+
 /** On the row: what the language server found after the edit, at a glance. */
 function DiagnosticsChip(p: { report: DiagnosticReport }) {
     const c = () => diagnosticCounts(p.report);
@@ -1417,12 +1415,12 @@ function DiagnosticsChip(p: { report: DiagnosticReport }) {
         return `Language server: ${parts.join(", ")}`;
     };
     return (
-        <span class={`diag-chip ${c().errors ? "err" : c().warnings ? "" : "ok"}`} title={title()} data-find-skip>
+        <span class="diag-chip" role="img" aria-label={title()} title={title()} data-find-skip>
             <Show when={c().errors}>
-                <span><CircleX size={11} />{c().errors}</span>
+                <span class="err"><CircleX size={12} />{c().errors}</span>
             </Show>
             <Show when={c().warnings}>
-                <span><AlertTriangle size={11} />{c().warnings}</span>
+                <span class="warn"><AlertTriangle size={12} />{c().warnings}</span>
             </Show>
             <Show when={!c().errors && !c().warnings && c().fixed}>
                 <span><CircleCheck size={11} />{c().fixed} fixed</span>
@@ -1442,12 +1440,12 @@ function Diagnostics(p: { report: DiagnosticReport }) {
     };
     return (
         <Section label="Diagnostics" aside={<span class="diag-aside">{aside()}</span>}>
-            <Show when={items().length} fallback={<div class="detail-note">Earlier problems are fixed.</div>}>
+            <Show when={items().length} fallback={<div class="detail-note">No new problems.</div>}>
                 <ul class="diag-list">
                     <For each={items()}>
                         {(i) => (
                             <li class={`diag-item ${i.severity}`}>
-                                <span class="diag-icon">{i.severity === "error" ? <CircleX size={12} /> : <AlertTriangle size={12} />}</span>
+                                <span class="diag-icon" role="img" aria-label={i.severity}>{i.severity === "error" ? <CircleX size={12} /> : <AlertTriangle size={12} />}</span>
                                 <button class="diag-at mono" title={`Open ${i.path} at line ${i.line}`} onClick={() => void openInEditor(i.path, i.line, { col: i.col })}>
                                     {multi() ? `${i.path}:` : ""}{i.line}:{i.col}
                                 </button>

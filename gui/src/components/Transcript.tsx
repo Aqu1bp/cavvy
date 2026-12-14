@@ -1110,7 +1110,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
             await earlierArriving(p.handle);
             const ok = hiddenHere() >= PAGE || !p.handle.view.earlier || (await loadEarlier(p.handle, { count: PAGE }));
             setLoadingEarlier(false);
-            if (!ok && p.handle.view.earlier) return void toast("Couldn't load earlier turns.");
+            if (!ok && p.handle.view.earlier) return void toast("Couldn't load earlier turns.", "warn");
         }
         reading = capture();
         smoothScroll = false;
@@ -1526,7 +1526,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         });
     };
     const jump = (j: { role: FindAnchor["role"]; query: string }, turn: Turn | undefined) => {
-        if (!turn) return toast("That message isn't here any more.");
+        if (!turn) return toast("That message isn't here any more.", "warn");
         setAnchor({ turnId: turn.id, role: j.role });
         setFindQuery(j.query);
         openFind();
@@ -1696,7 +1696,7 @@ function LaterTurns(p: { count: number; fill: () => Promise<boolean | "moved">; 
         setBusy(true);
         const failed = () => {
             setBusy(false);
-            if (clicked) toast("Couldn't load later turns.");
+            if (clicked) toast("Couldn't load later turns.", "warn");
         };
         void p.fill().then(
             (ok) => {

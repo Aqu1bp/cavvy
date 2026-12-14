@@ -1,4 +1,5 @@
 import { createEffect, createSignal, ErrorBoundary as SolidErrorBoundary, on, Show, type JSX } from "solid-js";
+import { Problem } from "./Problem";
 import { copyText } from "../../lib/platform";
 import { reportProblem } from "../../lib/problems";
 import { rawRenderText, renderDetails } from "../../lib/render-error";
@@ -22,16 +23,20 @@ function RenderFallback(p: Omit<Props, "children"> & { error: unknown; reset: ()
         catch { setCopied("Couldn't copy"); }
     };
     return (
-        <div class={`render-error ${p.app ? "render-error-app" : ""}`} role="alert">
-            <p>{p.app ? "Couldn't render Cavvy. Reload to try again." : "Couldn't render this part."}</p>
-            <Show when={p.raw}><pre>{raw()}</pre></Show>
+        <Problem class={p.app ? "render-error-app" : "render-error"} title={p.app ? "Couldn't render Cavvy" : "Couldn't render this part"}>
+            <Show when={p.raw}>
+                <details>
+                    <summary>Original content</summary>
+                    <pre>{raw()}</pre>
+                </details>
+            </Show>
             <div class="render-error-actions">
-                <button class="ghost-btn" onClick={() => p.app ? location.reload() : p.reset()}>{p.app ? "Reload" : "Retry"}</button>
-                <button class="ghost-btn" onClick={() => void copy(details)}>Copy details</button>
-                <Show when={p.raw}><button class="ghost-btn" onClick={() => void copy(raw())}>Copy text</button></Show>
+                <button class="btn btn-sm" onClick={() => p.app ? location.reload() : p.reset()}>{p.app ? "Reload" : "Retry"}</button>
+                <button class="btn btn-sm btn-ghost" onClick={() => void copy(details)}>Copy details</button>
+                <Show when={p.raw}><button class="btn btn-sm btn-ghost" onClick={() => void copy(raw())}>Copy text</button></Show>
                 <span role="status">{copied()}</span>
             </div>
-        </div>
+        </Problem>
     );
 }
 

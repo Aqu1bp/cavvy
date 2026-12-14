@@ -322,6 +322,7 @@ textarea.input {
 
 .field-error {
     color: var(--red);
+    overflow-wrap: anywhere;
 }
 
 .field .input,
@@ -1401,6 +1402,43 @@ button.row:hover {
 .note-body {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.note.problem {
+    gap: calc(9 * var(--sp));
+    padding: calc(10 * var(--sp)) calc(12 * var(--sp));
+    text-align: left;
+    max-width: 100%;
+    min-width: 0;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.problem > .note-body {
+    color: var(--text-2);
+    white-space: pre-wrap;
+}
+
+.problem-title {
+    font-size: calc(13 * var(--sp));
+    font-weight: 600;
+    color: var(--text);
+    margin-bottom: calc(2 * var(--sp));
+}
+
+.problem > .note-body > .btn {
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    min-height: calc(26 * var(--sp));
+    height: auto;
+    margin: calc(8 * var(--sp)) 0 0;
+    white-space: normal;
+}
+
+.blank > .problem {
+    width: min(100%, calc(400 * var(--sp)));
+    overflow: auto;
 }
 
 .note .link-btn,

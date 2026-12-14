@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { toast, toasts, pauseToast, dismissToast, runToastAction, runToastChoice, rpc } from "../gui/src/state/app";
+import { toast, toasts, pauseToast, dismissToast, runToastAction, runToastChoice, rpc, showShortcuts, withdrawToast } from "../gui/src/state/app";
 import { archive, archivedWithWorktree, deleteSession, send, setArchived, settle } from "../gui/src/state/actions";
 import { archiveRequest, setArchiveRequest } from "../gui/src/state/ui";
-import { UNDO_DELETE_MS } from "../gui/src/lib/toasts";
+import { newestErrors, UNDO_DELETE_MS } from "../gui/src/lib/toasts";
 import { RpcError, type Credentials } from "../gui/src/lib/rpc";
 import { Socket } from "./helpers/gui-socket";
 
@@ -467,6 +467,14 @@ test("managed worktree archive waits for the dialog, while ordinary folders arch
     }
 });
 
+test("a failed worktree removal warns while an intentional Archive only stays informational", () => {
+    archivedWithWorktree("session", { archived: true, removed: false, worktree: "/repo/work", kept: "There are uncommitted changes." });
+    archivedWithWorktree("session", { archived: true, removed: false, kept: "you chose Archive only." });
+    expect(toasts.map((t) => t.level)).toEqual(["warn", "info"]);
+    expect(toasts[0]!.message).toContain("uncommitted changes");
+    expect(toasts[0]!.action?.label).toBe("Undo");
+});
+
 test("worktree removal Undo restores only the archive and remains available after failure", async () => {
     const calls: unknown[] = [];
     let offline = true;
@@ -487,6 +495,18 @@ test("worktree removal Undo restores only the archive and remains available afte
     } finally {
         call.mockRestore();
     }
+});
+
+test("a hidden repeat and a failed action both surface ahead of newer cards", async () => {
+    toast("Session archived", "info", { label: "Undo", run() { throw new Error("Offline"); } });
+    const id = toasts[0]!.id;
+    for (const message of ["Offline", "First", "Second", "Offline"]) toast(message, "error");
+    expect(newestErrors(toasts).map((t) => [t.message, t.count])).toEqual([["Offline", 2], ["Second", 1], ["First", 1]]);
+    await runToastAction(id);
+    expect(newestErrors(toasts)[0]).toMatchObject({ id, failedAction: "Undo", message: "Session archived: Offline" });
+    for (let i = 0; i < 17; i++) toast(`Another ${i}`, "error");
+    expect(toasts.some((t) => t.message === "First")).toBe(false);
+    expect(toasts.some((t) => t.message === "Offline")).toBe(true);
 });
 
 test("an error waits to be dismissed: no timer, hidden or not", () => {
@@ -595,4 +615,16 @@ test("a new error past the cap is kept even when it alone has no action", () => 
     expect(toasts).toHaveLength(20);
     expect(toasts[0]!.message).toBe("Error 1");
     expect(toasts.at(-1)!.message).toBe("Not connected");
+});
+
+test("opening Shortcuts clears its own queued warning and persistent error only", () => {
+    toast("First", "info", { label: "Undo", run() {} });
+    toast("Second", "info", { label: "Undo", run() {} });
+    toast("Unknown shortcut", "warn", showShortcuts);
+    toast("Invalid JSON", "error", showShortcuts);
+    toast("Other issue", "error", { label: "Show", run() {} });
+    withdrawToast(showShortcuts);
+    expect(toasts.map((t) => t.message)).toEqual(["First", "Second", "Other issue"]);
+    dismissToast(toasts[0]!.id);
+    expect(toasts.map((t) => t.message)).toEqual(["Second", "Other issue"]);
 });

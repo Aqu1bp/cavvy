@@ -2,10 +2,11 @@
 // setting is one row: what it is, what it does, its control, and a reset
 // when it's been changed.
 
+import { Problem } from "./ui/Problem";
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
 import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, X } from "lucide-solid";
 import { MODE_LABELS, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
-import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
+import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, showShortcuts, toast, withdrawToast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
 import { updateView } from "../lib/app-update";
@@ -595,7 +596,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
     createEffect(on(adding, (open) => !open && !p.pr.agentCli && setFailure(undefined), { defer: true }));
     const copyCommand = async (command: string) => {
         const copied = await copyText(command);
-        toast(copied ? `Copied ${command}` : "Couldn't copy the command", copied ? "success" : "info");
+        toast(copied ? `Copied ${command}` : "Couldn't copy the command", copied ? "success" : "warn");
     };
     const save = async () => {
         setBusy(true);
@@ -964,6 +965,7 @@ function KeySeq(p: { keys: string }) {
 }
 
 function Shortcuts() {
+    onMount(() => withdrawToast(showShortcuts));
     const [creating, setCreating] = createSignal(false);
     const path = () => keybindingsFile()?.path ?? "~/.cavvy/keybindings.json";
     const exists = () => keybindingsFile()?.text !== undefined;
@@ -982,22 +984,22 @@ function Shortcuts() {
     };
     const copyPath = async () => {
         if (await copyText(path())) toast("Path copied", "success");
+        else toast("Couldn't copy the path", "warn");
     };
     const rows = (context: string) => ACTIONS.filter((a) => a.context === context && keymap().keysOf.has(a.id));
     return (
         <>
             <Show when={issues().length}>
-                <div class="note keys-problems" data-tone="amber" role="alert">
-                    <AlertTriangle size={14} />
-                    <div class="note-body">
-                        <p class="keys-problems-title">
-                            {issues().length === 1 ? "1 problem" : `${issues().length} problems`} in your keybindings file. The rest of it still applies.
-                        </p>
-                        <ul>
-                            <For each={issues()}>{(i) => <li class={i.level}><span class="keys-level">{i.level === "error" ? "Error" : "Warning"}</span> {i.message}</li>}</For>
-                        </ul>
-                    </div>
-                </div>
+                <Problem class="keys-problems" warning={!issues().some((i) => i.level === "error")} title="Check keybindings.json">
+                    <ul>
+                        <For each={issues()}>{(i) => (
+                            <li class={i.level}>
+                                <span class="keys-level">{i.level === "error" ? "Error" : "Warning"}</span>
+                                <span>{i.message}</span>
+                            </li>
+                        )}</For>
+                    </ul>
+                </Problem>
             </Show>
             <For each={CONTEXTS}>
                 {(context) => (
@@ -1128,7 +1130,7 @@ function Updates() {
                     </Row>
                     <For each={[v().warn, v().problem].filter(Boolean)}>
                         {(w) => (
-                            <div class="set-item about-warning">
+                            <div class="set-item about-warning" role="status">
                                 <AlertTriangle size={14} />
                                 <span>{w}</span>
                             </div>

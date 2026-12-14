@@ -509,22 +509,30 @@
     display: flex;
     align-items: center;
     gap: calc(8 * var(--sp));
-    height: calc(30 * var(--sp));
-    padding: 0 calc(14 * var(--sp));
-    border-radius: var(--pill);
-    font-size: 0.857rem;
-    font-weight: 500;
-    white-space: nowrap;
+    width: max-content;
+    max-width: calc(100% - 24 * var(--sp));
+    max-height: 35%;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    padding: calc(7 * var(--sp)) calc(11 * var(--sp));
+    border-radius: var(--radius-m);
+    font-size: 0.9rem;
+    line-height: 1.4;
+    color: var(--text);
+    background: color-mix(in srgb, var(--warn) 10%, var(--sheet));
+    box-shadow: inset 0 0 0 1px var(--warn-line), var(--ctl-shadow);
+}
+
+.main > .banner :is(svg, .spinner, .link-btn) {
+    flex: none;
     color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 12%, var(--sheet));
-    box-shadow: 0 0 0 0.5px var(--line), var(--ctl-shadow);
 }
 
-.main > .banner + .banner {
-    top: calc(var(--bar-h) + 42 * var(--sp));
+.main > .banner .link-btn {
+    max-width: 40%;
+    white-space: normal;
+    text-align: right;
 }
-
-
 
 /* Dragging an edge: no easing behind the pointer. */
 body.resizing .win,

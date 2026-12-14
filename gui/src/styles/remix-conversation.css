@@ -383,62 +383,84 @@ span.tool-target {
 .errcard {
     display: flex;
     flex-direction: column;
-    gap: calc(6 * var(--sp));
-    margin: calc(6 * var(--sp)) 0;
-    padding: calc(16 * var(--sp));
-    border-radius: calc(14 * var(--sp));
-    background: var(--red-soft);
-    box-shadow: inset 0 0 0 1px var(--red-line);
+    gap: calc(4 * var(--sp));
+    margin: calc(2 * var(--sp)) 0;
+    padding: calc(10 * var(--sp)) calc(12 * var(--sp));
+    border-radius: var(--radius-md);
+    background: var(--danger-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 22%, transparent);
+    color: var(--text-2);
+    font-size: calc(13 * var(--sp));
+    line-height: 1.5;
+    overflow-wrap: anywhere;
 }
 
 .errcard-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: calc(8 * var(--sp));
-    color: var(--ec-mark, var(--red));
-    font-size: calc(12.5 * var(--sp));
-    font-weight: 600;
+    color: var(--red);
+}
+
+.errcard-head > svg {
+    flex: none;
+    margin-top: calc(2 * var(--sp));
 }
 
 .errcard-what {
-    font-size: calc(15 * var(--sp));
+    flex: 1;
+    min-width: 0;
+    color: var(--text);
     font-weight: 600;
-    letter-spacing: -0.01em;
+    white-space: pre-wrap;
 }
 
-.errcard-detail {
+.errcard-head .copy-btn.btn {
+    height: calc(26 * var(--sp));
+    margin: calc(-3 * var(--sp)) calc(-6 * var(--sp)) calc(-3 * var(--sp)) 0;
+    padding: 0 calc(6 * var(--sp));
+    font-size: calc(12 * var(--sp));
     color: var(--text-2);
-    font-size: calc(13.5 * var(--sp));
-    line-height: 1.55;
+    border-radius: var(--radius-s);
+}
+
+.errcard > :not(.errcard-head) {
+    margin-left: calc(24 * var(--sp));
+    white-space: pre-wrap;
 }
 
 .errcard-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: calc(6 * var(--sp));
-    margin-top: calc(8 * var(--sp));
+    margin-top: calc(4 * var(--sp));
 }
 
-/* A plan's limit isn't an error of the turn's: a quiet line, with what there is to do about it (another account, the
-   wait to call off) under it. No card, and clear of the reply's actions above it. */
-.errcard.errcard-limit {
-    /* Its mark in the colour of things that wait on you; the words as the reply's own. */
-    --ec-mark: var(--amber);
-    margin: calc(10 * var(--sp)) 0 0;
-    padding: 0;
+.errcard-actions .btn {
+    max-width: 100%;
+    height: auto;
+    min-height: calc(26 * var(--sp));
+    white-space: normal;
+}
+
+.errcard-limit {
+    background: var(--warn-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 22%, transparent);
+}
+
+.errcard-limit .errcard-head {
+    color: var(--amber);
+}
+
+/* A later turn already explained this stop. */
+.errcard-limit[data-retried] {
     background: none;
     box-shadow: none;
+    padding-inline: 0;
 }
 
-/* An earlier one, said again since: greyed, it's the latest that counts. */
-.errcard.errcard-limit[data-retried] {
-    --ec-mark: var(--text-3);
-}
-
-.errcard-limit[data-retried] .errcard-what {
+.errcard-limit[data-retried] :is(.errcard-head, .errcard-what) {
     color: var(--text-2);
-}
-
-.errcard-limit .errcard-what {
     font-weight: 500;
 }
 
@@ -456,6 +478,18 @@ span.tool-target {
     flex: 1;
     height: 1px;
     background: var(--line);
+}
+
+.end-note:not(.end-aborted) .stopped-label {
+    padding: calc(4 * var(--sp)) calc(9 * var(--sp));
+    border-radius: var(--radius-s);
+    color: var(--amber);
+    background: var(--warn-soft);
+}
+
+.end-note.end-error .stopped-label {
+    color: var(--red);
+    background: var(--danger-soft);
 }
 
 .stopped-label {
@@ -708,6 +742,14 @@ span.tool-target {
     color: var(--amber);
 }
 
+.tools-flag[data-tone="red"] {
+    color: var(--red);
+}
+
+.tools-head:has(.tools-flag[data-tone]) {
+    flex-wrap: wrap;
+}
+
 .tool-target-plain {
     color: var(--text-2);
     font-size: calc(13 * var(--sp));
@@ -723,8 +765,8 @@ span.tool-target {
     color: var(--text-3);
 }
 
-.tool-flag[data-tone="red"] {
-    color: var(--red);
+.tool-flag[data-tone="amber"] {
+    color: var(--amber);
     font-weight: 500;
 }
 
@@ -1101,12 +1143,30 @@ pre.cmd-out {
 
 .notice-pill {
     margin-left: 0;
-    height: calc(24 * var(--sp));
-    padding: 0 calc(9 * var(--sp)) 0 calc(8 * var(--sp));
+    min-height: calc(26 * var(--sp));
+    padding: calc(4 * var(--sp)) calc(9 * var(--sp));
+    line-height: 1.45;
+    box-shadow: inset 0 0 0 1px var(--amber-line);
     background: var(--amber-soft);
     color: var(--amber);
     font-size: calc(12.5 * var(--sp));
     font-weight: 500;
+}
+
+.notice-pill > svg {
+    flex: none;
+}
+
+.notice-pill[role="button"] {
+    cursor: pointer;
+}
+
+.nw .notice-detail {
+    padding-left: calc(10 * var(--sp));
+    margin-left: calc(15 * var(--sp));
+    border-color: var(--amber-line);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }
 
 .notice-pill .chev {
@@ -1134,38 +1194,6 @@ pre.cmd-out {
     color: var(--text-2);
     font-size: calc(13 * var(--sp));
     line-height: 1.55;
-}
-
-/* The base's error card, a size tighter. */
-.errcard {
-    gap: calc(4 * var(--sp));
-    margin: calc(2 * var(--sp)) 0;
-    padding: calc(12 * var(--sp)) calc(14 * var(--sp));
-    border-radius: calc(10 * var(--sp));
-}
-
-.errcard-head {
-    font-size: calc(13 * var(--sp));
-}
-
-.errcard-what {
-    color: var(--text);
-    font-size: calc(14 * var(--sp));
-}
-
-.errcard-detail {
-    font-size: calc(13 * var(--sp));
-}
-
-.errcard-actions {
-    margin-top: calc(6 * var(--sp));
-}
-
-.errcard-actions .copy-btn.btn {
-    height: calc(26 * var(--sp));
-    padding: 0 calc(8 * var(--sp));
-    font-size: calc(12 * var(--sp));
-    border-radius: var(--radius-s);
 }
 
 /* ---------- rules ---------- */
@@ -1544,11 +1572,29 @@ pre.cmd-out {
 
 .dock-warn {
     display: flex;
-    align-items: center;
-    gap: calc(6 * var(--sp));
-    color: var(--red);
+    align-items: flex-start;
+    gap: calc(8 * var(--sp));
+    padding: calc(7 * var(--sp)) calc(9 * var(--sp));
+    border-radius: var(--radius-m);
+    color: var(--text);
+    background: var(--amber-soft);
     font-size: calc(13 * var(--sp));
-    font-weight: 500;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.dock-warn svg {
+    flex: none;
+    margin-top: calc(2 * var(--sp));
+    color: var(--amber);
+}
+
+.dock[data-danger] .dock-warn {
+    background: var(--red-soft);
+}
+
+.dock[data-danger] .dock-warn svg {
+    color: var(--red);
 }
 
 .dock-code {

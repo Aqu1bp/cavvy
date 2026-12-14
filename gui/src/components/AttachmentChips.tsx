@@ -1,5 +1,5 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
-import { ArrowDown, FileX, File as FileIcon, Image as ImageIcon, MessageSquareText, Type, X } from "lucide-solid";
+import { ArrowDown, CircleAlert, FileX, File as FileIcon, Image as ImageIcon, MessageSquareText, Type, X } from "lucide-solid";
 import { extensionOf, formatSize, previewNow, previewOf, type Attachment, type ImageAttachment } from "../lib/attachments";
 import { plural } from "../lib/format";
 import { setViewedImage } from "../state/ui";
@@ -143,7 +143,7 @@ export function AttachmentChips(p: { items: Attachment[]; readsPdf: boolean; blo
                 {(t) => (t().from === "side-chat" ? <div class="att-preview prose"><Markdown text={t().text} class="small" /></div> : <pre class="att-preview" tabIndex={0}>{t().text.length > 100_000 ? `${t().text.slice(0, 100_000)}\n… (${plural(t().lines, "line")} in all)` : t().text}</pre>)}
             </Show>
             <Show when={p.blocked}>
-                <p class="atts-note">{p.blocked}</p>
+                <p class="atts-note" role="alert"><CircleAlert size={14} aria-hidden="true" />{p.blocked}</p>
             </Show>
         </div>
     );

@@ -5,6 +5,7 @@ import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { createStore } from "../../gui/node_modules/solid-js/store/dist/store.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import * as errorText from "../../gui/src/lib/error-text";
+import { newestErrors } from "../../gui/src/lib/toasts";
 import { coversComposer, windowLayout, type WindowLayout } from "../../gui/src/lib/layout";
 
 const read = (file: string) => readFileSync(new URL(`../../gui/src/components/${file}.tsx`, import.meta.url), "utf8");
@@ -46,8 +47,8 @@ const roomy = {
 
 /** ErrorCards.tsx loaded once: its places share which of them shows. */
 function cardsModule(s: ReturnType<typeof store>, settings: () => string | undefined = () => undefined, shellLayout: () => WindowLayout = () => windowLayout(roomy), dialogOpen: () => boolean = () => false) {
-    const ToastItem = component(strip(read("Toasts")), "ToastItem", { ...s.deps, X: icon });
-    const ErrorCards = component(strip(read("ErrorCards")), "ErrorCards", { ...s.deps, ...errorText, settingsTab: settings, shellLayout, coversComposer, dialogOpen, ToastItem, renderer: { ...solid, ...renderer, Portal: inPlace }, CircleAlert: icon, Copy: icon, X: icon });
+    const ToastItem = component(strip(read("Toasts")), "ToastItem", { ...s.deps, X: icon, AlertTriangle: () => node("warning") });
+    const ErrorCards = component(strip(read("ErrorCards")), "ErrorCards", { ...s.deps, ...errorText, newestErrors, settingsTab: settings, shellLayout, coversComposer, dialogOpen, ToastItem, renderer: { ...solid, ...renderer, Portal: inPlace }, CircleAlert: icon, Copy: icon, X: icon, ChevronDown: icon });
     return (place: string) => mountWith(ErrorCards, place);
 }
 
@@ -103,6 +104,40 @@ test("two cards at most, newest first, then how many more", () => {
     } finally {
         cards.dispose();
     }
+});
+
+test("older errors can be read and acted on without dismissing newer ones", () => {
+    const s = store();
+    const id = s.add("First failure", "error", { action: { label: "Retry", run() {} } });
+    s.add("Second failure");
+    s.add("Third failure");
+    const cards = mount("composer", s);
+    try {
+        expect(button(cards.root, "Retry")).toBeUndefined();
+        const more = button(cards.root, "Show 1 more error")!;
+        more.props.onClick();
+        expect(cards.cards()).toHaveLength(3);
+        expect(more.props["aria-expanded"]).toBe(true);
+        button(cards.root, "Retry")!.props.onClick();
+        expect(s.calls.ran).toEqual([[id, 0]]);
+        button(cards.root, "Hide older errors")!.props.onClick();
+        expect(cards.cards()).toHaveLength(2);
+        expect(s.calls.dismissed).toEqual([]);
+    } finally { cards.dispose(); }
+});
+
+test("a failed Undo names what failed, retains the reason and copies both", async () => {
+    const s = store();
+    s.add("Session deleted: Not connected", "error", { failedAction: "Undo", action: { label: "Undo", run() {} } });
+    s.add("Unknown command /oops", "warn");
+    const cards = mount("composer", s);
+    try {
+        expect(text(byClass(cards.root, "error-card-title")[0]!)).toBe("Undo failed");
+        expect(text(byClass(cards.root, "error-card-detail")[0]!)).toBe("Session deleted: Not connected");
+        await button(cards.root, "Copy error")!.props.onClick();
+        expect(s.calls.copied).toEqual(["Undo failed\nSession deleted: Not connected"]);
+        expect(all(byClass(cards.root, "toast")[0]!).some((n) => n.tag === "warning")).toBe(true);
+    } finally { cards.dispose(); }
 });
 
 test("a repeat bumps the count and nudges the card again each time, instead of stacking", () => {

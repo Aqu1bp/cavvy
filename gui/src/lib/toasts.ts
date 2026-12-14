@@ -21,10 +21,18 @@ export interface Toast {
     level: "info" | "warn" | "error" | "success";
     message: string;
     count: number;
+    /** A repeated error or a newly failed action comes to the front without changing its id. */
+    raised?: number;
+    failedAction?: string;
     action?: ToastAction;
     /** Extra choices for a saved file; the primary action keeps existing queue semantics. */
     additionalActions?: ToastAction[];
     running?: boolean;
+}
+
+/** Newest first, independent of the order of timed notifications and their pending actions. */
+export function newestErrors(items: readonly Toast[]): Toast[] {
+    return items.filter((t) => t.level === "error").sort((a, b) => (b.raised ?? b.id) - (a.raised ?? a.id));
 }
 
 export function repeatedToast(toasts: readonly Toast[], message: string, level: Toast["level"], action?: ToastAction): Toast | undefined {

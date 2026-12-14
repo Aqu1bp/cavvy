@@ -340,33 +340,14 @@
 }
 
 /* Paragraphs here are lines of a card, not prose: no margins of their own. */
-:where(.rv-error p, .rv-comment p, .rv .blank-title, .rv-wt-list .blank-title, .rv-picker-none, .rv-wt-foot, .commit-none) {
+:where(.rv-comment p, .rv .blank-title, .rv-wt-list .blank-title, .rv-picker-none, .rv-wt-foot, .commit-none) {
     margin: 0;
 }
 
 .rv-error {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: calc(6 * var(--sp));
     margin: auto;
-    padding: calc(24 * var(--sp)) calc(24 * var(--sp)) 12vh;
-    color: var(--red);
-    text-align: center;
-}
-
-.rv-error-title {
-    margin-top: calc(4 * var(--sp));
-    color: var(--text);
-    font-size: calc(14 * var(--sp));
-    font-weight: 500;
-}
-
-.rv-error-detail {
-    margin-bottom: calc(8 * var(--sp));
-    color: var(--text-3);
-    font-size: calc(12 * var(--sp));
-    overflow-wrap: anywhere;
+    padding: calc(16 * var(--sp));
+    width: min(100%, calc(432 * var(--sp)));
 }
 
 /* ---------- the diff's rows, as the reader draws them ---------- */
@@ -992,6 +973,14 @@
 .commit-branch-row .input {
     flex: 1;
     min-width: 0;
+}
+
+.commit-failure,
+.commit-branch .problem,
+.commit-draft + .problem {
+    max-height: calc(160 * var(--sp));
+    overflow: auto;
+    margin-top: calc(6 * var(--sp));
 }
 
 /* What git said, as it said it. */

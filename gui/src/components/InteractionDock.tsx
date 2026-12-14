@@ -199,7 +199,7 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
     });
     const Choice = (c: { o: PermissionInteraction["options"][number]; key: number }) => (
         <button
-            class={`btn ${c.o.id === "yes" ? "btn-primary" : c.o.id === "no" ? "btn-danger" : ""}`}
+            class={`btn ${c.o.id === "yes" ? (p.it.dangerous ? "btn-danger" : "btn-primary") : ""}`}
             disabled={busy()}
             title={c.o.label.replaceAll("`", "")}
             onClick={() => void (c.o.id === "no" ? deny() : answer(c.o.id))}
@@ -256,8 +256,8 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
                 </p>
             </Show>
             <Show when={p.it.dangerous}>
-                <p class="dock-warn selectable">
-                    <AlertTriangle size={13} /> {p.it.reason ?? "This action looks potentially destructive."}
+                <p class="dock-warn selectable" role="alert">
+                    <AlertTriangle size={15} aria-hidden="true" /> {p.it.reason || "This action may be destructive."}
                 </p>
             </Show>
             <Show when={p.it.command !== undefined}>

@@ -92,7 +92,17 @@
 }
 
 .crow-trust .crow-line {
-    padding-right: calc(8 * var(--sp));
+    padding: calc(5 * var(--sp)) calc(8 * var(--sp)) calc(5 * var(--sp)) calc(12 * var(--sp));
+    background: var(--amber-soft);
+}
+
+.crow-trust .crow-icon {
+    color: var(--amber);
+}
+
+.crow-trust .crow-text {
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .crow-more {
@@ -320,6 +330,10 @@
 }
 
 .att[data-refused] {
+    height: auto;
+    min-height: calc(44 * var(--sp));
+    max-width: 100%;
+    padding-block: calc(6 * var(--sp));
     background: var(--red-soft);
     box-shadow: inset 0 0 0 1px var(--red-line);
 }
@@ -331,6 +345,8 @@
 
 .att[data-refused] .att-meta {
     color: var(--red);
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .att-x,
@@ -372,9 +388,20 @@
 }
 
 .atts-note {
-    padding: calc(6 * var(--sp)) calc(2 * var(--sp)) 0;
+    display: flex;
+    align-items: baseline;
+    gap: calc(6 * var(--sp));
+    padding: calc(7 * var(--sp)) calc(2 * var(--sp)) 0;
+    color: var(--text);
+    font-size: calc(12.5 * var(--sp));
+    line-height: 1.45;
+}
+
+.atts-note svg {
+    flex: none;
+    align-self: flex-start;
+    margin-top: calc(2 * var(--sp));
     color: var(--red);
-    font-size: calc(12 * var(--sp));
 }
 
 /* ---------- trays above the card ---------- */

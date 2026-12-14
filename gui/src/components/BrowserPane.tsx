@@ -2,6 +2,7 @@
 // (src/browser); the page arrives as frames drawn on a canvas, and clicks, keys and scrolls on the canvas go back to
 // it. A person using the page takes the tab from the agent (until they hand it back). The page is sized to the pane.
 
+import { Problem } from "./ui/Problem";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
@@ -586,9 +587,11 @@ function Pane(p: { handle: SessionHandle }) {
                         <Show when={status() === "starting" && !state()?.onMac}>
                             <Spinner size={16} class="blank-spinner" />
                         </Show>
-                        <p class="blank-title">{state()?.onMac ? "This page is open on your Mac." : status() === "unavailable" ? "No browser to run" : status() === "starting" ? "Starting the browser…" : status() === "crashed" ? "The browser stopped" : "No page open"}</p>
-                        <Show when={!state()?.onMac && (status() === "unavailable" || status() === "crashed") && state()?.error}>
-                            {(error) => <p class="br-fix selectable">{error()}</p>}
+                        <Show
+                            when={!state()?.onMac && (status() === "unavailable" || status() === "crashed")}
+                            fallback={<p class="blank-title">{state()?.onMac ? "This page is open on your Mac." : status() === "starting" ? "Starting the browser…" : "No page open"}</p>}
+                        >
+                            <Problem title={status() === "crashed" ? "The browser stopped" : "No browser to run"}>{state()?.error}</Problem>
                         </Show>
                     </div>
                 </Show>

@@ -400,6 +400,10 @@
     opacity: 0.3;
 }
 
+.br-view > .blank {
+    min-height: 0;
+}
+
 .br-fix {
     margin: calc(-4 * var(--sp)) 0 0;
     color: var(--text-3);

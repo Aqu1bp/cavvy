@@ -58,13 +58,13 @@ function windowWord(w: string): string {
 }
 
 /**
- * A limit, in a few words: stopping the turn, "Second is out of its 5-hour limit until 3:40 PM"; on credits, "Using
+ * A limit, in a few words: stopping the turn, "Second reached its 5-hour limit · Resets 3:40 PM"; on credits, "Using
  * credits until 3:40 PM"; reached, "5-hour limit reached".
  */
 export function limitTitle(l: NoticeLimit, level: NoticeBlock["level"], now: number, timeSaid = false): string {
-    const until = !timeSaid && l.resetsAt !== undefined && l.resetsAt > now ? ` until ${untilLabel(l.resetsAt, now)}` : "";
-    if (level === "error") return `${l.name} is out of its ${l.window ? `${windowWord(l.window)} ` : "usage "}limit${until}`;
-    if (l.credits) return `Using credits${until}`;
+    const reset = !timeSaid && l.resetsAt !== undefined && l.resetsAt > now ? untilLabel(l.resetsAt, now) : "";
+    if (level === "error") return `${l.name} reached its ${l.window ? windowWord(l.window) : "usage"} limit${reset ? ` · Resets ${reset}` : ""}`;
+    if (l.credits) return `Using credits${reset ? ` until ${reset}` : ""}`;
     return `${l.window ? `${l.window} limit` : "Usage limit"} reached`;
 }
 
@@ -72,19 +72,24 @@ export function limitTitle(l: NoticeLimit, level: NoticeBlock["level"], now: num
 export function warnParts(b: NoticeBlock, now: number): { title: string; body?: string } {
     if (b.limit) return { title: limitTitle(b.limit, "warn", now) };
     if (b.title) return { title: b.title, ...(b.text.trim() ? { body: b.text } : {}) };
-    return { title: b.text };
+    return { title: b.text.trim() || "Warning" };
 }
 
-/** Where a CLI's or Cavvy's error names who stopped: "Claude Code stopped: API Error: 500 …". */
-const STOPPED = /^([^\n:]{3,60}?(?:stopped|failed|error)):\s+([\s\S]+)$/i;
+/** Keep the provider and its short error label together, before any details. */
+const ERROR_HEADING = /^([^\n]{0,60}?(?:stopped|failed|error|request rejected|invalid request)):\s+([\s\S]+)$/i;
 
 /** An error's card: one short sentence, and what was said with it (in monospace: a CLI's raw words). */
 /** `timeSaid`: a limit's card says when it resets under its title, so the title doesn't. */
 export function errorParts(b: NoticeBlock, now: number, timeSaid = false): { title: string; body?: string } {
     if (b.limit) return { title: limitTitle(b.limit, "error", now, timeSaid) };
     if (b.title) return { title: b.title, ...(b.text.trim() ? { body: b.text } : {}) };
-    const m = STOPPED.exec(b.text.trim());
-    return m ? { title: m[1]!, body: m[2]! } : { title: b.text };
+    const message = b.text.trim();
+    const m = ERROR_HEADING.exec(message);
+    if (m) return { title: m[1]!, body: m[2]! };
+    // Provider messages often have a short prefix followed by a multiline diagnostic.
+    const br = message.indexOf("\n");
+    if (br > 0 && br < 100) return { title: message.slice(0, br), body: message.slice(br + 1) };
+    return { title: message || "The reply failed" };
 }
 
 /** A notice's text as runs of plain text and `code` (each odd one is code). */

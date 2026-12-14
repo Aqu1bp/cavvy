@@ -18,7 +18,6 @@ import "./styles/home.css";
 import "./styles/toasts.css";
 import "./styles/settings.css";
 import "./styles/project-scripts.css";
-import "./styles/usage.css";
 import "./styles/runs.css";
 import "./styles/transcript.css";
 import "./styles/composer.css";

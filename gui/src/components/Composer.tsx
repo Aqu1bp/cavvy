@@ -526,7 +526,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         focus: () => ta?.focus(),
     };
     const submit = async (opposite = false) => {
-        if (connFor(onId()) !== "open") return toast("Not sent: not connected");
+        if (connFor(onId()) !== "open") return toast("Message not sent. Connection lost.", "warn");
         const t = text();
         if (!canSend() || sending()) return;
         // The card that's up takes what's in the box as its answer, not the agent.

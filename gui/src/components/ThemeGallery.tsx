@@ -3,7 +3,7 @@
 // an agent for a new one.
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
-import { Check, Plus, TriangleAlert } from "lucide-solid";
+import { Check, CircleAlert, Plus } from "lucide-solid";
 import { BUILTINS } from "../../../src/themes/builtin";
 import { lookFor, onlyScheme, STAGE, type Look, type Scheme, type Theme } from "../../../src/themes/format";
 import { alignOnStart, gridOf, layerAnimation, restPose, sceneFrames, transformOf } from "../lib/theme-motion";
@@ -181,15 +181,12 @@ function Tile(p: { id?: string; name: string; theme?: Theme; problem?: string; o
         <div class={`tile ${p.problem ? "tile-broken" : ""}`} data-id={p.id} data-selected={on() ? "" : undefined} data-tip={p.problem} onPointerEnter={() => setHover(true)} onPointerLeave={() => setHover(false)}>
             {/* A broken one can't be picked but can be reached, by pointer and keyboard alike, to read what's wrong. */}
             <button class="tile-main" role="radio" aria-checked={on()} aria-disabled={p.problem ? true : undefined} onClick={() => !p.problem && applyTheme(p.id)}>
-                <Art look={shown()?.look} scheme={shown()?.scheme ?? chosenScheme()} moving={hover() && prefs.themeMotion} />
+                <Show when={p.problem} fallback={<Art look={shown()?.look} scheme={shown()?.scheme ?? chosenScheme()} moving={hover() && prefs.themeMotion} />}>
+                    {(reason) => <span class="tile-art tile-error"><CircleAlert size={14} /><span>{reason()}</span></span>}
+                </Show>
                 <span class="tile-foot">
                     <span class="tile-name">{p.name}</span>
-                    <Show when={p.problem} fallback={<Show when={only()}><span class="tag">{only() === "dark" ? "Dark only" : "Light only"}</span></Show>}>
-                        <span class="tag" data-tone="red">
-                            <TriangleAlert size={10} />
-                            Has an error
-                        </span>
-                    </Show>
+                    <Show when={!p.problem && only()}><span class="tag">{only() === "dark" ? "Dark only" : "Light only"}</span></Show>
                     <Show when={on()}>
                         <Check size={14} class="tile-check" />
                     </Show>
