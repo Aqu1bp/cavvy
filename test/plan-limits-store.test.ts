@@ -13,7 +13,7 @@ const { saveAgentConfig, removeAgentConfig } = await import("../src/providers/re
 const { addAccount } = await import("../src/providers/accounts");
 const { Engine } = await import("../src/server/engine");
 const { paths } = await import("../src/config/paths");
-const { loadPlanLimits } = await import("../src/server/limits-store");
+const { loadPlanLimits, savePlanLimits } = await import("../src/server/limits-store");
 const { codexPlan } = await import("../src/backends/codex");
 
 const FAKE_KEYS = ["FAKE_ACCOUNT", "FAKE_RATE_LIMITS", "FAKE_LOG", "FAKE_PLAN", "FAKE_LOGGED_IN"];
@@ -106,6 +106,9 @@ test("whether turns go on using credits (#434) is saved as a flag, and nothing e
     expect(claude!.credits).toBeUndefined();
     expect(claude!.windows[0]!.credits).toBeUndefined();
     expect(JSON.stringify(claude)).not.toContain("917");
+    savePlanLimits([{ ...codex!, creditBalance: { amount: "917", at: 1 } }]);
+    expect(readFileSync(paths.planLimits(), "utf8")).not.toMatch(/creditBalance|917/);
+    expect(loadPlanLimits()[0]?.credits).toBe(true);
 });
 
 test("a window kept from an earlier report is saved with when that was; an older file's have the plan's time", () => {

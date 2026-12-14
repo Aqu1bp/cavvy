@@ -106,6 +106,23 @@ test("plan usage short of a limit leaves the words to the context (the rail's fo
     }
 });
 
+test("Using credits appears beside context only for the affected account, until reset", () => {
+    const m = mount({ plan: 100, credits: true });
+    try {
+        const status = () => all(m.root).find(n => n.props.role === "status");
+        expect(text(status()!)).toBe("Using credits");
+        expect(status()!.props["data-tone"]).toBe("amber");
+        expect(text(m.trigger())).toBe("25% context");
+        m.setState({ ...m.state(), accounts: { cli: "work" } });
+        expect(status()).toBeUndefined();
+        m.setState({ ...m.state(), accounts: { cli: "default" } });
+        expect(text(status()!)).toBe("Using credits");
+        m.setLimits({ [planLimitKey("cli")]: { provider: "cli", at: timestamp, credits: true, windows: [{ label: "5-hour", usedPercent: 100, resetsAt: timestamp - 1 }] } });
+        expect(status()).toBeUndefined();
+        expect(text(m.trigger())).toBe("25% context");
+    } finally { m.dispose(); }
+});
+
 test("the words are the context; their tone follows the context alone", () => {
     const m = mount({ plan: 80 });
     try {

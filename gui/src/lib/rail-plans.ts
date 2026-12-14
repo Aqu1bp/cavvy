@@ -140,7 +140,7 @@ export function railFoot(o: {
     return plans.map(({ info, accountId, account, limits }): RailPlan => {
         // As every surface names it (planTitle): the account's name in it when there are several.
         const name = planTitle(info, accountId).title;
-        const meter = meterOf(limits, o.now);
+        const meter = limits?.windows.length || limits?.reached ? meterOf(limits, o.now) : undefined;
         const head = account?.email ? `${name} (${account.email})` : name;
         if (!limits || !meter) return { provider: info.id, accountId, name, tone: "normal", reached: false, line: "Usage shows after a turn", brief: "Usage shows after a turn", stale: false, detail: `${head}\nNo usage reported yet: it shows after your first turn.`, windows: [] };
         // The window nearest its limit is the one that matters now; one that has reset since the report says nothing.
@@ -153,7 +153,7 @@ export function railFoot(o: {
         // Only some models' limit reached (Fable's): the plan's others go on, so it's said, amber, not as the plan's.
         // Models' limits reached (Fable's): said whether or not the plan's own is reached too.
         const partly = scopedSummary(meter.partly, short);
-        const brief = meter.reached ? `Reached${meter.usingCredits ? " · using credits" : ""}${lifts ? `, resets ${lifts}` : ""}`
+        const brief = meter.reached ? `Reached${lifts ? `, resets ${lifts}` : ""}`
             : partly ? partly
             : top ? `${top.pct}% of the ${windowWords(top.label)} limit`
             : `Reset since ${reported}`;
@@ -188,6 +188,5 @@ export function scopedSummary(reached: readonly Pick<MeterWindow, "scope" | "res
     const names = [...new Set(reached.map((w) => scopeName(w.scope!)))];
     const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]!;
     const resets = [...new Set(reached.map((w) => short(w.resets)))];
-    const credits = reached.every((w) => w.credits === true);
-    return `${list} limit${names.length > 1 ? "s" : ""} reached${credits ? " · using credits" : ""}${resets.length === 1 && resets[0] ? `, resets ${resets[0]}` : ""}`;
+    return `${list} limit${names.length > 1 ? "s" : ""} reached${resets.length === 1 && resets[0] ? `, resets ${resets[0]}` : ""}`;
 }
