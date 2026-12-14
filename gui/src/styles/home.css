@@ -122,21 +122,6 @@
     display: contents;
 }
 
-.home-connect {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-start;
-    gap: calc(6 * var(--sp));
-    padding: calc(8 * var(--sp)) calc(12 * var(--sp)) calc(10 * var(--sp)) calc(16 * var(--sp));
-    border-top: 0;
-    margin-top: calc(-6 * var(--sp));
-}
-
-.home-connect .btn {
-    height: calc(28 * var(--sp));
-    padding: 0 calc(10 * var(--sp));
-}
-
 .home-cli-title {
     font-size: calc(13 * var(--sp));
     font-weight: 600;

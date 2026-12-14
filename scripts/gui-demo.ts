@@ -8,6 +8,7 @@
 //   bun run gui:demo --update fail   the same, with a build that fails
 //   bun run gui:demo --update release            a downloaded app a release behind, from a stand-in release on 127.0.0.1
 //   bun run gui:demo --update release-tampered   the same, with a zip that isn't the one signed
+//   bun run gui:demo --onboarding --fake-codex    first run, stand-in installed but not connected
 //   bun run gui:demo --fake-claude   Claude Code on, as a stand-in that echoes its environment (FAKE_ECHO_ENV)
 //   bun run gui:demo --fake-codex    Codex on, as a stand-in (test/fixtures/fake-codex.ts); both flags together work too
 //
@@ -69,7 +70,8 @@ for (const [id, name] of Object.entries(fakes)) {
     writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${resolve(import.meta.dir, "..", "test", "fixtures", `fake-${name}.ts`)}" "$@"\n`, { mode: 0o755 });
     agents[id] = { path: bin };
 }
-writeFileSync(join(home, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock (demo)", baseUrl: mock.url, requiresKey: false, modelEffortLevels: { "mock-opus": ["low", "medium", "high", "xhigh", "max"] } }], ...(Object.keys(agents).length ? { agents } : {}) }, null, 2));
+const onboarding = args.includes("--onboarding");
+if (!onboarding) writeFileSync(join(home, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock (demo)", baseUrl: mock.url, requiresKey: false, modelEffortLevels: { "mock-opus": ["low", "medium", "high", "xhigh", "max"] } }], ...(Object.keys(agents).length ? { agents } : {}) }, null, 2));
 // Sign-ins to try ("signin gh", "signin aws", "signin gcloud", "signin docker", "signin fly: fly auth login"): a pretend
 // CLI stands in for each, so nothing of this machine's own is signed in or out. A waiting one finishes by itself.
 const acme = fakeSignInCli(root);
@@ -80,7 +82,7 @@ const signIns = [
     pretend("gcloud", "Google Cloud", "paste"),
     pretend("docker", "Docker Hub", "typed"),
 ];
-writeFileSync(join(home, "settings.json"), JSON.stringify({ model: "mock:mock-opus", smallModel: "mock:mock-haiku", signIns }, null, 2));
+writeFileSync(join(home, "settings.json"), JSON.stringify({ ...(!onboarding && { model: "mock:mock-opus", smallModel: "mock:mock-haiku" }), signIns }, null, 2));
 // A few skills for the / and $ menus ("use the release-notes skill" has the model load one).
 const demoSkills: Record<string, string> = {
     "release-notes": "---\ndescription: Write release notes from the commits since the last tag\n---\nRead `git log` since the last tag and group the changes into Added, Changed and Fixed.",
@@ -96,6 +98,7 @@ const repo = resolve(import.meta.dir, "..");
 const port = arg("--port") ?? "4600";
 const env: Record<string, string> = { ...(process.env as Record<string, string>), CAVVY_HOME: home, CAVVY_NO_KEYCHAIN: "1", ACME_HOME: acme.home, PATH: [fakeBin, acme.bin, process.env.PATH].filter(Boolean).join(":") };
 // The stand-in's own folder, not this machine's ~/.codex (its sessions, its sign-in).
+if (onboarding) env.HOME = resolve(root);
 if (fakes.codex) mkdirSync((env.CODEX_HOME = join(root, "codex-home")), { recursive: true });
 const demoRelease = arg("--update")?.startsWith("release") ? createDemoRelease(root, arg("--update") === "release-tampered") : undefined;
 if (demoRelease) Object.assign(env, demoRelease.env);
@@ -103,7 +106,7 @@ else if (args.includes("--update")) Object.assign(env, createDemoUpdate(root, ho
 if (arg("--token")) env.CAVVY_GUI_TOKEN = arg("--token")!;
 const extra = arg("--dev-origin") ? ["--dev-origin", arg("--dev-origin")!] : [];
 const proc = Bun.spawn(["bun", "--no-env-file", `--config=${join(repo, "bunfig.toml")}`, join(repo, "src/index.ts"), "serve", "--port", port, ...extra], {
-    cwd: project,
+    cwd: onboarding ? resolve(root) : project,
     env,
     stdout: "inherit",
     stderr: "inherit",

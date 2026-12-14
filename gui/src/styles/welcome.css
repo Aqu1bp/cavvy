@@ -1,0 +1,118 @@
+.welcome {
+    gap: calc(16 * var(--sp));
+}
+.welcome h1 {
+    font-size: calc(25 * var(--sp));
+    letter-spacing: -0.035em;
+    font-weight: 600;
+    line-height: 1.2;
+}
+.welcome > p {
+    margin: calc(-9 * var(--sp)) 0 0;
+    color: var(--text-2);
+    line-height: 1.5;
+}
+.welcome-actions,
+.welcome-row,
+.welcome-progress,
+.welcome-progress span {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(12 * var(--sp));
+}
+.welcome-progress,
+.welcome-actions .link-btn,
+.welcome-name span,
+.welcome-error {
+    color: var(--text-2);
+    font-size: calc(12 * var(--sp));
+    font-weight: 400;
+}
+.welcome-progress span {
+    gap: calc(5 * var(--sp));
+}
+.welcome-progress span[aria-current],
+.welcome-actions .link-btn:hover {
+    color: var(--text);
+    font-weight: 500;
+}
+.welcome-progress svg {
+    color: var(--green);
+}
+.welcome-list > * + * {
+    border-top: 1px solid var(--line);
+}
+.welcome-row {
+    width: 100%;
+    padding: calc(12 * var(--sp)) calc(16 * var(--sp));
+    text-align: left;
+    font-size: calc(13 * var(--sp));
+}
+button.welcome-row:hover {
+    background: var(--fill-1);
+}
+button.welcome-row:first-child {
+    border-radius: var(--r-card) var(--r-card) 0 0;
+}
+button.welcome-row:last-child {
+    border-radius: 0 0 var(--r-card) var(--r-card);
+}
+.welcome-row > svg {
+    flex: none;
+    width: calc(22 * var(--sp));
+}
+.welcome-row > svg:last-child {
+    color: var(--text-2);
+}
+.welcome-name {
+    flex: 1;
+    font-weight: 550;
+}
+.welcome-name span {
+    display: block;
+    margin-top: calc(2 * var(--sp));
+}
+.welcome-error {
+    color: var(--red);
+    overflow-wrap: anywhere;
+}
+.welcome-list .welcome-error {
+    padding: 0 calc(16 * var(--sp)) calc(12 * var(--sp));
+}
+.welcome-error .btn {
+    margin-left: calc(8 * var(--sp));
+}
+.welcome-key {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: calc(12 * var(--sp));
+    padding: calc(16 * var(--sp));
+}
+.welcome-key .link-btn {
+    justify-self: start;
+}
+.welcome-progress b {
+    display: grid;
+    place-items: center;
+    width: calc(19 * var(--sp));
+    height: calc(19 * var(--sp));
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    font-size: calc(11 * var(--sp));
+    font-weight: 500;
+}
+.welcome-progress [aria-current] b {
+    background: var(--ink);
+    color: var(--sheet);
+}
+.welcome-ready {
+    display: flex;
+    gap: calc(5 * var(--sp));
+    align-items: center;
+    color: var(--green);
+    font-size: calc(12 * var(--sp));
+}
+.welcome .welcome-list > :only-child {
+    border-radius: var(--r-card);
+}
