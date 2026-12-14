@@ -1489,6 +1489,8 @@ export interface ProviderInfo {
         path?: string;
         /** The CLI's own sign-in command, for when it isn't signed in. */
         signIn: string;
+        /** Cavvy can run that sign-in itself and show it in the window (providers.signIn); the others' is in a terminal. */
+        signInHere?: true;
         install: string;
         /** Settings can install it, in a terminal (CliInfo.installCommand). */
         installable?: boolean;
@@ -1506,6 +1508,30 @@ export interface ProviderInfo {
         /** Its named instances (src/providers/instances.ts), each a provider of its own in the model picker. */
         instances?: AgentInstanceInfo[];
     };
+}
+
+/** What a window shows of a CLI's sign-in: a sign-in card's steps, without what a session adds. */
+export type CliSignInView = Omit<SignInInteraction, "kind" | "id" | "toolId" | "machine">;
+
+/** A CLI's sign-in started from a window (providers.signIn). */
+export interface CliSignIn {
+    provider: string;
+    /** How it stands now; left out as it ends. */
+    view?: CliSignInView;
+    /** in: signed in, and turned on. later: the user put it off. stopped: no window was left to show it. */
+    end?: "in" | "later" | "stopped";
+    /** It's signed in, but couldn't be turned on: why. */
+    error?: string;
+}
+
+/** A folder the user has worked in with Claude Code or Codex in a terminal, offered as a first project. */
+export interface SuggestedProject {
+    path: string;
+    name: string;
+    /** When it was last used there. */
+    at: number;
+    /** The CLIs whose history has it. */
+    from: string[];
 }
 
 /** A named instance of an agent CLI: "Claude Code · OpenRouter". */
@@ -2571,6 +2597,8 @@ export type ServerEvent =
     /** `after`: after what's typed in the composer (a steer handed back), not before it. */
     | { type: "draft"; sessionId: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; after?: true }
     | { type: "models.changed" }
+    /** A CLI's sign-in started with providers.signIn, to the windows that asked: how it stands (`view`), or how it ended. */
+    | ({ type: "providers.signIn" } & CliSignIn)
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
     /** An agent CLI reported where the user's plan stands. */
@@ -3092,6 +3120,19 @@ export interface Methods {
     "providers.removeKey": { params: { provider: string }; result: { reset: ModelSettingName[] } };
     /** Turn on an agent CLI provider after checking (with the CLI) that it's installed and signed in. */
     "providers.connectCli": { params: { provider: string }; result: { description: string; warning?: string; model?: string } };
+    /**
+     * Signs an agent CLI in on this machine, with its own sign-in, and turns it on: Cavvy runs the command and this
+     * window is sent how it stands (the `providers.signIn` event) until it ends, at once when it's signed in already.
+     * Refused ("unsupported") for a CLI whose sign-in Cavvy can't run itself.
+     */
+    "providers.signIn": { params: { provider: string }; result: null };
+    /** A step the user took in one: starting over, putting it off, or the code its page gave. */
+    "providers.signInAct": { params: { provider: string; action: SignInAction }; result: null };
+    /**
+     * Installs an agent CLI on this machine with its own installer, in the background: providers.list says while it
+     * runs (`installing`) and why it failed (`installError`). One that failed before is tried again.
+     */
+    "providers.install": { params: { provider: string }; result: { installed: boolean } };
     /** Set all of an agent CLI's environment variables (those left out are removed). It has to be turned on. */
     "providers.setEnv": { params: { provider: string; vars: AgentEnvVar[] }; result: null };
     /** Add a named instance of an agent CLI (`base`: claude-code, codex, …); its models are listed with its setup. */
@@ -3104,6 +3145,8 @@ export interface Methods {
     /** Import one into a Cavvy session (or open the one that already holds it). */
     "cliSessions.import": { params: { cwd: string; source: string; id: string }; result: SessionSnapshot };
     "projects.recent": { params: Record<string, never>; result: ProjectInfo[] };
+    /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */
+    "projects.suggested": { params: Record<string, never>; result: SuggestedProject[] };
     "projects.inspect": { params: { path: string }; result: ProjectInfo };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };
     /** `git worktree add -b`, with the repository's hooks off. */

@@ -2,13 +2,15 @@
 // machine, the project, its folder and branch or worktree) and the sessions from this project's
 // terminal to carry on here; a card to trust the folder when its settings run commands. The cards
 // are centred in the column; the composer is at its foot, where a session has it.
+//
+// On the user's own computer with no model yet, or no project, setting up takes their place (Setup.tsx).
 
-import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { Check, ChevronDown, FolderOpen, KeyRound, ShieldQuestion } from "lucide-solid";
-import type { ProviderInfo } from "@shared/protocol";
-import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, trustRequest } from "../state/app";
-import { chooseProject, connectCli, homeJumped, openProject, trustAndContinue } from "../state/actions";
-import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab } from "../state/ui";
+import { createEffect, createResource, createSignal, For, onCleanup, Show, type Component } from "solid-js";
+import { Dynamic } from "solid-js/web";
+import { Check, ChevronDown, FolderOpen, ShieldQuestion } from "lucide-solid";
+import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, setupUi, trustRequest } from "../state/app";
+import { chooseProject, homeJumped, openProject, trustAndContinue } from "../state/actions";
+import { homeHeld, requestComposerFocus, setHomeHeld, setSetupOpen, setupOpen } from "../state/ui";
 import { ago, basename, tildify } from "../lib/format";
 import { isElectron, isWindowShown, machine } from "../lib/platform";
 import { now } from "../lib/clock";
@@ -16,7 +18,6 @@ import { CliSessions } from "./CliSessions";
 import { forgetInspected, inspect, inspectedBefore } from "../state/home-ahead";
 import { Composer } from "./Composer";
 import { Menu } from "./ui/Menu";
-import { ProviderIcon } from "./ui/ProviderIcon";
 import { WorktreePicker } from "./WorktreePicker";
 import { ErrorCards } from "./ErrorCards";
 import { motionMs } from "./LiveLine";
@@ -47,7 +48,6 @@ function typeInComposer(root: HTMLElement | undefined, text: string) {
 }
 
 /** A plan's own name, short enough for the row of ways in: "Claude subscription" → "Claude". */
-const planName = (p: ProviderInfo) => (p.agentCli?.plan ?? p.name).replace(/\s+(subscription|plan|account)$/i, "");
 
 /** At most this long (ms) Home's first paint waits for what it shows: a folder with no answer yet is shown as it is. */
 const HOLD_MS = 400;
@@ -83,13 +83,25 @@ export function Home() {
     // HOLD_MS has passed: its first paint is then the final one. Before, each answer moved the message box (layout
     // shift 0.011 at about 100 ms).
     // Only as the window opens on it: Home come to later (a session shown first) is drawn at once.
+    // Setting up, on the user's own computer (a window on a server, or Home on one, has that machine's models and
+    // folders): the ways to connect a model while there's none, and (as they say: setupOpen) until the user goes on
+    // from them; then, with no folder to start in, the folders to open.
+    const own = () => homeOn() === undefined && !machine;
+    const setup = (): "models" | "project" | undefined => (!own() ? undefined : setupOpen() || noModel() ? "models" : app.projectsLoaded && !app.homeCwd ? "project" : undefined);
+    /** Its screen, fetched when first needed. */
+    const [SetupView, setSetupView] = createSignal<Component<{ mode: "models" | "project"; onModels: () => void; instant?: boolean }>>();
+    createEffect(() => {
+        if (setup() && !SetupView()) void setupUi().then((m) => setSetupView(() => m.default), reportError);
+    });
     if (homeHeld() && performance.now() > OPENING_MS) setHomeHeld(false);
     if (homeHeld()) {
         const done = () => setHomeHeld(false);
         const cap = setTimeout(done, HOLD_MS);
         onCleanup(() => clearTimeout(cap));
         createEffect(() => {
-            if (app.conn === "open" && app.hello && app.modelsLoaded && app.homeCwd && !inspected.loading) done();
+            if (app.conn !== "open" || !app.hello || !app.modelsLoaded) return;
+            // With no folder there's nothing more to wait for once the projects have answered; setting up waits for its screen.
+            if (setup() ? SetupView() : app.homeCwd ? !inspected.loading : app.projectsLoaded) done();
         });
     }
     // No folder (none chosen yet, or none on the machine Home came back to): what the last one was isn't this one's.
@@ -112,11 +124,8 @@ export function Home() {
         if (modeFrom && modeFrom[0] === now[0] && modeFrom[1] !== now[1]) void refetch();
         modeFrom = now;
     });
-    // Claude Code / Codex on this computer that aren't turned on yet: the user's own plan, one click away.
-    const clis = () => (homeOn() !== undefined ? [] : app.providers.filter((p) => p.agentCli?.installed && !p.configured));
     // Another machine's has its sessions' models (one is open here).
     const modelMissing = () => homeOn() === undefined && noModel();
-    const [connecting, setConnecting] = createSignal<string>();
     const needsTrust = () => info()?.needsTrust ?? [];
     const askTrust = () => Boolean(info()?.askTrust);
     // Only the edits' checks wait on it, so it's asked in a row at the top of the message box, not a card; and only once
@@ -130,11 +139,13 @@ export function Home() {
 
     // The cards are centred in the column above the composer. When what's in them changes after Home is up (the
     // terminal sessions arrive, a card comes or goes), they glide to their new place rather than jump.
-    let stack: HTMLDivElement | undefined;
-    let scroller: HTMLDivElement | undefined;
-    onMount(() => {
-        if (!stack || !scroller || typeof ResizeObserver === "undefined") return;
-        const el = stack;
+    // (Its elements come and go with setting up: watched from when they're there.)
+    const [stack, setStack] = createSignal<HTMLDivElement>();
+    const [scroller, setScroller] = createSignal<HTMLDivElement>();
+    createEffect(() => {
+        const el = stack();
+        const box = scroller();
+        if (!el || !box || typeof ResizeObserver === "undefined") return;
         let last: number | undefined;
         const ro = new ResizeObserver((entries) => {
             const top = el.getBoundingClientRect().top;
@@ -146,7 +157,7 @@ export function Home() {
             last = top;
         });
         ro.observe(el);
-        ro.observe(scroller);
+        ro.observe(box);
         onCleanup(() => ro.disconnect());
     });
 
@@ -171,24 +182,28 @@ export function Home() {
     // one machine, once the window knows.
     const showWhere = () => Boolean(isElectron || machine || app.hello?.servers);
     const [where, setWhere] = createSignal<HTMLSpanElement>();
-    /** Takes it away again: undefined until it's shown; called at once if this screen went first. */
-    let unmountWhere: (() => void) | undefined;
-    let whereShown = false;
-    let left = false;
-    createEffect(() => {
-        const el = where();
-        if (whereShown || !el || !showWhere()) return;
-        whereShown = true;
-        void serversUi().then((m) => {
-            const off = m.mountWhere(el);
-            if (left) off();
-            else unmountWhere = off;
-        }, reportError);
-    });
-    onCleanup(() => {
-        left = true;
-        unmountWhere?.();
-    });
+    // The ways to connect a model, in a window on a server with none (this computer's own are Setup.tsx's).
+    const [connect, setConnect] = createSignal<HTMLDivElement>();
+    // What the servers code draws (Servers.tsx) is put into its place each time the card is drawn (setting up takes the
+    // card away and gives it back), and taken away with it; at once, if the place went before the code arrived.
+    const mounted = (place: () => HTMLElement | undefined, part: "mountWhere" | "mountConnect") =>
+        createEffect(() => {
+            const el = place();
+            if (!el) return;
+            let off: (() => void) | undefined;
+            let left = false;
+            void serversUi().then((m) => {
+                const unmount = m[part](el);
+                if (left) unmount();
+                else off = unmount;
+            }, reportError);
+            onCleanup(() => {
+                left = true;
+                off?.();
+            });
+        });
+    mounted(() => (!setup() && showWhere() ? where() : undefined), "mountWhere");
+    mounted(() => (modelMissing() ? connect() : undefined), "mountConnect");
 
     /** Under the composer, at its far end: the composer's prefixes. */
     const hints = (
@@ -231,108 +246,95 @@ export function Home() {
 
     return (
         <div class="home" classList={{ instant, "home-jumped": homeJumped(), "home-held": homeHeld() }}>
-            <div class="home-scroll" ref={scroller}>
-                <div class="home-stack" ref={stack}>
-                    <section class="home-card card-surface card" aria-label="New session">
-                        <h1 class="home-title">{!app.homeCwd ? "Choose a project to start" : modelMissing() ? "Connect a model to start" : "What should we work on?"}</h1>
-                        {/* No model yet: the ways to connect one. A plan the user already has (Claude Code, Codex…) is one
-                            click; a key is in Settings. */}
-                        <Show when={modelMissing()}>
-                            <div class="home-connect" role="group" aria-label="Connect a model">
-                                <For each={clis()}>
-                                    {(pr) => (
-                                        <button class="btn btn-sm" title={`Use your ${pr.agentCli!.plan}`} disabled={connecting() === pr.id} onClick={async () => {
-                                            setConnecting(pr.id);
-                                            await connectCli(pr);
-                                            setConnecting(undefined);
-                                        }}>
-                                            <ProviderIcon id={pr.id} name={pr.name} size={14} />
-                                            {planName(pr)}
-                                        </button>
-                                    )}
-                                </For>
-                                <button class="btn btn-sm" title="Anthropic, OpenAI, Gemini and more" onClick={() => setSettingsTab("providers")}>
-                                    <KeyRound size={14} />
-                                    API key
-                                </button>
-                            </div>
-                        </Show>
-                        {/* Where it runs, and the servers to add or pick (components/Servers.tsx puts it here). */}
-                        <Show when={showWhere()}>
-                            <div class="home-row">
-                                <span class="home-label">Runs on</span>
-                                <span class="home-at" ref={setWhere} />
-                            </div>
-                        </Show>
-                        <div class="home-row">
-                            <span class="home-label">Project</span>
-                            <button class="select home-select" title={app.homeCwd ? "Choose another folder" : undefined} aria-haspopup="menu" aria-expanded={pickerOpen()} onClick={togglePicker}>
-                                <span class="select-value">{app.homeCwd ? basename(app.homeCwd) : "Choose a project"}</span>
-                                <ChevronDown size={13} class="select-caret" />
-                            </button>
-                        </div>
-                        <Show when={app.homeCwd}>
-                            {(cwd) => (
+            <Show
+                when={!setup()}
+                fallback={<Dynamic component={SetupView()} mode={setup() ?? "project"} onModels={() => setSetupOpen(false)} instant={instant} />}
+            >
+                <div class="home-scroll" ref={setScroller}>
+                    <div class="home-stack" ref={setStack}>
+                        <section class="home-card card-surface card" aria-label="New session">
+                            <h1 class="home-title">{!app.homeCwd ? "Choose a project to start" : modelMissing() ? "Connect a model to start" : "What should we work on?"}</h1>
+                            {/* A window on a server with no model: the ways to connect one there (Servers.tsx mountConnect). */}
+                            <Show when={modelMissing()}>
+                                <div class="home-connect" role="group" aria-label="Connect a model" ref={setConnect} />
+                            </Show>
+                            {/* Where it runs, and the servers to add or pick (components/Servers.tsx puts it here). */}
+                            <Show when={showWhere()}>
                                 <div class="home-row">
-                                    <span class="home-label">Folder</span>
-                                    {/* Cut in the middle, so the folder's own name stays. */}
-                                    <span class="home-value home-path mono" title={cwd()}>
-                                        <span class="home-path-dir">{tildify(cwd(), app.hello?.homeDir).slice(0, tildify(cwd(), app.hello?.homeDir).length - basename(cwd()).length)}</span>
-                                        <span class="home-path-name">{basename(cwd())}</span>
-                                    </span>
+                                    <span class="home-label">Runs on</span>
+                                    <span class="home-at" ref={setWhere} />
                                 </div>
-                            )}
-                        </Show>
-                        {/* Worktrees are made on the window's own machine. */}
-                        <Show when={app.homeCwd && info()?.git}>
+                            </Show>
                             <div class="home-row">
-                                <span class="home-label">Branch</span>
-                                <WorktreePicker cwd={app.homeCwd!} branch={info()?.branch} />
-                            </div>
-                        </Show>
-                        {/* This computer's terminal sessions in the folder, to carry on here. */}
-                        <Show when={app.homeCwd && homeOn() === undefined ? app.homeCwd : undefined} keyed>
-                            {(cwd) => <CliSessions cwd={cwd} />}
-                        </Show>
-                    </section>
-
-                    {/* A folder whose settings run commands: asked before the first message. */}
-                    <Show when={needsTrust().length}>
-                        <section class="home-card card-surface card home-trust" role="group" aria-label="Trust this folder">
-                            <h2 class="home-cli-title">Do you trust this folder?</h2>
-                            <p class="home-trust-text">
-                                {basename(app.homeCwd ?? "")} has settings (
-                                <For each={needsTrust()}>{(f, i) => <>{i() ? ", " : ""}<code>{f}</code></>}</For>
-                                ) that can run commands on {(homeOn() ?? machine) || "this computer"}.
-                            </p>
-                            <div class="home-trust-actions">
-                                <button class="btn btn-primary" onClick={async () => { await trustAndContinue(app.homeCwd!, true); void refetch(); void refreshProjects(); }}>
-                                    Trust this folder
-                                </button>
-                                <button class="btn" onClick={async () => { await trustAndContinue(app.homeCwd!, false); void refetch(); }}>
-                                    Open without them
+                                <span class="home-label">Project</span>
+                                <button class="select home-select" title={app.homeCwd ? "Choose another folder" : undefined} aria-haspopup="menu" aria-expanded={pickerOpen()} onClick={togglePicker}>
+                                    <span class="select-value">{app.homeCwd ? basename(app.homeCwd) : "Choose a project"}</span>
+                                    <ChevronDown size={13} class="select-caret" />
                                 </button>
                             </div>
+                            <Show when={app.homeCwd}>
+                                {(cwd) => (
+                                    <div class="home-row">
+                                        <span class="home-label">Folder</span>
+                                        {/* Cut in the middle, so the folder's own name stays. */}
+                                        <span class="home-value home-path mono" title={cwd()}>
+                                            <span class="home-path-dir">{tildify(cwd(), app.hello?.homeDir).slice(0, tildify(cwd(), app.hello?.homeDir).length - basename(cwd()).length)}</span>
+                                            <span class="home-path-name">{basename(cwd())}</span>
+                                        </span>
+                                    </div>
+                                )}
+                            </Show>
+                            {/* Worktrees are made on the window's own machine. */}
+                            <Show when={app.homeCwd && info()?.git}>
+                                <div class="home-row">
+                                    <span class="home-label">Branch</span>
+                                    <WorktreePicker cwd={app.homeCwd!} branch={info()?.branch} />
+                                </div>
+                            </Show>
+                            {/* This computer's terminal sessions in the folder, to carry on here. */}
+                            <Show when={app.homeCwd && homeOn() === undefined ? app.homeCwd : undefined} keyed>
+                                {(cwd) => <CliSessions cwd={cwd} />}
+                            </Show>
                         </section>
-                    </Show>
 
-                </div>
-            </div>
+                        {/* A folder whose settings run commands: asked before the first message. */}
+                        <Show when={needsTrust().length}>
+                            <section class="home-card card-surface card home-trust" role="group" aria-label="Trust this folder">
+                                <h2 class="home-cli-title">Do you trust this folder?</h2>
+                                <p class="home-trust-text">
+                                    {basename(app.homeCwd ?? "")} has settings (
+                                    <For each={needsTrust()}>{(f, i) => <>{i() ? ", " : ""}<code>{f}</code></>}</For>
+                                    ) that can run commands on {(homeOn() ?? machine) || "this computer"}.
+                                </p>
+                                <div class="home-trust-actions">
+                                    <button class="btn btn-primary" onClick={async () => { await trustAndContinue(app.homeCwd!, true); void refetch(); void refreshProjects(); }}>
+                                        Trust this folder
+                                    </button>
+                                    <button class="btn" onClick={async () => { await trustAndContinue(app.homeCwd!, false); void refetch(); }}>
+                                        Open without them
+                                    </button>
+                                </div>
+                            </section>
+                        </Show>
 
-            <div class="composer-wrap composer-wrap-home">
-                <div class="composer-col" ref={(el) => (composer = el)}>
-                    <ErrorCards place="home" />
-                    <Composer
-                        variant="home"
-                        autofocus
-                        lead={askHere() ? trustRow : undefined}
-                        under={hints}
-                        onText={(t) => setTyped(Boolean(t))}
-                        compare={homeOn() !== undefined ? { available: false, why: "Not on another machine yet." } : info()?.git ? { available: true } : { available: false, why: app.homeCwd ? "Needs a Git repository." : "Choose a project folder first." }}
-                        placeholder={!app.homeCwd ? "Choose a project folder to start" : "Describe a task or ask a question"}
-                    />
+                    </div>
                 </div>
-            </div>
+
+                <div class="composer-wrap composer-wrap-home">
+                    <div class="composer-col" ref={(el) => (composer = el)}>
+                        <ErrorCards place="home" />
+                        <Composer
+                            variant="home"
+                            autofocus
+                            lead={askHere() ? trustRow : undefined}
+                            under={hints}
+                            onText={(t) => setTyped(Boolean(t))}
+                            compare={homeOn() !== undefined ? { available: false, why: "Not on another machine yet." } : info()?.git ? { available: true } : { available: false, why: app.homeCwd ? "Needs a Git repository." : "Choose a project folder first." }}
+                            placeholder={!app.homeCwd ? "Choose a project folder to start" : "Describe a task or ask a question"}
+                        />
+                    </div>
+                </div>
+            </Show>
 
             <Menu label="Recent projects" open={pickerOpen()} anchor={pickerAnchor} onClose={() => setPickerOpen(false)} width={336} align="end" class="menu menu-wide">
                 <div class="menu-label">Recent projects</div>

@@ -4,6 +4,8 @@ A Claude plan (Pro, Max, Team, Enterprise) or a ChatGPT plan can be used through
 
 ## Setup
 
+In the desktop app, the first new session does all of this for you: it installs the CLI, signs it in and turns it on ([Setting up](desktop.md#setting-up)). By hand:
+
 1. Install [Claude Code](https://code.claude.com/docs/en/setup) or the [Codex CLI](https://developers.openai.com/codex/cli), and sign in there: `claude auth login`, or `codex login`. That's Anthropic's or OpenAI's own sign-in.
 2. In Cavvy, `/login claude-code` or `/login codex` (`cavvy auth add claude-code` from a shell, or **Use my Claude subscription** / **Use my ChatGPT plan** in the desktop app's Settings → Providers). This asks the CLI whether it's signed in (`claude auth status`; Codex's `account/read`) and turns it on. On first run with nothing set up, Cavvy offers each agent CLI it finds installed.
 3. Pick a model in `/model`: `claude-code:default`, `claude-code:sonnet`, `codex:gpt-6.1-sol`, …. The list comes from the CLI.

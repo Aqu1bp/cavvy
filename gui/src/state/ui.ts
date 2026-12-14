@@ -12,6 +12,11 @@ export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "
 
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
 export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | undefined>();
+/**
+ * Home shows the ways to connect a model (components/Setup.tsx) in place of its card: from when this computer is
+ * found with none until the user goes on, so connecting the first doesn't take the screen away from the second.
+ */
+export const [setupOpen, setSetupOpen] = createSignal(false);
 /** "Add account…" in the model picker: the CLI provider whose new-account form Settings → Providers opens. */
 export const [addAccountFor, setAddAccountFor] = createSignal<string | undefined>();
 export const [rewindOpen, setRewindOpen] = createSignal(false);
