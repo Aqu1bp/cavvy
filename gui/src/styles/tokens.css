@@ -34,6 +34,7 @@
     --font: var(--font-ui);
     --mono: var(--font-mono);
     --font-scale: 1;
+    --frame-icon: 18px;
     /* A pixel at Settings → Appearance → Text size: 1px at 14,
        more or less with the text (prefs-core.ts sets --font-scale, which also
        sizes 1rem, base.css). Sizes that sit with text are calc(N * var(--sp)):

@@ -39,6 +39,7 @@
 .side-top .hb {
     width: 28px;
     height: 28px;
+    color: var(--text);
 }
 
 /* The app's mark, where there are no traffic lights. */
@@ -74,13 +75,6 @@
     transition: background 0.1s;
     /* Its width decides whether the shortcut shows (below). */
     container-type: inline-size;
-}
-
-.nav-row > svg {
-    flex: none;
-    width: calc(16 * var(--sp));
-    height: calc(16 * var(--sp));
-    color: var(--text-2);
 }
 
 .nav-row-label {

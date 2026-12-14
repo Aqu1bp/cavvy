@@ -108,8 +108,7 @@
 }
 
 .home-select > svg:first-child {
-    flex: none;
-    color: var(--text-3);
+    color: var(--text-2);
 }
 
 /* On its way to another machine: dimmed until it's there. */

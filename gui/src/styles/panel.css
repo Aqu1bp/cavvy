@@ -13,7 +13,7 @@
     flex: none;
     height: var(--header-h);
     padding: 0 calc(8 * var(--sp));
-    box-shadow: inset 0 -1px var(--line-strong);
+    border-bottom: 1px solid var(--line);
 }
 
 [data-inspmode="float"] .inspector-head {
@@ -54,7 +54,7 @@
     align-items: center;
     width: calc(144 * var(--sp));
     min-width: calc(27 * var(--sp));
-    height: calc(32 * var(--sp));
+    height: calc(28 * var(--sp));
     color: var(--text-2);
     border-radius: var(--radius-m);
 }
@@ -68,6 +68,7 @@
     flex: none;
     max-width: 100%;
     background: var(--fill-2);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
     color: var(--text);
 }
 
@@ -82,8 +83,6 @@
     width: 100%;
     height: 100%;
     padding: 0 calc(27 * var(--sp)) 0 calc(10 * var(--sp));
-    font-size: calc(12.5 * var(--sp));
-    font-weight: 500;
     text-align: left;
     outline-offset: -3px;
 }
@@ -107,7 +106,7 @@
     width: calc(20 * var(--sp));
     height: calc(20 * var(--sp));
     border-radius: var(--radius-s);
-    color: var(--text-3);
+    color: var(--text-2);
 }
 
 .panel-tab:not(.selected, :hover, :focus-within) .tab-close {
@@ -158,8 +157,8 @@
     align-items: center;
     justify-content: center;
     flex: none;
-    width: calc(32 * var(--sp));
-    height: calc(32 * var(--sp));
+    width: calc(28 * var(--sp));
+    height: calc(28 * var(--sp));
     border-radius: var(--radius-s);
     color: var(--text);
     transition: background 0.12s, color 0.12s;

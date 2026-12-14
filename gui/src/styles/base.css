@@ -652,37 +652,87 @@ select:focus-visible {
    width="N", and is N × --sp wide. :where() keeps these the weakest rules, so
    a rule that sizes an icon itself wins. The buttons on the window's top line
    (the rail's top row, the title bar's) keep theirs, with the traffic lights. */
-:where(svg[width="8"]:not(.side-top *, .header .icon-btn *)) { width: calc(8 * var(--sp)); height: calc(8 * var(--sp)); }
-:where(svg[width="9"]:not(.side-top *, .header .icon-btn *)) { width: calc(9 * var(--sp)); height: calc(9 * var(--sp)); }
-:where(svg[width="10"]:not(.side-top *, .header .icon-btn *)) { width: calc(10 * var(--sp)); height: calc(10 * var(--sp)); }
-:where(svg[width="11"]:not(.side-top *, .header .icon-btn *)) { width: calc(11 * var(--sp)); height: calc(11 * var(--sp)); }
-:where(svg[width="12"]:not(.side-top *, .header .icon-btn *)) { width: calc(12 * var(--sp)); height: calc(12 * var(--sp)); }
-:where(svg[width="13"]:not(.side-top *, .header .icon-btn *)) { width: calc(13 * var(--sp)); height: calc(13 * var(--sp)); }
-:where(svg[width="14"]:not(.side-top *, .header .icon-btn *)) { width: calc(14 * var(--sp)); height: calc(14 * var(--sp)); }
-:where(svg[width="15"]:not(.side-top *, .header .icon-btn *)) { width: calc(15 * var(--sp)); height: calc(15 * var(--sp)); }
-:where(svg[width="16"]:not(.side-top *, .header .icon-btn *)) { width: calc(16 * var(--sp)); height: calc(16 * var(--sp)); }
-:where(svg[width="17"]:not(.side-top *, .header .icon-btn *)) { width: calc(17 * var(--sp)); height: calc(17 * var(--sp)); }
-:where(svg[width="18"]:not(.side-top *, .header .icon-btn *)) { width: calc(18 * var(--sp)); height: calc(18 * var(--sp)); }
-:where(svg[width="19"]:not(.side-top *, .header .icon-btn *)) { width: calc(19 * var(--sp)); height: calc(19 * var(--sp)); }
-:where(svg[width="20"]:not(.side-top *, .header .icon-btn *)) { width: calc(20 * var(--sp)); height: calc(20 * var(--sp)); }
-:where(svg[width="21"]:not(.side-top *, .header .icon-btn *)) { width: calc(21 * var(--sp)); height: calc(21 * var(--sp)); }
-:where(svg[width="22"]:not(.side-top *, .header .icon-btn *)) { width: calc(22 * var(--sp)); height: calc(22 * var(--sp)); }
-:where(svg[width="23"]:not(.side-top *, .header .icon-btn *)) { width: calc(23 * var(--sp)); height: calc(23 * var(--sp)); }
-:where(svg[width="24"]:not(.side-top *, .header .icon-btn *)) { width: calc(24 * var(--sp)); height: calc(24 * var(--sp)); }
-:where(svg[width="26"]:not(.side-top *, .header .icon-btn *)) { width: calc(26 * var(--sp)); height: calc(26 * var(--sp)); }
-:where(svg[width="28"]:not(.side-top *, .header .icon-btn *)) { width: calc(28 * var(--sp)); height: calc(28 * var(--sp)); }
-:where(svg[width="32"]:not(.side-top *, .header .icon-btn *)) { width: calc(32 * var(--sp)); height: calc(32 * var(--sp)); }
-:where(svg[width="36"]:not(.side-top *, .header .icon-btn *)) { width: calc(36 * var(--sp)); height: calc(36 * var(--sp)); }
-:where(svg[width="44"]:not(.side-top *, .header .icon-btn *)) { width: calc(44 * var(--sp)); height: calc(44 * var(--sp)); }
-:where(svg[width="48"]:not(.side-top *, .header .icon-btn *)) { width: calc(48 * var(--sp)); height: calc(48 * var(--sp)); }
+.side-top svg,
+.header .icon-btn svg,
+.insp-lead .icon-btn svg {
+    --sp: 1px;
+}
 
-/* Icons: a lighter stroke than the library's default (2) reads calmer at UI sizes, and sits with the text's weight. */
+:where(svg[width="8"]) { width: calc(8 * var(--sp)); height: calc(8 * var(--sp)); }
+:where(svg[width="9"]) { width: calc(9 * var(--sp)); height: calc(9 * var(--sp)); }
+:where(svg[width="10"]) { width: calc(10 * var(--sp)); height: calc(10 * var(--sp)); }
+:where(svg[width="11"]) { width: calc(11 * var(--sp)); height: calc(11 * var(--sp)); }
+:where(svg[width="12"]) { width: calc(12 * var(--sp)); height: calc(12 * var(--sp)); }
+:where(svg[width="13"]) { width: calc(13 * var(--sp)); height: calc(13 * var(--sp)); }
+:where(svg[width="14"]) { width: calc(14 * var(--sp)); height: calc(14 * var(--sp)); }
+:where(svg[width="15"]) { width: calc(15 * var(--sp)); height: calc(15 * var(--sp)); }
+:where(svg[width="16"]) { width: calc(16 * var(--sp)); height: calc(16 * var(--sp)); }
+:where(svg[width="17"]) { width: calc(17 * var(--sp)); height: calc(17 * var(--sp)); }
+:where(svg[width="18"]) { width: calc(18 * var(--sp)); height: calc(18 * var(--sp)); }
+:where(svg[width="19"]) { width: calc(19 * var(--sp)); height: calc(19 * var(--sp)); }
+:where(svg[width="20"]) { width: calc(20 * var(--sp)); height: calc(20 * var(--sp)); }
+:where(svg[width="21"]) { width: calc(21 * var(--sp)); height: calc(21 * var(--sp)); }
+:where(svg[width="22"]) { width: calc(22 * var(--sp)); height: calc(22 * var(--sp)); }
+:where(svg[width="23"]) { width: calc(23 * var(--sp)); height: calc(23 * var(--sp)); }
+:where(svg[width="24"]) { width: calc(24 * var(--sp)); height: calc(24 * var(--sp)); }
+:where(svg[width="26"]) { width: calc(26 * var(--sp)); height: calc(26 * var(--sp)); }
+:where(svg[width="28"]) { width: calc(28 * var(--sp)); height: calc(28 * var(--sp)); }
+:where(svg[width="32"]) { width: calc(32 * var(--sp)); height: calc(32 * var(--sp)); }
+:where(svg[width="36"]) { width: calc(36 * var(--sp)); height: calc(36 * var(--sp)); }
+:where(svg[width="44"]) { width: calc(44 * var(--sp)); height: calc(44 * var(--sp)); }
+:where(svg[width="48"]) { width: calc(48 * var(--sp)); height: calc(48 * var(--sp)); }
+
+/* Use the control's size for Lucide icons. Provider marks, spinners and status
+   dots have their own geometry. At the default scale these are 18 and 16px. */
+.nav-row > svg,
+.settings-tab > .lucide,
+.icon-btn > .lucide,
+.segmented-item > .lucide:only-child,
+.rail-tab > .lucide,
+.panel-tab-icon > .lucide,
+.panel-tab [role="tab"] > .lucide,
+.panel-choices button > .lucide,
+.select > .lucide:first-child {
+    width: calc(16 * var(--sp));
+    height: calc(16 * var(--sp));
+    flex: none;
+}
+
+.icon-btn-sm > .lucide,
+.menu-item > .lucide:first-child,
+.tab-close > .lucide {
+    width: calc(14 * var(--sp));
+    height: calc(14 * var(--sp));
+}
+
+/* The frame stays level with the native controls at every text size. */
+.side-top .icon-btn > .lucide,
+.header .icon-btn > .lucide,
+.insp-lead .icon-btn > .lucide {
+    width: var(--frame-icon);
+    height: var(--frame-icon);
+}
+
+/* The plus and up arrow occupy only 14 of Lucide's 24 units, versus 18–20
+   for a panel or folder. Give them more room without enlarging the button. */
+.scripts-add > .lucide-plus,
+.rail-tab > .lucide-plus,
+.bar-attach > .lucide-plus,
+.send-btn > .lucide-arrow-up {
+    width: calc(18 * var(--sp));
+    height: calc(18 * var(--sp));
+    stroke-width: 1.55;
+}
+
 svg.lucide {
     stroke-width: 1.75;
 }
 
-.btn svg.lucide,
-.send-btn svg.lucide {
+.icon-btn-sm > .lucide,
+.menu-item > .lucide,
+.tab-close > .lucide,
+svg.select-caret,
+svg.bar-chev {
     stroke-width: 2;
 }
 

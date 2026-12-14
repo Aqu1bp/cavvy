@@ -340,11 +340,10 @@
     border-left-color: transparent;
 }
 
-/* Docked or full screen it starts at the window's top: its top row (a pane's title, the reader's or the browser's
-   bar, the rail's first icon, centred 26px down) sits on the window's top line, as the title bar and the lights do. */
-[data-inspmode="dock"] .insp,
-[data-inspfull="on"] .insp {
-    padding-top: max(0px, calc(var(--top-line) - 26 * var(--sp)));
+/* The tabs share the title bar's fixed height and centre line, including at compact density. */
+[data-inspmode="dock"] .inspector-head,
+[data-inspfull="on"] .inspector-head {
+    padding-top: max(0px, 2 * (var(--top-line) - var(--win-pad, 8px)) - var(--header-h));
 }
 
 .insp > :not(.insp-resizer) {
@@ -445,7 +444,7 @@
 [data-lead] .insp-lead {
     position: absolute;
     z-index: 2;
-    top: calc(var(--top-line) - 15px);
+    top: calc(var(--top-line) - 14px);
     left: calc(92px - var(--win-pad, 8px));
     display: flex;
     gap: 2px;
